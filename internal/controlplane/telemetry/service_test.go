@@ -170,6 +170,11 @@ func TestHeartbeatPersistsAndDeduplicates(t *testing.T) {
 	if first.NextHeartbeatAfterSeconds != 300 {
 		t.Errorf("heartbeat hint = %d, want 300", first.NextHeartbeatAfterSeconds)
 	}
+	// The server stores no configuration revision of its own yet, so it must not echo the
+	// Agent's claimed revision back as if it were a server-held fact.
+	if first.ConfigRevision != 0 {
+		t.Errorf("ack config revision = %d, want 0 while no server revision is stored", first.ConfigRevision)
+	}
 	second, err := f.service.SubmitHeartbeat(ctx, f.agentActor(), f.heartbeat(sentAt))
 	if err != nil {
 		t.Fatalf("replay heartbeat: %v", err)
@@ -318,6 +323,39 @@ func TestConnectivitySweepTransitionsOnceAndEmitsRecovery(t *testing.T) {
 	}
 	if !seen[contract.EventTypeNodeUnreachable] || !seen[contract.EventTypeNodeRecovered] {
 		t.Errorf("event types = %v, want node.unreachable and node.recovered", seen)
+	}
+}
+
+// TestHeartbeatFromUnstableEmitsNoRecovery proves leaving the warning state is silent: the
+// contract has no intermediate-recovery event, and the sweep and the heartbeat path agree.
+func TestHeartbeatFromUnstableEmitsNoRecovery(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	start := instant()
+	if _, err := f.service.SubmitHeartbeat(ctx, f.agentActor(), f.heartbeat(start)); err != nil {
+		t.Fatalf("submit heartbeat: %v", err)
+	}
+	transitions, err := f.service.EvaluateConnectivity(ctx, start.Add(15*time.Minute))
+	if err != nil {
+		t.Fatalf("evaluate at 15m: %v", err)
+	}
+	if len(transitions) != 1 || transitions[0].To != domain.ConnectivityUnstable {
+		t.Fatalf("transitions at 15m = %+v, want one unstable transition", transitions)
+	}
+
+	f.clock.now = start.Add(16 * time.Minute)
+	if _, err := f.service.SubmitHeartbeat(ctx, f.agentActor(), f.heartbeat(start.Add(16*time.Minute))); err != nil {
+		t.Fatalf("submit heartbeat from unstable: %v", err)
+	}
+	events, err := f.service.ListEvents(ctx, f.humanActor(domain.InstanceScope()),
+		app.EventFilter{}, app.PageRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	if len(events.Items) != 0 {
+		t.Fatalf("events after unstable -> online = %d, want none: %+v", len(events.Items), events.Items)
 	}
 }
 

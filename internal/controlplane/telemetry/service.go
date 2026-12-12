@@ -168,9 +168,13 @@ func (s *Service) SubmitHeartbeat(ctx context.Context, actor app.Actor, heartbea
 	}
 
 	return domain.HeartbeatAck{
-		Duplicate:                 record.Duplicate,
-		ServerTime:                now,
-		ConfigRevision:            heartbeat.ConfigRevision,
+		Duplicate:  record.Duplicate,
+		ServerTime: now,
+		// The Control Plane does not yet store an Agent configuration revision
+		// (policy distribution is #11). Echoing heartbeat.ConfigRevision would turn a
+		// client claim into a server-held fact; the honest value is zero until the
+		// server has a revision of its own.
+		ConfigRevision:            0,
 		NextHeartbeatAfterSeconds: s.hint,
 	}, nil
 }
@@ -338,10 +342,11 @@ func (s *Service) EvaluateConnectivity(ctx context.Context, now domain.Timestamp
 			continue
 		}
 		transition := domain.ConnectivityTransition{
-			NodeID: state.NodeID,
-			From:   state.State,
-			To:     target,
-			At:     now,
+			NodeID:          state.NodeID,
+			From:            state.State,
+			To:              target,
+			At:              now,
+			LastHeartbeatAt: state.LastHeartbeatAt,
 		}
 		event, err := s.transitionEvent(transition, state.State)
 		if err != nil {
@@ -369,7 +374,7 @@ func (s *Service) transitionEvent(transition domain.ConnectivityTransition, prev
 				"reason":         "heartbeat_missed",
 			})
 	case domain.ConnectivityOnline:
-		if previous != domain.ConnectivityOffline {
+		if !domain.RecordsRecovery(previous) {
 			return nil, nil
 		}
 		return s.connectivityEvent(transition.NodeID, contract.EventTypeNodeRecovered,
