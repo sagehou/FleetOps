@@ -1,0 +1,352 @@
+# Inventory: nodes, node groups, stable resource identity and the typed resource graph.
+# Issue #3 owns these contracts; #4 persists them, #17/#18 discover them, #40/#41 own graph storage/query.
+
+schemas:
+  Node:
+    type: object
+    description: A managed host. The Node UUID is the stable identity; display values are metadata.
+    required: [id, display_name, status, created_at, updated_at, agent_registered, tags]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/NodeId'
+      display_name:
+        type: string
+        minLength: 1
+        maxLength: 128
+        description: Operator-editable label. Never used as an identity or for authorization.
+      hostname:
+        type: string
+        maxLength: 253
+        description: Last reported hostname. Untrusted reported data, display only.
+      status:
+        $ref: '#/schemas/NodeStatus'
+      node_group_id:
+        $ref: './common.yaml#/schemas/NodeGroupId'
+      agent_registered:
+        type: boolean
+        description: True once an Agent identity has completed enrollment for this Node.
+      collection_policy_id:
+        type: string
+        format: uuid
+        description: Directly assigned collection policy. Group and global policy still apply by precedence.
+      tags:
+        type: array
+        maxItems: 64
+        description: Operator-defined labels. Not translated and never interpreted as permissions.
+        items:
+          type: string
+          minLength: 1
+          maxLength: 64
+      platform:
+        $ref: '#/schemas/PlatformInfo'
+      last_heartbeat_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      clock_sync:
+        $ref: '#/schemas/ClockSyncState'
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      retired_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  NodeStatus:
+    type: string
+    description: |
+      Node lifecycle. Only the transitions declared in `x-fleetops-state-machine` are
+      accepted; every other assignment is rejected with `state_transition_rejected`.
+      `retired` is a tombstone: the Node UUID is never reused and old URIs do not redirect.
+    enum: [pending, active, degraded, unreachable, disabled, retired]
+    x-fleetops-state-machine:
+      machine: NodeLifecycle
+      initial: pending
+      terminal: [retired]
+      transitions:
+        - from: pending
+          to: active
+          trigger: enrollment_completed
+          description: The first Agent enrollment for this Node succeeded.
+        - from: pending
+          to: retired
+          trigger: registration_cancelled
+        - from: active
+          to: degraded
+          trigger: health_degraded
+          description: Healthy but one or more capability or check reports are failing.
+        - from: active
+          to: unreachable
+          trigger: heartbeat_missed
+        - from: degraded
+          to: active
+          trigger: health_recovered
+        - from: degraded
+          to: unreachable
+          trigger: heartbeat_missed
+        - from: unreachable
+          to: active
+          trigger: heartbeat_received
+        - from: unreachable
+          to: degraded
+          trigger: heartbeat_received_degraded
+          description: Recovered but still reporting a degraded capability.
+        - from: active
+          to: disabled
+          trigger: operator_disabled
+        - from: degraded
+          to: disabled
+          trigger: operator_disabled
+        - from: unreachable
+          to: disabled
+          trigger: operator_disabled
+        - from: disabled
+          to: active
+          trigger: operator_enabled
+        - from: pending
+          to: disabled
+          trigger: operator_disabled
+        - from: active
+          to: retired
+          trigger: retired
+        - from: degraded
+          to: retired
+          trigger: retired
+        - from: unreachable
+          to: retired
+          trigger: retired
+        - from: disabled
+          to: retired
+          trigger: retired
+
+  NodeGroupStatus:
+    type: string
+    description: Node group lifecycle. Archived groups are retained for history and cannot receive new members.
+    enum: [active, archived]
+    x-fleetops-state-machine:
+      machine: NodeGroupLifecycle
+      initial: active
+      terminal: []
+      transitions:
+        - from: active
+          to: archived
+          trigger: archived
+        - from: archived
+          to: active
+          trigger: restored
+
+  NodeGroup:
+    type: object
+    description: A logical grouping of nodes used for policy assignment and resource scope.
+    required: [id, name, status, created_at, updated_at]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/NodeGroupId'
+      name:
+        type: string
+        minLength: 1
+        maxLength: 128
+      description:
+        type: string
+        maxLength: 512
+      status:
+        $ref: '#/schemas/NodeGroupStatus'
+      parent_group_id:
+        $ref: './common.yaml#/schemas/NodeGroupId'
+      member_count:
+        type: integer
+        minimum: 0
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  PlatformInfo:
+    type: object
+    description: Reported host platform. Values are reported data and may be stale.
+    properties:
+      os:
+        type: string
+        maxLength: 64
+        description: Reported operating system identifier, for example `linux`.
+      os_version:
+        type: string
+        maxLength: 128
+      kernel:
+        type: string
+        maxLength: 128
+      architecture:
+        type: string
+        enum: [amd64, arm64, unknown]
+      machine_id_hash:
+        type: string
+        maxLength: 128
+        description: Salted hash of the host machine identifier. Never the raw value.
+
+  ClockSyncState:
+    type: object
+    description: |
+      Clock trust metadata. FleetOps stores UTC instants and keeps source-time
+      provenance separately; an unverified clock never silently becomes trusted time.
+    required: [synchronized, confidence]
+    properties:
+      synchronized:
+        type: boolean
+      offset_seconds:
+        type: number
+        minimum: -86400
+        maximum: 86400
+      confidence:
+        type: string
+        enum: [high, medium, low, unknown]
+
+  ResourceVisibility:
+    type: string
+    description: |
+      Relationship confidence state. Auto-discovered relationships move active ->
+      unverified on first miss -> stale after repeated misses -> removed after the grace
+      period; admin-confirmed relationships are never auto-cleaned.
+    enum: [active, unverified, stale, removed]
+    x-fleetops-state-machine:
+      machine: ResourceVisibilityLifecycle
+      initial: unverified
+      terminal: [removed]
+      transitions:
+        - from: unverified
+          to: active
+          trigger: confirmed
+        - from: unverified
+          to: stale
+          trigger: repeated_miss
+        - from: active
+          to: unverified
+          trigger: missed
+        - from: active
+          to: removed
+          trigger: removed
+        - from: unverified
+          to: removed
+          trigger: removed
+        - from: stale
+          to: active
+          trigger: rediscovered
+        - from: stale
+          to: removed
+          trigger: grace_period_elapsed
+        - from: stale
+          to: unverified
+          trigger: admin_override
+
+  RelationshipType:
+    type: string
+    description: Typed directed relationship kinds in the Resource Graph.
+    enum: [contains, runs_on, depends_on, mounts, exposes, managed_by]
+    x-fleetops-extensible: true
+
+  RelationshipSource:
+    type: string
+    description: |
+      Relationship provenance. Source precedence is Admin > operation executor >
+      Agent discovery. Same-priority conflicts keep the last valid relationship and
+      record candidates for Admin resolution.
+    enum: [admin, operation_executor, agent_discovery]
+    x-fleetops-priority: [admin, operation_executor, agent_discovery]
+
+  ResourceRelationship:
+    type: object
+    description: |
+      One typed directed edge. Only exposed when both endpoints are authorized for the
+      caller; agents use the filtered query, Control Plane internals use the full graph.
+    required: [from_resource_id, to_resource_id, relationship_type, visibility, source]
+    properties:
+      from_resource_id:
+        $ref: './common.yaml#/schemas/ResourceId'
+      to_resource_id:
+        $ref: './common.yaml#/schemas/ResourceId'
+      relationship_type:
+        $ref: '#/schemas/RelationshipType'
+      visibility:
+        $ref: '#/schemas/ResourceVisibility'
+      source:
+        $ref: '#/schemas/RelationshipSource'
+      confidence:
+        type: number
+        minimum: 0
+        maximum: 1
+      observed_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      confirmed_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  ResourceKind:
+    type: string
+    description: Stable resource kinds addressable by Resource UUID.
+    enum: [node, node_group, container, compose_project, compose_service, systemd_unit, package, volume, task, export]
+    x-fleetops-extensible: true
+
+  Resource:
+    type: object
+    description: A stable Resource identity. Display names belong in metadata and may change.
+    required: [id, kind, display_name, visibility]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/ResourceId'
+      kind:
+        $ref: '#/schemas/ResourceKind'
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      display_name:
+        type: string
+        maxLength: 256
+      visibility:
+        $ref: '#/schemas/ResourceVisibility'
+      provenance:
+        $ref: '#/schemas/ResourceProvenance'
+
+  ResourceProvenance:
+    type: object
+    description: Where the current values came from and when they were observed.
+    required: [source, observed_at]
+    properties:
+      source:
+        $ref: '#/schemas/RelationshipSource'
+      observed_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      source_time:
+        $ref: './common.yaml#/schemas/SourceTime'
+      confidence:
+        type: number
+        minimum: 0
+        maximum: 1
+        description: Discovery confidence. Source provenance does not imply source truth.
+
+  InventoryReport:
+    type: object
+    description: |
+      Agent-reported inventory snapshot. Reported content is untrusted data and cannot
+      change authorization, risk or approval state. The snapshot is replaced atomically.
+    required: [batch_id, node_id, agent_identity_id, collected_at, resources]
+    properties:
+      batch_id:
+        $ref: './common.yaml#/schemas/BatchId'
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      agent_identity_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      collected_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      platform:
+        $ref: '#/schemas/PlatformInfo'
+      clock_sync:
+        $ref: '#/schemas/ClockSyncState'
+      resources:
+        type: array
+        maxItems: 5000
+        items:
+          $ref: '#/schemas/Resource'
+      relationships:
+        type: array
+        maxItems: 20000
+        items:
+          $ref: '#/schemas/ResourceRelationship'
+      incomplete:
+        type: boolean
+        description: True when a collector failed. Partial reports never delete previously known resources.

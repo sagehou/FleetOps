@@ -1,0 +1,343 @@
+# User profile and preferences. Locale and timezone are independent preferences.
+# Issue #3 owns this contract; #4 owns persistence; #57 owns the i18n implementation.
+
+schemas:
+  LocalePreference:
+    type: string
+    description: |
+      Preferred UI language. Either `auto` (re-resolve on each session) or a supported
+      BCP-47 language tag. Unsupported tags are rejected with `validation_failed` and
+      `unsupported_value`; they are never silently replaced or stored.
+      Resolution priority: explicit selection > saved profile preference > browser
+      preference > `en-US`. IP geolocation is never used.
+
+      The supported set is advertised by `GET /api/v1/capabilities`, not frozen into an
+      enum here: adding a locale is a catalog-only change (owned by #57) that must not
+      require a contract or client release.
+    maxLength: 35
+    pattern: '^(auto|[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?)$'
+    examples: [auto, 'zh-CN', 'en-US']
+    x-fleetops-supported-values: [auto, zh-CN, en-US]
+    x-fleetops-default: auto
+    x-fleetops-fallback: en-US
+
+  TimeZonePreference:
+    type: string
+    description: |
+      IANA time zone identifier used only for rendering. It never changes stored instants,
+      API enums, error codes or machine-readable payloads, which are always UTC. `auto`
+      means use the detected device zone without saving an explicit override.
+      Unknown identifiers are rejected with `validation_failed` and `unsupported_value`.
+    maxLength: 64
+    pattern: '^auto$|^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$'
+    examples: [auto, 'Etc/UTC', 'Asia/Shanghai', 'America/New_York']
+    x-fleetops-supported-values: iana-tz-database
+    x-fleetops-default: auto
+
+  TimeFormatPreference:
+    type: string
+    description: 12/24-hour clock rendering preference. Rendering only; stored instants stay UTC.
+    enum: [auto, h12, h24]
+    x-fleetops-default: auto
+
+  ProfilePreferences:
+    type: object
+    description: |
+      Independent user rendering preferences. Changing either field never changes API
+      enum values, error codes, stored timestamps or machine-readable payloads.
+    required: [preferred_locale, timezone]
+    additionalProperties: false
+    properties:
+      preferred_locale:
+        $ref: '#/schemas/LocalePreference'
+      timezone:
+        $ref: '#/schemas/TimeZonePreference'
+      time_format:
+        $ref: '#/schemas/TimeFormatPreference'
+      locale_explicitly_set:
+        type: boolean
+        description: |
+          False when locale is still `auto` because nothing was chosen explicitly.
+          Server-derived, read-only; a PATCH attempt is rejected with `immutable`.
+      preferences_updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  ProfilePreferencesUpdate:
+    type: object
+    description: |
+      Partial preference update. Omitted fields are unchanged; explicit `null` is rejected
+      so a preference is never silently cleared. An empty object is a valid no-op.
+    additionalProperties: false
+    minProperties: 0
+    properties:
+      preferred_locale:
+        $ref: '#/schemas/LocalePreference'
+      timezone:
+        $ref: '#/schemas/TimeZonePreference'
+      time_format:
+        $ref: '#/schemas/TimeFormatPreference'
+
+  Profile:
+    type: object
+    description: |
+      User profile. Preferences are separate from identity and authentication data so a
+      rendering change never touches credential state.
+    required: [user_id, username, locale_settings, created_at, updated_at]
+    properties:
+      user_id:
+        $ref: './common.yaml#/schemas/UserId'
+      username:
+        type: string
+        minLength: 1
+        maxLength: 128
+      display_name:
+        type: string
+        maxLength: 128
+      email:
+        type: string
+        format: email
+        maxLength: 254
+        x-fleetops-sensitivity: sensitive
+      roles:
+        type: array
+        maxItems: 32
+        description: Role identifiers. Machine values, never localized.
+        items:
+          type: string
+          maxLength: 64
+      locale_settings:
+        $ref: '#/schemas/ProfilePreferences'
+      mfa_enrolled:
+        type: boolean
+        description: Every human account must hold at least one MFA method before normal use.
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      last_login_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  SupportedLocale:
+    type: object
+    description: One locale the instance can render. Catalog validation is owned by #57.
+    required: [tag, is_default]
+    properties:
+      tag:
+        type: string
+        pattern: '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$'
+        description: BCP-47 tag, for example `zh-CN`.
+      is_default:
+        type: boolean
+        description: True for the fallback locale, which is `en-US`.
+      native_name:
+        type: string
+        maxLength: 64
+        description: Endonym supplied by the catalog for the language picker.
+
+  InstanceLocaleConfig:
+    type: object
+    description: Locale capabilities used for early client negotiation before login.
+    required: [supported_locales, default_locale, fallback_locale]
+    properties:
+      supported_locales:
+        type: array
+        minItems: 1
+        maxItems: 64
+        items:
+          $ref: '#/schemas/SupportedLocale'
+      default_locale:
+        type: string
+        pattern: '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$'
+      fallback_locale:
+        type: string
+        const: en-US
+        description: Fixed fallback for this release.
+
+  HealthState:
+    type: string
+    description: Component or instance health. `degraded` still serves traffic; `unavailable` cannot.
+    enum: [ok, degraded, unavailable]
+    x-fleetops-state-machine:
+      machine: HealthLifecycle
+      initial: ok
+      terminal: []
+      transitions:
+        - from: ok
+          to: degraded
+          trigger: partial_dependency_failure
+        - from: ok
+          to: unavailable
+          trigger: critical_dependency_failure
+        - from: degraded
+          to: ok
+          trigger: dependency_recovered
+        - from: degraded
+          to: unavailable
+          trigger: critical_dependency_failure
+        - from: unavailable
+          to: degraded
+          trigger: partial_recovery
+        - from: unavailable
+          to: ok
+          trigger: dependency_recovered
+
+  HealthReport:
+    type: object
+    description: |
+      Instance health. The liveness probe never depends on optional dependencies; the
+      readiness probe reflects serving capability.
+    required: [state, checked_at, version]
+    properties:
+      state:
+        $ref: '#/schemas/HealthState'
+      checked_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      version:
+        type: string
+        maxLength: 64
+        description: Control Plane build version. Machine value, not localized.
+      api_version:
+        type: string
+        const: v1
+      database:
+        $ref: '#/schemas/ComponentHealth'
+      task_engine:
+        $ref: '#/schemas/ComponentHealth'
+      audit_chain:
+        $ref: '#/schemas/ComponentHealth'
+      mcp:
+        $ref: '#/schemas/ComponentHealth'
+
+  ComponentHealth:
+    type: object
+    description: Health of one internal dependency, without leaking secrets or internal paths.
+    required: [state]
+    properties:
+      state:
+        $ref: '#/schemas/HealthState'
+      last_error_code:
+        type: string
+        maxLength: 64
+        description: Stable machine error code, never a raw error string.
+      checked_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  CapabilitiesResponse:
+    type: object
+    description: |
+      Feature and version negotiation for adapter clients. Additive fields are safe;
+      removing or renaming any field requires a new API version.
+    required: [api_version, supported_api_versions, server_time, protocol_revisions, locale, features]
+    properties:
+      api_version:
+        type: string
+        const: v1
+      supported_api_versions:
+        type: array
+        minItems: 1
+        maxItems: 8
+        items:
+          type: string
+          maxLength: 16
+      server_time:
+        $ref: './common.yaml#/schemas/Timestamp'
+      protocol_revisions:
+        $ref: '#/schemas/ProtocolRevisions'
+      locale:
+        $ref: '#/schemas/InstanceLocaleConfig'
+      features:
+        $ref: '#/schemas/FeatureFlags'
+
+  ProtocolRevisions:
+    type: object
+    description: |
+      Pinned MCP protocol revisions. The 2026-07-28 profile is stateless; there is no
+      protocol-level session and no HTTP+SSE transport.
+    required: [mcp_primary, mcp_compatible]
+    properties:
+      mcp_primary:
+        type: string
+        const: '2026-07-28'
+      mcp_compatible:
+        type: array
+        minItems: 0
+        maxItems: 4
+        items:
+          type: string
+          maxLength: 32
+      mcp_transports:
+        type: array
+        maxItems: 4
+        items:
+          type: string
+          enum: [streamable_http]
+        description: HTTP+SSE is intentionally absent and must not be added in v1.
+
+  FeatureFlags:
+    type: object
+    description: |
+      Capability advertisement. Flags are hints for adapters; server-side authorization
+      remains authoritative for every call.
+    additionalProperties: false
+    properties:
+      agent_enrollment:
+        type: boolean
+        default: true
+      metrics_ingest:
+        type: boolean
+        default: true
+      task_engine:
+        type: boolean
+        default: true
+      approvals:
+        type: boolean
+        default: true
+      resource_graph:
+        type: boolean
+        default: false
+      evidence_export:
+        type: boolean
+        default: false
+      mcp:
+        type: boolean
+        default: false
+
+  VersionNegotiation:
+    type: object
+    description: |
+      API v1 compatibility policy. Breaking changes ship as a new path version; within v1
+      only additive changes are allowed. Deprecated operations advertise `Deprecation` and
+      `Sunset` headers and keep responding for at least one documented minor release.
+    required: [current, minimum_supported, deprecation_policy]
+    properties:
+      current:
+        type: string
+        const: v1
+      minimum_supported:
+        type: string
+        const: v1
+      deprecation_policy:
+        type: string
+        description: Stable policy identifier clients can reference in bug reports.
+        const: additive-within-version
+      additive_guarantees:
+        type: array
+        maxItems: 16
+        items:
+          type: string
+          enum:
+            - new_optional_fields
+            - new_response_headers
+            - new_enum_values_with_unknown_tolerance
+            - new_operations
+            - new_error_codes
+      breaking_change_rules:
+        type: array
+        maxItems: 16
+        items:
+          type: string
+          enum:
+            - requires_new_path_version
+            - requires_client_migration_guide
+            - requires_dual_serving_window
+            - never_renames_stable_error_codes

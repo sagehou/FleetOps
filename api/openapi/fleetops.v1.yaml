@@ -1,0 +1,2363 @@
+openapi: 3.1.0
+info:
+  title: FleetOps Control Plane API
+  version: 1.0.0
+  summary: Shared domain, REST and application-service contract for FleetOps API v1.
+  description: |
+    Canonical REST contract for the FleetOps Control Plane. Issue #3 owns this file and
+    everything under `api/openapi/components/`; downstream Issues consume the generated
+    Go and TypeScript types instead of redefining DTOs.
+
+    ## Conventions
+
+    - **Base path** `/api/v1`. Breaking changes require a new path version; within v1 only
+      additive changes are permitted (`x-fleetops-versioning`).
+    - **Time** is always UTC RFC 3339 with a mandatory `Z` suffix. Source-local time and
+      timezone travel in separate provenance fields and never alter the stored instant.
+    - **Errors** use RFC 9457 `application/problem+json` with a stable `code`. Codes and
+      `detail` are language-neutral; clients localize from `code` (owned by #57).
+    - **Pagination** is cursor based. `limit` defaults to 50 and caps at 200. Cursors are
+      opaque and never parsed by clients.
+    - **Idempotency** for create operations uses the `Idempotency-Key` header. A replay
+      with an identical body returns the original response plus `Idempotency-Replayed: true`.
+      The same key with a different body fails with `409 idempotency_conflict`.
+    - **State changes** only happen through documented transitions. Enum fields carry an
+      `x-fleetops-state-machine` extension that is machine-checked in CI, and any
+      undocumented transition fails with `state_transition_rejected`.
+    - **Authorization** is enforced server-side for every operation, resource and
+      background action. List filtering is never a substitute for per-object checks.
+
+    ## Compatibility
+
+    Additive-only within v1. New optional fields, response headers, operations and error
+    codes are non-breaking. Enum additions require clients to tolerate unknown values
+    (see `VersionNegotiation.additive_guarantees`).
+  license:
+    name: Proprietary
+    identifier: LicenseRef-FleetOps-Proprietary
+  contact:
+    name: FleetOps
+    url: https://github.com/sagehou/FleetOps
+servers:
+  - url: /
+    description: Same-origin Control Plane (reverse proxy terminates TLS).
+security:
+  - sessionCookie: []
+  - bearerAuth: []
+tags:
+  - name: meta
+    description: Version negotiation, capability discovery and health.
+  - name: profile
+    description: Current user profile, locale and timezone preferences.
+  - name: nodes
+    description: Node inventory and lifecycle.
+  - name: node-groups
+    description: Node grouping for policy and scope.
+  - name: agents
+    description: Agent identity, enrollment and credential lifecycle.
+  - name: telemetry
+    description: Metric batches, events and collection policy.
+  - name: operations
+    description: Tasks, plans, approvals and audit.
+  - name: evidence
+    description: Immutable evidence exports, manifests and Legal Hold metadata.
+  - name: mcp
+    description: MCP 2026-07-28 request metadata and application subscription leases.
+x-fleetops-versioning:
+  current: v1
+  path_version: /api/v1
+  additive_within_version: true
+  breaking_change_requires_new_path: true
+  deprecated_operations_keep_working_until: next-major
+x-fleetops-conventions:
+  time_format: RFC3339-UTC-Z
+  error_media_type: application/problem+json
+  pagination: cursor
+  default_page_size: 50
+  max_page_size: 200
+  idempotency_header: Idempotency-Key
+  request_id_header: X-Request-Id
+  locale_header: Accept-Language
+paths:
+  /api/v1/capabilities:
+    get:
+      operationId: getCapabilities
+      tags: [meta]
+      summary: Discover API version, protocol revisions and enabled features
+      description: |
+        Unauthenticated-safe discovery used by Web, CLI and MCP adapters. It exposes no
+        tenant data. Adapters must treat flags as hints and still rely on server-side
+        authorization for every subsequent call.
+      security: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '200':
+          description: Instance capabilities.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/profile.yaml#/schemas/CapabilitiesResponse'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/version:
+    get:
+      operationId: getVersion
+      tags: [meta]
+      summary: Read API version and compatibility policy
+      security: []
+      responses:
+        '200':
+          description: Version negotiation contract.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/profile.yaml#/schemas/VersionNegotiation'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/health/live:
+    get:
+      operationId: getLiveness
+      tags: [meta]
+      summary: Liveness probe
+      description: |
+        Process-level liveness. Never depends on optional integrations, so a downstream
+        outage cannot cause an orchestrator restart loop.
+      security: []
+      responses:
+        '200':
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: './components/profile.yaml#/schemas/HealthReport'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/health/ready:
+    get:
+      operationId: getReadiness
+      tags: [meta]
+      summary: Readiness probe
+      description: |
+        Reports whether the instance can serve traffic, including database, task engine,
+        audit chain and MCP adapter state. Returns 503 when `state` is `unavailable`.
+      security: []
+      responses:
+        '200':
+          description: Instance can serve traffic.
+          content:
+            application/json:
+              schema:
+                $ref: './components/profile.yaml#/schemas/HealthReport'
+        '503':
+          description: Instance cannot serve traffic.
+          content:
+            application/json:
+              schema:
+                $ref: './components/profile.yaml#/schemas/HealthReport'
+            application/problem+json:
+              schema:
+                $ref: './components/common.yaml#/schemas/Problem'
+
+  /api/v1/profile:
+    get:
+      operationId: getProfile
+      tags: [profile]
+      summary: Read the current user's profile and preferences
+      description: |
+        Returns locale and timezone as two independent preferences. Reading a profile never
+        depends on either preference, and neither field affects stored UTC timestamps.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '200':
+          description: Current profile.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/profile.yaml#/schemas/Profile'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    patch:
+      operationId: updateProfilePreferences
+      tags: [profile]
+      summary: Update the current user's locale and timezone preferences
+      description: |
+        Partial update of rendering preferences only. Omitted fields are unchanged and an
+        empty object is a valid no-op. `preferred_locale` accepts `auto` or a supported
+        BCP-47 tag; unsupported values are rejected instead of being normalized silently.
+        `timezone` accepts `auto` or an IANA identifier. Both fields are independent, so
+        updating one never rewrites the other. Every update is authorized and audited.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/profile.yaml#/schemas/ProfilePreferencesUpdate'
+      responses:
+        '200':
+          description: Updated profile with normalized preferences.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/profile.yaml#/schemas/Profile'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '415':
+          description: Unsupported request media type.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/common.yaml#/schemas/Problem'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes:
+    get:
+      operationId: listNodes
+      tags: [nodes]
+      summary: List nodes
+      description: |
+        Cursor-paginated node list filtered by the caller's resource scope. Filtering is
+        applied in addition to per-object authorization, never instead of it.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - $ref: './components/common.yaml#/parameters/SortOrder'
+        - name: status
+          in: query
+          required: false
+          description: Repeatable lifecycle filter.
+          schema:
+            type: array
+            maxItems: 6
+            items:
+              $ref: './components/inventory.yaml#/schemas/NodeStatus'
+          style: form
+          explode: true
+        - name: node_group_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/NodeGroupId'
+        - name: q
+          in: query
+          required: false
+          description: Case-insensitive substring match over display name and hostname.
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        '200':
+          description: One page of nodes.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: createNode
+      tags: [nodes]
+      summary: Create a pending node
+      description: |
+        Creates a Node in `pending`. Nodes become `active` only through Agent enrollment,
+        never by direct status assignment.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeCreate'
+      responses:
+        '201':
+          description: Node created in `pending`.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/inventory.yaml#/schemas/Node'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    get:
+      operationId: getNode
+      tags: [nodes]
+      summary: Read one node
+      responses:
+        '200':
+          description: The node.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/inventory.yaml#/schemas/Node'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    patch:
+      operationId: updateNode
+      tags: [nodes]
+      summary: Update node metadata
+      description: |
+        Metadata-only update. Status is not writable here: lifecycle changes go through
+        the dedicated transition endpoint so an arbitrary state can never be written.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeUpdate'
+      responses:
+        '200':
+          description: Updated node.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/inventory.yaml#/schemas/Node'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    delete:
+      operationId: retireNode
+      tags: [nodes]
+      summary: Retire a node
+      description: |
+        Tombstones the node as `retired`. Retirement is idempotent and irreversible; the
+        Node UUID is never reused and old URIs do not redirect.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '204':
+          description: Node retired.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/transitions:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    post:
+      operationId: transitionNode
+      tags: [nodes]
+      summary: Request a node lifecycle transition
+      description: |
+        The only way to change Node status. The trigger must be valid from the current
+        state per the `NodeStatus` state machine; otherwise the request fails with
+        `422 state_transition_rejected` and the node is left untouched.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeTransitionRequest'
+      responses:
+        '200':
+          description: Transition accepted.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/inventory.yaml#/schemas/Node'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/node-groups:
+    get:
+      operationId: listNodeGroups
+      tags: [node-groups]
+      summary: List node groups
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - $ref: './components/common.yaml#/parameters/SortOrder'
+      responses:
+        '200':
+          description: One page of node groups.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeGroupList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: createNodeGroup
+      tags: [node-groups]
+      summary: Create a node group
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeGroupCreate'
+      responses:
+        '201':
+          description: Node group created.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/inventory.yaml#/schemas/NodeGroup'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/node-groups/{groupId}:
+    parameters:
+      - name: groupId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeGroupId'
+    get:
+      operationId: getNodeGroup
+      tags: [node-groups]
+      summary: Read one node group
+      responses:
+        '200':
+          description: The node group.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/inventory.yaml#/schemas/NodeGroup'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    delete:
+      operationId: archiveNodeGroup
+      tags: [node-groups]
+      summary: Archive a node group
+      description: |
+        Archived groups are retained for history and reject new members. Archiving is
+        idempotent; repeating it on an archived group returns `204` again.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '204':
+          description: Node group archived.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents:
+    get:
+      operationId: listAgents
+      tags: [agents]
+      summary: List agent identities
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: array
+            maxItems: 5
+            items:
+              $ref: './components/identity.yaml#/schemas/AgentIdentityStatus'
+          style: form
+          explode: true
+        - name: node_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/NodeId'
+      responses:
+        '200':
+          description: One page of agent identities.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentIdentityList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+    get:
+      operationId: getAgent
+      tags: [agents]
+      summary: Read one agent identity
+      responses:
+        '200':
+          description: The agent identity.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/identity.yaml#/schemas/AgentIdentity'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}/revoke:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+    post:
+      operationId: revokeAgent
+      tags: [agents]
+      summary: Revoke an agent identity
+      description: |
+        Revocation is immediate and terminal. Pending tasks for the Agent are cancelled and
+        running tasks stop at a safe checkpoint. Revocation is idempotent.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentRevocationRequest'
+      responses:
+        '200':
+          description: Revoked agent identity.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/identity.yaml#/schemas/AgentIdentity'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}/capabilities:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+    get:
+      operationId: listAgentCapabilities
+      tags: [agents]
+      summary: List an agent's capabilities and effective scope
+      description: |
+        Effective scope is the intersection of the Agent grant with the owning user's
+        permissions. An Agent can never exceed its owning user.
+      responses:
+        '200':
+          description: Capability grants.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentCapabilityList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}/rotate-credential:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+    post:
+      operationId: rotateAgentCredential
+      tags: [agents]
+      summary: Rotate an agent signing key
+      description: |
+        The Agent proves possession of its current key and submits a new public key. The
+        previous key remains valid only until `overlap_until`, then it is rejected. Private
+        keys never leave the Agent and are never sent to the Control Plane.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/identity.yaml#/schemas/CredentialRotationRequest'
+      responses:
+        '200':
+          description: Rotation accepted.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/identity.yaml#/schemas/CredentialRotationResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/enrollments:
+    post:
+      operationId: createEnrollment
+      tags: [agents]
+      summary: Issue a one-time enrollment for a node
+      description: |
+        Returns the bootstrap token exactly once; only a salted hash is stored. The token
+        is never written to logs or audit in plaintext.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollmentCreate'
+      responses:
+        '201':
+          description: Enrollment issued with its one-time token.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/identity.yaml#/schemas/EnrollmentCreated'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/enroll:
+    post:
+      operationId: submitEnrollment
+      tags: [agents]
+      summary: Complete one-time enrollment (Agent-facing)
+      description: |
+        Agent-facing enrollment. The bootstrap token authenticates this call and is
+        single-use: a consumed, expired or revoked enrollment fails with `409 conflict`.
+        Success activates the Agent identity and moves the node to `active`.
+      security:
+        - bootstrapToken: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/identity.yaml#/schemas/EnrollmentRequest'
+      responses:
+        '201':
+          description: Enrollment completed.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/identity.yaml#/schemas/EnrollmentResult'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/heartbeat:
+    post:
+      operationId: submitHeartbeat
+      tags: [agents]
+      summary: Report Agent liveness and clock state
+      description: |
+        Idempotent per (agent, sent_at); duplicate delivery is accepted and deduplicated.
+        A heartbeat never mutates authorization or approval state.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/identity.yaml#/schemas/HeartbeatRequest'
+      responses:
+        '200':
+          description: Heartbeat accepted.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/identity.yaml#/schemas/HeartbeatResponse'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/config:
+    get:
+      operationId: getAgentConfig
+      tags: [agents]
+      summary: Fetch the Agent's effective configuration revision
+      description: |
+        Returns the merged effective configuration and an ETag identifying the revision.
+        Conditional requests with `If-None-Match` return `304` without a body.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: Effective configuration.
+          headers:
+            ETag:
+              $ref: './components/common.yaml#/headers/ETag'
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/identity.yaml#/schemas/AgentConfigSnapshot'
+        '304':
+          description: The Agent already holds this revision.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/inventory:
+    post:
+      operationId: submitInventory
+      tags: [agents]
+      summary: Report an inventory snapshot
+      description: |
+        Replaces the node's inventory atomically. A partial report never deletes previously
+        known resources. Reported content is untrusted and cannot affect authorization.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/inventory.yaml#/schemas/InventoryReport'
+      responses:
+        '202':
+          description: Snapshot accepted and persisted.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryAck'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '413':
+          $ref: './components/common.yaml#/responses/PayloadTooLarge'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/metrics/batches:
+    post:
+      operationId: submitMetricBatch
+      tags: [telemetry]
+      summary: Upload a metric batch
+      description: |
+        At-least-once upload deduplicated by `batch_id` and per-sample `sample_id`. The Agent
+        deletes local data only after the durable acknowledgement. A replayed batch returns
+        the original acknowledgement and never double-counts.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/telemetry.yaml#/schemas/MetricBatch'
+      responses:
+        '202':
+          description: Batch accepted.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/telemetry.yaml#/schemas/MetricBatchAck'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '413':
+          $ref: './components/common.yaml#/responses/PayloadTooLarge'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/agent/events:
+    post:
+      operationId: submitEvents
+      tags: [telemetry]
+      summary: Report events
+      description: |
+        Critical events use an immediate single-event report; ordinary events may be batched.
+        Delivery is at-least-once and deduplicated by event ID.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/telemetry.yaml#/schemas/EventReport'
+      responses:
+        '202':
+          description: Events accepted.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/telemetry.yaml#/schemas/EventReportAck'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '413':
+          $ref: './components/common.yaml#/responses/PayloadTooLarge'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/tasks/claim:
+    post:
+      operationId: claimAgentTask
+      tags: [operations]
+      summary: Long-poll for the next task
+      description: |
+        Lease-based claim. An expired lease returns the task to `approved` for a new claim
+        instead of failing it. An empty result means the long poll elapsed.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/identity.yaml#/schemas/AgentTaskClaimRequest'
+      responses:
+        '200':
+          description: Claim result, possibly empty.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/identity.yaml#/schemas/AgentTaskClaimResponse'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/tasks/{taskId}/progress:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/TaskId'
+    post:
+      operationId: reportTaskProgress
+      tags: [operations]
+      summary: Report task progress
+      description: |
+        Best-effort progress. It is persisted in Task state, so polling always remains
+        available when notifications are dropped.
+      security:
+        - agentSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/TaskProgressReport'
+      responses:
+        '202':
+          description: Progress recorded.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Task'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/tasks/{taskId}/result:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/TaskId'
+    post:
+      operationId: reportTaskResult
+      tags: [operations]
+      summary: Report a task result
+      description: |
+        Idempotent per (task, attempt). A late result can never overwrite a terminal state,
+        and an uncertain outcome is recorded as `unknown` rather than `failed`.
+      security:
+        - agentSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/TaskResultReport'
+      responses:
+        '200':
+          description: Result recorded.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Task'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/collection-policies:
+    get:
+      operationId: listCollectionPolicies
+      tags: [telemetry]
+      summary: List collection policies
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - name: scope
+          in: query
+          required: false
+          schema:
+            $ref: './components/telemetry.yaml#/schemas/CollectionPolicyScope'
+      responses:
+        '200':
+          description: One page of policies.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CollectionPolicyList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: createCollectionPolicy
+      tags: [telemetry]
+      summary: Create a collection policy
+      description: Creating or editing a policy produces a new immutable revision and bumps `revision`.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CollectionPolicyCreate'
+      responses:
+        '201':
+          description: Policy created at revision 1.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/telemetry.yaml#/schemas/CollectionPolicy'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/collection-policies/{policyId}:
+    parameters:
+      - name: policyId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getCollectionPolicy
+      tags: [telemetry]
+      summary: Read one collection policy
+      responses:
+        '200':
+          description: The policy.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/telemetry.yaml#/schemas/CollectionPolicy'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    put:
+      operationId: reviseCollectionPolicy
+      tags: [telemetry]
+      summary: Create a new policy revision
+      description: |
+        Replaces the policy content and increments `revision`. The previous revision stays
+        readable in history and is never mutated in place.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CollectionPolicyCreate'
+      responses:
+        '200':
+          description: New policy revision.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/telemetry.yaml#/schemas/CollectionPolicy'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/collection-policy:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    get:
+      operationId: getEffectiveCollectionPolicy
+      tags: [telemetry]
+      summary: Read the effective policy for one node
+      description: |
+        Resolves node > group > global precedence server-side so the Agent never merges
+        policies locally and cannot diverge from server state.
+      responses:
+        '200':
+          description: Effective policy.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/telemetry.yaml#/schemas/EffectiveCollectionPolicy'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/events:
+    get:
+      operationId: listEvents
+      tags: [telemetry]
+      summary: List events
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - $ref: './components/common.yaml#/parameters/From'
+        - $ref: './components/common.yaml#/parameters/To'
+        - name: severity
+          in: query
+          required: false
+          schema:
+            type: array
+            maxItems: 4
+            items:
+              $ref: './components/telemetry.yaml#/schemas/Severity'
+          style: form
+          explode: true
+        - name: node_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/NodeId'
+      responses:
+        '200':
+          description: One page of events.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/tasks:
+    get:
+      operationId: listTasks
+      tags: [operations]
+      summary: List tasks
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - $ref: './components/common.yaml#/parameters/From'
+        - $ref: './components/common.yaml#/parameters/To'
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: array
+            maxItems: 12
+            items:
+              $ref: './components/operations.yaml#/schemas/TaskStatus'
+          style: form
+          explode: true
+        - name: node_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/NodeId'
+      responses:
+        '200':
+          description: One page of tasks.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: submitTask
+      tags: [operations]
+      summary: Submit an approved plan for execution
+      description: |
+        Binds an approved plan to its single execution task. A duplicate submission of the
+        same plan returns the original Task ID and status with `200` instead of creating a
+        second task. A mismatched fingerprint fails with `409 plan_fingerprint_mismatch`.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/TaskSubmission'
+      responses:
+        '201':
+          description: Task created.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Task'
+        '200':
+          description: Duplicate submission of the same plan; the original task is returned.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Task'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/tasks/{taskId}:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/TaskId'
+    get:
+      operationId: getTask
+      tags: [operations]
+      summary: Read one task
+      responses:
+        '200':
+          description: The task.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Task'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/tasks/{taskId}/cancel:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/TaskId'
+    post:
+      operationId: cancelTask
+      tags: [operations]
+      summary: Request task cancellation
+      description: |
+        Queued tasks cancel immediately; running tasks stop cooperatively at a safe
+        checkpoint and become `cancelled` only after the Agent confirms. A terminal task
+        fails with `409 task_not_cancellable`.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/TaskCancellation'
+      responses:
+        '202':
+          description: Cancellation accepted.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/TaskCancellationResult'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/plans:
+    post:
+      operationId: createPlan
+      tags: [operations]
+      summary: Create an immutable Dry Run plan
+      description: |
+        Runs a side-effect-free Dry Run, captures the impact snapshot and returns an
+        immutable plan with a fingerprint. Creating a plan never mutates a target.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlanCreate'
+      responses:
+        '201':
+          description: Plan created.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Plan'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/plans/{planId}:
+    parameters:
+      - name: planId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/PlanId'
+    get:
+      operationId: getPlan
+      tags: [operations]
+      summary: Read one plan
+      responses:
+        '200':
+          description: The plan.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Plan'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/plans/{planId}/approval:
+    parameters:
+      - name: planId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/PlanId'
+    post:
+      operationId: decidePlanApproval
+      tags: [operations]
+      summary: Approve or reject a plan
+      description: |
+        Decision requires fresh MFA step-up. Self-approval is allowed only for requesters
+        holding approval authority. A fingerprint mismatch fails with
+        `409 plan_fingerprint_mismatch`, and an expired approval window fails with
+        `409 approval_expired`.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/operations.yaml#/schemas/ApprovalDecision'
+      responses:
+        '200':
+          description: Approval decision recorded.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/operations.yaml#/schemas/Approval'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/audit-events:
+    get:
+      operationId: listAuditEvents
+      tags: [operations]
+      summary: List audit events
+      description: |
+        Read-only. Audit events are append-only and there is no update or delete operation
+        in the contract. Entries are filtered by the caller's resource scope.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - $ref: './components/common.yaml#/parameters/From'
+        - $ref: './components/common.yaml#/parameters/To'
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+            pattern: '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$'
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            $ref: './components/operations.yaml#/schemas/AuditOutcome'
+        - name: task_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/TaskId'
+      responses:
+        '200':
+          description: One page of audit events.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/exports:
+    get:
+      operationId: listExports
+      tags: [evidence]
+      summary: List evidence exports
+      description: |
+        Export metadata only. ZIP content, AES ZIP passphrases and sensitive file content are
+        never returned here, so an export can still be listed and audited after its ZIP was
+        cleaned up. Entries are filtered by the caller's resource scope.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - $ref: './components/common.yaml#/parameters/From'
+        - $ref: './components/common.yaml#/parameters/To'
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: array
+            maxItems: 9
+            items:
+              $ref: './components/evidence.yaml#/schemas/ExportStatus'
+          style: form
+          explode: true
+        - name: task_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/TaskId'
+        - name: legal_hold
+          in: query
+          required: false
+          description: Filter by Legal Hold state.
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: One page of export metadata.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/exports/{exportId}:
+    parameters:
+      - name: exportId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/ExportId'
+    get:
+      operationId: getExport
+      tags: [evidence]
+      summary: Read one export and its manifest
+      description: |
+        Returns export metadata together with the manifest of the package. The manifest is
+        immutable: a re-export creates a new Export ID rather than changing this record.
+      responses:
+        '200':
+          description: Export metadata and manifest.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/evidence.yaml#/schemas/Export'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/mcp/discover:
+    post:
+      operationId: discoverMcpServer
+      tags: [mcp]
+      summary: MCP 2026-07-28 capability discovery
+      description: |
+        Exposed for conformance testing and adapter development: the same exchange the MCP
+        endpoint performs for `server/discover`. It replaces the removed initialize handshake
+        and returns no session identifier, because the profile is stateless at the protocol
+        layer. Version negotiation is per request.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: './components/mcp.yaml#/parameters/McpMethodHeader'
+        - $ref: './components/mcp.yaml#/parameters/McpNameHeader'
+        - $ref: './components/mcp.yaml#/parameters/McpProtocolVersionHeader'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/mcp.yaml#/schemas/McpServerDiscoverRequest'
+      responses:
+        '200':
+          description: Negotiated revision, capabilities and transports.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpServerDiscoverResult'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/mcp/subscription-leases:
+    get:
+      operationId: listSubscriptionLeases
+      tags: [mcp]
+      summary: List application subscription leases
+      description: |
+        Lists active and recently closed leases for the caller's Agents. A lease bounds one
+        `subscriptions/listen` stream; it is application state, not a protocol session.
+      parameters:
+        - $ref: './components/mcp.yaml#/parameters/McpProtocolVersionHeader'
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - name: agent_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/AgentIdentityId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: './components/mcp.yaml#/schemas/SubscriptionLeaseStatus'
+      responses:
+        '200':
+          description: One page of subscription leases.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionLeaseList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: fleetops_session
+      description: |
+        Browser session cookie. HttpOnly, Secure and SameSite=Lax. Server-side
+        authorization is rechecked on every request; the cookie alone grants nothing.
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Short-lived opaque access token for CLI and MCP adapters. Tokens are stored only as
+        hashes and resolved online, so revocation takes effect immediately. Static bearer
+        tokens have a configured expiry, rotation and immediate revocation.
+    agentSignature:
+      type: http
+      scheme: signature
+      description: |
+        Agent request signature using the device ML-DSA-65 key, bound to method, path,
+        body digest, timestamp and nonce. TLS is a separate control: a valid TLS
+        connection alone never authorizes a node operation.
+    bootstrapToken:
+      type: http
+      scheme: bearer
+      description: |
+        One-time bootstrap token that authenticates only the enrollment endpoint. It is
+        single-use and expires; it grants no other capability.
+  schemas:
+    NodeList:
+      type: object
+      description: Cursor-paginated node list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/inventory.yaml#/schemas/Node'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    NodeCreate:
+      type: object
+      description: Node creation payload. Status is never accepted from the client.
+      required: [display_name]
+      additionalProperties: false
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        hostname:
+          type: string
+          maxLength: 253
+        node_group_id:
+          $ref: './components/common.yaml#/schemas/NodeGroupId'
+        tags:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+
+    NodeUpdate:
+      type: object
+      description: |
+        Metadata-only node update. `status` is intentionally absent so an arbitrary state
+        can never be written through a PATCH.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        node_group_id:
+          type: [string, 'null']
+          format: uuid
+          description: Explicit `null` removes the group assignment.
+        tags:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        collection_policy_id:
+          type: [string, 'null']
+          format: uuid
+
+    NodeTransitionRequest:
+      type: object
+      description: |
+        Requests a lifecycle transition by trigger name. The service maps the trigger to the
+        single permitted target state for the current state; clients never submit a target
+        state, so an arbitrary status write is impossible.
+      required: [trigger]
+      additionalProperties: false
+      properties:
+        trigger:
+          type: string
+          description: |
+            Lifecycle trigger. Each trigger resolves to exactly one target state for the
+            current state, so callers never choose a target state directly.
+          enum:
+            - enrollment_completed
+            - registration_cancelled
+            - health_degraded
+            - health_recovered
+            - heartbeat_missed
+            - heartbeat_received
+            - heartbeat_received_degraded
+            - operator_disabled
+            - operator_enabled
+            - retired
+        reason:
+          type: string
+          maxLength: 512
+
+    NodeGroupList:
+      type: object
+      description: Cursor-paginated node group list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/inventory.yaml#/schemas/NodeGroup'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    NodeGroupCreate:
+      type: object
+      description: Node group creation payload.
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        description:
+          type: string
+          maxLength: 512
+        parent_group_id:
+          $ref: './components/common.yaml#/schemas/NodeGroupId'
+
+    AgentIdentityList:
+      type: object
+      description: Cursor-paginated agent identity list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/identity.yaml#/schemas/AgentIdentity'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    AgentCapabilityList:
+      type: object
+      description: Agent capability grants plus the effective scope after the user ceiling applies.
+      required: [agent_id, capabilities, effective_scope]
+      properties:
+        agent_id:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+        capabilities:
+          type: array
+          maxItems: 128
+          items:
+            $ref: './components/identity.yaml#/schemas/AgentCapability'
+        effective_scope:
+          type: array
+          maxItems: 64
+          items:
+            $ref: './components/common.yaml#/schemas/ResourceScope'
+
+    AgentRevocationRequest:
+      type: object
+      description: Revocation payload. The reason is a stable code plus optional note.
+      required: [reason_code]
+      additionalProperties: false
+      properties:
+        reason_code:
+          type: string
+          maxLength: 64
+        reason_note:
+          type: string
+          maxLength: 512
+
+    EnrollmentCreate:
+      type: object
+      description: Enrollment issuance payload.
+      required: [node_id, expires_in_seconds]
+      additionalProperties: false
+      properties:
+        node_id:
+          $ref: './components/common.yaml#/schemas/NodeId'
+        expires_in_seconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          default: 900
+        note:
+          type: string
+          maxLength: 256
+
+    InventoryAck:
+      type: object
+      description: Durable inventory acknowledgement.
+      required: [batch_id, accepted, server_time]
+      properties:
+        batch_id:
+          $ref: './components/common.yaml#/schemas/BatchId'
+        accepted:
+          type: boolean
+        duplicate:
+          type: boolean
+          default: false
+        server_time:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+
+    CollectionPolicyList:
+      type: object
+      description: Cursor-paginated collection policy list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/telemetry.yaml#/schemas/CollectionPolicy'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    CollectionPolicyCreate:
+      type: object
+      description: Policy content. Revision fields are server-assigned and never client-supplied.
+      required: [name, scope, categories, sampling, upload]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        scope:
+          $ref: './components/telemetry.yaml#/schemas/CollectionPolicyScope'
+        scope_id:
+          type: string
+          format: uuid
+        categories:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            $ref: './components/telemetry.yaml#/schemas/MetricCategory'
+        sampling:
+          $ref: './components/telemetry.yaml#/schemas/SamplingPolicy'
+        upload:
+          $ref: './components/telemetry.yaml#/schemas/UploadPolicy'
+        anomaly_detection:
+          $ref: './components/telemetry.yaml#/schemas/AnomalyPolicy'
+
+    EventList:
+      type: object
+      description: Cursor-paginated event list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/telemetry.yaml#/schemas/Event'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    TaskList:
+      type: object
+      description: Cursor-paginated task list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/operations.yaml#/schemas/Task'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    PlanCreate:
+      type: object
+      description: |
+        Dry Run request. The client proposes a fixed typed operation with structured
+        parameters; the service validates, simulates and captures impact. Arbitrary
+        commands, argv arrays or filesystem paths are impossible by contract.
+      required: [task_type, targets, steps]
+      additionalProperties: false
+      properties:
+        task_type:
+          type: string
+          maxLength: 128
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: './components/common.yaml#/schemas/ResourceScope'
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/PlanStepRequest'
+        parameters:
+          type: object
+          description: |
+            Structured operation parameters validated against the operation schema. Values
+            are hashed into the plan; secret values are never persisted in the plan.
+          additionalProperties: true
+
+    PlanStepRequest:
+      type: object
+      description: Declarative step request for Dry Run.
+      required: [step_id, operation]
+      additionalProperties: false
+      properties:
+        step_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[a-z0-9][a-z0-9_.-]*$'
+        operation:
+          type: string
+          maxLength: 128
+        depends_on:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 64
+        failure_policy:
+          $ref: './components/operations.yaml#/schemas/TaskStepFailurePolicy'
+        parameters:
+          type: object
+          additionalProperties: true
+
+    AuditEventList:
+      type: object
+      description: Cursor-paginated audit event list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/operations.yaml#/schemas/AuditEvent'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    ExportList:
+      type: object
+      description: Cursor-paginated evidence export list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/evidence.yaml#/schemas/Export'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    SubscriptionLeaseList:
+      type: object
+      description: Cursor-paginated application subscription lease list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/mcp.yaml#/schemas/SubscriptionLease'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'

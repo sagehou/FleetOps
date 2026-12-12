@@ -1,0 +1,559 @@
+# Shared identifiers, time, pagination, error model, principals and HTTP conventions.
+# Fragment file: every top-level key is addressed by $ref from fleetops.v1.yaml.
+# Issue #3 owns this file. Downstream Issues consume the generated contracts.
+
+schemas:
+  NodeId:
+    type: string
+    format: uuid
+    description: Stable Node UUID. Never reused after retirement.
+
+  NodeGroupId:
+    type: string
+    format: uuid
+    description: Stable Node Group UUID.
+
+  AgentIdentityId:
+    type: string
+    format: uuid
+    description: Stable Agent identity UUID. One identity per enrolled device.
+
+  EnrollmentId:
+    type: string
+    format: uuid
+    description: One-time enrollment (bootstrap) record UUID.
+
+  UserId:
+    type: string
+    format: uuid
+    description: Human user UUID.
+
+  ResourceId:
+    type: string
+    format: uuid
+    description: Stable Resource UUID used by the typed Resource Graph.
+
+  TaskId:
+    type: string
+    format: uuid
+    description: Durable Task UUID. Stable across retries and restarts.
+
+  PlanId:
+    type: string
+    format: uuid
+    description: Immutable Plan UUID. A Plan is single-execution.
+
+  ApprovalId:
+    type: string
+    format: uuid
+    description: Approval record UUID.
+
+  EventId:
+    type: string
+    format: uuid
+    description: Event UUID.
+
+  AuditEventId:
+    type: string
+    format: uuid
+    description: Audit event UUID. Audit events are append-only.
+
+  ExportId:
+    type: string
+    format: uuid
+    description: |
+      Immutable evidence Export UUID, assigned once at creation and never reused or
+      renumbered. Re-exporting the same scope produces a new Export ID; the earlier snapshot
+      is never overwritten. Consumers must treat this identifier as the only stable reference
+      to an evidence package.
+
+  RequestId:
+    type: string
+    minLength: 8
+    maxLength: 128
+    pattern: '^[A-Za-z0-9_.:-]+$'
+    description: |
+      Correlation identifier for one client request. Echoed in the `X-Request-Id`
+      response header and in the Problem `request_id` field.
+
+  BatchId:
+    type: string
+    format: uuid
+    description: Client-generated batch UUID used for at-least-once deduplication.
+
+  Timestamp:
+    type: string
+    format: date-time
+    pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$'
+    description: |
+      UTC instant in RFC 3339 form with a mandatory `Z` suffix. Local offsets are
+      rejected with `validation_failed`; source-local time and timezone are carried
+      in separate provenance fields, never by changing the stored instant.
+
+  SourceTime:
+    type: object
+    description: |
+      Source-local time and timezone preserved next to the UTC instant. This is
+      provenance only: it never overrides `Timestamp` and never becomes the stored value.
+    properties:
+      local:
+        type: string
+        maxLength: 64
+        description: Source-local rendering such as `2026-12-12 09:30:00 +08:00`.
+      timezone:
+        type: string
+        maxLength: 64
+        description: IANA identifier reported by the source, when it reported one.
+      offset_seconds:
+        type: integer
+        minimum: -86400
+        maximum: 86400
+
+  Cursor:
+    type: string
+    minLength: 1
+    maxLength: 512
+    pattern: '^[A-Za-z0-9_.:+-]+$'
+    description: |
+      Opaque cursor returned by the previous page. Clients must not parse it.
+      An unknown, expired or tampered cursor is rejected with `validation_failed`.
+
+  Limit:
+    type: integer
+    minimum: 1
+    maximum: 200
+    default: 50
+    description: Maximum number of items to return in one page.
+
+  SortOrder:
+    type: string
+    enum: [asc, desc]
+    default: desc
+    description: Sort direction applied to the documented default sort key.
+
+  PageInfo:
+    type: object
+    description: Cursor pagination metadata shared by every list response.
+    required: [has_more, limit]
+    properties:
+      next_cursor:
+        $ref: '#/schemas/Cursor'
+      has_more:
+        type: boolean
+        description: True when another page is available.
+      limit:
+        $ref: '#/schemas/Limit'
+
+  ErrorCode:
+    type: string
+    description: |
+      Stable machine-readable error code. Never localized and never renamed inside
+      API v1. Clients localize from this code; `Problem.detail` is a safe English
+      message and must not be shown verbatim when a localized catalog entry exists.
+    enum:
+      - validation_failed
+      - unauthenticated
+      - permission_denied
+      - not_found
+      - conflict
+      - idempotency_conflict
+      - idempotency_key_required
+      - rate_limited
+      - payload_too_large
+      - unsupported_media_type
+      - version_unsupported
+      - state_transition_rejected
+      - approval_required
+      - approval_expired
+      - plan_fingerprint_mismatch
+      - plan_not_executable
+      - task_not_cancellable
+      - task_unknown_outcome
+      - precondition_failed
+      - dependency_unavailable
+      - internal_error
+    x-fleetops-extensible: true
+
+  InvalidParam:
+    type: object
+    description: One rejected request field or query parameter.
+    required: [name, code]
+    properties:
+      name:
+        type: string
+        description: Stable field path such as `preferred_locale` or `timezone`.
+      code:
+        type: string
+        enum:
+          - missing
+          - invalid_format
+          - out_of_range
+          - unsupported_value
+          - duplicate
+          - immutable
+          - unknown_field
+      expected:
+        type: string
+        description: Machine-stable expectation hint such as `auto|BCP-47` or `IANA timezone`.
+
+  Problem:
+    type: object
+    description: |
+      RFC 9457 problem details extended with the FleetOps stable error model.
+      Every non-2xx response uses `application/problem+json` and this schema.
+    required: [type, title, status, code, request_id]
+    properties:
+      type:
+        type: string
+        format: uri-reference
+        description: Stable problem type URI, for example `/problems/validation_failed`.
+      title:
+        type: string
+        description: Short stable English summary of the problem class.
+      status:
+        type: integer
+        minimum: 400
+        maximum: 599
+      detail:
+        type: string
+        description: Safe English message for operators. Not localized and never contains secrets.
+      instance:
+        type: string
+        description: Request path that produced the problem.
+      code:
+        $ref: '#/schemas/ErrorCode'
+      request_id:
+        $ref: '#/schemas/RequestId'
+      retryable:
+        type: boolean
+        default: false
+        description: True only when a plain retry of the same request is safe.
+      retry_after_seconds:
+        type: integer
+        minimum: 0
+        maximum: 86400
+        description: Recommended delay before retry when `retryable` is true.
+      task_id:
+        $ref: '#/schemas/TaskId'
+      invalid_params:
+        type: array
+        maxItems: 100
+        description: Field-level validation failures for `validation_failed` responses.
+        items:
+          $ref: '#/schemas/InvalidParam'
+      recovery:
+        type: string
+        description: Stable machine-readable recovery hint, never a localized sentence.
+        enum:
+          - retry_later
+          - reauthenticate
+          - request_permission
+          - fix_request
+          - refresh_cursor
+          - wait_for_approval
+          - resolve_unknown_task
+          - contact_owner
+          - none
+
+  PrincipalKind:
+    type: string
+    enum: [user, agent, service]
+    description: Kind of authenticated principal behind a request.
+
+  Principal:
+    type: object
+    description: Authenticated actor recorded in audit and task metadata.
+    required: [kind, id]
+    properties:
+      kind:
+        $ref: '#/schemas/PrincipalKind'
+      id:
+        type: string
+        format: uuid
+      display_name:
+        type: string
+        description: Human-readable label for UI rendering only. Never used for authorization.
+
+  ScopeType:
+    type: string
+    description: Kind of resource scope used for authorization filtering.
+    enum: [instance, node_group, node, resource]
+    x-fleetops-extensible: true
+
+  ResourceScope:
+    type: object
+    description: |
+      One authorization scope. Scope checks are enforced on every read and write,
+      not only on list endpoints.
+    required: [scope_type]
+    properties:
+      scope_type:
+        $ref: '#/schemas/ScopeType'
+      scope_id:
+        type: string
+        format: uuid
+        description: Required for node_group, node and resource scopes; omitted for instance.
+
+  Sensitivity:
+    type: string
+    description: |
+      Data classification used by audit, evidence and MCP filtering. `secret` values
+      are never persisted, logged or exported in plaintext.
+    enum: [public, internal, sensitive, secret]
+    x-fleetops-extensible: true
+
+  RedactionProfile:
+    type: string
+    description: |
+      Evidence redaction profile. `standard` hides credentials only; `privacy`
+      additionally hides IPs, domains and usernames; `strict` additionally hides
+      hostnames, business identifiers and sensitive paths. Known passwords, tokens
+      and private keys are always hidden in every profile.
+    enum: [standard, privacy, strict]
+
+parameters:
+  Limit:
+    name: limit
+    in: query
+    required: false
+    description: Maximum page size.
+    schema:
+      $ref: '#/schemas/Limit'
+
+  Cursor:
+    name: cursor
+    in: query
+    required: false
+    description: Opaque cursor returned by the previous page.
+    schema:
+      $ref: '#/schemas/Cursor'
+
+  SortOrder:
+    name: order
+    in: query
+    required: false
+    description: Sort direction for the endpoint's documented sort key.
+    schema:
+      $ref: '#/schemas/SortOrder'
+
+  RequestId:
+    name: X-Request-Id
+    in: header
+    required: false
+    description: |
+      Optional client-supplied correlation ID. When omitted the server generates one.
+      Rejected with `validation_failed` when the value is malformed.
+    schema:
+      $ref: '#/schemas/RequestId'
+
+  IdempotencyKey:
+    name: Idempotency-Key
+    in: header
+    required: true
+    description: |
+      Client-generated key that makes this create request replay-safe. The server
+      stores the key with a hash of the request body and the original response.
+      A replay with the same key and body returns the stored response with
+      `Idempotency-Replayed: true`. The same key with a different body fails with
+      `409 idempotency_conflict`.
+    schema:
+      type: string
+      minLength: 8
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_.:-]+$'
+
+  IfNoneMatch:
+    name: If-None-Match
+    in: header
+    required: false
+    description: ETag of the previously accepted configuration revision.
+    schema:
+      type: string
+      maxLength: 128
+
+  From:
+    name: from
+    in: query
+    required: false
+    description: Inclusive lower time bound.
+    schema:
+      $ref: '#/schemas/Timestamp'
+
+  To:
+    name: to
+    in: query
+    required: false
+    description: Exclusive upper time bound.
+    schema:
+      $ref: '#/schemas/Timestamp'
+
+headers:
+  XRequestId:
+    description: Correlation ID assigned to this request.
+    required: true
+    schema:
+      $ref: '#/schemas/RequestId'
+
+  IdempotencyReplayed:
+    description: True when the response was served from an idempotency record.
+    required: false
+    schema:
+      type: boolean
+
+  RateLimitLimit:
+    description: Request quota for the current window.
+    required: false
+    schema:
+      type: integer
+      minimum: 0
+
+  RateLimitRemaining:
+    description: Remaining requests in the current window.
+    required: false
+    schema:
+      type: integer
+      minimum: 0
+
+  RateLimitReset:
+    description: Seconds until the current window resets.
+    required: false
+    schema:
+      type: integer
+      minimum: 0
+
+  RetryAfter:
+    description: Seconds to wait before retrying.
+    required: false
+    schema:
+      type: integer
+      minimum: 0
+
+  Deprecation:
+    description: RFC 9745 deprecation marker for a deprecated operation.
+    required: false
+    schema:
+      type: string
+
+  Sunset:
+    description: RFC 8594 sunset time for a deprecated operation.
+    required: false
+    schema:
+      $ref: '#/schemas/Timestamp'
+
+  ETag:
+    description: Opaque configuration revision validator.
+    required: true
+    schema:
+      type: string
+      maxLength: 128
+
+responses:
+  BadRequest:
+    description: Malformed request that could not be parsed.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  Unauthorized:
+    description: Missing, expired or invalid credential.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  Forbidden:
+    description: Authenticated principal lacks the required permission or scope.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  NotFound:
+    description: Target does not exist or is not visible to the caller.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  Conflict:
+    description: Request conflicts with current state, including idempotency conflicts.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  ValidationFailed:
+    description: Syntactically valid request rejected by contract validation.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  PayloadTooLarge:
+    description: Request body or batch exceeds the documented limit.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  TooManyRequests:
+    description: Rate limit or quota exhausted.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+      Retry-After:
+        $ref: '#/headers/RetryAfter'
+      RateLimit-Limit:
+        $ref: '#/headers/RateLimitLimit'
+      RateLimit-Remaining:
+        $ref: '#/headers/RateLimitRemaining'
+      RateLimit-Reset:
+        $ref: '#/headers/RateLimitReset'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  InternalError:
+    description: Unexpected server failure. Never contains secrets or stack traces.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
+
+  ServiceUnavailable:
+    description: Dependency or overload condition prevents servicing the request.
+    headers:
+      X-Request-Id:
+        $ref: '#/headers/XRequestId'
+      Retry-After:
+        $ref: '#/headers/RetryAfter'
+    content:
+      application/problem+json:
+        schema:
+          $ref: '#/schemas/Problem'
