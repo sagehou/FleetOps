@@ -95,7 +95,7 @@ func TestOpenIsIdempotentAndMigratesForward(t *testing.T) {
 	}
 
 	store := state.NewRevisionStore(first)
-	stored := state.StoredRevision{
+	stored := config.StoredRevision{
 		Revision:              4,
 		ETag:                  `"rev-4"`,
 		AcceptedAt:            testNow,
@@ -154,7 +154,7 @@ func TestSaveRevisionReplacesTheSingletonRow(t *testing.T) {
 	db := openTestDB(t)
 	store := state.NewRevisionStore(db)
 
-	base := state.StoredRevision{
+	base := config.StoredRevision{
 		Revision:              1,
 		AcceptedAt:            testNow,
 		HeartbeatIntervalSec:  300,
