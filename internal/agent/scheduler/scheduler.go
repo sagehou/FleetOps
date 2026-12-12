@@ -451,14 +451,16 @@ func jitter(d time.Duration, fraction float64, randFloat func() float64) time.Du
 	return result
 }
 
-// nextBackoff doubles the delay, capped at max.
-func nextBackoff(current, max time.Duration) time.Duration {
+// nextBackoff doubles the delay, capped at ceiling.
+//
+// The cap is named ceiling rather than max so the code does not shadow the builtin.
+func nextBackoff(current, ceiling time.Duration) time.Duration {
 	if current <= 0 {
 		return DefaultBackoffBase
 	}
 	next := current * 2
-	if next > max {
-		return max
+	if next > ceiling {
+		return ceiling
 	}
 	return next
 }

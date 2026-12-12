@@ -124,7 +124,11 @@ type FakeFilesystem struct {
 }
 
 // Stat implements Filesystem.
-func (f *FakeFilesystem) Stat(_ context.Context, root, path string) (FileStat, error) {
+//
+// root is intentionally accepted and ignored: the fake keys its map by absolute path,
+// so the real adapter's root-escape rules are exercised by that adapter's own tests
+// rather than by a stand-in.
+func (f *FakeFilesystem) Stat(_ context.Context, _ string, path string) (FileStat, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Stats++

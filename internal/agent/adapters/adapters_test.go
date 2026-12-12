@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"context"
+	"errors"
 	"go/parser"
 	"go/token"
 	"os"
@@ -333,7 +334,7 @@ func TestErrorSentinelsAreDistinct(t *testing.T) {
 			if index == second {
 				continue
 			}
-			if first == other {
+			if errors.Is(first, other) {
 				t.Errorf("sentinels %d and %d are identical", index, second)
 			}
 		}

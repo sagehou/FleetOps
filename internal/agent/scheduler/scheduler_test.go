@@ -73,6 +73,9 @@ func (c *counter) count() int {
 	return c.runs
 }
 
+// waitBudget bounds every polling wait in these tests.
+const waitBudget = 2 * time.Second
+
 // noJitter returns a fixed sample, so a cadence assertion is exact.
 func noJitter() float64 { return 0.5 }
 
@@ -166,7 +169,7 @@ func TestLoopsRunOnIndependentCadences(t *testing.T) {
 	// collection exactly once. A shared ticker would force the collection cadence on
 	// the heartbeat or delay it behind a slow collection.
 	clock.Advance(10 * time.Minute)
-	waitFor(t, 2*time.Second, func() bool {
+	waitFor(t, func() bool {
 		return heartbeat.count() >= 5 && collection.count() >= 1
 	})
 
@@ -215,7 +218,7 @@ func TestCadenceChangeTakesEffectWithoutRestart(t *testing.T) {
 	runner.NotifyConfigChanged()
 
 	clock.Advance(30 * time.Second)
-	waitFor(t, 2*time.Second, func() bool { return heartbeat.count() >= 1 })
+	waitFor(t, func() bool { return heartbeat.count() >= 1 })
 }
 
 func TestFailingLoopBacksOffWithoutBlockingOthers(t *testing.T) {
@@ -260,13 +263,13 @@ func TestFailingLoopBacksOffWithoutBlockingOthers(t *testing.T) {
 	t.Cleanup(func() { _ = runner.Stop() })
 
 	clock.Advance(10 * time.Second)
-	waitFor(t, 2*time.Second, func() bool { return failing.count() >= 1 && healthy.count() >= 1 })
+	waitFor(t, func() bool { return failing.count() >= 1 && healthy.count() >= 1 })
 
 	// A failing upload must not stop the heartbeat: that is the whole reason the loops
 	// are independent.
 	before := healthy.count()
 	clock.Advance(20 * time.Second)
-	waitFor(t, 2*time.Second, func() bool { return healthy.count() > before })
+	waitFor(t, func() bool { return healthy.count() > before })
 
 	failedMu.Lock()
 	defer failedMu.Unlock()
@@ -317,7 +320,7 @@ func TestRunIsBoundedByTimeout(t *testing.T) {
 	t.Cleanup(func() { _ = runner.Stop() })
 
 	clock.Advance(10 * time.Second)
-	waitFor(t, 2*time.Second, func() bool {
+	waitFor(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return cancelled >= 1
@@ -355,7 +358,7 @@ func TestStopWaitsForRunningLoops(t *testing.T) {
 	}
 
 	clock.Advance(10 * time.Second)
-	waitFor(t, 2*time.Second, func() bool { return len(entered) > 0 })
+	waitFor(t, func() bool { return len(entered) > 0 })
 
 	// Stop must not return until the loop has actually exited: a flush after Stop
 	// relies on that guarantee.
@@ -452,7 +455,7 @@ func TestHealthReportsPerLoopAccounting(t *testing.T) {
 	t.Cleanup(func() { _ = runner.Stop() })
 
 	clock.Advance(10 * time.Second)
-	waitFor(t, 2*time.Second, func() bool {
+	waitFor(t, func() bool {
 		for _, health := range runner.Health() {
 			if health.Runs > 0 {
 				return true
@@ -511,7 +514,7 @@ func TestRunnerSurvivesCancelledParentContext(t *testing.T) {
 	}
 
 	clock.Advance(10 * time.Second)
-	waitFor(t, 2*time.Second, func() bool { return job.count() >= 1 })
+	waitFor(t, func() bool { return job.count() >= 1 })
 
 	cancel()
 	// Stop after the parent context is already cancelled must still return promptly.
@@ -531,10 +534,12 @@ func TestRunnerSurvivesCancelledParentContext(t *testing.T) {
 //
 // The scheduler releases waiters from a fake clock on a background goroutine, so a
 // short poll is the deterministic way to observe the effect without depending on
-// goroutine scheduling order.
-func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
+// goroutine scheduling order. The budget is a constant because every call site needs
+// the same bound: a longer wait would only hide a scheduler that never fires.
+func waitFor(t *testing.T, condition func() bool) {
 	t.Helper()
 
+	timeout := waitBudget
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if condition() {

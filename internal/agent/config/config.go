@@ -413,8 +413,7 @@ func hours(count int64) time.Duration {
 	return time.Duration(count) * time.Hour
 }
 
-// Scheduler loop names. They are stable identifiers used in logs, health output
-// and tests, and are never localized.
+// LoopHeartbeat is the independent heartbeat loop name.
 const LoopHeartbeat = "heartbeat"
 
 // LoopCollection is the independent resource sampling loop.

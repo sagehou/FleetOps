@@ -143,17 +143,22 @@ func NewStore(ctx context.Context, persister Persister, now time.Time) (*Store, 
 	}
 
 	stored, err := persister.LoadRevision(ctx)
-	switch {
-	case errors.Is(err, ErrNoRevision):
+	if errors.Is(err, ErrNoRevision) {
+		// No revision has ever been accepted: the documented defaults apply and the
+		// Agent can start offline. This is a normal first start, not a failure.
 		return store, nil
-	case err != nil:
+	}
+	if err != nil {
+		// A load failure is recorded in LastError and the defaults stay active.
+		// Returning the error would refuse to start over a problem the Agent cannot
+		// repair locally, turning one bad row into an outage it cannot recover from.
 		store.lastError = fmt.Errorf("load accepted configuration revision: %w", err)
 		return store, nil
 	}
 
 	revision := stored.ToRevision()
-	if err := revision.Validate(); err != nil {
-		store.lastError = err
+	if validateErr := revision.Validate(); validateErr != nil {
+		store.lastError = validateErr
 		return store, nil
 	}
 	store.active = revision
