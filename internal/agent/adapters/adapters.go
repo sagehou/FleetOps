@@ -1,0 +1,291 @@
+// Package adapters defines the typed host-capability interfaces the Agent's
+// collectors consume.
+//
+// The point of this package is testability and least privilege, not abstraction
+// for its own sake. Issue #5 requires that no test needs a real host, so every
+// capability is an interface with a fake implementation in this package. Issues
+// #17 (Docker/Compose discovery), #18 (systemd inventory) and #19 (bounded log
+// query) implement the concrete adapters against these interfaces; they do not
+// invent a parallel shape.
+//
+// Two rules are structural:
+//
+//  1. There is no shell interface. No method takes a command string, an argv
+//     slice, or a path that is executed. A capability is a named, typed operation,
+//     which is why "the Agent has no arbitrary shell entry point" is a property of
+//     the type system here rather than a review checklist item.
+//  2. Untrusted output stays untrusted data. A log line, a container label or a
+//     systemd description is returned as data with provenance. Nothing in this
+//     package parses host output into an instruction, a permission or a policy.
+package adapters
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Error kinds a capability reports.
+//
+// They are stable machine values, never localized, and they exist because the
+// difference between them changes what the Agent must do: an unavailable
+// capability is a fact to report, a permission denial is a misconfiguration to
+// surface, and a failed query is a retryable transient condition.
+var (
+	// ErrCapabilityUnavailable reports that the host does not provide the
+	// capability at all, for example a container without systemd.
+	ErrCapabilityUnavailable = errors.New("capability is not available on this host")
+	// ErrPermissionDenied reports that the capability exists but the Agent's
+	// unprivileged account may not use it.
+	ErrPermissionDenied = errors.New("permission denied for capability")
+	// ErrQueryFailed reports that the capability exists but the query failed.
+	ErrQueryFailed = errors.New("capability query failed")
+	// ErrUnsupportedVersion reports an incompatible upstream version, for example
+	// a Docker Engine API too old for the requested call.
+	ErrUnsupportedVersion = errors.New("capability version is not supported")
+	// ErrDenied reports a request that the Agent refuses by policy before any host
+	// access happens, for example a path outside the registered allowlist.
+	ErrDenied = errors.New("request denied by agent policy")
+)
+
+// Provenance records where a piece of collected data came from.
+//
+// Source time is preserved separately from the collection instant, because the
+// two answer different questions and merging them destroys evidence. A host clock
+// can be wrong; the collection instant comes from the Agent's own clock.
+type Provenance struct {
+	// Source is a stable machine identifier of the producer, for example
+	// "docker", "systemd" or "procfs". It is never a localized label.
+	Source string
+	// CollectedAt is when the Agent read the data.
+	CollectedAt time.Time
+	// SourceTime is the producer's own timestamp when it provides one.
+	SourceTime time.Time
+	// ClockSyncState reports the host clock trust state when it is known.
+	ClockSyncState ClockSyncState
+}
+
+// ClockSyncState reports host clock trust without silently promoting it.
+type ClockSyncState string
+
+// Clock sync states. An unknown host clock is reported as unknown, never as
+// synchronised.
+const (
+	// ClockSyncUnknown means the Agent could not determine the host clock state.
+	ClockSyncUnknown ClockSyncState = "unknown"
+	// ClockSyncSynchronized means the host clock is synchronised.
+	ClockSyncSynchronized ClockSyncState = "synchronized"
+	// ClockSyncUnsynchronized means the host clock is known to be wrong.
+	ClockSyncUnsynchronized ClockSyncState = "unsynchronized"
+)
+
+// OSInfo is the operating-system identity of the node.
+type OSInfo struct {
+	Provenance Provenance
+	Name       string
+	Version    string
+	Kernel     string
+	Arch       string
+	// Virtualization is a stable machine value, for example "kvm" or "none".
+	Virtualization string
+	// UptimeSeconds is the reported uptime, or zero when unknown.
+	UptimeSeconds int64
+}
+
+// OSHost reads static host identity.
+//
+// Issue #10 consumes it for inventory. It exposes no way to change host
+// configuration.
+type OSHost interface {
+	Info(ctx context.Context) (OSInfo, error)
+}
+
+// ContainerState is one container as observed, never modified.
+type ContainerState struct {
+	// ID is the runtime's stable container identifier.
+	ID string
+	// Name is the runtime display name.
+	Name string
+	// Image is the image reference as recorded by the runtime.
+	Image string
+	// ImageDigest is the resolved image digest, or empty when unknown.
+	ImageDigest string
+	// Status is the runtime's coarse state, for example "running".
+	Status string
+	// Health is the health-check state, or empty when the container has none.
+	Health string
+	// ComposeProject is the Compose project label, or empty.
+	ComposeProject string
+	// ComposeService is the Compose service label, or empty.
+	ComposeService string
+	// Ports lists published port mappings as "host:container/proto" strings.
+	Ports []string
+}
+
+// DockerRuntime observes Docker Engine state.
+//
+// The interface is read-only by construction: there is deliberately no Start,
+// Stop, Restart or Exec method, because container lifecycle is a controlled
+// operation that goes through the plan/approval pipeline (#21), never a collector.
+// Issue #17 implements it; the collector in #10 consumes it.
+type DockerRuntime interface {
+	// Version reports the Engine API version the adapter negotiated.
+	Version(ctx context.Context) (string, error)
+	// ListContainers returns the observed containers.
+	ListContainers(ctx context.Context) ([]ContainerState, error)
+}
+
+// UnitState is one systemd unit as observed, never modified.
+type UnitState struct {
+	// Name is the unit name, for example "nginx.service".
+	Name string
+	// Kind is a stable machine value: "service" or "timer".
+	Kind string
+	// ActiveState is the systemd ActiveState, for example "active".
+	ActiveState string
+	// SubState is the systemd SubState, for example "running".
+	SubState string
+	// LoadState is the systemd LoadState, for example "loaded".
+	LoadState string
+	// UnitFileState is the enablement state, for example "enabled".
+	UnitFileState string
+	// LastTrigger is the last activation instant, when the unit reports one.
+	LastTrigger time.Time
+	// NextTrigger is the next scheduled activation, when the unit reports one.
+	NextTrigger time.Time
+}
+
+// SystemdUnits observes systemd units.
+//
+// Read-only by construction: there is no Start, Stop or Restart, and no method
+// accepts arbitrary unit text. Issue #18 implements it. A caller must supply the
+// pattern scope, so a scan is bounded by registration rather than by whatever
+// happens to be on the host.
+type SystemdUnits interface {
+	// ListUnits returns units matching the registered scope patterns.
+	ListUnits(ctx context.Context, scope UnitScope) ([]UnitState, error)
+}
+
+// UnitScope bounds a systemd query.
+//
+// A scope is required for every call. An unbounded "list every unit" request is
+// not expressible, which keeps collection cost and data exposure predictable.
+type UnitScope struct {
+	// Patterns are unit name globs from the registration, for example
+	// "nginx.*". The adapter treats them as patterns, never as shell text.
+	Patterns []string
+	// Limit caps the number of returned units.
+	Limit int
+}
+
+// Package is one installed package as observed.
+type Package struct {
+	// Name is the package name.
+	Name string
+	// Version is the installed version string.
+	Version string
+	// Architecture is the package architecture, or empty when unknown.
+	Architecture string
+}
+
+// PackageManager observes installed packages.
+//
+// Read-only by construction: there is no Install or Upgrade, because a package
+// change is an approved operation (#24/#26), not a collection step.
+type PackageManager interface {
+	// ListInstalled returns installed packages. It is bounded by limit.
+	ListInstalled(ctx context.Context, limit int) ([]Package, error)
+}
+
+// FileKind classifies a file without reading its contents.
+type FileKind string
+
+// File kinds the filesystem adapter can report.
+const (
+	// FileKindRegular is a regular file.
+	FileKindRegular FileKind = "regular"
+	// FileKindDirectory is a directory.
+	FileKindDirectory FileKind = "directory"
+	// FileKindSymlink is a symbolic link.
+	FileKindSymlink FileKind = "symlink"
+	// FileKindOther is a socket, device, FIFO or anything else.
+	FileKindOther FileKind = "other"
+)
+
+// FileStat is metadata for a path, never its contents.
+type FileStat struct {
+	// Path is the normalised path that was examined.
+	Path string
+	Kind FileKind
+	Size int64
+	// Mode is the permission bits.
+	Mode uint32
+	// ModTime is the modification instant.
+	ModTime time.Time
+	// Target is the symlink target when Kind is FileKindSymlink.
+	Target string
+}
+
+// Filesystem inspects registered paths only.
+//
+// Every method takes a registered root and a relative path, so an absolute path,
+// a traversal segment or a symlink escape is rejected before the host is touched.
+// Issue #19 builds bounded log reading on top of this. The adapter never returns
+// file contents by itself: reading is a separate, narrower operation there.
+type Filesystem interface {
+	// Stat returns metadata for path inside root without following a symlink out
+	// of the root.
+	Stat(ctx context.Context, root, path string) (FileStat, error)
+	// Roots reports the registered roots the Agent may inspect.
+	Roots(ctx context.Context) ([]string, error)
+}
+
+// Clock is the Agent's view of time.
+//
+// It is injectable so scheduler tests advance time deterministically instead of
+// sleeping. Production uses the system clock.
+type Clock interface {
+	// Now returns the current instant in UTC.
+	Now() time.Time
+	// After waits for the duration and then sends the current instant, or closes
+	// the channel if ctx is cancelled first.
+	After(ctx context.Context, d time.Duration) <-chan time.Time
+}
+
+// Host bundles the capability interfaces so a collector receives one value.
+//
+// Any field may be nil: a missing capability is normal on a host that does not
+// provide it, and the collector reports "unavailable" instead of failing the
+// whole cycle.
+type Host struct {
+	OS       OSHost
+	Docker   DockerRuntime
+	Systemd  SystemdUnits
+	Packages PackageManager
+	Files    Filesystem
+}
+
+// Available reports which capabilities are present.
+func (h Host) Available() map[string]bool {
+	return map[string]bool{
+		CapabilityOS:       h.OS != nil,
+		CapabilityDocker:   h.Docker != nil,
+		CapabilitySystemd:  h.Systemd != nil,
+		CapabilityPackages: h.Packages != nil,
+		CapabilityFiles:    h.Files != nil,
+	}
+}
+
+// Capability names used in health output and capability reporting.
+const (
+	// CapabilityOS is operating-system identity reading.
+	CapabilityOS = "os"
+	// CapabilityDocker is Docker Engine observation.
+	CapabilityDocker = "docker"
+	// CapabilitySystemd is systemd unit observation.
+	CapabilitySystemd = "systemd"
+	// CapabilityPackages is installed-package observation.
+	CapabilityPackages = "packages"
+	// CapabilityFiles is registered-path metadata inspection.
+	CapabilityFiles = "files"
+)

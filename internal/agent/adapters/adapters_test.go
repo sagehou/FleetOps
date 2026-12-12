@@ -1,0 +1,341 @@
+package adapters_test
+
+import (
+	"context"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
+)
+
+// TestCapabilityInterfacesHaveNoExecSurface enforces the Issue #5 acceptance
+// criterion "the Agent contains no arbitrary shell entry point".
+//
+// It inspects interface method sets rather than source text, so a comment cannot make
+// the check pass. Methods are checked two ways: the name must not contain an
+// execution verb, and a parameter must not be a raw string that could carry an argv
+// or a path. Filesystem.Stat is the documented exception, because it takes a
+// registered root plus a relative path and the adapter rejects an escape before
+// touching the host.
+func TestCapabilityInterfacesHaveNoExecSurface(t *testing.T) {
+	t.Parallel()
+
+	forbiddenWords := []string{"exec", "shell", "command", "argv", "spawn", "sudo"}
+
+	interfaces := []reflect.Type{
+		reflect.TypeOf((*adapters.OSHost)(nil)).Elem(),
+		reflect.TypeOf((*adapters.DockerRuntime)(nil)).Elem(),
+		reflect.TypeOf((*adapters.SystemdUnits)(nil)).Elem(),
+		reflect.TypeOf((*adapters.PackageManager)(nil)).Elem(),
+		reflect.TypeOf((*adapters.Filesystem)(nil)).Elem(),
+		reflect.TypeOf((*adapters.Clock)(nil)).Elem(),
+	}
+
+	for _, iface := range interfaces {
+		for index := 0; index < iface.NumMethod(); index++ {
+			method := iface.Method(index)
+			name := strings.ToLower(method.Name)
+			for _, forbidden := range forbiddenWords {
+				if strings.Contains(name, forbidden) {
+					t.Errorf("%s.%s looks like an execution surface", iface.Name(), method.Name)
+				}
+			}
+			if method.Name == "Stat" {
+				continue
+			}
+			for param := 1; param < method.Type.NumIn(); param++ {
+				if method.Type.In(param).Kind() == reflect.String {
+					t.Errorf("%s.%s takes a raw string parameter; use a typed value instead",
+						iface.Name(), method.Name)
+				}
+			}
+		}
+	}
+}
+
+// TestObservationInterfacesAreReadOnly pins the read-only property.
+//
+// A mutating method here would let a collector change host state outside the
+// plan/approval pipeline, which SECURITY-INVARIANTS forbids.
+func TestObservationInterfacesAreReadOnly(t *testing.T) {
+	t.Parallel()
+
+	mutatingVerbs := []string{
+		"start", "stop", "restart", "kill", "remove", "create",
+		"enable", "disable", "upgrade", "install", "update", "delete", "write",
+	}
+
+	interfaces := []reflect.Type{
+		reflect.TypeOf((*adapters.DockerRuntime)(nil)).Elem(),
+		reflect.TypeOf((*adapters.SystemdUnits)(nil)).Elem(),
+		reflect.TypeOf((*adapters.PackageManager)(nil)).Elem(),
+		reflect.TypeOf((*adapters.OSHost)(nil)).Elem(),
+	}
+
+	for _, iface := range interfaces {
+		for index := 0; index < iface.NumMethod(); index++ {
+			name := strings.ToLower(iface.Method(index).Name)
+			for _, verb := range mutatingVerbs {
+				if strings.Contains(name, verb) {
+					t.Errorf("%s.%s exposes a mutating operation; lifecycle changes belong to the task pipeline",
+						iface.Name(), iface.Method(index).Name)
+				}
+			}
+		}
+	}
+}
+
+// TestAgentPackagesImportNoExecutionPackage keeps the no-shell property true for the
+// whole runtime, not only for the interfaces.
+//
+// A package could import os/exec and call it from a collector without changing an
+// interface, so imports are parsed for every Agent file.
+func TestAgentPackagesImportNoExecutionPackage(t *testing.T) {
+	t.Parallel()
+
+	forbidden := []string{"os/exec", "plugin", "syscall"}
+
+	files := agentSourceFiles(t)
+	for _, file := range files {
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		for _, spec := range parsed.Imports {
+			importPath, unquoteErr := strconv.Unquote(spec.Path.Value)
+			if unquoteErr != nil {
+				t.Fatalf("unquote import in %s: %v", file, unquoteErr)
+			}
+			for _, banned := range forbidden {
+				if importPath == banned || strings.HasPrefix(importPath, banned+"/") {
+					t.Errorf("%s imports %q; the Agent must have no execution surface", file, importPath)
+				}
+			}
+		}
+	}
+}
+
+// agentSourceFiles lists the Go files under internal/agent.
+//
+// It walks the tree so a newly added package is checked automatically; a hard-coded
+// list would silently stop covering new files.
+func agentSourceFiles(t *testing.T) []string {
+	t.Helper()
+
+	root := filepath.Join("..", "..", "agent")
+	var files []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		files = append(files, path)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no agent source files found; the check would pass vacuously")
+	}
+	return files
+}
+
+func TestFakeOSReportsConfiguredValue(t *testing.T) {
+	t.Parallel()
+
+	osHost := &adapters.FakeOS{InfoValue: adapters.OSInfo{Name: "Ubuntu", Version: "24.04", Arch: "amd64"}}
+	info, err := osHost.Info(context.Background())
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if info.Name != "Ubuntu" {
+		t.Errorf("name = %q, want Ubuntu", info.Name)
+	}
+	if osHost.Calls != 1 {
+		t.Errorf("calls = %d, want 1", osHost.Calls)
+	}
+}
+
+func TestFakeDockerReturnsContainers(t *testing.T) {
+	t.Parallel()
+
+	docker := &adapters.FakeDocker{
+		VersionValue: "1.45",
+		Containers: []adapters.ContainerState{
+			{ID: "abc", Name: "web", Status: "running", ComposeProject: "shop"},
+		},
+	}
+
+	version, err := docker.Version(context.Background())
+	if err != nil {
+		t.Fatalf("Version: %v", err)
+	}
+	if version != "1.45" {
+		t.Errorf("version = %q, want 1.45", version)
+	}
+
+	containers, err := docker.ListContainers(context.Background())
+	if err != nil {
+		t.Fatalf("ListContainers: %v", err)
+	}
+	if len(containers) != 1 || containers[0].ComposeProject != "shop" {
+		t.Fatalf("containers = %+v, want one container in project shop", containers)
+	}
+	if docker.ListCalls != 1 {
+		t.Errorf("list calls = %d, want 1", docker.ListCalls)
+	}
+}
+
+func TestFakeSystemdHonoursScopeLimit(t *testing.T) {
+	t.Parallel()
+
+	systemd := &adapters.FakeSystemd{Units: []adapters.UnitState{
+		{Name: "nginx.service", Kind: "service"},
+		{Name: "cron.timer", Kind: "timer"},
+		{Name: "ssh.service", Kind: "service"},
+	}}
+
+	units, err := systemd.ListUnits(context.Background(), adapters.UnitScope{Patterns: []string{"*"}, Limit: 2})
+	if err != nil {
+		t.Fatalf("ListUnits: %v", err)
+	}
+	if len(units) != 2 {
+		t.Errorf("units = %d, want 2 because the scope limit was 2", len(units))
+	}
+	if systemd.Queries != 1 {
+		t.Errorf("queries = %d, want 1", systemd.Queries)
+	}
+	if len(systemd.Scopes) != 1 || systemd.Scopes[0].Limit != 2 {
+		t.Errorf("scopes = %+v, want one scope with limit 2", systemd.Scopes)
+	}
+}
+
+func TestFakeFilesystemRejectsUnregisteredPath(t *testing.T) {
+	t.Parallel()
+
+	files := &adapters.FakeFilesystem{
+		Files: map[string]adapters.FileStat{
+			"/var/log/app.log": {Path: "/var/log/app.log", Kind: adapters.FileKindRegular},
+		},
+		RootList: []string{"/var/log"},
+	}
+
+	if _, err := files.Stat(context.Background(), "/var/log", "/var/log/app.log"); err != nil {
+		t.Fatalf("Stat registered path: %v", err)
+	}
+	if _, err := files.Stat(context.Background(), "/var/log", "/etc/shadow"); err == nil {
+		t.Fatal("expected an unregistered path to be denied")
+	}
+}
+
+func TestFakeClockAdvanceFiresWaitersInOrder(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	clock := adapters.NewFakeClock(start)
+
+	short := clock.After(context.Background(), 10*time.Second)
+	long := clock.After(context.Background(), time.Minute)
+
+	clock.Advance(30 * time.Second)
+
+	select {
+	case instant := <-short:
+		if !instant.Equal(start.Add(10 * time.Second)) {
+			t.Errorf("short waiter fired at %s, want %s", instant, start.Add(10*time.Second))
+		}
+	default:
+		t.Fatal("the 10s waiter should have fired")
+	}
+
+	select {
+	case instant := <-long:
+		t.Fatalf("the 1m waiter fired early at %s", instant)
+	default:
+	}
+
+	clock.Advance(time.Minute)
+	select {
+	case <-long:
+	default:
+		t.Fatal("the 1m waiter should have fired after advancing")
+	}
+}
+
+func TestFakeClockAfterZeroIsImmediate(t *testing.T) {
+	t.Parallel()
+
+	clock := adapters.NewFakeClock(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
+	select {
+	case <-clock.After(context.Background(), 0):
+	case <-time.After(time.Second):
+		t.Fatal("After(0) must fire immediately")
+	}
+}
+
+func TestFakeClockReleasesWaiterOnCancel(t *testing.T) {
+	t.Parallel()
+
+	clock := adapters.NewFakeClock(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
+	ctx, cancel := context.WithCancel(context.Background())
+	clock.After(ctx, time.Hour)
+	cancel()
+
+	// The waiter goroutine must exit, so a cancelled loop does not leave a timer
+	// registered. Advancing far enough would otherwise try to notify it.
+	clock.Advance(2 * time.Hour)
+}
+
+func TestHostAvailableReportsMissingCapabilities(t *testing.T) {
+	t.Parallel()
+
+	empty := adapters.Host{}
+	for capability, present := range empty.Available() {
+		if present {
+			t.Errorf("capability %q reported present on an empty host", capability)
+		}
+	}
+
+	withDocker := adapters.Host{Docker: &adapters.FakeDocker{}}
+	available := withDocker.Available()
+	if !available[adapters.CapabilityDocker] {
+		t.Error("docker capability must report present when set")
+	}
+	if available[adapters.CapabilitySystemd] {
+		t.Error("systemd capability must report absent when not set")
+	}
+}
+
+// TestErrorSentinelsAreDistinct guards the error taxonomy: two sentinels that
+// compared equal would make every caller's decision ambiguous.
+func TestErrorSentinelsAreDistinct(t *testing.T) {
+	t.Parallel()
+
+	sentinels := []error{
+		adapters.ErrCapabilityUnavailable,
+		adapters.ErrPermissionDenied,
+		adapters.ErrQueryFailed,
+		adapters.ErrUnsupportedVersion,
+		adapters.ErrDenied,
+	}
+	for index, first := range sentinels {
+		for second, other := range sentinels {
+			if index == second {
+				continue
+			}
+			if first == other {
+				t.Errorf("sentinels %d and %d are identical", index, second)
+			}
+		}
+	}
+}

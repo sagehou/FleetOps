@@ -1,0 +1,256 @@
+package config
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/api/generated"
+)
+
+// Persister stores the accepted revision durably.
+//
+// It is an interface, not a concrete database handle, so this package stays free
+// of the SQLite driver and a test can substitute an in-memory implementation. The
+// production implementation lives in internal/agent/state and writes inside a
+// synchronous=FULL transaction.
+type Persister interface {
+	// LoadRevision returns the stored revision, or ErrNoRevision when none has
+	// been accepted yet.
+	LoadRevision(ctx context.Context) (StoredRevision, error)
+	// SaveRevision durably stores a revision. It returns only after the write is
+	// committed, so a successful return is the Agent's licence to publish it.
+	SaveRevision(ctx context.Context, revision StoredRevision) error
+}
+
+// ErrNoRevision reports that no server revision has ever been accepted.
+var ErrNoRevision = errors.New("no accepted agent configuration revision")
+
+// StoredRevision is the persisted form of a revision.
+//
+// Durations are stored as whole seconds, matching the unit the contract uses for
+// the same fields, so the stored row stays comparable with a server payload and a
+// reviewer can check a cadence without converting nanoseconds.
+type StoredRevision struct {
+	Revision              int64
+	ETag                  string
+	GeneratedAt           time.Time
+	AcceptedAt            time.Time
+	HeartbeatIntervalSec  int64
+	TaskPollIntervalSec   int64
+	CollectionIntervalSec int64
+	UploadIntervalSec     int64
+	InventoryIntervalSec  int64
+	EventIntervalSec      int64
+	HealthIntervalSec     int64
+	JitterFraction        float64
+	OfflineRetentionSec   int64
+	OfflineBufferMaxBytes int64
+	MaxLogLinesPerRequest int
+	EnabledCapabilities   []generated.AgentCapabilityKind
+}
+
+// ToStored converts a revision to its persisted form, rounding durations up to
+// whole seconds so a sub-second cadence never round-trips to zero.
+func (r Revision) ToStored() StoredRevision {
+	return StoredRevision{
+		Revision:              r.Revision,
+		ETag:                  r.ETag,
+		GeneratedAt:           r.GeneratedAt.UTC(),
+		AcceptedAt:            r.AcceptedAt.UTC(),
+		HeartbeatIntervalSec:  wholeSeconds(r.HeartbeatInterval),
+		TaskPollIntervalSec:   wholeSeconds(r.TaskPollInterval),
+		CollectionIntervalSec: wholeSeconds(r.CollectionInterval),
+		UploadIntervalSec:     wholeSeconds(r.UploadInterval),
+		InventoryIntervalSec:  wholeSeconds(r.InventoryInterval),
+		EventIntervalSec:      wholeSeconds(r.EventInterval),
+		HealthIntervalSec:     wholeSeconds(r.HealthInterval),
+		JitterFraction:        r.JitterFraction,
+		OfflineRetentionSec:   wholeSeconds(r.Limits.OfflineBufferRetention),
+		OfflineBufferMaxBytes: r.Limits.OfflineBufferMaxBytes,
+		MaxLogLinesPerRequest: r.Limits.MaxLogLinesPerRequest,
+		EnabledCapabilities:   append([]generated.AgentCapabilityKind(nil), r.EnabledCapabilities...),
+	}
+}
+
+// ToRevision converts a stored row back into a revision.
+func (s StoredRevision) ToRevision() Revision {
+	return Revision{
+		Revision:           s.Revision,
+		ETag:               s.ETag,
+		GeneratedAt:        s.GeneratedAt,
+		AcceptedAt:         s.AcceptedAt,
+		HeartbeatInterval:  seconds(s.HeartbeatIntervalSec),
+		TaskPollInterval:   seconds(s.TaskPollIntervalSec),
+		CollectionInterval: seconds(s.CollectionIntervalSec),
+		UploadInterval:     seconds(s.UploadIntervalSec),
+		InventoryInterval:  seconds(s.InventoryIntervalSec),
+		EventInterval:      seconds(s.EventIntervalSec),
+		HealthInterval:     seconds(s.HealthIntervalSec),
+		JitterFraction:     s.JitterFraction,
+		Limits: RuntimeLimits{
+			OfflineBufferRetention: seconds(s.OfflineRetentionSec),
+			OfflineBufferMaxBytes:  s.OfflineBufferMaxBytes,
+			MaxLogLinesPerRequest:  s.MaxLogLinesPerRequest,
+		},
+		EnabledCapabilities: append([]generated.AgentCapabilityKind(nil), s.EnabledCapabilities...),
+	}
+}
+
+// wholeSeconds rounds a duration up to whole seconds and maps a non-positive
+// duration to zero, which the caller then treats as "not supplied".
+func wholeSeconds(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	return int64((d + time.Second - 1) / time.Second)
+}
+
+// Store owns the accepted revision and publishes it to the runtime.
+//
+// It is safe for concurrent use: scheduler loops read the active revision while
+// the config poll applies a new one.
+type Store struct {
+	persister Persister
+
+	mu     sync.RWMutex
+	active Revision
+	// lastError records why the most recent load or apply failed, so health can
+	// report "running on revision N after a rejected update" instead of showing a
+	// silently stale revision.
+	lastError error
+	// lastRejectedRevision is the token of the rejected update, or -1.
+	lastRejectedRevision int64
+}
+
+// NewStore builds a store and loads the last accepted revision.
+//
+// A missing row is not an error: it means this Agent has never accepted a server
+// revision, so the documented defaults apply and the Agent can start offline.
+// A corrupt or invalid row is reported through LastError but is not fatal either,
+// because refusing to start would turn one bad row into an outage the Agent
+// cannot repair from the server.
+func NewStore(ctx context.Context, persister Persister, now time.Time) (*Store, error) {
+	if persister == nil {
+		return nil, errors.New("agent configuration persister is required")
+	}
+	store := &Store{
+		persister:            persister,
+		active:               DefaultRevision(now),
+		lastRejectedRevision: -1,
+	}
+
+	stored, err := persister.LoadRevision(ctx)
+	switch {
+	case errors.Is(err, ErrNoRevision):
+		return store, nil
+	case err != nil:
+		store.lastError = fmt.Errorf("load accepted configuration revision: %w", err)
+		return store, nil
+	}
+
+	revision := stored.ToRevision()
+	if err := revision.Validate(); err != nil {
+		store.lastError = err
+		return store, nil
+	}
+	store.active = revision
+	return store, nil
+}
+
+// Active returns the revision currently in force.
+//
+// The returned value is a copy, so a caller cannot mutate the active revision by
+// holding onto it.
+func (s *Store) Active() Revision {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneRevision(s.active)
+}
+
+// LastError reports why the most recent load or apply failed, or nil.
+func (s *Store) LastError() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastError
+}
+
+// LastRejectedRevision reports the token of the most recent rejected update, or
+// -1 when nothing has been rejected.
+func (s *Store) LastRejectedRevision() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastRejectedRevision
+}
+
+// Apply validates and durably accepts a new revision.
+//
+// The order is the whole point of the method:
+//
+//  1. Validate. A rejected revision leaves the active one untouched.
+//  2. Reject a stale token. Re-applying the accepted revision is a no-op success,
+//     because duplicate delivery is normal on an at-least-once channel.
+//  3. Persist and wait for the commit.
+//  4. Only then publish in memory. A crash between 3 and 4 loses nothing: the
+//     next start reads the row and accepts the same revision.
+func (s *Store) Apply(ctx context.Context, revision Revision, now time.Time) error {
+	revision = revision.WithDefaults()
+	if revision.AcceptedAt.IsZero() {
+		revision.AcceptedAt = now.UTC()
+	}
+	if err := revision.Validate(); err != nil {
+		s.recordRejection(revision.Revision, err)
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case revision.Revision < s.active.Revision:
+		err := fmt.Errorf("%w: got %d, accepted %d", ErrStaleRevision, revision.Revision, s.active.Revision)
+		s.lastRejectedRevision = revision.Revision
+		s.lastError = err
+		return err
+	case revision.Revision == s.active.Revision && s.active.Revision != 0:
+		// Same token: already in force. Treat a replay as success, and clear an
+		// older rejection so health stops reporting a problem that has since been
+		// superseded.
+		s.lastError = nil
+		s.lastRejectedRevision = -1
+		return nil
+	}
+
+	if err := s.persister.SaveRevision(ctx, revision.ToStored()); err != nil {
+		// The active revision is unchanged, and the durable row is still the old
+		// one because the transaction did not commit.
+		s.lastRejectedRevision = revision.Revision
+		s.lastError = err
+		return fmt.Errorf("persist accepted configuration revision: %w", err)
+	}
+
+	s.active = revision
+	s.lastError = nil
+	s.lastRejectedRevision = -1
+	return nil
+}
+
+// recordRejection records a validation failure for health reporting.
+func (s *Store) recordRejection(revision int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastRejectedRevision = revision
+	s.lastError = err
+}
+
+// cloneRevision copies a revision, including its capability slice, so a caller
+// cannot mutate shared state.
+func cloneRevision(revision Revision) Revision {
+	if revision.EnabledCapabilities != nil {
+		revision.EnabledCapabilities = append(
+			[]generated.AgentCapabilityKind(nil), revision.EnabledCapabilities...)
+	}
+	return revision
+}
