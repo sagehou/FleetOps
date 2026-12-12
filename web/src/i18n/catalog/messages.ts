@@ -36,6 +36,21 @@ export interface Messages {
     readonly dismiss: string
     /** Example of a required interpolation: the argument name appears in the type. */
     readonly requestId: string
+    readonly back: string
+    readonly cancel: string
+    readonly close: string
+    readonly copy: string
+    readonly copied: string
+    readonly copyFailed: string
+    readonly disabled: string
+    readonly enabled: string
+    readonly issuing: string
+    readonly loading: string
+    readonly no: string
+    readonly refresh: string
+    readonly revoking: string
+    readonly saving: string
+    readonly yes: string
   }
   /** Navigation labels are also the route titles, so a page move never renames a key. */
   readonly nav: {
@@ -101,5 +116,337 @@ export interface Messages {
   }
   readonly emptyState: {
     readonly default: string
+  }
+  /** Read failure states shared by every feature page. */
+  readonly state: {
+    readonly permissionDeniedTitle: string
+    readonly notFoundTitle: string
+  }
+  /** Machine status vocabulary rendered as localized labels. */
+  readonly status: {
+    readonly node: {
+      readonly pending: string
+      readonly active: string
+      readonly degraded: string
+      readonly unreachable: string
+      readonly disabled: string
+      readonly retired: string
+    }
+    readonly connectivity: {
+      readonly online: string
+      readonly stale: string
+      readonly offline: string
+      readonly unknown: string
+    }
+    readonly bucket: {
+      readonly online: string
+      readonly attention: string
+      readonly offline: string
+      readonly inactive: string
+    }
+    readonly task: {
+      readonly queued: string
+      readonly awaitingApproval: string
+      readonly approved: string
+      readonly claimed: string
+      readonly running: string
+      readonly cancelling: string
+      readonly unknown: string
+      readonly partiallySucceeded: string
+      readonly succeeded: string
+      readonly failed: string
+      readonly cancelled: string
+      readonly expired: string
+    }
+    readonly severity: {
+      readonly info: string
+      readonly warning: string
+      readonly error: string
+      readonly critical: string
+    }
+    readonly agent: {
+      readonly pendingEnrollment: string
+      readonly active: string
+      readonly rotationRequired: string
+      readonly suspended: string
+      readonly revoked: string
+    }
+    readonly clock: {
+      readonly high: string
+      readonly medium: string
+      readonly low: string
+      readonly unknown: string
+    }
+  }
+  readonly dashboard: {
+    readonly description: string
+    readonly summary: {
+      readonly title: string
+      readonly total: string
+      readonly alerts: string
+      readonly empty: string
+      readonly createAction: string
+      readonly updated: string
+    }
+    readonly events: {
+      readonly title: string
+      readonly empty: string
+    }
+    readonly tasks: {
+      readonly title: string
+      readonly empty: string
+      readonly viewAll: string
+    }
+  }
+  readonly nodes: {
+    readonly description: string
+    readonly count: PluralMessage
+    readonly listTitle: string
+    readonly createAction: string
+    readonly empty: string
+    readonly emptyFiltered: string
+    readonly agentUnknown: string
+    readonly filters: {
+      readonly title: string
+      readonly search: string
+      readonly status: string
+      readonly group: string
+      readonly allStatuses: string
+      readonly allGroups: string
+      readonly apply: string
+      readonly clear: string
+    }
+    readonly columns: {
+      readonly name: string
+      readonly status: string
+      readonly group: string
+      readonly platform: string
+      readonly agent: string
+      readonly tags: string
+      readonly heartbeat: string
+    }
+    readonly create: {
+      readonly title: string
+      readonly description: string
+      readonly displayName: string
+      readonly hostname: string
+      readonly group: string
+      readonly noGroup: string
+      readonly tags: string
+      readonly tagsHint: string
+      readonly submit: string
+      readonly errors: {
+        readonly nameRequired: string
+        readonly nameTooLong: string
+        readonly hostnameTooLong: string
+        readonly tooManyTags: string
+        readonly tagTooLong: string
+      }
+    }
+    readonly detail: {
+      readonly title: string
+      readonly identity: string
+      readonly nodeId: string
+      readonly hostname: string
+      readonly group: string
+      readonly status: string
+      readonly agentRegistered: string
+      readonly tags: string
+      readonly created: string
+      readonly updated: string
+      readonly lastHeartbeat: string
+      readonly neverReported: string
+      readonly platform: string
+      readonly os: string
+      readonly osVersion: string
+      readonly kernel: string
+      readonly architecture: string
+      readonly virtualization: string
+      readonly clockSync: string
+      readonly clockConfidence: string
+      readonly clockOffset: string
+      readonly agent: string
+      readonly agentVersion: string
+      readonly agentStatus: string
+      readonly fingerprint: string
+      readonly lastSeen: string
+      readonly revokedAt: string
+      readonly noAgent: string
+      readonly offlineNotice: string
+      readonly staleNotice: string
+      readonly noHeartbeat: string
+      readonly tabsLabel: string
+      readonly tabs: {
+        readonly overview: string
+        readonly metrics: string
+        readonly inventory: string
+        readonly policy: string
+        readonly events: string
+        readonly tasks: string
+      }
+      readonly metricsUnavailable: string
+      readonly inventoryUnavailable: string
+      readonly openPolicy: string
+    }
+    readonly bootstrap: {
+      readonly action: string
+      readonly title: string
+      readonly description: string
+      readonly expiry: string
+      readonly expires15m: string
+      readonly expires1h: string
+      readonly expires24h: string
+      readonly note: string
+      readonly submit: string
+      readonly tokenTitle: string
+      readonly tokenDescription: string
+      readonly tokenWarning: string
+      readonly expiresAt: string
+      readonly revokeHint: string
+    }
+    readonly revoke: {
+      readonly action: string
+      readonly title: string
+      readonly description: string
+      readonly warning: string
+      readonly reason: string
+      readonly reasons: {
+        readonly operator: string
+        readonly compromised: string
+        readonly retired: string
+      }
+      readonly note: string
+      readonly submit: string
+      readonly done: string
+    }
+  }
+  readonly events: {
+    readonly caption: string
+    readonly columns: {
+      readonly severity: string
+      readonly type: string
+      readonly occurredAt: string
+    }
+    readonly empty: string
+  }
+  readonly tasks: {
+    readonly caption: string
+    readonly columns: {
+      readonly status: string
+      readonly type: string
+      readonly updatedAt: string
+    }
+    readonly empty: string
+  }
+  readonly policy: {
+    readonly description: string
+    readonly global: {
+      readonly title: string
+      readonly description: string
+      readonly empty: string
+    }
+    readonly node: {
+      readonly title: string
+      readonly description: string
+      readonly selectLabel: string
+      readonly selectPlaceholder: string
+      readonly selectHint: string
+    }
+    readonly effectiveTitle: string
+    readonly effectiveFrom: string
+    readonly inheritanceHint: string
+    readonly empty: string
+    readonly saved: string
+    readonly fields: {
+      readonly name: string
+      readonly revision: string
+      readonly revisionValue: string
+      readonly source: string
+      readonly resolvedFrom: string
+      readonly categories: string
+      readonly sampling: string
+      readonly upload: string
+      readonly samplingNormal: string
+      readonly samplingAnomaly: string
+      readonly samplingSevere: string
+      readonly samplingNormalValue: string
+      readonly samplingAnomalyValue: string
+      readonly samplingSevereValue: string
+      readonly uploadNormal: string
+      readonly uploadAnomaly: string
+      readonly uploadSevere: string
+      readonly uploadNormalValue: string
+      readonly uploadAnomalyValue: string
+      readonly uploadSevereValue: string
+      readonly criticalImmediate: string
+      readonly anomaly: string
+      readonly anomalyEnabled: string
+      readonly anomalyWindow: string
+      readonly anomalyWarning: string
+      readonly anomalyCritical: string
+      readonly anomalyConfirmation: string
+      readonly anomalyRecovery: string
+      readonly anomalyPauseLearning: string
+      readonly samplesValue: PluralMessage
+    }
+    readonly form: {
+      readonly legend: string
+      readonly categoriesHint: string
+      readonly secondsHint: string
+    }
+    readonly errors: {
+      readonly required: string
+      readonly integer: string
+      readonly range: string
+      readonly nameTooLong: string
+    }
+    readonly actions: {
+      readonly create: string
+      readonly save: string
+      readonly createGlobal: string
+      readonly editGlobal: string
+      readonly editNode: string
+      readonly override: string
+      readonly manage: string
+    }
+    readonly defaults: {
+      readonly globalName: string
+      readonly nodeName: string
+    }
+    readonly dialog: {
+      readonly createGlobal: string
+      readonly editGlobal: string
+      readonly createNode: string
+      readonly editNode: string
+    }
+    readonly scope: {
+      readonly global: string
+      readonly nodeGroup: string
+      readonly node: string
+    }
+    readonly tiers: {
+      readonly caption: string
+      readonly tier: string
+      readonly policy: string
+      readonly state: string
+      readonly groupName: string
+    }
+    readonly state: {
+      readonly inUse: string
+      readonly overridden: string
+      readonly notSet: string
+    }
+    readonly categories: {
+      readonly basic: string
+      readonly cpu: string
+      readonly memory: string
+      readonly disk: string
+      readonly network: string
+      readonly process: string
+      readonly docker: string
+      readonly systemd: string
+      readonly temperature: string
+      readonly power: string
+    }
   }
 }

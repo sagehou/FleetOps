@@ -77,6 +77,20 @@ describe('createApiClient', () => {
     expect(headersOf(deleteCall?.[1])['Content-Type']).toBeUndefined()
   })
 
+  it('supports PUT for immutable-revision endpoints', async () => {
+    const fetchImpl = vi.fn<FetchLike>()
+    fetchImpl.mockResolvedValue(fakeResponse(200, JSON.stringify({ revision: 2 })))
+
+    const client = createApiClient({ fetchImpl })
+    await expect(client.put('/collection-policies/policy-1', { name: 'policy' })).resolves.toEqual({
+      revision: 2,
+    })
+
+    const [, init] = firstCall(fetchImpl)
+    expect(init?.method).toBe('PUT')
+    expect(init?.body).toBe(JSON.stringify({ name: 'policy' }))
+  })
+
   it('normalizes a trailing slash in a custom base URL', async () => {
     const fetchImpl = vi.fn<FetchLike>()
     fetchImpl.mockResolvedValue(fakeResponse(200, '{}'))
