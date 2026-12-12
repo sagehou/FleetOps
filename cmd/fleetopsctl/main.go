@@ -1,9 +1,11 @@
-// Command fleetopsctl is the local operator CLI.
+// Command fleetopsctl is the FleetOps command-line client and local recovery tool.
 //
-// The authentication commands here exist for recovery when the Web UI is unreachable: an owner
-// credential can be reset with a hidden interactive prompt. The credential is never accepted as a
-// flag, never read from the environment and never printed. Authorization is possession of the
-// local database file and the OS account that can read it.
+// The normal command tree is a thin shell: it resolves the on-disk paths and the process
+// environment and hands both to internal/cli/command, so every REST command stays testable
+// without a real process. Two local commands are different: first-run setup-token rotation and
+// an owner credential reset must work when the API or its configuration is unavailable, so they
+// are dispatched before any API configuration is resolved. They open the local database directly,
+// never accept a credential as a flag, and never print one.
 package main
 
 import (
@@ -14,12 +16,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/sagehou/FleetOps/internal/bootstrap"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/cli/command"
+	"github.com/sagehou/FleetOps/internal/cli/config"
+	"github.com/sagehou/FleetOps/internal/cli/creds"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
@@ -33,12 +41,123 @@ const (
 )
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	// The version is the released identifier only; the commit belongs in `--version`, which
+	// prints the full build document shared with the other FleetOps binaries.
+	command.Version = buildinfo.Current().Version
+
+	// Ctrl-C or SIGTERM cancels an in-flight request so the exit path stays immediate.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+
+	// Recovery commands do not depend on the API configuration; dispatching them first keeps a
+	// broken settings file from locking an owner out of local recovery.
+	if isLocalCommand(os.Args[1:]) {
+		if hasHelpFlag(os.Args[1:]) {
+			fmt.Fprintln(os.Stdout, localUsage)
+			stop()
+			os.Exit(0)
+		}
+		if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			stop()
+			os.Exit(1)
+		}
+		stop()
+		os.Exit(0)
 	}
+
+	env, err := buildEnvironment()
+	if err != nil {
+		// No command can run without its paths, and a credential must never be printed, so a
+		// structured error on stderr plus the configuration exit code is the honest answer.
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).
+			Error("fleetopsctl could not resolve its configuration paths", slog.Any("error", err))
+		stop()
+		os.Exit(3)
+	}
+
+	code := command.Run(ctx, env, os.Args[1:])
+	// The stop function is called before exiting rather than deferred: `os.Exit` skips
+	// deferred calls, so a defer here would never run.
+	stop()
+	os.Exit(code)
 }
 
+// buildEnvironment resolves the process-level paths once.
+func buildEnvironment() (command.Environment, error) {
+	configPath, err := config.Path()
+	if err != nil {
+		return command.Environment{}, fmt.Errorf("resolve config path: %w", err)
+	}
+	credentialsPath, err := config.CredentialsPath()
+	if err != nil {
+		return command.Environment{}, fmt.Errorf("resolve credential path: %w", err)
+	}
+
+	return command.Environment{
+		Stdout:          os.Stdout,
+		Stderr:          os.Stderr,
+		Env:             os.Environ(),
+		CredentialStore: creds.NewStore(credentialsPath),
+		ConfigPath:      configPath,
+	}, nil
+}
+
+// localValueFlags are flags whose following token is a value, never a command name.
+var localValueFlags = map[string]struct{}{
+	"--server": {}, "-server": {},
+	"--output": {}, "-output": {},
+	"--language": {}, "-language": {},
+	"--timeout": {}, "-timeout": {},
+	"--data-dir": {}, "-data-dir": {},
+	"--lang": {}, "-lang": {},
+	"--version-format": {}, "-version-format": {},
+}
+
+// isLocalCommand reports whether the first positional token is a local recovery command.
+//
+// It skips global flags and their values so `fleetopsctl --server auth health` is still a REST
+// command even though one of its values is literally "auth".
+func isLocalCommand(args []string) bool {
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			if index+1 < len(args) {
+				return isLocalName(args[index+1])
+			}
+			return false
+		}
+		if strings.HasPrefix(arg, "-") {
+			name := arg
+			if equals := strings.Index(arg, "="); equals >= 0 {
+				name = arg[:equals]
+			} else if _, takesValue := localValueFlags[name]; takesValue {
+				index++
+			}
+			continue
+		}
+		return isLocalName(arg)
+	}
+	return false
+}
+
+func isLocalName(name string) bool {
+	return name == "auth" || name == "setup-token"
+}
+
+func hasHelpFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "-h" || arg == "--help" || arg == "-help" {
+			return true
+		}
+	}
+	return false
+}
+
+const localUsage = "usage: fleetopsctl [--data-dir <dir>] auth reset-password --user <username>\n" +
+	"       fleetopsctl [--data-dir <dir>] setup-token [--yes]"
+
+// run executes one local recovery command. It is separate from main so its argument handling
+// and hidden prompt are directly testable.
 func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet(commandName, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -78,8 +197,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 }
 
 func usage() error {
-	return errors.New("usage: fleetopsctl auth reset-password --user <username>\n" +
-		"       fleetopsctl setup-token [--yes]")
+	return errors.New(localUsage)
 }
 
 func runAuth(args []string, dataDir string, stdin *os.File, stderr io.Writer, renderer *i18n.HumanRenderer) error {
