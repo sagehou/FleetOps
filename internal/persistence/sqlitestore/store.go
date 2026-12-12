@@ -157,6 +157,11 @@ func (s *Store) Enrollments() persistence.EnrollmentRepository {
 	return &enrollmentRepo{r: &repos{store: s}}
 }
 
+// Telemetry returns the liveness and ingestion repository.
+func (s *Store) Telemetry() persistence.TelemetryRepository {
+	return &telemetryRepo{r: &repos{store: s}}
+}
+
 // WriteTx runs fn inside one write transaction.
 func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error {
 	if s == nil || s.db == nil {
@@ -234,7 +239,7 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 		// nothing worth preserving, and refusing to migrate it would block first-run setup.
 		snapshot, backupErr := s.Backup(ctx, persistence.BackupRequest{
 			Destination: filepath.Join(s.config.BackupDirectory,
-				fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion, s.clock.Now().UTC().Format("20060102T150405Z"))),
+				fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion, s.clock.Now().UTC().Format("20060102T150405.000000000Z"))),
 			Reason: fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
 		})
 		if backupErr != nil {
@@ -444,6 +449,7 @@ func (r *repos) NodeGroups() persistence.NodeGroupRepository   { return &nodeGro
 func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRepo{r: r} }
 func (r *repos) Agents() persistence.AgentRepository           { return &agentRepo{r: r} }
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
+func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {

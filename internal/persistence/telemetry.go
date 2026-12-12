@@ -1,0 +1,128 @@
+package persistence
+
+import (
+	"context"
+
+	"github.com/sagehou/FleetOps/internal/domain"
+)
+
+// TelemetryRepository stores the ingestion side of the telemetry tables.
+//
+// Issue #10 owns this repository against the schema Issue #4 created. The resource graph
+// queries (#40/#41) are deliberately absent: this interface only records what an Agent
+// reported, it does not interpret the graph.
+//
+// Every apply method is idempotent by construction, because delivery is at-least-once.
+// A duplicate must return the same acknowledgement as the original instead of failing or
+// double-counting: the acknowledgement is what lets the Agent delete its local copy.
+type TelemetryRepository interface {
+	// AgentBinding resolves the node and lifecycle state behind an Agent identity.
+	// Ingestion calls it before touching any report so a valid Agent cannot write data
+	// attributed to a different node.
+	AgentBinding(ctx context.Context, agentID domain.AgentIdentityID) (AgentBinding, error)
+
+	// RecordHeartbeat stores one heartbeat idempotently per (agent, sent_at).
+	//
+	// When the previous liveness state was not online, recovery is recorded in the same
+	// transaction; it may be nil when the caller prepared no event. Returning the previous
+	// state lets the service report what actually changed.
+	RecordHeartbeat(ctx context.Context, heartbeat domain.Heartbeat, receivedAt domain.Timestamp, recovery *domain.Event) (HeartbeatRecord, error)
+
+	// HeartbeatStates returns every node with liveness bookkeeping, including nodes whose
+	// last heartbeat predates the first sweep.
+	HeartbeatStates(ctx context.Context) ([]HeartbeatState, error)
+
+	// ApplyConnectivityTransition applies one transition only when the stored state still
+	// matches transition.From, and records event in the same transaction when it does. The
+	// compare-and-set is what makes two overlapping sweeps produce at most one event for one
+	// real transition. It reports whether the transition was applied.
+	ApplyConnectivityTransition(ctx context.Context, transition domain.ConnectivityTransition, event *domain.Event) (bool, error)
+
+	// ApplyMetricBatch stores a batch and its samples in one transaction. A replayed batch
+	// is reported as Duplicate with the stored sample count; a sample id already stored for
+	// the same Agent is ignored and counted in RejectedSamples.
+	ApplyMetricBatch(ctx context.Context, batch domain.MetricBatch, receivedAt domain.Timestamp) (MetricBatchResult, error)
+
+	// ApplyEventReport stores an event report and deduplicates events by event id. Every
+	// event id in the report is acknowledged, because either this call stored it or an
+	// earlier delivery did.
+	ApplyEventReport(ctx context.Context, report domain.EventReport, receivedAt domain.Timestamp) (EventReportResult, error)
+
+	// ApplyInventoryReport stores one snapshot and the resources it observed. A replayed
+	// batch is a Duplicate. An older snapshot that arrives after a newer one is retained as
+	// history but does not overwrite current resource values.
+	ApplyInventoryReport(ctx context.Context, report domain.InventoryReport, receivedAt domain.Timestamp) (InventoryReportResult, error)
+
+	// ListEvents returns one cursor page of events. AllowedNodeIDs is the caller's
+	// authorization set; an empty set is unrestricted only because the service produces it
+	// after confirming an instance-wide scope.
+	ListEvents(ctx context.Context, filter EventFilter, page Page) (EventPage, error)
+}
+
+// AgentBinding is the stored link between an Agent identity and its node.
+type AgentBinding struct {
+	AgentID domain.AgentIdentityID
+	NodeID  domain.NodeID
+	Status  domain.AgentIdentityStatus
+}
+
+// HeartbeatRecord is the outcome of one heartbeat report.
+type HeartbeatRecord struct {
+	// Duplicate reports that this (agent, sent_at) pair was already stored.
+	Duplicate bool
+	// Previous and Current are the liveness states before and after the report.
+	Previous domain.ConnectivityState
+	Current  domain.ConnectivityState
+	// Recovered reports that a recovery event was stored with this heartbeat.
+	Recovered bool
+}
+
+// HeartbeatState is one node's stored liveness bookkeeping.
+type HeartbeatState struct {
+	NodeID domain.NodeID
+	// LastHeartbeatAt is nil until the Agent's first accepted heartbeat.
+	LastHeartbeatAt *domain.Timestamp
+	State           domain.ConnectivityState
+	// Since is when State was entered. It equals LastHeartbeatAt for an online Agent.
+	Since domain.Timestamp
+}
+
+// MetricBatchResult is the durable acknowledgement of one metric batch.
+type MetricBatchResult struct {
+	Duplicate       bool
+	AcceptedSamples int
+	RejectedSamples int
+}
+
+// EventReportResult is the durable acknowledgement of one event report.
+type EventReportResult struct {
+	Duplicate        bool
+	AcceptedEventIDs []domain.EventID
+	Duplicates       int
+}
+
+// InventoryReportResult is the durable acknowledgement of one inventory snapshot.
+type InventoryReportResult struct {
+	Duplicate bool
+	// Applied is false when the snapshot was older than the stored current inventory.
+	Applied   bool
+	Resources int
+}
+
+// EventFilter is the declared event list filter at the storage boundary.
+type EventFilter struct {
+	Severities []domain.Severity
+	NodeID     *domain.NodeID
+	From       *domain.Timestamp
+	To         *domain.Timestamp
+	// AllowedNodeIDs restricts the read to these nodes. It is the authorization set, not a
+	// display filter, so the service never widens it after resolving the caller's scopes.
+	AllowedNodeIDs []domain.NodeID
+}
+
+// EventPage is one page of events.
+type EventPage struct {
+	Items      []domain.Event
+	NextCursor string
+	HasMore    bool
+}

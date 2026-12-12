@@ -20,6 +20,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/health"
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 	"github.com/sagehou/FleetOps/internal/agent/state"
+	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
@@ -42,6 +43,11 @@ type Options struct {
 	// Host supplies the typed capability adapters. A zero Host means every
 	// capability is unavailable, which is normal until #17/#18 land.
 	Host adapters.Host
+	// Uploader delivers telemetry to the Control Plane. It is optional: an Agent that is
+	// not enrolled (#9) or has no signed transport yet (#30) starts with telemetry
+	// disabled instead of inventing an unauthenticated channel. When it is set, telemetry
+	// is enabled only after a stored Agent identity is found.
+	Uploader telemetry.Uploader
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// ShutdownTimeout bounds the ordered shutdown. Zero uses DefaultShutdownTimeout.
@@ -50,15 +56,16 @@ type Options struct {
 
 // Runtime is one running Agent.
 type Runtime struct {
-	logger  *slog.Logger
-	db      *state.DB
-	outbox  *state.Outbox
-	store   *config.Store
-	runner  *scheduler.Runner
-	health  *health.Tracker
-	host    adapters.Host
-	timeout time.Duration
-	now     func() time.Time
+	logger           *slog.Logger
+	db               *state.DB
+	outbox           *state.Outbox
+	store            *config.Store
+	runner           *scheduler.Runner
+	health           *health.Tracker
+	host             adapters.Host
+	telemetryManager *telemetry.Manager
+	timeout          time.Duration
+	now              func() time.Time
 
 	shutdownOnce sync.Once
 	shutdownErr  error
@@ -123,15 +130,22 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	}
 	tracker.SetOutbox(contract.HealthStateOk, "open")
 
+	manager, err := newTelemetryManager(ctx, options, db, configStore, outbox)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	runtime := &Runtime{
-		logger:  options.Logger,
-		db:      db,
-		outbox:  outbox,
-		store:   configStore,
-		health:  tracker,
-		host:    options.Host,
-		timeout: options.ShutdownTimeout,
-		now:     options.Now,
+		logger:           options.Logger,
+		db:               db,
+		outbox:           outbox,
+		store:            configStore,
+		health:           tracker,
+		host:             options.Host,
+		telemetryManager: manager,
+		timeout:          options.ShutdownTimeout,
+		now:              options.Now,
 	}
 
 	runner, err := scheduler.NewRunner(scheduler.Options{
@@ -200,6 +214,15 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 // exists to protect.
 func (r *Runtime) flush(ctx context.Context) error {
 	active := r.store.Active()
+	if r.telemetryManager != nil {
+		// Drain buffered metrics into the durable outbox and attempt delivery. If the
+		// Control Plane is unreachable the rows stay buffered, which is the whole point of
+		// flushing before the database closes.
+		if err := r.telemetryManager.Flush(ctx); err != nil {
+			r.logger.Warn("telemetry flush did not complete",
+				slog.String("error", err.Error()))
+		}
+	}
 	if _, err := r.outbox.EvictExpired(ctx, r.now(), active.Limits.OfflineBufferRetention); err != nil {
 		return fmt.Errorf("flush offline buffer: %w", err)
 	}
@@ -240,6 +263,44 @@ func (r *Runtime) ApplyRevision(ctx context.Context, revision config.Revision, n
 	r.health.SetConfig(contract.HealthStateOk, "revision="+strconv.FormatInt(active.Revision, 10))
 	r.runner.NotifyConfigChanged()
 	return nil
+}
+
+// newTelemetryManager enables telemetry only when both a transport and an enrolled
+// identity exist.
+//
+// A missing identity is normal before #9: the Agent still runs and reports local health,
+// but it must not fabricate a sender id. A corrupt identity row is different: it is durable
+// state that cannot be repaired locally, so construction fails rather than hiding it.
+func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
+	store *config.Store, outbox *state.Outbox) (*telemetry.Manager, error) {
+	if options.Uploader == nil {
+		options.Logger.Info("telemetry disabled: no delivery transport configured")
+		return nil, nil
+	}
+	identity, err := state.NewIdentityStore(db).Load(ctx)
+	if err != nil {
+		if errors.Is(err, state.ErrNoIdentity) {
+			options.Logger.Info("telemetry disabled: agent is not enrolled")
+			return nil, nil
+		}
+		return nil, fmt.Errorf("load agent identity for telemetry: %w", err)
+	}
+	manager, err := telemetry.NewManager(telemetry.Config{
+		AgentID:      identity.AgentIdentityID,
+		NodeID:       identity.NodeID,
+		AgentVersion: buildinfo.Current().Version,
+		Store:        store,
+		Outbox:       outbox,
+		Uploader:     options.Uploader,
+		Metrics:      options.Host.Metrics,
+		OS:           options.Host.OS,
+		Now:          options.Now,
+		Logger:       options.Logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build telemetry manager: %w", err)
+	}
+	return manager, nil
 }
 
 // clockFunc adapts a Now function into the scheduler's Clock.

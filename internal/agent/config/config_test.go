@@ -465,3 +465,40 @@ func TestActiveReturnsACopy(t *testing.T) {
 		t.Error("mutating the returned revision changed the active cadence")
 	}
 }
+
+func TestHeartbeatHintIsAuthoritativeAndClamped(t *testing.T) {
+	t.Parallel()
+
+	persister := &fakePersister{}
+	store, err := config.NewStore(context.Background(), persister, testNow)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	store.SetHeartbeatHint(90 * time.Second)
+	if active := store.Active(); active.HeartbeatInterval != 90*time.Second {
+		t.Errorf("heartbeat interval = %s, want the server hint %s",
+			active.HeartbeatInterval, 90*time.Second)
+	}
+
+	store.SetHeartbeatHint(time.Nanosecond)
+	if active := store.Active(); active.HeartbeatInterval != config.MinHeartbeatInterval {
+		t.Errorf("low hint clamped to %s, want %s", active.HeartbeatInterval, config.MinHeartbeatInterval)
+	}
+	store.SetHeartbeatHint(48 * time.Hour)
+	if active := store.Active(); active.HeartbeatInterval != config.MaxHeartbeatInterval {
+		t.Errorf("high hint clamped to %s, want %s", active.HeartbeatInterval, config.MaxHeartbeatInterval)
+	}
+
+	// A newly accepted revision supersedes the hint; otherwise a stale server hint would
+	// outlive the policy revision it came from.
+	revision := config.DefaultRevision(testNow)
+	revision.Revision = 1
+	revision.HeartbeatInterval = 6 * time.Minute
+	if err := store.Apply(context.Background(), revision, testNow); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if active := store.Active(); active.HeartbeatInterval != 6*time.Minute {
+		t.Errorf("heartbeat interval after a new revision = %s, want 6m", active.HeartbeatInterval)
+	}
+}

@@ -1,0 +1,507 @@
+package sqlitestore_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/persistence"
+)
+
+// seedTelemetryAgent creates one active Agent bound to one node.
+//
+// Enrollment (#9) is not implemented yet, so the fixture performs exactly the two durable
+// steps enrollment would: create the identity, then apply the documented activation
+// trigger. Nothing about the telemetry path depends on how the identity became active.
+func seedTelemetryAgent(t *testing.T, store interface {
+	Users() persistence.UserRepository
+	Nodes() persistence.NodeRepository
+	Agents() persistence.AgentRepository
+}, userID, nodeID, agentID string) domain.NodeID {
+	t.Helper()
+	ctx := context.Background()
+	seedUser(t, store, userID, "telemetry-owner")
+
+	node, err := domain.NewNode(nodeID, "telemetry-host", timeAt(t))
+	if err != nil {
+		t.Fatalf("construct node: %v", err)
+	}
+	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	identity, err := domain.NewAgentIdentity(agentID, nodeID, "fingerprint-"+agentID,
+		contract.AgentKeyAlgorithmMLDsaX65, timeAt(t))
+	if err != nil {
+		t.Fatalf("construct agent identity: %v", err)
+	}
+	if err := store.Agents().CreateAgentIdentity(ctx, *identity, userID); err != nil {
+		t.Fatalf("create agent identity: %v", err)
+	}
+	if err := identity.ApplyTrigger("enrollment_consumed", timeAt(t)); err != nil {
+		t.Fatalf("activate agent identity: %v", err)
+	}
+	if err := store.Agents().UpdateAgentIdentity(ctx, *identity); err != nil {
+		t.Fatalf("store active agent identity: %v", err)
+	}
+	return node.ID
+}
+
+// TestTelemetryMigrationAddsLivenessSchema proves migration 0003 is additive and applied.
+func TestTelemetryMigrationAddsLivenessSchema(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	var column int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('nodes') WHERE name = 'last_heartbeat_at'`,
+	).Scan(&column); err != nil {
+		t.Fatalf("read nodes columns: %v", err)
+	}
+	if column != 1 {
+		t.Fatalf("nodes.last_heartbeat_at exists %d times, want 1", column)
+	}
+	for _, table := range []string{"agent_heartbeats", "node_connectivity"} {
+		var count int
+		if err := store.Database().Reader().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table,
+		).Scan(&count); err != nil {
+			t.Fatalf("read table %s: %v", table, err)
+		}
+		if count != 1 {
+			t.Errorf("table %s exists %d times, want 1", table, count)
+		}
+	}
+}
+
+// TestRecordHeartbeatIsIdempotent proves duplicate delivery neither advances liveness twice
+// nor emits a second recovery event.
+func TestRecordHeartbeatIsIdempotent(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"11111111-1111-1111-1111-111111111111",
+		"22222222-2222-2222-2222-222222222222",
+		"33333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("33333333-3333-3333-3333-333333333333")
+	instant := timeAt(t)
+	heartbeat := domain.Heartbeat{
+		AgentID:        agentID,
+		SentAt:         instant,
+		AgentVersion:   "test-agent",
+		ConfigRevision: 3,
+	}
+	recovery := &domain.Event{
+		ID:         "event-recovery-1",
+		Type:       contract.EventTypeNodeRecovered,
+		Severity:   contract.SeverityInfo,
+		OccurredAt: instant,
+		NodeID:     &nodeID,
+		Source:     "test",
+		Payload:    map[string]any{"reason": "heartbeat_received"},
+	}
+
+	first, err := store.Telemetry().RecordHeartbeat(ctx, heartbeat, instant, recovery)
+	if err != nil {
+		t.Fatalf("record heartbeat: %v", err)
+	}
+	if first.Duplicate || first.Recovered {
+		t.Fatalf("first heartbeat = %+v, want a non-duplicate online record", first)
+	}
+	second, err := store.Telemetry().RecordHeartbeat(ctx, heartbeat, instant.Add(1), recovery)
+	if err != nil {
+		t.Fatalf("replay heartbeat: %v", err)
+	}
+	if !second.Duplicate {
+		t.Fatal("a replayed (agent, sent_at) heartbeat was not reported as a duplicate")
+	}
+
+	node, err := store.Nodes().GetNode(ctx, nodeID)
+	if err != nil {
+		t.Fatalf("read node: %v", err)
+	}
+	if node.LastHeartbeatAt == nil || !node.LastHeartbeatAt.Equal(instant) {
+		t.Fatalf("node last heartbeat = %v, want %s", node.LastHeartbeatAt, instant)
+	}
+	states, err := store.Telemetry().HeartbeatStates(ctx)
+	if err != nil {
+		t.Fatalf("read heartbeat states: %v", err)
+	}
+	if len(states) != 1 || states[0].State != domain.ConnectivityOnline {
+		t.Fatalf("heartbeat states = %+v, want one online state", states)
+	}
+
+	// Simulate the sweep classifying the Agent offline, then prove the next heartbeat emits
+	// exactly one recovery event with the prepared id.
+	offline := domain.ConnectivityTransition{
+		NodeID: nodeID,
+		From:   domain.ConnectivityOnline,
+		To:     domain.ConnectivityOffline,
+		At:     instant.Add(30 * time.Minute),
+	}
+	applied, err := store.Telemetry().ApplyConnectivityTransition(ctx, offline, nil)
+	if err != nil || !applied {
+		t.Fatalf("apply offline transition: applied=%v err=%v", applied, err)
+	}
+	applied, err = store.Telemetry().ApplyConnectivityTransition(ctx, offline, nil)
+	if err != nil {
+		t.Fatalf("repeat offline transition: %v", err)
+	}
+	if applied {
+		t.Fatal("the same connectivity transition was applied twice")
+	}
+
+	recovered, err := store.Telemetry().RecordHeartbeat(ctx,
+		domain.Heartbeat{AgentID: agentID, SentAt: instant.Add(31 * time.Minute), ConfigRevision: 3},
+		instant.Add(31*time.Minute), recovery)
+	if err != nil {
+		t.Fatalf("record recovery heartbeat: %v", err)
+	}
+	if !recovered.Recovered || recovered.Previous != domain.ConnectivityOffline {
+		t.Fatalf("recovery heartbeat = %+v, want previous=offline recovered=true", recovered)
+	}
+
+	var events int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM events WHERE node_id = ?`, nodeID).Scan(&events); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if events != 1 {
+		t.Errorf("events after one offline transition and one recovery = %d, want 1", events)
+	}
+}
+
+// TestMetricBatchDeduplicatesBatchAndSampleIDs proves a replay is acknowledged and overlapping
+// samples are ignored rather than double-counted.
+func TestMetricBatchDeduplicatesBatchAndSampleIDs(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"41111111-1111-1111-1111-111111111111",
+		"42222222-2222-2222-2222-222222222222",
+		"43333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("43333333-3333-3333-3333-333333333333")
+	instant := timeAt(t)
+
+	batch := domain.MetricBatch{
+		BatchID:        "batch-1",
+		NodeID:         nodeID,
+		AgentID:        agentID,
+		Tier:           contract.UploadTierNormal,
+		ConfigRevision: 1,
+		Samples: []domain.MetricSample{
+			metricSample("sample-1", "system.cpu.usage_percent", 10, instant),
+			metricSample("sample-2", "system.memory.used_bytes", 20, instant),
+		},
+	}
+	first, err := store.Telemetry().ApplyMetricBatch(ctx, batch, instant)
+	if err != nil {
+		t.Fatalf("apply batch: %v", err)
+	}
+	if first.Duplicate || first.AcceptedSamples != 2 || first.RejectedSamples != 0 {
+		t.Fatalf("first batch result = %+v", first)
+	}
+	replay, err := store.Telemetry().ApplyMetricBatch(ctx, batch, instant.Add(1))
+	if err != nil {
+		t.Fatalf("replay batch: %v", err)
+	}
+	if !replay.Duplicate || replay.AcceptedSamples != 2 {
+		t.Fatalf("replay = %+v, want duplicate with the original count", replay)
+	}
+
+	overlapping := domain.MetricBatch{
+		BatchID: "batch-2",
+		NodeID:  nodeID,
+		AgentID: agentID,
+		Tier:    contract.UploadTierNormal,
+		Samples: []domain.MetricSample{
+			metricSample("sample-2", "system.memory.used_bytes", 30, instant),
+			metricSample("sample-3", "system.load.1", 0.5, instant),
+		},
+	}
+	second, err := store.Telemetry().ApplyMetricBatch(ctx, overlapping, instant)
+	if err != nil {
+		t.Fatalf("apply overlapping batch: %v", err)
+	}
+	if second.AcceptedSamples != 1 || second.RejectedSamples != 1 {
+		t.Fatalf("overlapping batch = %+v, want 1 accepted and 1 rejected", second)
+	}
+
+	var batches, samples int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM metric_batches`).Scan(&batches); err != nil {
+		t.Fatalf("count batches: %v", err)
+	}
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM metric_samples`).Scan(&samples); err != nil {
+		t.Fatalf("count samples: %v", err)
+	}
+	if batches != 2 || samples != 3 {
+		t.Errorf("batches/samples = %d/%d, want 2/3", batches, samples)
+	}
+}
+
+// TestEventReportDeduplicatesEventIDs proves replaying a report does not create a second event.
+func TestEventReportDeduplicatesEventIDs(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"51111111-1111-1111-1111-111111111111",
+		"52222222-2222-2222-2222-222222222222",
+		"53333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("53333333-3333-3333-3333-333333333333")
+	instant := timeAt(t)
+	report := domain.EventReport{
+		BatchID: "event-batch-1",
+		NodeID:  nodeID,
+		AgentID: agentID,
+		Events: []domain.Event{
+			telemetryEvent("event-1", instant),
+			telemetryEvent("event-2", instant),
+		},
+	}
+	first, err := store.Telemetry().ApplyEventReport(ctx, report, instant)
+	if err != nil {
+		t.Fatalf("apply event report: %v", err)
+	}
+	if first.Duplicate || first.Duplicates != 0 || len(first.AcceptedEventIDs) != 2 {
+		t.Fatalf("first event report = %+v", first)
+	}
+	replay, err := store.Telemetry().ApplyEventReport(ctx, report, instant.Add(1))
+	if err != nil {
+		t.Fatalf("replay event report: %v", err)
+	}
+	if !replay.Duplicate || replay.Duplicates != 2 || len(replay.AcceptedEventIDs) != 2 {
+		t.Fatalf("replay = %+v, want a duplicate acknowledging both ids", replay)
+	}
+
+	partial := domain.EventReport{
+		BatchID: "event-batch-2",
+		NodeID:  nodeID,
+		AgentID: agentID,
+		Events: []domain.Event{
+			telemetryEvent("event-2", instant),
+			telemetryEvent("event-3", instant.Add(time.Minute)),
+		},
+	}
+	second, err := store.Telemetry().ApplyEventReport(ctx, partial, instant)
+	if err != nil {
+		t.Fatalf("apply partial event report: %v", err)
+	}
+	if second.Duplicates != 1 || len(second.AcceptedEventIDs) != 2 {
+		t.Fatalf("partial event report = %+v", second)
+	}
+	var events int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM events`).Scan(&events); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if events != 3 {
+		t.Errorf("stored events = %d, want 3", events)
+	}
+}
+
+// TestInventoryDeduplicatesAndRespectsCollectionOrder proves a replay does not rewrite current
+// inventory and a late snapshot cannot overwrite a newer observation.
+func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"61111111-1111-1111-1111-111111111111",
+		"62222222-2222-2222-2222-222222222222",
+		"63333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("63333333-3333-3333-3333-333333333333")
+	instant := timeAt(t)
+
+	newer := domain.InventoryReport{
+		BatchID:     "inventory-1",
+		NodeID:      nodeID,
+		AgentID:     agentID,
+		CollectedAt: instant,
+		Platform:    domain.PlatformInfo{OS: "linux", OSVersion: "6.0", Kernel: "6.1", Architecture: "amd64"},
+		Resources: []domain.Resource{{
+			ID:          "resource-1",
+			Kind:        contract.ResourceKindNode,
+			DisplayName: "second",
+			Visibility:  contract.ResourceVisibilityActive,
+			Provenance: domain.ResourceProvenance{
+				Source:     contract.RelationshipSourceAgentDiscovery,
+				ObservedAt: instant,
+			},
+		}},
+	}
+	first, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant)
+	if err != nil {
+		t.Fatalf("apply inventory: %v", err)
+	}
+	if first.Duplicate || !first.Applied || first.Resources != 1 {
+		t.Fatalf("first inventory = %+v", first)
+	}
+	replay, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant.Add(time.Second))
+	if err != nil {
+		t.Fatalf("replay inventory: %v", err)
+	}
+	if !replay.Duplicate {
+		t.Fatalf("replay inventory = %+v, want duplicate", replay)
+	}
+
+	late := newer
+	late.BatchID = "inventory-0"
+	late.CollectedAt = instant.Add(-time.Minute)
+	late.Platform = domain.PlatformInfo{OS: "linux", OSVersion: "5.0", Kernel: "5.0", Architecture: "amd64"}
+	late.Resources = []domain.Resource{{
+		ID:          "resource-1",
+		Kind:        contract.ResourceKindNode,
+		DisplayName: "older",
+		Visibility:  contract.ResourceVisibilityActive,
+		Provenance: domain.ResourceProvenance{
+			Source:     contract.RelationshipSourceAgentDiscovery,
+			ObservedAt: late.CollectedAt,
+		},
+	}}
+	result, err := store.Telemetry().ApplyInventoryReport(ctx, late, instant.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("apply late inventory: %v", err)
+	}
+	if result.Applied {
+		t.Fatal("an older inventory snapshot was applied over a newer one")
+	}
+
+	var displayName string
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT display_name FROM resources WHERE id = 'resource-1'`).Scan(&displayName); err != nil {
+		t.Fatalf("read resource: %v", err)
+	}
+	if displayName != "second" {
+		t.Errorf("resource display name = %q, want the newer observation", displayName)
+	}
+	node, err := store.Nodes().GetNode(ctx, nodeID)
+	if err != nil {
+		t.Fatalf("read node: %v", err)
+	}
+	if node.Platform.OSVersion != "6.0" {
+		t.Errorf("node platform version = %q, want the newer snapshot", node.Platform.OSVersion)
+	}
+}
+
+// TestListEventsPaginatesInBothDirections proves keyset pagination returns every event once.
+func TestListEventsPaginatesInBothDirections(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"71111111-1111-1111-1111-111111111111",
+		"72222222-2222-2222-2222-222222222222",
+		"73333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("73333333-3333-3333-3333-333333333333")
+	instant := timeAt(t)
+	for index := 0; index < 3; index++ {
+		report := domain.EventReport{
+			BatchID: "page-batch-" + string(rune('a'+index)),
+			NodeID:  nodeID,
+			AgentID: agentID,
+			Events: []domain.Event{
+				telemetryEvent("page-event-"+string(rune('a'+index)), instant.Add(time.Duration(index)*time.Minute)),
+			},
+		}
+		if _, err := store.Telemetry().ApplyEventReport(ctx, report, instant); err != nil {
+			t.Fatalf("apply event %d: %v", index, err)
+		}
+	}
+
+	first, err := store.Telemetry().ListEvents(ctx, persistence.EventFilter{}, persistence.Page{Limit: 2})
+	if err != nil {
+		t.Fatalf("list first page: %v", err)
+	}
+	if len(first.Items) != 2 || !first.HasMore {
+		t.Fatalf("first page has %d items, hasMore=%v", len(first.Items), first.HasMore)
+	}
+	second, err := store.Telemetry().ListEvents(ctx, persistence.EventFilter{},
+		persistence.Page{Limit: 2, Cursor: first.NextCursor})
+	if err != nil {
+		t.Fatalf("list second page: %v", err)
+	}
+	if len(second.Items) != 1 || second.HasMore {
+		t.Fatalf("second page has %d items, hasMore=%v", len(second.Items), second.HasMore)
+	}
+	if first.Items[0].ID == second.Items[0].ID {
+		t.Fatal("pagination returned a duplicate event")
+	}
+
+	descending, err := store.Telemetry().ListEvents(ctx, persistence.EventFilter{},
+		persistence.Page{Limit: 3, Descending: true})
+	if err != nil {
+		t.Fatalf("list descending: %v", err)
+	}
+	if len(descending.Items) != 3 {
+		t.Fatalf("descending page has %d items, want 3", len(descending.Items))
+	}
+	if descending.Items[0].OccurredAt.Before(descending.Items[1].OccurredAt) {
+		t.Fatal("descending page is not ordered newest first")
+	}
+
+	filtered, err := store.Telemetry().ListEvents(ctx,
+		persistence.EventFilter{AllowedNodeIDs: []domain.NodeID{"not-this-node"}},
+		persistence.Page{Limit: 10})
+	if err != nil {
+		t.Fatalf("list filtered: %v", err)
+	}
+	if len(filtered.Items) != 0 {
+		t.Errorf("authorization filter returned %d events", len(filtered.Items))
+	}
+}
+
+// metricSample builds one gauge sample.
+func metricSample(id, series string, value float64, instant domain.Timestamp) domain.MetricSample {
+	return domain.MetricSample{
+		SampleID:  id,
+		SeriesKey: series,
+		Kind:      contract.MetricKindGauge,
+		Category:  contract.MetricCategoryBasic,
+		Unit:      contract.MetricUnitPercent,
+		Value:     value,
+		SampledAt: instant,
+	}
+}
+
+// telemetryEvent builds one valid event.
+func telemetryEvent(id string, instant domain.Timestamp) domain.Event {
+	return domain.Event{
+		ID:         id,
+		Type:       contract.EventTypeNodeRecovered,
+		Severity:   contract.SeverityInfo,
+		OccurredAt: instant,
+		Source:     "test",
+		Payload:    map[string]any{"reason": "test"},
+	}
+}

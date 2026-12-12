@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/health"
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
+	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
@@ -57,7 +59,7 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 		},
 		{
 			Name: config.LoopCollection,
-			Job:  runtime.placeholderJob("collection collectors are owned by Issue #10"),
+			Job:  runtime.collectionJob(),
 		},
 		{
 			Name: config.LoopUpload,
@@ -65,11 +67,11 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 		},
 		{
 			Name: config.LoopInventory,
-			Job:  runtime.placeholderJob("inventory collection is owned by Issue #10"),
+			Job:  runtime.inventoryJob(),
 		},
 		{
 			Name: config.LoopEvent,
-			Job:  runtime.placeholderJob("event delivery is owned by Issue #10 and #15"),
+			Job:  runtime.eventJob(),
 		},
 		{
 			Name: config.LoopTaskPoll,
@@ -93,21 +95,72 @@ func (r *Runtime) placeholderJob(reason string) scheduler.Job {
 	}
 }
 
-// heartbeatJob is the loop-liveness placeholder for the heartbeat.
+// heartbeatJob verifies the local cadence and delivers the liveness report.
 //
-// The real heartbeat is an authenticated HTTP call owned by #9/#10. Until that
-// exists, the loop verifies the local dependency such a call needs — a usable
-// accepted revision — and reports it as configuration health. It never fabricates a
-// network result.
+// Delivery is owned by #10; identity signing is supplied by the injected transport
+// (#9/#30), so this job never fabricates a network result when telemetry is disabled. The
+// response's next-heartbeat hint is applied to the configuration store and wakes the
+// scheduler, because the contract makes the server's scheduling hint authoritative.
 func (r *Runtime) heartbeatJob() scheduler.Job {
-	return func(context.Context) error {
+	return func(ctx context.Context) error {
 		active := r.store.Active()
 		if active.HeartbeatInterval <= 0 {
 			r.health.SetConfig(contract.HealthStateDegraded, "heartbeat_interval_missing")
 			return errMissingCadence
 		}
 		r.health.SetConfig(contract.HealthStateOk, revisionDetail(active))
+		if r.telemetryManager == nil {
+			return nil
+		}
+		ack, err := r.telemetryManager.Heartbeat(ctx)
+		if err != nil {
+			r.health.SetConfig(contract.HealthStateDegraded, "heartbeat_delivery_failed")
+			return fmt.Errorf("deliver heartbeat: %w", err)
+		}
+		if ack.NextHeartbeatAfterSeconds > 0 {
+			r.store.SetHeartbeatHint(time.Duration(ack.NextHeartbeatAfterSeconds) * time.Second)
+			r.runner.NotifyConfigChanged()
+		}
 		return nil
+	}
+}
+
+// collectionJob samples host metrics into the bounded in-memory buffer.
+func (r *Runtime) collectionJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("collection skipped: telemetry is disabled")
+			return nil
+		}
+		return r.telemetryManager.Collect(ctx)
+	}
+}
+
+// inventoryJob collects the daily inventory snapshot into the durable outbox.
+func (r *Runtime) inventoryJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("inventory skipped: telemetry is disabled")
+			return nil
+		}
+		err := r.telemetryManager.CollectInventory(ctx)
+		if errors.Is(err, telemetry.ErrInventoryUnavailable) {
+			// A host without the OS adapter is a capability gap, not a loop failure.
+			r.logger.Debug("inventory skipped: no host identity adapter")
+			return nil
+		}
+		return err
+	}
+}
+
+// eventJob drains event and task-result deliveries from the outbox.
+func (r *Runtime) eventJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("event delivery skipped: telemetry is disabled")
+			return nil
+		}
+		return r.telemetryManager.FlushOutbox(ctx)
 	}
 }
 
@@ -118,16 +171,23 @@ func revisionDetail(revision config.Revision) string {
 	return "revision=" + strconv.FormatInt(revision.Revision, 10)
 }
 
-// uploadJob evicts expired rows and reports buffer occupancy.
+// uploadJob evicts expired rows, drains the metric buffer and delivers the outbox.
 //
-// Uploading itself belongs to #10. What this loop proves is that the bounded buffer
-// is enforced and observable while it waits for that transport.
+// Retention runs first so a partition longer than seven days cannot keep data the policy
+// has already declared out of range. Delivery is bounded by the manager's per-run delivery
+// count and leaves failed rows durable for the next tick.
 func (r *Runtime) uploadJob() scheduler.Job {
 	return func(ctx context.Context) error {
 		active := r.store.Active()
 		if _, err := r.outbox.EvictExpired(ctx, r.now(), active.Limits.OfflineBufferRetention); err != nil {
 			r.health.SetOutbox(contract.HealthStateUnavailable, "retention_eviction_failed")
 			return err
+		}
+		if r.telemetryManager != nil {
+			if err := r.telemetryManager.Upload(ctx); err != nil {
+				r.health.SetOutbox(contract.HealthStateDegraded, "delivery_failed")
+				return err
+			}
 		}
 		stats, err := r.outbox.Stats(ctx)
 		if err != nil {

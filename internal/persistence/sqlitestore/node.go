@@ -230,7 +230,8 @@ var _ persistence.NodeRepository = (*nodeRepo)(nil)
 
 const nodeColumns = `id, display_name, hostname, node_group_id, status, agent_registered, tags,
 	platform_os, platform_os_version, platform_kernel, platform_arch, platform_machine_id_hash,
-	clock_synchronized, clock_offset_seconds, clock_confidence, created_at, updated_at, retired_at`
+	clock_synchronized, clock_offset_seconds, clock_confidence, created_at, updated_at,
+	last_heartbeat_at, retired_at`
 
 // CreateNode inserts a node.
 func (n *nodeRepo) CreateNode(ctx context.Context, node domain.Node) error {
@@ -301,6 +302,7 @@ type nodeRow struct {
 	clockConfidence string
 	createdAt       string
 	updatedAt       string
+	lastHeartbeat   sql.NullString
 	retiredAt       sql.NullString
 }
 
@@ -311,7 +313,7 @@ func scanNode(row *sql.Row) (domain.Node, error) {
 		&scanned.status, &scanned.agentRegistered, &scanned.tags, &scanned.platformOS,
 		&scanned.platformOSVer, &scanned.platformKernel, &scanned.platformArch, &scanned.platformHash,
 		&scanned.clockSynced, &scanned.clockOffset, &scanned.clockConfidence, &scanned.createdAt,
-		&scanned.updatedAt, &scanned.retiredAt); err != nil {
+		&scanned.updatedAt, &scanned.lastHeartbeat, &scanned.retiredAt); err != nil {
 		return domain.Node{}, err
 	}
 	return hydrateNode(scanned)
@@ -352,12 +354,17 @@ func hydrateNode(scanned nodeRow) (domain.Node, error) {
 	if err != nil {
 		return domain.Node{}, err
 	}
+	lastHeartbeat, err := parseTimePtr(scanned.lastHeartbeat)
+	if err != nil {
+		return domain.Node{}, err
+	}
 	retired, err := parseTimePtr(scanned.retiredAt)
 	if err != nil {
 		return domain.Node{}, err
 	}
 	node.CreatedAt = created
 	node.UpdatedAt = updated
+	node.LastHeartbeatAt = lastHeartbeat
 	node.RetiredAt = retired
 	return *node, nil
 }
@@ -466,7 +473,7 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 			&scanned.status, &scanned.agentRegistered, &scanned.tags, &scanned.platformOS,
 			&scanned.platformOSVer, &scanned.platformKernel, &scanned.platformArch, &scanned.platformHash,
 			&scanned.clockSynced, &scanned.clockOffset, &scanned.clockConfidence, &scanned.createdAt,
-			&scanned.updatedAt, &scanned.retiredAt); err != nil {
+			&scanned.updatedAt, &scanned.lastHeartbeat, &scanned.retiredAt); err != nil {
 			return persistence.NodePage{}, mapError(err)
 		}
 		node, err := hydrateNode(scanned)

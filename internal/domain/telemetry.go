@@ -330,3 +330,153 @@ func ResolveEffectivePolicy(global *CollectionPolicy, group *CollectionPolicy, n
 	}
 	return out, nil
 }
+
+// Heartbeat is one Agent liveness report.
+//
+// It is idempotent per (AgentID, SentAt): a duplicate delivery is accepted and has no
+// additional effect, which is what lets an Agent retry without inflating its own liveness
+// history or emitting a second recovery event. A heartbeat never mutates authorization or
+// approval state.
+type Heartbeat struct {
+	AgentID        AgentIdentityID
+	SentAt         Timestamp
+	AgentVersion   string
+	ConfigRevision int64
+	ClockSync      *ClockSyncState
+	AppliedTaskIDs []TaskID
+}
+
+// Heartbeat validation bounds. They mirror the contract's HeartbeatRequest limits.
+const (
+	// MaxAgentVersionLength is the contract's maximum for a reported Agent version.
+	MaxAgentVersionLength = 64
+	// MaxAppliedTaskIDs is the contract's maximum for a reconciled task list.
+	MaxAppliedTaskIDs = 200
+)
+
+// Validate checks the report before any state is written.
+func (h Heartbeat) Validate() error {
+	if h.AgentID == "" {
+		return errors.New("heartbeat agent id is required")
+	}
+	if h.SentAt.IsZero() {
+		return errZeroTimestamp
+	}
+	if len(h.AgentVersion) > MaxAgentVersionLength {
+		return fmt.Errorf("agent version length %d exceeds %d", len(h.AgentVersion), MaxAgentVersionLength)
+	}
+	if h.ConfigRevision < 0 {
+		return fmt.Errorf("config revision %d must not be negative", h.ConfigRevision)
+	}
+	if len(h.AppliedTaskIDs) > MaxAppliedTaskIDs {
+		return fmt.Errorf("heartbeat lists %d applied tasks, limit is %d", len(h.AppliedTaskIDs), MaxAppliedTaskIDs)
+	}
+	for index, taskID := range h.AppliedTaskIDs {
+		if taskID == "" {
+			return fmt.Errorf("applied task %d has an empty id", index)
+		}
+	}
+	return nil
+}
+
+// HeartbeatAck is the durable acknowledgement and the scheduling hints the Agent obeys.
+type HeartbeatAck struct {
+	// Duplicate reports that the same (agent, sent_at) pair was already recorded.
+	Duplicate  bool
+	ServerTime Timestamp
+	// ConfigRevision is the revision the Control Plane holds for this Agent.
+	ConfigRevision int64
+	// ConfigChanged tells the Agent to fetch the current configuration.
+	ConfigChanged bool
+	// NextHeartbeatAfterSeconds is the cadence the Agent must use next.
+	NextHeartbeatAfterSeconds Seconds
+	// OutstandingTaskIDs lists tasks the Control Plane believes are still open.
+	OutstandingTaskIDs []TaskID
+}
+
+// ConnectivityState is the Control Plane's internal view of Agent liveness.
+//
+// It is deliberately not a wire enum: the contract exposes NodeStatus for lifecycle and
+// this classification only drives "when did a heartbeat go missing" bookkeeping. Keeping
+// the two separate is what stops a liveness sweep from moving a node through the Node
+// lifecycle, which belongs to the node service (#9/#20), not to telemetry.
+type ConnectivityState string
+
+// Connectivity states, from freshest to stalest.
+const (
+	ConnectivityOnline   ConnectivityState = "online"
+	ConnectivityUnstable ConnectivityState = "unstable"
+	ConnectivityOffline  ConnectivityState = "offline"
+)
+
+// IsKnown reports whether the value is one of the declared states.
+func (s ConnectivityState) IsKnown() bool {
+	switch s {
+	case ConnectivityOnline, ConnectivityUnstable, ConnectivityOffline:
+		return true
+	default:
+		return false
+	}
+}
+
+// ConnectivityTransition is one applied liveness change.
+type ConnectivityTransition struct {
+	NodeID NodeID
+	From   ConnectivityState
+	To     ConnectivityState
+	At     Timestamp
+}
+
+// ConnectivityPolicy configures when a silent Agent becomes unstable and then offline.
+//
+// The defaults are the Issue #1 baseline: 15 minutes without a heartbeat is unstable and
+// 30 minutes is offline. Both are configurable; the order is enforced because a policy
+// where "offline" precedes "unstable" would skip a state silently.
+type ConnectivityPolicy struct {
+	UnstableAfter Seconds
+	OfflineAfter  Seconds
+}
+
+// Default connectivity thresholds from the project baseline.
+const (
+	// DefaultUnstableAfter is the default silence before an Agent is unstable.
+	DefaultUnstableAfter Seconds = 15 * 60
+	// DefaultOfflineAfter is the default silence before an Agent is offline.
+	DefaultOfflineAfter Seconds = 30 * 60
+)
+
+// DefaultConnectivityPolicy returns the documented thresholds.
+func DefaultConnectivityPolicy() ConnectivityPolicy {
+	return ConnectivityPolicy{
+		UnstableAfter: DefaultUnstableAfter,
+		OfflineAfter:  DefaultOfflineAfter,
+	}
+}
+
+// Validate checks that both thresholds are positive and ordered.
+func (p ConnectivityPolicy) Validate() error {
+	if p.UnstableAfter <= 0 {
+		return errors.New("unstable threshold must be positive")
+	}
+	if p.OfflineAfter <= 0 {
+		return errors.New("offline threshold must be positive")
+	}
+	if p.OfflineAfter <= p.UnstableAfter {
+		return fmt.Errorf("offline threshold %s must be longer than unstable threshold %s",
+			p.OfflineAfter.Duration(), p.UnstableAfter.Duration())
+	}
+	return nil
+}
+
+// StateFor classifies a silence that began at lastHeartbeat and ends at now.
+func (p ConnectivityPolicy) StateFor(lastHeartbeat, now Timestamp) ConnectivityState {
+	silence := now.Sub(lastHeartbeat)
+	switch {
+	case silence >= p.OfflineAfter.Duration():
+		return ConnectivityOffline
+	case silence >= p.UnstableAfter.Duration():
+		return ConnectivityUnstable
+	default:
+		return ConnectivityOnline
+	}
+}

@@ -39,6 +39,7 @@ type Node struct {
 	Tags            []string
 	Platform        PlatformInfo
 	ClockSync       ClockSyncState
+	LastHeartbeatAt *Timestamp
 	CreatedAt       Timestamp
 	UpdatedAt       Timestamp
 	RetiredAt       *Timestamp
