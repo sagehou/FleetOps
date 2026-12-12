@@ -25,7 +25,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request, actx ap
 			problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "the status filter contains an undeclared value"))
 			return
 		}
-		statuses = append(statuses, raw)
+		statuses = append(statuses, domain.NodeStatus(raw))
 	}
 	var groupID *domain.NodeGroupID
 	if raw := strings.TrimSpace(query.Get("node_group_id")); raw != "" {
@@ -104,7 +104,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request, actx a
 			problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "the status filter contains an undeclared value"))
 			return
 		}
-		statuses = append(statuses, raw)
+		statuses = append(statuses, domain.AgentIdentityStatus(raw))
 	}
 	var nodeID *domain.NodeID
 	if raw := strings.TrimSpace(query.Get("node_id")); raw != "" {
