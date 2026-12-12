@@ -190,19 +190,33 @@ contracts-neat: contracts-bundle contracts-lint contracts-generate contracts-ver
 # checkout stays untouched. `make clean` removes the default location.
 HARNESS_ARTIFACTS ?= $(DIST_DIR)/harness
 HARNESS_TIMEOUT ?= 20m
+# The unit packages, explicitly excluding the suite: running the topology in both
+# targets would double the cost of the gate for no extra coverage.
+HARNESS_UNIT_PACKAGES := \
+	./internal/harness/fault/... \
+	./internal/harness/fixtures/... \
+	./internal/harness/mcpclient/... \
+	./internal/harness/mock/... \
+	./internal/harness/process/... \
+	./internal/harness/redact/... \
+	./internal/harness/report/... \
+	./internal/harness/store/... \
+	./internal/harness/topology/...
 
 .PHONY: integration
-integration: ## Run the integration harness suite into $(HARNESS_ARTIFACTS)
-	mkdir -p $(HARNESS_ARTIFACTS)
-	FLEETOPS_HARNESS_ARTIFACTS=$(HARNESS_ARTIFACTS) \
+integration: go-build ## Run the integration harness suite into $(HARNESS_ARTIFACTS)
+	# An already-exported FLEETOPS_HARNESS_ARTIFACTS wins, so CI can point the run
+	# at the runner's temp directory and upload exactly what the suite wrote.
+	artifacts="$${FLEETOPS_HARNESS_ARTIFACTS:-$(HARNESS_ARTIFACTS)}"; \
+	mkdir -p "$$artifacts"; \
+	FLEETOPS_HARNESS_ARTIFACTS="$$artifacts" \
 	FLEETOPS_HARNESS_BINARIES=$(GOBIN_DIR) \
 		$(GO) test -count=1 -timeout $(HARNESS_TIMEOUT) -v ./internal/harness/integration/... \
-		| tee $(HARNESS_ARTIFACTS)/harness-gotest.log
+		| tee "$$artifacts/harness-gotest.log"
 
 .PHONY: harness-verify
-harness-verify: ## Run the harness package unit tests
-	FLEETOPS_HARNESS_ARTIFACTS=$(HARNESS_ARTIFACTS) \
-		$(GO) test -race -count=1 ./internal/harness/...
+harness-verify: ## Run the harness unit tests (the suite runs under `integration`)
+	$(GO) test -race -count=1 $(HARNESS_UNIT_PACKAGES)
 
 ## --- security --------------------------------------------------------------
 
