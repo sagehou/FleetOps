@@ -5,6 +5,9 @@
 # a local `make ci` and this workflow execute the same commands. Local runs are
 # convenience only: a check is not "done" until it is green in Actions.
 #
+# Issue #3 adds the `contracts` job below. It lives here, not in a separate workflow, so the
+# repository keeps one aggregate gate and one set of required check names.
+#
 # Issue #2 constraints honoured here:
 #   * No path filters. A required check must never be skipped, so every job runs
 #     on every pull request and on every push to main.
@@ -48,6 +51,8 @@ env:
   GITLEAKS_VERSION: 8.30.1
   ACTIONLINT_VERSION: 1.7.12
   NODE_VERSION: 24.24.0
+  REDOCLY_CLI_VERSION: 2.91.0
+  OPENAPI_TS_VERSION: 7.13.0
   ARTIFACT_RETENTION_DAYS: 14
 
 jobs:
@@ -468,6 +473,82 @@ jobs:
             -color=false
 
   # ---------------------------------------------------------------------------
+  # Contracts (Issue #3): OpenAPI lint, deterministic generation, contract tests and
+  # Go/TypeScript type checks. The generated Go/TypeScript/JSON artefacts are committed,
+  # so drift is detected as a diff rather than trusted to convention.
+  # ---------------------------------------------------------------------------
+  contracts:
+    name: contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: OpenAPI lint
+        run: make contracts-lint
+
+      - name: Resolved bundle is reproducible
+        run: |
+          set -o pipefail
+          make contracts-bundle
+          git diff --exit-code -- contracts/generated/fleetops.v1.bundle.json
+
+      - name: Generated Go/TypeScript/JSON artefacts are current
+        run: make contracts-verify
+
+      - name: Third-party TypeScript generator agrees with the contract
+        run: |
+          npx --yes "openapi-typescript@${OPENAPI_TS_VERSION}" \
+            api/openapi/fleetops.v1.yaml -o "$RUNNER_TEMP/openapi-typescript.ts"
+          test -s "$RUNNER_TEMP/openapi-typescript.ts"
+
+      - name: Contract tests (Go, race detector)
+        # pipefail is required: without it `go test | tee` reports tee's status and a failing
+        # test would be recorded as a pass.
+        shell: bash
+        run: |
+          set -o pipefail
+          make contracts-test-go 2>&1 | tee "$RUNNER_TEMP/contracts-go-test.log"
+
+      - name: Install Web dependencies from the lockfile
+        run: make web-install
+
+      - name: Contract tests (TypeScript)
+        run: make contracts-test-ts
+
+      - name: Generated client types type-check in isolation
+        run: make contracts-typecheck-ts
+
+      - name: Upload contract diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contract-reports
+          path: |
+            ${{ runner.temp }}/contracts-go-test.log
+            ${{ runner.temp }}/openapi-typescript.ts
+          if-no-files-found: ignore
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Aggregate gate. This is the check branch protection must require.
   # ---------------------------------------------------------------------------
   ci-required:
@@ -482,6 +563,7 @@ jobs:
       - integration
       - security
       - workflow-lint
+      - contracts
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -492,6 +574,7 @@ jobs:
         integration=${{ needs.integration.result }}
         security=${{ needs.security.result }}
         workflow-lint=${{ needs.workflow-lint.result }}
+        contracts=${{ needs.contracts.result }}
     steps:
       - name: Verify every required job succeeded
         run: |

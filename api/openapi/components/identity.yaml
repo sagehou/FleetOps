@@ -1,0 +1,460 @@
+# Agent identity, capabilities, enrollment and credential rotation.
+# Issue #3 owns the contract; #9 owns enrollment lifecycle, #30 owns cryptography, #31 owns authorization ceilings.
+
+schemas:
+  AgentIdentity:
+    type: object
+    description: |
+      Device-specific Agent identity. The private key never leaves the Agent and is
+      never part of any API payload. The Control Plane stores only public key material
+      and salted fingerprints.
+    required: [id, node_id, status, key_algorithm, public_key_fingerprint, agent_version, created_at, updated_at]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      display_name:
+        type: string
+        maxLength: 128
+      status:
+        $ref: '#/schemas/AgentIdentityStatus'
+      key_algorithm:
+        $ref: '#/schemas/AgentKeyAlgorithm'
+      public_key_fingerprint:
+        type: string
+        minLength: 16
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_.:-]+$'
+        description: Stable fingerprint of the active public key. Not a secret.
+      key_created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      rotation_due_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      agent_version:
+        type: string
+        maxLength: 64
+        description: Reported Agent build version. Reported data, display only.
+      capabilities:
+        type: array
+        maxItems: 128
+        items:
+          $ref: '#/schemas/AgentCapability'
+      effective_scope:
+        type: array
+        maxItems: 64
+        description: Effective resource scopes after intersecting the Agent grant with the owning user.
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      last_seen_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      revoked_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      revocation_reason:
+        type: string
+        maxLength: 256
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  AgentIdentityStatus:
+    type: string
+    description: |
+      Agent identity lifecycle. `revoked` is terminal. Any other direct assignment is
+      rejected with `state_transition_rejected`; permission reductions apply immediately
+      and never wait for a grace period.
+    enum: [pending_enrollment, active, rotation_required, suspended, revoked]
+    x-fleetops-state-machine:
+      machine: AgentIdentityLifecycle
+      initial: pending_enrollment
+      terminal: [revoked]
+      transitions:
+        - from: pending_enrollment
+          to: active
+          trigger: enrollment_consumed
+        - from: pending_enrollment
+          to: revoked
+          trigger: enrollment_revoked
+        - from: active
+          to: rotation_required
+          trigger: rotation_due
+        - from: active
+          to: suspended
+          trigger: permission_reduced
+          description: Effective permissions no longer satisfy the granted capability set.
+        - from: rotation_required
+          to: active
+          trigger: rotation_completed
+        - from: rotation_required
+          to: suspended
+          trigger: permission_reduced
+        - from: rotation_required
+          to: revoked
+          trigger: revoked
+        - from: suspended
+          to: active
+          trigger: reauthorized
+        - from: suspended
+          to: revoked
+          trigger: revoked
+        - from: active
+          to: revoked
+          trigger: revoked
+
+  AgentKeyAlgorithm:
+    type: string
+    description: |
+      Approved signature algorithm for Agent identity and signed authorization.
+      Algorithm compliance is not a FIPS module certification; never advertise it as one.
+    enum: [ml-dsa-65]
+
+  AgentCapabilityKind:
+    type: string
+    description: |
+      Fixed capability families an Agent may hold. Capabilities are advisory for
+      discovery but authoritative for task claims; the server rechecks on every call.
+    enum:
+      - inventory
+      - metrics
+      - events
+      - docker_discovery
+      - docker_lifecycle
+      - compose_discovery
+      - systemd_discovery
+      - systemd_lifecycle
+      - package_discovery
+      - package_upgrade
+      - log_query
+      - log_stream
+      - config_snapshot
+      - backup_orchestration
+    x-fleetops-extensible: true
+
+  AgentCapabilityStatus:
+    type: string
+    description: Capability grant lifecycle. Revoked capabilities are removed from effective scope immediately.
+    enum: [granted, suspended, revoked]
+    x-fleetops-state-machine:
+      machine: AgentCapabilityLifecycle
+      initial: granted
+      terminal: [revoked]
+      transitions:
+        - from: granted
+          to: suspended
+          trigger: ceiling_reduced
+        - from: granted
+          to: revoked
+          trigger: revoked
+        - from: suspended
+          to: granted
+          trigger: ceiling_restored
+        - from: suspended
+          to: revoked
+          trigger: revoked
+
+  AgentCapability:
+    type: object
+    description: |
+      One granted capability with its parameter ceiling. A capability is only effective
+      when it is also allowed by the owning user, the Agent role and the resource scope.
+    required: [kind, status, granted_at]
+    properties:
+      kind:
+        $ref: '#/schemas/AgentCapabilityKind'
+      status:
+        $ref: '#/schemas/AgentCapabilityStatus'
+      scope:
+        type: array
+        maxItems: 64
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      constraints:
+        type: object
+        description: |
+          Declarative limits for this capability, such as allowed unit prefixes or
+          allowed package operations. Unknown keys are rejected by the service.
+        additionalProperties:
+          type: string
+          maxLength: 256
+      granted_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      revoked_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  EnrollmentStatus:
+    type: string
+    description: |
+      One-time bootstrap record. A consumed or expired enrollment can never be reused;
+      rotation uses the credential endpoint, not a new enrollment.
+    enum: [issued, consumed, expired, revoked]
+    x-fleetops-state-machine:
+      machine: EnrollmentLifecycle
+      initial: issued
+      terminal: [consumed, expired, revoked]
+      transitions:
+        - from: issued
+          to: consumed
+          trigger: bootstrap_consumed
+        - from: issued
+          to: expired
+          trigger: ttl_elapsed
+        - from: issued
+          to: revoked
+          trigger: revoked
+
+  Enrollment:
+    type: object
+    description: |
+      Issued one-time enrollment. The bootstrap token plaintext is returned exactly once
+      at creation and is never readable again; only a salted hash is stored.
+    required: [id, node_id, status, expires_at, created_at]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/EnrollmentId'
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      status:
+        $ref: '#/schemas/EnrollmentStatus'
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      consumed_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      consumed_by_agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      created_by:
+        $ref: './common.yaml#/schemas/Principal'
+
+  EnrollmentCreated:
+    type: object
+    description: Creation response carrying the one-time bootstrap token. Never logged or audited in plaintext.
+    required: [enrollment, bootstrap_token]
+    properties:
+      enrollment:
+        $ref: '#/schemas/Enrollment'
+      bootstrap_token:
+        type: string
+        minLength: 32
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+        description: One-time bootstrap token. Returned once; the server keeps only a hash.
+
+  EnrollmentRequest:
+    type: object
+    description: Agent-side enrollment submission. The bootstrap token authenticates this call.
+    required: [bootstrap_token, public_key, key_algorithm, agent_version]
+    additionalProperties: false
+    properties:
+      bootstrap_token:
+        type: string
+        minLength: 32
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+      public_key:
+        type: string
+        minLength: 32
+        maxLength: 8192
+        description: Base64url-encoded public key in the algorithm's canonical encoding.
+      key_algorithm:
+        $ref: '#/schemas/AgentKeyAlgorithm'
+      agent_version:
+        type: string
+        maxLength: 64
+      reported_hostname:
+        type: string
+        maxLength: 253
+        description: Untrusted reported value used for operator confirmation only.
+      reported_platform:
+        $ref: './inventory.yaml#/schemas/PlatformInfo'
+
+  EnrollmentResult:
+    type: object
+    description: Enrollment result. The Agent identity is active after this response is committed.
+    required: [agent, node]
+    properties:
+      agent:
+        $ref: '#/schemas/AgentIdentity'
+      node:
+        $ref: './inventory.yaml#/schemas/Node'
+
+  HeartbeatRequest:
+    type: object
+    description: |
+      Liveness and clock report. Heartbeats are idempotent per (agent, sent_at); duplicate
+      delivery is accepted and deduplicated. A heartbeat never mutates authorization.
+    required: [agent_id, sent_at, agent_version, config_revision]
+    additionalProperties: false
+    properties:
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      sent_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      agent_version:
+        type: string
+        maxLength: 64
+      config_revision:
+        type: integer
+        minimum: 0
+        description: Highest configuration revision the Agent has durably applied.
+      clock_sync:
+        $ref: './inventory.yaml#/schemas/ClockSyncState'
+      applied_task_ids:
+        type: array
+        maxItems: 200
+        description: Recently completed Task IDs so the Control Plane can reconcile lost results.
+        items:
+          $ref: './common.yaml#/schemas/TaskId'
+
+  HeartbeatResponse:
+    type: object
+    description: Acknowledgement plus the scheduling hints the Agent must obey.
+    required: [server_time, config_revision, next_heartbeat_after_seconds]
+    properties:
+      server_time:
+        $ref: './common.yaml#/schemas/Timestamp'
+      config_revision:
+        type: integer
+        minimum: 0
+      config_changed:
+        type: boolean
+        default: false
+      next_heartbeat_after_seconds:
+        type: integer
+        minimum: 15
+        maximum: 3600
+      outstanding_task_ids:
+        type: array
+        maxItems: 200
+        items:
+          $ref: './common.yaml#/schemas/TaskId'
+
+  CredentialRotationRequest:
+    type: object
+    description: |
+      Rotate the Agent signing key. The Agent proves possession of the current key and
+      submits the new public key. The old key stays valid only until `overlap_until`.
+    required: [current_key_signature, new_public_key, new_key_algorithm]
+    additionalProperties: false
+    properties:
+      current_key_signature:
+        type: string
+        minLength: 32
+        maxLength: 8192
+        x-fleetops-sensitivity: secret
+        description: Signature over the canonical rotation payload using the current private key.
+      new_public_key:
+        type: string
+        minLength: 32
+        maxLength: 8192
+      new_key_algorithm:
+        $ref: '#/schemas/AgentKeyAlgorithm'
+      requested_rotation_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  CredentialRotationResult:
+    type: object
+    description: Accepted rotation. The previous fingerprint is superseded, never deleted, for audit.
+    required: [agent, superseded_fingerprint, overlap_until]
+    properties:
+      agent:
+        $ref: '#/schemas/AgentIdentity'
+      superseded_fingerprint:
+        type: string
+        maxLength: 128
+      overlap_until:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  AgentTaskClaimRequest:
+    type: object
+    description: |
+      Long-poll claim for the next executable task. Claims are lease-based; a lease that
+      expires without a result returns the task to a claimable state without marking it failed.
+    required: [agent_id, wait_seconds, supported_capabilities]
+    additionalProperties: false
+    properties:
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      wait_seconds:
+        type: integer
+        minimum: 0
+        maximum: 60
+        default: 25
+      supported_capabilities:
+        type: array
+        maxItems: 128
+        items:
+          $ref: '#/schemas/AgentCapabilityKind'
+      config_revision:
+        type: integer
+        minimum: 0
+
+  AgentTaskClaimResponse:
+    type: object
+    description: Claim result. An empty list means the long poll elapsed without eligible work.
+    required: [tasks, server_time]
+    properties:
+      tasks:
+        type: array
+        maxItems: 1
+        items:
+          $ref: './operations.yaml#/schemas/Task'
+      server_time:
+        $ref: './common.yaml#/schemas/Timestamp'
+      retry_after_seconds:
+        type: integer
+        minimum: 0
+        maximum: 3600
+
+  AgentConfigSnapshot:
+    type: object
+    description: |
+      The configuration revision an Agent must apply. The ETag is the revision token and
+      is stable for a given revision; applying is idempotent.
+    required: [revision, etag, generated_at, collection_policy, heartbeat_interval_seconds]
+    properties:
+      revision:
+        type: integer
+        minimum: 0
+      etag:
+        type: string
+        maxLength: 128
+      generated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      heartbeat_interval_seconds:
+        type: integer
+        minimum: 15
+        maximum: 3600
+      task_poll_interval_seconds:
+        type: integer
+        minimum: 1
+        maximum: 300
+      collection_policy:
+        $ref: './telemetry.yaml#/schemas/EffectiveCollectionPolicy'
+      enabled_capabilities:
+        type: array
+        maxItems: 128
+        items:
+          $ref: '#/schemas/AgentCapabilityKind'
+      limits:
+        $ref: '#/schemas/AgentRuntimeLimits'
+
+  AgentRuntimeLimits:
+    type: object
+    description: Hard caps the Agent must enforce locally. Values are advisory minima the Agent may tighten.
+    required: [offline_buffer_retention_hours, offline_buffer_max_bytes, max_log_lines_per_request]
+    properties:
+      offline_buffer_retention_hours:
+        type: integer
+        minimum: 1
+        maximum: 720
+        default: 168
+      offline_buffer_max_bytes:
+        type: integer
+        minimum: 1048576
+        maximum: 10737418240
+      max_log_lines_per_request:
+        type: integer
+        minimum: 100
+        maximum: 100000

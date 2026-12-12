@@ -5,6 +5,8 @@
 # dependencies: every target assumes the toolchain named in README.md exists.
 #
 # Override the Go toolchain with GO=... and the npm executable with NPM=... .
+#
+# Issue #3 owns the contract targets (contracts-*); everything else is repository-wide.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -38,10 +40,10 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify ## Run every Go and Web gate
+verify: go-verify web-verify contracts-verify contracts-test contracts-typecheck-ts ## Run every Go, Web and contract gate
 
 .PHONY: ci
-ci: verify cross-build integration ## Run everything the pull request workflow runs
+ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
 
 ## --- Go --------------------------------------------------------------------
 
@@ -127,6 +129,59 @@ web-test: ## Run Web unit tests with coverage
 .PHONY: web-build
 web-build: ## Produce the Web production build into web/dist
 	cd $(WEB_DIR) && $(NPM) run build
+
+## --- contracts (Issue #3) --------------------------------------------------
+#
+# The OpenAPI document is the single source for enums, state machines, error codes and
+# DTOs. Generated Go/TypeScript/JSON artefacts are committed, so drift is a diff, not a
+# convention. `contracts-verify` fails when a committed artefact is stale.
+
+CONTRACT_SOURCE := api/openapi/fleetops.v1.yaml
+CONTRACT_BUNDLE := contracts/generated/fleetops.v1.bundle.json
+REDOCLY_CLI_VERSION ?= 2.91.0
+REDOCLY ?= npx --yes @redocly/cli@$(REDOCLY_CLI_VERSION)
+TSCHECK_DIR ?= $(DIST_DIR)/contracts-tscheck
+
+.PHONY: contracts-bundle
+contracts-bundle: ## Resolve every external $ref into the committed bundle
+	node tools/contract-gen/bundle.mjs
+
+.PHONY: contracts-lint
+contracts-lint: ## Lint the OpenAPI 3.1 document
+	$(REDOCLY) lint $(CONTRACT_SOURCE)
+
+.PHONY: contracts-generate
+contracts-generate: ## Regenerate Go/TypeScript/JSON contract outputs
+	node tools/contract-gen/contract-gen.mjs --write
+
+.PHONY: contracts-verify
+contracts-verify: ## Fail if a committed generated contract artefact is stale
+	node tools/contract-gen/contract-gen.mjs --check
+
+.PHONY: contracts-test
+contracts-test: contracts-test-go contracts-test-ts ## Run every contract test
+
+.PHONY: contracts-test-go
+contracts-test-go: ## Run domain and contract tests (race detector)
+	$(GO) test -race ./internal/domain/...
+
+# Vitest, not `node --test`: the contract tests are TypeScript files under web/src/api,
+# so a stale `*.test.mjs` glob matched nothing and exited 0, reporting a pass for zero
+# tests. Vitest exits non-zero when it finds no test file, so the gate cannot pass empty.
+.PHONY: contracts-test-ts
+contracts-test-ts: ## Run the TypeScript contract tests
+	cd $(WEB_DIR) && $(NPM) run test:contracts
+
+.PHONY: contracts-typecheck-ts
+contracts-typecheck-ts: ## Type-check the generated client types in isolation
+	rm -rf $(TSCHECK_DIR)
+	mkdir -p $(TSCHECK_DIR)
+	cp web/src/api/schema.gen.ts web/src/api/locale.ts $(TSCHECK_DIR)/
+	printf '%s\n' '{"compilerOptions":{"strict":true,"noEmit":true,"target":"ES2023","module":"ESNext","moduleResolution":"bundler","skipLibCheck":false},"include":["*.ts"]}' > $(TSCHECK_DIR)/tsconfig.json
+	npx --yes -p typescript@6.0.3 tsc --noEmit -p $(TSCHECK_DIR)
+
+.PHONY: contracts-neat
+contracts-neat: contracts-bundle contracts-lint contracts-generate contracts-verify contracts-test contracts-typecheck-ts ## Bundle, lint, regenerate and test everything
 
 ## --- integration harness ---------------------------------------------------
 
