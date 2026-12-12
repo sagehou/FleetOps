@@ -19,10 +19,62 @@ export const metadata = {
 } as const satisfies LocaleMetadataEntry
 
 export const messages = {
+  app: {
+    name: 'FleetOps',
+    documentTitle: '{page} · FleetOps',
+    skipToContent: '跳到主要内容',
+    primaryNavigation: '主导航',
+  },
   common: {
     retry: '重试',
     dismiss: '关闭',
     requestId: '请求 ID：{requestId}',
+  },
+  nav: {
+    dashboard: '仪表盘',
+    nodes: '节点',
+    tasks: '任务',
+    collectionPolicies: '采集策略',
+    settings: '设置',
+  },
+  pages: {
+    placeholder: {
+      body: '此区域将在后续控制台更新中提供。',
+    },
+    login: {
+      title: '登录',
+      body: '当前控制台版本尚未启用身份认证。',
+    },
+    setup: {
+      title: '初始化',
+      body: '当前控制台版本尚未启用初始化向导。',
+    },
+    settings: {
+      appearance: '外观',
+      account: '账号',
+      username: '用户名',
+      memberSince: '加入时间',
+      mfa: '多因素认证',
+      mfaEnrolled: '已启用',
+      mfaMissing: '未启用',
+    },
+    notFound: {
+      title: '页面不存在',
+      body: '请求的页面不存在。',
+      back: '返回仪表盘',
+    },
+  },
+  shell: {
+    loading: '加载中…',
+    loadFailed: '控制台无法启动。',
+    errorTitle: '出现问题',
+    errorBody: '请重新加载页面或重试；若问题持续，请联系管理员。',
+  },
+  theme: {
+    label: '主题',
+    system: '跟随系统',
+    light: '浅色',
+    dark: '深色',
   },
   locale: {
     picker: {
