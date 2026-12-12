@@ -13,9 +13,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/harness/fixtures"
 	"github.com/sagehou/FleetOps/internal/harness/report"
 	"github.com/sagehou/FleetOps/internal/harness/topology"
 )
@@ -52,12 +54,25 @@ func TestMain(m *testing.M) {
 	shared = &suite{report: rep, dir: dir}
 
 	code := m.Run()
+
 	// A case that was declared in the catalogue but never reported means a test
 	// was renamed or dropped without updating the catalogue; that is a harness
 	// defect, so it fails the run.
 	for _, problem := range rep.Verify(Catalogue()) {
 		fmt.Fprintf(os.Stderr, "harness: %s\n", problem)
 		rep.Log("harness", "catalogue problem: %s", problem)
+		if code == 0 {
+			code = 1
+		}
+	}
+
+	// Publish the authoritative coverage now that every case has run, and fail
+	// the run if the numbers could overstate what was proven. A skipped case must
+	// never appear as coverage: that is the one failure mode a coverage report
+	// must not have.
+	for _, problem := range publishCoverage() {
+		fmt.Fprintf(os.Stderr, "harness: %s\n", problem)
+		rep.Log("harness", "coverage problem: %s", problem)
 		if code == 0 {
 			code = 1
 		}
@@ -218,4 +233,106 @@ func startTopology(ctx context.Context, t *testing.T, opts topology.Options) *to
 	})
 
 	return topo
+}
+
+// publishCoverage writes the final threat-model coverage into the run summary and
+// returns any problem that would make the numbers overstate the run.
+//
+// It runs after every case, so unlike the in-suite check it sees the complete
+// outcome set rather than the cases that happened to run first.
+func publishCoverage() []string {
+	entries := fixtures.ThreatModel()
+	outcomes := recordedOutcomes()
+
+	// Name every registered case the run never reported. Without this the
+	// classification would silently treat a dropped case the same as a failing
+	// one; both are defects, but only one is a harness plumbing problem.
+	var missing []string
+	for _, entry := range entries {
+		for _, id := range entry.Cases {
+			if _, ok := outcomes[id]; !ok {
+				outcomes[id] = fixtures.OutcomeMissing
+				missing = append(missing, id)
+			}
+		}
+	}
+
+	coverage := fixtures.SummarizeCoverage(entries, outcomes)
+
+	shared.report.Log("fixtures", "threat-model coverage: %s", coverage.Describe())
+	shared.report.AddSection("Threat-model coverage", []string{
+		"Coverage is derived from what this run actually executed. A case that was",
+		"skipped proves nothing, so its invariant is counted as skipped, never as",
+		"covered: the numbers below always agree with the case table above.",
+		"",
+		fmt.Sprintf("- %s", coverage.Describe()),
+		"",
+		coverageDetail("covered", coverage.Covered),
+		coverageDetail("skipped", coverage.Skipped),
+		coverageDetail("pending", coverage.Pending),
+		coverageDetail("failed", coverage.Failed),
+	})
+
+	if err := writeRegistryArtifact(entries, coverage); err != nil {
+		return []string{fmt.Sprintf("write threat-model artifact: %v", err)}
+	}
+
+	var problems []string
+	for _, id := range coverage.Covered {
+		if !passedCase(entries, outcomes, id) {
+			problems = append(problems, fmt.Sprintf(
+				"invariant %s is reported covered but none of its cases passed", id))
+		}
+	}
+	total := len(coverage.Covered) + len(coverage.Skipped) + len(coverage.Pending) + len(coverage.Failed)
+	if total != len(entries) {
+		problems = append(problems, fmt.Sprintf(
+			"coverage accounts for %d of %d invariants", total, len(entries)))
+	}
+
+	for _, id := range missing {
+		// A registered case with no result means the suite and the registry
+		// disagree. It is reported as a coverage defect rather than assumed
+		// covered or skipped.
+		problems = append(problems, fmt.Sprintf("registered case %s reported no result", id))
+	}
+
+	// The explicit guard for the failure this report class exists to prevent: an
+	// invariant whose only cases were skipped must be reported as skipped, not as
+	// covered. Written as its own check so it fails loudly even if the
+	// classification logic is later changed to fold skip into cover.
+	for _, entry := range entries {
+		isCovered := containsString(coverage.Covered, entry.ID)
+		if !isCovered {
+			continue
+		}
+		passed := false
+		skippedOnly := len(entry.Cases) > 0
+		for _, id := range entry.Cases {
+			switch outcomes[id] {
+			case fixtures.OutcomePassed:
+				passed = true
+				skippedOnly = false
+			case fixtures.OutcomeSkipped:
+			default:
+				skippedOnly = false
+			}
+		}
+		if !passed && skippedOnly {
+			problems = append(problems, fmt.Sprintf(
+				"invariant %s counts as covered although every case of it was skipped (%v)",
+				entry.ID, entry.Cases))
+		}
+	}
+
+	return problems
+}
+
+// coverageDetail renders one coverage bucket for the report.
+func coverageDetail(label string, ids []string) string {
+	if len(ids) == 0 {
+		return fmt.Sprintf("- %s: none", label)
+	}
+
+	return fmt.Sprintf("- %s: %s", label, strings.Join(ids, ", "))
 }

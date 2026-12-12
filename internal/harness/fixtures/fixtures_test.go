@@ -167,18 +167,98 @@ func TestRegistryProblemsDetectsDefects(t *testing.T) {
 	}
 }
 
-func TestSummarizeCoverageSplitsEntries(t *testing.T) {
+func TestSummarizeCoverageUsesRuntimeOutcomes(t *testing.T) {
 	t.Parallel()
 
-	coverage := SummarizeCoverage([]ThreatModelEntry{
-		{ID: "a.1", Cases: []string{"x/y"}},
-		{ID: "a.2"},
+	entries := []ThreatModelEntry{
+		{ID: "passed.1", Cases: []string{"s/passed"}},
+		{ID: "skipped.1", Cases: []string{"s/skipped"}},
+		{ID: "pending.1"},
+		{ID: "failed.1", Cases: []string{"s/failed"}},
+		{ID: "missing.1", Cases: []string{"s/never-reported"}},
+		{ID: "mixed.1", Cases: []string{"s/skipped", "s/passed"}},
+	}
+
+	coverage := SummarizeCoverage(entries, map[string]Outcome{
+		"s/passed":  OutcomePassed,
+		"s/skipped": OutcomeSkipped,
+		"s/failed":  OutcomeFailed,
 	})
 
-	if len(coverage.Covered) != 1 || coverage.Covered[0] != "a.1" {
-		t.Errorf("covered = %v, want [a.1]", coverage.Covered)
+	if !slicesEqual(coverage.Covered, []string{"mixed.1", "passed.1"}) {
+		t.Errorf("covered = %v, want [mixed.1 passed.1]", coverage.Covered)
 	}
-	if len(coverage.Pending) != 1 || coverage.Pending[0] != "a.2" {
-		t.Errorf("pending = %v, want [a.2]", coverage.Pending)
+	if !slicesEqual(coverage.Skipped, []string{"skipped.1"}) {
+		t.Errorf("skipped = %v, want [skipped.1]", coverage.Skipped)
 	}
+	if !slicesEqual(coverage.Pending, []string{"pending.1"}) {
+		t.Errorf("pending = %v, want [pending.1]", coverage.Pending)
+	}
+	if !slicesEqual(coverage.Failed, []string{"failed.1", "missing.1"}) {
+		t.Errorf("failed = %v, want [failed.1 missing.1]", coverage.Failed)
+	}
+}
+
+// TestCoverageNeverCountsSkippedAsCovered is the regression test for the defect
+// where an invariant whose only case was skipped was reported as covered. That
+// made the coverage table claim more than the case table beside it proved.
+func TestCoverageNeverCountsSkippedAsCovered(t *testing.T) {
+	t.Parallel()
+
+	entries := []ThreatModelEntry{
+		{ID: "identity.7", Cases: []string{"authz/evidence-export-matrix"}},
+		{ID: "identity.8", Cases: []string{"e2e/revocation-cancels-pending"}},
+		{ID: "execution.5", Cases: []string{"e2e/fingerprint-change-invalidates-approval"}},
+		{ID: "execution.7", Cases: []string{"e2e/duplicate-plan-submission-returns-original-task"}},
+		{ID: "execution.8", Cases: []string{"e2e/unknown-result-reconciled"}},
+		{ID: "mcp.1", Cases: []string{"mcp/recheck-on-call"}},
+	}
+
+	outcomes := make(map[string]Outcome, len(entries))
+	for _, entry := range entries {
+		outcomes[entry.Cases[0]] = OutcomeSkipped
+	}
+
+	coverage := SummarizeCoverage(entries, outcomes)
+
+	if len(coverage.Covered) != 0 {
+		t.Fatalf("covered = %v, want none: every case of these invariants was skipped", coverage.Covered)
+	}
+	if len(coverage.Skipped) != len(entries) {
+		t.Fatalf("skipped = %v, want all %d invariants", coverage.Skipped, len(entries))
+	}
+	if got := coverage.Describe(); got != "0 covered, 6 skipped, 0 pending, 0 failed" {
+		t.Errorf("Describe() = %q, want the skipped count to be reported", got)
+	}
+}
+
+// TestCoverageTreatsAnUnreportedCaseAsAFailure ensures a renamed or dropped case
+// cannot silently reduce coverage to a benign state.
+func TestCoverageTreatsAnUnreportedCaseAsAFailure(t *testing.T) {
+	t.Parallel()
+
+	coverage := SummarizeCoverage(
+		[]ThreatModelEntry{{ID: "a.1", Cases: []string{"gone/case"}}},
+		map[string]Outcome{},
+	)
+
+	if len(coverage.Covered) != 0 {
+		t.Errorf("covered = %v, want none", coverage.Covered)
+	}
+	if !slicesEqual(coverage.Failed, []string{"a.1"}) {
+		t.Errorf("failed = %v, want [a.1]", coverage.Failed)
+	}
+}
+
+func slicesEqual(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+
+	return true
 }

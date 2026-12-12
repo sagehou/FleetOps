@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/harness/fault"
+	"github.com/sagehou/FleetOps/internal/harness/process"
 	"github.com/sagehou/FleetOps/internal/harness/store"
 )
 
@@ -242,11 +243,16 @@ func TestNetworkResetIsTreatedAsRetryable(t *testing.T) {
 	c.Pass()
 }
 
-// TestControlPlaneRestartPreservesAcceptedWork proves work accepted before a
-// crash survives the restart, using the real control plane binary.
-func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
-	c := newCase(t, "control-plane-restart-preserves-accepted-work", "fault", "#5", "persistence.1",
-		"the real Control Plane process restarts and its accepted work is still durable")
+// TestRealBinariesRestart proves the supervised Control Plane and Agent
+// processes stop and start again.
+//
+// This case deliberately asserts only what it can observe: process lifecycle,
+// start counts and liveness. It makes no claim about persisted work, because the
+// datastore is still a test double; the durability claim is the skipped case
+// below.
+func TestRealBinariesRestart(t *testing.T) {
+	c := newCase(t, "real-binaries-restart", "topology", "#53", "",
+		"the supervised Control Plane and Agent processes restart and come back up")
 
 	ctx, cancel := timeoutContext(t, 3*time.Minute)
 	defer cancel()
@@ -257,59 +263,58 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 	}
 
 	topo := startProcessTopology(ctx, t, binaries)
-	c.Detail("controlplaneStartCount", topo.ControlPlane.Starts())
 
-	// Persist work through the Control Plane datastore, which is what the binary
-	// uses, and prove it survives the restart below.
-	c.NoError(topo.ControlPlaneDB.Put("tasks", "task-accepted", []byte("accepted")), "persist accepted work")
-	c.Step("persisted an accepted task before the restart")
+	components := []struct {
+		name       string
+		supervisor *process.Supervisor
+		hard       bool
+	}{
+		{name: "controlplane", supervisor: topo.ControlPlane, hard: true},
+		{name: "agent", supervisor: topo.Agent, hard: false},
+	}
 
-	restarter := fault.Restart{Restarter: supervisorAdapter{topo.ControlPlane}, SettleDelay: 200 * time.Millisecond}
-	before, after, err := restarter.Inject(ctx, true)
-	c.NoError(err, "restart the Control Plane")
-	c.Require(after == before+1, "start count went %d -> %d, want exactly one restart", before, after)
-	c.Step("Control Plane restarted: start %d -> %d", before, after)
+	for _, component := range components {
+		restarter := fault.Restart{
+			Restarter:   supervisorAdapter{component.supervisor},
+			SettleDelay: 200 * time.Millisecond,
+		}
 
-	// The record is still readable after the process came back, which is the
-	// invariant: accepted work is never lost by a crash.
-	record, found, err := topo.ControlPlaneDB.Get("tasks", "task-accepted")
-	c.NoError(err, "read the accepted task after the restart")
-	c.Require(found, "the accepted task disappeared across the restart")
-	c.Require(string(record.Value) == "accepted", "record value = %q, want accepted", string(record.Value))
-	c.Step("the accepted task survived the restart")
+		before, after, err := restarter.Inject(ctx, component.hard)
+		c.NoError(err, "restart "+component.name)
+		c.Require(after == before+1, "%s start count went %d -> %d, want exactly one restart", component.name, before, after)
+		c.Require(component.supervisor.Alive(), "%s is not alive after the restart", component.name)
+		c.Step("%s restarted (start %d -> %d) and is alive", component.name, before, after)
+	}
+
 	c.Pass()
 }
 
-// TestAgentRestartKeepsLocalState proves the Agent process restarts without
-// losing its own database, which is a separate file from the Control Plane's.
+// TestControlPlaneRestartPreservesAcceptedWork is the durability case.
+//
+// It is skipped on purpose. The datastore the topology provides is a documented
+// test double, so a record that survives the restart says nothing about whether
+// the product persisted accepted work before acknowledging it. Reporting that as
+// coverage would be the same class of overstatement as counting a skipped case as
+// passed, so it stays skipped, with #4/#20 named, until the real repository lands.
+func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
+	c := newCase(t, "control-plane-restart-preserves-accepted-work", "fault", "#4", "persistence.1",
+		"accepted work survives a Control Plane restart, asserted against the real repository")
+
+	c.Skip("pending #4/#20: the topology datastore is a test double, so it cannot prove that the " +
+		"product persisted accepted work before acknowledging it; the supervision half is covered by " +
+		"topology/real-binaries-restart")
+}
+
+// TestAgentRestartKeepsLocalState is the Agent-side durability case.
+//
+// Skipped for the same reason as the Control Plane case: the record it would read
+// lives in the test double, not in the Agent's real local SQLite database (#5).
 func TestAgentRestartKeepsLocalState(t *testing.T) {
 	c := newCase(t, "agent-restart-preserves-local-state", "fault", "#5", "persistence.4",
-		"the real Agent process restarts and keeps its own local state")
+		"the Agent keeps its own local state across a restart, asserted against its real database")
 
-	ctx, cancel := timeoutContext(t, 3*time.Minute)
-	defer cancel()
-
-	binaries := binariesDir()
-	if binaries == "" {
-		c.Skip("no built binaries: FLEETOPS_HARNESS_BINARIES is unset (make go-build populates it)")
-	}
-
-	topo := startProcessTopology(ctx, t, binaries)
-	c.NoError(topo.AgentDB.Put("outbox", "sample-1", []byte("pending")), "queue a payload in the Agent datastore")
-	c.Step("queued a payload in the Agent datastore")
-
-	restarter := fault.Restart{Restarter: supervisorAdapter{topo.Agent}, SettleDelay: 200 * time.Millisecond}
-	before, after, err := restarter.Inject(ctx, false)
-	c.NoError(err, "restart the Agent gracefully")
-	c.Require(after == before+1, "start count went %d -> %d, want exactly one restart", before, after)
-	c.Step("Agent restarted gracefully: start %d -> %d", before, after)
-
-	record, found, err := topo.AgentDB.Get("outbox", "sample-1")
-	c.NoError(err, "read the queued payload after the restart")
-	c.Require(found, "the Agent lost its queued payload across the restart")
-	c.Require(string(record.Value) == "pending", "payload = %q, want pending", string(record.Value))
-	c.Step("the queued payload survived the Agent restart")
-	c.Pass()
+	c.Skip("pending #4/#5: the Agent's local database does not exist yet; the topology datastore is a " +
+		"test double and cannot prove durable local state")
 }
 
 // containsString reports whether values contains want.

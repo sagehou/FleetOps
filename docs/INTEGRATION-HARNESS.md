@@ -46,16 +46,33 @@ internal/harness/
 
 `topology.Setup` returns a `*Topology` with:
 
-| Field | What it is |
-|---|---|
-| `OIDC`, `Gotify`, `Healthchecks`, `MCP` | loopback mock services on ephemeral ports |
-| `ControlPlaneDB`, `AgentDB` | two separate datastore files |
-| `Disk` | a simulated filesystem with reservable capacity |
-| `ControlPlane`, `Agent` | supervised real binaries, when `StartBinaries` is set |
+| Field | Status | What it is |
+|---|---|---|
+| `OIDC`, `Gotify`, `Healthchecks`, `MCP` | present | loopback mock services on ephemeral ports |
+| `ControlPlaneDB`, `AgentDB` | **pending #4** | the topology starts with two *separate* SQLite files, but the repository is the `store` test double (see below), not the real driver |
+| `Disk` | present | a simulated filesystem with reservable capacity |
+| `ControlPlane`, `Agent` | present | supervised real binaries, when `StartBinaries` is set |
+| Web console | **pending #6** | the topology has no Web component yet: #6 owns the shell and nothing in the harness serves or drives it |
 
 Everything lives under one temporary root that is removed on `Close`. Nothing
 writes into the repository and nothing binds a fixed port, so parallel Agents
 cannot collide.
+
+### What is a test double, and what it does not prove
+
+`internal/harness/store` is deliberately a test double, not a product API (see its
+package comment). It reproduces the *behaviour* the harness needs to inject —
+commit-then-fsync ordering, an exclusive writer lock, a capacity limit and
+torn-append recovery — using the standard library only, so #4's driver is not
+pinned by the harness before it exists.
+
+Because of that, a case that only reads or writes `store` cannot prove that the
+*product* persisted a task before acknowledging it. Such a case is registered but
+**skipped**, with #4 named as the owner. Coverage counts it as skipped, never as
+covered. `fault/control-plane-restart-preserves-accepted-work` is the clearest
+example: it currently verifies the supervision and the restart path, but "the
+accepted work survived" needs the real repository and is reported as skipped until
+#4 lands.
 
 ## Adding a case
 
@@ -67,7 +84,8 @@ cannot collide.
 4. Register the case in the threat-model registry (`fixtures.ThreatModel`) if it
    protects a reviewed invariant.
 5. Finish with `c.Pass()`, or `c.Skip(reason)` when another Issue must land first.
-   Never leave a case silently passing when it did not run.
+   Never leave a case silently passing when it did not run. A skipped case keeps its
+   invariant out of the `covered` bucket: the report says what ran, not what exists.
 
 The suite's `TestMain` compares the recorded cases with the catalogue. A case that
 was renamed, dropped or skipped out of existence fails the run.
@@ -114,7 +132,31 @@ cases that protect it and the Issue that implements the control. The harness:
 - rejects duplicate invariant ids, an invariant with no owning Issue, and a case id
   that does not exist;
 - publishes the registry as `threat-model.json` in the artifacts;
-- counts covered and pending invariants in the run summary.
+- reports coverage in four buckets derived from what the run **actually executed**.
+
+### Coverage semantics
+
+| Bucket | Meaning |
+|---|---|
+| covered | at least one registered case of the invariant **passed** in this run |
+| skipped | cases are registered, none passed, and every one was skipped |
+| pending | no case is registered yet |
+| failed | a case failed, or a registered case reported no result |
+
+A case that did not execute proves nothing, so a skipped case is never counted as
+coverage. This is enforced twice: `SummarizeCoverage` derives every bucket from the
+runtime outcomes rather than from the registry, and `TestMain` re-checks the result
+after the last case and fails the run if any invariant is covered without a passing
+case. `threat-model.json` and the `Threat-model coverage` section of `report.md`
+carry the same numbers, and they always agree with the case table in that report.
+
+An invariant with several cases is covered as soon as one of them passes; a
+skipped or failed sibling does not erase positive evidence, and the sibling is
+still visible in its own row.
+
+When a coverage number looks surprising, check the owning Issue in
+`threat-model.json`: `skipped` there means "the case exists and is waiting for a
+module", not "the control is missing".
 
 ## Artifacts
 
@@ -134,6 +176,15 @@ a log, a report or a summary. A case even scans the whole artifact directory for
 registered secret and fails if one is found.
 
 ## What this Issue deliberately does not do
+
+Hard gaps, registered rather than hidden. Each is a `pending` row in the topology
+table above and its invariants are reported as `skipped`, never as covered.
+
+| Gap | Owner | Effect on the report |
+|---|---|---|
+| Web console component in the topology | #6 | no case drives the Web shell; a future `web/*` case turns green without a harness edit |
+| Real SQLite driver behind `ControlPlaneDB`/`AgentDB` | #4 | `persistence.1` (accepted work survives a restart) is skipped; the supervision half is still proven by `topology/real-binaries-restart` |
+| Product-side acceptance | #5 | `fault/agent-restart-preserves-local-state` is skipped: the Agent has no local database yet |
 
 - It does not implement the cross-module vertical slice. That is `e2e/cross-module-vertical-slice`,
   skipped until #8, #9, #10 and #16 land.

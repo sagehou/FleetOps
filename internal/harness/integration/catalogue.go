@@ -47,6 +47,7 @@ func Catalogue() []string {
 		"store/restart-recovers-committed-records",
 		"topology/agent-and-controlplane-separate-databases",
 		"topology/baseline-services",
+		"topology/real-binaries-restart",
 	}
 }
 

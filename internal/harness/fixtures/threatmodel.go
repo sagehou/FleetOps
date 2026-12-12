@@ -90,7 +90,11 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Execution",
 			Summary: "One Plan ID creates at most one execution task; duplicates return the existing task.",
 			Issue:   "#42",
-			Cases:   []string{"fault/duplicate-delivery-idempotent"},
+			// Plan-ID deduplication is task creation, not telemetry batch
+			// idempotency: the latter is persistence.2 and belongs to #10. Using
+			// the batch case here would report a passing case for an invariant it
+			// does not exercise.
+			Cases: []string{"e2e/duplicate-plan-submission-returns-original-task"},
 		},
 		{
 			ID:      "execution.8",
@@ -111,7 +115,10 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Persistence and delivery",
 			Summary: "Accepted tasks, outbox records and critical events are persisted before acknowledgement.",
 			Issue:   "#20",
-			Cases:   []string{"store/restart-recovers-committed-records"},
+			// The only case that could prove this reads the datastore test double,
+			// which cannot show that the product persisted a task before
+			// acknowledging it. It is skipped until the real repository exists.
+			Cases: []string{"fault/control-plane-restart-preserves-accepted-work"},
 		},
 		{
 			ID:      "persistence.2",
@@ -125,7 +132,12 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Persistence and delivery",
 			Summary: "Agent and Control Plane databases are separate.",
 			Issue:   "#4",
-			Cases:   []string{"topology/agent-and-controlplane-separate-databases"},
+			// Pending until the real repository exists. The topology case of the
+			// same name proves the harness wires two separate stores, which is a
+			// wiring self-check rather than evidence about the product's driver.
+			// Registering it here would report the invariant as covered on the
+			// strength of the test double.
+			Cases: []string{},
 		},
 		{
 			ID:      "mcp.1",
@@ -184,25 +196,103 @@ func RegistryProblems(entries []ThreatModelEntry, knownCases map[string]bool) []
 	return problems
 }
 
-// Coverage reports which invariants have at least one executable case and which
-// are registered but pending.
+// Outcome is the runtime result of one harness case.
+type Outcome string
+
+// Runtime outcomes a case can report.
+const (
+	// OutcomePassed means the case ran and its expectations held.
+	OutcomePassed Outcome = "passed"
+	// OutcomeSkipped means the case did not execute, typically because a module
+	// it depends on is not merged. A skip proves nothing about the invariant.
+	OutcomeSkipped Outcome = "skipped"
+	// OutcomeFailed means the case ran and an expectation did not hold.
+	OutcomeFailed Outcome = "failed"
+	// OutcomeMissing means the registry names a case the run did not report,
+	// for example because it was renamed or dropped from the catalogue.
+	OutcomeMissing Outcome = "missing"
+)
+
+// Coverage is the runtime coverage of the threat-model registry.
+//
+// The three counts are deliberately separate. An invariant is covered only when
+// one of its cases actually passed in this run; an invariant whose only case was
+// skipped is reported as skipped, because a skip proves nothing. Collapsing the
+// two would make the coverage number disagree with the case table beside it,
+// which is exactly the kind of report that cannot be trusted.
 type Coverage struct {
 	Covered []string
+	Skipped []string
 	Pending []string
+	// Failed lists invariants whose cases failed or were not reported at all.
+	// They are never counted as covered or skipped: a failure is a failure, and a
+	// missing case is a harness defect.
+	Failed []string
 }
 
-// SummarizeCoverage splits entries by whether they name any case.
-func SummarizeCoverage(entries []ThreatModelEntry) Coverage {
+// Describe renders the three-way counts for a report line.
+func (c Coverage) Describe() string {
+	return fmt.Sprintf("%d covered, %d skipped, %d pending, %d failed",
+		len(c.Covered), len(c.Skipped), len(c.Pending), len(c.Failed))
+}
+
+// caseOutcomes maps a case id to what the run actually did with it.
+type caseOutcomes map[string]Outcome
+
+// SummarizeCoverage classifies every invariant from the runtime outcome of its
+// cases.
+//
+// The classification per invariant is:
+//
+//   - covered: at least one registered case passed;
+//   - skipped: cases are registered, none passed, and every one was skipped;
+//   - pending: no case is registered yet;
+//   - failed: a case failed or a registered case never reported a result.
+//
+// An invariant with several cases is covered as soon as one of them passes,
+// because one passing case is positive evidence. A skipped sibling never
+// subtracts from that, and a failed sibling is still reported by its own case.
+func SummarizeCoverage(entries []ThreatModelEntry, outcomes map[string]Outcome) Coverage {
 	var coverage Coverage
+
 	for _, entry := range entries {
 		if len(entry.Cases) == 0 {
 			coverage.Pending = append(coverage.Pending, entry.ID)
+
 			continue
 		}
-		coverage.Covered = append(coverage.Covered, entry.ID)
+
+		passed, skipped, broken := false, 0, 0
+		for _, id := range entry.Cases {
+			switch outcomes[id] {
+			case OutcomePassed:
+				passed = true
+			case OutcomeSkipped:
+				skipped++
+			default:
+				// Failed, missing, or an id the run never reported.
+				broken++
+			}
+		}
+
+		switch {
+		case passed:
+			coverage.Covered = append(coverage.Covered, entry.ID)
+		case broken > 0:
+			coverage.Failed = append(coverage.Failed, entry.ID)
+		case skipped > 0:
+			coverage.Skipped = append(coverage.Skipped, entry.ID)
+		default:
+			// Unreachable with a populated outcome map, but a case with no
+			// recorded result must never be read as coverage.
+			coverage.Failed = append(coverage.Failed, entry.ID)
+		}
 	}
+
 	sort.Strings(coverage.Covered)
+	sort.Strings(coverage.Skipped)
 	sort.Strings(coverage.Pending)
+	sort.Strings(coverage.Failed)
 
 	return coverage
 }

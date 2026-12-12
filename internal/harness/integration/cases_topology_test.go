@@ -11,6 +11,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/harness/fixtures"
 	"github.com/sagehou/FleetOps/internal/harness/mock"
+	"github.com/sagehou/FleetOps/internal/harness/report"
 	"github.com/sagehou/FleetOps/internal/harness/topology"
 )
 
@@ -51,8 +52,12 @@ func TestBaselineTopology(t *testing.T) {
 // TestSeparateDatabases proves the Control Plane and the Agent never share a
 // live datastore file (persistence invariant 4).
 func TestSeparateDatabases(t *testing.T) {
-	c := newCase(t, "agent-and-controlplane-separate-databases", "topology", "#4", "persistence.4",
-		"Control Plane and Agent keep separate datastore files")
+	c := newCase(t, "agent-and-controlplane-separate-databases", "topology", "#4", "",
+		"the topology wires separate datastore handles and one cannot observe the other's writes")
+
+	// This asserts a wiring property of the harness, which exists today. It is not
+	// evidence about the product's driver: the store is a test double and the
+	// product invariant persistence.4 stays pending until #4 lands.
 
 	ctx, cancel := timeoutContext(t, 60*time.Second)
 	defer cancel()
@@ -237,11 +242,17 @@ func TestOIDCIssuerAndSingleUseCode(t *testing.T) {
 	c.Pass()
 }
 
-// TestThreatModelRegistry validates the shared registry: unique ids, an owning
-// Issue per invariant and no reference to a case that does not exist.
+// TestThreatModelRegistry validates the shared registry and proves the coverage
+// rule on the registry itself.
+//
+// Full-run coverage is published from TestMain, after every case has run, because
+// only then is the outcome of every case known. This case deliberately does not
+// report run-wide numbers: a partial count taken mid-run would understate coverage
+// just as a static count overstates it, and a report that cannot be trusted in
+// either direction is worse than no report.
 func TestThreatModelRegistry(t *testing.T) {
 	c := newCase(t, "threat-model-registry", "fixtures", "#53", "",
-		"the threat-model registry is internally consistent and every referenced case exists")
+		"the threat-model registry is internally consistent and its coverage rule cannot count a skip as coverage")
 
 	entries := fixtures.ThreatModel()
 	c.Require(len(entries) > 0, "the registry must not be empty")
@@ -253,14 +264,33 @@ func TestThreatModelRegistry(t *testing.T) {
 	c.Require(len(problems) == 0, "the threat-model registry has %d problem(s): %s",
 		len(problems), strings.Join(problems, "; "))
 
-	coverage := fixtures.SummarizeCoverage(entries)
-	c.Detail("invariants", len(entries))
-	c.Detail("covered", strings.Join(coverage.Covered, ","))
-	c.Detail("pending", strings.Join(coverage.Pending, ","))
-	c.Step("%d invariants registered, %d covered, %d pending",
-		len(entries), len(coverage.Covered), len(coverage.Pending))
+	// Prove the rule on this very registry: with every registered case skipped, no
+	// invariant may be classified as covered. A report that folded skip into cover
+	// would fail here, which is the regression this assertion exists for.
+	allSkipped := make(map[string]fixtures.Outcome)
+	for _, entry := range entries {
+		for _, id := range entry.Cases {
+			allSkipped[id] = fixtures.OutcomeSkipped
+		}
+	}
+	if coverage := fixtures.SummarizeCoverage(entries, allSkipped); len(coverage.Covered) > 0 {
+		c.Fail("coverage counted %d invariant(s) as covered while every case was skipped: %v",
+			len(coverage.Covered), coverage.Covered)
+	}
 
-	c.NoError(writeRegistryArtifact(entries), "publish the registry artifact")
+	// And the complement: one passing case is coverage, and the accounting is
+	// complete in every bucket.
+	allPassed := make(map[string]fixtures.Outcome)
+	for _, entry := range entries {
+		for _, id := range entry.Cases {
+			allPassed[id] = fixtures.OutcomePassed
+		}
+	}
+	passed := fixtures.SummarizeCoverage(entries, allPassed)
+	total := len(passed.Covered) + len(passed.Skipped) + len(passed.Pending) + len(passed.Failed)
+	c.Require(total == len(entries), "coverage accounts for %d of %d invariants", total, len(entries))
+	c.Step("%d invariants; with every case passing, %s", len(entries), passed.Describe())
+
 	c.Pass()
 }
 
@@ -287,14 +317,51 @@ func TestRedactionCoversArtifacts(t *testing.T) {
 	c.Pass()
 }
 
-// writeRegistryArtifact publishes the registry so coverage is reviewable without
-// running anything.
-func writeRegistryArtifact(entries []fixtures.ThreatModelEntry) error {
+// recordedOutcomes maps every case reported so far to its runtime outcome.
+func recordedOutcomes() map[string]fixtures.Outcome {
+	outcomes := make(map[string]fixtures.Outcome)
+	for _, recorded := range shared.report.Cases() {
+		id := recorded.Suite + "/" + recorded.Name
+		switch recorded.Status {
+		case report.StatusPassed:
+			outcomes[id] = fixtures.OutcomePassed
+		case report.StatusSkipped:
+			outcomes[id] = fixtures.OutcomeSkipped
+		default:
+			outcomes[id] = fixtures.OutcomeFailed
+		}
+	}
+
+	return outcomes
+}
+
+// passedCase reports whether any case of an invariant passed.
+func passedCase(entries []fixtures.ThreatModelEntry, outcomes map[string]fixtures.Outcome, invariant string) bool {
+	for _, entry := range entries {
+		if entry.ID != invariant {
+			continue
+		}
+		for _, id := range entry.Cases {
+			if outcomes[id] == fixtures.OutcomePassed {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// writeRegistryArtifact publishes the registry and its runtime coverage so a
+// reviewer can read what was proven, what was skipped and what is still pending
+// without re-running anything.
+func writeRegistryArtifact(entries []fixtures.ThreatModelEntry, coverage fixtures.Coverage) error {
 	doc := struct {
 		Generated string                      `json:"generatedAt"`
+		Coverage  fixtures.Coverage           `json:"coverage"`
 		Entries   []fixtures.ThreatModelEntry `json:"entries"`
 	}{
 		Generated: time.Now().UTC().Format(time.RFC3339),
+		Coverage:  coverage,
 		Entries:   entries,
 	}
 

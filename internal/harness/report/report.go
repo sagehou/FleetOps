@@ -71,6 +71,16 @@ type Recorder struct {
 	started   time.Time
 	cases     []Case
 	logFiles  map[string]*logFile
+
+	// sections are extra Markdown blocks appended to the human-readable report,
+	// for facts that are not per-case results, such as threat-model coverage.
+	sections []section
+}
+
+// section is one titled block of already-redacted Markdown lines.
+type section struct {
+	title string
+	lines []string
 }
 
 // Options configures a recorder.
@@ -157,6 +167,18 @@ func (r *Recorder) Record(c Case) {
 	defer r.mu.Unlock()
 
 	r.cases = append(r.cases, c)
+}
+
+// AddSection appends a titled Markdown block to the human-readable report.
+//
+// It exists for run-level facts that the per-case table cannot express, such as
+// how much of the threat model was actually proven. Lines are redacted at write
+// time like every other artifact.
+func (r *Recorder) AddSection(title string, lines []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.sections = append(r.sections, section{title: title, lines: append([]string(nil), lines...)})
 }
 
 // Cases returns a copy of the recorded cases.
@@ -456,6 +478,17 @@ func (r *Recorder) writeMarkdown(path string) error {
 	buf.WriteString("| case | status | issue | invariant |\n| --- | --- | --- | --- |\n")
 	for _, c := range r.Cases() {
 		fmt.Fprintf(&buf, "| `%s/%s` | %s | %s | %s |\n", c.Suite, c.Name, c.Status, c.Issue, c.Invariant)
+	}
+
+	r.mu.Lock()
+	sections := append([]section(nil), r.sections...)
+	r.mu.Unlock()
+
+	for _, block := range sections {
+		fmt.Fprintf(&buf, "\n## %s\n\n", block.title)
+		for _, line := range block.lines {
+			fmt.Fprintf(&buf, "%s\n", r.redactor.String(line))
+		}
 	}
 
 	failed := make([]Case, 0, summary.Failed)
