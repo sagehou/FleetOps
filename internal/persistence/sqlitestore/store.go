@@ -162,6 +162,11 @@ func (s *Store) Telemetry() persistence.TelemetryRepository {
 	return &telemetryRepo{r: &repos{store: s}}
 }
 
+// Notifications returns the notification queue and its attempt ledger.
+func (s *Store) Notifications() persistence.NotificationRepository {
+	return &notificationRepo{r: &repos{store: s}}
+}
+
 // WriteTx runs fn inside one write transaction.
 func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error {
 	if s == nil || s.db == nil {
@@ -454,6 +459,9 @@ func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRep
 func (r *repos) Agents() persistence.AgentRepository           { return &agentRepo{r: r} }
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
 func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
+func (r *repos) Notifications() persistence.NotificationRepository {
+	return &notificationRepo{r: r}
+}
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {

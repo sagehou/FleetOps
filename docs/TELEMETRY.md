@@ -39,7 +39,7 @@ Deliberately **not** delivered:
 | Effective collection-policy sync and category opt-in | #11 |
 | Adaptive sampling tiers, aggregation and Median/MAD detection | #32 |
 | Long-term retention and pruning of metric history | #28 |
-| Notification delivery for critical events | #15 |
+| Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
 
 ## Defaults

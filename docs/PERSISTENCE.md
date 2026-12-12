@@ -93,8 +93,11 @@ writers, and the failure mode is silent data loss.
 
 ```
 internal/persistence/sqlitestore/migrations/
-  base/     0001_base_schema.sql
-  profile/  0002_profile_preferences.sql
+  base/         0001_base_schema.sql
+  profile/      0002_profile_preferences.sql
+  telemetry/    0003_telemetry_ingestion.sql
+  telemetry/    0004_platform_virtualization.sql
+  notifications/ 0005_notification_delivery.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -112,7 +115,8 @@ internal/persistence/sqlitestore/migrations/
 | 0002 | #4 Profile locale/timezone persistence | shipped |
 | 0003 | #10 heartbeat ledger and liveness state | shipped |
 | 0004 | #10 platform virtualization reported by the Agent | shipped |
-| 0005+ | next feature Issue | append in a new directory |
+| 0005 | #15 notification observation, queue and attempt ledger | shipped |
+| 0006+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

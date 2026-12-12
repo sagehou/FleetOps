@@ -87,6 +87,7 @@ type Repositories interface {
 	Agents() AgentRepository
 	Enrollments() EnrollmentRepository
 	Telemetry() TelemetryRepository
+	Notifications() NotificationRepository
 }
 
 // Repositories this package deliberately does not declare yet.
@@ -96,13 +97,14 @@ type Repositories interface {
 // owner has decided the access pattern would either pre-empt that design or leave a stub that
 // returns "not implemented" for a table that is already in the schema.
 //
-// The tables for all of them exist in migration 0001, so the owning Issue adds only a repository
+// The tables for most of them exist in migration 0001, so the owning Issue adds only a repository
 // against a schema that is already reviewed and tested:
 //
 //	Table group                      Owning Issue
 //	metric_batches, metric_samples,
 //	event_batches, events,
 //	inventory_snapshots, resources   #10 (ingestion), #40/#41 (resource graph)
+//	notification_*                   #15 (notification delivery, migration 0005)
 //	collection_policies,
 //	collection_policy_revisions      #11
 //	tasks, task_steps                #20
