@@ -168,8 +168,7 @@ func TestLoopsRunOnIndependentCadences(t *testing.T) {
 	// Advance ten minutes: the heartbeat must have run about five times and the
 	// collection exactly once. A shared ticker would force the collection cadence on
 	// the heartbeat or delay it behind a slow collection.
-	runFor(t, clock, 10*time.Minute, time.Minute)
-	waitFor(t, func() bool {
+	runUntil(t, clock, time.Minute, 10*time.Minute, func() bool {
 		return heartbeat.count() >= 5 && collection.count() >= 1
 	})
 
@@ -205,8 +204,10 @@ func TestCadenceChangeTakesEffectWithoutRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	// At an hourly cadence nothing runs within a minute.
-	runFor(t, clock, time.Minute, 30*time.Second)
+	// An hourly cadence must not fire inside the first minute.
+	for elapsed := time.Duration(0); elapsed < time.Minute; elapsed += 30 * time.Second {
+		advance(t, clock, 1, 30*time.Second)
+	}
 	if got := heartbeat.count(); got != 0 {
 		t.Fatalf("heartbeat runs before its cadence = %d, want 0", got)
 	}
@@ -219,8 +220,7 @@ func TestCadenceChangeTakesEffectWithoutRestart(t *testing.T) {
 	cfg.set(revision)
 	runner.NotifyConfigChanged()
 
-	runFor(t, clock, 30*time.Second, 30*time.Second)
-	waitFor(t, func() bool { return heartbeat.count() >= 1 })
+	runUntil(t, clock, 30*time.Second, 30*time.Second, func() bool { return heartbeat.count() >= 1 })
 }
 
 func TestFailingLoopBacksOffWithoutBlockingOthers(t *testing.T) {
@@ -264,14 +264,14 @@ func TestFailingLoopBacksOffWithoutBlockingOthers(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	advance(t, clock, 2, 10*time.Second)
-	waitFor(t, func() bool { return failing.count() >= 1 && healthy.count() >= 1 })
+	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool {
+		return failing.count() >= 1 && healthy.count() >= 1
+	})
 
 	// A failing upload must not stop the heartbeat: that is the whole reason the loops
 	// are independent.
 	before := healthy.count()
-	runFor(t, clock, 60*time.Second, time.Second)
-	waitFor(t, func() bool { return healthy.count() > before })
+	runUntil(t, clock, time.Second, 60*time.Second, func() bool { return healthy.count() > before })
 
 	failedMu.Lock()
 	defer failedMu.Unlock()
@@ -323,8 +323,7 @@ func TestRunIsBoundedByTimeout(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	advance(t, clock, 1, 10*time.Second)
-	waitFor(t, func() bool {
+	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return cancelled >= 1
@@ -361,8 +360,7 @@ func TestStopWaitsForRunningLoops(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	advance(t, clock, 1, 10*time.Second)
-	waitFor(t, func() bool { return len(entered) > 0 })
+	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool { return len(entered) > 0 })
 
 	// Stop must not return until the loop has actually exited: a flush after Stop
 	// relies on that guarantee.
@@ -419,7 +417,9 @@ func TestLoopWithoutCadenceParks(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	runFor(t, clock, time.Minute, 10*time.Second)
+	for elapsed := time.Duration(0); elapsed < time.Minute; elapsed += 10 * time.Second {
+		advance(t, clock, 1, 10*time.Second)
+	}
 	if got := job.count(); got != 0 {
 		t.Errorf("parked loop ran %d times, want 0", got)
 	}
@@ -458,10 +458,9 @@ func TestHealthReportsPerLoopAccounting(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	runFor(t, clock, 20*time.Second, 10*time.Second)
 	// Both loops must have recorded a run before the snapshot is taken: the upload loop
 	// fails, and a snapshot taken between the two runs would read as "never ran".
-	waitFor(t, func() bool {
+	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool {
 		runs := 0
 		for _, entry := range runner.Health() {
 			if entry.Runs > 0 {
@@ -520,8 +519,7 @@ func TestRunnerSurvivesCancelledParentContext(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	advance(t, clock, 1, 10*time.Second)
-	waitFor(t, func() bool { return job.count() >= 1 })
+	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool { return job.count() >= 1 })
 
 	cancel()
 	// Stop after the parent context is already cancelled must still return promptly.
@@ -568,19 +566,30 @@ func advance(t *testing.T, clock *adapters.FakeClock, waiters int, d time.Durati
 	clock.Advance(d)
 }
 
-// runFor advances the clock over a span in fixed steps.
+// runUntil advances the clock in steps until the condition holds.
 //
 // A single jump fires each registered wait at most once, because a loop re-registers its
-// next wait only after the previous run returns. Repeating the clock across a span is what
-// lets a loop with a short cadence run several times inside that span, which is how a
-// cadence assertion becomes meaningful.
-func runFor(t *testing.T, clock *adapters.FakeClock, total, step time.Duration) {
+// next wait only after the previous run returns. Stepping the clock repeatedly is what lets
+// a loop with a short cadence run several times inside a span, which is how a cadence
+// assertion becomes meaningful.
+//
+// Each step waits for a parked wait first, so it never jumps past a timer that was about to
+// be registered. The total span is bounded so a broken scheduler fails the test instead of
+// hanging it.
+func runUntil(t *testing.T, clock *adapters.FakeClock, step, span time.Duration, condition func() bool) {
 	t.Helper()
 
-	if total%step != 0 {
-		t.Fatalf("span %s is not a multiple of step %s", total, step)
+	deadline := time.Now().Add(waitBudget)
+	for elapsed := time.Duration(0); elapsed < span; elapsed += step {
+		if condition() {
+			return
+		}
+		for clock.Waiters() == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		clock.Advance(step)
 	}
-	for elapsed := time.Duration(0); elapsed < total; elapsed += step {
-		advance(t, clock, 1, step)
+	if !condition() {
+		t.Fatalf("condition was not satisfied within the %s span", span)
 	}
 }

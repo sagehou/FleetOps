@@ -272,13 +272,21 @@ SELECT id, payload_bytes
 		return nil, fmt.Errorf("iterate eviction candidates: %w", err)
 	}
 
-	// Not enough room could be freed from less important classes. Report the shortfall
-	// instead of evicting something the buffer promised to preserve.
-	if freedBytes < needBytes || freedItems < needItems {
-		return nil, fmt.Errorf("%w: %d more bytes and %d more items are needed",
-			ErrBufferFull, needBytes-freedBytes, needItems-freedItems)
+	// Only an unmet requirement counts. A negative need means that dimension is already
+	// satisfied, and comparing it would report a shortfall that does not exist.
+	if (needBytes > 0 && freedBytes < needBytes) || (needItems > 0 && freedItems < needItems) {
+		return nil, fmt.Errorf("%w: need %d more bytes and %d more items",
+			ErrBufferFull, shortfall(needBytes, freedBytes), shortfall(needItems, freedItems))
 	}
 	return victims, nil
+}
+
+// shortfall reports how much of a requirement remains unmet, or zero.
+func shortfall(needed, freed int64) int64 {
+	if needed <= freed {
+		return 0
+	}
+	return needed - freed
 }
 
 // DeleteAcknowledged removes one item after a durable server acknowledgement.
