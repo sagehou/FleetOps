@@ -239,7 +239,7 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 		// nothing worth preserving, and refusing to migrate it would block first-run setup.
 		snapshot, backupErr := s.Backup(ctx, persistence.BackupRequest{
 			Destination: filepath.Join(s.config.BackupDirectory,
-				fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion, s.clock.Now().UTC().Format("20060102T150405Z"))),
+				fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion, s.clock.Now().UTC().Format("20060102T150405.000000000Z"))),
 			Reason: fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
 		})
 		if backupErr != nil {

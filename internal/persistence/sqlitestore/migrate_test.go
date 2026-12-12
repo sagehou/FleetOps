@@ -41,6 +41,23 @@ func openStore(t *testing.T) *sqlitestore.Store {
 	return store
 }
 
+// pendingVersionsAfterBase lists every version a version-1 database must apply.
+//
+// It is derived from the embedded set instead of hard-coded: a feature migration is additive, and
+// a test that names the current latest turns every legitimate append into a false failure.
+func pendingVersionsAfterBase(t *testing.T) []int64 {
+	t.Helper()
+	set, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	versions := make([]int64, 0, set.Latest()-1)
+	for version := int64(2); version <= set.Latest(); version++ {
+		versions = append(versions, version)
+	}
+	return versions
+}
+
 // TestEmbeddedMigrationsLoad proves the shipped migration set is well formed.
 //
 // It runs before every database test because a gap or a duplicate version would otherwise fail
@@ -227,8 +244,14 @@ func TestUpgradeFromBaseSchemaOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}
-	if len(result.Applied) != 1 || result.Applied[0] != 2 {
-		t.Fatalf("applied = %v, want exactly version 2", result.Applied)
+	want := pendingVersionsAfterBase(t)
+	if len(result.Applied) != len(want) {
+		t.Fatalf("applied = %v, want every pending version %v", result.Applied, want)
+	}
+	for index, version := range want {
+		if result.Applied[index] != version {
+			t.Fatalf("applied = %v, want every pending version %v", result.Applied, want)
+		}
 	}
 	if result.From != 1 {
 		t.Errorf("from version = %d, want 1", result.From)
@@ -524,8 +547,14 @@ func TestMigrationIsPreemptedByAnotherWriter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate after the lock was released: %v", err)
 	}
-	if len(result.Applied) != 1 || result.Applied[0] != 2 {
-		t.Fatalf("applied after release = %v, want [2]", result.Applied)
+	want := pendingVersionsAfterBase(t)
+	if len(result.Applied) != len(want) {
+		t.Fatalf("applied after release = %v, want every pending version %v", result.Applied, want)
+	}
+	for index, version := range want {
+		if result.Applied[index] != version {
+			t.Fatalf("applied after release = %v, want every pending version %v", result.Applied, want)
+		}
 	}
 }
 

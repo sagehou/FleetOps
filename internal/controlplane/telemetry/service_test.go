@@ -142,7 +142,7 @@ func (f *fixture) heartbeat(sentAt time.Time) domain.Heartbeat {
 // metricBatch builds one valid batch.
 func (f *fixture) metricBatch(batchID string, samples ...domain.MetricSample) domain.MetricBatch {
 	return domain.MetricBatch{
-		BatchID:        domain.BatchID(batchID),
+		BatchID:        batchID,
 		NodeID:         f.nodeID,
 		AgentID:        f.agentID,
 		Tier:           contract.UploadTierNormal,
@@ -461,7 +461,7 @@ func TestListEventsIsDenyByDefault(t *testing.T) {
 // agentEvent builds one valid Agent event.
 func agentEvent(id string, at time.Time, severity contract.Severity) domain.Event {
 	return domain.Event{
-		ID:         domain.EventID(id),
+		ID:         id,
 		Type:       contract.EventTypeNodeRecovered,
 		Severity:   severity,
 		OccurredAt: at,

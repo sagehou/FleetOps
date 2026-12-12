@@ -427,7 +427,7 @@ func TestListEventsPaginatesInBothDirections(t *testing.T) {
 	instant := timeAt(t)
 	for index := 0; index < 3; index++ {
 		report := domain.EventReport{
-			BatchID: domain.BatchID("page-batch-" + string(rune('a'+index))),
+			BatchID: "page-batch-" + string(rune('a'+index)),
 			NodeID:  nodeID,
 			AgentID: agentID,
 			Events: []domain.Event{
@@ -497,7 +497,7 @@ func metricSample(id, series string, value float64, instant domain.Timestamp) do
 // telemetryEvent builds one valid event.
 func telemetryEvent(id string, instant domain.Timestamp) domain.Event {
 	return domain.Event{
-		ID:         domain.EventID(id),
+		ID:         id,
 		Type:       contract.EventTypeNodeRecovered,
 		Severity:   contract.SeverityInfo,
 		OccurredAt: instant,

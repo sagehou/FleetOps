@@ -90,7 +90,9 @@ func TestTelemetryHeartbeatUsesTheStoredIdentityAndHint(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		cancel()
-		<-done
+		if err := <-done; err != nil {
+			t.Fatalf("runtime after a missing heartbeat: %v", err)
+		}
 		t.Fatal("the runtime never sent a heartbeat")
 	}
 
@@ -98,7 +100,9 @@ func TestTelemetryHeartbeatUsesTheStoredIdentityAndHint(t *testing.T) {
 	for runtime.Config().Active().HeartbeatInterval != time.Minute {
 		if time.Now().After(deadline) {
 			cancel()
-			<-done
+			if err := <-done; err != nil {
+				t.Fatalf("runtime after an unapplied hint: %v", err)
+			}
 			t.Fatalf("heartbeat interval = %s, want the acknowledged hint 1m",
 				runtime.Config().Active().HeartbeatInterval)
 		}

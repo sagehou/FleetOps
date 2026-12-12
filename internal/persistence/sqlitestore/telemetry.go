@@ -631,7 +631,7 @@ SELECT event_id, node_id, resource_id, task_id, type, severity,
 		items = items[:limit]
 		result.HasMore = true
 		last := items[len(items)-1]
-		result.NextCursor = encodeCursor(formatTime(last.OccurredAt) + "\x00" + string(last.ID))
+		result.NextCursor = encodeCursor(formatTime(last.OccurredAt) + "\x00" + last.ID)
 	}
 	result.Items = items
 	return result, nil
