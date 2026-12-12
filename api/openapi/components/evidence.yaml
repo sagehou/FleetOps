@@ -11,15 +11,6 @@
 #      evidence may be partial only with explicit missing-source/reason/time metadata.
 
 schemas:
-  ExportId:
-    type: string
-    format: uuid
-    description: |
-      Immutable Export UUID, assigned once at creation and never reused or renumbered.
-      Re-exporting the same scope produces a new Export ID; the earlier snapshot is never
-      overwritten. Consumers must treat this identifier as the only stable reference to an
-      evidence package.
-
   ExportFormat:
     type: string
     description: |
@@ -297,7 +288,7 @@ schemas:
         maxLength: 64
         description: Build version of the exporter that produced this package.
       export_id:
-        $ref: '#/schemas/ExportId'
+        $ref: './common.yaml#/schemas/ExportId'
       format:
         $ref: '#/schemas/ExportFormat'
       generated_at:
@@ -438,7 +429,7 @@ schemas:
     required: [id, status, format, created_at, created_by, expires_at, scope]
     properties:
       id:
-        $ref: '#/schemas/ExportId'
+        $ref: './common.yaml#/schemas/ExportId'
       status:
         $ref: '#/schemas/ExportStatus'
       format:

@@ -656,7 +656,7 @@ type EvidenceManifest struct {
 	// Explicit absent optional evidence, each with source, reason and time.
 	SchemaVersion    string                  `json:"schema_version"`
 	ExporterVersion  string                  `json:"exporter_version"`
-	ExportID         ExportID2               `json:"export_id"`
+	ExportID         ExportID                `json:"export_id"`
 	Format           ExportFormat            `json:"format"`
 	GeneratedAt      Timestamp               `json:"generated_at"`
 	Scope            []ResourceScope         `json:"scope"`
@@ -676,7 +676,7 @@ type EvidenceManifest struct {
 // passphrase or sensitive file content, so the record can be listed and audited after
 // cleanup.
 type Export struct {
-	ID               ExportID2               `json:"id"`
+	ID               ExportID                `json:"id"`
 	Status           ExportStatus            `json:"status"`
 	Format           ExportFormat            `json:"format"`
 	TaskID           *TaskID                 `json:"task_id,omitempty"`
@@ -712,15 +712,11 @@ const (
 )
 
 // ExportID is the generated Go form of the `ExportId` schema.
-// Immutable evidence Export UUID.
+// Immutable evidence Export UUID, assigned once at creation and never reused or
+// renumbered. Re-exporting the same scope produces a new Export ID; the earlier snapshot
+// is never overwritten. Consumers must treat this identifier as the only stable reference
+// to an evidence package.
 type ExportID string
-
-// ExportID2 is the generated Go form of the `ExportId-2` schema.
-// Immutable Export UUID, assigned once at creation and never reused or renumbered.
-// Re-exporting the same scope produces a new Export ID; the earlier snapshot is never
-// overwritten. Consumers must treat this identifier as the only stable reference to an
-// evidence package.
-type ExportID2 string
 
 // ExportLegalHold is the generated Go form of the `ExportLegalHold` schema.
 // Legal Hold state as recorded inside the manifest. A hold preserves the ZIP, Export

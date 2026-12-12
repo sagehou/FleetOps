@@ -629,7 +629,7 @@ export interface EvidenceManifest {
    * Build version of the exporter that produced this package.
    */
   exporter_version: string;
-  export_id: ExportId-2;
+  export_id: ExportId;
   format: ExportFormat;
   generated_at: Timestamp;
   /**
@@ -656,7 +656,7 @@ export interface EvidenceManifest {
  * cleanup.
  */
 export interface Export {
-  id: ExportId-2;
+  id: ExportId;
   status: ExportStatus;
   format: ExportFormat;
   task_id?: TaskId;
@@ -687,17 +687,12 @@ export interface Export {
 export type ExportFormat = "aes256_zip" | "strict_redacted_zip";
 
 /**
- * Immutable evidence Export UUID.
+ * Immutable evidence Export UUID, assigned once at creation and never reused or
+ * renumbered. Re-exporting the same scope produces a new Export ID; the earlier snapshot
+ * is never overwritten. Consumers must treat this identifier as the only stable reference
+ * to an evidence package.
  */
 export type ExportId = string;
-
-/**
- * Immutable Export UUID, assigned once at creation and never reused or renumbered.
- * Re-exporting the same scope produces a new Export ID; the earlier snapshot is never
- * overwritten. Consumers must treat this identifier as the only stable reference to an
- * evidence package.
- */
-export type ExportId-2 = string;
 
 /**
  * Legal Hold state as recorded inside the manifest. A hold preserves the ZIP, Export

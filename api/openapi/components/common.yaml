@@ -61,7 +61,11 @@ schemas:
   ExportId:
     type: string
     format: uuid
-    description: Immutable evidence Export UUID.
+    description: |
+      Immutable evidence Export UUID, assigned once at creation and never reused or
+      renumbered. Re-exporting the same scope produces a new Export ID; the earlier snapshot
+      is never overwritten. Consumers must treat this identifier as the only stable reference
+      to an evidence package.
 
   RequestId:
     type: string

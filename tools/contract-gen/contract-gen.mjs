@@ -422,11 +422,20 @@ function tsTypeFor(bundle, schema, ctx) {
   return types.nullable ? `${out} | null` : out;
 }
 
+// escapeTsDoc keeps generated JSDoc from being closed early by contract prose.
+//
+// A description containing "*/" (or a newline carrying one) would terminate the block comment
+// and produce a file that does not parse, so the sequence is neutralized at generation time
+// rather than left as a trap for whoever edits the YAML next.
+function escapeTsDoc(line) {
+  return String(line).replace(/\*\//g, '*\\/');
+}
+
 function renderTsInterface(bundle, schemaName, node) {
   const required = new Set(node.required || []);
   const lines = [];
   lines.push('/**');
-  for (const docLine of normalizeDoc(node.description)) lines.push(` * ${docLine}`);
+  for (const docLine of normalizeDoc(node.description)) lines.push(` * ${escapeTsDoc(docLine)}`);
   lines.push(' */');
   lines.push(`export interface ${tsName(schemaName)} {`);
   for (const [propName, rawProp] of Object.entries(node.properties || {})) {
@@ -434,7 +443,7 @@ function renderTsInterface(bundle, schemaName, node) {
     const docLines = refName ? [] : normalizeDoc(prop.description);
     if (docLines.length > 0) {
       lines.push('  /**');
-      for (const line of docLines) lines.push(`   * ${line}`);
+      for (const line of docLines) lines.push(`   * ${escapeTsDoc(line)}`);
       lines.push('   */');
     }
     const optional = required.has(propName) ? '' : '?';
@@ -447,7 +456,7 @@ function renderTsInterface(bundle, schemaName, node) {
 function renderTsAlias(bundle, schemaName, node) {
   const lines = [];
   lines.push('/**');
-  for (const docLine of normalizeDoc(node.description)) lines.push(` * ${docLine}`);
+  for (const docLine of normalizeDoc(node.description)) lines.push(` * ${escapeTsDoc(docLine)}`);
   lines.push(' */');
   lines.push(`export type ${tsName(schemaName)} = ${tsTypeFor(bundle, node, schemaName)};`);
   return lines.join('\n');

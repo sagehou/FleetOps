@@ -2865,7 +2865,7 @@
           "in": "path",
           "required": true,
           "schema": {
-            "$ref": "#/components/schemas/ExportId-2"
+            "$ref": "#/components/schemas/ExportId"
           }
         }
       ],
@@ -7392,7 +7392,7 @@
       "ExportId": {
         "type": "string",
         "format": "uuid",
-        "description": "Immutable evidence Export UUID."
+        "description": "Immutable evidence Export UUID, assigned once at creation and never reused or\nrenumbered. Re-exporting the same scope produces a new Export ID; the earlier snapshot\nis never overwritten. Consumers must treat this identifier as the only stable reference\nto an evidence package.\n"
       },
       "Sensitivity": {
         "type": "string",
@@ -7721,11 +7721,6 @@
             }
           ]
         }
-      },
-      "ExportId-2": {
-        "type": "string",
-        "format": "uuid",
-        "description": "Immutable Export UUID, assigned once at creation and never reused or renumbered.\nRe-exporting the same scope produces a new Export ID; the earlier snapshot is never\noverwritten. Consumers must treat this identifier as the only stable reference to an\nevidence package.\n"
       },
       "ExportFormat": {
         "type": "string",
@@ -8075,7 +8070,7 @@
             "description": "Build version of the exporter that produced this package."
           },
           "export_id": {
-            "$ref": "#/components/schemas/ExportId-2"
+            "$ref": "#/components/schemas/ExportId"
           },
           "format": {
             "$ref": "#/components/schemas/ExportFormat"
@@ -8145,7 +8140,7 @@
         ],
         "properties": {
           "id": {
-            "$ref": "#/components/schemas/ExportId-2"
+            "$ref": "#/components/schemas/ExportId"
           },
           "status": {
             "$ref": "#/components/schemas/ExportStatus"

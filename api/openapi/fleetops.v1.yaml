@@ -1858,7 +1858,7 @@ paths:
         in: path
         required: true
         schema:
-          $ref: './components/evidence.yaml#/schemas/ExportId'
+          $ref: './components/common.yaml#/schemas/ExportId'
     get:
       operationId: getExport
       tags: [evidence]
