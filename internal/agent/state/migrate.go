@@ -1,0 +1,182 @@
+package state
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+// migrations is the forward-only migration list.
+//
+// A migration is applied exactly once and its level is recorded in
+// PRAGMA user_version, which SQLite stores in the database header. Forward-only
+// matches the repository rule: production migrates forward, never back. A newer
+// database is refused rather than opened, because an older binary cannot know
+// which columns it is missing.
+var migrations = []string{
+	// Level 1: Agent identity reference, accepted configuration revision, idempotent
+	// task records, pending reports/outbox and the bounded offline buffer.
+	`
+CREATE TABLE IF NOT EXISTS agent_identity (
+    -- A single row. The primary key is a constant so a second insert fails instead
+    -- of silently creating a second identity.
+    singleton           INTEGER PRIMARY KEY CHECK (singleton = 1),
+    agent_identity_id   TEXT    NOT NULL,
+    node_id             TEXT    NOT NULL,
+    key_algorithm       TEXT    NOT NULL,
+    enrolled_at         TEXT    NOT NULL,
+    updated_at          TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_config_revision (
+    singleton                    INTEGER PRIMARY KEY CHECK (singleton = 1),
+    revision                     INTEGER NOT NULL,
+    etag                         TEXT    NOT NULL,
+    generated_at                 TEXT,
+    accepted_at                  TEXT    NOT NULL,
+    heartbeat_interval_seconds   INTEGER NOT NULL,
+    task_poll_interval_seconds   INTEGER NOT NULL,
+    collection_interval_seconds  INTEGER NOT NULL,
+    upload_interval_seconds      INTEGER NOT NULL,
+    inventory_interval_seconds   INTEGER NOT NULL,
+    event_interval_seconds       INTEGER NOT NULL,
+    health_interval_seconds      INTEGER NOT NULL,
+    jitter_fraction              REAL    NOT NULL,
+    offline_retention_seconds    INTEGER NOT NULL,
+    offline_buffer_max_bytes     INTEGER NOT NULL,
+    max_log_lines_per_request    INTEGER NOT NULL,
+    enabled_capabilities         TEXT    NOT NULL
+);
+
+-- Accepted task records. The pair (task_id, plan_fingerprint) is the idempotency
+-- key: a duplicate claim returns the existing row instead of starting the work
+-- twice.
+CREATE TABLE IF NOT EXISTS agent_task (
+    task_id             TEXT    NOT NULL,
+    plan_fingerprint    TEXT    NOT NULL,
+    state               TEXT    NOT NULL,
+    config_revision     INTEGER NOT NULL,
+    claimed_at          TEXT    NOT NULL,
+    updated_at          TEXT    NOT NULL,
+    result_json         TEXT,
+    PRIMARY KEY (task_id)
+);
+
+-- Durable outbox for at-least-once delivery. A row is deleted only after the
+-- server acknowledgement is recorded, never on submission.
+CREATE TABLE IF NOT EXISTS agent_outbox (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind            TEXT    NOT NULL,
+    item_id         TEXT    NOT NULL,
+    payload         BLOB    NOT NULL,
+    payload_bytes   INTEGER NOT NULL,
+    priority        INTEGER NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT    NOT NULL,
+    created_at      TEXT    NOT NULL,
+    -- A replay of the same item must not create a second row. The unique index
+    -- is the local half of deduplication; the server ack is the other half.
+    UNIQUE (kind, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS agent_outbox_ready
+    ON agent_outbox (priority DESC, next_attempt_at);
+
+-- Recorded acknowledgements. Keeping the acknowledgement id lets a restart avoid
+-- resending an item that was already acknowledged but not yet deleted.
+CREATE TABLE IF NOT EXISTS agent_ack (
+    kind       TEXT    NOT NULL,
+    item_id    TEXT    NOT NULL,
+    acked_at   TEXT    NOT NULL,
+    PRIMARY KEY (kind, item_id)
+);
+`,
+}
+
+// migrate applies every pending migration in one transaction per level.
+func (db *DB) migrate(ctx context.Context) error {
+	current, err := db.schemaVersion(ctx)
+	if err != nil {
+		return err
+	}
+	if current > len(migrations) {
+		return fmt.Errorf("agent database schema version %d is newer than this build supports (%d); refusing to open it",
+			current, len(migrations))
+	}
+	for level := current; level < len(migrations); level++ {
+		// One transaction per level: a failure leaves the database at the previous
+		// level instead of half-migrated.
+		if err := db.applyMigration(ctx, level); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyMigration runs one migration level and records it.
+func (db *DB) applyMigration(ctx context.Context, level int) error {
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migration to level %d: %w", level+1, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, migrations[level]); err != nil {
+		return fmt.Errorf("migration to level %d: %w", level+1, err)
+	}
+	// PRAGMA does not accept a bind parameter, so the level is rendered from an
+	// int loop counter rather than a string.
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = "+strconv.Itoa(level+1)); err != nil {
+		return fmt.Errorf("record migration level %d: %w", level+1, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migration to level %d: %w", level+1, err)
+	}
+	return nil
+}
+
+// schemaVersion reads the recorded migration level.
+func (db *DB) schemaVersion(ctx context.Context) (int, error) {
+	var version int
+	if err := db.sql.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read agent database schema version: %w", err)
+	}
+	return version, nil
+}
+
+// SchemaVersion reports the migration level the open database is at.
+func (db *DB) SchemaVersion(ctx context.Context) (int, error) {
+	return db.schemaVersion(ctx)
+}
+
+// errEmptyValue reports an empty required identifier.
+var errEmptyValue = errors.New("empty value")
+
+// requireNonEmpty rejects an empty identifier before it reaches SQL.
+func requireNonEmpty(field, value string) error {
+	if value == "" {
+		return fmt.Errorf("%w: %s", errEmptyValue, field)
+	}
+	return nil
+}
+
+// TimeLayout is the storage format for instants: UTC RFC 3339 with a mandatory Z
+// suffix, matching the contract's time rule. Storing a local offset would make
+// ordering ambiguous across a timezone change.
+const TimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+// FormatTime renders an instant for storage as UTC.
+func FormatTime(t time.Time) string {
+	return t.UTC().Format(TimeLayout)
+}
+
+// ParseTime reads a stored instant.
+func ParseTime(raw string) (time.Time, error) {
+	parsed, err := time.Parse(TimeLayout, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse stored timestamp %q: %w", raw, err)
+	}
+	return parsed, nil
+}
