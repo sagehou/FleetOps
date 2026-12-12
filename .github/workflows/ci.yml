@@ -665,6 +665,9 @@ jobs:
       - name: Unit tests with coverage
         run: make web-test
 
+      - name: API mock end-to-end
+        run: make web-test-e2e
+
       - name: Production build
         run: make web-build
 

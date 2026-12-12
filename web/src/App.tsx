@@ -16,7 +16,8 @@
 
 import { useMemo } from 'react'
 
-import { createApiClient } from './api/client'
+import { ApiProvider } from './api/ApiProvider'
+import { createApiClient, type ApiClient } from './api/client'
 import { createHttpSessionGateway, type SessionGateway } from './api/session'
 import { AppRoutes } from './app/AppRoutes'
 import { SessionProvider } from './app/SessionProvider'
@@ -28,7 +29,8 @@ import { createBrowserHistory, type AppHistory } from './router/history'
 import { ThemeProvider } from './theme/ThemeProvider'
 import type { ThemeStorage } from './theme/theme'
 
-const defaultSessionGateway = createHttpSessionGateway(createApiClient())
+const defaultApiClient = createApiClient()
+const defaultSessionGateway = createHttpSessionGateway(defaultApiClient)
 
 /** Browser history is a singleton: StrictMode may render the root twice, but there is one URL. */
 let browserHistory: AppHistory | null = null
@@ -40,6 +42,7 @@ function defaultBrowserHistory(): AppHistory {
 /** Props for {@link App}; tests inject the history, boot state and storage. */
 export interface AppProps {
   readonly sessionGateway?: SessionGateway | undefined
+  readonly apiClient?: ApiClient | undefined
   readonly history?: AppHistory | undefined
   readonly localeStorage?: LocaleStorage | null | undefined
   readonly themeStorage?: ThemeStorage | null | undefined
@@ -84,6 +87,7 @@ function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAp
 /** Renders the console shell and its providers. */
 export function App({
   sessionGateway = defaultSessionGateway,
+  apiClient = defaultApiClient,
   history,
   localeStorage,
   themeStorage,
@@ -93,13 +97,15 @@ export function App({
 
   return (
     <ThemeProvider {...(themeStorage === undefined ? {} : { storage: themeStorage })}>
-      <SessionProvider gateway={sessionGateway}>
-        <LocalizedApp
-          history={resolvedHistory}
-          localeStorage={localeStorage}
-          acceptedLanguages={acceptedLanguages}
-        />
-      </SessionProvider>
+      <ApiProvider client={apiClient}>
+        <SessionProvider gateway={sessionGateway}>
+          <LocalizedApp
+            history={resolvedHistory}
+            localeStorage={localeStorage}
+            acceptedLanguages={acceptedLanguages}
+          />
+        </SessionProvider>
+      </ApiProvider>
     </ThemeProvider>
   )
 }

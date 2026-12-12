@@ -65,6 +65,8 @@ export interface RequestOptions {
 export interface ApiClient {
   get<T>(path: string, options?: RequestOptions): Promise<T>
   post<T>(path: string, body: unknown, options?: RequestOptions): Promise<T>
+  /** Full replacement used by immutable-revision endpoints such as policy revision. */
+  put<T>(path: string, body: unknown, options?: RequestOptions): Promise<T>
   patch<T>(path: string, body: unknown, options?: RequestOptions): Promise<T>
   delete<T>(path: string, options?: RequestOptions): Promise<T>
 }
@@ -129,7 +131,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
   async function request<T>(
     path: string,
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     body: unknown,
     requestOptions: RequestOptions = {},
   ): Promise<T> {
@@ -170,6 +172,8 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       request<T>(path, 'GET', undefined, requestOptions),
     post: <T>(path: string, body: unknown, requestOptions?: RequestOptions) =>
       request<T>(path, 'POST', body, requestOptions),
+    put: <T>(path: string, body: unknown, requestOptions?: RequestOptions) =>
+      request<T>(path, 'PUT', body, requestOptions),
     patch: <T>(path: string, body: unknown, requestOptions?: RequestOptions) =>
       request<T>(path, 'PATCH', body, requestOptions),
     delete: <T>(path: string, requestOptions?: RequestOptions) =>

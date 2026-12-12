@@ -75,11 +75,8 @@ export function AppRoutes() {
   }
 
   const Component = match.route.element
-  if (match.route.layout === 'auth') return <Component />
+  const element = <Component key={location.pathname} params={match.params} />
+  if (match.route.layout === 'auth') return element
 
-  return (
-    <AppShell>
-      <Component />
-    </AppShell>
-  )
+  return <AppShell>{element}</AppShell>
 }
