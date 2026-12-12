@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
 func TestRunVersionPrintsBuildJSON(t *testing.T) {
@@ -60,5 +63,91 @@ func TestRunRejectsUnknownFlag(t *testing.T) {
 	var out bytes.Buffer
 	if err := run([]string{"-nope"}, &out); err == nil {
 		t.Fatal("expected an error for an unknown flag")
+	}
+}
+
+func TestRunVersionHumanFollowsLocale(t *testing.T) {
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	t.Setenv("LC_ALL", "")
+
+	var out bytes.Buffer
+	if err := run([]string{"-version", "-version-format", "human"}, &out); err != nil {
+		t.Fatalf("run(-version -version-format human): %v", err)
+	}
+	if !strings.Contains(out.String(), "FleetOps 构建信息") {
+		t.Errorf("human version output = %q, want the zh-CN header from LANG", out.String())
+	}
+}
+
+func TestRunVersionHumanExplicitLanguage(t *testing.T) {
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	t.Setenv("LC_ALL", "")
+
+	var out bytes.Buffer
+	if err := run([]string{"-version", "-version-format", "human", "-lang", "en-US"}, &out); err != nil {
+		t.Fatalf("run(-lang en-US): %v", err)
+	}
+	if !strings.Contains(out.String(), "FleetOps build information") {
+		t.Errorf("human version output = %q, want the explicit en-US header", out.String())
+	}
+}
+
+func TestRunVersionHumanRejectsUnsupportedLanguage(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	err := run([]string{"-version", "-version-format", "human", "-lang", "de-DE"}, &out)
+	if err == nil {
+		t.Fatal("expected an error for an unsupported language")
+	}
+	if !errors.Is(err, i18n.ErrUnsupportedLocale) {
+		t.Errorf("error = %v, want it to wrap i18n.ErrUnsupportedLocale", err)
+	}
+}
+
+func TestRunVersionJSONIsIdenticalInEveryLanguage(t *testing.T) {
+	t.Setenv("LANG", "zh_CN.UTF-8")
+
+	var english, chinese bytes.Buffer
+	if err := run([]string{"-version", "-lang", "en-US"}, &english); err != nil {
+		t.Fatalf("run(-lang en-US): %v", err)
+	}
+	if err := run([]string{"-version", "-lang", "zh-CN"}, &chinese); err != nil {
+		t.Fatalf("run(-lang zh-CN): %v", err)
+	}
+	// Byte-identical: the JSON report takes no locale, so a language flag cannot change the
+	// machine contract scripts parse.
+	if english.String() != chinese.String() {
+		t.Errorf("JSON output differs by locale:\n en: %s\n zh: %s", english.String(), chinese.String())
+	}
+	for _, field := range []string{`"version"`, `"commit"`, `"buildTime"`, `"goVersion"`, `"goos"`, `"goarch"`} {
+		if !strings.Contains(chinese.String(), field) {
+			t.Errorf("JSON output %q is missing the stable field %s", chinese.String(), field)
+		}
+	}
+}
+
+func TestRunVersionJSONRejectsUnsupportedLanguage(t *testing.T) {
+	t.Parallel()
+
+	// The flag is validated before either output path, so a typo cannot be silently ignored just
+	// because the machine-readable report does not use the locale.
+	var out bytes.Buffer
+	err := run([]string{"-version", "-lang", "de-DE"}, &out)
+	if !errors.Is(err, i18n.ErrUnsupportedLocale) {
+		t.Fatalf("error = %v, want it to wrap i18n.ErrUnsupportedLocale", err)
+	}
+}
+
+func TestRunRejectsUnknownVersionFormat(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	err := run([]string{"-version", "-version-format", "yaml"}, &out)
+	if err == nil {
+		t.Fatal("expected an error for an unsupported version format")
+	}
+	if !strings.Contains(err.Error(), "unsupported version format") {
+		t.Errorf("error = %q, want it to mention the unsupported version format", err)
 	}
 }
