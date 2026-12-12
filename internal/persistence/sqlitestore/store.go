@@ -505,6 +505,10 @@ func mapError(err error) error {
 	switch {
 	case errors.Is(err, sqliteconn.ErrClosed):
 		return persistence.ErrClosed
+	case sqliteconn.IsBusy(err):
+		// The migration runner and Inspect return driver errors directly, bypassing the
+		// sentinel wrapping, so classify a raw SQLITE_BUSY here as well.
+		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrBusy):
 		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrDiskFull):
