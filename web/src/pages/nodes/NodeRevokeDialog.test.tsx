@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../../api/client'
@@ -25,8 +25,10 @@ describe('NodeRevokeDialog', () => {
     fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'key leak' } })
     fireEvent.click(screen.getByRole('button', { name: 'Revoke' }))
 
-    expect(onRevoked).toHaveBeenCalledTimes(1)
-    expect(onClose).toHaveBeenCalledTimes(1)
+    await waitFor(() => {
+      expect(onRevoked).toHaveBeenCalledTimes(1)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
     expect(client.calls[0]).toMatchObject({
       path: '/agents/agent-1/revoke',
       body: { reason_code: 'credential_compromised', reason_note: 'key leak' },
