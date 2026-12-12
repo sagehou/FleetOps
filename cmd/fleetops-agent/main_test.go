@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
 func TestRunVersionPrintsBuildJSON(t *testing.T) {
@@ -61,4 +65,112 @@ func TestRunRejectsUnknownFlag(t *testing.T) {
 	if err := run([]string{"-nope"}, &out); err == nil {
 		t.Fatal("expected an error for an unknown flag")
 	}
+}
+
+func TestRunVersionHumanFollowsEnvironmentLocale(t *testing.T) {
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	t.Setenv("LC_ALL", "")
+
+	var out bytes.Buffer
+	if err := run([]string{"-version", "-version-format", "human"}, &out); err != nil {
+		t.Fatalf("run(-version -version-format human): %v", err)
+	}
+	if !strings.Contains(out.String(), "FleetOps 构建信息") {
+		t.Errorf("human version output = %q, want the zh-CN header from LANG", out.String())
+	}
+}
+
+func TestRunVersionJSONIsLanguageNeutral(t *testing.T) {
+	t.Setenv("LANG", "zh_CN.UTF-8")
+
+	var out bytes.Buffer
+	if err := run([]string{"-version", "-lang", "zh-CN"}, &out); err != nil {
+		t.Fatalf("run(-version -lang zh-CN): %v", err)
+	}
+	if strings.Contains(out.String(), "构建") {
+		t.Errorf("JSON output = %q, want it to stay language-neutral", out.String())
+	}
+	if !strings.Contains(out.String(), `"version"`) {
+		t.Errorf("JSON output = %q, want the stable field names", out.String())
+	}
+}
+
+func TestRunVersionHumanRejectsUnsupportedLanguage(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	err := run([]string{"-version", "-version-format", "human", "-lang", "de-DE"}, &out)
+	if !errors.Is(err, i18n.ErrUnsupportedLocale) {
+		t.Fatalf("error = %v, want it to wrap i18n.ErrUnsupportedLocale", err)
+	}
+}
+
+// TestRunCheckReportsHealthyLocalState covers the diagnostic a systemd ExecStartPost
+// runs: it opens local state, prints a health report and exits.
+func TestRunCheckReportsHealthyLocalState(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	if err := run([]string{"-check", "-data-dir", t.TempDir()}, &out); err != nil {
+		t.Fatalf("run(-check): %v", err)
+	}
+
+	// The report is JSON on the last line: the log stream precedes it, so the test
+	// reads the trailing object rather than the whole buffer.
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	last := lines[len(lines)-1]
+
+	var report struct {
+		State    string `json:"State"`
+		Database *struct {
+			State string `json:"State"`
+		} `json:"Database"`
+	}
+	if err := json.Unmarshal([]byte(last), &report); err != nil {
+		t.Fatalf("health report is not valid JSON: %v (line %q)", err, last)
+	}
+	if report.State != "ok" {
+		t.Errorf("health state = %q, want ok", report.State)
+	}
+	if report.Database == nil || report.Database.State != "ok" {
+		t.Errorf("database health = %+v, want ok", report.Database)
+	}
+}
+
+// TestRunCheckFailsOnUnusableDataDir proves the diagnostic is not a no-op: an
+// unopenable state directory must produce a non-zero exit through the error return.
+func TestRunCheckFailsOnUnusableDataDir(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	// A path under a regular file cannot be a directory, so opening state must fail.
+	file := t.TempDir() + "/not-a-directory"
+	if err := writeFile(file); err != nil {
+		t.Fatalf("prepare test file: %v", err)
+	}
+
+	err := run([]string{"-check", "-data-dir", file}, &out)
+	if err == nil {
+		t.Fatal("expected -check to fail when the data directory cannot be created")
+	}
+}
+
+// TestRunHasNoCommandFlag guards the "no arbitrary shell" property at the CLI
+// surface: there is no flag that runs a command.
+func TestRunHasNoCommandFlag(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	for _, flagName := range []string{"-exec", "-command", "-cmd", "-shell", "-run"} {
+		if err := run([]string{flagName, "id"}, &out); err == nil {
+			t.Errorf("flag %q was accepted; the Agent must expose no command execution", flagName)
+		}
+		out.Reset()
+	}
+}
+
+// writeFile creates a regular file so a test can pass a non-directory where a data
+// directory is expected.
+func writeFile(path string) error {
+	return os.WriteFile(path, []byte("not a directory"), 0o600)
 }

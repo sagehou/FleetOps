@@ -1,0 +1,91 @@
+# FleetOps Agent systemd unit (example).
+#
+# This is a template, not a live unit: the install layout below creates the account
+# and directories first, then copies this file with the correct paths. It is kept in
+# the repository so the operational assumptions in docs/AGENT-RUNTIME.md are
+# reviewable in the same pull request as the code.
+#
+# Design points, each one deliberate:
+#
+#   * The Agent runs as a dedicated unprivileged account. It never runs as root, and
+#     it is not added to the docker group by default: a collector that can talk to
+#     the Docker socket has root-equivalent power, so that access is an explicit
+#     operator decision recorded in docs/AGENT-RUNTIME.md.
+#   * NoNewPrivileges, ProtectSystem=strict and a read-only root mean the process
+#     cannot escalate and cannot write outside its state directory.
+#   * ReadWritePaths grants exactly one writable path: the SQLite state directory.
+#   * The SQLite database lives on a local persistent disk. Never point StateDirectory
+#     at NFS: a live WAL database on a shared filesystem corrupts.
+#   * Restart=on-failure with a bounded StartLimit keeps a crash loop from exhausting
+#     the host, and RestartSec backs off instead of restarting instantly.
+#   * ExecReload is intentionally absent. Configuration is delivered by the Control
+#     Plane and applied by the Agent itself; there is nothing for an operator to
+#     reload, and no signal handler that could half-apply a revision.
+#   * KillSignal=SIGTERM and TimeoutStopSec give the Agent time to flush its bounded
+#     offline buffer before the unit is killed.
+
+[Unit]
+Description=FleetOps Agent
+Documentation=https://github.com/sagehou/FleetOps
+After=network-online.target
+Wants=network-online.target
+# The Agent tolerates a missing Control Plane: it buffers locally and retries. It
+# must not be stopped or held back by the network being briefly unavailable.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=fleetops-agent
+Group=fleetops-agent
+
+# StateDirectory creates /var/lib/fleetops-agent owned by the service account with
+# mode 0700, which is what the Agent requires for its database directory.
+StateDirectory=fleetops-agent
+StateDirectoryMode=0700
+
+ExecStart=/usr/local/bin/fleetops-agent --data-dir=/var/lib/fleetops-agent --log-format=json
+# ExecStartPost verifies the local state opened and the accepted revision loaded. A
+# failure here surfaces a broken install immediately instead of after the first
+# collection cycle.
+ExecStartPost=/usr/local/bin/fleetops-agent --check --data-dir=/var/lib/fleetops-agent
+
+Restart=on-failure
+RestartSec=5s
+
+# Shutdown: SIGTERM, then the bounded flush, then SIGKILL if the unit overruns.
+KillSignal=SIGTERM
+TimeoutStopSec=45s
+
+# Hardening. Every line is meaningful; do not copy a subset.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0027
+
+# Exactly one writable path. ProtectSystem=strict makes everything else read-only.
+ReadWritePaths=/var/lib/fleetops-agent
+
+# Resource bounds so a runaway collection cannot starve the host.
+MemoryMax=256M
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target
