@@ -136,7 +136,7 @@ func loginWithTOTP(t *testing.T, service *authsvc.Service, clock *fakeClock, sec
 	t.Helper()
 	ctx := context.Background()
 	login, err := service.Login(ctx, app.LoginInput{
-		Username: username, Password: credential, Origin: testOrigin,
+		Username: "owner", Password: ownerPassword, Origin: testOrigin,
 		SourceIP: testSourceIP, UserAgent: "authsvc-test",
 	})
 	if err != nil {
