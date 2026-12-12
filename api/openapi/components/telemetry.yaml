@@ -1,0 +1,498 @@
+# Telemetry: metric samples, batched reporting, events and collection policy.
+# Issue #3 owns this contract; #10 implements reporting, #11 policy sync, #32 aggregation/anomaly.
+
+schemas:
+  MetricKind:
+    type: string
+    description: |
+      Metric semantics drive aggregation, not display. Gauges aggregate min/max/avg/last,
+      counters aggregate delta and rate, state metrics keep last state and transitions.
+    enum: [gauge, counter, state]
+    x-fleetops-extensible: true
+
+  MetricCategory:
+    type: string
+    description: |
+      Collection categories. `basic` is enabled by default; detailed categories are
+      opt-in per policy so normal data density stays modest.
+    enum: [basic, cpu, memory, disk, network, process, docker, systemd, temperature, power]
+    x-fleetops-extensible: true
+
+  MetricUnit:
+    type: string
+    description: Canonical unit notation. Free-form unit strings are rejected so aggregation stays comparable.
+    enum:
+      - percent
+      - bytes
+      - bytes_per_second
+      - count
+      - seconds
+      - milliseconds
+      - celsius
+      - watts
+      - bool
+      - ratio
+    x-fleetops-extensible: true
+
+  MetricSample:
+    type: object
+    description: One typed sample. The sample ID is stable so duplicate delivery can be deduplicated.
+    required: [sample_id, series_key, kind, unit, value, sampled_at]
+    additionalProperties: false
+    properties:
+      sample_id:
+        type: string
+        format: uuid
+        description: Client-generated stable sample UUID. Duplicate IDs are ignored, not re-applied.
+      series_key:
+        type: string
+        minLength: 1
+        maxLength: 256
+        pattern: '^[A-Za-z0-9_.:/-]+$'
+        description: |
+          Stable machine identity of the series, for example
+          `system.cpu.usage_percent` or `docker.container.<id>.state`.
+      kind:
+        $ref: '#/schemas/MetricKind'
+      category:
+        $ref: '#/schemas/MetricCategory'
+      unit:
+        $ref: '#/schemas/MetricUnit'
+      value:
+        type: number
+        description: Numeric sample. For `state` metrics the numeric discriminator of the state.
+        x-fleetops-json-type: [number, integer]
+      state_value:
+        type: string
+        maxLength: 64
+        description: Required for `state` metrics; the observed state label.
+      labels:
+        type: object
+        description: Low-cardinality dimensions. High-cardinality or sensitive values are rejected.
+        additionalProperties:
+          type: string
+          maxLength: 128
+      sampled_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      source_time:
+        $ref: './common.yaml#/schemas/SourceTime'
+
+  MetricBatchItem:
+    type: object
+    description: Aggregated rollup for one series in one upload window.
+    required: [series_key, kind, unit, window_start, window_end, sample_count]
+    properties:
+      series_key:
+        type: string
+        minLength: 1
+        maxLength: 256
+      kind:
+        $ref: '#/schemas/MetricKind'
+      unit:
+        $ref: '#/schemas/MetricUnit'
+      window_start:
+        $ref: './common.yaml#/schemas/Timestamp'
+      window_end:
+        $ref: './common.yaml#/schemas/Timestamp'
+      sample_count:
+        type: integer
+        minimum: 1
+      min:
+        type: number
+      max:
+        type: number
+      avg:
+        type: number
+      last:
+        type: number
+      delta:
+        type: number
+        description: Counter delta over the window.
+      rate_per_second:
+        type: number
+        description: Counter rate over the window.
+      state_value:
+        type: string
+        maxLength: 64
+      transitions:
+        type: integer
+        minimum: 0
+        description: Number of state transitions observed in the window.
+
+  SamplingTier:
+    type: string
+    description: |
+      Adaptive sampling tier. Normal 60s sampling; ordinary anomaly 15s; severe anomaly 5s.
+      Long-lived anomalies gradually reduce density and a new severe anomaly raises it again.
+    enum: [normal, anomaly, severe_anomaly]
+    x-fleetops-sampling-seconds:
+      normal: 60
+      anomaly: 15
+      severe_anomaly: 5
+
+  UploadTier:
+    type: string
+    description: |
+      Upload cadence tier. Normal 15m; ordinary anomaly 5m; severe anomaly starts at 1m and
+      backs off to 5m then 15m while it persists. Critical events bypass batching entirely.
+    enum: [normal, anomaly, severe_anomaly]
+    x-fleetops-upload-seconds:
+      normal: 900
+      anomaly: 300
+      severe_anomaly: 60
+
+  MetricBatch:
+    type: object
+    description: |
+      Batched metric upload. The batch ID is stable; a replayed batch is acknowledged
+      idempotently and never double-counts. The Agent deletes local data only after the
+      durable acknowledgement.
+    required: [batch_id, node_id, agent_id, tier, samples]
+    additionalProperties: false
+    properties:
+      batch_id:
+        $ref: './common.yaml#/schemas/BatchId'
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      tier:
+        $ref: '#/schemas/UploadTier'
+      config_revision:
+        type: integer
+        minimum: 0
+      samples:
+        type: array
+        minItems: 1
+        maxItems: 5000
+        items:
+          $ref: '#/schemas/MetricSample'
+      aggregates:
+        type: array
+        maxItems: 2000
+        description: Aggregated rollups used in normal mode; anomaly windows upload raw samples.
+        items:
+          $ref: '#/schemas/MetricBatchItem'
+
+  MetricBatchAck:
+    type: object
+    description: Durable acknowledgement. The Agent may now delete the acknowledged batch locally.
+    required: [batch_id, accepted, accepted_samples, server_time]
+    properties:
+      batch_id:
+        $ref: './common.yaml#/schemas/BatchId'
+      accepted:
+        type: boolean
+        description: False when the batch was rejected as a whole; partial rejection is not used.
+      accepted_samples:
+        type: integer
+        minimum: 0
+      rejected_samples:
+        type: integer
+        minimum: 0
+      server_time:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  Severity:
+    type: string
+    description: Event and anomaly severity. Critical events are delivered immediately and never batched.
+    enum: [info, warning, error, critical]
+    x-fleetops-extensible: true
+
+  EventType:
+    type: string
+    description: |
+      Stable event type identifiers. Values are machine identifiers and never localized.
+      Event types are additive; renaming one is a breaking change requiring a new API version.
+    enum:
+      - node.enrolled
+      - node.retired
+      - node.disabled
+      - node.enabled
+      - node.unreachable
+      - node.recovered
+      - agent.rotation_due
+      - agent.suspended
+      - agent.revoked
+      - metric.anomaly.detected
+      - metric.anomaly.recovered
+      - task.created
+      - task.awaiting_approval
+      - task.approved
+      - task.claimed
+      - task.cancelled
+      - task.unknown
+      - task.succeeded
+      - task.failed
+      - approval.granted
+      - approval.rejected
+      - approval.expired
+      - policy.revision_changed
+      - config.drift_detected
+      - config.drift_cleared
+      - export.requested
+      - export.completed
+      - export.failed
+      - backup.completed
+      - backup.failed
+    x-fleetops-extensible: true
+
+  Event:
+    type: object
+    description: |
+      Durable event. Event bodies carry structured, language-neutral payloads and point at
+      resources by stable ID. Untrusted content may appear only in dedicated evidence fields.
+    required: [id, type, severity, occurred_at, source, payload]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/EventId'
+      type:
+        $ref: '#/schemas/EventType'
+      severity:
+        $ref: '#/schemas/Severity'
+      occurred_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      resource_id:
+        $ref: './common.yaml#/schemas/ResourceId'
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      source:
+        type: string
+        maxLength: 128
+        description: Component that produced the event, for example `agent` or `task_engine`.
+      source_time:
+        $ref: './common.yaml#/schemas/SourceTime'
+      correlation_id:
+        type: string
+        maxLength: 128
+        description: Ties related events across components.
+      payload:
+        type: object
+        description: |
+          Structured event payload. Keys are stable identifiers; values are never localized
+          prose. Secret-classified values are rejected.
+        additionalProperties: true
+
+  EventReport:
+    type: object
+    description: |
+      Immediate or batched event delivery. Critical events use an immediate report with a
+      single event; ordinary events may be batched.
+    required: [batch_id, node_id, agent_id, events]
+    additionalProperties: false
+    properties:
+      batch_id:
+        $ref: './common.yaml#/schemas/BatchId'
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      events:
+        type: array
+        minItems: 1
+        maxItems: 500
+        items:
+          $ref: '#/schemas/Event'
+
+  EventReportAck:
+    type: object
+    description: Durable event acknowledgement used to clear the Agent outbox.
+    required: [batch_id, accepted_event_ids, duplicates, server_time]
+    properties:
+      batch_id:
+        $ref: './common.yaml#/schemas/BatchId'
+      accepted_event_ids:
+        type: array
+        maxItems: 500
+        items:
+          $ref: './common.yaml#/schemas/EventId'
+      duplicates:
+        type: integer
+        minimum: 0
+      server_time:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  CollectionPolicyScope:
+    type: string
+    description: Policy precedence. Node wins over group, group wins over global.
+    enum: [global, node_group, node]
+    x-fleetops-precedence: [node, node_group, global]
+
+  CollectionPolicy:
+    type: object
+    description: |
+      One scope's collection policy. Revisions are immutable: an edit creates a new
+      revision and bumps `revision`. Agents apply the highest effective revision.
+    required: [id, name, scope, revision, revision_id, categories, sampling, upload, created_at, updated_at]
+    properties:
+      id:
+        type: string
+        format: uuid
+      name:
+        type: string
+        minLength: 1
+        maxLength: 128
+      scope:
+        $ref: '#/schemas/CollectionPolicyScope'
+      scope_id:
+        type: string
+        format: uuid
+        description: Node or Node Group UUID for non-global scopes; omitted for global.
+      revision:
+        type: integer
+        minimum: 1
+        description: Monotonic revision number. Never reused after deletion.
+      revision_id:
+        type: string
+        format: uuid
+        description: Immutable revision identity referenced by reports and audit.
+      categories:
+        type: array
+        minItems: 1
+        maxItems: 32
+        description: Enabled metric categories. `basic` is always present.
+        items:
+          $ref: '#/schemas/MetricCategory'
+      sampling:
+        $ref: '#/schemas/SamplingPolicy'
+      upload:
+        $ref: '#/schemas/UploadPolicy'
+      anomaly_detection:
+        $ref: '#/schemas/AnomalyPolicy'
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  SamplingPolicy:
+    type: object
+    description: Per-tier sampling intervals in seconds.
+    required: [normal_seconds, anomaly_seconds, severe_anomaly_seconds]
+    properties:
+      normal_seconds:
+        type: integer
+        minimum: 10
+        maximum: 3600
+      anomaly_seconds:
+        type: integer
+        minimum: 5
+        maximum: 900
+      severe_anomaly_seconds:
+        type: integer
+        minimum: 5
+        maximum: 300
+
+  UploadPolicy:
+    type: object
+    description: Per-tier upload intervals in seconds, with critical events exempt from batching.
+    required: [normal_seconds, anomaly_seconds, severe_anomaly_initial_seconds]
+    properties:
+      normal_seconds:
+        type: integer
+        minimum: 60
+        maximum: 86400
+      anomaly_seconds:
+        type: integer
+        minimum: 60
+        maximum: 3600
+      severe_anomaly_initial_seconds:
+        type: integer
+        minimum: 60
+        maximum: 900
+      critical_events_immediate:
+        type: boolean
+        default: true
+        description: Critical events bypass batching. Server policy remains authoritative.
+
+  AnomalyPolicy:
+    type: object
+    description: |
+      Rolling median + MAD baseline. Learning pauses during anomalies; an administrator
+      may reset a baseline. Detection thresholds are per direction and per confirmation mode.
+    properties:
+      enabled:
+        type: boolean
+        default: true
+      window_samples:
+        type: integer
+        minimum: 30
+        maximum: 100000
+        default: 1440
+      learning_paused_during_anomaly:
+        type: boolean
+        default: true
+      mad_multiplier_warning:
+        type: number
+        minimum: 0.5
+        maximum: 20
+        default: 3
+      mad_multiplier_critical:
+        type: number
+        minimum: 0.5
+        maximum: 50
+        default: 6
+      consecutive_confirmation_samples:
+        type: integer
+        minimum: 1
+        maximum: 60
+        default: 3
+      recovery_threshold_ratio:
+        type: number
+        minimum: 0
+        maximum: 1
+        default: 0.6
+
+  EffectiveCollectionPolicy:
+    type: object
+    description: |
+      Merged policy actually applied to one node, resolved with node > group > global
+      precedence, so the Agent never merges policies itself.
+    required: [resolved_from, revision, revision_id, categories, sampling, upload]
+    properties:
+      resolved_from:
+        $ref: '#/schemas/CollectionPolicyScope'
+      policy_id:
+        type: string
+        format: uuid
+      revision:
+        type: integer
+        minimum: 1
+      revision_id:
+        type: string
+        format: uuid
+      categories:
+        type: array
+        minItems: 1
+        maxItems: 32
+        items:
+          $ref: '#/schemas/MetricCategory'
+      sampling:
+        $ref: '#/schemas/SamplingPolicy'
+      upload:
+        $ref: '#/schemas/UploadPolicy'
+      anomaly_detection:
+        $ref: '#/schemas/AnomalyPolicy'
+      current_tier:
+        $ref: '#/schemas/SamplingTier'
+
+  PolicyRevision:
+    type: object
+    description: One immutable policy revision, retained for audit and evidence.
+    required: [revision, revision_id, created_at, created_by, change_summary]
+    properties:
+      revision:
+        type: integer
+        minimum: 1
+      revision_id:
+        type: string
+        format: uuid
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      created_by:
+        $ref: './common.yaml#/schemas/Principal'
+      change_summary:
+        type: string
+        maxLength: 512
+        description: Stable machine-readable summary key, never localized prose.

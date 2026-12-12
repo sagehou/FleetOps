@@ -8,6 +8,12 @@
 /web/coverage/
 *.tsbuildinfo
 
+# Disposable local contract tooling output. Committed generated contracts are NOT ignored:
+# api/openapi/**, contracts/generated/**, internal/**/*.gen.go and web/src/api/*.gen.ts are
+# reviewed files and must stay visible to `git status`.
+.tmp/
+*.log
+
 # Local tooling and editor state.
 *.local
 .DS_Store

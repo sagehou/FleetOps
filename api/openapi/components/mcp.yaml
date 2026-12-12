@@ -1,0 +1,491 @@
+# MCP 2026-07-28 request metadata and application-level subscription leases.
+#
+# Issue #3 owns these shapes. #34 owns the transport/version adapters and #36 owns the Tasks
+# extension and subscription behaviour; this file only fixes the metadata contract they share
+# so REST, CLI and MCP adapters cannot describe protocol versioning in incompatible ways.
+#
+# Normative source: docs/MCP-2026-07-28.md. The 2026-07-28 profile is stateless at the
+# protocol layer:
+#
+#   - one MCP endpoint, POST requests;
+#   - no protocol-level initialize/initialized handshake;
+#   - no Mcp-Session-Id and no protocol Session lifecycle;
+#   - discovery and version negotiation happen per request via `server/discover` plus the
+#     routing metadata headers below.
+#
+# A subscription lease is NOT a protocol session. It is a FleetOps application-level entity
+# that bounds one `subscriptions/listen` stream (idle timeout, maximum lifetime, concurrency
+# limits). The transport holds no session state; the lease is stored and expired by the
+# application so that a broken stream costs nothing and a reconnect simply opens a new lease.
+
+schemas:
+  McpProtocolRevision:
+    type: string
+    description: |
+      Pinned MCP protocol revisions. The primary profile is stateless; `2025-11-25` is a
+      compatibility adapter and must stay isolated from the stateless core. HTTP+SSE is not
+      supported and must not appear here.
+    enum: ['2026-07-28', '2025-11-25']
+    x-fleetops-primary: '2026-07-28'
+
+  McpClientInfo:
+    type: object
+    description: |
+      Reported client identity. Informational only and never used for authorization: a client
+      claiming a name or version gains nothing, because every call is authorized from the
+      credential and the Agent's effective permissions.
+    required: [name, version]
+    additionalProperties: false
+    properties:
+      name:
+        type: string
+        maxLength: 128
+      version:
+        type: string
+        maxLength: 64
+
+  McpServerInfo:
+    type: object
+    description: Server identity and build version reported by discovery.
+    required: [name, version]
+    additionalProperties: false
+    properties:
+      name:
+        type: string
+        maxLength: 128
+      version:
+        type: string
+        maxLength: 64
+
+  McpMethod:
+    type: string
+    description: |
+      Value of the `Mcp-Method` routing header: the canonical protocol method name for this
+      request. It lets a stateless endpoint route and rate-limit without parsing the body or
+      relying on a session. Unknown methods are rejected with `unsupported_method` before any
+      handler runs.
+    maxLength: 128
+    pattern: '^(\$|[a-zA-Z])[a-zA-Z0-9_]*/[a-zA-Z0-9_]+$'
+    examples:
+      - server/discover
+      - tools/list
+      - tools/call
+      - resources/read
+      - prompts/get
+      - completion/complete
+      - subscriptions/listen
+      - tasks/get
+      - tasks/cancel
+    x-fleetops-extensible: true
+
+  McpName:
+    type: string
+    description: |
+      Value of the `Mcp-Name` routing header: the invoked Tool, Resource or Prompt name.
+      Empty for methods that address no single named capability such as `server/discover`.
+      The server validates it against the permission-filtered capability set before dispatch,
+      so a name is a routing hint and never an authorization.
+    maxLength: 256
+    pattern: '^[a-zA-Z0-9_.:/-]*$'
+
+  McpRequestMetadata:
+    type: object
+    description: |
+      Per-request protocol metadata. Every MCP request is independent: there is no session
+      identifier to carry state, so version, method and name travel with each request and the
+      server re-authenticates and re-authorizes every call.
+    required: [protocol_revision, method, rejection_codes]
+    properties:
+      protocol_revision:
+        $ref: '#/schemas/McpProtocolRevision'
+      method:
+        $ref: '#/schemas/McpMethod'
+      name:
+        $ref: '#/schemas/McpName'
+      rejection_codes:
+        type: array
+        maxItems: 16
+        description: |
+          Stable codes this request may be rejected with when its metadata is malformed. A
+          client can pre-validate against them instead of parsing prose.
+        items:
+          $ref: '#/schemas/McpRequestRejectionCode'
+      request_id:
+        $ref: './common.yaml#/schemas/RequestId'
+        description: |
+          Client-chosen request identifier scoped to this request only. A broken stream is not
+          resumable by event ID; the client reissues the request with a new ID and relies on
+          application-level idempotency or a Task ID.
+      client_info:
+        $ref: '#/schemas/McpClientInfo'
+      capabilities:
+        $ref: '#/schemas/McpClientCapabilities'
+      subscription_lease_id:
+        type: string
+        format: uuid
+        description: |
+          Present only on requests belonging to a `subscriptions/listen` stream. It identifies
+          an application lease, not a protocol session.
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+        description: Set when this request refers to durable work tracked by the Task Engine.
+
+  McpClientCapabilities:
+    type: object
+    description: |
+      Advertised client capabilities for this request. Sampling, Roots and Logging are
+      deprecated in 2026-07-28 and must not be relied on; FleetOps does not implement Sampling
+      in v1. Absent flags mean the client does not support the capability.
+    additionalProperties: false
+    properties:
+      tools:
+        type: boolean
+        default: true
+      resources:
+        type: boolean
+        default: true
+      prompts:
+        type: boolean
+        default: true
+      completions:
+        type: boolean
+        default: true
+      tasks_extension:
+        type: boolean
+        default: false
+        description: Support for the `io.modelcontextprotocol/tasks` extension.
+      mrtr:
+        type: boolean
+        default: false
+        description: Support for multi round-trip requests (input-required results).
+      subscriptions:
+        type: boolean
+        default: false
+        description: Support for `subscriptions/listen` streams.
+
+  McpTransport:
+    type: string
+    description: |
+      Supported transports. HTTP+SSE is intentionally absent: the deprecated transport must not
+      be reintroduced through configuration, a feature flag or a compatibility shim.
+    enum: [streamable_http]
+    x-fleetops-excluded-transports: [http_sse]
+
+  McpServerDiscoverRequest:
+    type: object
+    description: |
+      `server/discover` replaces the removed initialize handshake. It is stateless: the client
+      asks which revisions and capabilities this server supports, and nothing is remembered
+      afterwards.
+    required: [client_info, client_capabilities]
+    additionalProperties: false
+    properties:
+      client_info:
+        $ref: '#/schemas/McpClientInfo'
+      client_capabilities:
+        $ref: '#/schemas/McpClientCapabilities'
+      preferred_protocol_revision:
+        $ref: '#/schemas/McpProtocolRevision'
+
+  McpServerDiscoverResult:
+    type: object
+    description: |
+      Discovery result. `session_id` is deliberately absent: there is no protocol session to
+      establish. Negotiation is per request, and the client simply uses the negotiated revision
+      in subsequent independent requests.
+    required: [protocol_revision, supported_revisions, server_info, capabilities, transports, subscription_leases_supported, request_metadata]
+    properties:
+      protocol_revision:
+        $ref: '#/schemas/McpProtocolRevision'
+        description: The revision this response was produced for.
+      supported_revisions:
+        type: array
+        minItems: 1
+        maxItems: 4
+        items:
+          $ref: '#/schemas/McpProtocolRevision'
+      server_info:
+        $ref: '#/schemas/McpServerInfo'
+      capabilities:
+        $ref: '#/schemas/McpServerCapabilities'
+      transports:
+        type: array
+        minItems: 1
+        maxItems: 4
+        items:
+          $ref: '#/schemas/McpTransport'
+      subscription_leases_supported:
+        type: boolean
+        const: true
+        description: |
+          FleetOps provides long-lived change notifications through application subscriptions.
+          This flag says so without implying a protocol session exists.
+      rate_limit:
+        $ref: '#/schemas/McpRateLimitHint'
+      request_metadata:
+        $ref: '#/schemas/McpRequestMetadata'
+
+  McpServerCapabilities:
+    type: object
+    description: |
+      Server capability advertisement. Every read and call is still filtered and authorized per
+      Agent; the advertisement never widens access.
+    additionalProperties: false
+    properties:
+      tools:
+        type: boolean
+        default: true
+      resources:
+        type: boolean
+        default: true
+      resource_templates:
+        type: boolean
+        default: true
+      prompts:
+        type: boolean
+        default: true
+      completions:
+        type: boolean
+        default: true
+      tasks_extension:
+        $ref: '#/schemas/McpTasksExtensionSupport'
+      mrtr:
+        type: boolean
+        default: true
+        description: Input-required results; the client retries with input responses.
+
+  McpTasksExtensionSupport:
+    type: object
+    description: |
+      Tasks extension support. The 2026 extension exposes `tasks/get`, `tasks/cancel` and
+      `tasks/update`; the pre-2026 `tasks/result` and `tasks/list` methods are not part of it.
+      FleetOps Task IDs and states remain the source of truth behind the extension.
+    required: [supported, methods]
+    properties:
+      supported:
+        type: boolean
+      extension_id:
+        type: string
+        const: io.modelcontextprotocol/tasks
+      methods:
+        type: array
+        minItems: 1
+        maxItems: 8
+        items:
+          type: string
+          enum: [tasks/get, tasks/cancel, tasks/update]
+      fallback_tools:
+        type: array
+        maxItems: 8
+        description: |
+          Custom tools exposed over the same task engine when a client lacks the extension, so
+          progress and cancellation stay available.
+        items:
+          type: string
+          maxLength: 128
+
+  McpRateLimitHint:
+    type: object
+    description: |
+      Rate limit shape: global plus per Agent, read and write separated, with burst support and
+      Retry-After. Owner/Admin bypass ordinary quotas but never system overload protection.
+    properties:
+      read_limit_per_minute:
+        type: integer
+        minimum: 0
+      write_limit_per_minute:
+        type: integer
+        minimum: 0
+      burst:
+        type: integer
+        minimum: 0
+      retry_after_seconds:
+        type: integer
+        minimum: 0
+        description: Present when the caller is currently limited.
+
+  McpRequestRejectionCode:
+    type: string
+    description: |
+      Stable MCP-level rejection codes for request metadata problems. They mirror the REST
+      `ErrorCode` vocabulary so one client error table covers both interfaces.
+    enum:
+      - mcp_method_missing
+      - mcp_method_unsupported
+      - mcp_name_invalid
+      - version_unsupported
+      - origin_rejected
+      - lease_limit_exceeded
+      - lease_expired
+    x-fleetops-extensible: true
+
+  SubscriptionLeaseStatus:
+    type: string
+    description: |
+      Application-level subscription lease lifecycle. A lease is not a protocol session: it
+      bounds one listen stream and is expired by the application, so a dead stream is cleaned
+      up without any protocol-level session teardown.
+    enum: [active, idle_expired, expired, revoked]
+    x-fleetops-state-machine:
+      machine: SubscriptionLeaseLifecycle
+      initial: active
+      terminal: [idle_expired, expired, revoked]
+      transitions:
+        - from: active
+          to: idle_expired
+          trigger: idle_timeout
+          description: Default idle timeout is 30 minutes without a keep-alive or event.
+        - from: active
+          to: expired
+          trigger: max_lifetime_reached
+        - from: active
+          to: revoked
+          trigger: permission_revoked
+          description: Permission reduction removes the lease immediately, like any other access.
+        - from: active
+          to: revoked
+          trigger: agent_revoked
+        - from: active
+          to: revoked
+          trigger: token_revoked
+
+  SubscriptionLease:
+    type: object
+    description: |
+      One application subscription lease for a `subscriptions/listen` stream.
+
+      How this coexists with "no protocol-level session":
+
+      - The transport keeps no session. There is no `Mcp-Session-Id`, no handshake state and no
+        server-side protocol conversation to resume.
+      - The lease is ordinary application state, owned by FleetOps and enforced like a rate
+        limit: it bounds concurrency, idle time and maximum lifetime per Agent.
+      - On reconnect the client opens a new listen stream and re-subscribes. The server does not
+        replay missed ordinary Resource updates; only critical events remain durable in the
+        separate event and audit systems.
+      - Revoking the lease changes nothing about authentication: the next request is
+        re-authenticated and re-authorized regardless.
+    required: [id, agent_id, status, opened_at, idle_timeout_seconds, max_lifetime_seconds]
+    properties:
+      id:
+        type: string
+        format: uuid
+        description: Application lease identity. Not a protocol session identifier.
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      owning_user_id:
+        $ref: './common.yaml#/schemas/UserId'
+        description: The Agent's owning user, whose permission ceiling applies to the stream.
+      status:
+        $ref: '#/schemas/SubscriptionLeaseStatus'
+      opened_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      last_activity_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      idle_timeout_seconds:
+        type: integer
+        minimum: 60
+        maximum: 3600
+        default: 1800
+      max_lifetime_seconds:
+        type: integer
+        minimum: 60
+        maximum: 86400
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      closed_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      subscriptions:
+        type: array
+        minItems: 1
+        maxItems: 128
+        description: |
+          Resources this stream observes. Every update is filtered per Agent at emission time,
+          so a subscription never widens visibility.
+        items:
+          $ref: '#/schemas/SubscriptionTarget'
+      coalescing:
+        type: string
+        enum: [latest_state]
+        description: |
+          Ordinary Resource changes are coalesced to the latest state rather than replayed as a
+          sequence of deltas.
+      missed_updates_on_reconnect:
+        type: string
+        enum: [not_replayed]
+        description: |
+          Explicit: the server does not promise replay for missed ordinary updates. Clients
+          re-read current state and rely on critical events for anything that must not be lost.
+
+  SubscriptionTarget:
+    type: object
+    description: One subscribed resource or resource class within a listen stream.
+    required: [kind]
+    properties:
+      kind:
+        type: string
+        enum: [resource, node, task, event]
+        description: What is being observed. `event` covers critical event notifications.
+      resource_id:
+        $ref: './common.yaml#/schemas/ResourceId'
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      freshness_mode:
+        type: string
+        enum: [cache, prefer_live, require_live]
+        default: cache
+        description: |
+          Default is cache. `require_live` bypasses a completed cache but may join an in-flight
+          identical query, so coalescing never weakens authorization filtering.
+
+parameters:
+  McpMethodHeader:
+    name: Mcp-Method
+    in: header
+    required: true
+    description: |
+      Canonical protocol method name for this request. Because the 2026-07-28 profile is
+      stateless, this header is the only routing context available before the body is parsed.
+      It is validated against the declared method set and never treated as authorization.
+    schema:
+      $ref: '#/schemas/McpMethod'
+
+  McpNameHeader:
+    name: Mcp-Name
+    in: header
+    required: false
+    description: |
+      Invoked Tool, Resource or Prompt name. Omitted for methods that address no single named
+      capability such as `server/discover`. The server checks it against the caller's
+      permission-filtered capability set before dispatch.
+    schema:
+      $ref: '#/schemas/McpName'
+
+  McpProtocolVersionHeader:
+    name: MCP-Protocol-Version
+    in: header
+    required: true
+    description: |
+      Selects the stateless 2026-07-28 core or the isolated 2025-11-25 compatibility adapter.
+      An unsupported value fails with `version_unsupported`. There is no session to resume, so
+      the version travels with every request.
+    schema:
+      $ref: '#/schemas/McpProtocolRevision'
+
+headers:
+  McpMethod:
+    description: Echoes the routing method the server handled.
+    required: true
+    schema:
+      $ref: '#/schemas/McpMethod'
+
+  McpSubscriptionLease:
+    description: |
+      Application subscription lease bound to this listen stream, when one applies. This is not
+      a protocol session identifier.
+    required: false
+    schema:
+      type: string
+      format: uuid
