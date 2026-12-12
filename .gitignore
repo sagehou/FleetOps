@@ -1,0 +1,16 @@
+# Build output produced by Makefile targets; never commit generated binaries.
+/bin/
+/dist/
+
+# Web build, test and dependency output.
+/web/node_modules/
+/web/dist/
+/web/coverage/
+*.tsbuildinfo
+
+# Local tooling and editor state.
+*.local
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

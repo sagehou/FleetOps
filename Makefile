@@ -1,0 +1,152 @@
+# FleetOps unified task entry point.
+#
+# GitHub Actions calls these targets (see .github/workflows/ci.yml) so a local
+# run and a required check execute the same commands. Nothing here installs
+# dependencies: every target assumes the toolchain named in README.md exists.
+#
+# Override the Go toolchain with GO=... and the npm executable with NPM=... .
+
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+.DEFAULT_GOAL := help
+.ONESHELL:
+
+GO ?= go
+NPM ?= npm
+GOBIN_DIR ?= $(CURDIR)/bin
+DIST_DIR ?= $(CURDIR)/dist
+WEB_DIR := web
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+
+GO_PACKAGES := ./...
+GO_BINARIES := fleetops-controlplane fleetops-agent
+TARGET_OS := linux
+TARGET_ARCHES := amd64 arm64
+
+LDFLAGS := -s -w \
+	-X github.com/sagehou/FleetOps/internal/buildinfo.Version=$(VERSION) \
+	-X github.com/sagehou/FleetOps/internal/buildinfo.Commit=$(COMMIT) \
+	-X github.com/sagehou/FleetOps/internal/buildinfo.BuildTime=$(BUILD_TIME)
+
+.PHONY: help
+help: ## Show available targets
+	@awk 'BEGIN {FS = ":.*##"; print "FleetOps targets:"} /^[a-zA-Z0-9_.-]+:.*##/ {printf "  %-24s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+## --- aggregate gates -------------------------------------------------------
+
+.PHONY: verify
+verify: go-verify web-verify ## Run every Go and Web gate
+
+.PHONY: ci
+ci: verify cross-build ## Run everything the pull request workflow runs
+
+## --- Go --------------------------------------------------------------------
+
+.PHONY: go-verify
+go-verify: go-tidy-check go-format go-vet go-lint go-test ## Run every Go gate
+
+.PHONY: go-tidy-check
+go-tidy-check: ## Fail if go.mod/go.sum are not tidy
+	$(GO) mod tidy
+	if [ -f go.sum ]; then
+		git diff --exit-code -- go.mod go.sum || { echo "go.mod/go.sum are not tidy"; exit 1; }
+	else
+		git diff --exit-code -- go.mod || { echo "go.mod is not tidy"; exit 1; }
+	fi
+
+.PHONY: go-format
+go-format: ## Fail if any Go file is not gofmt-clean
+	unformatted="$$(gofmt -l -s .)"
+	if [ -n "$$unformatted" ]; then
+		echo "gofmt found unformatted files:"
+		echo "$$unformatted"
+		exit 1
+	fi
+	echo "gofmt: clean"
+
+.PHONY: go-vet
+go-vet: ## Run go vet
+	$(GO) vet $(GO_PACKAGES)
+
+.PHONY: go-lint
+go-lint: ## Run golangci-lint with .golangci.yml
+	golangci-lint run --config .golangci.yml $(GO_PACKAGES)
+
+.PHONY: go-test
+go-test: ## Run Go unit tests with the race detector and coverage
+	mkdir -p $(DIST_DIR)/go
+	$(GO) test -race -covermode=atomic -coverprofile=$(DIST_DIR)/go/coverage.out $(GO_PACKAGES)
+
+.PHONY: go-build
+go-build: ## Build the host binaries into $(GOBIN_DIR)
+	mkdir -p $(GOBIN_DIR)
+	for b in $(GO_BINARIES); do
+		$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(GOBIN_DIR)/$$b ./cmd/$$b
+	done
+
+.PHONY: cross-build
+cross-build: ## Cross-build every Go binary for linux/amd64 and linux/arm64 into $(DIST_DIR)
+	for arch in $(TARGET_ARCHES); do
+		for b in $(GO_BINARIES); do
+			out=$(DIST_DIR)/$(TARGET_OS)-$$arch/$$b
+			mkdir -p "$$(dirname $$out)"
+			echo "building $$out"
+			CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$$arch \
+				$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $$out ./cmd/$$b
+		done
+	done
+
+## --- Web -------------------------------------------------------------------
+
+.PHONY: web-install
+web-install: ## Install Web dependencies exactly as locked
+	cd $(WEB_DIR) && $(NPM) ci --no-audit --no-fund
+
+.PHONY: web-verify
+web-verify: web-lint web-format-check web-typecheck web-test web-build ## Run every Web gate
+
+.PHONY: web-lint
+web-lint: ## Run ESLint over the Web workspace
+	cd $(WEB_DIR) && $(NPM) run lint
+
+.PHONY: web-format-check
+web-format-check: ## Fail if any Web file is not Prettier-clean
+	cd $(WEB_DIR) && $(NPM) run format:check
+
+.PHONY: web-typecheck
+web-typecheck: ## Type-check the Web workspace without emitting
+	cd $(WEB_DIR) && $(NPM) run typecheck
+
+.PHONY: web-test
+web-test: ## Run Web unit tests with coverage
+	cd $(WEB_DIR) && $(NPM) run test:coverage
+
+.PHONY: web-build
+web-build: ## Produce the Web production build into web/dist
+	cd $(WEB_DIR) && $(NPM) run build
+
+## --- security --------------------------------------------------------------
+
+.PHONY: secret-scan
+secret-scan: ## Scan the working tree for committed secrets (needs gitleaks)
+	gitleaks dir . --config .gitleaks.toml --redact --no-banner --exit-code 1
+
+.PHONY: go-vulncheck
+go-vulncheck: ## Run govulncheck against the Go module (needs govulncheck)
+	govulncheck $(GO_PACKAGES)
+
+.PHONY: web-audit
+web-audit: ## Audit Web dependencies at high severity and above
+	cd $(WEB_DIR) && $(NPM) audit --audit-level=high
+
+.PHONY: audit
+audit: go-vulncheck web-audit secret-scan ## Run every security gate
+
+## --- housekeeping ----------------------------------------------------------
+
+.PHONY: clean
+clean: ## Remove output produced by these targets
+	rm -rf $(GOBIN_DIR) $(DIST_DIR) $(WEB_DIR)/dist $(WEB_DIR)/coverage
