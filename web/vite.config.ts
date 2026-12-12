@@ -27,6 +27,18 @@ export default defineConfig({
         branches: 80,
         functions: 80,
         lines: 80,
+        // Issue #57 requires the shared i18n foundation itself to be fully covered: these are
+        // the surfaces every feature page consumes, so an untested branch here becomes an
+        // untested branch in every page that renders a language picker or an error.
+        'src/i18n/LocaleProvider.tsx': {
+          statements: 100,
+          branches: 100,
+          functions: 100,
+          lines: 100,
+        },
+        'src/i18n/hooks.ts': { statements: 100, branches: 100, functions: 100, lines: 100 },
+        'src/i18n/context.ts': { statements: 100, branches: 100, functions: 100, lines: 100 },
+        'src/i18n/components/**': { statements: 100, branches: 100, functions: 100, lines: 100 },
       },
     },
   },

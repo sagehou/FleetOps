@@ -1,0 +1,212 @@
+# FleetOps Read-Only MCP Surface
+
+Implementation note for Issue #14. The normative protocol behaviour is
+[MCP protocol profile](MCP-2026-07-28.md); this page records what the read-only surface
+builds today, what it deliberately does not build, and where later Issues plug in.
+
+## Scope
+
+The read-only surface is MCP 2026-07-28 only. It is stateless: no `initialize` handshake, no
+`Mcp-Session-Id`, no server-side per-caller state and no cache. Every request carries its
+protocol revision, routing method and name, and is re-authenticated, re-authorized and
+re-read.
+
+The 2025-11-25 compatibility adapter is not implemented here and this core refuses that
+revision with `-32022`; #34 owns it and must keep it isolated from the stateless core.
+
+`internal/mcp` is a library, not a server. It exports `NewServer` and `Handle`, and the
+transport (#34) owns the HTTP endpoint, the response stream and `net/http` entirely. The
+package imports neither `net/http` nor `database/sql`, and a boundary test enforces that.
+
+## Methods
+
+| Method | Behaviour |
+| --- | --- |
+| `server/discover` | Advertises revision, capabilities, transport, `request_metadata` and instructions. No session is created. |
+| `tools/list` | The caller's permission-filtered tool catalogue. |
+| `tools/call` | Dispatches one tool after authorizing it. |
+| `resources/list` | The caller's permission-filtered concrete resources. |
+| `resources/templates/list` | The node resource template. |
+| `resources/read` | Reads the node collection or one node. |
+
+Anything else is rejected with `-32601` before a handler runs, so an unimplemented capability
+is never answered with an empty result. That includes `subscriptions/listen` and the Tasks
+methods (#36), prompts and completion (#35), and every deprecated method.
+
+### Discovery contract
+
+`server/discover` follows `McpServerDiscoverRequest` / `McpServerDiscoverResult` in
+`api/openapi/components/mcp.yaml`, which #3 froze:
+
+- The request takes `client_info` (`name`, `version`), `client_capabilities` and an optional
+  `preferred_protocol_revision`. `client_info` and `client_capabilities` are required, and
+  unknown fields are refused — a dropped preference must not look like an accepted one.
+- The result carries every required member: `protocol_revision`, `supported_revisions`,
+  `server_info`, `capabilities`, `transports`, `subscription_leases_supported` and
+  `request_metadata`, plus `ttlMs`, `cacheScope`, `resultType`, `supportedVersions` and
+  `instructions`.
+- `subscription_leases_supported` is `true`, because the contract pins it with `const: true`.
+  FleetOps does provide long-lived change notifications as application-level leases; the
+  `subscriptions/listen` method itself is #36's and is not implemented here. A conformance
+  test asserts the flag follows the contract, so it cannot be flipped back inside an
+  implementation PR.
+
+Two shape notes, recorded so downstream Issues copy the right one:
+
+- `supported_revisions` is the contract field; `supportedVersions` is the pinned MCP
+  schema's spelling of the same list. Both are emitted and a test asserts they agree.
+- `capabilities` is emitted in the MCP schema's object form (`tools: {listChanged: false}`),
+  because it is what an MCP client parses. The contract's `McpServerCapabilities` is a
+  boolean summary used by the REST discovery endpoint (`POST /api/v1/mcp/discover`); the
+  mapping is `tools` ⇄ `capabilities.tools` etc. This is the one place where the two
+  documents differ, and it is a presentation difference, not a capability difference.
+
+## Tools
+
+| Tool | Action | Reads |
+| --- | --- | --- |
+| `fleetops_list_nodes` | `nodes.list` | `app.NodeService.ListNodes` |
+| `fleetops_get_node_status` | `nodes.read` | `app.NodeService.GetNode` |
+| `fleetops_get_node_metrics` | `nodes.metrics.read` | `NodeMetricsReader` (see gaps) |
+
+All three are annotated `readOnlyHint: true`, `destructiveHint: false`,
+`idempotentHint: true` and `openWorldHint: false`. Annotations are advisory; the guarantee is
+that no mutating handler exists in the package and the catalogue is not extensible at runtime.
+
+Arguments are validated against the declared set, and an undeclared argument is rejected
+rather than ignored: a caller that misspells a filter must not receive the unfiltered fleet
+believing it was narrowed.
+
+### Result envelope
+
+A successful call returns a text block plus `structuredContent`. A failure inside an
+authorized call returns `isError: true` and a `fleetops_problem` document with the same
+stable `code`, `recovery` and `invalid_params` fields REST returns, so one client error table
+covers both interfaces. An unknown or invisible tool is a protocol error (`-32602`), which is
+what the protocol reserves for it.
+
+Every result carries `resultType: "complete"`. The *cacheable* results — `server/discover`,
+`tools/list`, `resources/list`, `resources/templates/list` and `resources/read` — additionally
+carry `ttlMs: 0` and `cacheScope: "private"`, as the pinned schema requires of a
+`CacheableResult`. Cache scope is private because every list is permission-filtered per Agent;
+a shared cache must never reuse one across authorization contexts. `ttlMs` is 0 because a
+permission reduction must be visible on the next request (security invariant 8).
+
+`tools/call` results carry `resultType` but **not** `ttlMs`/`cacheScope`: `CallToolResult`
+extends `Result`, not `CacheableResult`, so adding those fields would advertise a caching
+contract the schema does not define. A conformance test pins the exact field set per method
+rather than checking "if present".
+
+## Resources
+
+| URI | Content |
+| --- | --- |
+| `fleetops://nodes` | One bounded page of the node collection visible to the caller. |
+| `fleetops://nodes/{nodeId}` | One node as JSON. |
+
+Both URIs that `resources/list` advertises are readable. The collection is a real resource,
+not a label: it returns the same permission-filtered, size-bounded page the list tool returns,
+so a client that only speaks resources is not left with a URI it can list but never read. It
+is deliberately bounded rather than exhaustive — an unbounded collection read would be a way
+to page the whole fleet in one request and sidestep the pagination limits.
+
+`fleetops://nodes/{nodeId}` is also covered by the advertised template
+(`fleetops://nodes/{nodeId}`), so the concrete list stays one entry plus the template instead
+of enumerating the fleet a second time.
+
+URIs are identity, not display: a rename does not change a URI, and a retired node keeps its
+URI as a tombstone. Parsing is strict — a wrong scheme, authority, extra path segment, query,
+fragment or userinfo is rejected rather than ignored, because a lenient parser is how one URI
+ends up addressing two objects. Accepted spellings that differ only by empty path segments or
+scheme case normalize to the canonical URI, which is what a result echoes back.
+
+Resources are read-only. There is no subscribe or watch; live updates arrive through
+`subscriptions/listen`, which #36 owns.
+
+## Authorization chain
+
+Two layers answer authorization, and both run on every request:
+
+1. **The application service.** Every read goes through `internal/app` with the caller's
+   `app.Actor`, and the service authorizes server-side against resource scopes. This is the
+   authoritative decision and it is not reimplemented here.
+2. **The `Authorizer` port.** It decides what the surface shows and pre-checks each call. It
+   exists because tool and resource catalogues are not application entities: nothing in
+   `internal/app` lists "which tools may this Agent see".
+
+The direction of trust is one-way: this package may hide more than the application service
+allows, never less. A denial here is final; an allow here only means "continue to the
+service", which authorizes again. List filtering is visibility, never authorization.
+
+`NewServer` rejects a nil `Authorizer` instead of defaulting one, because a default would
+either deny everything (a silent outage) or allow everything (a silent breach). `DenyAll` is
+shipped for wiring that has no policy decision point yet: it exposes nothing.
+
+Identity rules the surface enforces itself:
+
+- An actor without a principal is rejected before any other work (`401`).
+- An Agent actor must carry `OwningUserID`. Without it the application service cannot apply
+  the permission ceiling, so the Agent would silently get whatever its own grants say.
+- The actor is passed downstream unchanged, so `Transport` and `RequestID` reach audit.
+
+Failures are fail-closed: an authorizer error becomes an internal failure, never an empty
+list. An empty list would read as "no nodes", which is a different fact from "the policy store
+is down".
+
+## Anti-enumeration
+
+`fleetops_get_node_status` for a node the caller may not read, and for a node that does not
+exist, return the same `permission_denied` document. `resources/read` returns the same
+`-32602` for an unreadable and an unknown resource, and never the reason. A refusal is decided
+before the data layer is touched, so a denied call cannot confirm existence by timing either.
+
+## Limits
+
+| Limit | Value | Why |
+| --- | --- | --- |
+| Default page size | 20 | Fits a model context. |
+| Maximum page size | 50 | Larger requests are clamped, and the applied size is reported. |
+| Minimum page size | 1 | Zero or negative is rejected, not defaulted: it is not a page size. |
+| Maximum tool result | 96 KiB | An oversized page becomes `payload_too_large`; a truncated document is never returned, because a short list is indistinguishable from a complete one. |
+| Metric window | 24 h | A metric read is a scan; an unbounded range would turn a read-only surface into a load generator. |
+| Metric points | 500 | Bounds one call. |
+| Default metric window | 1 h | The omitted endpoint is derived from the one the caller gave, so `{"to": T}` serves the hour before `T`, not the hour before *now*. |
+| Timestamp format | RFC 3339 with a mandatory `Z` | A local offset is refused rather than converted: once a reader assumes UTC, an offset is a different instant than it looks. |
+
+## Integration points still open
+
+Each of these is a seam this Issue deliberately left unwired rather than inventing a
+competing contract.
+
+| Owner | What is missing | Current behaviour |
+| --- | --- | --- |
+| #8 | Real credential resolution and the `Authorizer` implementation | `Authorizer` is injected; `DenyAll` is the shipped default. |
+| #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
+| #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
+| #36 | `subscriptions/listen` for the leases advertised by `subscription_leases_supported`. | The flag is `true`, as `mcp.yaml` pins with `const: true`; the method itself is still refused with `-32601` until #36 wires it. This is the one place where the advertisement is ahead of the implementation, and it is recorded here rather than contradicted in code. |
+| #34 | HTTP transport, response streams, 2025-11-25 compatibility | `Handle` returns a status plus the JSON-RPC body. No `net/http` in this package. |
+| #36 | `subscriptions/listen` and the Tasks extension | Rejected with `-32601`; `subscription_leases_supported` is advertised as `false`. |
+| #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |
+| #31 | RBAC, resource scopes and the Agent permission ceiling | `ScopeAuthorizer`-style decisions live in the injected implementation, not here. |
+| #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |
+
+## What this surface refuses to do
+
+- Implement a second HTTP stack, a session store or a cache.
+- Parse a token, cookie or OIDC assertion.
+- Read storage directly, or bypass application-service scope filtering.
+- Write, transition, approve, cancel or retire anything.
+- Return a truncated page, a fabricated scope or a tool whose data source is missing but which
+  reports "no data".
+- Log or return a secret, a `password`, a private key or an environment value.
+
+## Verification
+
+Tests live in `internal/mcp` and run in the `go` job of `.github/workflows/ci.yml` with the
+race detector, like every other Go package.
+
+| Test file | Covers |
+| --- | --- |
+| `protocol_test.go` | Statelessness, revision refusal, header/body agreement, Base64 name sentinel, malformed bodies, result envelope, resource URI parsing, catalogue/handler agreement. |
+| `authorization_test.go` | The role × tool × node matrix, agent ceiling, permission reduction applying on the next request, fail-closed authorizer. |
+| `boundary_test.go` | No transport or persistence import, no session identifier in executable code, documented method set. |

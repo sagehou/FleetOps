@@ -25,7 +25,8 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 3. Read [Project baseline](docs/PROJECT-BASELINE.md).
 4. Read [Architecture](docs/ARCHITECTURE.md).
 5. Read [Security invariants](docs/SECURITY-INVARIANTS.md).
-6. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work.
+6. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work, then the
+   [read-only MCP surface](docs/MCP-READONLY.md) for what is implemented.
 7. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.
 8. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
 9. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
@@ -145,5 +146,5 @@ Nothing in this repository may require a real VPS, physical ARM hardware, produc
 
 ## Languages
 
-FleetOps is internationalized from the foundation. The first release supports Simplified Chinese (`zh-CN`) and English (`en-US`), detects the browser language on first visit, allows a saved per-user language preference, and keeps timezone settings separate. All required locale validation runs in GitHub Actions. See [Issue #57](https://github.com/sagehou/FleetOps/issues/57) and [Project Baseline](docs/PROJECT-BASELINE.md).
+FleetOps is internationalized from the foundation. The first release supports Simplified Chinese (`zh-CN`) and English (`en-US`), detects the browser language on first visit, allows a saved per-user language preference, and keeps timezone settings separate. All required locale validation runs in GitHub Actions as the `i18n` job. Read [docs/I18N.md](docs/I18N.md) before adding a string or a language. See [Issue #57](https://github.com/sagehou/FleetOps/issues/57) and [Project Baseline](docs/PROJECT-BASELINE.md).
 

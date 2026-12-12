@@ -16,7 +16,8 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.tools.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:contracts": "vitest run src/api"
+    "test:contracts": "vitest run src/api",
+    "test:i18n": "vitest run src/i18n"
   },
   "dependencies": {
     "react": "19.3.1",

@@ -6,7 +6,8 @@
 #
 # Override the Go toolchain with GO=... and the npm executable with NPM=... .
 #
-# Issue #3 owns the contract targets (contracts-*); everything else is repository-wide.
+# Issue #3 owns the contract targets (contracts-*); Issue #57 owns the i18n targets (i18n-*).
+# Everything else is repository-wide.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -40,7 +41,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify ## Run every Go, Web and contract gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify ## Run every Go, Web, i18n, persistence, telemetry and contract gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint ## Run everything the pull request workflow runs
@@ -163,6 +164,14 @@ telemetry-coverage: ## Report telemetry coverage from the last run
 .PHONY: telemetry-verify
 telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 
+.PHONY: go-mcp-conformance
+go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
+	# Named separately so the PR for #14 can link a step that states exactly what it proves.
+	# It runs the same tests `go-test` already covers; this only makes the evidence legible.
+	# The whole package, not a `-run` filter: a renamed test must not silently drop out of
+	# the evidence, and this suite is small enough that verbosity costs nothing.
+	$(GO) test -race -count=1 -v ./internal/mcp/
+
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)
 	mkdir -p $(GOBIN_DIR)
@@ -210,6 +219,21 @@ web-test: ## Run Web unit tests with coverage
 .PHONY: web-build
 web-build: ## Produce the Web production build into web/dist
 	cd $(WEB_DIR) && $(NPM) run build
+
+## --- i18n (Issue #57) ------------------------------------------------------
+#
+# The catalog validator runs on plain `node`: no build step and no dependencies, so it can gate
+# a pull request before (and independently of) the Web bundle. It checks locale metadata, key and
+# placeholder parity, plural categories, unused keys (with explicit exemptions), dynamically
+# built keys and user-visible strings written inline instead of in a catalog.
+
+.PHONY: i18n-validate
+i18n-validate: ## Validate every locale catalog and its usage in the Web sources
+	node tools/i18n/validate.mjs
+
+.PHONY: i18n-test
+i18n-test: ## Run the Web i18n unit and component tests
+	cd $(WEB_DIR) && $(NPM) run test:i18n
 
 ## --- contracts (Issue #3) --------------------------------------------------
 #
