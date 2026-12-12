@@ -5,12 +5,21 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 )
+
+// These tests run inside a synctest bubble where the time package uses a fake clock
+// that only advances when every goroutine is durably blocked. That makes cadence
+// assertions exact: "ten minutes pass" really means ten minutes of virtual time with no
+// wall-clock waiting, and no test can pass or fail because a goroutine happened to be
+// scheduled late. The scheduler uses the real clock, which the bubble virtualizes.
+//
+// A test that leaves a goroutine running would hang the bubble, so every test stops its
+// runner before returning.
 
 // stubConfig is a settable scheduler.Configuration.
 type stubConfig struct {
@@ -18,9 +27,12 @@ type stubConfig struct {
 	revision config.Revision
 }
 
-func newStubConfig(t *testing.T) *stubConfig {
-	t.Helper()
-	return &stubConfig{revision: config.DefaultRevision(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))}
+// newStubConfig builds a configuration with a fixed revision and no jitter, so a cadence
+// assertion is exact rather than statistical.
+func newStubConfig() *stubConfig {
+	revision := config.DefaultRevision(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
+	revision.JitterFraction = 0
+	return &stubConfig{revision: revision}
 }
 
 // Active implements scheduler.Configuration.
@@ -37,22 +49,19 @@ func (s *stubConfig) set(revision config.Revision) {
 	s.revision = revision
 }
 
-// counter records how many times a job ran and on which fake-clock instant.
+// counter counts job runs and records an optional failure.
 type counter struct {
 	mu      sync.Mutex
 	runs    int
-	at      []time.Time
 	err     error
 	blockOn chan struct{}
 }
 
-func (c *counter) job(now func() time.Time) scheduler.Job {
+// job builds a scheduler.Job backed by the counter.
+func (c *counter) job() scheduler.Job {
 	return func(ctx context.Context) error {
 		c.mu.Lock()
 		c.runs++
-		if now != nil {
-			c.at = append(c.at, now())
-		}
 		block := c.blockOn
 		c.mu.Unlock()
 
@@ -67,65 +76,54 @@ func (c *counter) job(now func() time.Time) scheduler.Job {
 	}
 }
 
+// count reports the current run count.
 func (c *counter) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.runs
 }
 
-// waitBudget bounds every polling wait in these tests.
-const waitBudget = 2 * time.Second
-
-// noJitter returns a fixed sample, so a cadence assertion is exact.
-func noJitter() float64 { return 0.5 }
-
-// newRunner builds a runner wired to a fake clock with deterministic jitter.
-func newRunner(t *testing.T, cfg scheduler.Configuration, clock scheduler.Clock, specs []scheduler.Spec) *scheduler.Runner {
+// newRunner builds a runner with the real (bubble-virtualized) clock.
+func newRunner(t *testing.T, cfg scheduler.Configuration, specs []scheduler.Spec) *scheduler.Runner {
 	t.Helper()
 
-	runner, err := scheduler.NewRunner(scheduler.Options{
-		Config: cfg,
-		Clock:  clock,
-		Rand:   noJitter,
-	}, specs)
+	runner, err := scheduler.NewRunner(scheduler.Options{Config: cfg}, specs)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
 	return runner
 }
 
+// start runs the runner and registers a stop that completes inside the bubble.
+func start(t *testing.T, runner *scheduler.Runner) {
+	t.Helper()
+
+	if err := runner.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = runner.Stop() })
+}
+
 func TestNewRunnerRejectsInvalidSpecs(t *testing.T) {
 	t.Parallel()
 
-	cfg := newStubConfig(t)
-	clock := adapters.NewFakeClock(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
+	cfg := newStubConfig()
+	noop := func(context.Context) error { return nil }
 
 	tests := []struct {
 		name   string
 		config scheduler.Configuration
 		specs  []scheduler.Spec
 	}{
-		{"no config source", nil, []scheduler.Spec{{Name: "a", Job: func(context.Context) error { return nil }}}},
+		{"no config source", nil, []scheduler.Spec{{Name: "a", Job: noop}}},
 		{"no loops", cfg, nil},
-		{"empty name", cfg, []scheduler.Spec{{Name: "", Job: func(context.Context) error { return nil }}}},
+		{"empty name", cfg, []scheduler.Spec{{Name: "", Job: noop}}},
 		{"no job", cfg, []scheduler.Spec{{Name: "a"}}},
-		{
-			"duplicate name",
-			cfg,
-			[]scheduler.Spec{
-				{Name: "a", Job: func(context.Context) error { return nil }},
-				{Name: "a", Job: func(context.Context) error { return nil }},
-			},
-		},
+		{"duplicate name", cfg, []scheduler.Spec{{Name: "a", Job: noop}, {Name: "a", Job: noop}}},
 		{
 			"backoff base above max",
 			cfg,
-			[]scheduler.Spec{{
-				Name:        "a",
-				Job:         func(context.Context) error { return nil },
-				BackoffBase: time.Minute,
-				MaxBackoff:  time.Second,
-			}},
+			[]scheduler.Spec{{Name: "a", Job: noop, BackoffBase: time.Minute, MaxBackoff: time.Second}},
 		},
 	}
 
@@ -133,463 +131,339 @@ func TestNewRunnerRejectsInvalidSpecs(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, err := scheduler.NewRunner(scheduler.Options{Config: test.config, Clock: clock}, test.specs); err == nil {
+			if _, err := scheduler.NewRunner(scheduler.Options{Config: test.config}, test.specs); err == nil {
 				t.Fatal("expected an error")
 			}
 		})
 	}
 }
 
+// TestLoopsRunOnIndependentCadences is the acceptance criterion "the collection and
+// upload cycles are independent": the heartbeat keeps its own cadence while the slower
+// collection runs once.
 func TestLoopsRunOnIndependentCadences(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		revision := cfg.Active()
+		revision.HeartbeatInterval = 2 * time.Minute
+		revision.CollectionInterval = 10 * time.Minute
+		cfg.set(revision)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
+		heartbeat := &counter{}
+		collection := &counter{}
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: config.LoopHeartbeat, Job: heartbeat.job()},
+			{Name: config.LoopCollection, Job: collection.job()},
+		})
+		start(t, runner)
 
-	revision := cfg.Active()
-	revision.JitterFraction = 0
-	revision.HeartbeatInterval = 2 * time.Minute
-	revision.CollectionInterval = 10 * time.Minute
-	cfg.set(revision)
+		synctest.Sleep(10 * time.Minute)
 
-	heartbeat := &counter{}
-	collection := &counter{}
-	runner := newRunner(t, cfg, clock, []scheduler.Spec{
-		{Name: config.LoopHeartbeat, Job: heartbeat.job(clock.Now)},
-		{Name: config.LoopCollection, Job: collection.job(clock.Now)},
+		if got := heartbeat.count(); got != 5 {
+			t.Errorf("heartbeat runs in 10m = %d, want 5 at a 2m cadence", got)
+		}
+		if got := collection.count(); got != 1 {
+			t.Errorf("collection runs in 10m = %d, want 1 at a 10m cadence", got)
+		}
 	})
-
-	if err := runner.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { _ = runner.Stop() })
-
-	// Advance ten minutes: the heartbeat must have run about five times and the
-	// collection exactly once. A shared ticker would force the collection cadence on
-	// the heartbeat or delay it behind a slow collection.
-	runUntil(t, clock, time.Minute, 10*time.Minute, func() bool {
-		return heartbeat.count() >= 5 && collection.count() >= 1
-	})
-
-	gotHeartbeat := heartbeat.count()
-	gotCollection := collection.count()
-	if gotHeartbeat < 5 {
-		t.Errorf("heartbeat runs in 10m = %d, want at least 5 at a 2m cadence", gotHeartbeat)
-	}
-	if gotCollection != 1 {
-		t.Errorf("collection runs in 10m = %d, want exactly 1 at a 10m cadence", gotCollection)
-	}
 }
 
+// TestCadenceChangeTakesEffectWithoutRestart proves a new revision changes the next wait
+// without a restart, and that the change interrupts a pending wait rather than waiting
+// out the old interval.
 func TestCadenceChangeTakesEffectWithoutRestart(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		revision := cfg.Active()
+		revision.HeartbeatInterval = time.Hour
+		cfg.set(revision)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
+		heartbeat := &counter{}
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: config.LoopHeartbeat, Job: heartbeat.job()},
+		})
+		start(t, runner)
 
-	revision := cfg.Active()
-	revision.JitterFraction = 0
-	revision.HeartbeatInterval = time.Hour
-	cfg.set(revision)
+		// At an hourly cadence nothing runs within a minute.
+		synctest.Sleep(time.Minute)
+		if got := heartbeat.count(); got != 0 {
+			t.Fatalf("heartbeat runs before its cadence = %d, want 0", got)
+		}
 
-	heartbeat := &counter{}
-	runner := newRunner(t, cfg, clock, []scheduler.Spec{
-		{Name: config.LoopHeartbeat, Job: heartbeat.job(clock.Now)},
+		// A revision with a 30 second cadence must take effect immediately. If the loop
+		// waited out the old hour first, this sleep would still show zero runs.
+		revision.HeartbeatInterval = 30 * time.Second
+		cfg.set(revision)
+		runner.NotifyConfigChanged()
+
+		synctest.Sleep(30 * time.Second)
+		if got := heartbeat.count(); got != 1 {
+			t.Errorf("heartbeat runs after the cadence change = %d, want 1", got)
+		}
 	})
-
-	if err := runner.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { _ = runner.Stop() })
-
-	// An hourly cadence must not fire inside the first minute.
-	for elapsed := time.Duration(0); elapsed < time.Minute; elapsed += 30 * time.Second {
-		advance(t, clock, 1, 30*time.Second)
-	}
-	if got := heartbeat.count(); got != 0 {
-		t.Fatalf("heartbeat runs before its cadence = %d, want 0", got)
-	}
-
-	// A new revision with a short cadence must be picked up immediately: the pending
-	// wait is interrupted, not merely re-read a day later. The notification drops the
-	// parked waiter, so the loop re-registers with the new cadence; waiting for that
-	// re-registration is what makes the assertion about the new cadence, not the old.
-	revision.HeartbeatInterval = 30 * time.Second
-	cfg.set(revision)
-	runner.NotifyConfigChanged()
-
-	runUntil(t, clock, 30*time.Second, 30*time.Second, func() bool { return heartbeat.count() >= 1 })
 }
 
+// TestFailingLoopBacksOffWithoutBlockingOthers proves a failing loop slows down and that
+// the other loops keep their own cadence.
 func TestFailingLoopBacksOffWithoutBlockingOthers(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		revision := cfg.Active()
+		revision.HeartbeatInterval = 10 * time.Second
+		revision.UploadInterval = 10 * time.Second
+		cfg.set(revision)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
+		failing := &counter{err: errors.New("network is unreachable")}
+		healthy := &counter{}
 
-	revision := cfg.Active()
-	revision.JitterFraction = 0
-	revision.HeartbeatInterval = 10 * time.Second
-	revision.CollectionInterval = 10 * time.Second
-	cfg.set(revision)
+		var (
+			failedMu   sync.Mutex
+			failedLoop []string
+		)
+		runner, err := scheduler.NewRunner(scheduler.Options{
+			Config: cfg,
+			OnLoopError: func(loop string, _ error) {
+				failedMu.Lock()
+				defer failedMu.Unlock()
+				failedLoop = append(failedLoop, loop)
+			},
+		}, []scheduler.Spec{
+			{Name: config.LoopUpload, Job: failing.job(), BackoffBase: time.Second, MaxBackoff: time.Minute},
+			{Name: config.LoopHeartbeat, Job: healthy.job()},
+		})
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		start(t, runner)
 
-	failing := &counter{err: errors.New("network is unreachable")}
-	healthy := &counter{}
+		synctest.Sleep(10 * time.Second)
+		if failing.count() != 1 || healthy.count() != 1 {
+			t.Fatalf("runs after one interval = %d failing / %d healthy, want 1 / 1",
+				failing.count(), healthy.count())
+		}
 
-	var failedLoop []string
-	var failedMu sync.Mutex
+		synctest.Sleep(50 * time.Second)
 
-	runner, err := scheduler.NewRunner(scheduler.Options{
-		Config: cfg,
-		Clock:  clock,
-		Rand:   noJitter,
-		OnLoopError: func(loop string, _ error) {
-			failedMu.Lock()
-			defer failedMu.Unlock()
-			failedLoop = append(failedLoop, loop)
-		},
-	}, []scheduler.Spec{
-		{Name: config.LoopUpload, Job: failing.job(clock.Now), BackoffBase: time.Second, MaxBackoff: time.Minute},
-		{Name: config.LoopHeartbeat, Job: healthy.job(clock.Now)},
+		// The healthy loop keeps its 10s cadence: six runs in sixty seconds.
+		if got := healthy.count(); got != 6 {
+			t.Errorf("healthy loop runs in 60s = %d, want 6", got)
+		}
+		// The failing loop backs off, so it runs strictly less often on the same cadence.
+		if failing.count() >= healthy.count() {
+			t.Errorf("failing loop ran %d times, healthy %d: backoff is not slowing it",
+				failing.count(), healthy.count())
+		}
+
+		failedMu.Lock()
+		defer failedMu.Unlock()
+		if len(failedLoop) == 0 {
+			t.Error("a failing loop must be reported so health can surface it")
+		}
 	})
-	if err != nil {
-		t.Fatalf("NewRunner: %v", err)
-	}
-
-	if err := runner.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { _ = runner.Stop() })
-
-	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool {
-		return failing.count() >= 1 && healthy.count() >= 1
-	})
-
-	// A failing upload must not stop the heartbeat: that is the whole reason the loops
-	// are independent.
-	before := healthy.count()
-	runUntil(t, clock, time.Second, 60*time.Second, func() bool { return healthy.count() > before })
-
-	failedMu.Lock()
-	defer failedMu.Unlock()
-	if len(failedLoop) == 0 {
-		t.Error("a failing loop must be reported so health can surface it")
-	}
-
-	// The failing loop must not run as often as a healthy one on the same cadence:
-	// backoff slows it down instead of retrying at full speed.
-	if failing.count() >= healthy.count() {
-		t.Errorf("failing loop ran %d times, healthy loop %d times: backoff is not slowing the failing loop",
-			failing.count(), healthy.count())
-	}
 }
 
+// TestRunIsBoundedByTimeout proves a hung job cannot outlive its per-run deadline.
 func TestRunIsBoundedByTimeout(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		revision := cfg.Active()
+		revision.HeartbeatInterval = 10 * time.Second
+		cfg.set(revision)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
+		var (
+			mu        sync.Mutex
+			cancelled int
+		)
+		job := func(ctx context.Context) error {
+			<-ctx.Done()
+			mu.Lock()
+			cancelled++
+			mu.Unlock()
+			return ctx.Err()
+		}
 
-	revision := cfg.Active()
-	revision.JitterFraction = 0
-	revision.HeartbeatInterval = 10 * time.Second
-	cfg.set(revision)
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: config.LoopHeartbeat, Job: job, Timeout: 5 * time.Second},
+		})
+		start(t, runner)
 
-	// The job blocks until its context ends, which is how a hung collector behaves.
-	var mu sync.Mutex
-	cancelled := 0
-	job := func(ctx context.Context) error {
-		<-ctx.Done()
-		mu.Lock()
-		cancelled++
-		mu.Unlock()
-		return ctx.Err()
-	}
+		synctest.Sleep(10 * time.Second)
 
-	// The per-run deadline is a real context timer, not the fake clock, so it is kept
-	// short: the property under test is that the deadline cancels a hung job at all.
-	runner := newRunner(t, cfg, clock, []scheduler.Spec{{
-		Name:    config.LoopHeartbeat,
-		Job:     job,
-		Timeout: 50 * time.Millisecond,
-	}})
-
-	if err := runner.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { _ = runner.Stop() })
-
-	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return cancelled >= 1
+		if cancelled != 1 {
+			t.Errorf("cancelled runs = %d, want 1: the 5s deadline must end the run", cancelled)
+		}
 	})
 }
 
+// TestStopWaitsForRunningLoops proves Stop does not return while a job is still running,
+// which is what makes a flush after Stop meaningful.
 func TestStopWaitsForRunningLoops(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		revision := cfg.Active()
+		revision.HeartbeatInterval = 10 * time.Second
+		cfg.set(revision)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
-
-	revision := cfg.Active()
-	revision.JitterFraction = 0
-	revision.HeartbeatInterval = 10 * time.Second
-	cfg.set(revision)
-
-	entered := make(chan struct{}, 1)
-	job := func(ctx context.Context) error {
-		select {
-		case entered <- struct{}{}:
-		default:
+		entered := make(chan struct{}, 1)
+		job := func(ctx context.Context) error {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return ctx.Err()
 		}
-		<-ctx.Done()
-		return ctx.Err()
-	}
 
-	runner := newRunner(t, cfg, clock, []scheduler.Spec{
-		{Name: config.LoopHeartbeat, Job: job, Timeout: time.Hour},
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: config.LoopHeartbeat, Job: job, Timeout: time.Hour},
+		})
+		if err := runner.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		synctest.Sleep(10 * time.Second)
+		select {
+		case <-entered:
+		default:
+			t.Fatal("the job never started, so the assertion below would be vacuous")
+		}
+
+		if err := runner.Stop(); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		// Reaching this line means Stop waited for the job to observe cancellation. A
+		// bubble would also hang here if Stop returned without the goroutine exiting.
+		if got := runner.Health()[0].Runs; got != 1 {
+			t.Errorf("runs = %d, want 1", got)
+		}
 	})
-
-	if err := runner.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
-	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool { return len(entered) > 0 })
-
-	// Stop must not return until the loop has actually exited: a flush after Stop
-	// relies on that guarantee.
-	stopped := make(chan struct{})
-	go func() {
-		_ = runner.Stop()
-		close(stopped)
-	}()
-
-	select {
-	case <-stopped:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Stop did not return after cancelling the loop")
-	}
 }
 
 func TestStartTwiceIsRejected(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: config.LoopHeartbeat, Job: func(context.Context) error { return nil }},
+		})
+		start(t, runner)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
-
-	runner := newRunner(t, cfg, clock, []scheduler.Spec{
-		{Name: config.LoopHeartbeat, Job: func(context.Context) error { return nil }},
+		if err := runner.Start(context.Background()); err == nil {
+			t.Fatal("a second Start must be rejected so one loop cannot run twice")
+		}
 	})
-
-	if err := runner.Start(context.Background()); err != nil {
-		t.Fatalf("first Start: %v", err)
-	}
-	t.Cleanup(func() { _ = runner.Stop() })
-
-	if err := runner.Start(context.Background()); err == nil {
-		t.Fatal("a second Start must be rejected so one loop cannot run twice")
-	}
 }
 
+// TestLoopWithoutCadenceParks proves an unknown loop name parks instead of spinning or
+// dividing by a zero interval.
 func TestLoopWithoutCadenceParks(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		job := &counter{}
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: "not_a_configured_loop", Job: job.job()},
+		})
+		start(t, runner)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
-
-	// An unknown loop name has no cadence, so the scheduler must park instead of
-	// spinning or dividing by a zero interval.
-	job := &counter{}
-	runner := newRunner(t, cfg, clock, []scheduler.Spec{
-		{Name: "not_a_configured_loop", Job: job.job(clock.Now)},
+		synctest.Sleep(time.Hour)
+		if got := job.count(); got != 0 {
+			t.Errorf("parked loop ran %d times, want 0", got)
+		}
 	})
-
-	if err := runner.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { _ = runner.Stop() })
-
-	for elapsed := time.Duration(0); elapsed < time.Minute; elapsed += 10 * time.Second {
-		advance(t, clock, 1, 10*time.Second)
-	}
-	if got := job.count(); got != 0 {
-		t.Errorf("parked loop ran %d times, want 0", got)
-	}
 }
 
+// TestHealthReportsPerLoopAccounting proves a failed run is counted and its error
+// surfaced, which is what health and any future readiness probe depend on.
 func TestHealthReportsPerLoopAccounting(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		revision := cfg.Active()
+		revision.HeartbeatInterval = 10 * time.Second
+		cfg.set(revision)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
+		ok := &counter{}
+		bad := &counter{err: errors.New("boom")}
 
-	revision := cfg.Active()
-	revision.JitterFraction = 0
-	revision.HeartbeatInterval = 10 * time.Second
-	revision.HealthInterval = 60 * time.Second
-	cfg.set(revision)
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: config.LoopHeartbeat, Job: ok.job()},
+			{Name: config.LoopUpload, Job: bad.job(), BackoffBase: time.Second},
+		})
+		start(t, runner)
 
-	ok := &counter{}
-	bad := &counter{err: errors.New("boom")}
+		synctest.Sleep(10 * time.Second)
 
-	runner, err := scheduler.NewRunner(scheduler.Options{
-		Config: cfg,
-		Clock:  clock,
-		Rand:   noJitter,
-	}, []scheduler.Spec{
-		{Name: config.LoopHeartbeat, Job: ok.job(clock.Now)},
-		{Name: config.LoopUpload, Job: bad.job(clock.Now)},
-	})
-	if err != nil {
-		t.Fatalf("NewRunner: %v", err)
-	}
-
-	if err := runner.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { _ = runner.Stop() })
-
-	// Both loops must have recorded a run before the snapshot is taken: the upload loop
-	// fails, and a snapshot taken between the two runs would read as "never ran".
-	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool {
-		runs := 0
-		for _, entry := range runner.Health() {
-			if entry.Runs > 0 {
-				runs++
-			}
+		health := runner.Health()
+		if len(health) != 2 {
+			t.Fatalf("health entries = %d, want 2", len(health))
 		}
-		return runs == 2
-	})
-
-	health := runner.Health()
-	if len(health) != 2 {
-		t.Fatalf("health entries = %d, want 2", len(health))
-	}
-	// Spec order is preserved so a report is stable between runs.
-	if health[0].Loop != config.LoopHeartbeat || health[1].Loop != config.LoopUpload {
-		t.Errorf("health order = %q,%q, want %q,%q",
-			health[0].Loop, health[1].Loop, config.LoopHeartbeat, config.LoopUpload)
-	}
-
-	var sawFailure bool
-	for _, entry := range health {
-		if entry.Loop == config.LoopUpload {
-			if entry.Runs == 0 {
-				t.Error("the failing loop must still count its runs")
-			}
-			if entry.Failures == 0 || entry.LastError == "" {
-				t.Error("a failing run must be counted and its error surfaced")
-			}
-			sawFailure = true
+		// Spec order is preserved so a report is stable between runs.
+		if health[0].Loop != config.LoopHeartbeat || health[1].Loop != config.LoopUpload {
+			t.Errorf("health order = %q,%q, want %q,%q",
+				health[0].Loop, health[1].Loop, config.LoopHeartbeat, config.LoopUpload)
 		}
-	}
-	if !sawFailure {
-		t.Error("upload loop health is missing")
-	}
+		if health[0].Runs != 1 || health[0].Failures != 0 {
+			t.Errorf("heartbeat health = %+v, want one successful run", health[0])
+		}
+		if health[1].Runs != 1 || health[1].Failures != 1 {
+			t.Errorf("upload health = %+v, want one failed run", health[1])
+		}
+		if health[1].LastError == "" {
+			t.Error("a failed run must surface its error")
+		}
+	})
 }
 
+// TestRunnerSurvivesCancelledParentContext proves Stop still returns once the parent
+// context is already cancelled, which is the shutdown path a signal handler takes.
 func TestRunnerSurvivesCancelledParentContext(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		revision := cfg.Active()
+		revision.HeartbeatInterval = 10 * time.Second
+		cfg.set(revision)
 
-	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	clock := adapters.NewFakeClock(start)
-	cfg := newStubConfig(t)
+		job := &counter{}
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: config.LoopHeartbeat, Job: job.job()},
+		})
 
-	revision := cfg.Active()
-	revision.JitterFraction = 0
-	revision.HeartbeatInterval = 10 * time.Second
-	cfg.set(revision)
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := runner.Start(ctx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
 
-	job := &counter{}
-	runner := newRunner(t, cfg, clock, []scheduler.Spec{
-		{Name: config.LoopHeartbeat, Job: job.job(clock.Now)},
+		synctest.Sleep(10 * time.Second)
+		if got := job.count(); got != 1 {
+			t.Fatalf("runs = %d, want 1", got)
+		}
+
+		cancel()
+		if err := runner.Stop(); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
 	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	if err := runner.Start(ctx); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
-	runUntil(t, clock, 10*time.Second, 30*time.Second, func() bool { return job.count() >= 1 })
-
-	cancel()
-	// Stop after the parent context is already cancelled must still return promptly.
-	done := make(chan struct{})
-	go func() {
-		_ = runner.Stop()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Stop did not return after the parent context was cancelled")
-	}
 }
 
-// waitFor polls until the condition holds or the deadline passes.
-//
-// A short poll is the deterministic way to observe an effect that a loop reaches on its
-// own goroutine. The budget is a constant because every call site needs the same bound:
-// a longer wait would only hide a scheduler that never fires.
-func waitFor(t *testing.T, condition func() bool) {
-	t.Helper()
+// TestRunOnStartRunsImmediately proves a loop marked RunOnStart does not wait a full
+// interval before its first run, which is what a heartbeat needs.
+func TestRunOnStartRunsImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		revision := cfg.Active()
+		revision.HeartbeatInterval = time.Hour
+		cfg.set(revision)
 
-	deadline := time.Now().Add(waitBudget)
-	for time.Now().Before(deadline) {
-		if condition() {
-			return
+		job := &counter{}
+		runner := newRunner(t, cfg, []scheduler.Spec{
+			{Name: config.LoopHeartbeat, Job: job.job(), RunOnStart: true},
+		})
+		start(t, runner)
+
+		// No time has passed: the run must already have happened.
+		synctest.Wait()
+		if got := job.count(); got != 1 {
+			t.Errorf("runs before any interval = %d, want 1 for RunOnStart", got)
 		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatalf("condition was not satisfied within %s", waitBudget)
-}
-
-// advance moves the fake clock forward by one step once the expected waits are parked.
-//
-// A loop registers its next wait only after its previous run returns, and a configuration
-// change drops the parked wait and re-registers it. Advancing before the registration
-// would miss the tick entirely, so the wait is observed first: that is what makes the
-// sequence deterministic instead of timing-dependent.
-func advance(t *testing.T, clock *adapters.FakeClock, waiters int, d time.Duration) {
-	t.Helper()
-
-	waitFor(t, func() bool { return clock.Waiters() >= waiters })
-	clock.Advance(d)
-}
-
-// runUntil advances the clock in steps until the condition holds.
-//
-// A single jump fires each registered wait at most once, because a loop re-registers its
-// next wait only after the previous run returns. Stepping the clock repeatedly is what lets
-// a loop with a short cadence run several times inside a span, which is how a cadence
-// assertion becomes meaningful.
-//
-// Each step waits for a parked wait first, so it never jumps past a timer that was about to
-// be registered. The total span is bounded so a broken scheduler fails the test instead of
-// hanging it.
-func runUntil(t *testing.T, clock *adapters.FakeClock, step, span time.Duration, condition func() bool) {
-	t.Helper()
-
-	deadline := time.Now().Add(waitBudget)
-	for elapsed := time.Duration(0); elapsed < span; elapsed += step {
-		if condition() {
-			return
-		}
-		for clock.Waiters() == 0 && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
-		clock.Advance(step)
-	}
-	if !condition() {
-		t.Fatalf("condition was not satisfied within the %s span", span)
-	}
+	})
 }

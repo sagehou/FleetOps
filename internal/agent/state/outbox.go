@@ -216,12 +216,16 @@ INSERT INTO agent_outbox (
 
 // evictionPlan returns the ids that must be removed so the incoming item fits.
 //
-// Only strictly less important items may be evicted: a lower number means more
-// important, so candidates satisfy priority > incomingPriority. Equal priority is never
-// evicted, because discarding another task result to store a task result silently loses
-// the outcome of an operation that was already accepted. If the needed room cannot be
-// freed from less important classes, the insert fails with ErrBufferFull and the caller
-// decides what to do; the buffer never quietly drops data it promised to keep.
+// A lower number means more important, so the guard is one-directional: an item may
+// never displace something strictly more important. Candidates satisfy
+// priority >= incomingPriority and are evicted least-important first, oldest first
+// within a class. Equal priority is allowed, because a bounded buffer that refuses new
+// data once it holds only task results would keep stale results and drop the newest
+// outcome; evicting the oldest of the same class is the ring-buffer behaviour the
+// bounded cache is meant to have.
+//
+// When even that cannot free enough room, the insert fails with ErrBufferFull rather
+// than dropping data it promised to keep.
 func (o *Outbox) evictionPlan(ctx context.Context, tx *sql.Tx, incomingPriority int, incomingBytes int64) ([]int64, error) {
 	totalBytes, err := sumInt(ctx, tx, "SELECT COALESCE(SUM(payload_bytes), 0) FROM agent_outbox")
 	if err != nil {
@@ -243,7 +247,7 @@ func (o *Outbox) evictionPlan(ctx context.Context, tx *sql.Tx, incomingPriority 
 	rows, err := tx.QueryContext(ctx, `
 SELECT id, payload_bytes
   FROM agent_outbox
- WHERE priority > ?
+ WHERE priority >= ?
  ORDER BY priority DESC, created_at ASC, id ASC`,
 		incomingPriority)
 	if err != nil {

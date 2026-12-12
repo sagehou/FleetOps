@@ -428,7 +428,11 @@ func TestOutboxEnforcesByteBound(t *testing.T) {
 	}
 }
 
-func TestOutboxRefusesToEvictMoreImportantData(t *testing.T) {
+// TestOutboxNeverEvictsMoreImportantData is the invariant that protects accepted work.
+//
+// The buffer may evict within a class — that is the ring-buffer behaviour a bounded cache
+// needs — but it must never drop a task result to make room for an ordinary metric batch.
+func TestOutboxNeverEvictsMoreImportantData(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -452,17 +456,30 @@ func TestOutboxRefusesToEvictMoreImportantData(t *testing.T) {
 		}
 	}
 
-	// A third task result would have to evict an equally important one, which must be
-	// refused rather than silently discarding an accepted operation's outcome.
+	// An ordinary metric batch would have to evict a task result, which must be refused
+	// rather than silently discarding an accepted operation's outcome.
 	err = outbox.Enqueue(ctx, state.Delivery{
-		Kind:      state.KindTaskResult,
-		ItemID:    "task-c",
+		Kind:      state.KindMetricBatch,
+		ItemID:    "batch-should-not-fit",
 		Payload:   make([]byte, 1024),
-		Priority:  state.PriorityTaskResult,
+		Priority:  state.PriorityMetricBatch,
 		CreatedAt: testNow.Add(time.Minute),
 	})
 	if !errors.Is(err, state.ErrBufferFull) {
 		t.Fatalf("Enqueue = %v, want ErrBufferFull", err)
+	}
+
+	ready, err := outbox.NextReady(ctx, testNow.Add(2*time.Minute), 10)
+	if err != nil {
+		t.Fatalf("NextReady: %v", err)
+	}
+	if len(ready) != 2 {
+		t.Fatalf("buffered deliveries = %d, want the 2 task results intact", len(ready))
+	}
+	for _, delivery := range ready {
+		if delivery.Kind != state.KindTaskResult {
+			t.Errorf("delivery %q is %q, want only task results to remain", delivery.ItemID, delivery.Kind)
+		}
 	}
 }
 
