@@ -170,6 +170,11 @@ func TestHeartbeatPersistsAndDeduplicates(t *testing.T) {
 	if first.NextHeartbeatAfterSeconds != 300 {
 		t.Errorf("heartbeat hint = %d, want 300", first.NextHeartbeatAfterSeconds)
 	}
+	// The server stores no configuration revision of its own yet, so it must not echo the
+	// Agent's claimed revision back as if it were a server-held fact.
+	if first.ConfigRevision != 0 {
+		t.Errorf("ack config revision = %d, want 0 while no server revision is stored", first.ConfigRevision)
+	}
 	second, err := f.service.SubmitHeartbeat(ctx, f.agentActor(), f.heartbeat(sentAt))
 	if err != nil {
 		t.Fatalf("replay heartbeat: %v", err)
@@ -321,6 +326,39 @@ func TestConnectivitySweepTransitionsOnceAndEmitsRecovery(t *testing.T) {
 	}
 }
 
+// TestHeartbeatFromUnstableEmitsNoRecovery proves leaving the warning state is silent: the
+// contract has no intermediate-recovery event, and the sweep and the heartbeat path agree.
+func TestHeartbeatFromUnstableEmitsNoRecovery(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	start := instant()
+	if _, err := f.service.SubmitHeartbeat(ctx, f.agentActor(), f.heartbeat(start)); err != nil {
+		t.Fatalf("submit heartbeat: %v", err)
+	}
+	transitions, err := f.service.EvaluateConnectivity(ctx, start.Add(15*time.Minute))
+	if err != nil {
+		t.Fatalf("evaluate at 15m: %v", err)
+	}
+	if len(transitions) != 1 || transitions[0].To != domain.ConnectivityUnstable {
+		t.Fatalf("transitions at 15m = %+v, want one unstable transition", transitions)
+	}
+
+	f.clock.now = start.Add(16 * time.Minute)
+	if _, err := f.service.SubmitHeartbeat(ctx, f.agentActor(), f.heartbeat(start.Add(16*time.Minute))); err != nil {
+		t.Fatalf("submit heartbeat from unstable: %v", err)
+	}
+	events, err := f.service.ListEvents(ctx, f.humanActor(domain.InstanceScope()),
+		app.EventFilter{}, app.PageRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	if len(events.Items) != 0 {
+		t.Fatalf("events after unstable -> online = %d, want none: %+v", len(events.Items), events.Items)
+	}
+}
+
 // TestConnectivityThresholdsAreConfigurable proves the defaults are not hard-coded.
 func TestConnectivityThresholdsAreConfigurable(t *testing.T) {
 	t.Parallel()
@@ -405,6 +443,51 @@ func TestHeartbeatRejectsFutureSourceTime(t *testing.T) {
 	f := newFixture(t, nil)
 	if _, err := f.service.SubmitHeartbeat(ctx, f.agentActor(), f.heartbeat(instant().Add(6*time.Minute))); !errors.Is(err, controltelemetry.ErrInvalidReport) {
 		t.Fatalf("future heartbeat returned %v, want ErrInvalidReport", err)
+	}
+}
+
+// TestInventoryVirtualizationPersistsAndReadsBack proves the platform field the Agent
+// collects reaches the stored node and comes back through the node repository, instead of
+// being dropped on the way in.
+func TestInventoryVirtualizationPersistsAndReadsBack(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	nodeID := f.nodeID
+	report := domain.InventoryReport{
+		BatchID:     "inventory-virtualization",
+		NodeID:      nodeID,
+		AgentID:     f.agentID,
+		CollectedAt: instant(),
+		Platform: domain.PlatformInfo{
+			OS:             "linux",
+			OSVersion:      "6.0",
+			Kernel:         "6.1",
+			Architecture:   "amd64",
+			Virtualization: "kvm",
+		},
+		Resources: []domain.Resource{{
+			ID:          nodeID,
+			Kind:        contract.ResourceKindNode,
+			NodeID:      &nodeID,
+			DisplayName: "telemetry-host",
+			Visibility:  contract.ResourceVisibilityActive,
+			Provenance: domain.ResourceProvenance{
+				Source:     contract.RelationshipSourceAgentDiscovery,
+				ObservedAt: instant(),
+			},
+		}},
+	}
+	if _, err := f.service.SubmitInventory(ctx, f.agentActor(), report); err != nil {
+		t.Fatalf("submit inventory: %v", err)
+	}
+	node, err := f.store.Nodes().GetNode(ctx, nodeID)
+	if err != nil {
+		t.Fatalf("read stored node: %v", err)
+	}
+	if node.Platform.Virtualization != "kvm" {
+		t.Fatalf("stored virtualization = %q, want kvm", node.Platform.Virtualization)
 	}
 }
 

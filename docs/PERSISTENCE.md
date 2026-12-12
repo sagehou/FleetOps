@@ -97,6 +97,7 @@ internal/persistence/sqlitestore/migrations/
   profile/      0002_profile_preferences.sql
   telemetry/    0003_telemetry_ingestion.sql
   notifications/ 0004_notification_delivery.sql
+  telemetry/    0005_platform_virtualization.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -114,7 +115,8 @@ internal/persistence/sqlitestore/migrations/
 | 0002 | #4 Profile locale/timezone persistence | shipped |
 | 0003 | #10 heartbeat ledger and liveness state | shipped |
 | 0004 | #15 notification observation, queue and attempt ledger | shipped |
-| 0005+ | next feature Issue | append in a new directory |
+| 0005 | #10 platform virtualization reported by the Agent | shipped |
+| 0006+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

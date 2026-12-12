@@ -93,6 +93,18 @@ CREATE TABLE IF NOT EXISTS agent_ack (
     PRIMARY KEY (kind, item_id)
 );
 `,
+
+	// Level 2: permanently rejected deliveries are retained instead of being deleted as
+	// if the server had acknowledged them. A rejected row is excluded from the ready
+	// queue, remains inside the bounded buffer and ages out under the same retention as
+	// any other buffered item. It is never recorded in agent_ack, because no server
+	// acknowledgement exists.
+	`
+ALTER TABLE agent_outbox ADD COLUMN rejected_at TEXT;
+ALTER TABLE agent_outbox ADD COLUMN rejection_reason TEXT;
+CREATE INDEX IF NOT EXISTS agent_outbox_rejected
+    ON agent_outbox (rejected_at);
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

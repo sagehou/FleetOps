@@ -159,6 +159,32 @@ func TestProcCollectorReadsPlatformIdentity(t *testing.T) {
 	}
 }
 
+// TestProcCollectorReportsNoHypervisorAsNone proves a bare-metal host is reported as
+// "none" rather than an empty or invented value.
+func TestProcCollectorReportsNoHypervisorAsNone(t *testing.T) {
+	t.Parallel()
+
+	fixture := newProcFixture(t)
+	writeFile(t, filepath.Join(fixture.proc, "cpuinfo"),
+		"processor\t: 0\nflags\t\t: fpu vme\n")
+	source, err := collector.NewProcCollector(collector.Config{
+		ProcRoot:  fixture.proc,
+		SysRoot:   fixture.sys,
+		DiskRoots: []string{t.TempDir()},
+		Now:       func() time.Time { return fixture.now },
+	})
+	if err != nil {
+		t.Fatalf("build collector: %v", err)
+	}
+	info, err := source.Info(context.Background())
+	if err != nil {
+		t.Fatalf("read platform identity: %v", err)
+	}
+	if info.Virtualization != "none" {
+		t.Errorf("virtualization = %q, want none without a hypervisor flag", info.Virtualization)
+	}
+}
+
 // TestProcCollectorReportsMissingInputs proves a broken fixture is an error, not zero data.
 func TestProcCollectorReportsMissingInputs(t *testing.T) {
 	t.Parallel()

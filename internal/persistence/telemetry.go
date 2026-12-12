@@ -23,19 +23,23 @@ type TelemetryRepository interface {
 
 	// RecordHeartbeat stores one heartbeat idempotently per (agent, sent_at).
 	//
-	// When the previous liveness state was not online, recovery is recorded in the same
-	// transaction; it may be nil when the caller prepared no event. Returning the previous
-	// state lets the service report what actually changed.
+	// When the previous liveness state was offline, recovery is recorded in the same
+	// transaction; it may be nil when the caller prepared no event. A heartbeat that ends
+	// an unstable warning period records no recovery, because there is no contract event
+	// type for that intermediate state. Returning the previous state lets the service
+	// report what actually changed.
 	RecordHeartbeat(ctx context.Context, heartbeat domain.Heartbeat, receivedAt domain.Timestamp, recovery *domain.Event) (HeartbeatRecord, error)
 
 	// HeartbeatStates returns every node with liveness bookkeeping, including nodes whose
 	// last heartbeat predates the first sweep.
 	HeartbeatStates(ctx context.Context) ([]HeartbeatState, error)
 
-	// ApplyConnectivityTransition applies one transition only when the stored state still
-	// matches transition.From, and records event in the same transaction when it does. The
-	// compare-and-set is what makes two overlapping sweeps produce at most one event for one
-	// real transition. It reports whether the transition was applied.
+	// ApplyConnectivityTransition applies one transition only when the stored state and
+	// last-heartbeat instant still match transition.From and transition.LastHeartbeatAt, and
+	// records event in the same transaction when they do. The compare-and-set is what makes
+	// two overlapping sweeps produce at most one event for one real transition, and what
+	// stops a sweep from classifying a node from evidence a newer heartbeat already replaced.
+	// It reports whether the transition was applied.
 	ApplyConnectivityTransition(ctx context.Context, transition domain.ConnectivityTransition, event *domain.Event) (bool, error)
 
 	// ApplyMetricBatch stores a batch and its samples in one transaction. A replayed batch

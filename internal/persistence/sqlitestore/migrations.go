@@ -14,6 +14,7 @@
 //	migrations/profile/   0002_profile_preferences.sql           (Issue #4, contract from #3)
 //	migrations/telemetry/ 0003_telemetry_ingestion.sql           (Issue #10)
 //	migrations/notifications/ 0004_notification_delivery.sql     (Issue #15)
+//	migrations/telemetry/ 0005_platform_virtualization.sql       (Issue #10)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
