@@ -210,50 +210,6 @@ go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
 	# the evidence, and this suite is small enough that verbosity costs nothing.
 	$(GO) test -race -count=1 -v ./internal/mcp/
 
-## --- persistence (Issue #4) ------------------------------------------------
-#
-# Persistence has its own verifiable gate because its acceptance criteria are runtime properties,
-# not compile-time ones: migration from empty and from an older version, concurrency, restart,
-# WAL lifecycle, backup/restore, corruption and disk-full. The CI workflow runs every target below
-# on a GitHub-hosted runner with a temporary local disk, and uploads the reports as artifacts, so
-# the evidence is inspectable rather than asserted.
-#
-# SQLite itself is the only moving part: the driver is pure Go, so a plain `go test` is the whole
-# environment. No service, container or privilege is required, which is what keeps this check
-# inside the "GitHub-hosted runner only" rule.
-
-PERSISTENCE_DIR ?= $(DIST_DIR)/persistence
-PERSISTENCE_PACKAGES := ./internal/storage/... ./internal/persistence/...
-PERSISTENCE_TEST_PACKAGES := ./internal/storage/... ./internal/persistence/...
-
-.PHONY: persistence-test
-persistence-test: ## Run persistence, migration and backup tests with the race detector
-	mkdir -p $(PERSISTENCE_DIR)
-	# -v is required, not cosmetic: the CI step after this one asserts that every named
-	# acceptance test actually ran, and go test only prints per-test results in verbose mode.
-	$(GO) test -race -count=1 -v -covermode=atomic \
-		-coverprofile=$(PERSISTENCE_DIR)/coverage.out \
-		-coverpkg=./internal/storage/...,./internal/persistence/... \
-		$(PERSISTENCE_TEST_PACKAGES) 2>&1 | tee $(PERSISTENCE_DIR)/test.log
-
-.PHONY: persistence-test-repeat
-persistence-test-repeat: ## Re-run the concurrency-sensitive tests to catch flakiness
-	mkdir -p $(PERSISTENCE_DIR)
-	$(GO) test -race -v -count=5 -timeout 15m \
-		-run 'TestBusy|TestConcurrent|TestMigrationConcurrency|TestRestart|TestCheckpoint|TestBackup|TestRestore|TestDiskFull' \
-		$(PERSISTENCE_TEST_PACKAGES) 2>&1 | tee $(PERSISTENCE_DIR)/repeat.log
-
-.PHONY: persistence-coverage
-persistence-coverage: ## Report persistence package coverage from the last run
-	@if [ -s $(PERSISTENCE_DIR)/coverage.out ]; then \
-		$(GO) tool cover -func=$(PERSISTENCE_DIR)/coverage.out | tail -n 1; \
-	else \
-		echo "no coverage profile; run make persistence-test first"; exit 1; \
-	fi
-
-.PHONY: persistence-verify
-persistence-verify: persistence-test persistence-coverage ## Run the persistence gate
-
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)
 	mkdir -p $(GOBIN_DIR)

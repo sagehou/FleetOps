@@ -514,10 +514,8 @@ func mapError(err error) error {
 	case errors.Is(err, sqliteconn.ErrClosed):
 		return persistence.ErrClosed
 	case sqliteconn.IsBusy(err):
-		// The migration runner and Inspect call the driver directly, so a busy error can reach
-		// this point as a raw *sqlite.Error rather than the wrapped sentinel. Classifying it here
-		// is what makes a concurrent migration a reportable contention outcome (ErrBusy) instead
-		// of an unclassified migration failure.
+		// The migration runner and Inspect return driver errors directly, bypassing the
+		// sentinel wrapping, so classify a raw SQLITE_BUSY here as well.
 		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrBusy):
 		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
