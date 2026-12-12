@@ -48,7 +48,7 @@ const (
 	EnvLanguage    = "FLEETOPS_LANGUAGE"
 )
 
-// The POSIX locale variables LC_ALL, LC_MESSAGES and LANG are read by the i18n resolver, not here:
+// The POSIX locale variables LC_ALL and LANG are read by the i18n resolver, not here:
 // language negotiation belongs to the shared contract owned by Issue #57.
 
 // Dir returns the configuration directory, creating nothing.

@@ -16,7 +16,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/cli/command"
 	"github.com/sagehou/FleetOps/internal/cli/creds"
-	"github.com/sagehou/FleetOps/internal/cli/i18n"
+	"github.com/sagehou/FleetOps/internal/cli/messages"
 	"github.com/sagehou/FleetOps/internal/cli/output"
 	"github.com/sagehou/FleetOps/internal/cli/render"
 )
@@ -981,12 +981,12 @@ func TestDocumentedCommandsAreDispatchable(t *testing.T) {
 func TestRendererAlignsLabelsAndLocalizesValues(t *testing.T) {
 	t.Parallel()
 
-	messages, err := i18n.NewMessages(i18n.LocaleZHCN)
+	catalog, err := messages.For("zh-CN")
 	if err != nil {
-		t.Fatalf("NewMessages: %v", err)
+		t.Fatalf("messages.For: %v", err)
 	}
 	var buffer bytes.Buffer
-	render.New(messages).Node(&buffer, generated.Node{
+	render.New(catalog).Node(&buffer, generated.Node{
 		ID:              "11111111-1111-1111-1111-111111111111",
 		DisplayName:     "web-1",
 		Status:          generated.NodeStatusActive,

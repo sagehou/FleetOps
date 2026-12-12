@@ -5,20 +5,17 @@
 //   - JSON is byte-stable and language-neutral. It emits the contract DTO from
 //     internal/api/generated unchanged, so the machine shape is the published schema rather
 //     than a second, drifting copy of it. No locale, environment or terminal setting can
-//     change a byte of it.
-//   - Human output is localized through the i18n catalog. It is for eyes only; scripts must
-//     use `--output json`.
+//     change a byte of it. Writing it is `i18n.WriteJSON`, which takes no locale parameter.
+//   - Human output is localized through the CLI message catalog. It is for eyes only; scripts
+//     must use `--output json`.
 //
 // Exit codes are part of the CLI's public contract: they are documented in docs/CLI.md, and
 // a test asserts the mapping is total over the contract's error codes.
 package output
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/cli/apiclient"
@@ -76,21 +73,6 @@ const (
 	// ExitUnavailable means no usable response was received.
 	ExitUnavailable = 10
 )
-
-// WriteJSON writes one JSON document followed by a newline.
-//
-// The encoder is configured for byte stability: no HTML escaping (so `<`, `>`, `&` are
-// literal) and no indentation. Key order comes from the struct definition, so the same input
-// always produces the same bytes.
-func WriteJSON(w io.Writer, value any) error {
-	encoder := json.NewEncoder(w)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return fmt.Errorf("encode JSON output: %w", err)
-	}
-
-	return nil
-}
 
 // JSONError is the machine-readable failure document.
 //
@@ -262,16 +244,3 @@ func (e *ConfigError) Error() string { return e.Message }
 
 // Unwrap exposes the cause.
 func (e *ConfigError) Unwrap() error { return e.Cause }
-
-// MarshalJSON encodes one value exactly as WriteJSON would, without the trailing newline.
-//
-// It exists so a command that must embed a document inside another one uses the same encoder
-// settings as the top-level writer and cannot accidentally enable HTML escaping.
-func MarshalJSON(value any) ([]byte, error) {
-	var buffer bytes.Buffer
-	if err := WriteJSON(&buffer, value); err != nil {
-		return nil, err
-	}
-
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
-}

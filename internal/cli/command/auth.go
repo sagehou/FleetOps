@@ -12,7 +12,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/cli/apiclient"
 	"github.com/sagehou/FleetOps/internal/cli/config"
 	"github.com/sagehou/FleetOps/internal/cli/creds"
-	"github.com/sagehou/FleetOps/internal/cli/i18n"
+	"github.com/sagehou/FleetOps/internal/cli/messages"
 	"github.com/sagehou/FleetOps/internal/cli/output"
 )
 
@@ -55,7 +55,7 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 	if session.settings.Server == "" {
 		return a.fail(session, &output.ConfigError{
 			Message: "no server configured",
-			Key:     string(i18n.KeyErrorMissingServer),
+			Key:     string(messages.MsgErrorMissingServer),
 			Args:    map[string]string{"env": config.EnvServer},
 		})
 	}
@@ -68,13 +68,13 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 	client, err := apiclient.New(
 		session.settings.Server,
 		apiclient.WithTimeout(time.Duration(session.settings.TimeoutSecs)*time.Second),
-		apiclient.WithLanguage(string(session.language)),
+		apiclient.WithLanguage(session.language),
 		apiclient.WithAuthorizer(staticAuthorizer{token: token}),
 	)
 	if err != nil {
 		return a.fail(session, &output.ConfigError{
 			Message: err.Error(),
-			Key:     string(i18n.KeyErrorConfig),
+			Key:     string(messages.MsgErrorConfig),
 			Cause:   err,
 		})
 	}
@@ -97,7 +97,7 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 		if saveErr := a.env.CredentialStore.Save(credential); saveErr != nil {
 			return a.fail(session, &output.ConfigError{
 				Message: saveErr.Error(),
-				Key:     string(i18n.KeyErrorConfig),
+				Key:     string(messages.MsgErrorConfig),
 				Cause:   saveErr,
 			})
 		}
@@ -114,11 +114,11 @@ func (a *App) runLogin(ctx context.Context, global, args []string) int {
 
 	return a.writeDocument(session, result, func() {
 		if stored {
-			a.line(session.messages.Tf(i18n.KeyLoginStored, map[string]string{"server": result.Server}))
+			a.line(session.catalog.Tf(messages.MsgLoginStored, map[string]string{"server": result.Server}))
 		} else {
-			a.line(session.messages.Tf(i18n.KeyLoginTokenEnv, map[string]string{"env": config.EnvToken}))
+			a.line(session.catalog.Tf(messages.MsgLoginTokenEnv, map[string]string{"env": config.EnvToken}))
 		}
-		a.line(session.messages.Tf(i18n.KeyLoginVerifiedAs, map[string]string{"username": result.Username}))
+		a.line(session.catalog.Tf(messages.MsgLoginVerifiedAs, map[string]string{"username": result.Username}))
 	})
 }
 
@@ -163,7 +163,7 @@ func (a *App) readLoginToken(env []string) (creds.Secret, tokenSource, error) {
 	if err != nil {
 		return "", "", &output.ConfigError{
 			Message: "read credential from stdin: " + err.Error(),
-			Key:     string(i18n.KeyErrorConfig),
+			Key:     string(messages.MsgErrorConfig),
 			Cause:   err,
 		}
 	}
@@ -182,7 +182,7 @@ func (a *App) readLoginToken(env []string) (creds.Secret, tokenSource, error) {
 func tokenFlagRejectedError() error {
 	return &output.ConfigError{
 		Message: "the credential must not be passed as a flag",
-		Key:     string(i18n.KeyLoginTokenRejected),
+		Key:     string(messages.MsgLoginTokenRejected),
 		Args:    map[string]string{"env": config.EnvToken},
 	}
 }
@@ -194,7 +194,7 @@ func tokenFlagRejectedError() error {
 func missingStdinError() error {
 	return &output.ConfigError{
 		Message: "no credential supplied",
-		Key:     string(i18n.KeyLoginNeedStdin),
+		Key:     string(messages.MsgLoginNeedStdin),
 		Args:    map[string]string{"env": config.EnvToken},
 	}
 }
@@ -262,7 +262,7 @@ func (a *App) runLogout(global, args []string) int {
 	if deleteErr := a.env.CredentialStore.Delete(); deleteErr != nil {
 		return a.fail(session, &output.ConfigError{
 			Message: deleteErr.Error(),
-			Key:     string(i18n.KeyErrorConfig),
+			Key:     string(messages.MsgErrorConfig),
 			Cause:   deleteErr,
 		})
 	}
@@ -270,7 +270,7 @@ func (a *App) runLogout(global, args []string) int {
 	result := logoutResult{Removed: true, CredentialPath: a.env.CredentialStore.Path()}
 
 	return a.writeDocument(session, result, func() {
-		a.line(session.messages.T(i18n.KeyLoginLoggedOut))
+		a.line(session.catalog.T(messages.MsgLoginLoggedOut))
 	})
 }
 
@@ -328,26 +328,26 @@ func (a *App) runStatus(global, args []string) int {
 		CredentialPresent: credentialMethod != "",
 		CredentialMethod:  credentialMethod,
 		CredentialServer:  credentialServer,
-		Language:          string(session.messages.Locale()),
+		Language:          session.catalog.Locale(),
 		Output:            string(session.format),
 		ClientVersion:     Version,
 		APIVersion:        apiclient.Version,
 	}
 
 	return a.writeDocument(session, result, func() {
-		messages := session.messages
-		a.line(messages.T(i18n.KeyStatusTitle))
-		a.line("  " + messages.T(i18n.KeyStatusServer) + ": " + a.orNone(messages, result.Server))
-		a.line("  " + messages.T(i18n.KeyStatusCredential) + ": " + result.CredentialPath)
+		catalog := session.catalog
+		a.line(catalog.T(messages.MsgStatusTitle))
+		a.line("  " + catalog.T(messages.MsgStatusServer) + ": " + a.orNone(catalog, result.Server))
+		a.line("  " + catalog.T(messages.MsgStatusCredential) + ": " + result.CredentialPath)
 		if result.CredentialPresent {
-			a.line("  " + messages.T(i18n.KeyStatusTokenSource) + ": " + result.CredentialMethod)
+			a.line("  " + catalog.T(messages.MsgStatusTokenSource) + ": " + result.CredentialMethod)
 		} else {
-			a.line("  " + messages.T(i18n.KeyStatusLoggedOut))
+			a.line("  " + catalog.T(messages.MsgStatusLoggedOut))
 			if credentialElsewhere {
 				// Naming the other server is what turns a silent no-op into a fixable state.
-				a.line(messages.Tf(i18n.KeyStatusCredentialElsewhere, map[string]string{"server": credentialServer}))
+				a.line(catalog.Tf(messages.MsgStatusCredentialElsewhere, map[string]string{"server": credentialServer}))
 			}
-			a.line(messages.Tf(i18n.KeyStatusAuthenticate, map[string]string{"env": config.EnvToken}))
+			a.line(catalog.Tf(messages.MsgStatusAuthenticate, map[string]string{"env": config.EnvToken}))
 		}
 	})
 }
@@ -375,9 +375,9 @@ func (a *App) line(text string) {
 }
 
 // orNone renders an empty value as the localized "none".
-func (a *App) orNone(messages *i18n.Messages, value string) string {
+func (a *App) orNone(catalog *messages.Catalog, value string) string {
 	if value == "" {
-		return messages.T(i18n.KeyValueNone)
+		return catalog.T(messages.MsgValueNone)
 	}
 
 	return value

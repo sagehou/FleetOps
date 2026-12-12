@@ -74,7 +74,7 @@ Resolution order, per Issue #1 §9 and Issue #57:
 
 1. `--language` on the command line;
 2. `FLEETOPS_LANGUAGE`;
-3. `LC_ALL`, then `LC_MESSAGES`, then `LANG` from the environment;
+3. `LC_ALL`, then `LANG` from the environment;
 4. `en-US`.
 
 An explicit `--language` value this build cannot render is a configuration error, never a silent
@@ -196,35 +196,35 @@ implementation and `cmdNodeMetrics` starts returning rows; nothing else changes.
 That seam returns generated DTOs and takes no path or method argument, so it can never become a
 generic HTTP forwarder that bypasses the published contract.
 
-## Internationalization seam for Issue #57
+## Internationalization
 
-`internal/cli/i18n` declares exactly the two interfaces the CLI consumes — `Resolver` and
-`Catalog` — plus a catalog of the CLI's own strings (help, table labels, status words, error
-sentences). `InterimResolver` implements the resolution order frozen in Issue #1 §9 so the CLI is
-correct today.
+The CLI consumes Issue #57's package `internal/i18n` for everything the repository shares:
 
-**The catalog is a temporary implementation.** Issue #57 was not merged when this landed, so
-`internal/cli/i18n/catalog.go` exists only to keep the CLI correct in the meantime; it is not a
-second product catalog and it must be deleted, not extended, once #57 ships.
+- **Locale resolution** is `i18n.ResolveLocale(explicit, getenv, catalog)`: the explicit
+  `--language` or `FLEETOPS_LANGUAGE` or config-file value, then `LC_ALL`, then `LANG`, then
+  `en-US`. The CLI supplies the environment as a lookup function and passes
+  `domain.StaticLocaleCatalog`, so the supported set comes from the domain contract rather than from
+  a second list. An explicit but unsupported value is a configuration error (exit `3`), never a
+  silent fallback; an unusable environment value is ignored.
+- **Machine output** is `i18n.WriteJSON`, which takes no locale. That signature is the guarantee
+  that a field name cannot be translated by accident.
 
-Migration plan for #57:
+**The CLI's own message table is still local.** `internal/cli/messages` holds the ~78 strings the
+CLI prints (help, labels, status words, error sentences) because #57's catalog currently carries
+only the version report. It is a temporary home, not a second localization mechanism:
 
-1. `main.go` switches `InterimResolver` to the shared resolver. No command changes: both satisfy
-   `Resolver`.
-2. `i18n.Messages` is replaced by the shared catalog loader. **`Catalog` is the seam**: every
-   command already renders through `messages.T`/`messages.Tf` behind that interface, so the
-   replacement is a constructor change in `command.resolveSession` and `command.messagesFor`, not a
-   caller change.
-3. `i18n/keys.go` keeps working as the CLI's key list, with the values aligned to #57's naming
-   (`<area>.<element>` — for example `cli.policy.secondsBody` becomes #57's `cli.collectionPolicy.
-   secondsBody`). Key renames are a one-line-per-key edit plus the catalog row; no call site
-   changes because code references the constant, never the literal string.
-4. `internal/cli/i18n/catalog.go` is deleted together with its `Messages` validation, which #57
-   owns.
+- locale negotiation and JSON writing are not implemented there at all;
+- the identifiers are `i18n.MessageID` values with the same dotted, stable naming #57 uses
+  (`cli.login.tokenRejected`), so absorbing them is a move rather than a rename;
+- every call site renders through `Catalog.T`/`Tf`, so the replacement is a constructor change in
+  `command.resolveSession` and `command.messagesFor`, not a caller change;
+- `messages.For` validates the whole table at construction: every message exists in every supported
+  locale with an identical `{placeholder}` set, and the test suite also asserts the catalog's locale
+  set equals `domain.SupportedLocales`.
 
-Files touched by that migration: `cmd/fleetopsctl/main.go`, `internal/cli/i18n/{i18n,messages,
-catalog,keys}.go`, `internal/cli/command/{command,help,auth,errors}.go`. No renderer, client or
-credential file changes.
+TODO(#57): delete `internal/cli/messages` once `internal/i18n.Catalog` carries CLI messages. Files
+touched then: `internal/cli/messages/*.go`, `internal/cli/command/{command,help,auth,errors}.go`,
+`internal/cli/render/human.go`. No API client, credential or exit-code file changes.
 
 ## Testing
 

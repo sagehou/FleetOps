@@ -19,9 +19,11 @@ import (
 	"github.com/sagehou/FleetOps/internal/cli/apiclient"
 	"github.com/sagehou/FleetOps/internal/cli/config"
 	"github.com/sagehou/FleetOps/internal/cli/creds"
-	"github.com/sagehou/FleetOps/internal/cli/i18n"
+	"github.com/sagehou/FleetOps/internal/cli/messages"
 	"github.com/sagehou/FleetOps/internal/cli/output"
 	"github.com/sagehou/FleetOps/internal/cli/render"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
 // programName is the program name used in usage text.
@@ -85,9 +87,9 @@ type globalFlags struct {
 // session is the fully resolved state one command runs with.
 type session struct {
 	settings config.Resolved
-	messages *i18n.Messages
+	catalog  *messages.Catalog
 	format   output.Format
-	language i18n.Locale
+	language string
 	client   *apiclient.Client
 	renderer *render.Renderer
 }
@@ -269,33 +271,33 @@ func registerGlobalFlags(fs *flag.FlagSet, flags *globalFlags) {
 // any command flag set existed, and the environment is still the caller's stated preference.
 func (a *App) unknownCommand(global []string, name string) int {
 	language, _ := helpOptions(global)
-	messages := a.messagesFor(language)
+	catalog := a.messagesFor(language)
 	usage := &output.UsageError{
 		Message: fmt.Sprintf("unknown command %q", name),
-		Key:     string(i18n.KeyErrorUnknownCommand),
+		Key:     string(messages.MsgErrorUnknownCommand),
 		Args:    map[string]string{"command": name},
 	}
 
-	return a.reportError(messages, output.FormatHuman, render.New(messages), usage)
+	return a.reportError(catalog, output.FormatHuman, render.New(catalog), usage)
 }
 
 // messagesFor resolves the catalog for a language option.
 //
 // A resolution failure cannot itself be rendered through a catalog, so it falls back to the
 // fallback locale; the command that needed the locale still reports the failure.
-func (a *App) messagesFor(explicit string) *i18n.Messages {
-	locale, err := (i18n.InterimResolver{}).Resolve(explicit, a.env.Env)
+func (a *App) messagesFor(explicit string) *messages.Catalog {
+	locale, err := a.resolveLocale(explicit)
 	if err != nil {
-		locale = i18n.Fallback
+		locale = domain.FallbackLocale
 	}
-	messages, buildErr := i18n.NewMessages(locale)
+	catalog, buildErr := messages.For(locale)
 	if buildErr != nil {
 		// The bundled catalog is validated by tests; this branch is a build defect, and the
 		// fallback keeps the CLI usable instead of crashing.
-		messages, _ = i18n.NewMessages(i18n.Fallback)
+		catalog, _ = messages.For(domain.FallbackLocale)
 	}
 
-	return messages
+	return catalog
 }
 
 // mustFormat parses an output value, defaulting to human for an invalid one so an error is
@@ -322,7 +324,7 @@ func (a *App) resolveSession(flags globalFlags) (*session, error) {
 	if err != nil {
 		return nil, &output.ConfigError{
 			Message: err.Error(),
-			Key:     string(i18n.KeyErrorConfig),
+			Key:     string(messages.MsgErrorConfig),
 			Cause:   err,
 		}
 	}
@@ -339,7 +341,7 @@ func (a *App) resolveSession(flags globalFlags) (*session, error) {
 	if formatErr != nil {
 		return nil, &output.ConfigError{
 			Message: formatErr.Error(),
-			Key:     string(i18n.KeyErrorConfig),
+			Key:     string(messages.MsgErrorConfig),
 			Cause:   formatErr,
 		}
 	}
@@ -349,40 +351,43 @@ func (a *App) resolveSession(flags globalFlags) (*session, error) {
 	// file) must resolve or fail: printing English to somebody who asked for Chinese would hide a
 	// missing catalog. With no explicit value the process locale decides, and an unsupported
 	// system locale falls back instead of failing.
-	resolver := i18n.InterimResolver{}
-	var (
-		language  i18n.Locale
-		localeErr error
-	)
-	if resolved.Language != "" {
-		language, localeErr = resolver.Resolve(resolved.Language, nil)
-	} else {
-		language, localeErr = resolver.Resolve("", a.env.Env)
-	}
+	language, localeErr := a.resolveLocale(resolved.Language)
 	if localeErr != nil {
 		return nil, &output.ConfigError{
 			Message: localeErr.Error(),
-			Key:     string(i18n.KeyErrorConfig),
+			Key:     string(messages.MsgErrorConfig),
 			Cause:   localeErr,
 		}
 	}
 
-	messages, messagesErr := i18n.NewMessages(language)
+	catalog, messagesErr := messages.For(language)
 	if messagesErr != nil {
 		return nil, &output.ConfigError{
 			Message: messagesErr.Error(),
-			Key:     string(i18n.KeyErrorConfig),
+			Key:     string(messages.MsgErrorConfig),
 			Cause:   messagesErr,
 		}
 	}
 
 	return &session{
 		settings: resolved,
-		messages: messages,
+		catalog:  catalog,
 		format:   format,
 		language: language,
-		renderer: render.New(messages),
+		renderer: render.New(catalog),
 	}, nil
+}
+
+// resolveLocale applies the locale contract from Issue #57 to this invocation.
+//
+// `i18n.ResolveLocale` owns the rule set — explicit choice, then LC_ALL, then LANG, then the
+// fallback — and validates the explicit value against the domain's supported set. The CLI passes
+// the environment through as a lookup function so the rule stays testable and no second
+// mechanism grows here.
+func (a *App) resolveLocale(explicit string) (string, error) {
+	return i18n.ResolveLocale(explicit, func(name string) string {
+		return config.LookupEnv(a.env.Env, name)
+	}, domain.StaticLocaleCatalog{})
 }
 
 // prepare resolves a session and builds the API client.
@@ -397,7 +402,7 @@ func (a *App) prepare(flags globalFlags) (*session, error) {
 	if s.settings.Server == "" {
 		return nil, &output.ConfigError{
 			Message: "no server configured",
-			Key:     string(i18n.KeyErrorMissingServer),
+			Key:     string(messages.MsgErrorMissingServer),
 			Args:    map[string]string{"env": config.EnvServer},
 		}
 	}
@@ -415,7 +420,7 @@ func (a *App) prepare(flags globalFlags) (*session, error) {
 	if s.settings.Token == "" {
 		if credential, loadErr := a.env.CredentialStore.Load(); loadErr == nil &&
 			!sameServer(credential.Server, s.settings.Server) {
-			fmt.Fprintf(a.env.Stderr, "%s\n", s.messages.Tf(i18n.KeyStatusCredentialElsewhere, map[string]string{
+			fmt.Fprintf(a.env.Stderr, "%s\n", s.catalog.Tf(messages.MsgStatusCredentialElsewhere, map[string]string{
 				"server": credential.Server,
 			}))
 		}
@@ -423,7 +428,7 @@ func (a *App) prepare(flags globalFlags) (*session, error) {
 
 	options := []apiclient.Option{
 		apiclient.WithTimeout(time.Duration(s.settings.TimeoutSecs) * time.Second),
-		apiclient.WithLanguage(string(s.language)),
+		apiclient.WithLanguage(s.language),
 	}
 	if authorizer := a.authorizerFor(s.settings); authorizer != nil {
 		options = append(options, apiclient.WithAuthorizer(authorizer))
@@ -432,7 +437,7 @@ func (a *App) prepare(flags globalFlags) (*session, error) {
 	if err != nil {
 		return nil, &output.ConfigError{
 			Message: err.Error(),
-			Key:     string(i18n.KeyErrorConfig),
+			Key:     string(messages.MsgErrorConfig),
 			Cause:   err,
 		}
 	}
@@ -459,7 +464,7 @@ func (a *App) checkCredentialPermissions() error {
 
 	return &output.ConfigError{
 		Message: err.Error(),
-		Key:     string(i18n.KeyErrorConfig),
+		Key:     string(messages.MsgErrorConfig),
 		Cause:   err,
 	}
 }

@@ -5,9 +5,10 @@ import (
 	"fmt"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
-	"github.com/sagehou/FleetOps/internal/cli/i18n"
+	"github.com/sagehou/FleetOps/internal/cli/messages"
 	"github.com/sagehou/FleetOps/internal/cli/output"
 	"github.com/sagehou/FleetOps/internal/cli/render"
+	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
 // reportError writes one failure and returns its exit code.
@@ -16,13 +17,13 @@ import (
 // document; the human form goes to stderr so it never mixes with data. The choice follows the
 // requested output format rather than the terminal state, so a redirected `--output json` run
 // still produces a parseable error.
-func (a *App) reportError(messages *i18n.Messages, format output.Format, renderer *render.Renderer, err error) int {
+func (a *App) reportError(catalog *messages.Catalog, format output.Format, renderer *render.Renderer, err error) int {
 	code := output.ExitCode(err)
 
 	if format == output.FormatJSON {
 		document := output.JSONError{Error: output.ProblemFor(err), ExitCode: code}
-		if writeErr := output.WriteJSON(a.env.Stdout, document); writeErr != nil {
-			fmt.Fprintf(a.env.Stderr, "%s: %v\n", messages.T(i18n.KeyErrorTitle), writeErr)
+		if writeErr := i18n.WriteJSON(a.env.Stdout, document); writeErr != nil {
+			fmt.Fprintf(a.env.Stderr, "%s: %v\n", catalog.T(messages.MsgErrorTitle), writeErr)
 		}
 
 		return code
@@ -30,8 +31,8 @@ func (a *App) reportError(messages *i18n.Messages, format output.Format, rendere
 
 	// A local usage or configuration failure is not an API problem: it is explained from the
 	// catalog so the reader gets a sentence rather than an empty problem block.
-	if text, ok := localExplanation(messages, err); ok {
-		fmt.Fprintf(a.env.Stderr, "%s: %s\n", messages.T(i18n.KeyErrorTitle), text)
+	if text, ok := localExplanation(catalog, err); ok {
+		fmt.Fprintf(a.env.Stderr, "%s: %s\n", catalog.T(messages.MsgErrorTitle), text)
 
 		return code
 	}
@@ -43,29 +44,29 @@ func (a *App) reportError(messages *i18n.Messages, format output.Format, rendere
 
 // fail reports an error from a prepared session.
 func (a *App) fail(session *session, err error) int {
-	return a.reportError(session.messages, session.format, session.renderer, err)
+	return a.reportError(session.catalog, session.format, session.renderer, err)
 }
 
 // failWithFlags reports an error raised before a session exists.
 func (a *App) failWithFlags(flags globalFlags, err error) int {
-	messages := a.messagesFor(flags.language)
+	catalog := a.messagesFor(flags.language)
 
-	return a.reportError(messages, mustFormat(flags.output), render.New(messages), err)
+	return a.reportError(catalog, mustFormat(flags.output), render.New(catalog), err)
 }
 
 // localExplanation renders a usage or configuration failure in the resolved locale.
 //
 // The machine-safe English message is appended in parentheses because it names the exact flag
 // or file at fault, and translating an identifier would make it unsearchable.
-func localExplanation(messages *i18n.Messages, err error) (string, bool) {
+func localExplanation(catalog *messages.Catalog, err error) (string, bool) {
 	usage := &output.UsageError{}
 	configuration := &output.ConfigError{}
 
 	switch {
 	case errors.As(err, &usage):
-		return explain(messages, usage.Key, usage.Args, usage.Message), true
+		return explain(catalog, usage.Key, usage.Args, usage.Message), true
 	case errors.As(err, &configuration):
-		return explain(messages, configuration.Key, configuration.Args, configuration.Message), true
+		return explain(catalog, configuration.Key, configuration.Args, configuration.Message), true
 	default:
 		return "", false
 	}
@@ -73,11 +74,11 @@ func localExplanation(messages *i18n.Messages, err error) (string, bool) {
 
 // explain renders a catalog key with arguments, adding the English detail when the key is a
 // generic heading rather than the specific reason.
-func explain(messages *i18n.Messages, key string, args map[string]string, detail string) string {
+func explain(catalog *messages.Catalog, key string, args map[string]string, detail string) string {
 	if key == "" {
 		return detail
 	}
-	text := messages.Tf(i18n.Key(key), args)
+	text := catalog.Tf(i18n.MessageID(key), args)
 	if text == "" || text == key {
 		return detail
 	}
@@ -90,22 +91,22 @@ func explain(messages *i18n.Messages, key string, args map[string]string, detail
 
 // usageFailure reports a rejected command line.
 func (a *App) usageFailure(flags globalFlags, err error) int {
-	messages := a.messagesFor(flags.language)
+	catalog := a.messagesFor(flags.language)
 	usage := &output.UsageError{Message: err.Error(), Cause: err}
 
-	return a.reportError(messages, mustFormat(flags.output), render.New(messages), usage)
+	return a.reportError(catalog, mustFormat(flags.output), render.New(catalog), usage)
 }
 
 // missingArgument reports a required positional argument.
 func (a *App) missingArgument(flags globalFlags, name, argument string) int {
-	messages := a.messagesFor(flags.language)
+	catalog := a.messagesFor(flags.language)
 	usage := &output.UsageError{
 		Message: fmt.Sprintf("%s requires %s", name, argument),
-		Key:     string(i18n.KeyErrorUsage),
+		Key:     string(messages.MsgErrorUsage),
 		Args:    map[string]string{"command": name, "argument": argument},
 	}
 
-	return a.reportError(messages, mustFormat(flags.output), render.New(messages), usage)
+	return a.reportError(catalog, mustFormat(flags.output), render.New(catalog), usage)
 }
 
 // exitCodeForHealth maps a reported health state to an exit code.
@@ -127,7 +128,7 @@ func exitCodeForHealth(state generated.HealthState) int {
 // function rather than repeated per command.
 func (a *App) writeDocument(session *session, document any, human func()) int {
 	if session.format == output.FormatJSON {
-		if err := output.WriteJSON(a.env.Stdout, document); err != nil {
+		if err := i18n.WriteJSON(a.env.Stdout, document); err != nil {
 			return a.fail(session, err)
 		}
 

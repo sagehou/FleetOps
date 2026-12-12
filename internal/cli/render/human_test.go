@@ -10,25 +10,25 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/cli/apiclient"
-	"github.com/sagehou/FleetOps/internal/cli/i18n"
+	"github.com/sagehou/FleetOps/internal/cli/messages"
 	"github.com/sagehou/FleetOps/internal/cli/output"
 	"github.com/sagehou/FleetOps/internal/cli/render"
 )
 
 // newRenderer builds a renderer for one locale.
-func newRenderer(t *testing.T, locale i18n.Locale) *render.Renderer {
+func newRenderer(t *testing.T, locale string) *render.Renderer {
 	t.Helper()
 
-	messages, err := i18n.NewMessages(locale)
+	catalog, err := messages.For(locale)
 	if err != nil {
-		t.Fatalf("NewMessages(%s): %v", locale, err)
+		t.Fatalf("messages.For(%s): %v", locale, err)
 	}
 
-	return render.New(messages)
+	return render.New(catalog)
 }
 
 // renderHealth renders one report and returns the text.
-func renderHealth(t *testing.T, locale i18n.Locale, report generated.HealthReport) string {
+func renderHealth(t *testing.T, locale string, report generated.HealthReport) string {
 	t.Helper()
 
 	var buffer bytes.Buffer
@@ -46,8 +46,8 @@ func TestHealthLocalizesStateButKeepsTheMachineValue(t *testing.T) {
 		Version:   "v1.2.3",
 	}
 
-	english := renderHealth(t, i18n.LocaleENUS, report)
-	chinese := renderHealth(t, i18n.LocaleZHCN, report)
+	english := renderHealth(t, "en-US", report)
+	chinese := renderHealth(t, "zh-CN", report)
 
 	if !strings.Contains(english, "degraded (still serving)") {
 		t.Errorf("en-US output does not explain a degraded state: %s", english)
@@ -84,7 +84,7 @@ func TestHealthShowsComponentErrorCodeVerbatim(t *testing.T) {
 		},
 	}
 
-	rendered := renderHealth(t, i18n.LocaleZHCN, report)
+	rendered := renderHealth(t, "zh-CN", report)
 	if !strings.Contains(rendered, "audit_chain") {
 		t.Errorf("a component name must stay a machine identifier: %s", rendered)
 	}
@@ -111,7 +111,7 @@ func TestNodeListReportsPagination(t *testing.T) {
 	}
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).NodeList(&buffer, list)
+	newRenderer(t, "en-US").NodeList(&buffer, list)
 	rendered := buffer.String()
 
 	for _, want := range []string{"web-1", "active", "prod, eu", "cursor-2"} {
@@ -125,7 +125,7 @@ func TestNodeListEmptyResultSaysSo(t *testing.T) {
 	t.Parallel()
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).NodeList(&buffer, generated.NodeList{})
+	newRenderer(t, "en-US").NodeList(&buffer, generated.NodeList{})
 	if !strings.Contains(buffer.String(), "No nodes") {
 		t.Errorf("an empty page must explain itself: %s", buffer.String())
 	}
@@ -152,7 +152,7 @@ func TestCollectionPolicyPrintsContractValues(t *testing.T) {
 	}
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).CollectionPolicy(&buffer, policy)
+	newRenderer(t, "en-US").CollectionPolicy(&buffer, policy)
 	rendered := buffer.String()
 
 	// Whole-line assertions, because a substring check cannot see a label that is printed twice:
@@ -193,7 +193,7 @@ func TestMetricsRenderMissingAggregatesAsDash(t *testing.T) {
 	}
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).Metrics(&buffer, "11111111-1111-1111-1111-111111111111", []generated.MetricBatchItem{entry})
+	newRenderer(t, "en-US").Metrics(&buffer, "11111111-1111-1111-1111-111111111111", []generated.MetricBatchItem{entry})
 	rendered := buffer.String()
 
 	if !strings.Contains(rendered, "cpu.usage_percent") {
@@ -211,7 +211,7 @@ func TestMetricsEmptyListIsExplicit(t *testing.T) {
 	t.Parallel()
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).Metrics(&buffer, "node-1", nil)
+	newRenderer(t, "en-US").Metrics(&buffer, "node-1", nil)
 	if !strings.Contains(buffer.String(), "none") {
 		t.Errorf("an empty metric page must say none: %s", buffer.String())
 	}
@@ -231,8 +231,8 @@ func TestErrorRendersTheStableCodeAndRequestID(t *testing.T) {
 	}
 
 	var english, chinese bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).Error(&english, err)
-	newRenderer(t, i18n.LocaleZHCN).Error(&chinese, err)
+	newRenderer(t, "en-US").Error(&english, err)
+	newRenderer(t, "zh-CN").Error(&chinese, err)
 
 	for _, text := range []string{english.String(), chinese.String()} {
 		for _, want := range []string{"permission_denied", "req-9", "request_permission", "the account lacks nodes:read"} {
@@ -256,7 +256,7 @@ func TestErrorExplainsTransportFailure(t *testing.T) {
 	}
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).Error(&buffer, err)
+	newRenderer(t, "en-US").Error(&buffer, err)
 
 	if !strings.Contains(buffer.String(), "Could not reach the Control Plane") {
 		t.Errorf("a transport failure must be explained: %s", buffer.String())
@@ -269,7 +269,7 @@ func TestErrorNeverPrintsAnEmptyProblemBlock(t *testing.T) {
 	// A plain local error has no contract fields; the renderer must still produce a readable
 	// heading plus the fallback code rather than a block of empty labels.
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).Error(&buffer, errors.New("disk full"))
+	newRenderer(t, "en-US").Error(&buffer, errors.New("disk full"))
 
 	rendered := buffer.String()
 	if !strings.Contains(rendered, "internal_error") {
@@ -293,7 +293,7 @@ func TestErrorRendersInvalidParams(t *testing.T) {
 	}
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).Error(&buffer, err)
+	newRenderer(t, "en-US").Error(&buffer, err)
 	rendered := buffer.String()
 
 	if !strings.Contains(rendered, "limit") || !strings.Contains(rendered, "out_of_range") {
@@ -313,7 +313,7 @@ func TestErrorRendersRetryAfter(t *testing.T) {
 	}
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).Error(&buffer, err)
+	newRenderer(t, "en-US").Error(&buffer, err)
 	if !strings.Contains(buffer.String(), "30") {
 		t.Errorf("a retry delay must be visible: %s", buffer.String())
 	}
@@ -334,7 +334,7 @@ func TestErrorFromOutputHelperIsRendered(t *testing.T) {
 	}
 
 	var buffer bytes.Buffer
-	newRenderer(t, i18n.LocaleENUS).Error(&buffer, &apiclient.Error{
+	newRenderer(t, "en-US").Error(&buffer, &apiclient.Error{
 		Kind:   apiclient.KindAPI,
 		Code:   generated.ErrorCodeNotFound,
 		Status: 404,

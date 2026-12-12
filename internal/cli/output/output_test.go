@@ -10,6 +10,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/cli/apiclient"
 	"github.com/sagehou/FleetOps/internal/cli/output"
+	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
 func TestParseFormatAcceptsOnlyDeclaredValues(t *testing.T) {
@@ -28,6 +29,9 @@ func TestParseFormatAcceptsOnlyDeclaredValues(t *testing.T) {
 }
 
 // JSON output must be byte-stable for the same input, and must not HTML-escape.
+//
+// The writer lives in `internal/i18n` (Issue #57) rather than here, which is the point: machine
+// output has one implementation and it takes no locale.
 func TestWriteJSONIsByteStable(t *testing.T) {
 	t.Parallel()
 
@@ -83,7 +87,7 @@ func encode(t *testing.T, value any) []byte {
 	t.Helper()
 
 	var buffer bytes.Buffer
-	if err := output.WriteJSON(&buffer, value); err != nil {
+	if err := i18n.WriteJSON(&buffer, value); err != nil {
 		t.Fatalf("WriteJSON: %v", err)
 	}
 

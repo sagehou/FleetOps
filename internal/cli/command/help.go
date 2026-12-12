@@ -1,6 +1,7 @@
 package command
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
@@ -8,8 +9,10 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/cli/config"
-	"github.com/sagehou/FleetOps/internal/cli/i18n"
+	"github.com/sagehou/FleetOps/internal/cli/messages"
 	"github.com/sagehou/FleetOps/internal/cli/output"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
 // Version is the client version reported by `--version`.
@@ -25,7 +28,7 @@ type commandEntry struct {
 	// Usage is the command line, without the program name.
 	Usage string
 	// Key, when set, localizes the description through the catalog.
-	Key i18n.Key
+	Key i18n.MessageID
 	// Description is used when Key is empty, or when the catalog has no entry for Key.
 	Description string
 }
@@ -82,37 +85,37 @@ var environmentHelp = []struct {
 func (a *App) runHelp(args ...string) int {
 	language, formatValue := helpOptions(args)
 	if mustFormat(formatValue) == output.FormatJSON {
-		if err := output.WriteJSON(a.env.Stdout, machineHelp()); err != nil {
+		if err := i18n.WriteJSON(a.env.Stdout, machineHelp()); err != nil {
 			return output.ExitFailure
 		}
 
 		return output.ExitOK
 	}
 
-	messages := a.messagesFor(language)
+	catalog := a.messagesFor(language)
 	c := &console{writer: a.env.Stdout}
 
 	c.printf("%s %s\n\n", programName, Version)
-	c.printf("%s\n%s\n\n", messages.T(i18n.KeyAppShort), messages.T(i18n.KeyAppDescription))
+	c.printf("%s\n%s\n\n", catalog.T(messages.MsgAppShort), catalog.T(messages.MsgAppDescription))
 
-	c.printf("%s:\n  %s [global flags] <command>\n\n", messages.T(i18n.KeyHelpUsage), programName)
-	c.printf("%s:\n", messages.T(i18n.KeyHelpCommands))
+	c.printf("%s:\n  %s [global flags] <command>\n\n", catalog.T(messages.MsgHelpUsage), programName)
+	c.printf("%s:\n", catalog.T(messages.MsgHelpCommands))
 	for _, entry := range commandTable {
 		description := entry.Description
 		if entry.Key != "" {
-			description = messages.T(entry.Key)
+			description = catalog.T(entry.Key)
 		}
 		c.printf("  %-48s %s\n", entry.Usage, description)
 	}
 	c.printf("\n")
 
-	c.printf("%s:\n", messages.T(i18n.KeyHelpGlobalFlags))
+	c.printf("%s:\n", catalog.T(messages.MsgHelpGlobalFlags))
 	for _, item := range globalFlagHelp {
 		c.printf("  %-22s %s\n", item.flag, item.help)
 	}
 	c.printf("\n")
 
-	c.printf("%s:\n", messages.T(i18n.KeyHelpExamples))
+	c.printf("%s:\n", catalog.T(messages.MsgHelpExamples))
 	for _, example := range []string{
 		"printf '%s' \"$TOKEN\" | fleetopsctl login --server https://fleetops.example.com",
 		"fleetopsctl health",
@@ -124,7 +127,7 @@ func (a *App) runHelp(args ...string) int {
 	}
 	c.printf("\n")
 
-	c.printf("%s:\n", messages.T(i18n.KeyHelpEnvironment))
+	c.printf("%s:\n", catalog.T(messages.MsgHelpEnvironment))
 	for _, item := range environmentHelp {
 		c.printf("  %-22s %s\n", item.name, item.help)
 	}
@@ -181,7 +184,7 @@ func (a *App) runVersion() int {
 
 // mustJSON encodes a build document that cannot fail to encode.
 func mustJSON(value any) []byte {
-	data, err := output.MarshalJSON(value)
+	data, err := json.Marshal(value)
 	if err != nil {
 		return []byte(`{"error":"build information is not encodable"}`)
 	}
@@ -232,10 +235,8 @@ func machineHelp() helpDocument {
 
 // localeNames lists the supported locales in a stable order.
 func localeNames() []string {
-	names := make([]string, 0, len(i18n.Supported()))
-	for _, locale := range i18n.Supported() {
-		names = append(names, string(locale))
-	}
+	names := make([]string, 0, len(domain.SupportedLocales))
+	names = append(names, domain.SupportedLocales...)
 	sort.Strings(names)
 
 	return names

@@ -23,21 +23,21 @@ import (
 	"unicode/utf8"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
-	"github.com/sagehou/FleetOps/internal/cli/i18n"
+	"github.com/sagehou/FleetOps/internal/cli/messages"
 	"github.com/sagehou/FleetOps/internal/cli/output"
 )
 
 // Renderer writes localized human output for one locale.
 type Renderer struct {
-	messages *i18n.Messages
+	catalog *messages.Catalog
 }
 
 // New builds a renderer for a locale.
-func New(messages *i18n.Messages) *Renderer { return &Renderer{messages: messages} }
+func New(catalog *messages.Catalog) *Renderer { return &Renderer{catalog: catalog} }
 
-// Messages exposes the catalog, so callers render the few strings that live outside this package
-// (help, status) without a second catalog instance.
-func (r *Renderer) Messages() *i18n.Messages { return r.messages }
+// Catalog exposes the message catalog, so callers render the few strings that live outside this
+// package (help, status) without a second catalog instance.
+func (r *Renderer) Catalog() *messages.Catalog { return r.catalog }
 
 // block buffers label/value pairs so the label column can be aligned in one pass.
 //
@@ -106,13 +106,13 @@ func heading(w io.Writer, text string) {
 // The state word is localized and the machine state is shown next to it, so the reader can still
 // see exactly what the server said.
 func (r *Renderer) Health(w io.Writer, report generated.HealthReport) {
-	heading(w, r.messages.T(i18n.KeyHealthState))
+	heading(w, r.catalog.T(messages.MsgHealthState))
 	b := newBlock()
-	b.add(r.messages.T(i18n.KeyHealthState), fmt.Sprintf("%s (%s)", r.healthState(report.State), report.State))
-	b.add(r.messages.T(i18n.KeyHealthCheckedAt), formatTime(report.CheckedAt))
-	b.add(r.messages.T(i18n.KeyHealthVersion), report.Version)
+	b.add(r.catalog.T(messages.MsgHealthState), fmt.Sprintf("%s (%s)", r.healthState(report.State), report.State))
+	b.add(r.catalog.T(messages.MsgHealthCheckedAt), formatTime(report.CheckedAt))
+	b.add(r.catalog.T(messages.MsgHealthVersion), report.Version)
 	if report.APIVersion != nil {
-		b.add(r.messages.T(i18n.KeyHealthAPIVersion), *report.APIVersion)
+		b.add(r.catalog.T(messages.MsgHealthAPIVersion), *report.APIVersion)
 	}
 	b.flush(w)
 
@@ -133,12 +133,12 @@ func (r *Renderer) Health(w io.Writer, report generated.HealthReport) {
 		}
 		if !printed {
 			fmt.Fprintln(w)
-			heading(w, r.messages.T(i18n.KeyHealthComponents))
+			heading(w, r.catalog.T(messages.MsgHealthComponents))
 			printed = true
 		}
 		value := fmt.Sprintf("%s (%s)", r.healthState(component.health.State), component.health.State)
 		if component.health.LastErrorCode != nil && *component.health.LastErrorCode != "" {
-			value += fmt.Sprintf(", %s: %s", r.messages.T(i18n.KeyHealthErrorCode), *component.health.LastErrorCode)
+			value += fmt.Sprintf(", %s: %s", r.catalog.T(messages.MsgHealthErrorCode), *component.health.LastErrorCode)
 		}
 		// The component name is a machine identifier, so it is printed unchanged.
 		componentBlock.add(component.name, value)
@@ -151,11 +151,11 @@ func (r *Renderer) Health(w io.Writer, report generated.HealthReport) {
 func (r *Renderer) healthState(state generated.HealthState) string {
 	switch state {
 	case generated.HealthStateOk:
-		return r.messages.T(i18n.KeyHealthStateOK)
+		return r.catalog.T(messages.MsgHealthStateOK)
 	case generated.HealthStateDegraded:
-		return r.messages.T(i18n.KeyHealthStateDegrad)
+		return r.catalog.T(messages.MsgHealthStateDegrad)
 	case generated.HealthStateUnavailable:
-		return r.messages.T(i18n.KeyHealthStateUnavai)
+		return r.catalog.T(messages.MsgHealthStateUnavai)
 	default:
 		return string(state)
 	}
@@ -165,17 +165,17 @@ func (r *Renderer) healthState(state generated.HealthState) string {
 func (r *Renderer) NodeStatus(status generated.NodeStatus) string {
 	switch status {
 	case generated.NodeStatusPending:
-		return r.messages.T(i18n.KeyStatusPending)
+		return r.catalog.T(messages.MsgStatusPending)
 	case generated.NodeStatusActive:
-		return r.messages.T(i18n.KeyStatusActive)
+		return r.catalog.T(messages.MsgStatusActive)
 	case generated.NodeStatusDegraded:
-		return r.messages.T(i18n.KeyStatusDegraded)
+		return r.catalog.T(messages.MsgStatusDegraded)
 	case generated.NodeStatusUnreachable:
-		return r.messages.T(i18n.KeyStatusUnreachable)
+		return r.catalog.T(messages.MsgStatusUnreachable)
 	case generated.NodeStatusDisabled:
-		return r.messages.T(i18n.KeyStatusDisabled)
+		return r.catalog.T(messages.MsgStatusDisabled)
 	case generated.NodeStatusRetired:
-		return r.messages.T(i18n.KeyStatusRetired)
+		return r.catalog.T(messages.MsgStatusRetired)
 	default:
 		return string(status)
 	}
@@ -184,7 +184,7 @@ func (r *Renderer) NodeStatus(status generated.NodeStatus) string {
 // NodeList renders one page of nodes.
 func (r *Renderer) NodeList(w io.Writer, list generated.NodeList) {
 	if len(list.Items) == 0 {
-		fmt.Fprintln(w, r.messages.T(i18n.KeyNodesEmpty))
+		fmt.Fprintln(w, r.catalog.T(messages.MsgNodesEmpty))
 	}
 
 	for index, node := range list.Items {
@@ -196,39 +196,39 @@ func (r *Renderer) NodeList(w io.Writer, list generated.NodeList) {
 
 	fmt.Fprintln(w)
 	summary := newBlock()
-	summary.add("", r.messages.Tf(i18n.KeyNodesCount, map[string]string{
+	summary.add("", r.catalog.Tf(messages.MsgNodesCount, map[string]string{
 		"count": strconv.Itoa(len(list.Items)),
 	}))
-	summary.add(r.messages.T(i18n.KeyLabelPage), r.pageDescription(list.PageInfo))
+	summary.add(r.catalog.T(messages.MsgLabelPage), r.pageDescription(list.PageInfo))
 	summary.flush(w)
 }
 
 // Node renders one node as a label/value block.
 func (r *Renderer) Node(w io.Writer, node generated.Node) {
 	b := newBlock()
-	b.add(r.messages.T(i18n.KeyLabelID), string(node.ID))
-	b.add(r.messages.T(i18n.KeyLabelName), node.DisplayName)
-	b.add(r.messages.T(i18n.KeyLabelStatus), fmt.Sprintf("%s (%s)", r.NodeStatus(node.Status), node.Status))
+	b.add(r.catalog.T(messages.MsgLabelID), string(node.ID))
+	b.add(r.catalog.T(messages.MsgLabelName), node.DisplayName)
+	b.add(r.catalog.T(messages.MsgLabelStatus), fmt.Sprintf("%s (%s)", r.NodeStatus(node.Status), node.Status))
 	if node.Hostname != nil && *node.Hostname != "" {
-		b.add(r.messages.T(i18n.KeyLabelHostname), *node.Hostname)
+		b.add(r.catalog.T(messages.MsgLabelHostname), *node.Hostname)
 	}
 	if node.NodeGroupID != nil && *node.NodeGroupID != "" {
-		b.add(r.messages.T(i18n.KeyLabelGroup), string(*node.NodeGroupID))
+		b.add(r.catalog.T(messages.MsgLabelGroup), string(*node.NodeGroupID))
 	}
-	b.add(r.messages.T(i18n.KeyLabelAgent), r.yesNo(node.AgentRegistered))
+	b.add(r.catalog.T(messages.MsgLabelAgent), r.yesNo(node.AgentRegistered))
 	if node.Platform != nil {
 		if summary := platformSummary(node.Platform); summary != "" {
-			b.add(r.messages.T(i18n.KeyLabelPlatform), summary)
+			b.add(r.catalog.T(messages.MsgLabelPlatform), summary)
 		}
 	}
 	if len(node.Tags) > 0 {
-		b.add(r.messages.T(i18n.KeyLabelTags), strings.Join(node.Tags, ", "))
+		b.add(r.catalog.T(messages.MsgLabelTags), strings.Join(node.Tags, ", "))
 	}
 	if node.LastHeartbeatAt != nil {
-		b.add(r.messages.T(i18n.KeyLabelHeartbeat), formatTime(*node.LastHeartbeatAt))
+		b.add(r.catalog.T(messages.MsgLabelHeartbeat), formatTime(*node.LastHeartbeatAt))
 	}
-	b.add(r.messages.T(i18n.KeyLabelCreated), formatTime(node.CreatedAt))
-	b.add(r.messages.T(i18n.KeyLabelUpdated), formatTime(node.UpdatedAt))
+	b.add(r.catalog.T(messages.MsgLabelCreated), formatTime(node.CreatedAt))
+	b.add(r.catalog.T(messages.MsgLabelUpdated), formatTime(node.UpdatedAt))
 	b.flush(w)
 }
 
@@ -251,29 +251,29 @@ func platformSummary(platform *generated.PlatformInfo) string {
 func (r *Renderer) CollectionPolicy(w io.Writer, policy generated.EffectiveCollectionPolicy) {
 	b := newBlock()
 	// The scope is a contract enum, printed unchanged so it can be compared with the API.
-	b.add(r.messages.T(i18n.KeyPolicyResolvedFrom), string(policy.ResolvedFrom))
+	b.add(r.catalog.T(messages.MsgPolicyResolvedFrom), string(policy.ResolvedFrom))
 	if policy.PolicyID != nil && *policy.PolicyID != "" {
-		b.add(r.messages.T(i18n.KeyLabelPolicy), *policy.PolicyID)
+		b.add(r.catalog.T(messages.MsgLabelPolicy), *policy.PolicyID)
 	}
-	b.add(r.messages.T(i18n.KeyLabelRevision), strconv.FormatInt(policy.Revision, 10))
-	b.add(r.messages.T(i18n.KeyPolicyCategories), categories(policy.Categories))
+	b.add(r.catalog.T(messages.MsgLabelRevision), strconv.FormatInt(policy.Revision, 10))
+	b.add(r.catalog.T(messages.MsgPolicyCategories), categories(policy.Categories))
 	// The label is passed once, as the row label: the body is a value fragment, so the rendered
 	// line reads `Sampling: normal 60s, ...` rather than repeating the label.
-	b.add(r.messages.T(i18n.KeyPolicySampling), r.messages.Tf(i18n.KeyPolicySecondsBody, map[string]string{
+	b.add(r.catalog.T(messages.MsgPolicySampling), r.catalog.Tf(messages.MsgPolicySecondsBody, map[string]string{
 		"normal":  strconv.FormatInt(policy.Sampling.NormalSeconds, 10),
 		"anomaly": strconv.FormatInt(policy.Sampling.AnomalySeconds, 10),
 		"severe":  strconv.FormatInt(policy.Sampling.SevereAnomalySeconds, 10),
 	}))
-	b.add(r.messages.T(i18n.KeyPolicyUpload), r.messages.Tf(i18n.KeyPolicySecondsBody, map[string]string{
+	b.add(r.catalog.T(messages.MsgPolicyUpload), r.catalog.Tf(messages.MsgPolicySecondsBody, map[string]string{
 		"normal":  strconv.FormatInt(policy.Upload.NormalSeconds, 10),
 		"anomaly": strconv.FormatInt(policy.Upload.AnomalySeconds, 10),
 		"severe":  strconv.FormatInt(policy.Upload.SevereAnomalyInitialSeconds, 10),
 	}))
 	if policy.CurrentTier != nil {
-		b.add(r.messages.T(i18n.KeyPolicyTier), string(*policy.CurrentTier))
+		b.add(r.catalog.T(messages.MsgPolicyTier), string(*policy.CurrentTier))
 	}
 	if policy.Upload.CriticalEventsImmediate != nil && *policy.Upload.CriticalEventsImmediate {
-		b.add("", r.messages.T(i18n.KeyPolicyCriticalImm))
+		b.add("", r.catalog.T(messages.MsgPolicyCriticalImm))
 	}
 	b.flush(w)
 }
@@ -284,15 +284,15 @@ func (r *Renderer) CollectionPolicy(w io.Writer, policy generated.EffectiveColle
 // returns. Series keys, units and state labels are machine identifiers and are printed unchanged.
 func (r *Renderer) Metrics(w io.Writer, nodeID string, entries []generated.MetricBatchItem) {
 	header := newBlock()
-	header.add(r.messages.T(i18n.KeyLabelID), nodeID)
-	header.add("", r.messages.Tf(i18n.KeyNodesCount, map[string]string{
+	header.add(r.catalog.T(messages.MsgLabelID), nodeID)
+	header.add("", r.catalog.Tf(messages.MsgNodesCount, map[string]string{
 		"count": strconv.Itoa(len(entries)),
 	}))
 	header.flush(w)
 	fmt.Fprintln(w)
 
 	if len(entries) == 0 {
-		fmt.Fprintln(w, r.messages.T(i18n.KeyValueNone))
+		fmt.Fprintln(w, r.catalog.T(messages.MsgValueNone))
 
 		return
 	}
@@ -338,23 +338,23 @@ func categories(values []generated.MetricCategory) string {
 // pageDescription renders pagination state without exposing the cursor as the only clue.
 func (r *Renderer) pageDescription(page generated.PageInfo) string {
 	if !page.HasMore {
-		return r.messages.T(i18n.KeyValueLastPage)
+		return r.catalog.T(messages.MsgValueLastPage)
 	}
 	cursor := ""
 	if page.NextCursor != nil {
 		cursor = string(*page.NextCursor)
 	}
 
-	return r.messages.Tf(i18n.KeyValueMorePages, map[string]string{"cursor": cursor})
+	return r.catalog.Tf(messages.MsgValueMorePages, map[string]string{"cursor": cursor})
 }
 
 // yesNo localizes a boolean.
 func (r *Renderer) yesNo(value bool) string {
 	if value {
-		return r.messages.T(i18n.KeyValueYes)
+		return r.catalog.T(messages.MsgValueYes)
 	}
 
-	return r.messages.T(i18n.KeyValueNo)
+	return r.catalog.T(messages.MsgValueNo)
 }
 
 // Error renders a failure for a human reader.
@@ -365,25 +365,25 @@ func (r *Renderer) yesNo(value bool) string {
 // would invent wording the API never promised.
 func (r *Renderer) Error(w io.Writer, err error) {
 	problem := output.ProblemFor(err)
-	heading(w, r.messages.T(i18n.KeyErrorTitle))
+	heading(w, r.catalog.T(messages.MsgErrorTitle))
 	b := newBlock()
-	b.add(r.messages.T(i18n.KeyErrorCode), string(problem.Code))
+	b.add(r.catalog.T(messages.MsgErrorCode), string(problem.Code))
 	if problem.Detail != "" {
-		b.add(r.messages.T(i18n.KeyErrorDetail), problem.Detail)
+		b.add(r.catalog.T(messages.MsgErrorDetail), problem.Detail)
 	}
 	if problem.RequestID != "" {
-		b.add(r.messages.T(i18n.KeyErrorRequestID), problem.RequestID)
+		b.add(r.catalog.T(messages.MsgErrorRequestID), problem.RequestID)
 	}
 	if problem.Recovery != "" {
-		b.add(r.messages.T(i18n.KeyErrorRecovery), problem.Recovery)
+		b.add(r.catalog.T(messages.MsgErrorRecovery), problem.Recovery)
 	}
 	if problem.RetryAfterSeconds > 0 {
-		b.add("", r.messages.Tf(i18n.KeyErrorRetryAfter, map[string]string{
+		b.add("", r.catalog.Tf(messages.MsgErrorRetryAfter, map[string]string{
 			"seconds": strconv.FormatInt(problem.RetryAfterSeconds, 10),
 		}))
 	}
 	for _, param := range problem.InvalidParams {
-		b.add("", r.messages.Tf(i18n.KeyErrorInvalidParam, map[string]string{
+		b.add("", r.catalog.Tf(messages.MsgErrorInvalidParam, map[string]string{
 			"field": param.Name,
 			"code":  param.Code,
 		}))
@@ -398,16 +398,16 @@ func (r *Renderer) Error(w io.Writer, err error) {
 // entry for it. A missing entry must never turn into a fabricated explanation.
 func (r *Renderer) explanation(code generated.ErrorCode, transport bool) string {
 	if transport {
-		return r.messages.T(i18n.KeyErrorTransport)
+		return r.catalog.T(messages.MsgErrorTransport)
 	}
 
 	switch code {
 	case generated.ErrorCodeUnauthenticated:
-		return r.messages.T(i18n.KeyErrorUnauthenticated)
+		return r.catalog.T(messages.MsgErrorUnauthenticated)
 	case generated.ErrorCodePermissionDenied:
-		return r.messages.T(i18n.KeyErrorPermission)
+		return r.catalog.T(messages.MsgErrorPermission)
 	case generated.ErrorCodeNotFound:
-		return r.messages.T(i18n.KeyErrorNotFound)
+		return r.catalog.T(messages.MsgErrorNotFound)
 	default:
 		return ""
 	}
