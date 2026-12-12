@@ -100,7 +100,12 @@ export function SetupPage({ onDone }: SetupPageProps) {
       <p>{t('auth.setup.intro')}</p>
       {error === null ? null : <ErrorMessage code={error} onDismiss={() => setError(null)} />}
       {step === 'credentials' ? (
-        <form className="auth-form" onSubmit={begin}>
+        <form
+          className="auth-form"
+          onSubmit={(event) => {
+            void begin(event)
+          }}
+        >
           <label className="auth-field">
             <span>{t('auth.setup.token')}</span>
             <input
@@ -155,7 +160,12 @@ export function SetupPage({ onDone }: SetupPageProps) {
         </form>
       ) : null}
       {step === 'totp' ? (
-        <form className="auth-form" onSubmit={confirm}>
+        <form
+          className="auth-form"
+          onSubmit={(event) => {
+            void confirm(event)
+          }}
+        >
           <h2>{t('auth.setup.totpTitle')}</h2>
           <p>{t('auth.setup.totpHint')}</p>
           <p className="auth-field">
@@ -268,7 +278,12 @@ export function LoginPage({ onPending }: LoginPageProps) {
         {t('auth.login.title')}
       </h1>
       {error === null ? null : <ErrorMessage code={error} onDismiss={() => setError(null)} />}
-      <form className="auth-form" onSubmit={submit}>
+      <form
+        className="auth-form"
+        onSubmit={(event) => {
+          void submit(event)
+        }}
+      >
         <label className="auth-field">
           <span>{t('auth.login.username')}</span>
           <input
@@ -380,7 +395,12 @@ export function MfaPage({ pending, onSession, onCancel }: MfaPageProps) {
         {t('auth.mfa.title')}
       </h1>
       {error === null ? null : <ErrorMessage code={error} onDismiss={() => setError(null)} />}
-      <form className="auth-form" onSubmit={submit}>
+      <form
+        className="auth-form"
+        onSubmit={(event) => {
+          void submit(event)
+        }}
+      >
         {enrolling ? (
           <>
             <p>{t('auth.mfa.enrollHint')}</p>

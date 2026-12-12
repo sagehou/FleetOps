@@ -36,7 +36,7 @@ func problem(w http.ResponseWriter, r *http.Request, err error) {
 		Detail:    &detail,
 		Instance:  pointer(r.URL.Path),
 		Code:      generated.ErrorCode(authErr.Code),
-		RequestID: requestID(r),
+		RequestID: generated.RequestID(requestID(r)),
 		Retryable: &retryable,
 	}
 	if authErr.Field != "" {

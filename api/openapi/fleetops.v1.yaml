@@ -203,6 +203,8 @@ paths:
             schema:
               $ref: './components/auth.yaml#/schemas/LoginRequest'
       responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '200':
           description: Challenge for the second factor (or for first-time enrollment).
           headers:
@@ -331,6 +333,8 @@ paths:
       parameters:
         - $ref: './components/auth.yaml#/parameters/CsrfToken'
       responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '204':
           description: Session revoked. The cookie is cleared.
         '401':
@@ -417,6 +421,8 @@ paths:
             format: uuid
         - $ref: './components/auth.yaml#/parameters/CsrfToken'
       responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '204':
           description: Session revoked. The next request with its cookie is unauthenticated.
         '401':
@@ -500,6 +506,8 @@ paths:
       parameters:
         - $ref: './components/auth.yaml#/parameters/CsrfToken'
       responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '200':
           description: New recovery codes, shown once.
           content:
@@ -560,6 +568,8 @@ paths:
             schema:
               $ref: './components/auth.yaml#/schemas/OidcAuthorizeRequest'
       responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '200':
           description: Authorization URL to navigate to.
           headers:
@@ -662,6 +672,8 @@ paths:
             format: uuid
         - $ref: './components/auth.yaml#/parameters/CsrfToken'
       responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '204':
           description: Identity unlinked.
         '401':
@@ -946,6 +958,8 @@ paths:
             format: uuid
         - $ref: './components/auth.yaml#/parameters/CsrfToken'
       responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '204':
           description: Provider removed.
         '401':
@@ -978,6 +992,8 @@ paths:
             format: uuid
         - $ref: './components/auth.yaml#/parameters/CsrfToken'
       responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '200':
           description: Test result.
           content:

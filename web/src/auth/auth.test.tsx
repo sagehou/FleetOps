@@ -54,14 +54,17 @@ type Handler = (init: RequestInit) => Response
 function installFetch(routes: Record<string, Handler>): void {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input), 'http://localhost')
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input instanceof URL ? input.href : input,
+        'http://localhost',
+      )
       const method = init?.method ?? 'GET'
       const handler = routes[`${method} ${url.pathname}`]
       if (handler === undefined) {
-        return problem('not_found', 404)
+        return Promise.resolve(problem('not_found', 404))
       }
-      return handler(init ?? {})
+      return Promise.resolve(handler(init ?? {}))
     }),
   )
 }

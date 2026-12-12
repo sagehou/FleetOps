@@ -96,11 +96,15 @@ export interface AuthAppProps {
 /** The authentication shell. It is mounted inside the LocaleProvider by `App` or `AuthRoute`. */
 export function AuthApp({ mode = 'auto', onAuthenticated, onSetupComplete }: AuthAppProps = {}) {
   const t = useTranslation()
-  const [view, setView] = useState<AuthView>(
-    mode === 'setup' ? 'setup' : mode === 'login' ? 'login' : 'loading',
-  )
   const [session, setSession] = useState<AuthSession | null>(null)
-  const [pending, setPending] = useState<PendingMfa | null>(null)
+  const [pending, setPending] = useState<PendingMfa | null>(() =>
+    mode === 'login' ? (readFragmentPending() ?? readStoredPending()) : null,
+  )
+  const [view, setView] = useState<AuthView>(() => {
+    if (mode === 'setup') return 'setup'
+    if (mode === 'login') return pending === null ? 'login' : 'mfa'
+    return 'loading'
+  })
 
   useEffect(() => {
     if (mode !== 'auto') return
@@ -165,19 +169,10 @@ export function AuthApp({ mode = 'auto', onAuthenticated, onSetupComplete }: Aut
   }, [])
 
   useEffect(() => {
-    if (mode === 'setup') {
-      setView('setup')
-      return
-    }
     if (mode !== 'login') return
-    const stored = readFragmentPending() ?? readStoredPending()
-    if (stored !== null) {
-      handlePending(stored)
-      return
-    }
+    if (pending !== null) storePending(pending)
     replacePath('/login')
-    setView('login')
-  }, [handlePending, mode])
+  }, [mode, pending])
 
   const handleSession = useCallback(
     (next: AuthSession) => {

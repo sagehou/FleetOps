@@ -121,8 +121,8 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 	if err != nil {
 		return app.LoginResult{}, app.NewAuthError(app.AuthCodeValidationFailed, "the request origin is not valid")
 	}
-	keys := rateKeys(input.Username, input.SourceIP)
-	if allowed, wait := s.allowRate(keys...); !allowed {
+	accountKey, addressKey := rateKeys(input.Username, input.SourceIP)
+	if allowed, wait := s.allowRate(accountKey, addressKey); !allowed {
 		return app.LoginResult{}, &app.AuthError{
 			Code: app.AuthCodeRateLimited, Status: 429,
 			Detail: "too many failed attempts", RetryAfter: wait,
@@ -130,7 +130,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 	}
 	username := domain.CanonicalUsername(input.Username)
 	if username == "" || input.Password == "" {
-		s.failRate(keys...)
+		s.failRate(accountKey, addressKey)
 		return app.LoginResult{}, unauthenticated()
 	}
 
@@ -158,7 +158,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 			if err := s.auditLoginFailure(ctx, username, input, "unknown_account"); err != nil {
 				return app.LoginResult{}, mapStoreError(err)
 			}
-			s.failRate(keys...)
+			s.failRate(accountKey, addressKey)
 			return app.LoginResult{}, unauthenticated()
 		}
 		return app.LoginResult{}, mapStoreError(readErr)
@@ -176,7 +176,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 		if err := s.auditLoginFailure(ctx, username, input, reason); err != nil {
 			return app.LoginResult{}, mapStoreError(err)
 		}
-		s.failRate(keys...)
+		s.failRate(accountKey, addressKey)
 		return app.LoginResult{}, unauthenticated()
 	}
 
@@ -256,7 +256,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 	if err != nil {
 		return app.LoginResult{}, mapStoreError(err)
 	}
-	s.succeedRate(keys...)
+	s.succeedRate(accountKey, addressKey)
 	return result, nil
 }
 
@@ -578,8 +578,8 @@ func (s *Service) Logout(ctx context.Context, actx app.AuthContext) error {
 // As with Login, the current-credential check and the new hash run outside the write transaction;
 // the transaction only re-checks the account and commits the credential, revocation and session.
 func (s *Service) ChangePassword(ctx context.Context, actx app.AuthContext, current, replacement string) (app.SessionResult, error) {
-	keys := rateKeys(actx.User.Username, "")
-	if allowed, wait := s.allowRate(keys...); !allowed {
+	accountKey, addressKey := rateKeys(actx.User.Username, "")
+	if allowed, wait := s.allowRate(accountKey, addressKey); !allowed {
 		return app.SessionResult{}, &app.AuthError{
 			Code: app.AuthCodeRateLimited, Status: 429,
 			Detail: "too many failed attempts", RetryAfter: wait,
@@ -609,7 +609,7 @@ func (s *Service) ChangePassword(ctx context.Context, actx app.AuthContext, curr
 		}); err != nil {
 			return app.SessionResult{}, mapStoreError(err)
 		}
-		s.failRate(keys...)
+		s.failRate(accountKey, addressKey)
 		return app.SessionResult{}, app.NewAuthError(app.AuthCodeUnauthenticated, "the current credential is not valid")
 	}
 	replacementHash, err := s.hasher.Hash(replacement)
@@ -650,7 +650,7 @@ func (s *Service) ChangePassword(ctx context.Context, actx app.AuthContext, curr
 	if err != nil {
 		return app.SessionResult{}, mapStoreError(err)
 	}
-	s.succeedRate(keys...)
+	s.succeedRate(accountKey, addressKey)
 	return result, nil
 }
 

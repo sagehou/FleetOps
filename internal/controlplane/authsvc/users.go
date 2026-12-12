@@ -10,6 +10,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/auth"
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
@@ -228,7 +229,7 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 		}
 	}
 	if patch.Status != nil {
-		if _, err := domain.ParseUserStatus(string(*patch.Status)); err != nil {
+		if _, err := contract.ParseUserStatus(string(*patch.Status)); err != nil {
 			return domain.User{}, fieldError("status", err)
 		}
 		if target.Role == domain.RoleOwner && *patch.Status != domain.UserStatusActive {
