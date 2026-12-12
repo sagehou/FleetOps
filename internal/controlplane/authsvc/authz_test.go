@@ -13,10 +13,10 @@ func TestRoleAuthorizationNegatives(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
 
-	_, operator, _ := createUser(t, service, clock, ownerCtx, "operator", domain.RoleOperator)
+	_, operator := createUser(t, service, clock, ownerCtx, "operator", domain.RoleOperator)
 	operatorCtx := contextFor(operator)
 	if _, err := service.CreateUser(ctx, operatorCtx, app.UserCreateInput{
 		Username: "forbidden", DisplayName: "Forbidden", Role: domain.RoleViewer,
@@ -27,7 +27,7 @@ func TestRoleAuthorizationNegatives(t *testing.T) {
 		t.Errorf("operator ListUsers was not denied: %v", err)
 	}
 
-	_, admin, _ := createUser(t, service, clock, ownerCtx, "administrator", domain.RoleAdmin)
+	_, admin := createUser(t, service, clock, ownerCtx, "administrator", domain.RoleAdmin)
 	adminCtx := contextFor(admin)
 	if _, err := service.CreateUser(ctx, adminCtx, app.UserCreateInput{
 		Username: "second-owner", DisplayName: "Second Owner", Role: domain.RoleOwner,
@@ -41,13 +41,13 @@ func TestRoleAuthorizationNegatives(t *testing.T) {
 	if _, err := service.UpdateUser(ctx, adminCtx, owner.User.ID, app.UserPatchInput{Role: &role}); authErrorCode(t, err) != app.AuthCodePermissionDenied {
 		t.Errorf("admin was allowed to change an owner: %v", err)
 	}
-	_, secondAdmin, _ := createUser(t, service, clock, ownerCtx, "admin-two", domain.RoleAdmin)
+	_, secondAdmin := createUser(t, service, clock, ownerCtx, "admin-two", domain.RoleAdmin)
 	secondDisabled := domain.UserStatusDisabled
 	if _, err := service.UpdateUser(ctx, adminCtx, secondAdmin.User.ID, app.UserPatchInput{Status: &secondDisabled}); authErrorCode(t, err) != app.AuthCodePermissionDenied {
 		t.Errorf("an admin was allowed to change another administrator: %v", err)
 	}
 
-	_, viewer, _ := createUser(t, service, clock, ownerCtx, "observer", domain.RoleViewer)
+	_, viewer := createUser(t, service, clock, ownerCtx, "observer", domain.RoleViewer)
 	if _, err := service.ListUsers(ctx, contextFor(viewer), app.PageRequest{}); authErrorCode(t, err) != app.AuthCodePermissionDenied {
 		t.Errorf("viewer ListUsers was not denied: %v", err)
 	}
@@ -69,9 +69,9 @@ func TestAdminResetUserCredentials(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
-	created, operator, _ := createUser(t, service, clock, ownerCtx, "operator", domain.RoleOperator)
+	created, operator := createUser(t, service, clock, ownerCtx, "operator", domain.RoleOperator)
 
 	result, err := service.ResetUserCredentials(ctx, ownerCtx, created.User.ID, "new-temporary-credential", "operator lost the factor")
 	if err != nil {
@@ -95,7 +95,7 @@ func TestCreateUserRules(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
 
 	created, err := service.CreateUser(ctx, ownerCtx, app.UserCreateInput{
@@ -123,7 +123,7 @@ func TestCreateUserIdempotency(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
 	bodyHash := strings.Repeat("a", 64)
 	input := app.UserCreateInput{
@@ -154,7 +154,7 @@ func TestListUsersPagination(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
 	for _, username := range []string{"alpha", "bravo", "charlie"} {
 		createUser(t, service, clock, ownerCtx, username, domain.RoleViewer)

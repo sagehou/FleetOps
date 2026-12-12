@@ -89,7 +89,7 @@ func ValidateProviderURL(raw string, allowInsecureHTTP bool) error {
 	if err != nil {
 		return errors.New("provider URL is not a valid URL")
 	}
-	if parsed.Scheme != "https" && !(allowInsecureHTTP && parsed.Scheme == "http") {
+	if parsed.Scheme != "https" && (!allowInsecureHTTP || parsed.Scheme != "http") {
 		return errors.New("provider URL must use https")
 	}
 	if parsed.Host == "" {

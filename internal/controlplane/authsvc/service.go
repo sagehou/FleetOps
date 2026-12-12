@@ -335,7 +335,7 @@ func (s *Service) appendAudit(
 	action string,
 	outcome domain.AuditOutcome,
 	transport domain.TransportKind,
-	sourceIP, userAgent, requestID string,
+	sourceIP, userAgent string,
 	detail map[string]any,
 ) error {
 	now := s.now()
@@ -359,7 +359,6 @@ func (s *Service) appendAudit(
 		Outcome:     outcome,
 		Actor:       actor,
 		Target:      target,
-		RequestID:   requestID,
 		Transport:   transport,
 		SourceIP:    sourceIP,
 		UserAgent:   truncate(userAgent, 256),

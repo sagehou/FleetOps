@@ -227,8 +227,8 @@ func TestUpgradeFromBaseSchemaOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}
-	if len(result.Applied) != 1 || result.Applied[0] != 2 {
-		t.Fatalf("applied = %v, want exactly version 2", result.Applied)
+	if len(result.Applied) != 2 || result.Applied[0] != 2 || result.Applied[1] != 3 {
+		t.Fatalf("applied = %v, want versions 2 and 3", result.Applied)
 	}
 	if result.From != 1 {
 		t.Errorf("from version = %d, want 1", result.From)
@@ -524,8 +524,8 @@ func TestMigrationIsPreemptedByAnotherWriter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrate after the lock was released: %v", err)
 	}
-	if len(result.Applied) != 1 || result.Applied[0] != 2 {
-		t.Fatalf("applied after release = %v, want [2]", result.Applied)
+	if len(result.Applied) != 2 || result.Applied[0] != 2 || result.Applied[1] != 3 {
+		t.Fatalf("applied after release = %v, want [2 3]", result.Applied)
 	}
 }
 

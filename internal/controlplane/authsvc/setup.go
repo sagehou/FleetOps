@@ -100,7 +100,7 @@ func (s *Service) Begin(ctx context.Context, input app.SetupBeginInput) (app.Set
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, nil, "auth.setup.started", domain.AuditOutcomeSuccess,
-			domain.TransportWeb, input.SourceIP, input.UserAgent, "", map[string]any{
+			domain.TransportWeb, input.SourceIP, input.UserAgent, map[string]any{
 				"username": input.Username,
 			}); err != nil {
 			return err
@@ -175,7 +175,7 @@ func (s *Service) Complete(ctx context.Context, input app.SetupCompleteInput) (a
 				return incrementErr
 			}
 			if auditErr := s.appendAudit(ctx, repos, nil, "auth.setup.failed", domain.AuditOutcomeFailure,
-				domain.TransportWeb, input.SourceIP, input.UserAgent, "", map[string]any{
+				domain.TransportWeb, input.SourceIP, input.UserAgent, map[string]any{
 					"reason": "invalid_totp",
 				}); auditErr != nil {
 				return auditErr
@@ -235,7 +235,7 @@ func (s *Service) Complete(ctx context.Context, input app.SetupCompleteInput) (a
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionSetupCompleted,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, input.SourceIP, input.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, input.SourceIP, input.UserAgent,
 			map[string]any{"username": user.Username}); err != nil {
 			return err
 		}

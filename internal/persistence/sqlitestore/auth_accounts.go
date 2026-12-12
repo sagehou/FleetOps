@@ -687,12 +687,10 @@ func (a *authRepo) RevokeUserSessions(ctx context.Context, userID, reason string
 }
 
 func (a *authRepo) ListSessions(ctx context.Context, userID string) ([]persistence.SessionRecord, error) {
-	now := a.now()
 	rows, err := a.r.read().QueryContext(ctx,
 		`SELECT `+sessionColumns+` FROM sessions
 		 WHERE user_id = ? AND revoked_at IS NULL
-		   AND absolute_expires_at > ? AND idle_expires_at > ?
-		 ORDER BY created_at DESC`, userID, formatTime(now), formatTime(now))
+		 ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, mapError(err)
 	}

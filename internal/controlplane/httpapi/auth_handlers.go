@@ -170,7 +170,7 @@ func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setCookie(w, sessionCookieName, result.SessionToken, "/", 0)
 	s.clearCookie(w, mfaCookieName, "/api/v1/auth/mfa")
-	writeJSON(w, http.StatusOK, apiAuthSession(result, true))
+	writeJSON(w, http.StatusOK, apiAuthSession(result))
 }
 
 func (s *Server) handleMFAEnrollComplete(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +204,7 @@ func (s *Server) handleMFAEnrollComplete(w http.ResponseWriter, r *http.Request)
 	s.setCookie(w, sessionCookieName, result.SessionToken, "/", 0)
 	s.clearCookie(w, mfaCookieName, "/api/v1/auth/mfa")
 	writeJSON(w, http.StatusOK, generated.MFAEnrollCompleteResult{
-		Session:                apiAuthSession(result, true),
+		Session:                apiAuthSession(result),
 		RecoveryCodes:          result.RecoveryCodes,
 		RecoveryCodesRemaining: int64(result.RecoveryRemaining),
 	})
@@ -216,7 +216,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request, actx app.
 		problem(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, apiAuthSession(result, true))
+	writeJSON(w, http.StatusOK, apiAuthSession(result))
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
@@ -245,7 +245,7 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	s.setCookie(w, sessionCookieName, result.SessionToken, "/", 0)
-	writeJSON(w, http.StatusOK, apiAuthSession(result, true))
+	writeJSON(w, http.StatusOK, apiAuthSession(result))
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {

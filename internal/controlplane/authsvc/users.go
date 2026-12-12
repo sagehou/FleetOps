@@ -162,7 +162,7 @@ func (s *Service) CreateUser(ctx context.Context, actx app.AuthContext, input ap
 		}
 		created = user
 		if err := s.appendAudit(ctx, repos, &actx, domain.AuditActionUserCreated,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"user_id": userID, "username": user.Username, "role": string(user.Role)}); err != nil {
 			return err
 		}
@@ -268,7 +268,7 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 			detail["status"] = string(*patch.Status)
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionUserUpdated,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "", detail)
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, detail)
 	})
 	if err != nil {
 		return domain.User{}, mapStoreError(err)
@@ -331,7 +331,7 @@ func (s *Service) ResetUserCredentials(
 		}
 		revoked = count
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionPasswordReset,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"user_id": userID, "revoked_sessions": count, "reason": strings.TrimSpace(reason)})
 	})
 	if err != nil {

@@ -78,10 +78,10 @@ func (m *mockOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 		})
 	case "/jwks":
-		exponent := big.NewInt(int64(m.key.PublicKey.E)).Bytes()
+		exponent := big.NewInt(int64(m.key.E)).Bytes()
 		writeTestJSON(w, map[string]any{"keys": []map[string]any{{
 			"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "test-key",
-			"n": base64.RawURLEncoding.EncodeToString(m.key.PublicKey.N.Bytes()),
+			"n": base64.RawURLEncoding.EncodeToString(m.key.N.Bytes()),
 			"e": base64.RawURLEncoding.EncodeToString(exponent),
 		}}})
 	case "/token":
@@ -198,6 +198,11 @@ func newOIDCService(t *testing.T) (*authsvc.Service, *mockOIDC, *fakeClock) {
 	mock := newMockOIDC(t)
 	service, _, clock := newServiceWithConfig(t, func(config *authsvc.Config) {
 		config.OIDC = auth.OIDCClient{AllowInsecureHTTP: true, HTTPClient: mock.server.Client()}
+		// The negative matrix intentionally makes many consecutive failures from one address;
+		// this test is about OIDC verification, not the production backoff policy.
+		config.Limiter = auth.NewLimiter(auth.LimitPolicy{
+			Free: 1000, InitialBlock: time.Second, MaxBlock: time.Minute, Window: time.Hour, MaxEntries: 1000,
+		}, time.Now)
 	})
 	return service, mock, clock
 }
@@ -233,7 +238,7 @@ func TestOIDCLinkLoginAndNegatives(t *testing.T) {
 	service, mock, clock := newOIDCService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
 	provider := createMockProvider(t, service, ownerCtx, mock)
 
@@ -328,7 +333,7 @@ func TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist(t *testing.T) {
 	service, mock, clock := newOIDCService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
 	provider := createMockProvider(t, service, ownerCtx, mock)
 
@@ -401,7 +406,7 @@ func TestOIDCDisabledOrUnavailableDoesNotAffectNativeLogin(t *testing.T) {
 	service, mock, clock := newOIDCService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
 	provider := createMockProvider(t, service, ownerCtx, mock)
 
@@ -431,7 +436,7 @@ func TestOIDCDisabledOrUnavailableDoesNotAffectNativeLogin(t *testing.T) {
 
 	// Native authentication is unaffected by either provider state.
 	clock.Advance(30 * time.Second)
-	session := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	session := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	if _, err := service.Authenticate(ctx, session.SessionToken, testOrigin); err != nil {
 		t.Errorf("native login after provider failures: %v", err)
 	}
@@ -441,7 +446,7 @@ func TestOIDCProviderTestAndDeletionGuards(t *testing.T) {
 	service, mock, clock := newOIDCService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, "owner", ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
 	ownerCtx := contextFor(owner)
 	provider := createMockProvider(t, service, ownerCtx, mock)
 

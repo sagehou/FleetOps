@@ -250,7 +250,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 		}
 		return s.appendAudit(ctx, repos, &app.AuthContext{User: current},
 			domain.AuditActionMfaChallengeCreated, domain.AuditOutcomeSuccess,
-			domain.TransportWeb, input.SourceIP, input.UserAgent, "",
+			domain.TransportWeb, input.SourceIP, input.UserAgent,
 			map[string]any{"next_step": string(result.NextStep)})
 	})
 	if err != nil {
@@ -264,7 +264,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 func (s *Service) auditLoginFailure(ctx context.Context, username string, input app.LoginInput, reason string) error {
 	return s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		return s.appendAudit(ctx, repos, nil, domain.AuditActionLoginFailed,
-			domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent, "",
+			domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent,
 			map[string]any{"username": username, "reason": reason})
 	})
 }
@@ -356,11 +356,12 @@ func (s *Service) VerifyMFA(ctx context.Context, input app.VerifyMFAInput) (app.
 					return err
 				}
 				if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionMfaFailed,
-					domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent, "",
+					domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent,
 					map[string]any{"method": "totp"}); err != nil {
 					return err
 				}
 				failureErr = mfaInvalid()
+				//nolint:nilerr // the failed attempt and its audit must commit before the caller returns failureErr.
 				return nil
 			}
 			advanced, err := repos.Auth().AdvanceTOTPStep(ctx, challenge.UserID, step)
@@ -382,7 +383,7 @@ func (s *Service) VerifyMFA(ctx context.Context, input app.VerifyMFAInput) (app.
 					return err
 				}
 				if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionMfaFailed,
-					domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent, "",
+					domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent,
 					map[string]any{"method": "recovery_code"}); err != nil {
 					return err
 				}
@@ -409,7 +410,7 @@ func (s *Service) VerifyMFA(ctx context.Context, input app.VerifyMFAInput) (app.
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionLoginSucceeded,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, input.SourceIP, input.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, input.SourceIP, input.UserAgent,
 			map[string]any{"method": string(input.Method)}); err != nil {
 			return err
 		}
@@ -480,7 +481,7 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.CompleteEnro
 				return err
 			}
 			if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionMfaFailed,
-				domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent, "",
+				domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent,
 				map[string]any{"method": "totp", "stage": "enrollment"}); err != nil {
 				return err
 			}
@@ -519,11 +520,11 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.CompleteEnro
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionMfaEnrolled,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, input.SourceIP, input.UserAgent, "", nil); err != nil {
+			domain.AuditOutcomeSuccess, domain.TransportWeb, input.SourceIP, input.UserAgent, nil); err != nil {
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionLoginSucceeded,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, input.SourceIP, input.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, input.SourceIP, input.UserAgent,
 			map[string]any{"method": "totp", "first_enrollment": true}); err != nil {
 			return err
 		}
@@ -569,7 +570,7 @@ func (s *Service) Logout(ctx context.Context, actx app.AuthContext) error {
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionLogout, domain.AuditOutcomeSuccess,
-			domain.TransportWeb, "", actx.Session.UserAgent, "", nil)
+			domain.TransportWeb, "", actx.Session.UserAgent, nil)
 	}))
 }
 
@@ -604,7 +605,7 @@ func (s *Service) ChangePassword(ctx context.Context, actx app.AuthContext, curr
 	if !matches {
 		if err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 			return s.appendAudit(ctx, repos, &actx, domain.AuditActionPasswordChanged,
-				domain.AuditOutcomeFailure, domain.TransportWeb, "", actx.Session.UserAgent, "",
+				domain.AuditOutcomeFailure, domain.TransportWeb, "", actx.Session.UserAgent,
 				map[string]any{"reason": "current_credential_invalid"})
 		}); err != nil {
 			return app.SessionResult{}, mapStoreError(err)
@@ -641,7 +642,7 @@ func (s *Service) ChangePassword(ctx context.Context, actx app.AuthContext, curr
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionPasswordChanged,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "", nil); err != nil {
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, nil); err != nil {
 			return err
 		}
 		result = sessionResult(user, session, csrf, token)
@@ -660,9 +661,14 @@ func (s *Service) ListSessions(ctx context.Context, actx app.AuthContext) ([]app
 	if err != nil {
 		return nil, mapStoreError(err)
 	}
+	now := s.now()
 	views := make([]app.SessionView, 0, len(records))
 	for _, record := range records {
-		views = append(views, app.SessionView{Session: record.Domain(), Current: record.ID == actx.Session.ID})
+		session := record.Domain()
+		if !session.Active(now) {
+			continue
+		}
+		views = append(views, app.SessionView{Session: session, Current: record.ID == actx.Session.ID})
 	}
 	return views, nil
 }
@@ -685,7 +691,7 @@ func (s *Service) RevokeSession(ctx context.Context, actx app.AuthContext, sessi
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionSessionRevoked,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"session_id": sessionID})
 	}))
 }
@@ -764,7 +770,7 @@ func (s *Service) ConfirmTOTP(ctx context.Context, actx app.AuthContext, enrollm
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionMfaEnrolled,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "", nil)
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, nil)
 	})
 	if err != nil {
 		return mapStoreError(err)
@@ -797,7 +803,7 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, actx app.AuthCont
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, &actx, domain.AuditActionRecoveryCodesGenerated,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"count": len(codes)}); err != nil {
 			return err
 		}

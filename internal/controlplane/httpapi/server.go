@@ -371,10 +371,10 @@ func apiSession(session domain.Session, current bool) generated.SessionInfo {
 	return out
 }
 
-func apiAuthSession(result app.SessionResult, current bool) generated.AuthSession {
+func apiAuthSession(result app.SessionResult) generated.AuthSession {
 	return generated.AuthSession{
 		User:      apiUser(result.User),
-		Session:   apiSession(result.Session, current),
+		Session:   apiSession(result.Session, true),
 		CsrfToken: result.CSRFToken,
 	}
 }

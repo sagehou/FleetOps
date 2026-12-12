@@ -208,7 +208,7 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 	}
 	plan, err := migrate.Inspect(ctx, s.db.Writer(), s.migrations)
 	if err != nil {
-		return persistence.MigrationResult{}, mapError(err)
+		return persistence.MigrationResult{}, mapError(sqliteconn.Classify(err))
 	}
 	result := persistence.MigrationResult{
 		From:   plan.CurrentVersion,
@@ -250,7 +250,7 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 		Logger: s.logf,
 	})
 	if err != nil {
-		return result, fmt.Errorf("%w: %w", persistence.ErrMigrationFailed, mapError(err))
+		return result, fmt.Errorf("%w: %w", persistence.ErrMigrationFailed, mapError(sqliteconn.Classify(err)))
 	}
 	result.BackupPath = backupPath
 	// Applied, not Pending: under concurrency another process may have recorded a version while this

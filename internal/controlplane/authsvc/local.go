@@ -55,7 +55,7 @@ func (s *Service) ResetPasswordLocal(ctx context.Context, username, replacement 
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, nil, domain.AuditActionPasswordReset,
-			domain.AuditOutcomeSuccess, domain.TransportCLI, "", "", "",
+			domain.AuditOutcomeSuccess, domain.TransportCLI, "", "",
 			map[string]any{
 				"username":         loaded.Username,
 				"revoked_sessions": count,

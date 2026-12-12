@@ -394,7 +394,7 @@ func (p SessionPolicy) Lifetimes(role Role) (time.Duration, time.Duration) {
 	return idle, absolute
 }
 
-// Status is the instance initialization state.
+// InstanceState is the instance initialization state.
 type InstanceState struct {
 	InstanceID          string
 	SetupCompletedAt    *Timestamp

@@ -239,7 +239,7 @@ func (s *Service) CompleteAuthorization(
 				return err
 			}
 			if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionOIDCLinked,
-				domain.AuditOutcomeSuccess, domain.TransportWeb, sourceIP, "", "",
+				domain.AuditOutcomeSuccess, domain.TransportWeb, sourceIP, "",
 				map[string]any{"provider_id": provider.ID, "subject_digest": auth.Digest(claims.Subject)}); err != nil {
 				return err
 			}
@@ -253,7 +253,7 @@ func (s *Service) CompleteAuthorization(
 		case errors.Is(err, persistence.ErrNotFound):
 			if !provider.AutoProvision || !allowlisted(provider.Allowlist, claims.Issuer, claims.Subject) {
 				if err := s.appendAudit(ctx, repos, nil, domain.AuditActionOIDCLoginFailed,
-					domain.AuditOutcomeDenied, domain.TransportWeb, sourceIP, "", "",
+					domain.AuditOutcomeDenied, domain.TransportWeb, sourceIP, "",
 					map[string]any{"provider_id": provider.ID, "reason": "identity_not_linked"}); err != nil {
 					return err
 				}
@@ -271,7 +271,7 @@ func (s *Service) CompleteAuthorization(
 				return err
 			}
 			if err := s.appendAudit(ctx, repos, &app.AuthContext{User: created}, domain.AuditActionOIDCLinked,
-				domain.AuditOutcomeSuccess, domain.TransportWeb, sourceIP, "", "",
+				domain.AuditOutcomeSuccess, domain.TransportWeb, sourceIP, "",
 				map[string]any{"provider_id": provider.ID, "provisioned": true}); err != nil {
 				return err
 			}
@@ -296,7 +296,7 @@ func (s *Service) CompleteAuthorization(
 				return err
 			}
 			if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionOIDCLoginSucceeded,
-				domain.AuditOutcomeSuccess, domain.TransportWeb, sourceIP, "", "",
+				domain.AuditOutcomeSuccess, domain.TransportWeb, sourceIP, "",
 				map[string]any{"provider_id": provider.ID, "mfa": "idp_trusted"}); err != nil {
 				return err
 			}
@@ -318,7 +318,7 @@ func (s *Service) CompleteAuthorization(
 				return challengeErr
 			}
 			if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionMfaChallengeCreated,
-				domain.AuditOutcomeSuccess, domain.TransportWeb, sourceIP, "", "",
+				domain.AuditOutcomeSuccess, domain.TransportWeb, sourceIP, "",
 				map[string]any{"provider_id": provider.ID, "next_step": "mfa_enroll"}); err != nil {
 				return err
 			}
@@ -414,7 +414,7 @@ func (s *Service) provisionOIDCUser(
 		return domain.User{}, err
 	}
 	if err := s.appendAudit(ctx, repos, &app.AuthContext{User: user}, domain.AuditActionUserCreated,
-		domain.AuditOutcomeSuccess, domain.TransportWeb, "", "", "",
+		domain.AuditOutcomeSuccess, domain.TransportWeb, "", "",
 		map[string]any{"user_id": userID, "role": string(user.Role), "source": "oidc_auto_provision"}); err != nil {
 		return domain.User{}, err
 	}
@@ -524,7 +524,7 @@ func (s *Service) CreateProvider(ctx context.Context, actx app.AuthContext, inpu
 			return err
 		}
 		if err := s.appendAudit(ctx, repos, &actx, domain.AuditActionOIDCProviderCreated,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"provider_id": provider.ID, "issuer": provider.Issuer}); err != nil {
 			return err
 		}
@@ -593,7 +593,7 @@ func (s *Service) UpdateProvider(
 			}
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionOIDCProviderUpdated,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"provider_id": updated.ID, "enabled": updated.Enabled})
 	})
 	if err != nil {
@@ -623,7 +623,7 @@ func (s *Service) DeleteProvider(ctx context.Context, actx app.AuthContext, prov
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionOIDCProviderDeleted,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"provider_id": providerID})
 	}))
 }
@@ -671,7 +671,7 @@ func (s *Service) auditProviderTest(
 	}
 	return mapStoreError(s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionOIDCProviderTested,
-			outcome, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			outcome, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"provider_id": provider.ID, "ok": result.OK})
 	}))
 }
@@ -728,7 +728,7 @@ func (s *Service) UnlinkIdentity(ctx context.Context, actx app.AuthContext, iden
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionOIDCUnlinked,
-			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, "",
+			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
 			map[string]any{"identity_id": identityID})
 	}))
 }

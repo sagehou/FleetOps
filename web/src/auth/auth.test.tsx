@@ -322,7 +322,7 @@ describe('native login and MFA', () => {
   })
 
   it('uses the OIDC redirect fragment and rejects an open redirect', async () => {
-    window.location.hash = '#challenge=challenge-oidc&next_step=mfa_enroll&secret=demo-totp-secret'
+    window.location.hash = '#challenge=challenge-oidc&next_step=mfa_enroll&secret=OIDCSECRET'
     installFetch(
       baseRoutes({
         'POST /api/v1/auth/mfa/enroll/complete': () =>
@@ -383,7 +383,7 @@ describe('account page', () => {
     const user = userEvent.setup()
     renderAuth()
     expect(await screen.findByRole('heading', { name: 'Account' })).toBeInTheDocument()
-    expect(screen.getByText('This device')).toBeInTheDocument()
+    expect(await screen.findByText('This device')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Revoke' }))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull())
 
@@ -414,7 +414,7 @@ describe('account page', () => {
     const user = userEvent.setup()
     renderAuth()
     expect(await screen.findByText('No other sessions.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Link Mock IdP' })).toBeDisabled()
+    expect(await screen.findByRole('button', { name: 'Link Mock IdP' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Generate new recovery codes' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Something went wrong on our side. Try again, and contact an administrator if it continues.',

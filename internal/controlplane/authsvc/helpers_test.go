@@ -132,11 +132,11 @@ func setupOwner(t *testing.T, service *authsvc.Service, clock *fakeClock) (app.S
 	return complete, begin.TOTPSecret
 }
 
-func loginWithTOTP(t *testing.T, service *authsvc.Service, clock *fakeClock, username, credential, secret string) app.SessionResult {
+func loginWithTOTP(t *testing.T, service *authsvc.Service, clock *fakeClock, credential, secret string) app.SessionResult {
 	t.Helper()
 	ctx := context.Background()
 	login, err := service.Login(ctx, app.LoginInput{
-		Username: username, Password: credential, Origin: testOrigin,
+		Username: "owner", Password: credential, Origin: testOrigin,
 		SourceIP: testSourceIP, UserAgent: "authsvc-test",
 	})
 	if err != nil {
@@ -168,7 +168,7 @@ func loginAndEnroll(t *testing.T, service *authsvc.Service, clock *fakeClock, us
 	t.Helper()
 	ctx := context.Background()
 	login, err := service.Login(ctx, app.LoginInput{
-		Username: username, Password: credential, Origin: testOrigin,
+		Username: "owner", Password: credential, Origin: testOrigin,
 		SourceIP: testSourceIP, UserAgent: "authsvc-test",
 	})
 	if err != nil {
@@ -199,7 +199,7 @@ func contextFor(session app.SessionResult) app.AuthContext {
 	return app.AuthContext{User: session.User, Session: session.Session}
 }
 
-func createUser(t *testing.T, service *authsvc.Service, clock *fakeClock, actor app.AuthContext, username string, role domain.Role) (app.CreatedUser, app.SessionResult, string) {
+func createUser(t *testing.T, service *authsvc.Service, clock *fakeClock, actor app.AuthContext, username string, role domain.Role) (app.CreatedUser, app.SessionResult) {
 	t.Helper()
 	created, err := service.CreateUser(context.Background(), actor, app.UserCreateInput{
 		Username: username, DisplayName: username, Role: role,
@@ -207,6 +207,6 @@ func createUser(t *testing.T, service *authsvc.Service, clock *fakeClock, actor 
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", username, err)
 	}
-	session, secret := loginAndEnroll(t, service, clock, username, created.TemporaryPassword)
-	return created, session, secret
+	session, _ := loginAndEnroll(t, service, clock, username, created.TemporaryPassword)
+	return created, session
 }
