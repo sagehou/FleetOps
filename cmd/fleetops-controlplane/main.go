@@ -103,14 +103,14 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger := slog.New(handler).With(slog.String("service", serviceName))
 
-	policy := domain.DefaultSessionPolicy()
+	sessionPolicy := domain.DefaultSessionPolicy()
 	if *sessionIdle > 0 {
-		policy.Idle = *sessionIdle
+		sessionPolicy.Idle = *sessionIdle
 	}
 	if *sessionAbsolute > 0 {
-		policy.Absolute = *sessionAbsolute
+		sessionPolicy.Absolute = *sessionAbsolute
 	}
-	if err := policy.Validate(); err != nil {
+	if err := sessionPolicy.Validate(); err != nil {
 		return fmt.Errorf("session policy: %w", err)
 	}
 	if *livenessInterval <= 0 {
@@ -192,7 +192,7 @@ func run(args []string, stdout io.Writer) error {
 	}
 	defer sweeper.Stop()
 
-	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: policy, Logger: logger})
+	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: sessionPolicy, Logger: logger})
 	if err != nil {
 		return fmt.Errorf("initialise authentication: %w", err)
 	}
