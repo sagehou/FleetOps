@@ -124,7 +124,7 @@ func TestProcCollectorSamplesMetrics(t *testing.T) {
 }
 
 // TestProcCollectorReadsPlatformIdentity proves inventory gets OS, kernel, arch and
-// virtualisation from the fixture.
+// virtualization from the fixture.
 func TestProcCollectorReadsPlatformIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -152,7 +152,7 @@ func TestProcCollectorReadsPlatformIdentity(t *testing.T) {
 		t.Errorf("architecture = %q", info.Arch)
 	}
 	if info.Virtualization != "kvm" {
-		t.Errorf("virtualisation = %q, want kvm", info.Virtualization)
+		t.Errorf("virtualization = %q, want kvm", info.Virtualization)
 	}
 	if info.UptimeSeconds != 123 {
 		t.Errorf("uptime = %d, want 123", info.UptimeSeconds)

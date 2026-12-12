@@ -810,8 +810,8 @@ jobs:
             fi
           done
 
-          if [ "$count" -ne 7 ]; then
-            echo "::error title=Required check results missing::expected 7 job results, got ${count}"
+          if [ "$count" -ne 8 ]; then
+            echo "::error title=Required check results missing::expected 8 job results, got ${count}"
             failed=1
           fi
 

@@ -86,7 +86,7 @@ func newFixture(t *testing.T, policy *domain.ConnectivityPolicy) *fixture {
 
 	clock := &fixedClock{now: instant()}
 	config := controltelemetry.Config{
-		Repository: store,
+		Repository: store.Telemetry(),
 		Clock:      clock,
 	}
 	if policy != nil {
@@ -358,13 +358,13 @@ func TestInvalidConnectivityPolicyIsRejected(t *testing.T) {
 
 	f := newFixture(t, nil)
 	if _, err := controltelemetry.New(controltelemetry.Config{
-		Repository:   f.store,
+		Repository:   f.store.Telemetry(),
 		Connectivity: domain.ConnectivityPolicy{UnstableAfter: 120, OfflineAfter: 60},
 	}); err == nil {
 		t.Fatal("an inverted connectivity policy was accepted")
 	}
 	if _, err := controltelemetry.New(controltelemetry.Config{
-		Repository:           f.store,
+		Repository:           f.store.Telemetry(),
 		HeartbeatHintSeconds: 1,
 	}); err == nil {
 		t.Fatal("a heartbeat hint below the contract minimum was accepted")

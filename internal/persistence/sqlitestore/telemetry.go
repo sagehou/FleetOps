@@ -525,7 +525,8 @@ UPDATE nodes
 				return fmt.Errorf("update node platform: %w", err)
 			}
 		}
-		if applied && report.ClockSync != nil {
+		if applied && (report.ClockSync.Synchronized || report.ClockSync.OffsetSeconds != 0 ||
+			report.ClockSync.Confidence != "") {
 			if _, err := tx.ExecContext(ctx, `
 UPDATE nodes
    SET clock_synchronized = ?, clock_offset_seconds = ?, clock_confidence = ?

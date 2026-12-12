@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"golang.org/x/sys/unix"
 )
 
 // Defaults used when the caller does not override a path.
@@ -410,8 +410,8 @@ func (c *ProcCollector) readNetwork() ([]adapters.NetworkCounters, error) {
 func (c *ProcCollector) readDisks() ([]adapters.DiskUsage, error) {
 	disks := make([]adapters.DiskUsage, 0, len(c.diskRoots))
 	for _, root := range c.diskRoots {
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(root, &stat); err != nil {
+		var stat unix.Statfs_t
+		if err := unix.Statfs(root, &stat); err != nil {
 			return nil, fmt.Errorf("stat filesystem %s: %w", root, err)
 		}
 		blockSize := uint64(stat.Bsize)
