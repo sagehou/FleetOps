@@ -94,6 +94,25 @@ func encode(t *testing.T, value any) []byte {
 	return buffer.Bytes()
 }
 
+// A local failure must still explain itself in the JSON document: `internal_error` alone gives a
+// script nothing to act on.
+func TestProblemForCarriesTheLocalFailureMessage(t *testing.T) {
+	t.Parallel()
+
+	usage := output.ProblemFor(&output.UsageError{Message: `unknown command "teleport"`})
+	if usage.Code != generated.ErrorCodeInternalError {
+		t.Errorf("code = %q, want the documented fallback", usage.Code)
+	}
+	if !strings.Contains(usage.Detail, "teleport") {
+		t.Errorf("detail = %q, want the rejected command", usage.Detail)
+	}
+
+	configuration := output.ProblemFor(&output.ConfigError{Message: "no server configured"})
+	if !strings.Contains(configuration.Detail, "no server configured") {
+		t.Errorf("detail = %q, want the configuration failure", configuration.Detail)
+	}
+}
+
 func TestProblemForPreservesContractFields(t *testing.T) {
 	t.Parallel()
 

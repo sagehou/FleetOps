@@ -555,6 +555,66 @@ func TestUnknownCommandIsAUsageError(t *testing.T) {
 	}
 }
 
+// A misspelled command is the most common script failure, so `--output json` must still produce a
+// parseable document on stdout rather than prose on stderr.
+func TestUnknownCommandHonoursJSONOutput(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	if code := h.run("teleport", "--output", "json"); code != output.ExitUsage {
+		t.Fatalf("exit code = %d, want %d", code, output.ExitUsage)
+	}
+	if h.stderr.String() != "" {
+		t.Errorf("JSON mode wrote to stderr: %s", h.stderr.String())
+	}
+
+	var document struct {
+		Error struct {
+			Code    string `json:"code"`
+			Detail  string `json:"detail"`
+			Title   string `json:"title"`
+			Status  int    `json:"status"`
+			Message string `json:"message"`
+		} `json:"error"`
+		ExitCode int `json:"exit_code"`
+	}
+	if err := json.Unmarshal(h.stdout.Bytes(), &document); err != nil {
+		t.Fatalf("output is not JSON: %v (%s)", err, h.stdout.String())
+	}
+	if document.ExitCode != output.ExitUsage {
+		t.Errorf("exit_code in the document = %d, want %d", document.ExitCode, output.ExitUsage)
+	}
+	// The rejected command is visible to a script that only reads the document.
+	if !strings.Contains(h.stdout.String(), "teleport") {
+		t.Errorf("document does not name the rejected command: %s", h.stdout.String())
+	}
+	if document.Error.Code == "" {
+		t.Errorf("document has no stable code: %s", h.stdout.String())
+	}
+}
+
+// The same rule applies when the command line fails before dispatch, for example an unknown flag.
+func TestUnknownFlagHonoursJSONOutput(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	if code := h.run("--output", "json", "--nope"); code != output.ExitUsage {
+		t.Fatalf("exit code = %d, want %d", code, output.ExitUsage)
+	}
+	if h.stderr.String() != "" {
+		t.Errorf("JSON mode wrote to stderr: %s", h.stderr.String())
+	}
+	var document map[string]any
+	if err := json.Unmarshal(h.stdout.Bytes(), &document); err != nil {
+		t.Fatalf("output is not JSON: %v (%s)", err, h.stdout.String())
+	}
+	if document["exit_code"] != float64(output.ExitUsage) {
+		t.Errorf("exit_code = %v, want %d", document["exit_code"], output.ExitUsage)
+	}
+}
+
 func TestUnknownOutputFormatIsRejected(t *testing.T) {
 	t.Parallel()
 
@@ -562,6 +622,68 @@ func TestUnknownOutputFormatIsRejected(t *testing.T) {
 
 	if code := h.run(h.defaultArgs("nodes", "list", "--output", "yaml")...); code != output.ExitUsage {
 		t.Fatalf("exit code = %d, want %d", code, output.ExitUsage)
+	}
+}
+
+// The documented rule is exact matching on the canonical tag. These cases pin the behaviour the
+// documentation describes, so the prose and the resolver cannot drift apart again.
+func TestLanguageMatchingIsExactOnTheCanonicalTag(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		env      []string
+		language string
+		wantOK   bool
+		want     string
+	}{
+		{name: "lower-case region is the same tag", language: "zh-cn", wantOK: true, want: "zh-CN"},
+		{name: "bare language is not expanded", language: "zh", wantOK: false},
+		{name: "another region is not approximated", language: "zh-TW", wantOK: false},
+		{name: "POSIX form is normalized", env: []string{"LANG=zh_CN.UTF-8"}, wantOK: true, want: "zh-CN"},
+		{name: "bare environment language falls back", env: []string{"LANG=zh"}, wantOK: true, want: "en-US"},
+		{name: "C locale means no preference", env: []string{"LC_ALL=C"}, wantOK: true, want: "en-US"},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			h.env = testCase.env
+
+			args := []string{"status", "--output", "json"}
+			if testCase.language != "" {
+				args = append(args, "--language", testCase.language)
+			}
+			code := h.run(args...)
+
+			if !testCase.wantOK {
+				if code != output.ExitConfig {
+					t.Fatalf("exit code = %d, want %d (stdout %s)", code, output.ExitConfig, h.stdout.String())
+				}
+				// JSON mode puts the error document on stdout, so that is where the rejected tag
+				// must be readable.
+				if !strings.Contains(h.stdout.String(), testCase.language) {
+					t.Errorf("the error document does not name the rejected tag: %s", h.stdout.String())
+				}
+
+				return
+			}
+
+			if code != output.ExitOK {
+				t.Fatalf("exit code = %d, stderr = %s", code, h.stderr.String())
+			}
+			var document struct {
+				Language string `json:"language"`
+			}
+			if err := json.Unmarshal(h.stdout.Bytes(), &document); err != nil {
+				t.Fatalf("output is not JSON: %v", err)
+			}
+			if document.Language != testCase.want {
+				t.Errorf("language = %q, want %q", document.Language, testCase.want)
+			}
+		})
 	}
 }
 
@@ -946,6 +1068,14 @@ func TestVersionIsMachineReadableJSON(t *testing.T) {
 		if _, ok := info[field]; !ok {
 			t.Errorf("version output is missing %q: %s", field, h.stdout.String())
 		}
+	}
+	// The document is written by i18n.WriteJSON, the same encoder the other binaries use, so it
+	// must not HTML-escape and must end with exactly one newline.
+	if strings.Contains(h.stdout.String(), `\u003c`) {
+		t.Errorf("version output HTML-escapes: %s", h.stdout.String())
+	}
+	if !strings.HasSuffix(h.stdout.String(), "}\n") {
+		t.Errorf("version output must be one line ending in a newline: %q", h.stdout.String())
 	}
 }
 

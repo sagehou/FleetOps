@@ -56,6 +56,12 @@ Errors are a JSON document too, on stdout, with the same exit code the human for
 }
 ```
 
+A failure that never reached the API — a rejected command line or a local configuration problem,
+including a misspelled command — uses the same document with `code: internal_error` and the human
+explanation in `detail`: the contract has no code for a local mistake, and the alternative would be
+to invent vocabulary the API does not publish. `exit_code` is authoritative in every case (`2` for
+usage, `3` for configuration), so a script can branch on it without parsing prose.
+
 `error` mirrors the contract's RFC 9457 `Problem`; `transport` distinguishes "the server said no"
 from "the server was never reached"; `exit_code` repeats the process exit code for a caller that
 only reads stdout.
@@ -80,8 +86,18 @@ Resolution order, per Issue #1 §9 and Issue #57:
 An explicit `--language` value this build cannot render is a configuration error, never a silent
 fallback: printing English to somebody who asked for Chinese would hide a missing catalog entry. An
 unsupported *environment* value is ignored instead, because a machine with an unsupported system
-locale must still work. POSIX forms such as `zh_CN.UTF-8` are normalized, and a bare language (`zh`)
-matches the single supported region for that language.
+locale must still work.
+
+Matching is **exact on the canonical tag**, after normalization:
+
+- POSIX forms are normalized: `zh_CN.UTF-8` and `en_US.UTF-8` become `zh-CN` and `en-US` (codeset
+  and modifier dropped, `_` becomes `-`, the region upper-cased), and `C`/`POSIX` mean "no
+  preference";
+- case does not matter: `zh-cn` and `zh-CN` are the same tag;
+- a bare language or another region is **not** expanded or approximated. `zh` does not select
+  `zh-CN`, and `zh-TW` does not fall back to it: as `--language` they are rejected (exit `3`), and
+  in the environment they are ignored, ending at `en-US`. Adding fuzzy matching is a change to
+  Issue #57's resolver, not something this CLI layers on top.
 
 Supported locales for this release are `zh-CN` and `en-US`; `en-US` is the fallback. The locale
 affects human output only. JSON keys, enum values, error codes, IDs and exit codes never change.
@@ -225,6 +241,12 @@ only the version report. It is a temporary home, not a second localization mecha
 TODO(#57): delete `internal/cli/messages` once `internal/i18n.Catalog` carries CLI messages. Files
 touched then: `internal/cli/messages/*.go`, `internal/cli/command/{command,help,auth,errors}.go`,
 `internal/cli/render/human.go`. No API client, credential or exit-code file changes.
+
+At that point the call sites should take an interface (the two-method catalog `T`/`Tf` they already
+use) instead of the concrete `*messages.Catalog`, so a test or an alternate catalog can be supplied
+without another pass over every command. Keeping the concrete struct is deliberate for now: the
+migration is done, the deletion list is small, and adding the interface before the replacement
+exists would be a second refactor for no present benefit.
 
 ## Testing
 

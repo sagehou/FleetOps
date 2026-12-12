@@ -534,12 +534,18 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
-  # CLI integration (Issue #13): drive fleetopsctl against a live Control Plane.
+  # CLI integration (Issue #13).
   #
-  # The CLI is only correct if it works against a real process rather than a hand-written
-  # fixture, so this job starts the Control Plane binary on a loopback port and exercises the
-  # read-only surface over HTTP. It also proves the JSON and exit-code contract end to end, in
-  # both locales, without any production credential.
+  # What this job actually does today: runs the CLI tests with `-race` and coverage, builds both
+  # binaries, and asserts the observable CLI contract on the real executable — the shared version
+  # document, the transport exit code for an unreachable endpoint, locale-aware help, and JSON that
+  # is byte-identical across locales.
+  #
+  # What it does NOT do yet: start the Control Plane on a port and run read-only queries against
+  # it. `cmd/fleetops-controlplane` has no HTTP listener until #4/#8 land; the read-only queries are
+  # covered by the in-process server in `internal/cli/command/integration_test.go`. When the
+  # listener exists, the "Drive the real binaries" step below points at it and the assertions stay
+  # the same.
   # ---------------------------------------------------------------------------
   cli-integration:
     name: cli-integration
@@ -584,12 +590,13 @@ jobs:
           go build -trimpath -o bin/fleetopsctl ./cmd/fleetopsctl
           go build -trimpath -o bin/fleetops-controlplane ./cmd/fleetops-controlplane
 
-      - name: Drive the CLI against a live Control Plane
+      - name: Drive the real binaries
         run: |
           set -euo pipefail
-          # The Control Plane skeleton has no HTTP listener yet (#4/#8 add it), so the live
-          # assertions target what exists today: the CLI must fail cleanly and predictably when
-          # the endpoint cannot serve the request, rather than crash or invent a result.
+          # No Control Plane listener exists yet (#4/#8 add it), so this step asserts what the
+          # binaries can actually be asked today: that both report the shared build document and
+          # that the CLI fails cleanly and predictably when the endpoint cannot serve a request,
+          # instead of crashing or inventing a result.
           ./bin/fleetops-controlplane -version > dist/cli/controlplane-version.json
           ./bin/fleetopsctl -version > dist/cli/cli-version.json
           python3 - <<'PY'

@@ -1,7 +1,6 @@
 package command
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"sort"
@@ -173,23 +172,17 @@ func helpOptions(args []string) (language, format string) {
 
 // runVersion prints build information as JSON.
 //
-// The document matches the other FleetOps binaries so release tooling parses one shape.
-func (a *App) runVersion() int {
-	info := buildinfo.Current()
-	c := &console{writer: a.env.Stdout}
-	c.println(string(mustJSON(info)))
+// The document goes through `i18n.WriteJSON`, the same writer the other FleetOps binaries use, so
+// the bytes are identical across them. `encoding/json` alone would HTML-escape `<`, `>` and `&`,
+// which would make this binary the odd one out the day a version or build string contains one.
+func (a *App) runVersion(language string) int {
+	if err := i18n.WriteJSON(a.env.Stdout, buildinfo.Current()); err != nil {
+		fmt.Fprintf(a.env.Stderr, "%s: %v\n", a.messagesFor(language).T(messages.MsgErrorTitle), err)
 
-	return output.ExitOK
-}
-
-// mustJSON encodes a build document that cannot fail to encode.
-func mustJSON(value any) []byte {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return []byte(`{"error":"build information is not encodable"}`)
+		return output.ExitFailure
 	}
 
-	return data
+	return output.ExitOK
 }
 
 // helpDocument is the machine-readable help, produced by `--help --output json`.
@@ -267,9 +260,4 @@ type console struct {
 // printf writes a formatted line.
 func (c *console) printf(format string, args ...any) {
 	_, _ = fmt.Fprintf(c.writer, format, args...)
-}
-
-// println writes one line.
-func (c *console) println(text string) {
-	_, _ = fmt.Fprintln(c.writer, text)
 }

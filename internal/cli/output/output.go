@@ -129,12 +129,31 @@ func ProblemFor(err error) Problem {
 		return problem
 	}
 
+	// A failure with no contract counterpart: a rejected command line or a local configuration
+	// problem. The explanation is carried in `detail`, because a document that only says "the
+	// client could not complete the request" tells a script nothing about what to fix. `exit_code`
+	// stays authoritative: it is 2 or 3 here, outside the contract's code-to-exit mapping.
+	var usage *UsageError
+	if errors.As(err, &usage) && usage.Message != "" {
+		return failingLocally(usage.Message)
+	}
+
+	var configuration *ConfigError
+	if errors.As(err, &configuration) && configuration.Message != "" {
+		return failingLocally(configuration.Message)
+	}
+
+	return failingLocally("the client could not complete the request")
+}
+
+// failingLocally builds the document for a failure that never reached the API.
+func failingLocally(detail string) Problem {
 	return Problem{
 		Type:   "/problems/internal_error",
 		Title:  "internal_error",
 		Status: 0,
 		Code:   generated.ErrorCodeInternalError,
-		Detail: "the client could not complete the request",
+		Detail: detail,
 	}
 }
 

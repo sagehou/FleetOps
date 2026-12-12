@@ -110,7 +110,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	// would otherwise be silently treated as an extra positional.
 	global, rest, splitErr := splitGlobalFlags(args)
 	if splitErr != nil {
-		return a.usageFailure(globalFlags{}, splitErr)
+		return a.usageFailureFromGlobal(global, splitErr)
 	}
 	if len(rest) == 0 {
 		flags, _, parseErr := a.parseFlags(programName, nil, global, nil)
@@ -118,7 +118,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 			return a.usageFailure(flags, parseErr)
 		}
 		if flags.version {
-			return a.runVersion()
+			return a.runVersion(flags.language)
 		}
 
 		return a.runHelp(global...)
@@ -127,14 +127,16 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	command, commandArgs := rest[0], rest[1:]
 	// A flag that survived extraction is unknown, and a command name never starts with `-`.
 	if strings.HasPrefix(command, "-") {
-		return a.usageFailure(globalFlags{}, fmt.Errorf("unknown flag %q", command))
+		return a.usageFailureFromGlobal(global, fmt.Errorf("unknown flag %q", command))
 	}
 
 	switch command {
 	case "help":
 		return a.runHelp(global...)
 	case "version":
-		return a.runVersion()
+		language, _ := helpOptions(global)
+
+		return a.runVersion(language)
 	case "login":
 		return a.runLogin(ctx, global, commandArgs)
 	case "logout":
@@ -195,7 +197,9 @@ func splitGlobalFlags(args []string) (global, rest []string, err error) {
 			global = append(global, arg)
 			if !hasValue {
 				if index+1 >= len(args) {
-					return nil, nil, fmt.Errorf("flag %s requires a value", name)
+					// The flags collected so far are still returned: a caller that asked for JSON
+					// must receive JSON even when the command line itself is malformed.
+					return global, rest, fmt.Errorf("flag %s requires a value", name)
 				}
 				global = append(global, args[index+1])
 				index++
@@ -222,7 +226,7 @@ func splitGlobalFlags(args []string) (global, rest []string, err error) {
 // instead of contacting a server.
 func (a *App) preflight(flags globalFlags) (bool, int) {
 	if flags.version {
-		return true, a.runVersion()
+		return true, a.runVersion(flags.language)
 	}
 	if flags.help {
 		// Help honours the language and output format the caller asked for.
@@ -267,10 +271,12 @@ func registerGlobalFlags(fs *flag.FlagSet, flags *globalFlags) {
 
 // unknownCommand reports an unrecognized command or subcommand.
 //
-// The locale comes from the environment rather than from a parsed flag: dispatch failed before
-// any command flag set existed, and the environment is still the caller's stated preference.
+// The locale and the output format come from the global flags parsed before dispatch rather than
+// from a command flag set: no command flag set exists on this path, and a script that asked for
+// JSON must still receive a JSON document when it misspells a command. A typo is the most common
+// script failure, so it is the worst place to answer in prose.
 func (a *App) unknownCommand(global []string, name string) int {
-	language, _ := helpOptions(global)
+	language, formatValue := helpOptions(global)
 	catalog := a.messagesFor(language)
 	usage := &output.UsageError{
 		Message: fmt.Sprintf("unknown command %q", name),
@@ -278,7 +284,20 @@ func (a *App) unknownCommand(global []string, name string) int {
 		Args:    map[string]string{"command": name},
 	}
 
-	return a.reportError(catalog, output.FormatHuman, render.New(catalog), usage)
+	return a.reportError(catalog, mustFormat(formatValue), render.New(catalog), usage)
+}
+
+// usageFailureFromGlobal reports a rejected command line using the format the caller asked for.
+//
+// Dispatch failed before any command flag set existed, so the output format and language are read
+// from the global flags directly; `--output json` must not degrade to prose just because the
+// command line it was part of was rejected.
+func (a *App) usageFailureFromGlobal(global []string, err error) int {
+	language, formatValue := helpOptions(global)
+	catalog := a.messagesFor(language)
+	usage := &output.UsageError{Message: err.Error(), Cause: err}
+
+	return a.reportError(catalog, mustFormat(formatValue), render.New(catalog), usage)
 }
 
 // messagesFor resolves the catalog for a language option.
