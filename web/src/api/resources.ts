@@ -217,10 +217,7 @@ export function createEnrollment(
 }
 
 /** Revokes an unused one-time bootstrap token. */
-export function revokeEnrollment(
-  client: ApiClient,
-  enrollmentId: string,
-): Promise<Enrollment> {
+export function revokeEnrollment(client: ApiClient, enrollmentId: string): Promise<Enrollment> {
   return client.post<Enrollment>(
     `/agents/enrollments/${encodeURIComponent(enrollmentId)}/revoke`,
     {},

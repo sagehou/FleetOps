@@ -117,7 +117,7 @@ func (a *agentRepo) CreateAgentIdentity(ctx context.Context, identity domain.Age
 	}
 	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		statement := `INSERT INTO agent_identities ` + agentInsertColumns() + `
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		if _, err := tx.ExecContext(ctx, statement, identity.ID, identity.NodeID, identity.DisplayName,
 			string(identity.Status()), string(identity.KeyAlgorithm), identity.PublicKeyFingerprint,
 			identity.PublicKey, formatTime(identity.KeyCreatedAt), formatTimePtr(identity.RotationDueAt),

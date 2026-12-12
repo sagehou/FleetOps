@@ -51,7 +51,6 @@ describe('NodeBootstrapDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-
   it('revokes the issued token before it is used', async () => {
     const issued = makeEnrollment()
     const client = createMockApiClient({

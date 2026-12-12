@@ -191,7 +191,7 @@ func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.Nod
 			if getErr != nil {
 				return getErr
 			}
-			node = stored
+			*node = stored
 			replayed = true
 			return nil
 		}

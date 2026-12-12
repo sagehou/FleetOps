@@ -158,8 +158,8 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		return Result{}, err
 	}
 	enrolled := state.AgentIdentity{
-		AgentIdentityID:      result.Agent.ID,
-		NodeID:               result.Node.ID,
+		AgentIdentityID:      string(result.Agent.ID),
+		NodeID:               string(result.Node.ID),
 		KeyAlgorithm:         generated.AgentKeyAlgorithm(key.Algorithm),
 		ServerURL:            server.String(),
 		PublicKeyFingerprint: key.Fingerprint,
@@ -171,8 +171,8 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		return Result{}, fmt.Errorf("save Agent identity: %w", err)
 	}
 	return Result{
-		AgentID:              result.Agent.ID,
-		NodeID:               result.Node.ID,
+		AgentID:              string(result.Agent.ID),
+		NodeID:               string(result.Node.ID),
 		KeyAlgorithm:         string(key.Algorithm),
 		PublicKeyFingerprint: key.Fingerprint,
 		Hostname:             preflight.Hostname,
