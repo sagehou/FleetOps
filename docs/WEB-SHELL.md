@@ -130,3 +130,71 @@ production build) and the `i18n` job (catalog validation and i18n tests). The un
 the router, guards, API transport, session gateway, theme and shared components; `App.test.tsx`
 smoke-tests every route, both locales, unsupported-locale fallback, setup/anonymous/redirect
 states, retry and theme persistence.
+## Dashboard, nodes and collection policy (#12)
+
+Issue #12 replaces the placeholder routes with the first operational pages. They consume the
+shell contracts above and add no second router, transport, language store or DTO.
+
+### Routes
+
+| Route | Page | Data |
+|---|---|---|
+| `/` | `DashboardPage` | `GET /nodes`, `GET /events`, `GET /tasks` |
+| `/nodes` | `NodesPage` | `GET /nodes`, `GET /node-groups`, `GET /agents`; `POST /nodes` |
+| `/nodes/:nodeId` | `NodeDetailPage` | `GET /nodes/{id}`, `/events?node_id`, `/tasks?node_id`, `/agents?node_id`; tabs add `/collection-policies` and `/nodes/{id}/collection-policy` |
+| `/collection-policies` | `CollectionPoliciesPage` | `GET /collection-policies`, `/node-groups`, `/nodes`, `/nodes/{id}/collection-policy`; create/revise |
+
+`RouteDefinition.element` now receives `params`; `AppRoutes` keys the element by pathname so a
+detail page remounts when the node changes. The route table still drives navigation, the page
+title and rendering together.
+
+### What the pages show
+
+- The dashboard derives the online/attention/offline/inactive counts from fetched nodes. The
+  freshness rule is documented in `src/pages/nodes/nodeHealth.ts`: 15 minutes without a
+  heartbeat is stale, 30 minutes is offline. Lifecycle status and heartbeat freshness are shown
+  separately, because a node can still be `active` after reporting stopped.
+- The node list sends search, status and group filters to the declared list parameters rather
+  than filtering a page locally, so the table reflects the server's authorization scope. The
+  Agent version comes from `GET /agents`; a node without a visible identity renders
+  "No Agent" instead of a guessed version.
+- The node detail tabs are Overview, Metrics, Inventory, Collection Policy, Events and Tasks.
+  Overview shows reported platform, clock trust, tags and the Agent identity. Collection
+  Policy shows the server-resolved effective revision and the node > group > global tier table
+  with exactly one tier marked in use. Global and group tiers are managed on the policy page;
+  a node override is created or revised from the node.
+- The policy editor carries every field of a complete revision (categories, three sampling
+  tiers, three upload tiers, critical-event bypass and the anomaly detector). It validates the
+  contract bounds before the request; the Control Plane still re-validates on save.
+- Node creation is a draft dialog: closing it keeps the typed values, a failed submit keeps
+  the same idempotency key, and a successful create resets both and opens the new node.
+- Issuing a bootstrap token returns the one-time secret in a dialog that does not close itself.
+  After enrollment, the Agent identity can be revoked from the node page with a stable reason
+  code. Unused tokens expire automatically.
+
+### Contract gaps handled explicitly, not invented
+
+The frozen v1 contract exposes metric and inventory **ingestion** but no read operation for
+metric history or the current resource inventory. The Metrics and Inventory tabs therefore
+render a localized empty state with the action that is available (review the collection
+policy); they do not call an undocumented path or fabricate a series. `Node` also has no
+provider/region fields, so the list shows platform, group and tags rather than inventing
+columns. Revoking an *unused enrollment* has no v1 operation; the token dialog explains that
+tokens expire and points to Agent identity revocation after enrollment.
+
+These are contract gaps, not UI shortcuts. A future read API must be added through Issue #3
+and consumed through `schema.gen.ts`; the page already has a single data seam (`api/resources.ts`)
+where that change lands.
+
+### Verification
+
+- `make web-test` covers the shared components, query hook, policy form, node freshness,
+  dashboard, node list/detail, bootstrap/revoke dialogs and both policy pages.
+- `make web-test-e2e` boots the real composition (session gateway, API client, router and
+  catalog) against an in-process HTTP double and walks dashboard → nodes → node → policy. It
+  runs as a step inside the required `web` job.
+- `make i18n-validate` enforces catalog parity and usage; `src/i18n/feature-workflows.test.tsx`
+  renders the dashboard and node list in both locales so a translated page is exercised, not
+  just the translator.
+- Responsive behaviour uses the existing `DataTable` block layout and the feature CSS in
+  `src/index.css`; no main table needs horizontal scrolling at narrow widths.

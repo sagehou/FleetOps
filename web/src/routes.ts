@@ -12,6 +12,7 @@ import { AccountPage } from './pages/AccountPage'
 import { CollectionPoliciesPage } from './pages/CollectionPoliciesPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { LoginPage } from './pages/LoginPage'
+import { NodeDetailPage } from './pages/NodeDetailPage'
 import { NodesPage } from './pages/NodesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { SetupPage } from './pages/SetupPage'
@@ -20,6 +21,11 @@ import { matchPath } from './router/path'
 
 /** Which chrome a route renders under. */
 export type RouteLayout = 'shell' | 'auth'
+
+/** Props every route component receives. Pages without parameters simply ignore them. */
+export interface RouteComponentProps {
+  readonly params: Readonly<Record<string, string>>
+}
 
 /**
  * Title keys used by routes.
@@ -43,7 +49,7 @@ export interface RouteDefinition {
   readonly path: string
   /** Localized page and navigation title. */
   readonly labelKey: RouteLabelKey
-  readonly element: ComponentType
+  readonly element: ComponentType<RouteComponentProps>
   readonly layout: RouteLayout
   /** Whether the route appears in the primary navigation. */
   readonly nav: boolean
@@ -64,6 +70,13 @@ export const ROUTES: readonly RouteDefinition[] = [
     element: NodesPage,
     layout: 'shell',
     nav: true,
+  },
+  {
+    path: '/nodes/:nodeId',
+    labelKey: 'nav.nodes',
+    element: NodeDetailPage,
+    layout: 'shell',
+    nav: false,
   },
   {
     path: '/tasks',

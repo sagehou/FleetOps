@@ -55,11 +55,11 @@ export interface ErrorMessageProps {
   /** Stable API error code. A code this client does not know renders `errors.unknown`. */
   readonly code: string
   /** Support reference shown below the message, e.g. from the problem document. */
-  readonly requestId?: string
+  readonly requestId?: string | undefined
   /** Called when the user asks to retry; the retry button renders only when provided. */
-  readonly onRetry?: () => void
+  readonly onRetry?: (() => void) | undefined
   /** Called when the user dismisses the message; the button renders only when provided. */
-  readonly onDismiss?: () => void
+  readonly onDismiss?: (() => void) | undefined
   readonly className?: string
 }
 

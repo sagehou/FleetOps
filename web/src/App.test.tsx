@@ -2,9 +2,11 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { App } from './App'
+import type { ApiClient } from './api/client'
 import type { SessionGateway, SessionState } from './api/session'
 import type { Profile } from './api/schema.gen.js'
 import { LOCALE_STORAGE_KEY, type LocaleStorage } from './i18n'
+import { createMockApiClient, makeNode } from './test/fixtures'
 import { createMemoryHistory } from './router/history'
 import { THEME_STORAGE_KEY, type ThemeStorage } from './theme/theme'
 
@@ -51,9 +53,23 @@ interface RenderAppOptions {
   readonly state?: SessionState
   readonly path?: string
   readonly gateway?: SessionGateway
+  readonly apiClient?: ApiClient
   readonly localeStorage?: LocaleStorage | null
   readonly themeStorage?: ThemeStorage | null
   readonly acceptedLanguages?: readonly string[]
+}
+
+function defaultApiClient(): ApiClient {
+  return createMockApiClient({
+    GET: {
+      '/nodes': () => ({ items: [makeNode()], page_info: {} }),
+      '/node-groups': () => ({ items: [], page_info: {} }),
+      '/agents': () => ({ items: [], page_info: {} }),
+      '/events': () => ({ items: [], page_info: {} }),
+      '/tasks': () => ({ items: [], page_info: {} }),
+      '/collection-policies': () => ({ items: [], page_info: {} }),
+    },
+  })
 }
 
 function renderApp(options: RenderAppOptions = {}) {
@@ -65,6 +81,7 @@ function renderApp(options: RenderAppOptions = {}) {
   const result = render(
     <App
       sessionGateway={gateway}
+      apiClient={options.apiClient ?? defaultApiClient()}
       history={history}
       localeStorage={options.localeStorage === undefined ? null : options.localeStorage}
       themeStorage={options.themeStorage === undefined ? null : options.themeStorage}

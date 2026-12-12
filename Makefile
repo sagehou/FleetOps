@@ -307,6 +307,10 @@ web-typecheck: ## Type-check the Web workspace without emitting
 web-test: ## Run Web unit tests with coverage
 	cd $(WEB_DIR) && $(NPM) run test:coverage
 
+.PHONY: web-test-e2e
+web-test-e2e: ## Run the mocked-API end-to-end Web flows
+	cd $(WEB_DIR) && $(NPM) run test:e2e
+
 .PHONY: web-build
 web-build: ## Produce the Web production build into web/dist
 	cd $(WEB_DIR) && $(NPM) run build
