@@ -41,7 +41,7 @@ help: ## Show available targets
 verify: go-verify web-verify ## Run every Go and Web gate
 
 .PHONY: ci
-ci: verify cross-build ## Run everything the pull request workflow runs
+ci: verify cross-build integration ## Run everything the pull request workflow runs
 
 ## --- Go --------------------------------------------------------------------
 
@@ -127,6 +127,27 @@ web-test: ## Run Web unit tests with coverage
 .PHONY: web-build
 web-build: ## Produce the Web production build into web/dist
 	cd $(WEB_DIR) && $(NPM) run build
+
+## --- integration harness ---------------------------------------------------
+
+# Harness artifacts are never committed: the default is under dist/ (gitignored),
+# and GitHub Actions overrides it with the runner's temporary directory so the
+# checkout stays untouched. `make clean` removes the default location.
+HARNESS_ARTIFACTS ?= $(DIST_DIR)/harness
+HARNESS_TIMEOUT ?= 20m
+
+.PHONY: integration
+integration: ## Run the integration harness suite into $(HARNESS_ARTIFACTS)
+	mkdir -p $(HARNESS_ARTIFACTS)
+	FLEETOPS_HARNESS_ARTIFACTS=$(HARNESS_ARTIFACTS) \
+	FLEETOPS_HARNESS_BINARIES=$(GOBIN_DIR) \
+		$(GO) test -count=1 -timeout $(HARNESS_TIMEOUT) -v ./internal/harness/integration/... \
+		| tee $(HARNESS_ARTIFACTS)/harness-gotest.log
+
+.PHONY: harness-verify
+harness-verify: ## Run the harness package unit tests
+	FLEETOPS_HARNESS_ARTIFACTS=$(HARNESS_ARTIFACTS) \
+		$(GO) test -race -count=1 ./internal/harness/...
 
 ## --- security --------------------------------------------------------------
 

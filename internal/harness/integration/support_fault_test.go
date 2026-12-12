@@ -1,0 +1,98 @@
+package integration
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/harness/process"
+	"github.com/sagehou/FleetOps/internal/harness/topology"
+)
+
+// startEchoServer starts a small HTTP service the fault proxy can sit in front
+// of, so a network-fault case has a real peer without depending on a feature
+// module that is not merged yet.
+func startEchoServer(t *testing.T) string {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{"path":%q,"method":%q}`, r.URL.Path, r.Method)
+	}))
+	t.Cleanup(server.Close)
+
+	return server.URL
+}
+
+// httpProbe is a minimal client used by network-fault cases.
+type httpProbe struct {
+	base string
+}
+
+func newHTTPProbe(base string) *httpProbe {
+	return &httpProbe{base: base}
+}
+
+// get performs one GET and returns the status code.
+func (p *httpProbe) get(ctx context.Context, path string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.base+path, nil)
+	if err != nil {
+		return 0, err
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+
+	_, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	if readErr != nil {
+		// A truncated body is a transport failure, not an HTTP status.
+		return 0, readErr
+	}
+
+	return resp.StatusCode, nil
+}
+
+// binariesDir reports the directory holding the built binaries, if the run
+// provided one.
+func binariesDir() string {
+	return os.Getenv("FLEETOPS_HARNESS_BINARIES")
+}
+
+// startProcessTopology starts a topology with the real binaries and registers
+// cleanup.
+func startProcessTopology(t *testing.T, ctx context.Context, binaries string) *topology.Topology {
+	t.Helper()
+
+	return startTopology(t, ctx, topology.Options{
+		BinariesDir:   binaries,
+		StartBinaries: true,
+	})
+}
+
+// supervisorAdapter adapts the process supervisor to the fault injector's narrow
+// restarter interface, so the injector does not depend on the process package.
+type supervisorAdapter struct {
+	supervisor *process.Supervisor
+}
+
+func (a supervisorAdapter) Name() string { return a.supervisor.Name() }
+
+func (a supervisorAdapter) Restart(ctx context.Context, hard bool) error {
+	return a.supervisor.Restart(ctx, hard)
+}
+
+func (a supervisorAdapter) Alive() bool { return a.supervisor.Alive() }
+
+func (a supervisorAdapter) Starts() int { return a.supervisor.Starts() }

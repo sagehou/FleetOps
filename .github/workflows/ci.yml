@@ -309,6 +309,61 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Integration harness: the disposable topology, mock services, fault injection
+  # and threat-model regression owned by Issue #53.
+  # ---------------------------------------------------------------------------
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Build the binaries the topology starts
+        run: make go-build
+
+      - name: Harness unit tests
+        run: make harness-verify
+
+      - name: Integration harness
+        env:
+          # Artifacts go to the runner's temporary directory, never the checkout.
+          FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+        run: make integration
+
+      - name: Summarize the harness result
+        if: always()
+        env:
+          FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+        run: |
+          summary="${FLEETOPS_HARNESS_ARTIFACTS}/report.md"
+          if [ -f "$summary" ]; then
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No harness report was produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload harness artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-harness
+          path: ${{ runner.temp }}/harness-artifacts
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Security: secret scanning and dependency auditing.
   # ---------------------------------------------------------------------------
   security:
@@ -424,6 +479,7 @@ jobs:
       - go
       - web
       - cross-build
+      - integration
       - security
       - workflow-lint
     runs-on: ubuntu-latest
@@ -433,6 +489,7 @@ jobs:
         go=${{ needs.go.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
+        integration=${{ needs.integration.result }}
         security=${{ needs.security.result }}
         workflow-lint=${{ needs.workflow-lint.result }}
     steps:
@@ -467,8 +524,8 @@ jobs:
             fi
           done
 
-          if [ "$count" -ne 5 ]; then
-            echo "::error title=Required check results missing::expected 5 job results, got ${count}"
+          if [ "$count" -ne 6 ]; then
+            echo "::error title=Required check results missing::expected 6 job results, got ${count}"
             failed=1
           fi
 
