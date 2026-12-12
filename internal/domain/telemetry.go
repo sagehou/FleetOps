@@ -107,14 +107,14 @@ type EventReportAck struct {
 
 // InventoryReport is an Agent inventory snapshot.
 type InventoryReport struct {
-	BatchID    BatchID
-	NodeID     NodeID
-	AgentID    AgentIdentityID
+	BatchID     BatchID
+	NodeID      NodeID
+	AgentID     AgentIdentityID
 	CollectedAt Timestamp
-	Platform   PlatformInfo
-	ClockSync  ClockSyncState
-	Resources  []Resource
-	Incomplete bool
+	Platform    PlatformInfo
+	ClockSync   ClockSyncState
+	Resources   []Resource
+	Incomplete  bool
 }
 
 // Validate checks that the snapshot can be applied atomically.
@@ -146,9 +146,9 @@ func (r InventoryReport) Validate(maxResources int) error {
 
 // InventoryAck acknowledges an applied snapshot.
 type InventoryAck struct {
-	BatchID   BatchID
-	Accepted  bool
-	Duplicate bool
+	BatchID    BatchID
+	Accepted   bool
+	Duplicate  bool
 	ServerTime Timestamp
 }
 
@@ -181,21 +181,21 @@ type SamplingPolicy struct {
 
 // UploadPolicy is the per-tier upload interval in seconds.
 type UploadPolicy struct {
-	NormalSeconds              Seconds
-	AnomalySeconds             Seconds
+	NormalSeconds               Seconds
+	AnomalySeconds              Seconds
 	SevereAnomalyInitialSeconds Seconds
-	CriticalEventsImmediate    bool
+	CriticalEventsImmediate     bool
 }
 
 // AnomalyPolicy configures the rolling median + MAD baseline.
 type AnomalyPolicy struct {
-	Enabled                       bool
-	WindowSamples                 int
-	LearningPausedDuringAnomaly   bool
-	MADMultiplierWarning          float64
-	MADMultiplierCritical         float64
+	Enabled                        bool
+	WindowSamples                  int
+	LearningPausedDuringAnomaly    bool
+	MADMultiplierWarning           float64
+	MADMultiplierCritical          float64
 	ConsecutiveConfirmationSamples int
-	RecoveryThresholdRatio        float64
+	RecoveryThresholdRatio         float64
 }
 
 // DefaultAnomalyPolicy returns the baseline policy documented in the project baseline:

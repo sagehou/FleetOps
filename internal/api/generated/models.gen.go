@@ -13,14 +13,14 @@ import "time"
 // One granted capability with its parameter ceiling. A capability is only effective
 // when it is also allowed by the owning user, the Agent role and the resource scope.
 type AgentCapability struct {
-	Kind AgentCapabilityKind `json:"kind"`
-	Status AgentCapabilityStatus `json:"status"`
-	Scope []ResourceScope `json:"scope,omitempty"`
+	Kind        AgentCapabilityKind   `json:"kind"`
+	Status      AgentCapabilityStatus `json:"status"`
+	Scope       []ResourceScope       `json:"scope,omitempty"`
 	// Declarative limits for this capability, such as allowed unit prefixes or
 	// allowed package operations. Unknown keys are rejected by the service.
-	Constraints map[string]string `json:"constraints,omitempty"`
-	GrantedAt Timestamp `json:"granted_at"`
-	RevokedAt *Timestamp `json:"revoked_at,omitempty"`
+	Constraints map[string]string     `json:"constraints,omitempty"`
+	GrantedAt   Timestamp             `json:"granted_at"`
+	RevokedAt   *Timestamp            `json:"revoked_at,omitempty"`
 }
 
 // AgentCapabilityKind is the generated Go form of the `AgentCapabilityKind` enum.
@@ -30,28 +30,28 @@ type AgentCapabilityKind string
 
 // Allowed values for the generated enum.
 const (
-	AgentCapabilityKindInventory AgentCapabilityKind = "inventory"
-	AgentCapabilityKindMetrics AgentCapabilityKind = "metrics"
-	AgentCapabilityKindEvents AgentCapabilityKind = "events"
-	AgentCapabilityKindDockerDiscovery AgentCapabilityKind = "docker_discovery"
-	AgentCapabilityKindDockerLifecycle AgentCapabilityKind = "docker_lifecycle"
-	AgentCapabilityKindComposeDiscovery AgentCapabilityKind = "compose_discovery"
-	AgentCapabilityKindSystemdDiscovery AgentCapabilityKind = "systemd_discovery"
-	AgentCapabilityKindSystemdLifecycle AgentCapabilityKind = "systemd_lifecycle"
-	AgentCapabilityKindPackageDiscovery AgentCapabilityKind = "package_discovery"
-	AgentCapabilityKindPackageUpgrade AgentCapabilityKind = "package_upgrade"
-	AgentCapabilityKindLogQuery AgentCapabilityKind = "log_query"
-	AgentCapabilityKindLogStream AgentCapabilityKind = "log_stream"
-	AgentCapabilityKindConfigSnapshot AgentCapabilityKind = "config_snapshot"
+	AgentCapabilityKindInventory           AgentCapabilityKind = "inventory"
+	AgentCapabilityKindMetrics             AgentCapabilityKind = "metrics"
+	AgentCapabilityKindEvents              AgentCapabilityKind = "events"
+	AgentCapabilityKindDockerDiscovery     AgentCapabilityKind = "docker_discovery"
+	AgentCapabilityKindDockerLifecycle     AgentCapabilityKind = "docker_lifecycle"
+	AgentCapabilityKindComposeDiscovery    AgentCapabilityKind = "compose_discovery"
+	AgentCapabilityKindSystemdDiscovery    AgentCapabilityKind = "systemd_discovery"
+	AgentCapabilityKindSystemdLifecycle    AgentCapabilityKind = "systemd_lifecycle"
+	AgentCapabilityKindPackageDiscovery    AgentCapabilityKind = "package_discovery"
+	AgentCapabilityKindPackageUpgrade      AgentCapabilityKind = "package_upgrade"
+	AgentCapabilityKindLogQuery            AgentCapabilityKind = "log_query"
+	AgentCapabilityKindLogStream           AgentCapabilityKind = "log_stream"
+	AgentCapabilityKindConfigSnapshot      AgentCapabilityKind = "config_snapshot"
 	AgentCapabilityKindBackupOrchestration AgentCapabilityKind = "backup_orchestration"
 )
 
 // AgentCapabilityList is the generated Go form of the `AgentCapabilityList` schema.
 // Agent capability grants plus the effective scope after the user ceiling applies.
 type AgentCapabilityList struct {
-	AgentID AgentIdentityID `json:"agent_id"`
-	Capabilities []AgentCapability `json:"capabilities"`
-	EffectiveScope []ResourceScope `json:"effective_scope"`
+	AgentID        AgentIdentityID   `json:"agent_id"`
+	Capabilities   []AgentCapability `json:"capabilities"`
+	EffectiveScope []ResourceScope   `json:"effective_scope"`
 }
 
 // AgentCapabilityStatus is the generated Go form of the `AgentCapabilityStatus` enum.
@@ -60,23 +60,23 @@ type AgentCapabilityStatus string
 
 // Allowed values for the generated enum.
 const (
-	AgentCapabilityStatusGranted AgentCapabilityStatus = "granted"
+	AgentCapabilityStatusGranted   AgentCapabilityStatus = "granted"
 	AgentCapabilityStatusSuspended AgentCapabilityStatus = "suspended"
-	AgentCapabilityStatusRevoked AgentCapabilityStatus = "revoked"
+	AgentCapabilityStatusRevoked   AgentCapabilityStatus = "revoked"
 )
 
 // AgentConfigSnapshot is the generated Go form of the `AgentConfigSnapshot` schema.
 // The configuration revision an Agent must apply. The ETag is the revision token and
 // is stable for a given revision; applying is idempotent.
 type AgentConfigSnapshot struct {
-	Revision int64 `json:"revision"`
-	ETAG string `json:"etag"`
-	GeneratedAt Timestamp `json:"generated_at"`
-	HeartbeatIntervalSeconds int64 `json:"heartbeat_interval_seconds"`
-	TaskPollIntervalSeconds *int64 `json:"task_poll_interval_seconds,omitempty"`
-	CollectionPolicy EffectiveCollectionPolicy `json:"collection_policy"`
-	EnabledCapabilities []AgentCapabilityKind `json:"enabled_capabilities,omitempty"`
-	Limits *AgentRuntimeLimits `json:"limits,omitempty"`
+	Revision                 int64                     `json:"revision"`
+	ETAG                     string                    `json:"etag"`
+	GeneratedAt              Timestamp                 `json:"generated_at"`
+	HeartbeatIntervalSeconds int64                     `json:"heartbeat_interval_seconds"`
+	TaskPollIntervalSeconds  *int64                    `json:"task_poll_interval_seconds,omitempty"`
+	CollectionPolicy         EffectiveCollectionPolicy `json:"collection_policy"`
+	EnabledCapabilities      []AgentCapabilityKind     `json:"enabled_capabilities,omitempty"`
+	Limits                   *AgentRuntimeLimits       `json:"limits,omitempty"`
 }
 
 // AgentIdentity is the generated Go form of the `AgentIdentity` schema.
@@ -84,25 +84,25 @@ type AgentConfigSnapshot struct {
 // never part of any API payload. The Control Plane stores only public key material
 // and salted fingerprints.
 type AgentIdentity struct {
-	ID AgentIdentityID `json:"id"`
-	NodeID NodeID `json:"node_id"`
-	DisplayName *string `json:"display_name,omitempty"`
-	Status AgentIdentityStatus `json:"status"`
-	KeyAlgorithm AgentKeyAlgorithm `json:"key_algorithm"`
+	ID                   AgentIdentityID     `json:"id"`
+	NodeID               NodeID              `json:"node_id"`
+	DisplayName          *string             `json:"display_name,omitempty"`
+	Status               AgentIdentityStatus `json:"status"`
+	KeyAlgorithm         AgentKeyAlgorithm   `json:"key_algorithm"`
 	// Stable fingerprint of the active public key. Not a secret.
-	PublicKeyFingerprint string `json:"public_key_fingerprint"`
-	KeyCreatedAt *Timestamp `json:"key_created_at,omitempty"`
-	RotationDueAt *Timestamp `json:"rotation_due_at,omitempty"`
+	PublicKeyFingerprint string              `json:"public_key_fingerprint"`
+	KeyCreatedAt         *Timestamp          `json:"key_created_at,omitempty"`
+	RotationDueAt        *Timestamp          `json:"rotation_due_at,omitempty"`
 	// Reported Agent build version. Reported data, display only.
-	AgentVersion string `json:"agent_version"`
-	Capabilities []AgentCapability `json:"capabilities,omitempty"`
+	AgentVersion         string              `json:"agent_version"`
+	Capabilities         []AgentCapability   `json:"capabilities,omitempty"`
 	// Effective resource scopes after intersecting the Agent grant with the owning user.
-	EffectiveScope []ResourceScope `json:"effective_scope,omitempty"`
-	LastSeenAt *Timestamp `json:"last_seen_at,omitempty"`
-	RevokedAt *Timestamp `json:"revoked_at,omitempty"`
-	RevocationReason *string `json:"revocation_reason,omitempty"`
-	CreatedAt Timestamp `json:"created_at"`
-	UpdatedAt Timestamp `json:"updated_at"`
+	EffectiveScope       []ResourceScope     `json:"effective_scope,omitempty"`
+	LastSeenAt           *Timestamp          `json:"last_seen_at,omitempty"`
+	RevokedAt            *Timestamp          `json:"revoked_at,omitempty"`
+	RevocationReason     *string             `json:"revocation_reason,omitempty"`
+	CreatedAt            Timestamp           `json:"created_at"`
+	UpdatedAt            Timestamp           `json:"updated_at"`
 }
 
 // AgentIdentityID is the generated Go form of the `AgentIdentityId` schema.
@@ -112,8 +112,8 @@ type AgentIdentityID string
 // AgentIdentityList is the generated Go form of the `AgentIdentityList` schema.
 // Cursor-paginated agent identity list.
 type AgentIdentityList struct {
-	Items []AgentIdentity `json:"items"`
-	PageInfo PageInfo `json:"page_info"`
+	Items    []AgentIdentity `json:"items"`
+	PageInfo PageInfo        `json:"page_info"`
 }
 
 // AgentIdentityStatus is the generated Go form of the `AgentIdentityStatus` enum.
@@ -125,10 +125,10 @@ type AgentIdentityStatus string
 // Allowed values for the generated enum.
 const (
 	AgentIdentityStatusPendingEnrollment AgentIdentityStatus = "pending_enrollment"
-	AgentIdentityStatusActive AgentIdentityStatus = "active"
-	AgentIdentityStatusRotationRequired AgentIdentityStatus = "rotation_required"
-	AgentIdentityStatusSuspended AgentIdentityStatus = "suspended"
-	AgentIdentityStatusRevoked AgentIdentityStatus = "revoked"
+	AgentIdentityStatusActive            AgentIdentityStatus = "active"
+	AgentIdentityStatusRotationRequired  AgentIdentityStatus = "rotation_required"
+	AgentIdentityStatusSuspended         AgentIdentityStatus = "suspended"
+	AgentIdentityStatusRevoked           AgentIdentityStatus = "revoked"
 )
 
 // AgentKeyAlgorithm is the generated Go form of the `AgentKeyAlgorithm` enum.
@@ -144,7 +144,7 @@ const (
 // AgentRevocationRequest is the generated Go form of the `AgentRevocationRequest` schema.
 // Revocation payload. The reason is a stable code plus optional note.
 type AgentRevocationRequest struct {
-	ReasonCode string `json:"reason_code"`
+	ReasonCode string  `json:"reason_code"`
 	ReasonNote *string `json:"reason_note,omitempty"`
 }
 
@@ -152,39 +152,39 @@ type AgentRevocationRequest struct {
 // Hard caps the Agent must enforce locally. Values are advisory minima the Agent may tighten.
 type AgentRuntimeLimits struct {
 	OfflineBufferRetentionHours int64 `json:"offline_buffer_retention_hours"`
-	OfflineBufferMaxBytes int64 `json:"offline_buffer_max_bytes"`
-	MaxLogLinesPerRequest int64 `json:"max_log_lines_per_request"`
+	OfflineBufferMaxBytes       int64 `json:"offline_buffer_max_bytes"`
+	MaxLogLinesPerRequest       int64 `json:"max_log_lines_per_request"`
 }
 
 // AgentTaskClaimRequest is the generated Go form of the `AgentTaskClaimRequest` schema.
 // Long-poll claim for the next executable task. Claims are lease-based; a lease that
 // expires without a result returns the task to a claimable state without marking it failed.
 type AgentTaskClaimRequest struct {
-	AgentID AgentIdentityID `json:"agent_id"`
-	WaitSeconds int64 `json:"wait_seconds"`
+	AgentID               AgentIdentityID       `json:"agent_id"`
+	WaitSeconds           int64                 `json:"wait_seconds"`
 	SupportedCapabilities []AgentCapabilityKind `json:"supported_capabilities"`
-	ConfigRevision *int64 `json:"config_revision,omitempty"`
+	ConfigRevision        *int64                `json:"config_revision,omitempty"`
 }
 
 // AgentTaskClaimResponse is the generated Go form of the `AgentTaskClaimResponse` schema.
 // Claim result. An empty list means the long poll elapsed without eligible work.
 type AgentTaskClaimResponse struct {
-	Tasks []Task `json:"tasks"`
-	ServerTime Timestamp `json:"server_time"`
-	RetryAfterSeconds *int64 `json:"retry_after_seconds,omitempty"`
+	Tasks             []Task    `json:"tasks"`
+	ServerTime        Timestamp `json:"server_time"`
+	RetryAfterSeconds *int64    `json:"retry_after_seconds,omitempty"`
 }
 
 // AnomalyPolicy is the generated Go form of the `AnomalyPolicy` schema.
 // Rolling median + MAD baseline. Learning pauses during anomalies; an administrator
 // may reset a baseline. Detection thresholds are per direction and per confirmation mode.
 type AnomalyPolicy struct {
-	Enabled *bool `json:"enabled,omitempty"`
-	WindowSamples *int64 `json:"window_samples,omitempty"`
-	LearningPausedDuringAnomaly *bool `json:"learning_paused_during_anomaly,omitempty"`
-	MadMultiplierWarning *float64 `json:"mad_multiplier_warning,omitempty"`
-	MadMultiplierCritical *float64 `json:"mad_multiplier_critical,omitempty"`
-	ConsecutiveConfirmationSamples *int64 `json:"consecutive_confirmation_samples,omitempty"`
-	RecoveryThresholdRatio *float64 `json:"recovery_threshold_ratio,omitempty"`
+	Enabled                        *bool    `json:"enabled,omitempty"`
+	WindowSamples                  *int64   `json:"window_samples,omitempty"`
+	LearningPausedDuringAnomaly    *bool    `json:"learning_paused_during_anomaly,omitempty"`
+	MadMultiplierWarning           *float64 `json:"mad_multiplier_warning,omitempty"`
+	MadMultiplierCritical          *float64 `json:"mad_multiplier_critical,omitempty"`
+	ConsecutiveConfirmationSamples *int64   `json:"consecutive_confirmation_samples,omitempty"`
+	RecoveryThresholdRatio         *float64 `json:"recovery_threshold_ratio,omitempty"`
 }
 
 // Approval is the generated Go form of the `Approval` schema.
@@ -192,30 +192,30 @@ type AnomalyPolicy struct {
 // requires fresh MFA. An emergency override is one-time, reasoned, MFA-protected and
 // bound to the exact plan fingerprint; it never bypasses identity or authorization.
 type Approval struct {
-	ID ApprovalID `json:"id"`
-	PlanID PlanID `json:"plan_id"`
-	PlanFingerprint string `json:"plan_fingerprint"`
-	Status ApprovalStatus `json:"status"`
-	Risk RiskLevel `json:"risk"`
-	RequestedBy *Principal `json:"requested_by,omitempty"`
-	RequestedAt Timestamp `json:"requested_at"`
-	ExpiresAt Timestamp `json:"expires_at"`
-	DecidedBy *Principal `json:"decided_by,omitempty"`
-	DecidedAt *Timestamp `json:"decided_at,omitempty"`
-	DecisionReason *string `json:"decision_reason,omitempty"`
-	StepUp *StepUpEvidence `json:"step_up,omitempty"`
-	SelfApproved *bool `json:"self_approved,omitempty"`
+	ID                ApprovalID         `json:"id"`
+	PlanID            PlanID             `json:"plan_id"`
+	PlanFingerprint   string             `json:"plan_fingerprint"`
+	Status            ApprovalStatus     `json:"status"`
+	Risk              RiskLevel          `json:"risk"`
+	RequestedBy       *Principal         `json:"requested_by,omitempty"`
+	RequestedAt       Timestamp          `json:"requested_at"`
+	ExpiresAt         Timestamp          `json:"expires_at"`
+	DecidedBy         *Principal         `json:"decided_by,omitempty"`
+	DecidedAt         *Timestamp         `json:"decided_at,omitempty"`
+	DecisionReason    *string            `json:"decision_reason,omitempty"`
+	StepUp            *StepUpEvidence    `json:"step_up,omitempty"`
+	SelfApproved      *bool              `json:"self_approved,omitempty"`
 	EmergencyOverride *EmergencyOverride `json:"emergency_override,omitempty"`
 }
 
 // ApprovalDecision is the generated Go form of the `ApprovalDecision` schema.
 // Approval or rejection decision submitted by an authorized principal.
 type ApprovalDecision struct {
-	Decision string `json:"decision"`
-	StepUpMethod StepUpMethod `json:"step_up_method"`
-	Reason *string `json:"reason,omitempty"`
+	Decision            string       `json:"decision"`
+	StepUpMethod        StepUpMethod `json:"step_up_method"`
+	Reason              *string      `json:"reason,omitempty"`
 	// Client's view of the fingerprint; a mismatch fails with plan_fingerprint_mismatch.
-	ExpectedFingerprint *string `json:"expected_fingerprint,omitempty"`
+	ExpectedFingerprint *string      `json:"expected_fingerprint,omitempty"`
 }
 
 // ApprovalID is the generated Go form of the `ApprovalId` schema.
@@ -229,23 +229,23 @@ type ApprovalStatus string
 
 // Allowed values for the generated enum.
 const (
-	ApprovalStatusPending ApprovalStatus = "pending"
-	ApprovalStatusGranted ApprovalStatus = "granted"
+	ApprovalStatusPending  ApprovalStatus = "pending"
+	ApprovalStatusGranted  ApprovalStatus = "granted"
 	ApprovalStatusRejected ApprovalStatus = "rejected"
-	ApprovalStatusExpired ApprovalStatus = "expired"
-	ApprovalStatusRevoked ApprovalStatus = "revoked"
+	ApprovalStatusExpired  ApprovalStatus = "expired"
+	ApprovalStatusRevoked  ApprovalStatus = "revoked"
 )
 
 // AuditActor is the generated Go form of the `AuditActor` schema.
 // Actor recorded in audit. Agent actions are attributed to the Agent identity and its
 // owning user so that a permission ceiling breach is always visible.
 type AuditActor struct {
-	Principal Principal `json:"principal"`
-	PrincipalKind PrincipalKind `json:"principal_kind"`
-	OwningUserID *UserID `json:"owning_user_id,omitempty"`
-	AgentID *AgentIdentityID `json:"agent_id,omitempty"`
+	Principal             Principal        `json:"principal"`
+	PrincipalKind         PrincipalKind    `json:"principal_kind"`
+	OwningUserID          *UserID          `json:"owning_user_id,omitempty"`
+	AgentID               *AgentIdentityID `json:"agent_id,omitempty"`
 	// Fingerprint of the credential used, never the credential itself.
-	CredentialFingerprint *string `json:"credential_fingerprint,omitempty"`
+	CredentialFingerprint *string          `json:"credential_fingerprint,omitempty"`
 }
 
 // AuditEvent is the generated Go form of the `AuditEvent` schema.
@@ -253,32 +253,32 @@ type AuditActor struct {
 // expiry. Sensitive values are removed by redaction before the event is persisted, so
 // a redacted field is recorded as redacted rather than silently dropped.
 type AuditEvent struct {
-	ID AuditEventID `json:"id"`
+	ID          AuditEventID    `json:"id"`
 	// Monotonic per-instance sequence used to detect gaps in the hash chain.
-	Sequence int64 `json:"sequence"`
-	OccurredAt Timestamp `json:"occurred_at"`
-	RecordedAt *Timestamp `json:"recorded_at,omitempty"`
+	Sequence    int64           `json:"sequence"`
+	OccurredAt  Timestamp       `json:"occurred_at"`
+	RecordedAt  *Timestamp      `json:"recorded_at,omitempty"`
 	// Stable dotted action identifier such as `auth.session.created`.
-	Action string `json:"action"`
-	Outcome AuditOutcome `json:"outcome"`
-	Actor AuditActor `json:"actor"`
+	Action      string          `json:"action"`
+	Outcome     AuditOutcome    `json:"outcome"`
+	Actor       AuditActor      `json:"actor"`
 	// Resources addressed by this action.
-	Target []ResourceScope `json:"target,omitempty"`
-	TaskID *TaskID `json:"task_id,omitempty"`
-	PlanID *PlanID `json:"plan_id,omitempty"`
-	ExportID *ExportID `json:"export_id,omitempty"`
-	RequestID *RequestID `json:"request_id,omitempty"`
+	Target      []ResourceScope `json:"target,omitempty"`
+	TaskID      *TaskID         `json:"task_id,omitempty"`
+	PlanID      *PlanID         `json:"plan_id,omitempty"`
+	ExportID    *ExportID       `json:"export_id,omitempty"`
+	RequestID   *RequestID      `json:"request_id,omitempty"`
 	// Interface that produced the event. Business rules are identical for all of them.
-	Transport *string `json:"transport,omitempty"`
-	SourceIP *string `json:"source_ip,omitempty"`
-	UserAgent *string `json:"user_agent,omitempty"`
-	Sensitivity Sensitivity `json:"sensitivity"`
-	Redaction RedactionRecord `json:"redaction"`
+	Transport   *string         `json:"transport,omitempty"`
+	SourceIP    *string         `json:"source_ip,omitempty"`
+	UserAgent   *string         `json:"user_agent,omitempty"`
+	Sensitivity Sensitivity     `json:"sensitivity"`
+	Redaction   RedactionRecord `json:"redaction"`
 	// Structured, language-neutral detail. Must not contain credentials, session
 	// tokens, private keys or raw environment secret values; those are redacted
 	// before persistence and recorded in `redaction`.
-	Detail map[string]any `json:"detail,omitempty"`
-	Integrity *AuditIntegrity `json:"integrity,omitempty"`
+	Detail      map[string]any  `json:"detail,omitempty"`
+	Integrity   *AuditIntegrity `json:"integrity,omitempty"`
 }
 
 // AuditEventID is the generated Go form of the `AuditEventId` schema.
@@ -288,8 +288,8 @@ type AuditEventID string
 // AuditEventList is the generated Go form of the `AuditEventList` schema.
 // Cursor-paginated audit event list.
 type AuditEventList struct {
-	Items []AuditEvent `json:"items"`
-	PageInfo PageInfo `json:"page_info"`
+	Items    []AuditEvent `json:"items"`
+	PageInfo PageInfo     `json:"page_info"`
 }
 
 // AuditIntegrity is the generated Go form of the `AuditIntegrity` schema.
@@ -297,8 +297,8 @@ type AuditEventList struct {
 // checkpoints anchor the chain externally.
 type AuditIntegrity struct {
 	// Hash of the previous event, or the documented genesis value.
-	PrevHash string `json:"prev_hash"`
-	Hash string `json:"hash"`
+	PrevHash     string  `json:"prev_hash"`
+	Hash         string  `json:"hash"`
 	// Signed checkpoint covering this event, when one exists.
 	CheckpointID *string `json:"checkpoint_id,omitempty"`
 }
@@ -311,7 +311,7 @@ type AuditOutcome string
 const (
 	AuditOutcomeSuccess AuditOutcome = "success"
 	AuditOutcomeFailure AuditOutcome = "failure"
-	AuditOutcomeDenied AuditOutcome = "denied"
+	AuditOutcomeDenied  AuditOutcome = "denied"
 	AuditOutcomeUnknown AuditOutcome = "unknown"
 )
 
@@ -323,62 +323,62 @@ type BatchID string
 // Feature and version negotiation for adapter clients. Additive fields are safe;
 // removing or renaming any field requires a new API version.
 type CapabilitiesResponse struct {
-	APIVersion string `json:"api_version"`
-	SupportedAPIVersions []string `json:"supported_api_versions"`
-	ServerTime Timestamp `json:"server_time"`
-	ProtocolRevisions ProtocolRevisions `json:"protocol_revisions"`
-	Locale InstanceLocaleConfig `json:"locale"`
-	Features FeatureFlags `json:"features"`
+	APIVersion           string               `json:"api_version"`
+	SupportedAPIVersions []string             `json:"supported_api_versions"`
+	ServerTime           Timestamp            `json:"server_time"`
+	ProtocolRevisions    ProtocolRevisions    `json:"protocol_revisions"`
+	Locale               InstanceLocaleConfig `json:"locale"`
+	Features             FeatureFlags         `json:"features"`
 }
 
 // ClockSyncState is the generated Go form of the `ClockSyncState` schema.
 // Clock trust metadata. FleetOps stores UTC instants and keeps source-time
 // provenance separately; an unverified clock never silently becomes trusted time.
 type ClockSyncState struct {
-	Synchronized bool `json:"synchronized"`
+	Synchronized  bool     `json:"synchronized"`
 	OffsetSeconds *float64 `json:"offset_seconds,omitempty"`
-	Confidence string `json:"confidence"`
+	Confidence    string   `json:"confidence"`
 }
 
 // CollectionPolicy is the generated Go form of the `CollectionPolicy` schema.
 // One scope's collection policy. Revisions are immutable: an edit creates a new
 // revision and bumps `revision`. Agents apply the highest effective revision.
 type CollectionPolicy struct {
-	ID string `json:"id"`
-	Name string `json:"name"`
-	Scope CollectionPolicyScope `json:"scope"`
+	ID               string                `json:"id"`
+	Name             string                `json:"name"`
+	Scope            CollectionPolicyScope `json:"scope"`
 	// Node or Node Group UUID for non-global scopes; omitted for global.
-	ScopeID *string `json:"scope_id,omitempty"`
+	ScopeID          *string               `json:"scope_id,omitempty"`
 	// Monotonic revision number. Never reused after deletion.
-	Revision int64 `json:"revision"`
+	Revision         int64                 `json:"revision"`
 	// Immutable revision identity referenced by reports and audit.
-	RevisionID string `json:"revision_id"`
+	RevisionID       string                `json:"revision_id"`
 	// Enabled metric categories. `basic` is always present.
-	Categories []MetricCategory `json:"categories"`
-	Sampling SamplingPolicy `json:"sampling"`
-	Upload UploadPolicy `json:"upload"`
-	AnomalyDetection *AnomalyPolicy `json:"anomaly_detection,omitempty"`
-	CreatedAt Timestamp `json:"created_at"`
-	UpdatedAt Timestamp `json:"updated_at"`
+	Categories       []MetricCategory      `json:"categories"`
+	Sampling         SamplingPolicy        `json:"sampling"`
+	Upload           UploadPolicy          `json:"upload"`
+	AnomalyDetection *AnomalyPolicy        `json:"anomaly_detection,omitempty"`
+	CreatedAt        Timestamp             `json:"created_at"`
+	UpdatedAt        Timestamp             `json:"updated_at"`
 }
 
 // CollectionPolicyCreate is the generated Go form of the `CollectionPolicyCreate` schema.
 // Policy content. Revision fields are server-assigned and never client-supplied.
 type CollectionPolicyCreate struct {
-	Name string `json:"name"`
-	Scope CollectionPolicyScope `json:"scope"`
-	ScopeID *string `json:"scope_id,omitempty"`
-	Categories []MetricCategory `json:"categories"`
-	Sampling SamplingPolicy `json:"sampling"`
-	Upload UploadPolicy `json:"upload"`
-	AnomalyDetection *AnomalyPolicy `json:"anomaly_detection,omitempty"`
+	Name             string                `json:"name"`
+	Scope            CollectionPolicyScope `json:"scope"`
+	ScopeID          *string               `json:"scope_id,omitempty"`
+	Categories       []MetricCategory      `json:"categories"`
+	Sampling         SamplingPolicy        `json:"sampling"`
+	Upload           UploadPolicy          `json:"upload"`
+	AnomalyDetection *AnomalyPolicy        `json:"anomaly_detection,omitempty"`
 }
 
 // CollectionPolicyList is the generated Go form of the `CollectionPolicyList` schema.
 // Cursor-paginated collection policy list.
 type CollectionPolicyList struct {
-	Items []CollectionPolicy `json:"items"`
-	PageInfo PageInfo `json:"page_info"`
+	Items    []CollectionPolicy `json:"items"`
+	PageInfo PageInfo           `json:"page_info"`
 }
 
 // CollectionPolicyScope is the generated Go form of the `CollectionPolicyScope` enum.
@@ -387,18 +387,18 @@ type CollectionPolicyScope string
 
 // Allowed values for the generated enum.
 const (
-	CollectionPolicyScopeGlobal CollectionPolicyScope = "global"
+	CollectionPolicyScopeGlobal    CollectionPolicyScope = "global"
 	CollectionPolicyScopeNodeGroup CollectionPolicyScope = "node_group"
-	CollectionPolicyScopeNode CollectionPolicyScope = "node"
+	CollectionPolicyScopeNode      CollectionPolicyScope = "node"
 )
 
 // ComponentHealth is the generated Go form of the `ComponentHealth` schema.
 // Health of one internal dependency, without leaking secrets or internal paths.
 type ComponentHealth struct {
-	State HealthState `json:"state"`
+	State         HealthState `json:"state"`
 	// Stable machine error code, never a raw error string.
-	LastErrorCode *string `json:"last_error_code,omitempty"`
-	CheckedAt *Timestamp `json:"checked_at,omitempty"`
+	LastErrorCode *string     `json:"last_error_code,omitempty"`
+	CheckedAt     *Timestamp  `json:"checked_at,omitempty"`
 }
 
 // CredentialRotationRequest is the generated Go form of the `CredentialRotationRequest` schema.
@@ -406,18 +406,18 @@ type ComponentHealth struct {
 // submits the new public key. The old key stays valid only until `overlap_until`.
 type CredentialRotationRequest struct {
 	// Signature over the canonical rotation payload using the current private key.
-	CurrentKeySignature string `json:"current_key_signature"`
-	NewPublicKey string `json:"new_public_key"`
-	NewKeyAlgorithm AgentKeyAlgorithm `json:"new_key_algorithm"`
-	RequestedRotationAt *Timestamp `json:"requested_rotation_at,omitempty"`
+	CurrentKeySignature string            `json:"current_key_signature"`
+	NewPublicKey        string            `json:"new_public_key"`
+	NewKeyAlgorithm     AgentKeyAlgorithm `json:"new_key_algorithm"`
+	RequestedRotationAt *Timestamp        `json:"requested_rotation_at,omitempty"`
 }
 
 // CredentialRotationResult is the generated Go form of the `CredentialRotationResult` schema.
 // Accepted rotation. The previous fingerprint is superseded, never deleted, for audit.
 type CredentialRotationResult struct {
-	Agent AgentIdentity `json:"agent"`
-	SupersededFingerprint string `json:"superseded_fingerprint"`
-	OverlapUntil Timestamp `json:"overlap_until"`
+	Agent                 AgentIdentity `json:"agent"`
+	SupersededFingerprint string        `json:"superseded_fingerprint"`
+	OverlapUntil          Timestamp     `json:"overlap_until"`
 }
 
 // Cursor is the generated Go form of the `Cursor` schema.
@@ -429,15 +429,15 @@ type Cursor string
 // Merged policy actually applied to one node, resolved with node > group > global
 // precedence, so the Agent never merges policies itself.
 type EffectiveCollectionPolicy struct {
-	ResolvedFrom CollectionPolicyScope `json:"resolved_from"`
-	PolicyID *string `json:"policy_id,omitempty"`
-	Revision int64 `json:"revision"`
-	RevisionID string `json:"revision_id"`
-	Categories []MetricCategory `json:"categories"`
-	Sampling SamplingPolicy `json:"sampling"`
-	Upload UploadPolicy `json:"upload"`
-	AnomalyDetection *AnomalyPolicy `json:"anomaly_detection,omitempty"`
-	CurrentTier *SamplingTier `json:"current_tier,omitempty"`
+	ResolvedFrom     CollectionPolicyScope `json:"resolved_from"`
+	PolicyID         *string               `json:"policy_id,omitempty"`
+	Revision         int64                 `json:"revision"`
+	RevisionID       string                `json:"revision_id"`
+	Categories       []MetricCategory      `json:"categories"`
+	Sampling         SamplingPolicy        `json:"sampling"`
+	Upload           UploadPolicy          `json:"upload"`
+	AnomalyDetection *AnomalyPolicy        `json:"anomaly_detection,omitempty"`
+	CurrentTier      *SamplingTier         `json:"current_tier,omitempty"`
 }
 
 // EmergencyOverride is the generated Go form of the `EmergencyOverride` schema.
@@ -445,42 +445,42 @@ type EffectiveCollectionPolicy struct {
 // bound to the exact Plan ID and fingerprint and only clears the explicitly listed
 // Unverified/Stale relationships.
 type EmergencyOverride struct {
-	PlanID PlanID `json:"plan_id"`
-	PlanFingerprint string `json:"plan_fingerprint"`
-	Reason string `json:"reason"`
-	ClearedRelationshipIds []string `json:"cleared_relationship_ids"`
-	ApprovedAt Timestamp `json:"approved_at"`
-	ApprovedBy Principal `json:"approved_by"`
+	PlanID                 PlanID    `json:"plan_id"`
+	PlanFingerprint        string    `json:"plan_fingerprint"`
+	Reason                 string    `json:"reason"`
+	ClearedRelationshipIds []string  `json:"cleared_relationship_ids"`
+	ApprovedAt             Timestamp `json:"approved_at"`
+	ApprovedBy             Principal `json:"approved_by"`
 }
 
 // Enrollment is the generated Go form of the `Enrollment` schema.
 // Issued one-time enrollment. The bootstrap token plaintext is returned exactly once
 // at creation and is never readable again; only a salted hash is stored.
 type Enrollment struct {
-	ID EnrollmentID `json:"id"`
-	NodeID NodeID `json:"node_id"`
-	Status EnrollmentStatus `json:"status"`
-	ExpiresAt Timestamp `json:"expires_at"`
-	ConsumedAt *Timestamp `json:"consumed_at,omitempty"`
+	ID                EnrollmentID     `json:"id"`
+	NodeID            NodeID           `json:"node_id"`
+	Status            EnrollmentStatus `json:"status"`
+	ExpiresAt         Timestamp        `json:"expires_at"`
+	ConsumedAt        *Timestamp       `json:"consumed_at,omitempty"`
 	ConsumedByAgentID *AgentIdentityID `json:"consumed_by_agent_id,omitempty"`
-	CreatedAt Timestamp `json:"created_at"`
-	CreatedBy *Principal `json:"created_by,omitempty"`
+	CreatedAt         Timestamp        `json:"created_at"`
+	CreatedBy         *Principal       `json:"created_by,omitempty"`
 }
 
 // EnrollmentCreate is the generated Go form of the `EnrollmentCreate` schema.
 // Enrollment issuance payload.
 type EnrollmentCreate struct {
-	NodeID NodeID `json:"node_id"`
-	ExpiresInSeconds int64 `json:"expires_in_seconds"`
-	Note *string `json:"note,omitempty"`
+	NodeID           NodeID  `json:"node_id"`
+	ExpiresInSeconds int64   `json:"expires_in_seconds"`
+	Note             *string `json:"note,omitempty"`
 }
 
 // EnrollmentCreated is the generated Go form of the `EnrollmentCreated` schema.
 // Creation response carrying the one-time bootstrap token. Never logged or audited in plaintext.
 type EnrollmentCreated struct {
-	Enrollment Enrollment `json:"enrollment"`
+	Enrollment     Enrollment `json:"enrollment"`
 	// One-time bootstrap token. Returned once; the server keeps only a hash.
-	BootstrapToken string `json:"bootstrap_token"`
+	BootstrapToken string     `json:"bootstrap_token"`
 }
 
 // EnrollmentID is the generated Go form of the `EnrollmentId` schema.
@@ -490,21 +490,21 @@ type EnrollmentID string
 // EnrollmentRequest is the generated Go form of the `EnrollmentRequest` schema.
 // Agent-side enrollment submission. The bootstrap token authenticates this call.
 type EnrollmentRequest struct {
-	BootstrapToken string `json:"bootstrap_token"`
+	BootstrapToken   string            `json:"bootstrap_token"`
 	// Base64url-encoded public key in the algorithm's canonical encoding.
-	PublicKey string `json:"public_key"`
-	KeyAlgorithm AgentKeyAlgorithm `json:"key_algorithm"`
-	AgentVersion string `json:"agent_version"`
+	PublicKey        string            `json:"public_key"`
+	KeyAlgorithm     AgentKeyAlgorithm `json:"key_algorithm"`
+	AgentVersion     string            `json:"agent_version"`
 	// Untrusted reported value used for operator confirmation only.
-	ReportedHostname *string `json:"reported_hostname,omitempty"`
-	ReportedPlatform *PlatformInfo `json:"reported_platform,omitempty"`
+	ReportedHostname *string           `json:"reported_hostname,omitempty"`
+	ReportedPlatform *PlatformInfo     `json:"reported_platform,omitempty"`
 }
 
 // EnrollmentResult is the generated Go form of the `EnrollmentResult` schema.
 // Enrollment result. The Agent identity is active after this response is committed.
 type EnrollmentResult struct {
 	Agent AgentIdentity `json:"agent"`
-	Node Node `json:"node"`
+	Node  Node          `json:"node"`
 }
 
 // EnrollmentStatus is the generated Go form of the `EnrollmentStatus` enum.
@@ -514,10 +514,10 @@ type EnrollmentStatus string
 
 // Allowed values for the generated enum.
 const (
-	EnrollmentStatusIssued EnrollmentStatus = "issued"
+	EnrollmentStatusIssued   EnrollmentStatus = "issued"
 	EnrollmentStatusConsumed EnrollmentStatus = "consumed"
-	EnrollmentStatusExpired EnrollmentStatus = "expired"
-	EnrollmentStatusRevoked EnrollmentStatus = "revoked"
+	EnrollmentStatusExpired  EnrollmentStatus = "expired"
+	EnrollmentStatusRevoked  EnrollmentStatus = "revoked"
 )
 
 // ErrorCode is the generated Go form of the `ErrorCode` enum.
@@ -528,48 +528,48 @@ type ErrorCode string
 
 // Allowed values for the generated enum.
 const (
-	ErrorCodeValidationFailed ErrorCode = "validation_failed"
-	ErrorCodeUnauthenticated ErrorCode = "unauthenticated"
-	ErrorCodePermissionDenied ErrorCode = "permission_denied"
-	ErrorCodeNotFound ErrorCode = "not_found"
-	ErrorCodeConflict ErrorCode = "conflict"
-	ErrorCodeIdempotencyConflict ErrorCode = "idempotency_conflict"
-	ErrorCodeIdempotencyKeyRequired ErrorCode = "idempotency_key_required"
-	ErrorCodeRateLimited ErrorCode = "rate_limited"
-	ErrorCodePayloadTooLarge ErrorCode = "payload_too_large"
-	ErrorCodeUnsupportedMediaType ErrorCode = "unsupported_media_type"
-	ErrorCodeVersionUnsupported ErrorCode = "version_unsupported"
+	ErrorCodeValidationFailed        ErrorCode = "validation_failed"
+	ErrorCodeUnauthenticated         ErrorCode = "unauthenticated"
+	ErrorCodePermissionDenied        ErrorCode = "permission_denied"
+	ErrorCodeNotFound                ErrorCode = "not_found"
+	ErrorCodeConflict                ErrorCode = "conflict"
+	ErrorCodeIdempotencyConflict     ErrorCode = "idempotency_conflict"
+	ErrorCodeIdempotencyKeyRequired  ErrorCode = "idempotency_key_required"
+	ErrorCodeRateLimited             ErrorCode = "rate_limited"
+	ErrorCodePayloadTooLarge         ErrorCode = "payload_too_large"
+	ErrorCodeUnsupportedMediaType    ErrorCode = "unsupported_media_type"
+	ErrorCodeVersionUnsupported      ErrorCode = "version_unsupported"
 	ErrorCodeStateTransitionRejected ErrorCode = "state_transition_rejected"
-	ErrorCodeApprovalRequired ErrorCode = "approval_required"
-	ErrorCodeApprovalExpired ErrorCode = "approval_expired"
+	ErrorCodeApprovalRequired        ErrorCode = "approval_required"
+	ErrorCodeApprovalExpired         ErrorCode = "approval_expired"
 	ErrorCodePlanFingerprintMismatch ErrorCode = "plan_fingerprint_mismatch"
-	ErrorCodePlanNotExecutable ErrorCode = "plan_not_executable"
-	ErrorCodeTaskNotCancellable ErrorCode = "task_not_cancellable"
-	ErrorCodeTaskUnknownOutcome ErrorCode = "task_unknown_outcome"
-	ErrorCodePreconditionFailed ErrorCode = "precondition_failed"
-	ErrorCodeDependencyUnavailable ErrorCode = "dependency_unavailable"
-	ErrorCodeInternalError ErrorCode = "internal_error"
+	ErrorCodePlanNotExecutable       ErrorCode = "plan_not_executable"
+	ErrorCodeTaskNotCancellable      ErrorCode = "task_not_cancellable"
+	ErrorCodeTaskUnknownOutcome      ErrorCode = "task_unknown_outcome"
+	ErrorCodePreconditionFailed      ErrorCode = "precondition_failed"
+	ErrorCodeDependencyUnavailable   ErrorCode = "dependency_unavailable"
+	ErrorCodeInternalError           ErrorCode = "internal_error"
 )
 
 // Event is the generated Go form of the `Event` schema.
 // Durable event. Event bodies carry structured, language-neutral payloads and point at
 // resources by stable ID. Untrusted content may appear only in dedicated evidence fields.
 type Event struct {
-	ID EventID `json:"id"`
-	Type EventType `json:"type"`
-	Severity Severity `json:"severity"`
-	OccurredAt Timestamp `json:"occurred_at"`
-	NodeID *NodeID `json:"node_id,omitempty"`
-	ResourceID *ResourceID `json:"resource_id,omitempty"`
-	TaskID *TaskID `json:"task_id,omitempty"`
+	ID            EventID        `json:"id"`
+	Type          EventType      `json:"type"`
+	Severity      Severity       `json:"severity"`
+	OccurredAt    Timestamp      `json:"occurred_at"`
+	NodeID        *NodeID        `json:"node_id,omitempty"`
+	ResourceID    *ResourceID    `json:"resource_id,omitempty"`
+	TaskID        *TaskID        `json:"task_id,omitempty"`
 	// Component that produced the event, for example `agent` or `task_engine`.
-	Source string `json:"source"`
-	SourceTime *SourceTime `json:"source_time,omitempty"`
+	Source        string         `json:"source"`
+	SourceTime    *SourceTime    `json:"source_time,omitempty"`
 	// Ties related events across components.
-	CorrelationID *string `json:"correlation_id,omitempty"`
+	CorrelationID *string        `json:"correlation_id,omitempty"`
 	// Structured event payload. Keys are stable identifiers; values are never localized
 	// prose. Secret-classified values are rejected.
-	Payload map[string]any `json:"payload"`
+	Payload       map[string]any `json:"payload"`
 }
 
 // EventID is the generated Go form of the `EventId` schema.
@@ -579,7 +579,7 @@ type EventID string
 // EventList is the generated Go form of the `EventList` schema.
 // Cursor-paginated event list.
 type EventList struct {
-	Items []Event `json:"items"`
+	Items    []Event  `json:"items"`
 	PageInfo PageInfo `json:"page_info"`
 }
 
@@ -587,19 +587,19 @@ type EventList struct {
 // Immediate or batched event delivery. Critical events use an immediate report with a
 // single event; ordinary events may be batched.
 type EventReport struct {
-	BatchID BatchID `json:"batch_id"`
-	NodeID NodeID `json:"node_id"`
+	BatchID BatchID         `json:"batch_id"`
+	NodeID  NodeID          `json:"node_id"`
 	AgentID AgentIdentityID `json:"agent_id"`
-	Events []Event `json:"events"`
+	Events  []Event         `json:"events"`
 }
 
 // EventReportAck is the generated Go form of the `EventReportAck` schema.
 // Durable event acknowledgement used to clear the Agent outbox.
 type EventReportAck struct {
-	BatchID BatchID `json:"batch_id"`
+	BatchID          BatchID   `json:"batch_id"`
 	AcceptedEventIds []EventID `json:"accepted_event_ids"`
-	Duplicates int64 `json:"duplicates"`
-	ServerTime Timestamp `json:"server_time"`
+	Duplicates       int64     `json:"duplicates"`
+	ServerTime       Timestamp `json:"server_time"`
 }
 
 // EventType is the generated Go form of the `EventType` enum.
@@ -609,36 +609,36 @@ type EventType string
 
 // Allowed values for the generated enum.
 const (
-	EventTypeNodeEnrolled EventType = "node.enrolled"
-	EventTypeNodeRetired EventType = "node.retired"
-	EventTypeNodeDisabled EventType = "node.disabled"
-	EventTypeNodeEnabled EventType = "node.enabled"
-	EventTypeNodeUnreachable EventType = "node.unreachable"
-	EventTypeNodeRecovered EventType = "node.recovered"
-	EventTypeAgentRotationDue EventType = "agent.rotation_due"
-	EventTypeAgentSuspended EventType = "agent.suspended"
-	EventTypeAgentRevoked EventType = "agent.revoked"
-	EventTypeMetricAnomalyDetected EventType = "metric.anomaly.detected"
+	EventTypeNodeEnrolled           EventType = "node.enrolled"
+	EventTypeNodeRetired            EventType = "node.retired"
+	EventTypeNodeDisabled           EventType = "node.disabled"
+	EventTypeNodeEnabled            EventType = "node.enabled"
+	EventTypeNodeUnreachable        EventType = "node.unreachable"
+	EventTypeNodeRecovered          EventType = "node.recovered"
+	EventTypeAgentRotationDue       EventType = "agent.rotation_due"
+	EventTypeAgentSuspended         EventType = "agent.suspended"
+	EventTypeAgentRevoked           EventType = "agent.revoked"
+	EventTypeMetricAnomalyDetected  EventType = "metric.anomaly.detected"
 	EventTypeMetricAnomalyRecovered EventType = "metric.anomaly.recovered"
-	EventTypeTaskCreated EventType = "task.created"
-	EventTypeTaskAwaitingApproval EventType = "task.awaiting_approval"
-	EventTypeTaskApproved EventType = "task.approved"
-	EventTypeTaskClaimed EventType = "task.claimed"
-	EventTypeTaskCancelled EventType = "task.cancelled"
-	EventTypeTaskUnknown EventType = "task.unknown"
-	EventTypeTaskSucceeded EventType = "task.succeeded"
-	EventTypeTaskFailed EventType = "task.failed"
-	EventTypeApprovalGranted EventType = "approval.granted"
-	EventTypeApprovalRejected EventType = "approval.rejected"
-	EventTypeApprovalExpired EventType = "approval.expired"
-	EventTypePolicyRevisionChanged EventType = "policy.revision_changed"
-	EventTypeConfigDriftDetected EventType = "config.drift_detected"
-	EventTypeConfigDriftCleared EventType = "config.drift_cleared"
-	EventTypeExportRequested EventType = "export.requested"
-	EventTypeExportCompleted EventType = "export.completed"
-	EventTypeExportFailed EventType = "export.failed"
-	EventTypeBackupCompleted EventType = "backup.completed"
-	EventTypeBackupFailed EventType = "backup.failed"
+	EventTypeTaskCreated            EventType = "task.created"
+	EventTypeTaskAwaitingApproval   EventType = "task.awaiting_approval"
+	EventTypeTaskApproved           EventType = "task.approved"
+	EventTypeTaskClaimed            EventType = "task.claimed"
+	EventTypeTaskCancelled          EventType = "task.cancelled"
+	EventTypeTaskUnknown            EventType = "task.unknown"
+	EventTypeTaskSucceeded          EventType = "task.succeeded"
+	EventTypeTaskFailed             EventType = "task.failed"
+	EventTypeApprovalGranted        EventType = "approval.granted"
+	EventTypeApprovalRejected       EventType = "approval.rejected"
+	EventTypeApprovalExpired        EventType = "approval.expired"
+	EventTypePolicyRevisionChanged  EventType = "policy.revision_changed"
+	EventTypeConfigDriftDetected    EventType = "config.drift_detected"
+	EventTypeConfigDriftCleared     EventType = "config.drift_cleared"
+	EventTypeExportRequested        EventType = "export.requested"
+	EventTypeExportCompleted        EventType = "export.completed"
+	EventTypeExportFailed           EventType = "export.failed"
+	EventTypeBackupCompleted        EventType = "backup.completed"
+	EventTypeBackupFailed           EventType = "backup.failed"
 )
 
 // ExportID is the generated Go form of the `ExportId` schema.
@@ -650,27 +650,27 @@ type ExportID string
 // remains authoritative for every call.
 type FeatureFlags struct {
 	AgentEnrollment *bool `json:"agent_enrollment,omitempty"`
-	MetricsIngest *bool `json:"metrics_ingest,omitempty"`
-	TaskEngine *bool `json:"task_engine,omitempty"`
-	Approvals *bool `json:"approvals,omitempty"`
-	ResourceGraph *bool `json:"resource_graph,omitempty"`
-	EvidenceExport *bool `json:"evidence_export,omitempty"`
-	MCP *bool `json:"mcp,omitempty"`
+	MetricsIngest   *bool `json:"metrics_ingest,omitempty"`
+	TaskEngine      *bool `json:"task_engine,omitempty"`
+	Approvals       *bool `json:"approvals,omitempty"`
+	ResourceGraph   *bool `json:"resource_graph,omitempty"`
+	EvidenceExport  *bool `json:"evidence_export,omitempty"`
+	MCP             *bool `json:"mcp,omitempty"`
 }
 
 // HealthReport is the generated Go form of the `HealthReport` schema.
 // Instance health. The liveness probe never depends on optional dependencies; the
 // readiness probe reflects serving capability.
 type HealthReport struct {
-	State HealthState `json:"state"`
-	CheckedAt Timestamp `json:"checked_at"`
+	State      HealthState      `json:"state"`
+	CheckedAt  Timestamp        `json:"checked_at"`
 	// Control Plane build version. Machine value, not localized.
-	Version string `json:"version"`
-	APIVersion *string `json:"api_version,omitempty"`
-	Database *ComponentHealth `json:"database,omitempty"`
+	Version    string           `json:"version"`
+	APIVersion *string          `json:"api_version,omitempty"`
+	Database   *ComponentHealth `json:"database,omitempty"`
 	TaskEngine *ComponentHealth `json:"task_engine,omitempty"`
 	AuditChain *ComponentHealth `json:"audit_chain,omitempty"`
-	MCP *ComponentHealth `json:"mcp,omitempty"`
+	MCP        *ComponentHealth `json:"mcp,omitempty"`
 }
 
 // HealthState is the generated Go form of the `HealthState` enum.
@@ -679,8 +679,8 @@ type HealthState string
 
 // Allowed values for the generated enum.
 const (
-	HealthStateOk HealthState = "ok"
-	HealthStateDegraded HealthState = "degraded"
+	HealthStateOk          HealthState = "ok"
+	HealthStateDegraded    HealthState = "degraded"
 	HealthStateUnavailable HealthState = "unavailable"
 )
 
@@ -688,24 +688,24 @@ const (
 // Liveness and clock report. Heartbeats are idempotent per (agent, sent_at); duplicate
 // delivery is accepted and deduplicated. A heartbeat never mutates authorization.
 type HeartbeatRequest struct {
-	AgentID AgentIdentityID `json:"agent_id"`
-	SentAt Timestamp `json:"sent_at"`
-	AgentVersion string `json:"agent_version"`
+	AgentID        AgentIdentityID `json:"agent_id"`
+	SentAt         Timestamp       `json:"sent_at"`
+	AgentVersion   string          `json:"agent_version"`
 	// Highest configuration revision the Agent has durably applied.
-	ConfigRevision int64 `json:"config_revision"`
-	ClockSync *ClockSyncState `json:"clock_sync,omitempty"`
+	ConfigRevision int64           `json:"config_revision"`
+	ClockSync      *ClockSyncState `json:"clock_sync,omitempty"`
 	// Recently completed Task IDs so the Control Plane can reconcile lost results.
-	AppliedTaskIds []TaskID `json:"applied_task_ids,omitempty"`
+	AppliedTaskIds []TaskID        `json:"applied_task_ids,omitempty"`
 }
 
 // HeartbeatResponse is the generated Go form of the `HeartbeatResponse` schema.
 // Acknowledgement plus the scheduling hints the Agent must obey.
 type HeartbeatResponse struct {
-	ServerTime Timestamp `json:"server_time"`
-	ConfigRevision int64 `json:"config_revision"`
-	ConfigChanged *bool `json:"config_changed,omitempty"`
-	NextHeartbeatAfterSeconds int64 `json:"next_heartbeat_after_seconds"`
-	OutstandingTaskIds []TaskID `json:"outstanding_task_ids,omitempty"`
+	ServerTime                Timestamp `json:"server_time"`
+	ConfigRevision            int64     `json:"config_revision"`
+	ConfigChanged             *bool     `json:"config_changed,omitempty"`
+	NextHeartbeatAfterSeconds int64     `json:"next_heartbeat_after_seconds"`
+	OutstandingTaskIds        []TaskID  `json:"outstanding_task_ids,omitempty"`
 }
 
 // ImpactConfidence is the generated Go form of the `ImpactConfidence` enum.
@@ -714,20 +714,20 @@ type ImpactConfidence string
 
 // Allowed values for the generated enum.
 const (
-	ImpactConfidenceActive ImpactConfidence = "active"
+	ImpactConfidenceActive     ImpactConfidence = "active"
 	ImpactConfidenceUnverified ImpactConfidence = "unverified"
-	ImpactConfidenceStale ImpactConfidence = "stale"
+	ImpactConfidenceStale      ImpactConfidence = "stale"
 )
 
 // ImpactSnapshot is the generated Go form of the `ImpactSnapshot` schema.
 // Frozen impact analysis captured at Dry Run time. It is part of the plan fingerprint,
 // so a material impact change invalidates the approval.
 type ImpactSnapshot struct {
-	CapturedAt Timestamp `json:"captured_at"`
-	DirectlyChanged []ImpactedResource `json:"directly_changed"`
-	IndirectlyAffected []ImpactedResource `json:"indirectly_affected"`
+	CapturedAt           Timestamp              `json:"captured_at"`
+	DirectlyChanged      []ImpactedResource     `json:"directly_changed"`
+	IndirectlyAffected   []ImpactedResource     `json:"indirectly_affected"`
 	// True when traversal hit the depth bound, so the snapshot is explicitly partial.
-	DepthLimitReached *bool `json:"depth_limit_reached,omitempty"`
+	DepthLimitReached    *bool                  `json:"depth_limit_reached,omitempty"`
 	// Unverified or stale relationships that block a Critical plan by policy.
 	BlockedRelationships []ResourceRelationship `json:"blocked_relationships,omitempty"`
 }
@@ -735,28 +735,28 @@ type ImpactSnapshot struct {
 // ImpactedResource is the generated Go form of the `ImpactedResource` schema.
 // One resource in the impact snapshot with explicit confidence.
 type ImpactedResource struct {
-	ResourceID ResourceID `json:"resource_id"`
-	Kind ResourceKind `json:"kind"`
+	ResourceID ResourceID       `json:"resource_id"`
+	Kind       ResourceKind     `json:"kind"`
 	Confidence ImpactConfidence `json:"confidence"`
 	// Bounded relationship path from the directly changed resource.
-	Path []ResourceID `json:"path,omitempty"`
+	Path       []ResourceID     `json:"path,omitempty"`
 }
 
 // InstanceLocaleConfig is the generated Go form of the `InstanceLocaleConfig` schema.
 // Locale capabilities used for early client negotiation before login.
 type InstanceLocaleConfig struct {
 	SupportedLocales []SupportedLocale `json:"supported_locales"`
-	DefaultLocale string `json:"default_locale"`
+	DefaultLocale    string            `json:"default_locale"`
 	// Fixed fallback for this release.
-	FallbackLocale string `json:"fallback_locale"`
+	FallbackLocale   string            `json:"fallback_locale"`
 }
 
 // InvalidParam is the generated Go form of the `InvalidParam` schema.
 // One rejected request field or query parameter.
 type InvalidParam struct {
 	// Stable field path such as `preferred_locale` or `timezone`.
-	Name string `json:"name"`
-	Code string `json:"code"`
+	Name     string  `json:"name"`
+	Code     string  `json:"code"`
 	// Machine-stable expectation hint such as `auto|BCP-47` or `IANA timezone`.
 	Expected *string `json:"expected,omitempty"`
 }
@@ -764,9 +764,9 @@ type InvalidParam struct {
 // InventoryAck is the generated Go form of the `InventoryAck` schema.
 // Durable inventory acknowledgement.
 type InventoryAck struct {
-	BatchID BatchID `json:"batch_id"`
-	Accepted bool `json:"accepted"`
-	Duplicate *bool `json:"duplicate,omitempty"`
+	BatchID    BatchID   `json:"batch_id"`
+	Accepted   bool      `json:"accepted"`
+	Duplicate  *bool     `json:"duplicate,omitempty"`
 	ServerTime Timestamp `json:"server_time"`
 }
 
@@ -774,16 +774,16 @@ type InventoryAck struct {
 // Agent-reported inventory snapshot. Reported content is untrusted data and cannot
 // change authorization, risk or approval state. The snapshot is replaced atomically.
 type InventoryReport struct {
-	BatchID BatchID `json:"batch_id"`
-	NodeID NodeID `json:"node_id"`
-	AgentIdentityID AgentIdentityID `json:"agent_identity_id"`
-	CollectedAt Timestamp `json:"collected_at"`
-	Platform *PlatformInfo `json:"platform,omitempty"`
-	ClockSync *ClockSyncState `json:"clock_sync,omitempty"`
-	Resources []Resource `json:"resources"`
-	Relationships []ResourceRelationship `json:"relationships,omitempty"`
+	BatchID         BatchID                `json:"batch_id"`
+	NodeID          NodeID                 `json:"node_id"`
+	AgentIdentityID AgentIdentityID        `json:"agent_identity_id"`
+	CollectedAt     Timestamp              `json:"collected_at"`
+	Platform        *PlatformInfo          `json:"platform,omitempty"`
+	ClockSync       *ClockSyncState        `json:"clock_sync,omitempty"`
+	Resources       []Resource             `json:"resources"`
+	Relationships   []ResourceRelationship `json:"relationships,omitempty"`
 	// True when a collector failed. Partial reports never delete previously known resources.
-	Incomplete *bool `json:"incomplete,omitempty"`
+	Incomplete      *bool                  `json:"incomplete,omitempty"`
 }
 
 // Limit is the generated Go form of the `Limit` schema.
@@ -806,47 +806,47 @@ type LocalePreference string
 // idempotently and never double-counts. The Agent deletes local data only after the
 // durable acknowledgement.
 type MetricBatch struct {
-	BatchID BatchID `json:"batch_id"`
-	NodeID NodeID `json:"node_id"`
-	AgentID AgentIdentityID `json:"agent_id"`
-	Tier UploadTier `json:"tier"`
-	ConfigRevision *int64 `json:"config_revision,omitempty"`
-	Samples []MetricSample `json:"samples"`
+	BatchID        BatchID           `json:"batch_id"`
+	NodeID         NodeID            `json:"node_id"`
+	AgentID        AgentIdentityID   `json:"agent_id"`
+	Tier           UploadTier        `json:"tier"`
+	ConfigRevision *int64            `json:"config_revision,omitempty"`
+	Samples        []MetricSample    `json:"samples"`
 	// Aggregated rollups used in normal mode; anomaly windows upload raw samples.
-	Aggregates []MetricBatchItem `json:"aggregates,omitempty"`
+	Aggregates     []MetricBatchItem `json:"aggregates,omitempty"`
 }
 
 // MetricBatchAck is the generated Go form of the `MetricBatchAck` schema.
 // Durable acknowledgement. The Agent may now delete the acknowledged batch locally.
 type MetricBatchAck struct {
-	BatchID BatchID `json:"batch_id"`
+	BatchID         BatchID   `json:"batch_id"`
 	// False when the batch was rejected as a whole; partial rejection is not used.
-	Accepted bool `json:"accepted"`
-	AcceptedSamples int64 `json:"accepted_samples"`
-	RejectedSamples *int64 `json:"rejected_samples,omitempty"`
-	ServerTime Timestamp `json:"server_time"`
+	Accepted        bool      `json:"accepted"`
+	AcceptedSamples int64     `json:"accepted_samples"`
+	RejectedSamples *int64    `json:"rejected_samples,omitempty"`
+	ServerTime      Timestamp `json:"server_time"`
 }
 
 // MetricBatchItem is the generated Go form of the `MetricBatchItem` schema.
 // Aggregated rollup for one series in one upload window.
 type MetricBatchItem struct {
-	SeriesKey string `json:"series_key"`
-	Kind MetricKind `json:"kind"`
-	Unit MetricUnit `json:"unit"`
-	WindowStart Timestamp `json:"window_start"`
-	WindowEnd Timestamp `json:"window_end"`
-	SampleCount int64 `json:"sample_count"`
-	Min *float64 `json:"min,omitempty"`
-	Max *float64 `json:"max,omitempty"`
-	Avg *float64 `json:"avg,omitempty"`
-	Last *float64 `json:"last,omitempty"`
+	SeriesKey     string     `json:"series_key"`
+	Kind          MetricKind `json:"kind"`
+	Unit          MetricUnit `json:"unit"`
+	WindowStart   Timestamp  `json:"window_start"`
+	WindowEnd     Timestamp  `json:"window_end"`
+	SampleCount   int64      `json:"sample_count"`
+	Min           *float64   `json:"min,omitempty"`
+	Max           *float64   `json:"max,omitempty"`
+	Avg           *float64   `json:"avg,omitempty"`
+	Last          *float64   `json:"last,omitempty"`
 	// Counter delta over the window.
-	Delta *float64 `json:"delta,omitempty"`
+	Delta         *float64   `json:"delta,omitempty"`
 	// Counter rate over the window.
-	RatePerSecond *float64 `json:"rate_per_second,omitempty"`
-	StateValue *string `json:"state_value,omitempty"`
+	RatePerSecond *float64   `json:"rate_per_second,omitempty"`
+	StateValue    *string    `json:"state_value,omitempty"`
 	// Number of state transitions observed in the window.
-	Transitions *int64 `json:"transitions,omitempty"`
+	Transitions   *int64     `json:"transitions,omitempty"`
 }
 
 // MetricCategory is the generated Go form of the `MetricCategory` enum.
@@ -856,16 +856,16 @@ type MetricCategory string
 
 // Allowed values for the generated enum.
 const (
-	MetricCategoryBasic MetricCategory = "basic"
-	MetricCategoryCPU MetricCategory = "cpu"
-	MetricCategoryMemory MetricCategory = "memory"
-	MetricCategoryDisk MetricCategory = "disk"
-	MetricCategoryNetwork MetricCategory = "network"
-	MetricCategoryProcess MetricCategory = "process"
-	MetricCategoryDocker MetricCategory = "docker"
-	MetricCategorySystemd MetricCategory = "systemd"
+	MetricCategoryBasic       MetricCategory = "basic"
+	MetricCategoryCPU         MetricCategory = "cpu"
+	MetricCategoryMemory      MetricCategory = "memory"
+	MetricCategoryDisk        MetricCategory = "disk"
+	MetricCategoryNetwork     MetricCategory = "network"
+	MetricCategoryProcess     MetricCategory = "process"
+	MetricCategoryDocker      MetricCategory = "docker"
+	MetricCategorySystemd     MetricCategory = "systemd"
 	MetricCategoryTemperature MetricCategory = "temperature"
-	MetricCategoryPower MetricCategory = "power"
+	MetricCategoryPower       MetricCategory = "power"
 )
 
 // MetricKind is the generated Go form of the `MetricKind` enum.
@@ -875,30 +875,30 @@ type MetricKind string
 
 // Allowed values for the generated enum.
 const (
-	MetricKindGauge MetricKind = "gauge"
+	MetricKindGauge   MetricKind = "gauge"
 	MetricKindCounter MetricKind = "counter"
-	MetricKindState MetricKind = "state"
+	MetricKindState   MetricKind = "state"
 )
 
 // MetricSample is the generated Go form of the `MetricSample` schema.
 // One typed sample. The sample ID is stable so duplicate delivery can be deduplicated.
 type MetricSample struct {
 	// Client-generated stable sample UUID. Duplicate IDs are ignored, not re-applied.
-	SampleID string `json:"sample_id"`
+	SampleID   string            `json:"sample_id"`
 	// Stable machine identity of the series, for example
 	// `system.cpu.usage_percent` or `docker.container.<id>.state`.
-	SeriesKey string `json:"series_key"`
-	Kind MetricKind `json:"kind"`
-	Category *MetricCategory `json:"category,omitempty"`
-	Unit MetricUnit `json:"unit"`
+	SeriesKey  string            `json:"series_key"`
+	Kind       MetricKind        `json:"kind"`
+	Category   *MetricCategory   `json:"category,omitempty"`
+	Unit       MetricUnit        `json:"unit"`
 	// Numeric sample. For `state` metrics the numeric discriminator of the state.
-	Value float64 `json:"value"`
+	Value      float64           `json:"value"`
 	// Required for `state` metrics; the observed state label.
-	StateValue *string `json:"state_value,omitempty"`
+	StateValue *string           `json:"state_value,omitempty"`
 	// Low-cardinality dimensions. High-cardinality or sensitive values are rejected.
-	Labels map[string]string `json:"labels,omitempty"`
-	SampledAt Timestamp `json:"sampled_at"`
-	SourceTime *SourceTime `json:"source_time,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	SampledAt  Timestamp         `json:"sampled_at"`
+	SourceTime *SourceTime       `json:"source_time,omitempty"`
 }
 
 // MetricUnit is the generated Go form of the `MetricUnit` enum.
@@ -907,69 +907,69 @@ type MetricUnit string
 
 // Allowed values for the generated enum.
 const (
-	MetricUnitPercent MetricUnit = "percent"
-	MetricUnitBytes MetricUnit = "bytes"
+	MetricUnitPercent        MetricUnit = "percent"
+	MetricUnitBytes          MetricUnit = "bytes"
 	MetricUnitBytesPerSecond MetricUnit = "bytes_per_second"
-	MetricUnitCount MetricUnit = "count"
-	MetricUnitSeconds MetricUnit = "seconds"
-	MetricUnitMilliseconds MetricUnit = "milliseconds"
-	MetricUnitCelsius MetricUnit = "celsius"
-	MetricUnitWatts MetricUnit = "watts"
-	MetricUnitBool MetricUnit = "bool"
-	MetricUnitRatio MetricUnit = "ratio"
+	MetricUnitCount          MetricUnit = "count"
+	MetricUnitSeconds        MetricUnit = "seconds"
+	MetricUnitMilliseconds   MetricUnit = "milliseconds"
+	MetricUnitCelsius        MetricUnit = "celsius"
+	MetricUnitWatts          MetricUnit = "watts"
+	MetricUnitBool           MetricUnit = "bool"
+	MetricUnitRatio          MetricUnit = "ratio"
 )
 
 // Node is the generated Go form of the `Node` schema.
 // A managed host. The Node UUID is the stable identity; display values are metadata.
 type Node struct {
-	ID NodeID `json:"id"`
+	ID                 NodeID          `json:"id"`
 	// Operator-editable label. Never used as an identity or for authorization.
-	DisplayName string `json:"display_name"`
+	DisplayName        string          `json:"display_name"`
 	// Last reported hostname. Untrusted reported data, display only.
-	Hostname *string `json:"hostname,omitempty"`
-	Status NodeStatus `json:"status"`
-	NodeGroupID *NodeGroupID `json:"node_group_id,omitempty"`
+	Hostname           *string         `json:"hostname,omitempty"`
+	Status             NodeStatus      `json:"status"`
+	NodeGroupID        *NodeGroupID    `json:"node_group_id,omitempty"`
 	// True once an Agent identity has completed enrollment for this Node.
-	AgentRegistered bool `json:"agent_registered"`
+	AgentRegistered    bool            `json:"agent_registered"`
 	// Directly assigned collection policy. Group and global policy still apply by precedence.
-	CollectionPolicyID *string `json:"collection_policy_id,omitempty"`
+	CollectionPolicyID *string         `json:"collection_policy_id,omitempty"`
 	// Operator-defined labels. Not translated and never interpreted as permissions.
-	Tags []string `json:"tags"`
-	Platform *PlatformInfo `json:"platform,omitempty"`
-	LastHeartbeatAt *Timestamp `json:"last_heartbeat_at,omitempty"`
-	ClockSync *ClockSyncState `json:"clock_sync,omitempty"`
-	CreatedAt Timestamp `json:"created_at"`
-	UpdatedAt Timestamp `json:"updated_at"`
-	RetiredAt *Timestamp `json:"retired_at,omitempty"`
+	Tags               []string        `json:"tags"`
+	Platform           *PlatformInfo   `json:"platform,omitempty"`
+	LastHeartbeatAt    *Timestamp      `json:"last_heartbeat_at,omitempty"`
+	ClockSync          *ClockSyncState `json:"clock_sync,omitempty"`
+	CreatedAt          Timestamp       `json:"created_at"`
+	UpdatedAt          Timestamp       `json:"updated_at"`
+	RetiredAt          *Timestamp      `json:"retired_at,omitempty"`
 }
 
 // NodeCreate is the generated Go form of the `NodeCreate` schema.
 // Node creation payload. Status is never accepted from the client.
 type NodeCreate struct {
-	DisplayName string `json:"display_name"`
-	Hostname *string `json:"hostname,omitempty"`
+	DisplayName string       `json:"display_name"`
+	Hostname    *string      `json:"hostname,omitempty"`
 	NodeGroupID *NodeGroupID `json:"node_group_id,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags        []string     `json:"tags,omitempty"`
 }
 
 // NodeGroup is the generated Go form of the `NodeGroup` schema.
 // A logical grouping of nodes used for policy assignment and resource scope.
 type NodeGroup struct {
-	ID NodeGroupID `json:"id"`
-	Name string `json:"name"`
-	Description *string `json:"description,omitempty"`
-	Status NodeGroupStatus `json:"status"`
-	ParentGroupID *NodeGroupID `json:"parent_group_id,omitempty"`
-	MemberCount *int64 `json:"member_count,omitempty"`
-	CreatedAt Timestamp `json:"created_at"`
-	UpdatedAt Timestamp `json:"updated_at"`
+	ID            NodeGroupID     `json:"id"`
+	Name          string          `json:"name"`
+	Description   *string         `json:"description,omitempty"`
+	Status        NodeGroupStatus `json:"status"`
+	ParentGroupID *NodeGroupID    `json:"parent_group_id,omitempty"`
+	MemberCount   *int64          `json:"member_count,omitempty"`
+	CreatedAt     Timestamp       `json:"created_at"`
+	UpdatedAt     Timestamp       `json:"updated_at"`
 }
 
 // NodeGroupCreate is the generated Go form of the `NodeGroupCreate` schema.
 // Node group creation payload.
 type NodeGroupCreate struct {
-	Name string `json:"name"`
-	Description *string `json:"description,omitempty"`
+	Name          string       `json:"name"`
+	Description   *string      `json:"description,omitempty"`
 	ParentGroupID *NodeGroupID `json:"parent_group_id,omitempty"`
 }
 
@@ -980,8 +980,8 @@ type NodeGroupID string
 // NodeGroupList is the generated Go form of the `NodeGroupList` schema.
 // Cursor-paginated node group list.
 type NodeGroupList struct {
-	Items []NodeGroup `json:"items"`
-	PageInfo PageInfo `json:"page_info"`
+	Items    []NodeGroup `json:"items"`
+	PageInfo PageInfo    `json:"page_info"`
 }
 
 // NodeGroupStatus is the generated Go form of the `NodeGroupStatus` enum.
@@ -990,7 +990,7 @@ type NodeGroupStatus string
 
 // Allowed values for the generated enum.
 const (
-	NodeGroupStatusActive NodeGroupStatus = "active"
+	NodeGroupStatusActive   NodeGroupStatus = "active"
 	NodeGroupStatusArchived NodeGroupStatus = "archived"
 )
 
@@ -1001,7 +1001,7 @@ type NodeID string
 // NodeList is the generated Go form of the `NodeList` schema.
 // Cursor-paginated node list.
 type NodeList struct {
-	Items []Node `json:"items"`
+	Items    []Node   `json:"items"`
 	PageInfo PageInfo `json:"page_info"`
 }
 
@@ -1013,12 +1013,12 @@ type NodeStatus string
 
 // Allowed values for the generated enum.
 const (
-	NodeStatusPending NodeStatus = "pending"
-	NodeStatusActive NodeStatus = "active"
-	NodeStatusDegraded NodeStatus = "degraded"
+	NodeStatusPending     NodeStatus = "pending"
+	NodeStatusActive      NodeStatus = "active"
+	NodeStatusDegraded    NodeStatus = "degraded"
 	NodeStatusUnreachable NodeStatus = "unreachable"
-	NodeStatusDisabled NodeStatus = "disabled"
-	NodeStatusRetired NodeStatus = "retired"
+	NodeStatusDisabled    NodeStatus = "disabled"
+	NodeStatusRetired     NodeStatus = "retired"
 )
 
 // NodeTransitionRequest is the generated Go form of the `NodeTransitionRequest` schema.
@@ -1028,19 +1028,19 @@ const (
 type NodeTransitionRequest struct {
 	// Lifecycle trigger. Each trigger resolves to exactly one target state for the
 	// current state, so callers never choose a target state directly.
-	Trigger string `json:"trigger"`
-	Reason *string `json:"reason,omitempty"`
+	Trigger string  `json:"trigger"`
+	Reason  *string `json:"reason,omitempty"`
 }
 
 // NodeUpdate is the generated Go form of the `NodeUpdate` schema.
 // Metadata-only node update. `status` is intentionally absent so an arbitrary state
 // can never be written through a PATCH.
 type NodeUpdate struct {
-	DisplayName *string `json:"display_name,omitempty"`
+	DisplayName        *string  `json:"display_name,omitempty"`
 	// Explicit `null` removes the group assignment.
-	NodeGroupID string `json:"node_group_id,omitempty"`
-	Tags []string `json:"tags,omitempty"`
-	CollectionPolicyID string `json:"collection_policy_id,omitempty"`
+	NodeGroupID        string   `json:"node_group_id,omitempty"`
+	Tags               []string `json:"tags,omitempty"`
+	CollectionPolicyID string   `json:"collection_policy_id,omitempty"`
 }
 
 // PageInfo is the generated Go form of the `PageInfo` schema.
@@ -1048,30 +1048,30 @@ type NodeUpdate struct {
 type PageInfo struct {
 	NextCursor *Cursor `json:"next_cursor,omitempty"`
 	// True when another page is available.
-	HasMore bool `json:"has_more"`
-	Limit Limit `json:"limit"`
+	HasMore    bool    `json:"has_more"`
+	Limit      Limit   `json:"limit"`
 }
 
 // Plan is the generated Go form of the `Plan` schema.
 // Immutable Dry Run plan. The Plan ID plus fingerprint bind the complete target set,
 // steps, parameters and impact snapshot. Re-submitting the same plan is idempotent.
 type Plan struct {
-	ID PlanID `json:"id"`
-	Status PlanStatus `json:"status"`
-	TaskType *string `json:"task_type,omitempty"`
-	Risk RiskLevel `json:"risk"`
-	Fingerprint string `json:"fingerprint"`
-	Targets []ResourceScope `json:"targets"`
-	Steps []PlanStep `json:"steps"`
-	Impact ImpactSnapshot `json:"impact"`
+	ID               PlanID          `json:"id"`
+	Status           PlanStatus      `json:"status"`
+	TaskType         *string         `json:"task_type,omitempty"`
+	Risk             RiskLevel       `json:"risk"`
+	Fingerprint      string          `json:"fingerprint"`
+	Targets          []ResourceScope `json:"targets"`
+	Steps            []PlanStep      `json:"steps"`
+	Impact           ImpactSnapshot  `json:"impact"`
 	// True when risk policy demands an independent human approval.
-	RequiresApproval *bool `json:"requires_approval,omitempty"`
-	DryRunOnly *bool `json:"dry_run_only,omitempty"`
-	CreatedBy Principal `json:"created_by"`
-	CreatedAt Timestamp `json:"created_at"`
-	ExpiresAt Timestamp `json:"expires_at"`
-	ApprovalID *ApprovalID `json:"approval_id,omitempty"`
-	TaskID *TaskID `json:"task_id,omitempty"`
+	RequiresApproval *bool           `json:"requires_approval,omitempty"`
+	DryRunOnly       *bool           `json:"dry_run_only,omitempty"`
+	CreatedBy        Principal       `json:"created_by"`
+	CreatedAt        Timestamp       `json:"created_at"`
+	ExpiresAt        Timestamp       `json:"expires_at"`
+	ApprovalID       *ApprovalID     `json:"approval_id,omitempty"`
+	TaskID           *TaskID         `json:"task_id,omitempty"`
 }
 
 // PlanCreate is the generated Go form of the `PlanCreate` schema.
@@ -1079,12 +1079,12 @@ type Plan struct {
 // parameters; the service validates, simulates and captures impact. Arbitrary
 // commands, argv arrays or filesystem paths are impossible by contract.
 type PlanCreate struct {
-	TaskType string `json:"task_type"`
-	Targets []ResourceScope `json:"targets"`
-	Steps []PlanStepRequest `json:"steps"`
+	TaskType   string            `json:"task_type"`
+	Targets    []ResourceScope   `json:"targets"`
+	Steps      []PlanStepRequest `json:"steps"`
 	// Structured operation parameters validated against the operation schema. Values
 	// are hashed into the plan; secret values are never persisted in the plan.
-	Parameters map[string]any `json:"parameters,omitempty"`
+	Parameters map[string]any    `json:"parameters,omitempty"`
 }
 
 // PlanID is the generated Go form of the `PlanId` schema.
@@ -1099,46 +1099,46 @@ type PlanStatus string
 
 // Allowed values for the generated enum.
 const (
-	PlanStatusProposed PlanStatus = "proposed"
-	PlanStatusApproved PlanStatus = "approved"
-	PlanStatusRejected PlanStatus = "rejected"
-	PlanStatusExpired PlanStatus = "expired"
+	PlanStatusProposed    PlanStatus = "proposed"
+	PlanStatusApproved    PlanStatus = "approved"
+	PlanStatusRejected    PlanStatus = "rejected"
+	PlanStatusExpired     PlanStatus = "expired"
 	PlanStatusInvalidated PlanStatus = "invalidated"
-	PlanStatusExecuting PlanStatus = "executing"
-	PlanStatusExecuted PlanStatus = "executed"
+	PlanStatusExecuting   PlanStatus = "executing"
+	PlanStatusExecuted    PlanStatus = "executed"
 )
 
 // PlanStep is the generated Go form of the `PlanStep` schema.
 // One declarative plan step. Steps are immutable after plan creation.
 type PlanStep struct {
-	StepID string `json:"step_id"`
-	Operation string `json:"operation"`
-	DependsOn []string `json:"depends_on,omitempty"`
-	FailurePolicy TaskStepFailurePolicy `json:"failure_policy"`
+	StepID         string                `json:"step_id"`
+	Operation      string                `json:"operation"`
+	DependsOn      []string              `json:"depends_on,omitempty"`
+	FailurePolicy  TaskStepFailurePolicy `json:"failure_policy"`
 	// Hash of the canonicalized parameters. Raw secrets are never stored in a plan.
-	ParametersHash string `json:"parameters_hash"`
+	ParametersHash string                `json:"parameters_hash"`
 	// Whether this step declares an explicit approved rollback step.
-	Reversible *bool `json:"reversible,omitempty"`
+	Reversible     *bool                 `json:"reversible,omitempty"`
 }
 
 // PlanStepRequest is the generated Go form of the `PlanStepRequest` schema.
 // Declarative step request for Dry Run.
 type PlanStepRequest struct {
-	StepID string `json:"step_id"`
-	Operation string `json:"operation"`
-	DependsOn []string `json:"depends_on,omitempty"`
+	StepID        string                 `json:"step_id"`
+	Operation     string                 `json:"operation"`
+	DependsOn     []string               `json:"depends_on,omitempty"`
 	FailurePolicy *TaskStepFailurePolicy `json:"failure_policy,omitempty"`
-	Parameters map[string]any `json:"parameters,omitempty"`
+	Parameters    map[string]any         `json:"parameters,omitempty"`
 }
 
 // PlatformInfo is the generated Go form of the `PlatformInfo` schema.
 // Reported host platform. Values are reported data and may be stale.
 type PlatformInfo struct {
 	// Reported operating system identifier, for example `linux`.
-	OS *string `json:"os,omitempty"`
-	OSVersion *string `json:"os_version,omitempty"`
-	Kernel *string `json:"kernel,omitempty"`
-	Architecture *string `json:"architecture,omitempty"`
+	OS            *string `json:"os,omitempty"`
+	OSVersion     *string `json:"os_version,omitempty"`
+	Kernel        *string `json:"kernel,omitempty"`
+	Architecture  *string `json:"architecture,omitempty"`
 	// Salted hash of the host machine identifier. Never the raw value.
 	MachineIDHash *string `json:"machine_id_hash,omitempty"`
 }
@@ -1146,10 +1146,10 @@ type PlatformInfo struct {
 // Principal is the generated Go form of the `Principal` schema.
 // Authenticated actor recorded in audit and task metadata.
 type Principal struct {
-	Kind PrincipalKind `json:"kind"`
-	ID string `json:"id"`
+	Kind        PrincipalKind `json:"kind"`
+	ID          string        `json:"id"`
 	// Human-readable label for UI rendering only. Never used for authorization.
-	DisplayName *string `json:"display_name,omitempty"`
+	DisplayName *string       `json:"display_name,omitempty"`
 }
 
 // PrincipalKind is the generated Go form of the `PrincipalKind` enum.
@@ -1158,8 +1158,8 @@ type PrincipalKind string
 
 // Allowed values for the generated enum.
 const (
-	PrincipalKindUser PrincipalKind = "user"
-	PrincipalKindAgent PrincipalKind = "agent"
+	PrincipalKindUser    PrincipalKind = "user"
+	PrincipalKindAgent   PrincipalKind = "agent"
 	PrincipalKindService PrincipalKind = "service"
 )
 
@@ -1168,72 +1168,72 @@ const (
 // Every non-2xx response uses `application/problem+json` and this schema.
 type Problem struct {
 	// Stable problem type URI, for example `/problems/validation_failed`.
-	Type string `json:"type"`
+	Type              string         `json:"type"`
 	// Short stable English summary of the problem class.
-	Title string `json:"title"`
-	Status int64 `json:"status"`
+	Title             string         `json:"title"`
+	Status            int64          `json:"status"`
 	// Safe English message for operators. Not localized and never contains secrets.
-	Detail *string `json:"detail,omitempty"`
+	Detail            *string        `json:"detail,omitempty"`
 	// Request path that produced the problem.
-	Instance *string `json:"instance,omitempty"`
-	Code ErrorCode `json:"code"`
-	RequestID RequestID `json:"request_id"`
+	Instance          *string        `json:"instance,omitempty"`
+	Code              ErrorCode      `json:"code"`
+	RequestID         RequestID      `json:"request_id"`
 	// True only when a plain retry of the same request is safe.
-	Retryable *bool `json:"retryable,omitempty"`
+	Retryable         *bool          `json:"retryable,omitempty"`
 	// Recommended delay before retry when `retryable` is true.
-	RetryAfterSeconds *int64 `json:"retry_after_seconds,omitempty"`
-	TaskID *TaskID `json:"task_id,omitempty"`
+	RetryAfterSeconds *int64         `json:"retry_after_seconds,omitempty"`
+	TaskID            *TaskID        `json:"task_id,omitempty"`
 	// Field-level validation failures for `validation_failed` responses.
-	InvalidParams []InvalidParam `json:"invalid_params,omitempty"`
+	InvalidParams     []InvalidParam `json:"invalid_params,omitempty"`
 	// Stable machine-readable recovery hint, never a localized sentence.
-	Recovery *string `json:"recovery,omitempty"`
+	Recovery          *string        `json:"recovery,omitempty"`
 }
 
 // Profile is the generated Go form of the `Profile` schema.
 // User profile. Preferences are separate from identity and authentication data so a
 // rendering change never touches credential state.
 type Profile struct {
-	UserID UserID `json:"user_id"`
-	Username string `json:"username"`
-	DisplayName *string `json:"display_name,omitempty"`
-	Email *string `json:"email,omitempty"`
+	UserID         UserID             `json:"user_id"`
+	Username       string             `json:"username"`
+	DisplayName    *string            `json:"display_name,omitempty"`
+	Email          *string            `json:"email,omitempty"`
 	// Role identifiers. Machine values, never localized.
-	Roles []string `json:"roles,omitempty"`
+	Roles          []string           `json:"roles,omitempty"`
 	LocaleSettings ProfilePreferences `json:"locale_settings"`
 	// Every human account must hold at least one MFA method before normal use.
-	MFAEnrolled *bool `json:"mfa_enrolled,omitempty"`
-	CreatedAt Timestamp `json:"created_at"`
-	UpdatedAt Timestamp `json:"updated_at"`
-	LastLoginAt *Timestamp `json:"last_login_at,omitempty"`
+	MFAEnrolled    *bool              `json:"mfa_enrolled,omitempty"`
+	CreatedAt      Timestamp          `json:"created_at"`
+	UpdatedAt      Timestamp          `json:"updated_at"`
+	LastLoginAt    *Timestamp         `json:"last_login_at,omitempty"`
 }
 
 // ProfilePreferences is the generated Go form of the `ProfilePreferences` schema.
 // Independent user rendering preferences. Changing either field never changes API
 // enum values, error codes, stored timestamps or machine-readable payloads.
 type ProfilePreferences struct {
-	PreferredLocale LocalePreference `json:"preferred_locale"`
-	Timezone TimeZonePreference `json:"timezone"`
-	TimeFormat *TimeFormatPreference `json:"time_format,omitempty"`
+	PreferredLocale      LocalePreference      `json:"preferred_locale"`
+	Timezone             TimeZonePreference    `json:"timezone"`
+	TimeFormat           *TimeFormatPreference `json:"time_format,omitempty"`
 	// False when locale is still `auto` because nothing was chosen explicitly.
 	// Server-derived, read-only; a PATCH attempt is rejected with `immutable`.
-	LocaleExplicitlySet *bool `json:"locale_explicitly_set,omitempty"`
-	PreferencesUpdatedAt *Timestamp `json:"preferences_updated_at,omitempty"`
+	LocaleExplicitlySet  *bool                 `json:"locale_explicitly_set,omitempty"`
+	PreferencesUpdatedAt *Timestamp            `json:"preferences_updated_at,omitempty"`
 }
 
 // ProfilePreferencesUpdate is the generated Go form of the `ProfilePreferencesUpdate` schema.
 // Partial preference update. Omitted fields are unchanged; explicit `null` is rejected
 // so a preference is never silently cleared. An empty object is a valid no-op.
 type ProfilePreferencesUpdate struct {
-	PreferredLocale *LocalePreference `json:"preferred_locale,omitempty"`
-	Timezone *TimeZonePreference `json:"timezone,omitempty"`
-	TimeFormat *TimeFormatPreference `json:"time_format,omitempty"`
+	PreferredLocale *LocalePreference     `json:"preferred_locale,omitempty"`
+	Timezone        *TimeZonePreference   `json:"timezone,omitempty"`
+	TimeFormat      *TimeFormatPreference `json:"time_format,omitempty"`
 }
 
 // ProtocolRevisions is the generated Go form of the `ProtocolRevisions` schema.
 // Pinned MCP protocol revisions. The 2026-07-28 profile is stateless; there is no
 // protocol-level session and no HTTP+SSE transport.
 type ProtocolRevisions struct {
-	MCPPrimary string `json:"mcp_primary"`
+	MCPPrimary    string   `json:"mcp_primary"`
 	MCPCompatible []string `json:"mcp_compatible"`
 	// HTTP+SSE is intentionally absent and must not be added in v1.
 	MCPTransports []string `json:"mcp_transports,omitempty"`
@@ -1249,19 +1249,19 @@ type RedactionProfile string
 // Allowed values for the generated enum.
 const (
 	RedactionProfileStandard RedactionProfile = "standard"
-	RedactionProfilePrivacy RedactionProfile = "privacy"
-	RedactionProfileStrict RedactionProfile = "strict"
+	RedactionProfilePrivacy  RedactionProfile = "privacy"
+	RedactionProfileStrict   RedactionProfile = "strict"
 )
 
 // RedactionRecord is the generated Go form of the `RedactionRecord` schema.
 // Redaction record attached to persisted audit, event and evidence metadata. It proves
 // that filtering happened instead of relying on the writer to remember.
 type RedactionRecord struct {
-	Profile RedactionProfile `json:"profile"`
-	RulesApplied []RedactionRule `json:"rules_applied"`
+	Profile            RedactionProfile `json:"profile"`
+	RulesApplied       []RedactionRule  `json:"rules_applied"`
 	// Field paths that were replaced. Only paths, never the removed values.
-	RedactedFields []string `json:"redacted_fields,omitempty"`
-	RedactedFieldCount int64 `json:"redacted_field_count"`
+	RedactedFields     []string         `json:"redacted_fields,omitempty"`
+	RedactedFieldCount int64            `json:"redacted_field_count"`
 }
 
 // RedactionRule is the generated Go form of the `RedactionRule` enum.
@@ -1272,15 +1272,15 @@ type RedactionRule string
 // Allowed values for the generated enum.
 const (
 	RedactionRuleCredentialKeyName RedactionRule = "credential_key_name"
-	RedactionRuleBearerToken RedactionRule = "bearer_token"
-	RedactionRuleBasicAuth RedactionRule = "basic_auth"
-	RedactionRulePrivateKeyBlock RedactionRule = "private_key_block"
-	RedactionRuleCookieHeader RedactionRule = "cookie_header"
-	RedactionRuleConnectionString RedactionRule = "connection_string"
-	RedactionRuleEnvSecretValue RedactionRule = "env_secret_value"
-	RedactionRuleSessionToken RedactionRule = "session_token"
-	RedactionRuleAPIKeyPattern RedactionRule = "api_key_pattern"
-	RedactionRuleSecretValueField RedactionRule = "secret_value_field"
+	RedactionRuleBearerToken       RedactionRule = "bearer_token"
+	RedactionRuleBasicAuth         RedactionRule = "basic_auth"
+	RedactionRulePrivateKeyBlock   RedactionRule = "private_key_block"
+	RedactionRuleCookieHeader      RedactionRule = "cookie_header"
+	RedactionRuleConnectionString  RedactionRule = "connection_string"
+	RedactionRuleEnvSecretValue    RedactionRule = "env_secret_value"
+	RedactionRuleSessionToken      RedactionRule = "session_token"
+	RedactionRuleAPIKeyPattern     RedactionRule = "api_key_pattern"
+	RedactionRuleSecretValueField  RedactionRule = "secret_value_field"
 )
 
 // RelationshipSource is the generated Go form of the `RelationshipSource` enum.
@@ -1291,9 +1291,9 @@ type RelationshipSource string
 
 // Allowed values for the generated enum.
 const (
-	RelationshipSourceAdmin RelationshipSource = "admin"
+	RelationshipSourceAdmin             RelationshipSource = "admin"
 	RelationshipSourceOperationExecutor RelationshipSource = "operation_executor"
-	RelationshipSourceAgentDiscovery RelationshipSource = "agent_discovery"
+	RelationshipSourceAgentDiscovery    RelationshipSource = "agent_discovery"
 )
 
 // RelationshipType is the generated Go form of the `RelationshipType` enum.
@@ -1302,11 +1302,11 @@ type RelationshipType string
 
 // Allowed values for the generated enum.
 const (
-	RelationshipTypeContains RelationshipType = "contains"
-	RelationshipTypeRunsOn RelationshipType = "runs_on"
+	RelationshipTypeContains  RelationshipType = "contains"
+	RelationshipTypeRunsOn    RelationshipType = "runs_on"
 	RelationshipTypeDependsOn RelationshipType = "depends_on"
-	RelationshipTypeMounts RelationshipType = "mounts"
-	RelationshipTypeExposes RelationshipType = "exposes"
+	RelationshipTypeMounts    RelationshipType = "mounts"
+	RelationshipTypeExposes   RelationshipType = "exposes"
 	RelationshipTypeManagedBy RelationshipType = "managed_by"
 )
 
@@ -1318,12 +1318,12 @@ type RequestID string
 // Resource is the generated Go form of the `Resource` schema.
 // A stable Resource identity. Display names belong in metadata and may change.
 type Resource struct {
-	ID ResourceID `json:"id"`
-	Kind ResourceKind `json:"kind"`
-	NodeID *NodeID `json:"node_id,omitempty"`
-	DisplayName string `json:"display_name"`
-	Visibility ResourceVisibility `json:"visibility"`
-	Provenance *ResourceProvenance `json:"provenance,omitempty"`
+	ID          ResourceID          `json:"id"`
+	Kind        ResourceKind        `json:"kind"`
+	NodeID      *NodeID             `json:"node_id,omitempty"`
+	DisplayName string              `json:"display_name"`
+	Visibility  ResourceVisibility  `json:"visibility"`
+	Provenance  *ResourceProvenance `json:"provenance,omitempty"`
 }
 
 // ResourceID is the generated Go form of the `ResourceId` schema.
@@ -1336,40 +1336,40 @@ type ResourceKind string
 
 // Allowed values for the generated enum.
 const (
-	ResourceKindNode ResourceKind = "node"
-	ResourceKindNodeGroup ResourceKind = "node_group"
-	ResourceKindContainer ResourceKind = "container"
+	ResourceKindNode           ResourceKind = "node"
+	ResourceKindNodeGroup      ResourceKind = "node_group"
+	ResourceKindContainer      ResourceKind = "container"
 	ResourceKindComposeProject ResourceKind = "compose_project"
 	ResourceKindComposeService ResourceKind = "compose_service"
-	ResourceKindSystemdUnit ResourceKind = "systemd_unit"
-	ResourceKindPackage ResourceKind = "package"
-	ResourceKindVolume ResourceKind = "volume"
-	ResourceKindTask ResourceKind = "task"
-	ResourceKindExport ResourceKind = "export"
+	ResourceKindSystemdUnit    ResourceKind = "systemd_unit"
+	ResourceKindPackage        ResourceKind = "package"
+	ResourceKindVolume         ResourceKind = "volume"
+	ResourceKindTask           ResourceKind = "task"
+	ResourceKindExport         ResourceKind = "export"
 )
 
 // ResourceProvenance is the generated Go form of the `ResourceProvenance` schema.
 // Where the current values came from and when they were observed.
 type ResourceProvenance struct {
-	Source RelationshipSource `json:"source"`
-	ObservedAt Timestamp `json:"observed_at"`
-	SourceTime *SourceTime `json:"source_time,omitempty"`
+	Source     RelationshipSource `json:"source"`
+	ObservedAt Timestamp          `json:"observed_at"`
+	SourceTime *SourceTime        `json:"source_time,omitempty"`
 	// Discovery confidence. Source provenance does not imply source truth.
-	Confidence *float64 `json:"confidence,omitempty"`
+	Confidence *float64           `json:"confidence,omitempty"`
 }
 
 // ResourceRelationship is the generated Go form of the `ResourceRelationship` schema.
 // One typed directed edge. Only exposed when both endpoints are authorized for the
 // caller; agents use the filtered query, Control Plane internals use the full graph.
 type ResourceRelationship struct {
-	FromResourceID ResourceID `json:"from_resource_id"`
-	ToResourceID ResourceID `json:"to_resource_id"`
-	RelationshipType RelationshipType `json:"relationship_type"`
-	Visibility ResourceVisibility `json:"visibility"`
-	Source RelationshipSource `json:"source"`
-	Confidence *float64 `json:"confidence,omitempty"`
-	ObservedAt *Timestamp `json:"observed_at,omitempty"`
-	ConfirmedAt *Timestamp `json:"confirmed_at,omitempty"`
+	FromResourceID   ResourceID         `json:"from_resource_id"`
+	ToResourceID     ResourceID         `json:"to_resource_id"`
+	RelationshipType RelationshipType   `json:"relationship_type"`
+	Visibility       ResourceVisibility `json:"visibility"`
+	Source           RelationshipSource `json:"source"`
+	Confidence       *float64           `json:"confidence,omitempty"`
+	ObservedAt       *Timestamp         `json:"observed_at,omitempty"`
+	ConfirmedAt      *Timestamp         `json:"confirmed_at,omitempty"`
 }
 
 // ResourceScope is the generated Go form of the `ResourceScope` schema.
@@ -1378,7 +1378,7 @@ type ResourceRelationship struct {
 type ResourceScope struct {
 	ScopeType ScopeType `json:"scope_type"`
 	// Required for node_group, node and resource scopes; omitted for instance.
-	ScopeID *string `json:"scope_id,omitempty"`
+	ScopeID   *string   `json:"scope_id,omitempty"`
 }
 
 // ResourceVisibility is the generated Go form of the `ResourceVisibility` enum.
@@ -1389,10 +1389,10 @@ type ResourceVisibility string
 
 // Allowed values for the generated enum.
 const (
-	ResourceVisibilityActive ResourceVisibility = "active"
+	ResourceVisibilityActive     ResourceVisibility = "active"
 	ResourceVisibilityUnverified ResourceVisibility = "unverified"
-	ResourceVisibilityStale ResourceVisibility = "stale"
-	ResourceVisibilityRemoved ResourceVisibility = "removed"
+	ResourceVisibilityStale      ResourceVisibility = "stale"
+	ResourceVisibilityRemoved    ResourceVisibility = "removed"
 )
 
 // RiskLevel is the generated Go form of the `RiskLevel` enum.
@@ -1403,17 +1403,17 @@ type RiskLevel string
 
 // Allowed values for the generated enum.
 const (
-	RiskLevelLow RiskLevel = "low"
-	RiskLevelMedium RiskLevel = "medium"
-	RiskLevelHigh RiskLevel = "high"
+	RiskLevelLow      RiskLevel = "low"
+	RiskLevelMedium   RiskLevel = "medium"
+	RiskLevelHigh     RiskLevel = "high"
 	RiskLevelCritical RiskLevel = "critical"
 )
 
 // SamplingPolicy is the generated Go form of the `SamplingPolicy` schema.
 // Per-tier sampling intervals in seconds.
 type SamplingPolicy struct {
-	NormalSeconds int64 `json:"normal_seconds"`
-	AnomalySeconds int64 `json:"anomaly_seconds"`
+	NormalSeconds        int64 `json:"normal_seconds"`
+	AnomalySeconds       int64 `json:"anomaly_seconds"`
 	SevereAnomalySeconds int64 `json:"severe_anomaly_seconds"`
 }
 
@@ -1424,8 +1424,8 @@ type SamplingTier string
 
 // Allowed values for the generated enum.
 const (
-	SamplingTierNormal SamplingTier = "normal"
-	SamplingTierAnomaly SamplingTier = "anomaly"
+	SamplingTierNormal        SamplingTier = "normal"
+	SamplingTierAnomaly       SamplingTier = "anomaly"
 	SamplingTierSevereAnomaly SamplingTier = "severe_anomaly"
 )
 
@@ -1435,10 +1435,10 @@ type ScopeType string
 
 // Allowed values for the generated enum.
 const (
-	ScopeTypeInstance ScopeType = "instance"
+	ScopeTypeInstance  ScopeType = "instance"
 	ScopeTypeNodeGroup ScopeType = "node_group"
-	ScopeTypeNode ScopeType = "node"
-	ScopeTypeResource ScopeType = "resource"
+	ScopeTypeNode      ScopeType = "node"
+	ScopeTypeResource  ScopeType = "resource"
 )
 
 // Sensitivity is the generated Go form of the `Sensitivity` enum.
@@ -1448,10 +1448,10 @@ type Sensitivity string
 
 // Allowed values for the generated enum.
 const (
-	SensitivityPublic Sensitivity = "public"
-	SensitivityInternal Sensitivity = "internal"
+	SensitivityPublic    Sensitivity = "public"
+	SensitivityInternal  Sensitivity = "internal"
 	SensitivitySensitive Sensitivity = "sensitive"
-	SensitivitySecret Sensitivity = "secret"
+	SensitivitySecret    Sensitivity = "secret"
 )
 
 // Severity is the generated Go form of the `Severity` enum.
@@ -1460,9 +1460,9 @@ type Severity string
 
 // Allowed values for the generated enum.
 const (
-	SeverityInfo Severity = "info"
-	SeverityWarning Severity = "warning"
-	SeverityError Severity = "error"
+	SeverityInfo     Severity = "info"
+	SeverityWarning  Severity = "warning"
+	SeverityError    Severity = "error"
 	SeverityCritical Severity = "critical"
 )
 
@@ -1472,7 +1472,7 @@ type SortOrder string
 
 // Allowed values for the generated enum.
 const (
-	SortOrderAsc SortOrder = "asc"
+	SortOrderAsc  SortOrder = "asc"
 	SortOrderDesc SortOrder = "desc"
 )
 
@@ -1481,10 +1481,10 @@ const (
 // provenance only: it never overrides `Timestamp` and never becomes the stored value.
 type SourceTime struct {
 	// Source-local rendering such as `2026-12-12 09:30:00 +08:00`.
-	Local *string `json:"local,omitempty"`
+	Local         *string `json:"local,omitempty"`
 	// IANA identifier reported by the source, when it reported one.
-	Timezone *string `json:"timezone,omitempty"`
-	OffsetSeconds *int64 `json:"offset_seconds,omitempty"`
+	Timezone      *string `json:"timezone,omitempty"`
+	OffsetSeconds *int64  `json:"offset_seconds,omitempty"`
 }
 
 // StepStatus is the generated Go form of the `StepStatus` enum.
@@ -1493,21 +1493,21 @@ type StepStatus string
 
 // Allowed values for the generated enum.
 const (
-	StepStatusPending StepStatus = "pending"
-	StepStatusRunning StepStatus = "running"
+	StepStatusPending   StepStatus = "pending"
+	StepStatusRunning   StepStatus = "running"
 	StepStatusSucceeded StepStatus = "succeeded"
-	StepStatusFailed StepStatus = "failed"
-	StepStatusSkipped StepStatus = "skipped"
-	StepStatusBlocked StepStatus = "blocked"
-	StepStatusUnknown StepStatus = "unknown"
+	StepStatusFailed    StepStatus = "failed"
+	StepStatusSkipped   StepStatus = "skipped"
+	StepStatusBlocked   StepStatus = "blocked"
+	StepStatusUnknown   StepStatus = "unknown"
 )
 
 // StepUpEvidence is the generated Go form of the `StepUpEvidence` schema.
 // Evidence that fresh MFA happened for this decision. Never contains the MFA secret.
 type StepUpEvidence struct {
-	Method StepUpMethod `json:"method"`
-	SatisfiedAt Timestamp `json:"satisfied_at"`
-	ValidUntil *Timestamp `json:"valid_until,omitempty"`
+	Method      StepUpMethod `json:"method"`
+	SatisfiedAt Timestamp    `json:"satisfied_at"`
+	ValidUntil  *Timestamp   `json:"valid_until,omitempty"`
 }
 
 // StepUpMethod is the generated Go form of the `StepUpMethod` enum.
@@ -1516,8 +1516,8 @@ type StepUpMethod string
 
 // Allowed values for the generated enum.
 const (
-	StepUpMethodWebauthn StepUpMethod = "webauthn"
-	StepUpMethodTOTP StepUpMethod = "totp"
+	StepUpMethodWebauthn     StepUpMethod = "webauthn"
+	StepUpMethodTOTP         StepUpMethod = "totp"
 	StepUpMethodRecoveryCode StepUpMethod = "recovery_code"
 )
 
@@ -1525,9 +1525,9 @@ const (
 // One locale the instance can render. Catalog validation is owned by
 type SupportedLocale struct {
 	// BCP-47 tag, for example `zh-CN`.
-	Tag string `json:"tag"`
+	Tag        string  `json:"tag"`
 	// True for the fallback locale, which is `en-US`.
-	IsDefault bool `json:"is_default"`
+	IsDefault  bool    `json:"is_default"`
 	// Endonym supplied by the catalog for the language picker.
 	NativeName *string `json:"native_name,omitempty"`
 }
@@ -1536,31 +1536,31 @@ type SupportedLocale struct {
 // Durable task record. The Task ID is stable across retries and Control Plane restarts.
 // The task is persisted before it is acknowledged.
 type Task struct {
-	ID TaskID `json:"id"`
+	ID                      TaskID           `json:"id"`
 	// Stable task type identifier such as `systemd.restart`, `package.upgrade`.
-	Type string `json:"type"`
-	Status TaskStatus `json:"status"`
-	Risk RiskLevel `json:"risk"`
-	PlanID *PlanID `json:"plan_id,omitempty"`
+	Type                    string           `json:"type"`
+	Status                  TaskStatus       `json:"status"`
+	Risk                    RiskLevel        `json:"risk"`
+	PlanID                  *PlanID          `json:"plan_id,omitempty"`
 	// Fingerprint binding targets, steps, parameters and impact snapshot.
-	PlanFingerprint *string `json:"plan_fingerprint,omitempty"`
-	ApprovalID *ApprovalID `json:"approval_id,omitempty"`
+	PlanFingerprint         *string          `json:"plan_fingerprint,omitempty"`
+	ApprovalID              *ApprovalID      `json:"approval_id,omitempty"`
 	// Caller-supplied key that made task creation replay-safe.
-	IdempotencyKey *string `json:"idempotency_key,omitempty"`
-	CreatedBy Principal `json:"created_by"`
-	Targets []ResourceScope `json:"targets"`
-	Steps []TaskStep `json:"steps"`
-	ProgressPercent *float64 `json:"progress_percent,omitempty"`
-	CreatedAt Timestamp `json:"created_at"`
-	UpdatedAt Timestamp `json:"updated_at"`
-	ClaimedByAgentID *AgentIdentityID `json:"claimed_by_agent_id,omitempty"`
-	LeaseExpiresAt *Timestamp `json:"lease_expires_at,omitempty"`
-	ExpiresAt *Timestamp `json:"expires_at,omitempty"`
-	FinishedAt *Timestamp `json:"finished_at,omitempty"`
-	CancellationRequestedAt *Timestamp `json:"cancellation_requested_at,omitempty"`
+	IdempotencyKey          *string          `json:"idempotency_key,omitempty"`
+	CreatedBy               Principal        `json:"created_by"`
+	Targets                 []ResourceScope  `json:"targets"`
+	Steps                   []TaskStep       `json:"steps"`
+	ProgressPercent         *float64         `json:"progress_percent,omitempty"`
+	CreatedAt               Timestamp        `json:"created_at"`
+	UpdatedAt               Timestamp        `json:"updated_at"`
+	ClaimedByAgentID        *AgentIdentityID `json:"claimed_by_agent_id,omitempty"`
+	LeaseExpiresAt          *Timestamp       `json:"lease_expires_at,omitempty"`
+	ExpiresAt               *Timestamp       `json:"expires_at,omitempty"`
+	FinishedAt              *Timestamp       `json:"finished_at,omitempty"`
+	CancellationRequestedAt *Timestamp       `json:"cancellation_requested_at,omitempty"`
 	// Stable machine reason recorded when the outcome became unknown.
-	UnknownReason *string `json:"unknown_reason,omitempty"`
-	Result *TaskResult `json:"result,omitempty"`
+	UnknownReason           *string          `json:"unknown_reason,omitempty"`
+	Result                  *TaskResult      `json:"result,omitempty"`
 }
 
 // TaskCancellation is the generated Go form of the `TaskCancellation` schema.
@@ -1568,14 +1568,14 @@ type Task struct {
 // result is `cancelled` only after the Agent confirms the stop.
 type TaskCancellation struct {
 	// Stable machine reason code, never localized prose.
-	ReasonCode string `json:"reason_code"`
+	ReasonCode string  `json:"reason_code"`
 	ReasonNote *string `json:"reason_note,omitempty"`
 }
 
 // TaskCancellationResult is the generated Go form of the `TaskCancellationResult` schema.
 // Result of a cancellation attempt.
 type TaskCancellationResult struct {
-	Task Task `json:"task"`
+	Task            Task       `json:"task"`
 	StopRequestedAt *Timestamp `json:"stop_requested_at,omitempty"`
 }
 
@@ -1586,45 +1586,45 @@ type TaskID string
 // TaskList is the generated Go form of the `TaskList` schema.
 // Cursor-paginated task list.
 type TaskList struct {
-	Items []Task `json:"items"`
+	Items    []Task   `json:"items"`
 	PageInfo PageInfo `json:"page_info"`
 }
 
 // TaskProgressReport is the generated Go form of the `TaskProgressReport` schema.
 // Agent progress report. Progress is advisory for display but persisted as Task state.
 type TaskProgressReport struct {
-	TaskID TaskID `json:"task_id"`
-	AgentID AgentIdentityID `json:"agent_id"`
-	Attempt *int64 `json:"attempt,omitempty"`
-	ReportedAt Timestamp `json:"reported_at"`
-	ProgressPercent float64 `json:"progress_percent"`
-	CurrentStepID *string `json:"current_step_id,omitempty"`
-	StepStatuses []TaskStep `json:"step_statuses,omitempty"`
+	TaskID          TaskID          `json:"task_id"`
+	AgentID         AgentIdentityID `json:"agent_id"`
+	Attempt         *int64          `json:"attempt,omitempty"`
+	ReportedAt      Timestamp       `json:"reported_at"`
+	ProgressPercent float64         `json:"progress_percent"`
+	CurrentStepID   *string         `json:"current_step_id,omitempty"`
+	StepStatuses    []TaskStep      `json:"step_statuses,omitempty"`
 }
 
 // TaskResult is the generated Go form of the `TaskResult` schema.
 // Structured terminal result. It is idempotent per (task, attempt) and is never
 // overwritten once the task is terminal.
 type TaskResult struct {
-	Outcome string `json:"outcome"`
-	CompletedSteps []string `json:"completed_steps"`
-	FailedSteps []string `json:"failed_steps"`
+	Outcome        string         `json:"outcome"`
+	CompletedSteps []string       `json:"completed_steps"`
+	FailedSteps    []string       `json:"failed_steps"`
 	// Structured operation output metadata. Untrusted text stays in evidence storage.
-	ExitSummary map[string]any `json:"exit_summary,omitempty"`
+	ExitSummary    map[string]any `json:"exit_summary,omitempty"`
 	// Reference to bounded stored logs. Log content is never inlined in the result.
-	LogReference *string `json:"log_reference,omitempty"`
+	LogReference   *string        `json:"log_reference,omitempty"`
 }
 
 // TaskResultReport is the generated Go form of the `TaskResultReport` schema.
 // Agent result report. Reports are idempotent per (task, attempt); a stale attempt
 // never overwrites a newer terminal state.
 type TaskResultReport struct {
-	TaskID TaskID `json:"task_id"`
-	AgentID AgentIdentityID `json:"agent_id"`
-	Attempt int64 `json:"attempt"`
-	ReportedAt Timestamp `json:"reported_at"`
-	Result TaskResult `json:"result"`
-	StepOutcomes []TaskStep `json:"step_outcomes,omitempty"`
+	TaskID       TaskID          `json:"task_id"`
+	AgentID      AgentIdentityID `json:"agent_id"`
+	Attempt      int64           `json:"attempt"`
+	ReportedAt   Timestamp       `json:"reported_at"`
+	Result       TaskResult      `json:"result"`
+	StepOutcomes []TaskStep      `json:"step_outcomes,omitempty"`
 }
 
 // TaskStatus is the generated Go form of the `TaskStatus` enum.
@@ -1636,37 +1636,37 @@ type TaskStatus string
 
 // Allowed values for the generated enum.
 const (
-	TaskStatusQueued TaskStatus = "queued"
-	TaskStatusAwaitingApproval TaskStatus = "awaiting_approval"
-	TaskStatusApproved TaskStatus = "approved"
-	TaskStatusClaimed TaskStatus = "claimed"
-	TaskStatusRunning TaskStatus = "running"
-	TaskStatusCancelling TaskStatus = "cancelling"
-	TaskStatusUnknown TaskStatus = "unknown"
+	TaskStatusQueued             TaskStatus = "queued"
+	TaskStatusAwaitingApproval   TaskStatus = "awaiting_approval"
+	TaskStatusApproved           TaskStatus = "approved"
+	TaskStatusClaimed            TaskStatus = "claimed"
+	TaskStatusRunning            TaskStatus = "running"
+	TaskStatusCancelling         TaskStatus = "cancelling"
+	TaskStatusUnknown            TaskStatus = "unknown"
 	TaskStatusPartiallySucceeded TaskStatus = "partially_succeeded"
-	TaskStatusSucceeded TaskStatus = "succeeded"
-	TaskStatusFailed TaskStatus = "failed"
-	TaskStatusCancelled TaskStatus = "cancelled"
-	TaskStatusExpired TaskStatus = "expired"
+	TaskStatusSucceeded          TaskStatus = "succeeded"
+	TaskStatusFailed             TaskStatus = "failed"
+	TaskStatusCancelled          TaskStatus = "cancelled"
+	TaskStatusExpired            TaskStatus = "expired"
 )
 
 // TaskStep is the generated Go form of the `TaskStep` schema.
 // One immutable plan step bound to the task.
 type TaskStep struct {
 	// Stable step identifier inside the plan. Never localized.
-	StepID string `json:"step_id"`
+	StepID          string                `json:"step_id"`
 	// Fixed typed operation name. Arbitrary commands are impossible by contract.
-	Operation string `json:"operation"`
-	DependsOn []string `json:"depends_on,omitempty"`
-	FailurePolicy TaskStepFailurePolicy `json:"failure_policy"`
-	Status StepStatus `json:"status"`
-	StartedAt *Timestamp `json:"started_at,omitempty"`
-	FinishedAt *Timestamp `json:"finished_at,omitempty"`
+	Operation       string                `json:"operation"`
+	DependsOn       []string              `json:"depends_on,omitempty"`
+	FailurePolicy   TaskStepFailurePolicy `json:"failure_policy"`
+	Status          StepStatus            `json:"status"`
+	StartedAt       *Timestamp            `json:"started_at,omitempty"`
+	FinishedAt      *Timestamp            `json:"finished_at,omitempty"`
 	// Opaque resumable checkpoint, persisted for resume after restart.
-	Checkpoint map[string]any `json:"checkpoint,omitempty"`
+	Checkpoint      map[string]any        `json:"checkpoint,omitempty"`
 	// Structured, language-neutral step result metadata.
-	ResultSummary map[string]any `json:"result_summary,omitempty"`
-	ProgressPercent *float64 `json:"progress_percent,omitempty"`
+	ResultSummary   map[string]any        `json:"result_summary,omitempty"`
+	ProgressPercent *float64              `json:"progress_percent,omitempty"`
 }
 
 // TaskStepFailurePolicy is the generated Go form of the `TaskStepFailurePolicy` enum.
@@ -1676,8 +1676,8 @@ type TaskStepFailurePolicy string
 
 // Allowed values for the generated enum.
 const (
-	TaskStepFailurePolicyStopDependents TaskStepFailurePolicy = "stop_dependents"
-	TaskStepFailurePolicyStopTask TaskStepFailurePolicy = "stop_task"
+	TaskStepFailurePolicyStopDependents      TaskStepFailurePolicy = "stop_dependents"
+	TaskStepFailurePolicyStopTask            TaskStepFailurePolicy = "stop_task"
 	TaskStepFailurePolicyContinueIndependent TaskStepFailurePolicy = "continue_independent"
 )
 
@@ -1686,7 +1686,7 @@ const (
 // duplicate submission returns the original Task ID and status instead of creating
 // a second task.
 type TaskSubmission struct {
-	PlanID PlanID `json:"plan_id"`
+	PlanID          PlanID `json:"plan_id"`
 	PlanFingerprint string `json:"plan_fingerprint"`
 }
 
@@ -1697,8 +1697,8 @@ type TimeFormatPreference string
 // Allowed values for the generated enum.
 const (
 	TimeFormatPreferenceAuto TimeFormatPreference = "auto"
-	TimeFormatPreferenceH12 TimeFormatPreference = "h12"
-	TimeFormatPreferenceH24 TimeFormatPreference = "h24"
+	TimeFormatPreferenceH12  TimeFormatPreference = "h12"
+	TimeFormatPreferenceH24  TimeFormatPreference = "h24"
 )
 
 // TimeZonePreference is the generated Go form of the `TimeZonePreference` schema.
@@ -1717,11 +1717,11 @@ type Timestamp = time.Time
 // UploadPolicy is the generated Go form of the `UploadPolicy` schema.
 // Per-tier upload intervals in seconds, with critical events exempt from batching.
 type UploadPolicy struct {
-	NormalSeconds int64 `json:"normal_seconds"`
-	AnomalySeconds int64 `json:"anomaly_seconds"`
+	NormalSeconds               int64 `json:"normal_seconds"`
+	AnomalySeconds              int64 `json:"anomaly_seconds"`
 	SevereAnomalyInitialSeconds int64 `json:"severe_anomaly_initial_seconds"`
 	// Critical events bypass batching. Server policy remains authoritative.
-	CriticalEventsImmediate *bool `json:"critical_events_immediate,omitempty"`
+	CriticalEventsImmediate     *bool `json:"critical_events_immediate,omitempty"`
 }
 
 // UploadTier is the generated Go form of the `UploadTier` enum.
@@ -1731,8 +1731,8 @@ type UploadTier string
 
 // Allowed values for the generated enum.
 const (
-	UploadTierNormal UploadTier = "normal"
-	UploadTierAnomaly UploadTier = "anomaly"
+	UploadTierNormal        UploadTier = "normal"
+	UploadTierAnomaly       UploadTier = "anomaly"
 	UploadTierSevereAnomaly UploadTier = "severe_anomaly"
 )
 
@@ -1745,10 +1745,10 @@ type UserID string
 // only additive changes are allowed. Deprecated operations advertise `Deprecation` and
 // `Sunset` headers and keep responding for at least one documented minor release.
 type VersionNegotiation struct {
-	Current string `json:"current"`
-	MinimumSupported string `json:"minimum_supported"`
+	Current             string   `json:"current"`
+	MinimumSupported    string   `json:"minimum_supported"`
 	// Stable policy identifier clients can reference in bug reports.
-	DeprecationPolicy string `json:"deprecation_policy"`
-	AdditiveGuarantees []string `json:"additive_guarantees,omitempty"`
+	DeprecationPolicy   string   `json:"deprecation_policy"`
+	AdditiveGuarantees  []string `json:"additive_guarantees,omitempty"`
 	BreakingChangeRules []string `json:"breaking_change_rules,omitempty"`
 }

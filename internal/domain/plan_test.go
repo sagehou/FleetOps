@@ -76,7 +76,7 @@ func TestApprovalRejectsFingerprintMismatch(t *testing.T) {
 	}
 	request := domain.DecisionRequest{
 		Approve:             true,
-		StepUpMethod:        contract.StepUpMethodTotp,
+		StepUpMethod:        contract.StepUpMethodTOTP,
 		ExpectedFingerprint: "deadbeef",
 		At:                  fixedNow,
 	}
@@ -100,7 +100,7 @@ func TestApprovalExpiresByRisk(t *testing.T) {
 		t.Fatalf("ApprovalWindow: %v", err)
 	}
 	late := fixedNow.Add(window.Duration())
-	request := domain.DecisionRequest{Approve: true, StepUpMethod: contract.StepUpMethodTotp, At: late}
+	request := domain.DecisionRequest{Approve: true, StepUpMethod: contract.StepUpMethodTOTP, At: late}
 	if err := approval.Decide(request, plan, userPrincipal(t)); err == nil {
 		t.Fatalf("approval after the window closed must fail")
 	}
@@ -117,7 +117,7 @@ func TestAgentCannotApprove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPrincipal: %v", err)
 	}
-	request := domain.DecisionRequest{Approve: true, StepUpMethod: contract.StepUpMethodTotp, At: fixedNow}
+	request := domain.DecisionRequest{Approve: true, StepUpMethod: contract.StepUpMethodTOTP, At: fixedNow}
 	if err := approval.Decide(request, plan, agent); err == nil {
 		t.Fatalf("an Agent principal must not approve a plan")
 	}

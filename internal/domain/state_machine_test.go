@@ -40,12 +40,16 @@ func TestNodeLifecycleRejectsArbitraryState(t *testing.T) {
 		t.Fatalf("new node status = %q, want %q", got, contract.NodeStatusPending)
 	}
 
-	// `retired` is reachable from `pending`, but only through a declared trigger name.
-	if err := node.ApplyTrigger("retired", fixedNow); err != nil {
-		t.Fatalf("retire from pending: %v", err)
+	// A pending node reaches the tombstone only through the declared cancellation trigger;
+	// the generic `retired` trigger is not declared from `pending`, so it must be rejected.
+	if err := node.ApplyTrigger("retired", fixedNow); !errors.Is(err, domain.ErrStateTransition) {
+		t.Fatalf("pending node must not accept the generic retired trigger: %v", err)
+	}
+	if err := node.ApplyTrigger("registration_cancelled", fixedNow); err != nil {
+		t.Fatalf("cancel registration from pending: %v", err)
 	}
 	if !node.IsRetired() {
-		t.Fatalf("node should be retired after the retired trigger")
+		t.Fatalf("node should be retired after registration was cancelled")
 	}
 	// A retired node must not become active again even with an otherwise valid trigger.
 	if err := node.ApplyTrigger("enrollment_completed", fixedNow); !errors.Is(err, domain.ErrStateTransition) {

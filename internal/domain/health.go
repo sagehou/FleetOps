@@ -66,12 +66,12 @@ type FeatureFlags struct {
 
 // Capabilities is the version-negotiation response for adapters.
 type Capabilities struct {
-	APIVersion             string
-	SupportedAPIVersions   []string
-	ServerTime             Timestamp
-	ProtocolRevisions      ProtocolRevisions
-	Locale                 InstanceLocaleConfig
-	Features               FeatureFlags
+	APIVersion           string
+	SupportedAPIVersions []string
+	ServerTime           Timestamp
+	ProtocolRevisions    ProtocolRevisions
+	Locale               InstanceLocaleConfig
+	Features             FeatureFlags
 }
 
 // DefaultInstanceLocaleConfig returns the initial-release locale capability.

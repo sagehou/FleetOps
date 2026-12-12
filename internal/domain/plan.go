@@ -124,20 +124,20 @@ func (s ImpactSnapshot) BlockingRelationships() []ResourceRelationship {
 // The lifecycle field is private: a plan is created `proposed` and can only move through
 // documented transitions. Plan content is never mutated, so the fingerprint stays valid.
 type Plan struct {
-	ID              PlanID
-	TaskType        string
-	Risk            RiskLevel
-	Fingerprint     string
-	Targets         []ResourceScope
-	Steps           []PlanStep
-	Impact          ImpactSnapshot
+	ID               PlanID
+	TaskType         string
+	Risk             RiskLevel
+	Fingerprint      string
+	Targets          []ResourceScope
+	Steps            []PlanStep
+	Impact           ImpactSnapshot
 	RequiresApproval bool
-	DryRunOnly      bool
-	CreatedBy       Principal
-	CreatedAt       Timestamp
-	ExpiresAt       Timestamp
-	ApprovalID      *ApprovalID
-	TaskID          *TaskID
+	DryRunOnly       bool
+	CreatedBy        Principal
+	CreatedAt        Timestamp
+	ExpiresAt        Timestamp
+	ApprovalID       *ApprovalID
+	TaskID           *TaskID
 
 	status PlanStatus
 }
@@ -269,18 +269,18 @@ type StepUpMethod = contract.StepUpMethod
 
 // Approval is a decision bound to exactly one plan fingerprint.
 type Approval struct {
-	ID             ApprovalID
-	PlanID         PlanID
-	PlanFingerprint string
-	Risk           RiskLevel
-	RequestedBy    Principal
-	RequestedAt    Timestamp
-	ExpiresAt      Timestamp
-	DecidedBy      *Principal
-	DecidedAt      *Timestamp
-	DecisionReason string
-	StepUp         *StepUpEvidence
-	SelfApproved   bool
+	ID                ApprovalID
+	PlanID            PlanID
+	PlanFingerprint   string
+	Risk              RiskLevel
+	RequestedBy       Principal
+	RequestedAt       Timestamp
+	ExpiresAt         Timestamp
+	DecidedBy         *Principal
+	DecidedAt         *Timestamp
+	DecisionReason    string
+	StepUp            *StepUpEvidence
+	SelfApproved      bool
 	EmergencyOverride *EmergencyOverride
 
 	status ApprovalStatus
@@ -347,12 +347,12 @@ func (a *Approval) ApplyTrigger(trigger string, now Timestamp) error {
 // relationships. It is bound to the exact plan and fingerprint and clears only the listed
 // relationships; it never bypasses identity, authorization, approval or other Critical checks.
 type EmergencyOverride struct {
-	PlanID               PlanID
-	PlanFingerprint      string
-	Reason               string
+	PlanID                 PlanID
+	PlanFingerprint        string
+	Reason                 string
 	ClearedRelationshipIDs []string
-	ApprovedAt           Timestamp
-	ApprovedBy           Principal
+	ApprovedAt             Timestamp
+	ApprovedBy             Principal
 }
 
 // Validate rejects an override that is not tightly bound to the plan it clears.
@@ -380,11 +380,11 @@ func (e EmergencyOverride) Validate(plan *Plan, minReasonLength int) error {
 
 // DecisionRequest is the structured input of an approval decision.
 type DecisionRequest struct {
-	Approve            bool
-	StepUpMethod       StepUpMethod
-	Reason             string
+	Approve             bool
+	StepUpMethod        StepUpMethod
+	Reason              string
 	ExpectedFingerprint string
-	At                 Timestamp
+	At                  Timestamp
 }
 
 // Decide records an approval or rejection decision.
@@ -490,10 +490,10 @@ type AuditEvent struct {
 // AuditActor attributes an action to a principal and, for Agents, to the owning user whose
 // permission ceiling always applies.
 type AuditActor struct {
-	Principal           Principal
-	PrincipalKind       PrincipalKind
-	OwningUserID        *UserID
-	AgentID             *AgentIdentityID
+	Principal             Principal
+	PrincipalKind         PrincipalKind
+	OwningUserID          *UserID
+	AgentID               *AgentIdentityID
 	CredentialFingerprint string
 }
 

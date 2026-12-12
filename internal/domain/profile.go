@@ -196,11 +196,11 @@ const (
 // The struct intentionally has no shared "locale settings" object: keeping the two fields
 // separate is what makes "changing one never changes the other" checkable in a test.
 type ProfilePreferences struct {
-	Locale           LocalePreference
-	TimeZone         TimeZonePreference
-	TimeFormat       TimeFormatPreference
+	Locale              LocalePreference
+	TimeZone            TimeZonePreference
+	TimeFormat          TimeFormatPreference
 	LocaleExplicitlySet bool
-	UpdatedAt        *Timestamp
+	UpdatedAt           *Timestamp
 }
 
 // DefaultProfilePreferences returns the initial preferences for a new account.
@@ -278,4 +278,3 @@ type Profile struct {
 	UpdatedAt   Timestamp
 	LastLoginAt *Timestamp
 }
-

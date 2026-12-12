@@ -30,6 +30,13 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 8. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
 9. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
 
+## Shared contracts
+
+`api/openapi/` is the canonical REST contract and `internal/app` is the only business-rule
+layer. Generated Go types, TypeScript types and the state-machine manifest are committed and
+verified in CI; read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value
+or a lifecycle transition. `make contracts-neat` reproduces every contract check locally.
+
 ## Product boundaries
 
 - FleetOps owns identity, authorization, policy, task orchestration, inventory, telemetry, events, audit, MCP and Web Console.

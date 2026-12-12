@@ -17,19 +17,19 @@ type AgentCapabilityKind string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	AgentCapabilityKindInventory AgentCapabilityKind = "inventory"
-	AgentCapabilityKindMetrics AgentCapabilityKind = "metrics"
-	AgentCapabilityKindEvents AgentCapabilityKind = "events"
-	AgentCapabilityKindDockerDiscovery AgentCapabilityKind = "docker_discovery"
-	AgentCapabilityKindDockerLifecycle AgentCapabilityKind = "docker_lifecycle"
-	AgentCapabilityKindComposeDiscovery AgentCapabilityKind = "compose_discovery"
-	AgentCapabilityKindSystemdDiscovery AgentCapabilityKind = "systemd_discovery"
-	AgentCapabilityKindSystemdLifecycle AgentCapabilityKind = "systemd_lifecycle"
-	AgentCapabilityKindPackageDiscovery AgentCapabilityKind = "package_discovery"
-	AgentCapabilityKindPackageUpgrade AgentCapabilityKind = "package_upgrade"
-	AgentCapabilityKindLogQuery AgentCapabilityKind = "log_query"
-	AgentCapabilityKindLogStream AgentCapabilityKind = "log_stream"
-	AgentCapabilityKindConfigSnapshot AgentCapabilityKind = "config_snapshot"
+	AgentCapabilityKindInventory           AgentCapabilityKind = "inventory"
+	AgentCapabilityKindMetrics             AgentCapabilityKind = "metrics"
+	AgentCapabilityKindEvents              AgentCapabilityKind = "events"
+	AgentCapabilityKindDockerDiscovery     AgentCapabilityKind = "docker_discovery"
+	AgentCapabilityKindDockerLifecycle     AgentCapabilityKind = "docker_lifecycle"
+	AgentCapabilityKindComposeDiscovery    AgentCapabilityKind = "compose_discovery"
+	AgentCapabilityKindSystemdDiscovery    AgentCapabilityKind = "systemd_discovery"
+	AgentCapabilityKindSystemdLifecycle    AgentCapabilityKind = "systemd_lifecycle"
+	AgentCapabilityKindPackageDiscovery    AgentCapabilityKind = "package_discovery"
+	AgentCapabilityKindPackageUpgrade      AgentCapabilityKind = "package_upgrade"
+	AgentCapabilityKindLogQuery            AgentCapabilityKind = "log_query"
+	AgentCapabilityKindLogStream           AgentCapabilityKind = "log_stream"
+	AgentCapabilityKindConfigSnapshot      AgentCapabilityKind = "config_snapshot"
 	AgentCapabilityKindBackupOrchestration AgentCapabilityKind = "backup_orchestration"
 )
 
@@ -61,9 +61,9 @@ type AgentCapabilityStatus string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	AgentCapabilityStatusGranted AgentCapabilityStatus = "granted"
+	AgentCapabilityStatusGranted   AgentCapabilityStatus = "granted"
 	AgentCapabilityStatusSuspended AgentCapabilityStatus = "suspended"
-	AgentCapabilityStatusRevoked AgentCapabilityStatus = "revoked"
+	AgentCapabilityStatusRevoked   AgentCapabilityStatus = "revoked"
 )
 
 // AgentCapabilityStatusValues lists every legal AgentCapabilityStatus value once.
@@ -81,10 +81,10 @@ type AgentIdentityStatus string
 // These constants are wire and persisted values: never rename or translate them.
 const (
 	AgentIdentityStatusPendingEnrollment AgentIdentityStatus = "pending_enrollment"
-	AgentIdentityStatusActive AgentIdentityStatus = "active"
-	AgentIdentityStatusRotationRequired AgentIdentityStatus = "rotation_required"
-	AgentIdentityStatusSuspended AgentIdentityStatus = "suspended"
-	AgentIdentityStatusRevoked AgentIdentityStatus = "revoked"
+	AgentIdentityStatusActive            AgentIdentityStatus = "active"
+	AgentIdentityStatusRotationRequired  AgentIdentityStatus = "rotation_required"
+	AgentIdentityStatusSuspended         AgentIdentityStatus = "suspended"
+	AgentIdentityStatusRevoked           AgentIdentityStatus = "revoked"
 )
 
 // AgentIdentityStatusValues lists every legal AgentIdentityStatus value once.
@@ -118,11 +118,11 @@ type ApprovalStatus string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	ApprovalStatusPending ApprovalStatus = "pending"
-	ApprovalStatusGranted ApprovalStatus = "granted"
+	ApprovalStatusPending  ApprovalStatus = "pending"
+	ApprovalStatusGranted  ApprovalStatus = "granted"
 	ApprovalStatusRejected ApprovalStatus = "rejected"
-	ApprovalStatusExpired ApprovalStatus = "expired"
-	ApprovalStatusRevoked ApprovalStatus = "revoked"
+	ApprovalStatusExpired  ApprovalStatus = "expired"
+	ApprovalStatusRevoked  ApprovalStatus = "revoked"
 )
 
 // ApprovalStatusValues lists every legal ApprovalStatus value once.
@@ -143,7 +143,7 @@ type AuditOutcome string
 const (
 	AuditOutcomeSuccess AuditOutcome = "success"
 	AuditOutcomeFailure AuditOutcome = "failure"
-	AuditOutcomeDenied AuditOutcome = "denied"
+	AuditOutcomeDenied  AuditOutcome = "denied"
 	AuditOutcomeUnknown AuditOutcome = "unknown"
 )
 
@@ -165,9 +165,9 @@ type CollectionPolicyScope string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	CollectionPolicyScopeGlobal CollectionPolicyScope = "global"
+	CollectionPolicyScopeGlobal    CollectionPolicyScope = "global"
 	CollectionPolicyScopeNodeGroup CollectionPolicyScope = "node_group"
-	CollectionPolicyScopeNode CollectionPolicyScope = "node"
+	CollectionPolicyScopeNode      CollectionPolicyScope = "node"
 )
 
 // CollectionPolicyScopeValues lists every legal CollectionPolicyScope value once.
@@ -184,10 +184,10 @@ type EnrollmentStatus string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	EnrollmentStatusIssued EnrollmentStatus = "issued"
+	EnrollmentStatusIssued   EnrollmentStatus = "issued"
 	EnrollmentStatusConsumed EnrollmentStatus = "consumed"
-	EnrollmentStatusExpired EnrollmentStatus = "expired"
-	EnrollmentStatusRevoked EnrollmentStatus = "revoked"
+	EnrollmentStatusExpired  EnrollmentStatus = "expired"
+	EnrollmentStatusRevoked  EnrollmentStatus = "revoked"
 )
 
 // EnrollmentStatusValues lists every legal EnrollmentStatus value once.
@@ -205,27 +205,27 @@ type ErrorCode string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	ErrorCodeValidationFailed ErrorCode = "validation_failed"
-	ErrorCodeUnauthenticated ErrorCode = "unauthenticated"
-	ErrorCodePermissionDenied ErrorCode = "permission_denied"
-	ErrorCodeNotFound ErrorCode = "not_found"
-	ErrorCodeConflict ErrorCode = "conflict"
-	ErrorCodeIdempotencyConflict ErrorCode = "idempotency_conflict"
-	ErrorCodeIdempotencyKeyRequired ErrorCode = "idempotency_key_required"
-	ErrorCodeRateLimited ErrorCode = "rate_limited"
-	ErrorCodePayloadTooLarge ErrorCode = "payload_too_large"
-	ErrorCodeUnsupportedMediaType ErrorCode = "unsupported_media_type"
-	ErrorCodeVersionUnsupported ErrorCode = "version_unsupported"
+	ErrorCodeValidationFailed        ErrorCode = "validation_failed"
+	ErrorCodeUnauthenticated         ErrorCode = "unauthenticated"
+	ErrorCodePermissionDenied        ErrorCode = "permission_denied"
+	ErrorCodeNotFound                ErrorCode = "not_found"
+	ErrorCodeConflict                ErrorCode = "conflict"
+	ErrorCodeIdempotencyConflict     ErrorCode = "idempotency_conflict"
+	ErrorCodeIdempotencyKeyRequired  ErrorCode = "idempotency_key_required"
+	ErrorCodeRateLimited             ErrorCode = "rate_limited"
+	ErrorCodePayloadTooLarge         ErrorCode = "payload_too_large"
+	ErrorCodeUnsupportedMediaType    ErrorCode = "unsupported_media_type"
+	ErrorCodeVersionUnsupported      ErrorCode = "version_unsupported"
 	ErrorCodeStateTransitionRejected ErrorCode = "state_transition_rejected"
-	ErrorCodeApprovalRequired ErrorCode = "approval_required"
-	ErrorCodeApprovalExpired ErrorCode = "approval_expired"
+	ErrorCodeApprovalRequired        ErrorCode = "approval_required"
+	ErrorCodeApprovalExpired         ErrorCode = "approval_expired"
 	ErrorCodePlanFingerprintMismatch ErrorCode = "plan_fingerprint_mismatch"
-	ErrorCodePlanNotExecutable ErrorCode = "plan_not_executable"
-	ErrorCodeTaskNotCancellable ErrorCode = "task_not_cancellable"
-	ErrorCodeTaskUnknownOutcome ErrorCode = "task_unknown_outcome"
-	ErrorCodePreconditionFailed ErrorCode = "precondition_failed"
-	ErrorCodeDependencyUnavailable ErrorCode = "dependency_unavailable"
-	ErrorCodeInternalError ErrorCode = "internal_error"
+	ErrorCodePlanNotExecutable       ErrorCode = "plan_not_executable"
+	ErrorCodeTaskNotCancellable      ErrorCode = "task_not_cancellable"
+	ErrorCodeTaskUnknownOutcome      ErrorCode = "task_unknown_outcome"
+	ErrorCodePreconditionFailed      ErrorCode = "precondition_failed"
+	ErrorCodeDependencyUnavailable   ErrorCode = "dependency_unavailable"
+	ErrorCodeInternalError           ErrorCode = "internal_error"
 )
 
 // ErrorCodeValues lists every legal ErrorCode value once.
@@ -263,36 +263,36 @@ type EventType string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	EventTypeNodeEnrolled EventType = "node.enrolled"
-	EventTypeNodeRetired EventType = "node.retired"
-	EventTypeNodeDisabled EventType = "node.disabled"
-	EventTypeNodeEnabled EventType = "node.enabled"
-	EventTypeNodeUnreachable EventType = "node.unreachable"
-	EventTypeNodeRecovered EventType = "node.recovered"
-	EventTypeAgentRotationDue EventType = "agent.rotation_due"
-	EventTypeAgentSuspended EventType = "agent.suspended"
-	EventTypeAgentRevoked EventType = "agent.revoked"
-	EventTypeMetricAnomalyDetected EventType = "metric.anomaly.detected"
+	EventTypeNodeEnrolled           EventType = "node.enrolled"
+	EventTypeNodeRetired            EventType = "node.retired"
+	EventTypeNodeDisabled           EventType = "node.disabled"
+	EventTypeNodeEnabled            EventType = "node.enabled"
+	EventTypeNodeUnreachable        EventType = "node.unreachable"
+	EventTypeNodeRecovered          EventType = "node.recovered"
+	EventTypeAgentRotationDue       EventType = "agent.rotation_due"
+	EventTypeAgentSuspended         EventType = "agent.suspended"
+	EventTypeAgentRevoked           EventType = "agent.revoked"
+	EventTypeMetricAnomalyDetected  EventType = "metric.anomaly.detected"
 	EventTypeMetricAnomalyRecovered EventType = "metric.anomaly.recovered"
-	EventTypeTaskCreated EventType = "task.created"
-	EventTypeTaskAwaitingApproval EventType = "task.awaiting_approval"
-	EventTypeTaskApproved EventType = "task.approved"
-	EventTypeTaskClaimed EventType = "task.claimed"
-	EventTypeTaskCancelled EventType = "task.cancelled"
-	EventTypeTaskUnknown EventType = "task.unknown"
-	EventTypeTaskSucceeded EventType = "task.succeeded"
-	EventTypeTaskFailed EventType = "task.failed"
-	EventTypeApprovalGranted EventType = "approval.granted"
-	EventTypeApprovalRejected EventType = "approval.rejected"
-	EventTypeApprovalExpired EventType = "approval.expired"
-	EventTypePolicyRevisionChanged EventType = "policy.revision_changed"
-	EventTypeConfigDriftDetected EventType = "config.drift_detected"
-	EventTypeConfigDriftCleared EventType = "config.drift_cleared"
-	EventTypeExportRequested EventType = "export.requested"
-	EventTypeExportCompleted EventType = "export.completed"
-	EventTypeExportFailed EventType = "export.failed"
-	EventTypeBackupCompleted EventType = "backup.completed"
-	EventTypeBackupFailed EventType = "backup.failed"
+	EventTypeTaskCreated            EventType = "task.created"
+	EventTypeTaskAwaitingApproval   EventType = "task.awaiting_approval"
+	EventTypeTaskApproved           EventType = "task.approved"
+	EventTypeTaskClaimed            EventType = "task.claimed"
+	EventTypeTaskCancelled          EventType = "task.cancelled"
+	EventTypeTaskUnknown            EventType = "task.unknown"
+	EventTypeTaskSucceeded          EventType = "task.succeeded"
+	EventTypeTaskFailed             EventType = "task.failed"
+	EventTypeApprovalGranted        EventType = "approval.granted"
+	EventTypeApprovalRejected       EventType = "approval.rejected"
+	EventTypeApprovalExpired        EventType = "approval.expired"
+	EventTypePolicyRevisionChanged  EventType = "policy.revision_changed"
+	EventTypeConfigDriftDetected    EventType = "config.drift_detected"
+	EventTypeConfigDriftCleared     EventType = "config.drift_cleared"
+	EventTypeExportRequested        EventType = "export.requested"
+	EventTypeExportCompleted        EventType = "export.completed"
+	EventTypeExportFailed           EventType = "export.failed"
+	EventTypeBackupCompleted        EventType = "backup.completed"
+	EventTypeBackupFailed           EventType = "backup.failed"
 )
 
 // EventTypeValues lists every legal EventType value once.
@@ -339,8 +339,8 @@ type HealthState string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	HealthStateOk HealthState = "ok"
-	HealthStateDegraded HealthState = "degraded"
+	HealthStateOk          HealthState = "ok"
+	HealthStateDegraded    HealthState = "degraded"
 	HealthStateUnavailable HealthState = "unavailable"
 )
 
@@ -358,9 +358,9 @@ type ImpactConfidence string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	ImpactConfidenceActive ImpactConfidence = "active"
+	ImpactConfidenceActive     ImpactConfidence = "active"
 	ImpactConfidenceUnverified ImpactConfidence = "unverified"
-	ImpactConfidenceStale ImpactConfidence = "stale"
+	ImpactConfidenceStale      ImpactConfidence = "stale"
 )
 
 // ImpactConfidenceValues lists every legal ImpactConfidence value once.
@@ -377,16 +377,16 @@ type MetricCategory string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	MetricCategoryBasic MetricCategory = "basic"
-	MetricCategoryCPU MetricCategory = "cpu"
-	MetricCategoryMemory MetricCategory = "memory"
-	MetricCategoryDisk MetricCategory = "disk"
-	MetricCategoryNetwork MetricCategory = "network"
-	MetricCategoryProcess MetricCategory = "process"
-	MetricCategoryDocker MetricCategory = "docker"
-	MetricCategorySystemd MetricCategory = "systemd"
+	MetricCategoryBasic       MetricCategory = "basic"
+	MetricCategoryCPU         MetricCategory = "cpu"
+	MetricCategoryMemory      MetricCategory = "memory"
+	MetricCategoryDisk        MetricCategory = "disk"
+	MetricCategoryNetwork     MetricCategory = "network"
+	MetricCategoryProcess     MetricCategory = "process"
+	MetricCategoryDocker      MetricCategory = "docker"
+	MetricCategorySystemd     MetricCategory = "systemd"
 	MetricCategoryTemperature MetricCategory = "temperature"
-	MetricCategoryPower MetricCategory = "power"
+	MetricCategoryPower       MetricCategory = "power"
 )
 
 // MetricCategoryValues lists every legal MetricCategory value once.
@@ -413,9 +413,9 @@ type MetricKind string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	MetricKindGauge MetricKind = "gauge"
+	MetricKindGauge   MetricKind = "gauge"
 	MetricKindCounter MetricKind = "counter"
-	MetricKindState MetricKind = "state"
+	MetricKindState   MetricKind = "state"
 )
 
 // MetricKindValues lists every legal MetricKind value once.
@@ -435,16 +435,16 @@ type MetricUnit string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	MetricUnitPercent MetricUnit = "percent"
-	MetricUnitBytes MetricUnit = "bytes"
+	MetricUnitPercent        MetricUnit = "percent"
+	MetricUnitBytes          MetricUnit = "bytes"
 	MetricUnitBytesPerSecond MetricUnit = "bytes_per_second"
-	MetricUnitCount MetricUnit = "count"
-	MetricUnitSeconds MetricUnit = "seconds"
-	MetricUnitMilliseconds MetricUnit = "milliseconds"
-	MetricUnitCelsius MetricUnit = "celsius"
-	MetricUnitWatts MetricUnit = "watts"
-	MetricUnitBool MetricUnit = "bool"
-	MetricUnitRatio MetricUnit = "ratio"
+	MetricUnitCount          MetricUnit = "count"
+	MetricUnitSeconds        MetricUnit = "seconds"
+	MetricUnitMilliseconds   MetricUnit = "milliseconds"
+	MetricUnitCelsius        MetricUnit = "celsius"
+	MetricUnitWatts          MetricUnit = "watts"
+	MetricUnitBool           MetricUnit = "bool"
+	MetricUnitRatio          MetricUnit = "ratio"
 )
 
 // MetricUnitValues lists every legal MetricUnit value once.
@@ -471,7 +471,7 @@ type NodeGroupStatus string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	NodeGroupStatusActive NodeGroupStatus = "active"
+	NodeGroupStatusActive   NodeGroupStatus = "active"
 	NodeGroupStatusArchived NodeGroupStatus = "archived"
 )
 
@@ -488,12 +488,12 @@ type NodeStatus string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	NodeStatusPending NodeStatus = "pending"
-	NodeStatusActive NodeStatus = "active"
-	NodeStatusDegraded NodeStatus = "degraded"
+	NodeStatusPending     NodeStatus = "pending"
+	NodeStatusActive      NodeStatus = "active"
+	NodeStatusDegraded    NodeStatus = "degraded"
 	NodeStatusUnreachable NodeStatus = "unreachable"
-	NodeStatusDisabled NodeStatus = "disabled"
-	NodeStatusRetired NodeStatus = "retired"
+	NodeStatusDisabled    NodeStatus = "disabled"
+	NodeStatusRetired     NodeStatus = "retired"
 )
 
 // NodeStatusValues lists every legal NodeStatus value once.
@@ -513,13 +513,13 @@ type PlanStatus string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	PlanStatusProposed PlanStatus = "proposed"
-	PlanStatusApproved PlanStatus = "approved"
-	PlanStatusRejected PlanStatus = "rejected"
-	PlanStatusExpired PlanStatus = "expired"
+	PlanStatusProposed    PlanStatus = "proposed"
+	PlanStatusApproved    PlanStatus = "approved"
+	PlanStatusRejected    PlanStatus = "rejected"
+	PlanStatusExpired     PlanStatus = "expired"
 	PlanStatusInvalidated PlanStatus = "invalidated"
-	PlanStatusExecuting PlanStatus = "executing"
-	PlanStatusExecuted PlanStatus = "executed"
+	PlanStatusExecuting   PlanStatus = "executing"
+	PlanStatusExecuted    PlanStatus = "executed"
 )
 
 // PlanStatusValues lists every legal PlanStatus value once.
@@ -540,8 +540,8 @@ type PrincipalKind string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	PrincipalKindUser PrincipalKind = "user"
-	PrincipalKindAgent PrincipalKind = "agent"
+	PrincipalKindUser    PrincipalKind = "user"
+	PrincipalKindAgent   PrincipalKind = "agent"
 	PrincipalKindService PrincipalKind = "service"
 )
 
@@ -560,8 +560,8 @@ type RedactionProfile string
 // These constants are wire and persisted values: never rename or translate them.
 const (
 	RedactionProfileStandard RedactionProfile = "standard"
-	RedactionProfilePrivacy RedactionProfile = "privacy"
-	RedactionProfileStrict RedactionProfile = "strict"
+	RedactionProfilePrivacy  RedactionProfile = "privacy"
+	RedactionProfileStrict   RedactionProfile = "strict"
 )
 
 // RedactionProfileValues lists every legal RedactionProfile value once.
@@ -579,15 +579,15 @@ type RedactionRule string
 // These constants are wire and persisted values: never rename or translate them.
 const (
 	RedactionRuleCredentialKeyName RedactionRule = "credential_key_name"
-	RedactionRuleBearerToken RedactionRule = "bearer_token"
-	RedactionRuleBasicAuth RedactionRule = "basic_auth"
-	RedactionRulePrivateKeyBlock RedactionRule = "private_key_block"
-	RedactionRuleCookieHeader RedactionRule = "cookie_header"
-	RedactionRuleConnectionString RedactionRule = "connection_string"
-	RedactionRuleEnvSecretValue RedactionRule = "env_secret_value"
-	RedactionRuleSessionToken RedactionRule = "session_token"
-	RedactionRuleAPIKeyPattern RedactionRule = "api_key_pattern"
-	RedactionRuleSecretValueField RedactionRule = "secret_value_field"
+	RedactionRuleBearerToken       RedactionRule = "bearer_token"
+	RedactionRuleBasicAuth         RedactionRule = "basic_auth"
+	RedactionRulePrivateKeyBlock   RedactionRule = "private_key_block"
+	RedactionRuleCookieHeader      RedactionRule = "cookie_header"
+	RedactionRuleConnectionString  RedactionRule = "connection_string"
+	RedactionRuleEnvSecretValue    RedactionRule = "env_secret_value"
+	RedactionRuleSessionToken      RedactionRule = "session_token"
+	RedactionRuleAPIKeyPattern     RedactionRule = "api_key_pattern"
+	RedactionRuleSecretValueField  RedactionRule = "secret_value_field"
 )
 
 // RedactionRuleValues lists every legal RedactionRule value once.
@@ -614,9 +614,9 @@ type RelationshipSource string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	RelationshipSourceAdmin RelationshipSource = "admin"
+	RelationshipSourceAdmin             RelationshipSource = "admin"
 	RelationshipSourceOperationExecutor RelationshipSource = "operation_executor"
-	RelationshipSourceAgentDiscovery RelationshipSource = "agent_discovery"
+	RelationshipSourceAgentDiscovery    RelationshipSource = "agent_discovery"
 )
 
 // RelationshipSourceValues lists every legal RelationshipSource value once.
@@ -633,11 +633,11 @@ type RelationshipType string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	RelationshipTypeContains RelationshipType = "contains"
-	RelationshipTypeRunsOn RelationshipType = "runs_on"
+	RelationshipTypeContains  RelationshipType = "contains"
+	RelationshipTypeRunsOn    RelationshipType = "runs_on"
 	RelationshipTypeDependsOn RelationshipType = "depends_on"
-	RelationshipTypeMounts RelationshipType = "mounts"
-	RelationshipTypeExposes RelationshipType = "exposes"
+	RelationshipTypeMounts    RelationshipType = "mounts"
+	RelationshipTypeExposes   RelationshipType = "exposes"
 	RelationshipTypeManagedBy RelationshipType = "managed_by"
 )
 
@@ -661,16 +661,16 @@ type ResourceKind string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	ResourceKindNode ResourceKind = "node"
-	ResourceKindNodeGroup ResourceKind = "node_group"
-	ResourceKindContainer ResourceKind = "container"
+	ResourceKindNode           ResourceKind = "node"
+	ResourceKindNodeGroup      ResourceKind = "node_group"
+	ResourceKindContainer      ResourceKind = "container"
 	ResourceKindComposeProject ResourceKind = "compose_project"
 	ResourceKindComposeService ResourceKind = "compose_service"
-	ResourceKindSystemdUnit ResourceKind = "systemd_unit"
-	ResourceKindPackage ResourceKind = "package"
-	ResourceKindVolume ResourceKind = "volume"
-	ResourceKindTask ResourceKind = "task"
-	ResourceKindExport ResourceKind = "export"
+	ResourceKindSystemdUnit    ResourceKind = "systemd_unit"
+	ResourceKindPackage        ResourceKind = "package"
+	ResourceKindVolume         ResourceKind = "volume"
+	ResourceKindTask           ResourceKind = "task"
+	ResourceKindExport         ResourceKind = "export"
 )
 
 // ResourceKindValues lists every legal ResourceKind value once.
@@ -697,10 +697,10 @@ type ResourceVisibility string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	ResourceVisibilityActive ResourceVisibility = "active"
+	ResourceVisibilityActive     ResourceVisibility = "active"
 	ResourceVisibilityUnverified ResourceVisibility = "unverified"
-	ResourceVisibilityStale ResourceVisibility = "stale"
-	ResourceVisibilityRemoved ResourceVisibility = "removed"
+	ResourceVisibilityStale      ResourceVisibility = "stale"
+	ResourceVisibilityRemoved    ResourceVisibility = "removed"
 )
 
 // ResourceVisibilityValues lists every legal ResourceVisibility value once.
@@ -718,9 +718,9 @@ type RiskLevel string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	RiskLevelLow RiskLevel = "low"
-	RiskLevelMedium RiskLevel = "medium"
-	RiskLevelHigh RiskLevel = "high"
+	RiskLevelLow      RiskLevel = "low"
+	RiskLevelMedium   RiskLevel = "medium"
+	RiskLevelHigh     RiskLevel = "high"
 	RiskLevelCritical RiskLevel = "critical"
 )
 
@@ -739,8 +739,8 @@ type SamplingTier string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	SamplingTierNormal SamplingTier = "normal"
-	SamplingTierAnomaly SamplingTier = "anomaly"
+	SamplingTierNormal        SamplingTier = "normal"
+	SamplingTierAnomaly       SamplingTier = "anomaly"
 	SamplingTierSevereAnomaly SamplingTier = "severe_anomaly"
 )
 
@@ -758,10 +758,10 @@ type ScopeType string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	ScopeTypeInstance ScopeType = "instance"
+	ScopeTypeInstance  ScopeType = "instance"
 	ScopeTypeNodeGroup ScopeType = "node_group"
-	ScopeTypeNode ScopeType = "node"
-	ScopeTypeResource ScopeType = "resource"
+	ScopeTypeNode      ScopeType = "node"
+	ScopeTypeResource  ScopeType = "resource"
 )
 
 // ScopeTypeValues lists every legal ScopeType value once.
@@ -782,10 +782,10 @@ type Sensitivity string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	SensitivityPublic Sensitivity = "public"
-	SensitivityInternal Sensitivity = "internal"
+	SensitivityPublic    Sensitivity = "public"
+	SensitivityInternal  Sensitivity = "internal"
 	SensitivitySensitive Sensitivity = "sensitive"
-	SensitivitySecret Sensitivity = "secret"
+	SensitivitySecret    Sensitivity = "secret"
 )
 
 // SensitivityValues lists every legal Sensitivity value once.
@@ -806,9 +806,9 @@ type Severity string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	SeverityInfo Severity = "info"
-	SeverityWarning Severity = "warning"
-	SeverityError Severity = "error"
+	SeverityInfo     Severity = "info"
+	SeverityWarning  Severity = "warning"
+	SeverityError    Severity = "error"
 	SeverityCritical Severity = "critical"
 )
 
@@ -830,7 +830,7 @@ type SortOrder string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	SortOrderAsc SortOrder = "asc"
+	SortOrderAsc  SortOrder = "asc"
 	SortOrderDesc SortOrder = "desc"
 )
 
@@ -847,13 +847,13 @@ type StepStatus string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	StepStatusPending StepStatus = "pending"
-	StepStatusRunning StepStatus = "running"
+	StepStatusPending   StepStatus = "pending"
+	StepStatusRunning   StepStatus = "running"
 	StepStatusSucceeded StepStatus = "succeeded"
-	StepStatusFailed StepStatus = "failed"
-	StepStatusSkipped StepStatus = "skipped"
-	StepStatusBlocked StepStatus = "blocked"
-	StepStatusUnknown StepStatus = "unknown"
+	StepStatusFailed    StepStatus = "failed"
+	StepStatusSkipped   StepStatus = "skipped"
+	StepStatusBlocked   StepStatus = "blocked"
+	StepStatusUnknown   StepStatus = "unknown"
 )
 
 // StepStatusValues lists every legal StepStatus value once.
@@ -874,8 +874,8 @@ type StepUpMethod string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	StepUpMethodWebauthn StepUpMethod = "webauthn"
-	StepUpMethodTOTP StepUpMethod = "totp"
+	StepUpMethodWebauthn     StepUpMethod = "webauthn"
+	StepUpMethodTOTP         StepUpMethod = "totp"
 	StepUpMethodRecoveryCode StepUpMethod = "recovery_code"
 )
 
@@ -893,18 +893,18 @@ type TaskStatus string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	TaskStatusQueued TaskStatus = "queued"
-	TaskStatusAwaitingApproval TaskStatus = "awaiting_approval"
-	TaskStatusApproved TaskStatus = "approved"
-	TaskStatusClaimed TaskStatus = "claimed"
-	TaskStatusRunning TaskStatus = "running"
-	TaskStatusCancelling TaskStatus = "cancelling"
-	TaskStatusUnknown TaskStatus = "unknown"
+	TaskStatusQueued             TaskStatus = "queued"
+	TaskStatusAwaitingApproval   TaskStatus = "awaiting_approval"
+	TaskStatusApproved           TaskStatus = "approved"
+	TaskStatusClaimed            TaskStatus = "claimed"
+	TaskStatusRunning            TaskStatus = "running"
+	TaskStatusCancelling         TaskStatus = "cancelling"
+	TaskStatusUnknown            TaskStatus = "unknown"
 	TaskStatusPartiallySucceeded TaskStatus = "partially_succeeded"
-	TaskStatusSucceeded TaskStatus = "succeeded"
-	TaskStatusFailed TaskStatus = "failed"
-	TaskStatusCancelled TaskStatus = "cancelled"
-	TaskStatusExpired TaskStatus = "expired"
+	TaskStatusSucceeded          TaskStatus = "succeeded"
+	TaskStatusFailed             TaskStatus = "failed"
+	TaskStatusCancelled          TaskStatus = "cancelled"
+	TaskStatusExpired            TaskStatus = "expired"
 )
 
 // TaskStatusValues lists every legal TaskStatus value once.
@@ -930,8 +930,8 @@ type TaskStepFailurePolicy string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	TaskStepFailurePolicyStopDependents TaskStepFailurePolicy = "stop_dependents"
-	TaskStepFailurePolicyStopTask TaskStepFailurePolicy = "stop_task"
+	TaskStepFailurePolicyStopDependents      TaskStepFailurePolicy = "stop_dependents"
+	TaskStepFailurePolicyStopTask            TaskStepFailurePolicy = "stop_task"
 	TaskStepFailurePolicyContinueIndependent TaskStepFailurePolicy = "continue_independent"
 )
 
@@ -950,8 +950,8 @@ type TimeFormatPreference string
 // These constants are wire and persisted values: never rename or translate them.
 const (
 	TimeFormatPreferenceAuto TimeFormatPreference = "auto"
-	TimeFormatPreferenceH12 TimeFormatPreference = "h12"
-	TimeFormatPreferenceH24 TimeFormatPreference = "h24"
+	TimeFormatPreferenceH12  TimeFormatPreference = "h12"
+	TimeFormatPreferenceH24  TimeFormatPreference = "h24"
 )
 
 // TimeFormatPreferenceValues lists every legal TimeFormatPreference value once.
@@ -968,8 +968,8 @@ type UploadTier string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	UploadTierNormal UploadTier = "normal"
-	UploadTierAnomaly UploadTier = "anomaly"
+	UploadTierNormal        UploadTier = "normal"
+	UploadTierAnomaly       UploadTier = "anomaly"
 	UploadTierSevereAnomaly UploadTier = "severe_anomaly"
 )
 
@@ -2093,9 +2093,9 @@ func ParseTaskStatus(raw string) (TaskStatus, error) {
 // RiskLevelApprovalExpirySeconds is the approval window per RiskLevel level.
 // Risk policy is fixed by the contract: a longer window would silently weaken approval.
 var RiskLevelApprovalExpirySeconds = map[RiskLevel]int{
-	"low": 86400,
-	"medium": 7200,
-	"high": 1800,
+	"low":      86400,
+	"medium":   7200,
+	"high":     1800,
 	"critical": 900,
 }
 

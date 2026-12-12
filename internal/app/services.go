@@ -22,17 +22,17 @@ import (
 // inputs. Adapters must never pre-filter by permission and pass the result down: list
 // filtering is not authorization.
 type Actor struct {
-	Principal domain.Principal
+	Principal       domain.Principal
 	// OwningUserID is set for Agent principals. An Agent's effective permissions can never
 	// exceed the owning user's, so every agent call is capped by this principal.
-	OwningUserID *domain.UserID
+	OwningUserID    *domain.UserID
 	// Scopes are the caller's effective authorization scopes.
-	Scopes []domain.ResourceScope
+	Scopes          []domain.ResourceScope
 	// StepUpMethod records fresh MFA evidence for the current request, required for
 	// approval and other sensitive decisions.
-	StepUpMethod domain.StepUpMethod
-	Transport    domain.TransportKind
-	RequestID    domain.RequestID
+	StepUpMethod    domain.StepUpMethod
+	Transport       domain.TransportKind
+	RequestID       domain.RequestID
 	AcceptedLocales []string
 }
 
@@ -110,10 +110,10 @@ type NodeFilter struct {
 
 // NodeCreateInput is the node creation payload after adapter validation.
 type NodeCreateInput struct {
-	DisplayName   string
-	Hostname      string
-	NodeGroupID   *domain.NodeGroupID
-	Tags          []string
+	DisplayName    string
+	Hostname       string
+	NodeGroupID    *domain.NodeGroupID
+	Tags           []string
 	IdempotencyKey string
 }
 
@@ -166,15 +166,15 @@ type AgentFilter struct {
 
 // EnrollmentInput is a one-time enrollment issuance request.
 type EnrollmentInput struct {
-	NodeID          domain.NodeID
+	NodeID           domain.NodeID
 	ExpiresInSeconds domain.Seconds
-	Note            string
-	IdempotencyKey  string
+	Note             string
+	IdempotencyKey   string
 }
 
 // EnrollmentIssued carries the one-time bootstrap token exactly once.
 type EnrollmentIssued struct {
-	Enrollment domain.Enrollment
+	Enrollment     domain.Enrollment
 	// BootstrapToken is secret material. It must be returned to the caller and never logged,
 	// audited, cached or persisted.
 	BootstrapToken string
@@ -206,8 +206,8 @@ type CredentialRotation struct {
 // CapabilityView is an Agent's granted capabilities plus the effective scope after the
 // owning user's ceiling applies.
 type CapabilityView struct {
-	AgentID       domain.AgentIdentityID
-	Capabilities  []domain.AgentCapability
+	AgentID        domain.AgentIdentityID
+	Capabilities   []domain.AgentCapability
 	EffectiveScope []domain.ResourceScope
 }
 
@@ -270,7 +270,7 @@ type TaskService interface {
 	GetTask(ctx context.Context, actor Actor, id domain.TaskID) (domain.Task, error)
 	// CancelTask stops a task at a safe checkpoint. A terminal task fails with
 	// ErrTaskNotCancellable instead of being silently ignored.
-	CancelTask(ctx context.Context, actor Actor, id domain.TaskID, reason domain.CancellationReason) (domain.Task, error)
+	CancelTask(ctx context.Context, actor Actor, id domain.TaskID, reason CancellationReason) (domain.Task, error)
 	// ClaimTask is the Agent long poll. An expired lease returns the task to a claimable
 	// state; it never marks a task failed.
 	ClaimTask(ctx context.Context, actor Actor, input ClaimInput) (ListResult[domain.Task], error)
@@ -297,21 +297,21 @@ type CancellationReason struct {
 
 // ClaimInput is an Agent task claim request.
 type ClaimInput struct {
-	AgentID            domain.AgentIdentityID
-	WaitSeconds        domain.Seconds
+	AgentID               domain.AgentIdentityID
+	WaitSeconds           domain.Seconds
 	SupportedCapabilities []domain.AgentCapabilityKind
-	ConfigRevision     int64
+	ConfigRevision        int64
 }
 
 // TaskProgress is an Agent progress report.
 type TaskProgress struct {
-	TaskID     domain.TaskID
-	AgentID    domain.AgentIdentityID
-	Attempt    int
-	Progress   float64
+	TaskID        domain.TaskID
+	AgentID       domain.AgentIdentityID
+	Attempt       int
+	Progress      float64
 	CurrentStepID string
-	Steps      []domain.TaskStep
-	ReportedAt domain.Timestamp
+	Steps         []domain.TaskStep
+	ReportedAt    domain.Timestamp
 }
 
 // TaskResultReport is an Agent result report.
@@ -402,14 +402,14 @@ type HealthService interface {
 // An adapter receives this value and nothing else. Handing an adapter the storage handle or
 // the router would let it reimplement rules, which is exactly what this boundary prevents.
 type Services struct {
-	Profile   ProfileService
-	Nodes     NodeService
+	Profile    ProfileService
+	Nodes      NodeService
 	NodeGroups NodeGroupService
-	Agents    AgentService
-	Telemetry TelemetryService
-	Policies  PolicyService
-	Tasks     TaskService
-	Plans     PlanService
-	Audit     AuditService
-	Health    HealthService
+	Agents     AgentService
+	Telemetry  TelemetryService
+	Policies   PolicyService
+	Tasks      TaskService
+	Plans      PlanService
+	Audit      AuditService
+	Health     HealthService
 }

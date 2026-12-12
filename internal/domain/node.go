@@ -14,8 +14,11 @@ var ErrStateTransition = errors.New("state transition rejected")
 
 // transitionError keeps the machine, state and trigger in the message so an operator can
 // diagnose a rejection from a log line without reading the transition table.
-func transitionError(machine, from, trigger string) error {
-	return fmt.Errorf("%w: %s cannot apply trigger %q from state %q", ErrStateTransition, machine, trigger, from)
+//
+// The state is generic over the enum's underlying type so every lifecycle can report its own
+// named type without converting it to a plain string at each call site.
+func transitionError[S ~string](machine string, from S, trigger string) error {
+	return fmt.Errorf("%w: %s cannot apply trigger %q from state %q", ErrStateTransition, machine, trigger, string(from))
 }
 
 // NodeStatus is the node lifecycle state. The zero value is invalid so a partially built

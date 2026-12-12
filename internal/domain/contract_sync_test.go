@@ -15,9 +15,9 @@ import (
 // tests compare against. The manifest is generated from the OpenAPI document by
 // tools/contract-gen, so agreement here means "code matches the published contract".
 type contractManifest struct {
-	OpenAPI       string `json:"openapi"`
-	APIVersion    string `json:"api_version"`
-	Source        string `json:"source"`
+	OpenAPI       string                 `json:"openapi"`
+	APIVersion    string                 `json:"api_version"`
+	Source        string                 `json:"source"`
 	Enums         []manifestEnum         `json:"enums"`
 	StateMachines []manifestStateMachine `json:"state_machines"`
 	Operations    []manifestOperation    `json:"operations"`
@@ -39,18 +39,18 @@ type manifestStateMachine struct {
 	UnknownStates []string `json:"unknown_states"`
 	States        []string `json:"states"`
 	Transitions   []struct {
-		From    string `json:"from"`
-		To      string `json:"to"`
-		Trigger string `json:"trigger"`
+		From          string   `json:"from"`
+		To            string   `json:"to"`
+		Trigger       string   `json:"trigger"`
 	} `json:"transitions"`
 }
 
 type manifestOperation struct {
-	OperationID    string   `json:"operation_id"`
-	Method         string   `json:"method"`
-	Path           string   `json:"path"`
-	Tag            string   `json:"tag"`
-	Deprecated     bool     `json:"deprecated"`
+	OperationID     string   `json:"operation_id"`
+	Method          string   `json:"method"`
+	Path            string   `json:"path"`
+	Tag             string   `json:"tag"`
+	Deprecated      bool     `json:"deprecated"`
 	ProblemStatuses []string `json:"problem_statuses"`
 }
 
@@ -184,17 +184,17 @@ func TestStateMachineTablesMatchContract(t *testing.T) {
 		}
 	}
 
-	build("NodeLifecycle", contract.NodeLifecycleInitial, toStrings(contract.NodeLifecycleTerminal), nil,
+	build("NodeLifecycle", string(contract.NodeLifecycleInitial), toStrings(contract.NodeLifecycleTerminal), nil,
 		nodeTransitions())
-	build("TaskLifecycle", contract.TaskLifecycleInitial, toStrings(contract.TaskLifecycleTerminal), toStrings(contract.TaskLifecycleUnknown),
+	build("TaskLifecycle", string(contract.TaskLifecycleInitial), toStrings(contract.TaskLifecycleTerminal), toStrings(contract.TaskLifecycleUnknown),
 		taskTransitions())
-	build("PlanLifecycle", contract.PlanLifecycleInitial, toStrings(contract.PlanLifecycleTerminal), nil,
+	build("PlanLifecycle", string(contract.PlanLifecycleInitial), toStrings(contract.PlanLifecycleTerminal), nil,
 		planTransitions())
-	build("ApprovalLifecycle", contract.ApprovalLifecycleInitial, toStrings(contract.ApprovalLifecycleTerminal), nil,
+	build("ApprovalLifecycle", string(contract.ApprovalLifecycleInitial), toStrings(contract.ApprovalLifecycleTerminal), nil,
 		approvalTransitions())
-	build("AgentIdentityLifecycle", contract.AgentIdentityLifecycleInitial, toStrings(contract.AgentIdentityLifecycleTerminal), nil,
+	build("AgentIdentityLifecycle", string(contract.AgentIdentityLifecycleInitial), toStrings(contract.AgentIdentityLifecycleTerminal), nil,
 		agentTransitions())
-	build("EnrollmentLifecycle", contract.EnrollmentLifecycleInitial, toStrings(contract.EnrollmentLifecycleTerminal), nil,
+	build("EnrollmentLifecycle", string(contract.EnrollmentLifecycleInitial), toStrings(contract.EnrollmentLifecycleTerminal), nil,
 		enrollmentTransitions())
 }
 
@@ -234,15 +234,16 @@ func TestProfileContractDeclaresIndependentFields(t *testing.T) {
 		Default  string   `json:"x-fleetops-default"`
 	}
 	type schema struct {
-		Type                 string   `json:"type"`
-		Required             []string `json:"required"`
-		AdditionalProperties *bool    `json:"additionalProperties"`
+		Type                 string              `json:"type"`
+		Required             []string            `json:"required"`
+		AdditionalProperties *bool               `json:"additionalProperties"`
 		Properties           map[string]property `json:"properties"`
 	}
 	type document struct {
-		Components struct {
-			Schemas map[string]schema `json:"schemas"`
-		} `json:"components"`
+		Components documentComponents `json:"components"`
+	}
+	type documentComponents struct {
+		Schemas map[string]schema `json:"schemas"`
 	}
 
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "contracts", "generated", "fleetops.v1.bundle.json"))

@@ -143,10 +143,10 @@ type TaskResult struct {
 
 // PlatformInfo is reported host platform data. Every field is untrusted display input.
 type PlatformInfo struct {
-	OS           string
-	OSVersion    string
-	Kernel       string
-	Architecture string
+	OS            string
+	OSVersion     string
+	Kernel        string
+	Architecture  string
 	MachineIDHash string
 }
 

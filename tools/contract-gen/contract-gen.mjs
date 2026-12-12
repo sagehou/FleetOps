@@ -234,13 +234,20 @@ function normalizeDoc(text) {
     .filter((line) => line.length > 0);
 }
 
+// renderGoStruct emits a struct that is already gofmt-aligned.
+//
+// gofmt aligns the code and tag columns of consecutive field lines, and a comment line does
+// not break a block. Replicating that here keeps the committed generated file byte-identical
+// to a formatted one, so `gofmt -l` is clean without a post-processing step.
 function renderGoStruct(bundle, schemaName, node) {
   const required = new Set(node.required || []);
-  const lines = [];
-  lines.push(`// ${goExportName(schemaName)} is the generated Go form of the \`${schemaName}\` schema.`);
-  for (const docLine of normalizeDoc(node.description)) lines.push(`// ${docLine}`);
-  lines.push(`type ${goExportName(schemaName)} struct {`);
+  const header = [];
+  header.push(`// ${goExportName(schemaName)} is the generated Go form of the \`${schemaName}\` schema.`);
+  for (const docLine of normalizeDoc(node.description)) header.push(`// ${docLine}`);
+  header.push(`type ${goExportName(schemaName)} struct {`);
 
+  // Build entries first so the widest name and type decide the columns for the whole block.
+  const entries = [];
   const props = node.properties || {};
   for (const [propName, rawProp] of Object.entries(props)) {
     const { name: refName, schema: prop } = deref(bundle, rawProp);
@@ -250,22 +257,31 @@ function renderGoStruct(bundle, schemaName, node) {
     const nullable = types ? types.nullable : false;
     const isContainer =
       goType.startsWith('[]') || goType.startsWith('map[') || goType === 'any';
-    if (!isRequired) {
-      if (!isContainer && !nullable) goType = `*${goType}`;
+    if (!isRequired && !isContainer && !nullable) {
+      goType = `*${goType}`;
     }
-    const jsonName = propName;
     const omitempty = isRequired ? '' : ',omitempty';
-    // A field that merely references a named schema inherits that type's documentation,
-    // so repeating it here would duplicate the same paragraph across every use site.
+    // A field that merely references a named schema inherits that type's documentation, so
+    // repeating it here would duplicate the same paragraph across every use site.
     const docLines = refName ? [] : normalizeDoc(prop.description);
-    if (docLines.length > 0) {
-      for (const line of docLines) lines.push(`\t// ${line}`);
-    }
-    lines.push(`\t${goExportName(propName)} ${goType} \`json:"${jsonName}${omitempty}"\``);
-    void refName;
+    entries.push({
+      name: goExportName(propName),
+      goType,
+      tag: `\`json:"${propName}${omitempty}"\``,
+      docLines,
+    });
   }
-  lines.push('}');
-  return lines.join('\n');
+
+  const nameWidth = Math.max(0, ...entries.map((entry) => entry.name.length));
+  const typeWidth = Math.max(0, ...entries.map((entry) => entry.goType.length));
+  const body = [];
+  for (const entry of entries) {
+    for (const line of entry.docLines) body.push(`\t// ${line}`);
+    const name = entry.name.padEnd(nameWidth, ' ');
+    const type = entry.goType.padEnd(typeWidth, ' ');
+    body.push(`\t${name} ${type} ${entry.tag}`.replace(/\s+$/, ''));
+  }
+  return [...header, ...body, '}'].join('\n');
 }
 
 function renderGoAlias(bundle, schemaName, node) {
@@ -279,11 +295,17 @@ function renderGoAlias(bundle, schemaName, node) {
     lines.push('// Allowed values for the generated enum.');
     lines.push('const (');
     const seen = new Set();
+    const constants = [];
     for (const value of node.enum) {
       let constName = `${goName}${goConstName(value)}`;
       if (seen.has(constName)) constName = `${constName}Alt`;
       seen.add(constName);
-      lines.push(`\t${constName} ${goName} = ${JSON.stringify(value)}`);
+      constants.push({ constName, value });
+    }
+    const nameWidth = Math.max(...constants.map((entry) => entry.constName.length));
+    const typeWidth = goName.length;
+    for (const entry of constants) {
+      lines.push(`\t${entry.constName.padEnd(nameWidth)} ${goName.padEnd(typeWidth)} = ${JSON.stringify(entry.value)}`);
     }
     lines.push(')');
     return lines.join('\n');
@@ -566,11 +588,18 @@ function renderGoContractFile(manifest) {
     out.push(`// These constants are wire and persisted values: never rename or translate them.`);
     out.push(`const (`);
     const seen = new Set();
+    const constants = [];
     for (const value of enumDef.values) {
       let constName = `${constPrefix}${goConstName(value)}`;
       if (seen.has(constName)) constName = `${constName}Alt`;
       seen.add(constName);
-      out.push(`\t${constName} ${goType} = ${JSON.stringify(value)}`);
+      constants.push({ constName, value });
+    }
+    // gofmt aligns the identifier and type columns inside one const block.
+    const nameWidth = Math.max(...constants.map((entry) => entry.constName.length));
+    const typeWidth = Math.max(...constants.map(() => goType.length));
+    for (const entry of constants) {
+      out.push(`\t${entry.constName.padEnd(nameWidth)} ${goType.padEnd(typeWidth)} = ${JSON.stringify(entry.value)}`);
     }
     out.push(')');
     out.push('');
@@ -685,8 +714,12 @@ function renderGoContractFile(manifest) {
     out.push(`// ${goType}ApprovalExpirySeconds is the approval window per ${entry.schema} level.`);
     out.push('// Risk policy is fixed by the contract: a longer window would silently weaken approval.');
     out.push(`var ${goType}ApprovalExpirySeconds = map[${goType}]int{`);
-    for (const [level, seconds] of Object.entries(entry.seconds_by_level)) {
-      out.push(`\t${JSON.stringify(level)}: ${seconds},`);
+    // gofmt aligns the values of a multi-line map literal by their colon.
+    const keys = Object.entries(entry.seconds_by_level);
+    const keyWidth = Math.max(...keys.map(([level]) => JSON.stringify(level).length + 1));
+    for (const [level, seconds] of keys) {
+      const key = `${JSON.stringify(level)}:`;
+      out.push(`\t${key.padEnd(keyWidth)} ${seconds},`);
     }
     out.push('}')
     out.push('');
