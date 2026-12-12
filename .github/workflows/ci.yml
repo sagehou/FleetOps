@@ -514,6 +514,123 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Collection policy (Issue #11): three-tier resolution, immutable revisions,
+  # idempotency, Agent configuration ETag/conditional GET and durable dynamic
+  # apply. SQLite uses t.TempDir(), the transport httptest, and the Agent is a
+  # simulated principal, so no real VPS, service or privileged runner is needed.
+  # ---------------------------------------------------------------------------
+  policy:
+    name: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/policy
+          {
+            echo "go=$(go version)"
+            echo "sqlite_driver=$(go list -m modernc.org/sqlite)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/policy/build-metadata.txt
+
+      - name: Policy inheritance, revision, sync and conflict tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make policy-test
+
+      - name: Repeat the revision, rollback and sync tests
+        # A single pass does not prove a compare-and-set or a conditional GET is stable.
+        # The repeat run exercises the three-tier merge, stale revisions, every rollback
+        # path and the apply loop five times with the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make policy-test-repeat
+
+      - name: Policy coverage summary
+        if: always()
+        run: |
+          if [ -s dist/policy/coverage.out ]; then
+            {
+              echo '### Collection policy coverage'
+              echo '```text'
+              go tool cover -func=dist/policy/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves each item.
+        # This fails when a test is renamed or removed, so the checklist cannot go stale.
+        run: |
+          set -euo pipefail
+          required=(
+            TestCollectionPolicyThreeLevelPrecedence
+            TestCollectionPolicyGroupCycleIsAConflict
+            TestCollectionPolicyRejectsInvalidAndDuplicateContent
+            TestCollectionPolicyCreateIsIdempotent
+            TestCollectionPolicyAuditRecordsEveryAcceptedChange
+            TestEffectivePolicyForNodeAuthorization
+            TestEffectivePolicyForNodeWithoutPolicy
+            TestAgentConfigSnapshotAndConditionalETag
+            TestAgentConfigHonoursNodePolicy
+            TestAgentConfigAuthorizationIsDenyByDefault
+            TestAgentConfigWithoutPolicy
+            TestAgentConfigETagNormalization
+            TestSyncerAppliesNewRevisionsWithoutRestart
+            TestSyncerKeepsLastAcceptedRevisionOnFailure
+            TestSyncerTreatsNoConfigurationAsIdle
+            TestFromSnapshotCopiesCategoryGate
+            TestValidateRejectsAnIncoherentCategoryGate
+            TestRuntimeAppliesFetchedConfigurationWithoutRestart
+            TestHeartbeatCarriesConfigRevisionHint
+            TestHeartbeatConfigRevisionFailureDoesNotRecordTheHeartbeat
+            TestHTTPClientFetchesConfigConditionally
+            TestMetricSamplesHonourEnabledCategories
+            TestPolicyMigrationAddsRevisionAuditAndConfigState
+            TestPolicyRepositoryStoresImmutableRevisions
+            TestPolicyRepositoryRejectsDuplicateScope
+            TestPolicyIdempotentCreateReplaysAndConflicts
+            TestPolicyListPagination
+          )
+          log=dist/policy/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log" && ! grep -q -- "--- SKIP: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload policy reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: policy-reports
+          path: dist/policy/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Web: ESLint, Prettier, typecheck, unit tests and production build.
   # ---------------------------------------------------------------------------
   web:
@@ -1099,6 +1216,7 @@ jobs:
       - persistence
       - telemetry
       - notifications
+      - policy
       - web
       - cross-build
       - integration
@@ -1115,6 +1233,7 @@ jobs:
         persistence=${{ needs.persistence.result }}
         telemetry=${{ needs.telemetry.result }}
         notifications=${{ needs.notifications.result }}
+        policy=${{ needs.policy.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}

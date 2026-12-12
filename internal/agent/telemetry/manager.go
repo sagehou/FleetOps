@@ -596,9 +596,18 @@ func (m *Manager) metricSamples(sample adapters.HostMetrics) ([]generated.Metric
 		collectedAt = m.config.Now().UTC()
 	}
 	samples := make([]generated.MetricSample, 0, 6+4*len(sample.Disks)+2*len(sample.Networks))
+	enabled := m.enabledCategories()
 
 	add := func(series string, kind contract.MetricKind, category contract.MetricCategory,
 		unit contract.MetricUnit, value float64, labels map[string]string) error {
+		if enabled != nil {
+			if _, allowed := enabled[category]; !allowed {
+				// The policy disabled this category. Skipping before UUID generation keeps a
+				// disabled category from consuming buffer space or creating sample IDs that
+				// will never be sent.
+				return nil
+			}
+		}
 		id, err := idgen.UUID()
 		if err != nil {
 			return fmt.Errorf("generate sample id: %w", err)
@@ -672,6 +681,23 @@ func (m *Manager) metricSamples(sample adapters.HostMetrics) ([]generated.Metric
 		}
 	}
 	return samples, nil
+}
+
+// enabledCategories returns the category gate of the accepted revision.
+//
+// A nil map means "no local gating": a revision stored before the first policy arrived has no
+// categories, and silently dropping all detailed metrics then would change pre-#11 behaviour
+// without an operator action.
+func (m *Manager) enabledCategories() map[contract.MetricCategory]struct{} {
+	categories := m.config.Store.Active().EnabledCategories
+	if len(categories) == 0 {
+		return nil
+	}
+	enabled := make(map[contract.MetricCategory]struct{}, len(categories))
+	for _, category := range categories {
+		enabled[category] = struct{}{}
+	}
+	return enabled
 }
 
 // estimateSampleBytes approximates the encoded size for the in-memory bound.

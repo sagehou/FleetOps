@@ -36,7 +36,7 @@ Deliberately **not** delivered:
 |---|---|
 | Agent authentication and signed requests used by the client | #9, #30 |
 | Mounting the frozen HTTP routes and their authentication adapter | #9 (the transport client and the application service are tested here) |
-| Effective collection-policy sync and category opt-in | #11 |
+| Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
 | Adaptive sampling tiers, aggregation and Median/MAD detection | #32 |
 | Long-term retention and pruning of metric history | #28 |
 | Notification delivery for critical events | #15 |

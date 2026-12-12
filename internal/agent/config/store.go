@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // Persister stores the accepted revision durably.
@@ -50,6 +51,7 @@ type StoredRevision struct {
 	OfflineBufferMaxBytes int64
 	MaxLogLinesPerRequest int
 	EnabledCapabilities   []generated.AgentCapabilityKind
+	EnabledCategories     []contract.MetricCategory
 }
 
 // ToStored converts a revision to its persisted form, rounding durations up to
@@ -72,6 +74,7 @@ func (r Revision) ToStored() StoredRevision {
 		OfflineBufferMaxBytes: r.Limits.OfflineBufferMaxBytes,
 		MaxLogLinesPerRequest: r.Limits.MaxLogLinesPerRequest,
 		EnabledCapabilities:   append([]generated.AgentCapabilityKind(nil), r.EnabledCapabilities...),
+		EnabledCategories:     append([]contract.MetricCategory(nil), r.EnabledCategories...),
 	}
 }
 
@@ -96,6 +99,7 @@ func (s StoredRevision) ToRevision() Revision {
 			MaxLogLinesPerRequest:  s.MaxLogLinesPerRequest,
 		},
 		EnabledCapabilities: append([]generated.AgentCapabilityKind(nil), s.EnabledCapabilities...),
+		EnabledCategories:   append([]contract.MetricCategory(nil), s.EnabledCategories...),
 	}
 }
 

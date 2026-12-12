@@ -157,6 +157,11 @@ func (s *Store) Enrollments() persistence.EnrollmentRepository {
 	return &enrollmentRepo{r: &repos{store: s}}
 }
 
+// Policies returns the collection policy repository.
+func (s *Store) Policies() persistence.PolicyRepository {
+	return &policyRepo{r: &repos{store: s}}
+}
+
 // Telemetry returns the liveness and ingestion repository.
 func (s *Store) Telemetry() persistence.TelemetryRepository {
 	return &telemetryRepo{r: &repos{store: s}}
@@ -458,6 +463,7 @@ func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemet
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
 }
+func (r *repos) Policies() persistence.PolicyRepository { return &policyRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {
@@ -496,6 +502,12 @@ func mapError(err error) error {
 	if err == nil {
 		return nil
 	}
+	// Repository statements go through sqliteconn, which classifies driver errors already.
+	// Migration statements receive the raw *sql.DB writer, so a legitimate SQLITE_BUSY during
+	// concurrent migration would otherwise escape as an unclassified driver error instead of
+	// the persistence vocabulary. Classify is idempotent: it returns an already-classified
+	// error unchanged.
+	err = sqliteconn.Classify(err)
 	switch {
 	case errors.Is(err, persistence.ErrNotFound),
 		errors.Is(err, persistence.ErrConflict),

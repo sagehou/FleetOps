@@ -48,6 +48,11 @@ type Options struct {
 	// disabled instead of inventing an unauthenticated channel. When it is set, telemetry
 	// is enabled only after a stored Agent identity is found.
 	Uploader telemetry.Uploader
+	// Fetcher fetches the effective configuration revision. It is optional for the
+	// same reason as Uploader: without an enrolled identity and a signed transport the Agent
+	// keeps the documented defaults. It is separate from Uploader so a test can exercise
+	// policy sync without enabling telemetry delivery.
+	Fetcher config.Fetcher
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// ShutdownTimeout bounds the ordered shutdown. Zero uses DefaultShutdownTimeout.
@@ -64,6 +69,7 @@ type Runtime struct {
 	health           *health.Tracker
 	host             adapters.Host
 	telemetryManager *telemetry.Manager
+	configSyncer     *config.Syncer
 	timeout          time.Duration
 	now              func() time.Time
 
@@ -136,6 +142,17 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		return nil, err
 	}
 
+	var configSyncer *config.Syncer
+	if options.Fetcher != nil {
+		configSyncer, err = config.NewSyncer(configStore, options.Fetcher, options.Now)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("build configuration sync: %w", err)
+		}
+	} else {
+		options.Logger.Debug("configuration sync disabled: no control-plane transport configured")
+	}
+
 	runtime := &Runtime{
 		logger:           options.Logger,
 		db:               db,
@@ -144,6 +161,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		health:           tracker,
 		host:             options.Host,
 		telemetryManager: manager,
+		configSyncer:     configSyncer,
 		timeout:          options.ShutdownTimeout,
 		now:              options.Now,
 	}
@@ -246,9 +264,38 @@ func (r *Runtime) Liveness() health.Report {
 	return r.health.Liveness()
 }
 
-// Config returns the configuration store, so a future configuration poll loop can
-// apply a revision and wake the scheduler.
+// Config returns the configuration store, so a caller can read the accepted revision.
 func (r *Runtime) Config() *config.Store { return r.store }
+
+// SyncConfig fetches the effective configuration and applies it without a restart.
+//
+// It is the shared path of the periodic sync loop and the immediate sync triggered by a
+// heartbeat acknowledgement. A fetch, validation or persistence failure leaves the accepted
+// revision untouched and is reported through health; a successful apply wakes every loop so
+// the new cadence is read before the next run.
+func (r *Runtime) SyncConfig(ctx context.Context) error {
+	if r.configSyncer == nil {
+		return nil
+	}
+	result, err := r.configSyncer.Sync(ctx)
+	if err != nil {
+		r.health.SetConfig(contract.HealthStateDegraded, "config_sync_failed")
+		return err
+	}
+	active := r.store.Active()
+	if result.Applied {
+		r.health.SetConfig(contract.HealthStateOk, revisionDetail(active))
+		r.runner.NotifyConfigChanged()
+		r.logger.Info("agent configuration applied",
+			slog.Int64("revision", result.Revision),
+			slog.Int64("heartbeat_interval_seconds", int64(active.HeartbeatInterval/time.Second)),
+			slog.Int64("collection_interval_seconds", int64(active.CollectionInterval/time.Second)),
+			slog.Int64("upload_interval_seconds", int64(active.UploadInterval/time.Second)))
+		return nil
+	}
+	r.health.SetConfig(contract.HealthStateOk, revisionDetail(active))
+	return nil
+}
 
 // ApplyRevision accepts a new configuration revision and wakes the loops.
 //

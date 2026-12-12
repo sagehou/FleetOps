@@ -18,6 +18,8 @@ Delivered:
 - `internal/agent/adapters` — the typed host-capability interfaces plus fakes.
 - `internal/agent/health` — liveness and readiness reporting.
 - `internal/agent` — the assembly and ordered shutdown.
+- `internal/agent/config` (Issue #11) — the fetch-and-apply syncer, the category gate and the
+  `config` loop that reapplies a policy without a restart.
 - `deploy/systemd/` — the unit and the install layout.
 
 Deliberately **not** delivered, because another Issue owns it:
@@ -25,7 +27,6 @@ Deliberately **not** delivered, because another Issue owns it:
 | Concern | Issue |
 |---|---|
 | Adaptive sampling tiers, aggregation and anomaly detection | #32 |
-| Dynamic collection policy resolution | #11 |
 | Docker/Compose discovery | #17 |
 | systemd inventory | #18 |
 | Bounded log query and streaming | #19 |
@@ -34,8 +35,10 @@ Deliberately **not** delivered, because another Issue owns it:
 | Agent identity keys and ML-DSA-65 | #30 |
 
 Issue #10 replaced the heartbeat, collection, upload, inventory and event placeholders
-with real jobs. A planned `task_poll` job remains a placeholder because task polling is
-owned by #20. None of the jobs fabricates a network result: telemetry is enabled only when
+with real jobs. Issue #11 adds the `config` loop and the heartbeat-triggered immediate
+configuration sync; the effective policy, its precedence rules and the rollback behaviour are
+documented in [COLLECTION-POLICY.md](COLLECTION-POLICY.md). A planned `task_poll` job remains a
+placeholder because task polling is owned by #20. None of the jobs fabricates a network result: telemetry is enabled only when
 an authenticated transport is injected and a stored Agent identity exists, and it is
 disabled with an explicit log line otherwise. The exact ingestion guarantees are documented
 in [TELEMETRY.md](TELEMETRY.md).

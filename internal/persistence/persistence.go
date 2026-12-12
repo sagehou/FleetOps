@@ -88,6 +88,7 @@ type Repositories interface {
 	Enrollments() EnrollmentRepository
 	Telemetry() TelemetryRepository
 	Notifications() NotificationRepository
+	Policies() PolicyRepository
 }
 
 // Repositories this package deliberately does not declare yet.

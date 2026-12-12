@@ -272,6 +272,45 @@ type PolicyService interface {
 	EffectivePolicyForNode(ctx context.Context, actor Actor, nodeID domain.NodeID) (domain.EffectiveCollectionPolicy, error)
 }
 
+// AgentConfigService owns the effective configuration revision an Agent fetches.
+//
+// The frozen OpenAPI defines GET /api/v1/agent/config and AgentConfigSnapshot, but no
+// application-service method existed for it. This interface is additive and does not
+// redefine the contract: the adapter maps it onto AgentConfigSnapshot, and the Agent
+// validates the mapped revision locally before accepting it.
+//
+// The effective collection policy is resolved here, server-side, so an Agent never merges
+// global, node-group and node policies itself.
+type AgentConfigService interface {
+	// GetAgentConfig returns the configuration for the calling Agent. When ifNoneMatch
+	// equals the current revision's ETag, notModified is true and the caller must answer
+	// 304 without a body.
+	GetAgentConfig(ctx context.Context, actor Actor, ifNoneMatch string) (config AgentConfig, notModified bool, err error)
+}
+
+// AgentConfig is one effective Agent configuration revision.
+//
+// It carries the contract fields plus the resolved policy and the runtime limits. ETag is
+// stable for a given Revision and content; GeneratedAt is provenance, not the acceptance
+// instant.
+type AgentConfig struct {
+	Revision            int64
+	ETag                string
+	GeneratedAt         domain.Timestamp
+	HeartbeatInterval   domain.Seconds
+	TaskPollInterval    *domain.Seconds
+	Policy              domain.EffectiveCollectionPolicy
+	EnabledCapabilities []domain.AgentCapabilityKind
+	Limits              AgentRuntimeLimits
+}
+
+// AgentRuntimeLimits are the hard caps the Agent enforces locally.
+type AgentRuntimeLimits struct {
+	OfflineBufferRetentionHours int
+	OfflineBufferMaxBytes       int64
+	MaxLogLinesPerRequest       int
+}
+
 // FilterScope narrows a policy list by scope kind.
 type FilterScope struct {
 	Scope   *domain.CollectionPolicyScope
@@ -500,18 +539,19 @@ type HealthService interface {
 // An adapter receives this value and nothing else. Handing an adapter the storage handle or
 // the router would let it reimplement rules, which is exactly what this boundary prevents.
 type Services struct {
-	Profile    ProfileService
-	Nodes      NodeService
-	NodeGroups NodeGroupService
-	Agents     AgentService
-	Telemetry  TelemetryService
-	Heartbeat  HeartbeatService
-	Notify     NotificationService
-	Policies   PolicyService
-	Tasks      TaskService
-	Plans      PlanService
-	Audit      AuditService
-	Evidence   EvidenceService
-	MCP        McpService
-	Health     HealthService
+	Profile     ProfileService
+	Nodes       NodeService
+	NodeGroups  NodeGroupService
+	Agents      AgentService
+	Telemetry   TelemetryService
+	Heartbeat   HeartbeatService
+	Notify      NotificationService
+	Policies    PolicyService
+	AgentConfig AgentConfigService
+	Tasks       TaskService
+	Plans       PlanService
+	Audit       AuditService
+	Evidence    EvidenceService
+	MCP         McpService
+	Health      HealthService
 }
