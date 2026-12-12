@@ -13,7 +13,7 @@ function fakeResponse(status: number, body?: string): Response {
 function firstCall(mock: Mock<FetchLike>): [string, RequestInit | undefined] {
   const call = mock.mock.calls[0]
   if (call === undefined) throw new Error('fetch was not called')
-  return call
+  return [call[0], call[1]]
 }
 
 function headersOf(init: RequestInit | undefined): Record<string, string> {
