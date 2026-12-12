@@ -134,17 +134,19 @@ func (g *nodeGroupRepo) ListNodeGroups(ctx context.Context, filter persistence.N
 		pattern := "%" + escapeLike(trimmed) + "%"
 		args = append(args, pattern, pattern)
 	}
+	comparison, direction := orderDirection(page.Descending)
 	if cursorKey != "" {
 		// Keyset pagination on the (lower(name), id) ordering key: a stable page across concurrent
-		// inserts, unlike OFFSET which shifts when a row is added before the cursor.
-		query.WriteString(" AND (lower(name), id) > (?, ?)")
+		// inserts, unlike OFFSET which shifts when a row is added before the cursor. The comparison
+		// follows the sort direction, so a descending page continues from where it stopped.
+		query.WriteString(" AND (lower(name), id) " + comparison + " (?, ?)")
 		name, id, splitErr := splitCursorKey(cursorKey)
 		if splitErr != nil {
 			return persistence.NodeGroupPage{}, splitErr
 		}
 		args = append(args, name, id)
 	}
-	query.WriteString(" ORDER BY lower(name), id LIMIT ?")
+	query.WriteString(" ORDER BY lower(name) " + direction + ", id " + direction + " LIMIT ?")
 	args = append(args, limit+1)
 
 	rows, err := g.r.read().QueryContext(ctx, query.String(), args...)
@@ -440,15 +442,16 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 		pattern := "%" + escapeLike(trimmed) + "%"
 		args = append(args, pattern, pattern)
 	}
+	comparison, direction := orderDirection(page.Descending)
 	if cursorKey != "" {
-		query.WriteString(" AND (lower(display_name), id) > (?, ?)")
+		query.WriteString(" AND (lower(display_name), id) " + comparison + " (?, ?)")
 		name, id, splitErr := splitCursorKey(cursorKey)
 		if splitErr != nil {
 			return persistence.NodePage{}, splitErr
 		}
 		args = append(args, name, id)
 	}
-	query.WriteString(" ORDER BY lower(display_name), id LIMIT ?")
+	query.WriteString(" ORDER BY lower(display_name) " + direction + ", id " + direction + " LIMIT ?")
 	args = append(args, limit+1)
 
 	rows, err := n.r.read().QueryContext(ctx, query.String(), args...)

@@ -43,9 +43,13 @@ type Config struct {
 	ReadConnections int
 	// BusyAttempts bounds write-transaction replays.
 	BusyAttempts int
-	// RequireLocalFilesystem refuses a database on a network filesystem. It is on by default for
-	// any caller that sets it; New turns it on for a production path.
-	RequireLocalFilesystem bool
+	// AllowNetworkFilesystem permits a database on a network or cluster filesystem. It is false by
+	// default, and that polarity is deliberate: the project baseline forbids a live WAL database on
+	// shared NFS, so the unsafe option has to be named explicitly rather than forgotten.
+	//
+	// A caller that sets this is not "enabling a check" - it is disabling one. The only legitimate
+	// use is a test that needs an artificial mount table, and such a test should prefer MountInfoPath.
+	AllowNetworkFilesystem bool
 	// MountInfoPath overrides the mount table used by the filesystem check, for tests.
 	MountInfoPath string
 	// Clock supplies timestamps. The zero value means the system clock in UTC.
@@ -81,11 +85,14 @@ func New(ctx context.Context, config Config) (*Store, error) {
 		return nil, err
 	}
 	db, err := sqliteconn.Open(ctx, sqliteconn.Config{
-		Path:                   config.Path,
-		Settings:               config.Settings,
-		ReadConnections:        config.ReadConnections,
-		BusyAttempts:           config.BusyAttempts,
-		RequireLocalFilesystem: config.RequireLocalFilesystem,
+		Path:            config.Path,
+		Settings:        config.Settings,
+		ReadConnections: config.ReadConnections,
+		BusyAttempts:    config.BusyAttempts,
+		// Forwarded so the unsafe state has to be named at both layers. The zero value of either
+		// config refuses a network filesystem; an earlier revision documented this guard as "on by
+		// default" while nothing applied it, so a database on NFS opened silently.
+		AllowNetworkFilesystem: config.AllowNetworkFilesystem,
 		MountInfoPath:          config.MountInfoPath,
 	})
 	if err != nil {
@@ -243,9 +250,15 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 		return result, fmt.Errorf("%w: %w", persistence.ErrMigrationFailed, mapError(err))
 	}
 	result.BackupPath = backupPath
-	for _, migration := range applied.Pending {
+	// Applied, not Pending: under concurrency another process may have recorded a version while this
+	// one waited for the write lock, and reporting it as ours would overstate what this call did.
+	for _, migration := range applied.Applied {
 		result.Applied = append(result.Applied, migration.Version)
 	}
+	// Nothing applied by this call means nothing was applied, even though the plan had pending work
+	// when it was computed. Reporting a migration that this process did not perform would be a lie
+	// that a caller could mistake for "my upgrade ran".
+	result.NoOp = len(result.Applied) == 0
 	result.To = s.migrations.Latest()
 	return result, nil
 }
@@ -283,7 +296,9 @@ func (s *Store) Backup(ctx context.Context, request persistence.BackupRequest) (
 		SQLiteVersion: result.SQLiteVersion,
 		Tables:        result.Tables,
 		DurationMS:    result.Duration.Milliseconds(),
-		Verified:      true,
+		// Verified reports what actually happened. Hard-coding true here would let a caller that
+		// skipped verification believe it holds a checked restore point.
+		Verified: !request.SkipVerification,
 	}, nil
 }
 
@@ -568,6 +583,18 @@ func decodeCursor(cursor string) (string, error) {
 		return "", fmt.Errorf("%w: cursor is not valid base64", persistence.ErrEmptyPage)
 	}
 	return string(decoded), nil
+}
+
+// orderDirection renders the comparison and sort direction for a page.
+//
+// Keyset pagination must reverse both halves together: a descending page needs
+// `ORDER BY ... DESC` *and* a `<` cursor predicate. Reversing only the ORDER BY would return the
+// first page again, endlessly, which is the failure mode this helper exists to prevent.
+func orderDirection(descending bool) (comparison string, order string) {
+	if descending {
+		return "<", "DESC"
+	}
+	return ">", "ASC"
 }
 
 // clampLimit applies the shared page bounds.

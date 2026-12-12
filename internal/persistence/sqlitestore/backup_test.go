@@ -7,8 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/persistence"
@@ -17,12 +20,12 @@ import (
 	"github.com/sagehou/FleetOps/internal/storage/sqliteconn"
 )
 
-// TestBackupIsConsistentAndVerified proves a backup is readable and complete.
+// TestBackupProducesVerifiedSelfContainedFile proves the metadata describes the file that was made.
 //
-// "A backup that has never been restored is an assumption", so Create verifies its own output. This
-// test checks that the reported digest, size, schema version and table count describe the file that
-// was actually produced.
-func TestBackupIsConsistentAndVerified(t *testing.T) {
+// This is the offline case: the database is idle, so the test is about the artefact - digest, size,
+// schema version, table count and the absence of sidecar files - not about concurrency. The online
+// case is TestOnlineBackupIsConsistentUnderConcurrentWrites.
+func TestBackupProducesVerifiedSelfContainedFile(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -73,6 +76,157 @@ func TestBackupIsConsistentAndVerified(t *testing.T) {
 	}
 	if perm := parent.Mode().Perm(); perm != 0o700 {
 		t.Errorf("backup directory mode = %o, want 700", perm)
+	}
+	// Skipping verification must not be reported as verified.
+	unverified := filepath.Join(t.TempDir(), "unverified.sqlite")
+	skipped, err := store.Backup(ctx, persistence.BackupRequest{Destination: unverified, SkipVerification: true})
+	if err != nil {
+		t.Fatalf("unverified backup: %v", err)
+	}
+	if skipped.Verified {
+		t.Error("a backup that skipped verification reports itself as verified")
+	}
+}
+
+// TestOnlineBackupIsConsistentUnderConcurrentWrites is the "online" evidence for this Issue.
+//
+// Four writers commit continuously while the snapshot is taken, so the backup must produce a
+// point-in-time cut rather than a torn copy. Two properties are asserted:
+//
+//   - The snapshot is a cut: a user committed after the backup returned is absent from the snapshot
+//     and from the restored copy, while the live database has it. That is deterministic, unlike
+//     comparing counts, which would also pass if the backup had copied a live view.
+//   - The snapshot is consistent: it passes integrity and foreign-key checks, and restoring it
+//     yields exactly the same rows, by count and by digest, as the snapshot itself.
+//
+// The digest is over the ordered identifiers, because equal counts alone would not detect a
+// restored copy that held a different set of rows.
+func TestOnlineBackupIsConsistentUnderConcurrentWrites(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	seedUser(t, store, "cccccccc-cccc-cccc-cccc-cccccccccccc", "before-the-backup")
+
+	const writers = 4
+	stop := make(chan struct{})
+	var wait sync.WaitGroup
+	var committed atomic.Int64
+	writeErr := make(chan error, writers)
+	for worker := 0; worker < writers; worker++ {
+		wait.Add(1)
+		go func(worker int) {
+			defer wait.Done()
+			for index := 0; ; index++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				err := store.Users().CreateUser(ctx, persistence.UserAccount{
+					ID:       fmt.Sprintf("dddddddd-dddd-dddd-dddd-%02d%010d", worker, index),
+					Username: fmt.Sprintf("online-%02d-%06d", worker, index),
+				})
+				if err != nil {
+					writeErr <- fmt.Errorf("writer %d: %w", worker, err)
+					return
+				}
+				committed.Add(1)
+			}
+		}(worker)
+	}
+
+	// Let the writers get going, so the backup starts against a database that is actively changing.
+	deadline := time.Now().Add(10 * time.Second)
+	for committed.Load() < 20 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if committed.Load() < 20 {
+		close(stop)
+		wait.Wait()
+		t.Fatalf("writers committed only %d rows before the backup; the test cannot prove anything", committed.Load())
+	}
+
+	destination := filepath.Join(t.TempDir(), "online.sqlite")
+	result, err := store.Backup(ctx, persistence.BackupRequest{Destination: destination, Reason: "online"})
+	if err != nil {
+		close(stop)
+		wait.Wait()
+		t.Fatalf("online backup: %v", err)
+	}
+
+	// Commit a row after the snapshot exists. It cannot be in the snapshot, and finding it there
+	// would mean the "snapshot" was a live view.
+	sentinel := "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID:       sentinel,
+		Username: "after-the-backup",
+	}); err != nil {
+		close(stop)
+		wait.Wait()
+		t.Fatalf("create the post-backup sentinel: %v", err)
+	}
+
+	close(stop)
+	wait.Wait()
+	close(writeErr)
+	for err := range writeErr {
+		if err != nil {
+			t.Fatalf("concurrent writer failed: %v", err)
+		}
+	}
+
+	snapshotIDs, snapshotDigest := usersInFile(t, destination)
+	if len(snapshotIDs) < 21 {
+		t.Fatalf("snapshot holds %d users, want the seed plus the rows committed before it", len(snapshotIDs))
+	}
+	if containsID(snapshotIDs, sentinel) {
+		t.Fatal("the snapshot contains a row committed after it was taken, so it is not a point-in-time cut")
+	}
+
+	// Restoring the snapshot must reproduce it exactly.
+	workspace := filepath.Join(t.TempDir(), "online-restore")
+	restored, err := store.VerifyRestore(ctx, persistence.RestoreRequest{
+		BackupPath: destination,
+		Workspace:  workspace,
+	})
+	if err != nil {
+		t.Fatalf("restore the online snapshot: %v", err)
+	}
+	if restored.Migrated {
+		t.Error("the restored copy reports a migration, but the snapshot was taken at the current version")
+	}
+	restoredIDs, restoredDigest := usersInFile(t, filepath.Join(workspace, "restored.sqlite"))
+	if len(restoredIDs) != len(snapshotIDs) {
+		t.Fatalf("restored users = %d, snapshot users = %d", len(restoredIDs), len(snapshotIDs))
+	}
+	if restoredDigest != snapshotDigest {
+		t.Fatalf("restored digest %s does not match the snapshot digest %s", restoredDigest, snapshotDigest)
+	}
+	if containsID(restoredIDs, sentinel) {
+		t.Fatal("the restored copy contains a row that was committed after the snapshot")
+	}
+	if restored.Rows["users"] != int64(len(snapshotIDs)) {
+		t.Errorf("reported user rows = %d, measured %d", restored.Rows["users"], len(snapshotIDs))
+	}
+
+	// The live database moved on, which is what makes the snapshot a cut rather than a copy.
+	liveIDs, liveDigest := usersInFile(t, store.Path())
+	if len(liveIDs) <= len(snapshotIDs) {
+		t.Errorf("live users = %d, snapshot users = %d: the writers did not advance past the snapshot",
+			len(liveIDs), len(snapshotIDs))
+	}
+	if liveDigest == snapshotDigest {
+		t.Error("the live database has the same digest as the snapshot, so nothing changed during the backup")
+	}
+	if !containsID(liveIDs, sentinel) {
+		t.Fatal("the live database is missing the post-backup sentinel")
+	}
+	if !result.Verified {
+		t.Error("the online backup reports itself as unverified")
 	}
 }
 
@@ -286,10 +440,100 @@ func TestForwardCompatibleRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("forward-compatible restore: %v", err)
 	}
-	// The snapshot was already current, so no migration was needed, but the path ran and the result
-	// reports a current schema.
+	// The snapshot was already current, so no migration was needed, and the result must say so:
+	// reporting Migrated for a no-op would make the flag useless for spotting an old snapshot.
+	if result.Migrated {
+		t.Error("restored copy reports a migration even though the snapshot was already current")
+	}
 	if result.SchemaVersion == 0 {
 		t.Error("restored schema version = 0")
+	}
+}
+
+// TestForwardCompatibleRestoreMigratesOlderSnapshot proves the flag is set when work was needed.
+//
+// A restore point is only useful after an upgrade if this build can bring it forward, and a test
+// that never observes Migrated == true would not have exercised that at all.
+func TestForwardCompatibleRestoreMigratesOlderSnapshot(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "data", "controlplane.sqlite")
+	backups := filepath.Join(directory, "backups")
+
+	// Take a snapshot from a version-1 database, so the restore genuinely has work to do.
+	full, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	base, ok := full.Lookup(1)
+	if !ok {
+		t.Fatal("version 1 is missing")
+	}
+	baseSet, err := migrate.Load(fstest.MapFS{
+		"base/0001_base_schema.sql": &fstest.MapFile{Data: []byte(base.Statements)},
+	}, "base")
+	if err != nil {
+		t.Fatalf("build a base-only migration set: %v", err)
+	}
+	old, err := sqlitestore.New(ctx, sqlitestore.Config{Path: path, BackupDirectory: backups})
+	if err != nil {
+		t.Fatalf("open an old store: %v", err)
+	}
+	if _, err := baseSet.Apply(ctx, old.Database().Writer(), migrate.Options{}); err != nil {
+		t.Fatalf("apply base schema only: %v", err)
+	}
+	if _, err := old.Database().Writer().ExecContext(ctx,
+		"INSERT INTO users (id, username, created_at, updated_at) VALUES (?, ?, ?, ?)",
+		"ffffffff-ffff-ffff-ffff-ffffffffffff", "pre-upgrade",
+		"2026-01-01T00:00:00.000000000Z", "2026-01-01T00:00:00.000000000Z"); err != nil {
+		t.Fatalf("seed the old database: %v", err)
+	}
+	oldSnapshot := filepath.Join(directory, "old-snapshot.sqlite")
+	if _, err := old.Backup(ctx, persistence.BackupRequest{Destination: oldSnapshot}); err != nil {
+		t.Fatalf("back up the old database: %v", err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatalf("close the old store: %v", err)
+	}
+
+	current, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:             filepath.Join(directory, "data", "current.sqlite"),
+		BackupDirectory:  backups,
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	})
+	if err != nil {
+		t.Fatalf("open the current store: %v", err)
+	}
+	defer func() { _ = current.Close() }()
+	if _, err := current.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the current store: %v", err)
+	}
+
+	workspace := filepath.Join(directory, "forward-workspace")
+	result, err := current.VerifyRestore(ctx, persistence.RestoreRequest{
+		BackupPath:      oldSnapshot,
+		Workspace:       workspace,
+		ApplyMigrations: true,
+	})
+	if err != nil {
+		t.Fatalf("forward-compatible restore: %v", err)
+	}
+	if !result.Migrated {
+		t.Fatal("restored copy does not report the migration it had to apply")
+	}
+	_, latest, err := current.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("read the current schema version: %v", err)
+	}
+	if result.SchemaVersion != latest {
+		t.Errorf("restored schema version = %d, want %d", result.SchemaVersion, latest)
+	}
+	// The row from the old database survived the migration.
+	ids, _ := usersInFile(t, filepath.Join(workspace, "restored.sqlite"))
+	if !containsID(ids, "ffffffff-ffff-ffff-ffff-ffffffffffff") {
+		t.Error("the pre-upgrade row is missing from the migrated copy")
 	}
 }
 

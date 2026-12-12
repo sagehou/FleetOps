@@ -265,9 +265,13 @@ type Config struct {
 	// RetryBaseDelay and RetryMaxDelay shape the backoff between replays.
 	RetryBaseDelay time.Duration
 	RetryMaxDelay  time.Duration
-	// RequireLocalFilesystem refuses to open a database on a known network filesystem. It is on
-	// in production and may be disabled in a test that deliberately uses a fake mount table.
-	RequireLocalFilesystem bool
+	// AllowNetworkFilesystem permits a database on a known network or cluster filesystem.
+	//
+	// The guard is on unless this is set, because the unsafe state must be something a caller names
+	// rather than something a caller forgets. The project baseline forbids a live WAL database on
+	// shared NFS: the corruption it causes is silent, and no configuration flag should be able to
+	// reach it by omission.
+	AllowNetworkFilesystem bool
 	// MountInfoPath overrides /proc/self/mountinfo for the filesystem check.
 	MountInfoPath string
 }
@@ -385,7 +389,7 @@ func Open(ctx context.Context, cfg Config) (*Database, error) {
 	if err != nil {
 		return nil, err
 	}
-	if normalized.RequireLocalFilesystem {
+	if !normalized.AllowNetworkFilesystem {
 		info, detectErr := DetectFilesystem(normalized.MountInfoPath, filepath.Dir(normalized.Path))
 		if detectErr != nil {
 			return nil, detectErr

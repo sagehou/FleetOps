@@ -137,19 +137,50 @@ func agentInsertColumns() string {
 		owning_user_id, created_at, updated_at)`
 }
 
-// insertCapability writes one granted capability.
+// insertCapability writes one granted capability, including its scope and constraints.
 //
 // The scope and constraints are stored as JSON because their shape is a typed nested structure in
 // the contract; flattening it into columns would create a second schema for the same data.
+//
+// Both are persisted rather than defaulted. A granted capability without its scope would widen to
+// every resource the kind allows, and without its constraints would lose the limits the operator
+// set - Issue #31 computes "the Agent never exceeds its owning user" from exactly these two values,
+// so dropping them would make that check vacuous instead of failing it.
 func insertCapability(ctx context.Context, tx dbTX, agentID domain.AgentIdentityID, capability domain.AgentCapability, at domain.Timestamp) error {
 	if !isKnownCapabilityKind(capability.Kind) {
 		return fmt.Errorf("%w: undeclared agent capability %q", persistence.ErrInvalidRecord, capability.Kind)
 	}
+	for _, scope := range capability.Scope {
+		if !isKnownScopeType(scope.Type) {
+			return fmt.Errorf("%w: undeclared resource scope type %q", persistence.ErrInvalidRecord, scope.Type)
+		}
+		if scope.Type != contract.ScopeTypeInstance && scope.ID == "" {
+			return fmt.Errorf("%w: scope %q requires a resource identifier", persistence.ErrInvalidRecord, scope.Type)
+		}
+	}
+	scopes, err := marshalJSON(capability.Scope, "[]")
+	if err != nil {
+		return err
+	}
+	constraints, err := marshalJSON(capability.Constraints, "{}")
+	if err != nil {
+		return err
+	}
 	statement := `INSERT INTO agent_capabilities (agent_id, kind, status, scopes, constraints, granted_at, updated_at)
 		VALUES (?, ?, 'granted', ?, ?, ?, ?)`
-	_, err := tx.ExecContext(ctx, statement, agentID, string(capability.Kind), "[]", "{}",
+	_, execErr := tx.ExecContext(ctx, statement, agentID, string(capability.Kind), scopes, constraints,
 		formatTime(at), formatTime(at))
-	return err
+	return execErr
+}
+
+// isKnownScopeType reports whether a scope type is declared by the contract.
+func isKnownScopeType(kind domain.ScopeType) bool {
+	for _, candidate := range contract.ScopeTypeValues {
+		if candidate == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func isKnownCapabilityKind(kind domain.AgentCapabilityKind) bool {
@@ -179,24 +210,40 @@ func (a *agentRepo) GetAgentIdentity(ctx context.Context, id domain.AgentIdentit
 	return identity, nil
 }
 
-// loadCapabilities reads the granted capabilities of one identity.
+// loadCapabilities reads the granted capabilities of one identity, with their scope and constraints.
 func loadCapabilities(ctx context.Context, handle dbTX, id domain.AgentIdentityID) ([]domain.AgentCapability, error) {
 	rows, err := handle.QueryContext(ctx,
-		"SELECT kind FROM agent_capabilities WHERE agent_id = ? ORDER BY kind", id)
+		"SELECT kind, scopes, constraints FROM agent_capabilities WHERE agent_id = ? ORDER BY kind", id)
 	if err != nil {
 		return nil, mapError(err)
 	}
 	defer func() { _ = rows.Close() }()
 	var capabilities []domain.AgentCapability
 	for rows.Next() {
-		var kind string
-		if err := rows.Scan(&kind); err != nil {
+		var (
+			kind      string
+			scopesRaw string
+			consRaw   string
+		)
+		if err := rows.Scan(&kind, &scopesRaw, &consRaw); err != nil {
 			return nil, mapError(err)
 		}
 		if err := ensureKnown(isKnownCapabilityKind(domain.AgentCapabilityKind(kind)), "agent capability", kind); err != nil {
 			return nil, err
 		}
-		capabilities = append(capabilities, domain.AgentCapability{Kind: domain.AgentCapabilityKind(kind)})
+		capability := domain.AgentCapability{Kind: domain.AgentCapabilityKind(kind)}
+		if err := decodeJSON(scopesRaw, "[]", &capability.Scope); err != nil {
+			return nil, err
+		}
+		for _, scope := range capability.Scope {
+			if err := ensureKnown(isKnownScopeType(scope.Type), "resource scope type", string(scope.Type)); err != nil {
+				return nil, err
+			}
+		}
+		if err := decodeJSON(consRaw, "{}", &capability.Constraints); err != nil {
+			return nil, err
+		}
+		capabilities = append(capabilities, capability)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, mapError(err)
@@ -250,11 +297,12 @@ func (a *agentRepo) ListAgentIdentities(ctx context.Context, filter persistence.
 		query.WriteString(" AND node_id = ?")
 		args = append(args, *filter.NodeID)
 	}
+	comparison, direction := orderDirection(page.Descending)
 	if cursorKey != "" {
-		query.WriteString(" AND id > ?")
+		query.WriteString(" AND id " + comparison + " ?")
 		args = append(args, cursorKey)
 	}
-	query.WriteString(" ORDER BY id LIMIT ?")
+	query.WriteString(" ORDER BY id " + direction + " LIMIT ?")
 	args = append(args, limit+1)
 
 	rows, err := a.r.read().QueryContext(ctx, query.String(), args...)

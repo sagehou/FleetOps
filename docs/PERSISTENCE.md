@@ -73,7 +73,13 @@ never silently dropped.
 
 ### Filesystem guard
 
-`RequireLocalFilesystem` refuses to open a database on a known network or cluster filesystem
+The guard is on by default. `AllowNetworkFilesystem` is the only way past it, and that polarity is
+deliberate: the project baseline forbids a live WAL database on shared NFS, so the unsafe state has
+to be requested explicitly rather than forgotten. Both `sqliteconn.Config` and `sqlitestore.Config`
+default to refusing, and the store forwards the option rather than deriving it, so a caller cannot
+reach NFS by leaving a field at its zero value.
+
+It refuses to open a database on a known network or cluster filesystem
 (NFS, CIFS, SMB, Ceph, GlusterFS, Lustre, 9p, virtiofs, common FUSE network mounts). Detection parses
 `/proc/self/mountinfo` rather than shelling out, because the runtime image has no `findmnt`, and the
 longest matching mount wins so a bind mount is not shadowed by its parent.
@@ -125,6 +131,15 @@ internal/persistence/sqlitestore/migrations/
 Applied migrations are never edited. If a schema change is needed after a release, it is a new
 migration.
 
+## Pagination
+
+List operations take `Page{Cursor, Limit, Descending}`. The cursor is an opaque keyset token, so a
+page stays stable when rows are inserted before it - `OFFSET` would shift and silently repeat or skip
+a row. `Descending` reverses both the sort order and the cursor comparison together; reversing only
+the sort would return the first page forever.
+
+`Limit` is clamped by the implementation, not trusted from the caller.
+
 ## Schema conventions
 
 - Identifiers are UUID text in canonical lowercase hyphenated form, checked by length and case.
@@ -146,6 +161,7 @@ migration.
 | Audit is append-only | `BEFORE UPDATE`/`BEFORE DELETE` triggers on `audit_events` raise `ABORT` |
 | Audit events carry chain linkage | `hash` and `prev_hash` are `NOT NULL` with a 64-hex `CHECK` |
 | Agent audit records its owning user | `CHECK (actor_kind <> 'agent' OR owning_user_id <> '')` |
+| A granted capability keeps its scope and constraints | `agent_capabilities.scopes` / `.constraints` are JSON columns written and read back unchanged; scope types are CHECKed against the contract |
 | Plan content is immutable | trigger rejects any change to fingerprint, type, risk, targets, steps, impact or author |
 | A plan executes at most once | `plans.task_id` is write-once and uniquely indexed |
 | One task per plan | `UNIQUE INDEX tasks_plan_unique` on `plans.id` |

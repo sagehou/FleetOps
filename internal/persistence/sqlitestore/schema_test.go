@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -471,4 +473,154 @@ func nodeID(index int) domain.NodeID {
 // nodeName renders a stable display name for index-driven tests.
 func nodeName(index int) string {
 	return fmt.Sprintf("node-%02d", index)
+}
+
+// TestAgentCapabilityScopeAndConstraintsRoundTrip proves the authorization ceiling survives storage.
+//
+// A capability is not just a kind: its scope says which resources it applies to and its constraints
+// say under what limits. Both columns exist and both were previously written as empty defaults, so a
+// granted capability silently widened to "everything this kind allows" and Issue #31 would have had
+// nothing to compare against the owning user's permissions.
+func TestAgentCapabilityScopeAndConstraintsRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	userID := seedUser(t, store, "a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2", "capability-owner")
+	node, err := domain.NewNode("b2b2b2b2-b2b2-b2b2-b2b2-b2b2b2b2b2b2", "capability-host", timeAt(t))
+	if err != nil {
+		t.Fatalf("construct node: %v", err)
+	}
+	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	group, err := domain.NewNodeGroup("c2c2c2c2-c2c2-c2c2-c2c2-c2c2c2c2c2c2", "capability-group", timeAt(t))
+	if err != nil {
+		t.Fatalf("construct group: %v", err)
+	}
+	if err := store.NodeGroups().CreateNodeGroup(ctx, *group); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+
+	identity, err := domain.NewAgentIdentity("d2d2d2d2-d2d2-d2d2-d2d2-d2d2d2d2d2d2", node.ID,
+		"fingerprint", contract.AgentKeyAlgorithmMLDsaX65, timeAt(t))
+	if err != nil {
+		t.Fatalf("construct identity: %v", err)
+	}
+	want := []domain.AgentCapability{
+		{
+			Kind: contract.AgentCapabilityKindMetrics,
+			Scope: []domain.ResourceScope{
+				{Type: contract.ScopeTypeNode, ID: node.ID},
+				{Type: contract.ScopeTypeNodeGroup, ID: group.ID},
+			},
+			Constraints: map[string]string{
+				"interval":   "30s",
+				"max_series": "5000",
+			},
+		},
+		{
+			Kind: contract.AgentCapabilityKindInventory,
+			Scope: []domain.ResourceScope{
+				{Type: contract.ScopeTypeInstance},
+			},
+			Constraints: map[string]string{},
+		},
+	}
+	identity.Capabilities = want
+	if err := store.Agents().CreateAgentIdentity(ctx, *identity, userID); err != nil {
+		t.Fatalf("create identity: %v", err)
+	}
+
+	loaded, err := store.Agents().GetAgentIdentity(ctx, identity.ID)
+	if err != nil {
+		t.Fatalf("read identity: %v", err)
+	}
+	if len(loaded.Capabilities) != len(want) {
+		t.Fatalf("capability count = %d, want %d", len(loaded.Capabilities), len(want))
+	}
+	// Capabilities are ordered by kind on read, so compare by kind rather than by position.
+	byKind := make(map[domain.AgentCapabilityKind]domain.AgentCapability, len(loaded.Capabilities))
+	for _, capability := range loaded.Capabilities {
+		byKind[capability.Kind] = capability
+	}
+	for _, expected := range want {
+		actual, ok := byKind[expected.Kind]
+		if !ok {
+			t.Fatalf("capability %q is missing after a round trip", expected.Kind)
+		}
+		if len(actual.Scope) != len(expected.Scope) {
+			t.Fatalf("capability %q scope count = %d, want %d", expected.Kind, len(actual.Scope), len(expected.Scope))
+		}
+		for index, scope := range expected.Scope {
+			if actual.Scope[index] != scope {
+				t.Errorf("capability %q scope %d = %+v, want %+v", expected.Kind, index, actual.Scope[index], scope)
+			}
+		}
+		if !reflect.DeepEqual(expected.Constraints, actual.Constraints) {
+			t.Errorf("capability %q constraints = %v, want %v", expected.Kind, actual.Constraints, expected.Constraints)
+		}
+	}
+
+	// The stored columns are JSON of the right shape, not an empty default.
+	var scopes, constraints string
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		"SELECT scopes, constraints FROM agent_capabilities WHERE agent_id = ? AND kind = ?",
+		identity.ID, string(contract.AgentCapabilityKindMetrics)).Scan(&scopes, &constraints); err != nil {
+		t.Fatalf("read the stored capability: %v", err)
+	}
+	if !strings.Contains(scopes, string(contract.ScopeTypeNodeGroup)) {
+		t.Errorf("stored scopes = %q, want the node-group scope", scopes)
+	}
+	if !strings.Contains(constraints, "max_series") {
+		t.Errorf("stored constraints = %q, want the max_series limit", constraints)
+	}
+}
+
+// TestAgentCapabilityRejectsUnusableScope proves an impossible grant is refused rather than stored.
+func TestAgentCapabilityRejectsUnusableScope(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	userID := seedUser(t, store, "e2e2e2e2-e2e2-e2e2-e2e2-e2e2e2e2e2e2", "scope-owner")
+	node, err := domain.NewNode("f3f3f3f3-f3f3-f3f3-f3f3-f3f3f3f3f3f3", "scope-host", timeAt(t))
+	if err != nil {
+		t.Fatalf("construct node: %v", err)
+	}
+	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	identity, err := domain.NewAgentIdentity("a3a3a3a3-a3a3-a3a3-a3a3-a3a3a3a3a3a3", node.ID,
+		"fingerprint", contract.AgentKeyAlgorithmMLDsaX65, timeAt(t))
+	if err != nil {
+		t.Fatalf("construct identity: %v", err)
+	}
+
+	cases := []struct {
+		name  string
+		scope []domain.ResourceScope
+	}{
+		{name: "undeclared scope type", scope: []domain.ResourceScope{{Type: "planet", ID: "x"}}},
+		{name: "missing resource identifier", scope: []domain.ResourceScope{{Type: contract.ScopeTypeNode}}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := *identity
+			candidate.Capabilities = []domain.AgentCapability{{
+				Kind:  contract.AgentCapabilityKindMetrics,
+				Scope: test.scope,
+			}}
+			err := store.Agents().CreateAgentIdentity(ctx, candidate, userID)
+			if !errors.Is(err, persistence.ErrInvalidRecord) {
+				t.Fatalf("creating a capability with %s returned %v, want ErrInvalidRecord", test.name, err)
+			}
+		})
+	}
 }

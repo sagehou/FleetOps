@@ -638,7 +638,7 @@ func Verify(ctx context.Context, snapshotPath, workspace string, applyMigrations
 		}
 		// Open the restored copy with the full writer pragma set in a throwaway directory: the
 		// point is to prove the snapshot can be brought to the current schema, not to keep it.
-		db, err := sqliteconn.Open(ctx, sqliteconn.Config{Path: restored, RequireLocalFilesystem: false})
+		db, err := sqliteconn.Open(ctx, sqliteconn.Config{Path: restored})
 		if err != nil {
 			return Verification{}, fmt.Errorf("%w: open restored copy: %w", ErrVerificationFailed, err)
 		}

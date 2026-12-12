@@ -62,6 +62,15 @@ var (
 	ErrDirtyMigration = errors.New("a migration started but did not finish")
 )
 
+// errAlreadyApplied reports that another process recorded this version while this call waited for
+// the write lock.
+//
+// It is not a failure. A migration's DDL and its ledger row are written in one transaction, so
+// exactly one writer can commit a given version; a loser that re-ran the DDL would fail on an object
+// that already exists and hand the caller a spurious error. Re-checking the ledger inside the
+// transaction is what makes two processes starting at once safe.
+var errAlreadyApplied = errors.New("migration already applied by another process")
+
 // migrationFilePattern is the only accepted file name shape.
 var migrationFilePattern = regexp.MustCompile(`^(\d{4,})_([a-z0-9]+(?:_[a-z0-9]+)*)\.sql$`)
 
@@ -291,8 +300,14 @@ type Plan struct {
 	CurrentVersion int64
 	// LatestVersion is the newest embedded version.
 	LatestVersion int64
-	// Pending are the migrations to apply, in order.
+	// Pending are the migrations that looked pending when the plan was computed.
+	//
+	// Under concurrency this can overstate the remaining work: another process may apply one of
+	// them while this one waits for the write lock. Applied is the authoritative record.
 	Pending []Migration
+	// Applied are the migrations this call actually applied, in order. A version another process
+	// recorded first is not applied twice and does not appear here.
+	Applied []Migration
 	// Dirty is a migration that started and did not finish.
 	Dirty *AppliedMigration
 	// Diverged are applied migrations whose committed checksum or name no longer matches.
@@ -436,19 +451,30 @@ func (s *Set) Apply(ctx context.Context, db *sql.DB, options Options) (Plan, err
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
+	applied := make([]Migration, 0, len(plan.Pending))
 	for _, migration := range plan.Pending {
 		if err := ctx.Err(); err != nil {
+			plan.Applied = applied
 			return plan, err
 		}
 		started := clock()
 		if err := applyOne(ctx, db, migration, started); err != nil {
+			if errors.Is(err, errAlreadyApplied) {
+				if options.Logger != nil {
+					options.Logger("migration already applied by another process", "version", migration.Version)
+				}
+				continue
+			}
+			plan.Applied = applied
 			return plan, err
 		}
+		applied = append(applied, migration)
 		if options.Logger != nil {
 			options.Logger("applied migration", "version", migration.Version, "name", migration.Name,
 				"duration_ms", clock().Sub(started).Milliseconds())
 		}
 	}
+	plan.Applied = applied
 	return plan, nil
 }
 
@@ -476,6 +502,18 @@ func applyOne(ctx context.Context, db *sql.DB, migration Migration, started time
 			_ = tx.Rollback()
 		}
 	}()
+	// The ledger is consulted after the write lock is held. Inspect runs outside the transaction, so
+	// two concurrent upgrades can both believe this version is pending; only the writer that reaches
+	// this point first may run the DDL.
+	var recorded int
+	if err := tx.QueryRowContext(ctx,
+		"SELECT count(*) FROM "+HistoryTable+" WHERE version = ?", migration.Version).Scan(&recorded); err != nil {
+		return fmt.Errorf("re-check migration %d: %w", migration.Version, err)
+	}
+	if recorded > 0 {
+		// The deferred rollback releases the lock and leaves nothing behind.
+		return errAlreadyApplied
+	}
 	if _, err := tx.ExecContext(ctx, migration.Statements); err != nil {
 		return fmt.Errorf("apply migration %d (%s): %w", migration.Version, migration.Source, err)
 	}

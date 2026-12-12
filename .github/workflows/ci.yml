@@ -241,11 +241,15 @@ jobs:
             TestMigrateEmptyDatabase
             TestUpgradeFromBaseSchemaOnly
             TestMigrationConcurrency
+            TestMigrationIsPreemptedByAnotherWriter
             TestRestartPreservesDataAndSchema
             TestCheckpointTruncateShrinksWAL
             TestDockerVolumeLayout
-            TestBackupIsConsistentAndVerified
+            TestOnlineBackupIsConsistentUnderConcurrentWrites
+            TestBackupProducesVerifiedSelfContainedFile
             TestRestorePreservesTablesIndexesForeignKeysAndData
+            TestForwardCompatibleRestore
+            TestForwardCompatibleRestoreMigratesOlderSnapshot
             TestRestoreDetectsCorruption
             TestDiskFullIsReportedNotSwallowed
             TestLocaleAndTimeZoneAreIndependent
@@ -253,6 +257,9 @@ jobs:
             TestProfilePreferencesSurviveDatabaseConstraints
             TestPragmaContractIsPinned
             TestFilesystemDetectionRefusesNetworkMounts
+            TestOpenRefusesNetworkFilesystemByDefault
+            TestAgentCapabilityScopeAndConstraintsRoundTrip
+            TestPaginationDescending
             TestAuditTableIsAppendOnly
             TestPlanContentIsImmutable
             TestConcurrentEnrollmentConsumptionIsSingleUse

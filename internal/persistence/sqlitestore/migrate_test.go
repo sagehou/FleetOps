@@ -5,13 +5,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/migrate"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+	"github.com/sagehou/FleetOps/internal/storage/sqliteconn"
 )
 
 // openStore opens a store on a fresh temporary directory.
@@ -302,10 +305,11 @@ func TestSchemaTooNewFailsClosed(t *testing.T) {
 	}
 }
 
-// TestMigrationConcurrency proves two processes migrating at once cannot both apply a migration.
+// TestMigrationConcurrency proves several processes migrating at once apply each version once.
 //
-// The second process must observe the applied history rather than re-running DDL that would fail
-// with "table already exists" and leave a half-migrated file.
+// The racers are independent stores, each with its own connection pools, opened against the same
+// file in the same instant. Nothing but SQLite's write lock and the shared ledger serialises them,
+// so a version applied twice, or a ledger with duplicate rows, shows up here.
 func TestMigrationConcurrency(t *testing.T) {
 	t.Parallel()
 
@@ -313,36 +317,215 @@ func TestMigrationConcurrency(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "data", "controlplane.sqlite")
 
-	// The first store migrates fully.
-	first, err := sqlitestore.New(ctx, sqlitestore.Config{
-		Path:            path,
-		BackupDirectory: filepath.Join(directory, "backups"),
+	const racers = 6
+	type outcome struct {
+		applied []int64
+		err     error
+	}
+	stores := make([]*sqlitestore.Store, 0, racers)
+	for index := 0; index < racers; index++ {
+		store, err := sqlitestore.New(ctx, sqlitestore.Config{
+			Path:            path,
+			BackupDirectory: filepath.Join(directory, "backups"),
+			// A two-second busy window is enough for a loser to wait for the winner and then observe
+			// the result, and short enough that a genuine deadlock fails the test instead of hanging it.
+			Settings:     sqliteconn.Settings{BusyTimeout: 2 * time.Second},
+			BusyAttempts: 5,
+		})
+		if err != nil {
+			t.Fatalf("open store %d: %v", index, err)
+		}
+		stores = append(stores, store)
+	}
+	t.Cleanup(func() {
+		for _, store := range stores {
+			if err := store.Close(); err != nil {
+				t.Errorf("close store: %v", err)
+			}
+		}
 	})
-	if err != nil {
-		t.Fatalf("open first store: %v", err)
+
+	start := make(chan struct{})
+	outcomes := make(chan outcome, racers)
+	var wait sync.WaitGroup
+	for _, store := range stores {
+		wait.Add(1)
+		go func(store *sqlitestore.Store) {
+			defer wait.Done()
+			<-start
+			result, err := store.Migrate(ctx)
+			outcomes <- outcome{applied: result.Applied, err: err}
+		}(store)
 	}
-	if _, err := first.Migrate(ctx); err != nil {
-		t.Fatalf("first migrate: %v", err)
+	close(start)
+	wait.Wait()
+	close(outcomes)
+
+	appliedCount := make(map[int64]int)
+	var succeeded, busy int
+	for result := range outcomes {
+		if result.err != nil {
+			// Losing the lock is a legitimate outcome, but it must be reported as contention rather
+			// than swallowed, and it must not leave anything behind.
+			if !errors.Is(result.err, persistence.ErrBusy) {
+				t.Fatalf("concurrent migrate failed with %v, want ErrBusy or success", result.err)
+			}
+			busy++
+			continue
+		}
+		succeeded++
+		for _, version := range result.applied {
+			appliedCount[version]++
+		}
 	}
-	if err := first.Close(); err != nil {
-		t.Fatalf("close first store: %v", err)
+	if succeeded == 0 {
+		t.Fatalf("no racer migrated: %d reported busy", busy)
 	}
 
-	// A second store opens the same file and must see it as up to date, not re-apply it.
-	second, err := sqlitestore.New(ctx, sqlitestore.Config{
+	set, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	for _, migration := range set.Migrations() {
+		if got := appliedCount[migration.Version]; got != 1 {
+			t.Errorf("version %d was reported applied %d times, want exactly once", migration.Version, got)
+		}
+	}
+
+	// The file itself is the authority: every migration once, a consistent ledger, an intact database.
+	verifier, err := sqlitestore.New(ctx, sqlitestore.Config{
 		Path:            path,
 		BackupDirectory: filepath.Join(directory, "backups"),
 	})
 	if err != nil {
-		t.Fatalf("open second store: %v", err)
+		t.Fatalf("reopen after the race: %v", err)
 	}
-	defer func() { _ = second.Close() }()
-	result, err := second.Migrate(ctx)
+	defer func() { _ = verifier.Close() }()
+	applied, latest, err := verifier.SchemaVersion(ctx)
 	if err != nil {
-		t.Fatalf("second migrate: %v", err)
+		t.Fatalf("read schema version after the race: %v", err)
 	}
-	if !result.NoOp {
-		t.Fatalf("concurrent migrate applied %v, want a no-op", result.Applied)
+	if applied != latest {
+		t.Fatalf("schema version after the race = %d, want %d", applied, latest)
+	}
+	var ledgerRows int
+	if err := verifier.Database().Reader().QueryRowContext(ctx,
+		"SELECT count(*) FROM schema_migrations").Scan(&ledgerRows); err != nil {
+		t.Fatalf("count ledger rows: %v", err)
+	}
+	if int64(ledgerRows) != latest {
+		t.Fatalf("ledger has %d rows for %d migrations: a version was recorded twice", ledgerRows, latest)
+	}
+	if err := verifier.Database().IntegrityCheck(ctx); err != nil {
+		t.Fatalf("integrity check after the race: %v", err)
+	}
+	if result, err := verifier.Migrate(ctx); err != nil {
+		t.Fatalf("migrate after the race: %v", err)
+	} else if !result.NoOp {
+		t.Fatalf("a further migrate applied %v, so the race left work behind", result.Applied)
+	}
+}
+
+// TestMigrationIsPreemptedByAnotherWriter proves a migration that loses the write lock leaves the
+// database exactly where it was.
+//
+// This is the mid-migration preemption case: another process holds the write lock while this one
+// tries to upgrade. The failure must be reported as contention, the ledger must not gain a row, and
+// the pending migration's table must not exist - a partially applied migration is the one state that
+// would need manual repair.
+func TestMigrationIsPreemptedByAnotherWriter(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "data", "controlplane.sqlite")
+	backups := filepath.Join(directory, "backups")
+
+	// Start at version 1 so there is real work to preempt.
+	full, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	base, ok := full.Lookup(1)
+	if !ok {
+		t.Fatal("version 1 is missing")
+	}
+	baseSet, err := migrate.Load(fstest.MapFS{
+		"base/0001_base_schema.sql": &fstest.MapFile{Data: []byte(base.Statements)},
+	}, "base")
+	if err != nil {
+		t.Fatalf("build a base-only migration set: %v", err)
+	}
+	seed, err := sqlitestore.New(ctx, sqlitestore.Config{Path: path, BackupDirectory: backups})
+	if err != nil {
+		t.Fatalf("open seed store: %v", err)
+	}
+	if _, err := baseSet.Apply(ctx, seed.Database().Writer(), migrate.Options{}); err != nil {
+		t.Fatalf("apply base schema only: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+
+	// A held write lock, exactly as another process would hold it during its own migration.
+	holder, err := sqliteconn.Open(ctx, sqliteconn.Config{Path: path})
+	if err != nil {
+		t.Fatalf("open holder: %v", err)
+	}
+	defer func() { _ = holder.Close() }()
+	if _, err := holder.Writer().ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("take the write lock: %v", err)
+	}
+
+	store, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:            path,
+		BackupDirectory: backups,
+		// Short busy window: the point is the refusal, not how long it waits.
+		Settings:     sqliteconn.Settings{BusyTimeout: 50 * time.Millisecond},
+		BusyAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	if _, err := store.Migrate(ctx); err == nil {
+		t.Fatal("a migration succeeded while another writer held the lock")
+	} else if !errors.Is(err, persistence.ErrBusy) && !errors.Is(err, persistence.ErrMigrationFailed) {
+		t.Fatalf("preempted migration returned %v, want ErrBusy or ErrMigrationFailed", err)
+	}
+
+	// Nothing may be half-applied while the lock is still held. The ledger is read through the
+	// holder's reader rather than through the store: SchemaVersion needs the write lock to create its
+	// ledger table if absent, and asking for it here would just reproduce the preemption.
+	var applied int64
+	if err := holder.Reader().QueryRowContext(ctx,
+		"SELECT coalesce(max(version), 0) FROM schema_migrations").Scan(&applied); err != nil {
+		t.Fatalf("read the applied version after a preempted migration: %v", err)
+	}
+	if applied != 1 {
+		t.Errorf("schema version after a preempted migration = %d, want 1", applied)
+	}
+	var profileTable int
+	if err := holder.Reader().QueryRowContext(ctx,
+		"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'profile_preferences'").
+		Scan(&profileTable); err != nil {
+		t.Fatalf("look for the pending table: %v", err)
+	}
+	if profileTable != 0 {
+		t.Error("the pending migration's table exists after a preempted migration")
+	}
+
+	// Once the other writer goes away the same store completes the upgrade.
+	if _, err := holder.Writer().ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatalf("release the write lock: %v", err)
+	}
+	result, err := store.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("migrate after the lock was released: %v", err)
+	}
+	if len(result.Applied) != 1 || result.Applied[0] != 2 {
+		t.Fatalf("applied after release = %v, want [2]", result.Applied)
 	}
 }
 

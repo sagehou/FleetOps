@@ -23,8 +23,7 @@ import (
 func openTestDatabase(t *testing.T, options ...func(*sqliteconn.Config)) *sqliteconn.Database {
 	t.Helper()
 	config := sqliteconn.Config{
-		Path:                   filepath.Join(t.TempDir(), "test.sqlite"),
-		RequireLocalFilesystem: false,
+		Path: filepath.Join(t.TempDir(), "test.sqlite"),
 	}
 	for _, option := range options {
 		option(&config)
@@ -234,7 +233,7 @@ func TestBusyIsBoundedAndObservable(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "contended.sqlite")
 
-	holder, err := sqliteconn.Open(context.Background(), sqliteconn.Config{Path: path, RequireLocalFilesystem: false})
+	holder, err := sqliteconn.Open(context.Background(), sqliteconn.Config{Path: path})
 	if err != nil {
 		t.Fatalf("open holder: %v", err)
 	}
@@ -245,8 +244,7 @@ func TestBusyIsBoundedAndObservable(t *testing.T) {
 	}
 
 	contender, err := sqliteconn.Open(ctx, sqliteconn.Config{
-		Path:                   path,
-		RequireLocalFilesystem: false,
+		Path: path,
 		Settings: sqliteconn.Settings{
 			// A short busy timeout so the test does not wait the production five seconds per attempt.
 			BusyTimeout: 20 * time.Millisecond,
@@ -492,9 +490,8 @@ func TestOpenRefusesNetworkFilesystem(t *testing.T) {
 	}
 
 	_, err := sqliteconn.Open(context.Background(), sqliteconn.Config{
-		Path:                   "/data/nfs/fleetops/controlplane.sqlite",
-		RequireLocalFilesystem: true,
-		MountInfoPath:          mountPath,
+		Path:          "/data/nfs/fleetops/controlplane.sqlite",
+		MountInfoPath: mountPath,
 	})
 	if !errors.Is(err, sqliteconn.ErrNonLocalFilesystem) {
 		t.Fatalf("open on nfs4 returned %v, want ErrNonLocalFilesystem", err)
@@ -514,7 +511,7 @@ func TestDockerVolumeLayout(t *testing.T) {
 	volume := filepath.Join(t.TempDir(), "volume")
 	path := filepath.Join(volume, "controlplane.sqlite")
 
-	first, err := sqliteconn.Open(ctx, sqliteconn.Config{Path: path, RequireLocalFilesystem: false})
+	first, err := sqliteconn.Open(ctx, sqliteconn.Config{Path: path})
 	if err != nil {
 		t.Fatalf("open on the simulated volume: %v", err)
 	}
@@ -545,7 +542,7 @@ func TestDockerVolumeLayout(t *testing.T) {
 		t.Errorf("shared-memory index still exists after a clean close: %v", err)
 	}
 
-	second, err := sqliteconn.Open(ctx, sqliteconn.Config{Path: path, RequireLocalFilesystem: false})
+	second, err := sqliteconn.Open(ctx, sqliteconn.Config{Path: path})
 	if err != nil {
 		t.Fatalf("reopen on the simulated volume: %v", err)
 	}
