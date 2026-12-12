@@ -30,6 +30,13 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 8. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
 9. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
 
+## Shared contracts
+
+`api/openapi/` is the canonical REST contract and `internal/app` is the only business-rule
+layer. Generated Go types, TypeScript types and the state-machine manifest are committed and
+verified in CI; read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value
+or a lifecycle transition. `make contracts-neat` reproduces every contract check locally.
+
 ## Product boundaries
 
 - FleetOps owns identity, authorization, policy, task orchestration, inventory, telemetry, events, audit, MCP and Web Console.
@@ -60,14 +67,20 @@ This repository is the clean implementation repository. The previous repository 
 cmd/fleetops-controlplane/   Control Plane entrypoint (Go)
 cmd/fleetops-agent/          Linux Agent entrypoint (Go)
 internal/                    Shared and module packages (Go modular monolith)
+internal/app/                Application services: the only business-rule layer
+internal/domain/             Domain model, invariants and generated contract vocabulary
+api/openapi/                 Canonical OpenAPI 3.1 contract (owned by Issue #3)
+contracts/generated/         Resolved bundle and contract manifest (generated)
+tools/contract-gen/          Deterministic contract generator
 web/                         React + TypeScript Web Console workspace
+web/src/api/                 Generated API client types and locale negotiation
 docs/                        Normative specifications and ADR index
 .github/workflows/ci.yml     Required checks (the only merge gate)
 .github/pull_request_template.md
 Makefile                     Unified task entry point
 ```
 
-Later Issues add modules under `internal/`, the Agent runtime under `internal/agent`, Web features under `web/src/**`, and contracts owned by Issue #3. The skeleton deliberately contains no product logic.
+Later Issues add modules under `internal/`, the Agent runtime under `internal/agent` and Web features under `web/src/**`. The shared contract under `api/openapi/` and `internal/app/` is owned by Issue #3: adapters call application services, and DTOs come from the generated types rather than being redeclared. Read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value or a lifecycle transition.
 
 ## Local development setup
 
@@ -94,6 +107,12 @@ make go-verify             # go.mod tidy, gofmt, vet, golangci-lint, race tests
 # Web: dependencies come from the committed lockfile
 make web-install           # npm ci in web/
 make web-verify            # eslint, prettier, typecheck, vitest coverage, build
+
+# Contracts: OpenAPI lint, generation drift, contract tests, type checks
+make contracts-lint        # Redocly lint of api/openapi/fleetops.v1.yaml
+make contracts-generate    # regenerate Go/TypeScript/JSON artefacts
+make contracts-verify      # fail if a committed generated artefact is stale
+make contracts-test        # Go contract tests + TypeScript contract tests
 
 # Cross-architecture build (no physical ARM device needed)
 make cross-build           # dist/linux-amd64 + dist/linux-arm64

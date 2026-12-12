@@ -1,0 +1,892 @@
+# Durable tasks, immutable plans, approvals and append-only audit events.
+# Issue #3 owns these shared contracts; #20 owns the Task Engine, #25/#42/#43 the plan/approval
+# workflow, #33 the audit hash chain and storage.
+
+schemas:
+  RiskLevel:
+    type: string
+    description: |
+      Risk classification. Approval expiry is fixed per level: low 24h, medium 2h,
+      high 30m, critical 15m. The level never rises or falls without a service decision
+      recorded in audit.
+    enum: [low, medium, high, critical]
+    x-fleetops-approval-expiry-seconds:
+      low: 86400
+      medium: 7200
+      high: 1800
+      critical: 900
+
+  TaskStatus:
+    type: string
+    description: |
+      Durable task state. Terminal states are immutable: a late or duplicate result can
+      never overwrite `succeeded`, `failed`, `cancelled`, `expired` or `partially_succeeded`.
+      `unknown` is not a failure; it means the side effect may or may not have happened and
+      must be reconciled against actual state before anything is retried.
+    enum:
+      - queued
+      - awaiting_approval
+      - approved
+      - claimed
+      - running
+      - cancelling
+      - unknown
+      - partially_succeeded
+      - succeeded
+      - failed
+      - cancelled
+      - expired
+    x-fleetops-state-machine:
+      machine: TaskLifecycle
+      initial: queued
+      terminal: [succeeded, failed, cancelled, expired, partially_succeeded]
+      unknown_states: [unknown]
+      transitions:
+        - from: queued
+          to: awaiting_approval
+          trigger: approval_required
+          description: Risk policy requires an independent approval before execution.
+        - from: queued
+          to: approved
+          trigger: approval_not_required
+        - from: queued
+          to: cancelled
+          trigger: cancelled_before_start
+        - from: queued
+          to: expired
+          trigger: ttl_elapsed
+        - from: awaiting_approval
+          to: approved
+          trigger: approval_granted
+        - from: awaiting_approval
+          to: cancelled
+          trigger: approval_rejected
+        - from: awaiting_approval
+          to: expired
+          trigger: approval_expired
+        - from: awaiting_approval
+          to: cancelled
+          trigger: permission_revoked
+          description: Permission revocation cancels pending tasks immediately.
+        - from: approved
+          to: claimed
+          trigger: agent_claimed
+        - from: approved
+          to: cancelled
+          trigger: permission_revoked
+        - from: approved
+          to: expired
+          trigger: ttl_elapsed
+        - from: claimed
+          to: running
+          trigger: execution_started
+        - from: claimed
+          to: approved
+          trigger: lease_expired
+          description: An expired lease makes the task claimable again; it is not a failure.
+        - from: claimed
+          to: cancelled
+          trigger: permission_revoked
+        - from: running
+          to: succeeded
+          trigger: completed
+        - from: running
+          to: partially_succeeded
+          trigger: completed_with_partial_application
+        - from: running
+          to: failed
+          trigger: failed
+        - from: running
+          to: unknown
+          trigger: outcome_uncertain
+        - from: running
+          to: cancelling
+          trigger: cancel_requested
+        - from: running
+          to: cancelling
+          trigger: permission_revoked
+        - from: cancelling
+          to: cancelled
+          trigger: stopped_at_checkpoint
+        - from: cancelling
+          to: succeeded
+          trigger: completed_before_stop
+        - from: cancelling
+          to: partially_succeeded
+          trigger: stopped_at_checkpoint_with_partial_application
+        - from: cancelling
+          to: unknown
+          trigger: stop_unconfirmed
+        - from: unknown
+          to: succeeded
+          trigger: reconciled_present
+        - from: unknown
+          to: failed
+          trigger: reconciled_absent
+        - from: unknown
+          to: partially_succeeded
+          trigger: reconciled_partial
+        - from: unknown
+          to: cancelled
+          trigger: reconciled_and_cancelled
+
+  StepStatus:
+    type: string
+    description: Per-step execution state. A step in a terminal task never changes again.
+    enum: [pending, running, succeeded, failed, skipped, blocked, unknown]
+    x-fleetops-state-machine:
+      machine: TaskStepLifecycle
+      initial: pending
+      terminal: [succeeded, failed, skipped, blocked]
+      unknown_states: [unknown]
+      transitions:
+        - from: pending
+          to: running
+          trigger: step_started
+        - from: pending
+          to: skipped
+          trigger: dependency_failed
+        - from: pending
+          to: blocked
+          trigger: preflight_failed
+        - from: running
+          to: succeeded
+          trigger: step_completed
+        - from: running
+          to: failed
+          trigger: step_failed
+        - from: running
+          to: unknown
+          trigger: step_outcome_uncertain
+        - from: unknown
+          to: succeeded
+          trigger: reconciled_present
+        - from: unknown
+          to: failed
+          trigger: reconciled_absent
+
+  TaskStepFailurePolicy:
+    type: string
+    description: |
+      How a step failure propagates. The default stops the failed step and its dependents;
+      safe independent steps may continue. There is no implicit rollback.
+    enum: [stop_dependents, stop_task, continue_independent]
+    default: stop_dependents
+
+  TaskStep:
+    type: object
+    description: One immutable plan step bound to the task.
+    required: [step_id, operation, failure_policy, status]
+    properties:
+      step_id:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[a-z0-9][a-z0-9_.-]*$'
+        description: Stable step identifier inside the plan. Never localized.
+      operation:
+        type: string
+        maxLength: 128
+        description: Fixed typed operation name. Arbitrary commands are impossible by contract.
+      depends_on:
+        type: array
+        maxItems: 64
+        items:
+          type: string
+          maxLength: 64
+      failure_policy:
+        $ref: '#/schemas/TaskStepFailurePolicy'
+      status:
+        $ref: '#/schemas/StepStatus'
+      started_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      finished_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      checkpoint:
+        type: object
+        description: Opaque resumable checkpoint, persisted for resume after restart.
+        additionalProperties: true
+      result_summary:
+        type: object
+        description: Structured, language-neutral step result metadata.
+        additionalProperties: true
+      progress_percent:
+        type: number
+        minimum: 0
+        maximum: 100
+
+  Task:
+    type: object
+    description: |
+      Durable task record. The Task ID is stable across retries and Control Plane restarts.
+      The task is persisted before it is acknowledged.
+    required: [id, type, status, risk, created_at, updated_at, created_by, targets, steps]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/TaskId'
+      type:
+        type: string
+        maxLength: 128
+        description: Stable task type identifier such as `systemd.restart`, `package.upgrade`.
+      status:
+        $ref: '#/schemas/TaskStatus'
+      risk:
+        $ref: '#/schemas/RiskLevel'
+      plan_id:
+        $ref: './common.yaml#/schemas/PlanId'
+      plan_fingerprint:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_.:-]+$'
+        description: Fingerprint binding targets, steps, parameters and impact snapshot.
+      approval_id:
+        $ref: './common.yaml#/schemas/ApprovalId'
+      idempotency_key:
+        type: string
+        maxLength: 128
+        description: Caller-supplied key that made task creation replay-safe.
+      created_by:
+        $ref: './common.yaml#/schemas/Principal'
+      targets:
+        type: array
+        minItems: 1
+        maxItems: 500
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      steps:
+        type: array
+        minItems: 1
+        maxItems: 100
+        items:
+          $ref: '#/schemas/TaskStep'
+      progress_percent:
+        type: number
+        minimum: 0
+        maximum: 100
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      claimed_by_agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      lease_expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      finished_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      cancellation_requested_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      unknown_reason:
+        type: string
+        maxLength: 256
+        description: Stable machine reason recorded when the outcome became unknown.
+      result:
+        $ref: '#/schemas/TaskResult'
+
+  TaskResult:
+    type: object
+    description: |
+      Structured terminal result. It is idempotent per (task, attempt) and is never
+      overwritten once the task is terminal.
+    required: [outcome, completed_steps, failed_steps]
+    properties:
+      outcome:
+        type: string
+        enum: [succeeded, failed, partially_succeeded, cancelled, unknown]
+      completed_steps:
+        type: array
+        maxItems: 100
+        items:
+          type: string
+          maxLength: 64
+      failed_steps:
+        type: array
+        maxItems: 100
+        items:
+          type: string
+          maxLength: 64
+      exit_summary:
+        type: object
+        description: Structured operation output metadata. Untrusted text stays in evidence storage.
+        additionalProperties: true
+      log_reference:
+        type: string
+        maxLength: 256
+        description: Reference to bounded stored logs. Log content is never inlined in the result.
+
+  TaskSubmission:
+    type: object
+    description: |
+      Submission of an approved plan for execution. The plan is single-execution: a
+      duplicate submission returns the original Task ID and status instead of creating
+      a second task.
+    required: [plan_id, plan_fingerprint]
+    additionalProperties: false
+    properties:
+      plan_id:
+        $ref: './common.yaml#/schemas/PlanId'
+      plan_fingerprint:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_.:-]+$'
+
+  TaskCancellation:
+    type: object
+    description: |
+      Cancellation request. Running tasks stop cooperatively at a safe checkpoint; the
+      result is `cancelled` only after the Agent confirms the stop.
+    required: [reason_code]
+    additionalProperties: false
+    properties:
+      reason_code:
+        type: string
+        maxLength: 64
+        description: Stable machine reason code, never localized prose.
+      reason_note:
+        type: string
+        maxLength: 512
+
+  TaskCancellationResult:
+    type: object
+    description: Result of a cancellation attempt.
+    required: [task]
+    properties:
+      task:
+        $ref: '#/schemas/Task'
+      stop_requested_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  TaskProgressReport:
+    type: object
+    description: Agent progress report. Progress is advisory for display but persisted as Task state.
+    required: [task_id, agent_id, reported_at, progress_percent]
+    additionalProperties: false
+    properties:
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      attempt:
+        type: integer
+        minimum: 1
+        default: 1
+      reported_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      progress_percent:
+        type: number
+        minimum: 0
+        maximum: 100
+      current_step_id:
+        type: string
+        maxLength: 64
+      step_statuses:
+        type: array
+        maxItems: 100
+        items:
+          $ref: '#/schemas/TaskStep'
+
+  TaskResultReport:
+    type: object
+    description: |
+      Agent result report. Reports are idempotent per (task, attempt); a stale attempt
+      never overwrites a newer terminal state.
+    required: [task_id, agent_id, attempt, result, reported_at]
+    additionalProperties: false
+    properties:
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      attempt:
+        type: integer
+        minimum: 1
+      reported_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      result:
+        $ref: '#/schemas/TaskResult'
+      step_outcomes:
+        type: array
+        maxItems: 100
+        items:
+          $ref: '#/schemas/TaskStep'
+
+  PlanStatus:
+    type: string
+    description: |
+      Immutable plan lifecycle. A plan is created by Dry Run, bound by fingerprint, and
+      executes at most once. Material changes invalidate the approval instead of mutating
+      the plan; a new plan must be produced.
+    enum: [proposed, approved, rejected, expired, invalidated, executing, executed]
+    x-fleetops-state-machine:
+      machine: PlanLifecycle
+      initial: proposed
+      terminal: [rejected, expired, invalidated, executed]
+      transitions:
+        - from: proposed
+          to: approved
+          trigger: approval_granted
+        - from: proposed
+          to: rejected
+          trigger: approval_rejected
+        - from: proposed
+          to: expired
+          trigger: approval_expired
+        - from: proposed
+          to: invalidated
+          trigger: material_change_detected
+        - from: proposed
+          to: approved
+          trigger: approval_not_required
+        - from: approved
+          to: executing
+          trigger: execution_bound
+        - from: approved
+          to: expired
+          trigger: approval_expired
+        - from: approved
+          to: invalidated
+          trigger: permission_revoked
+        - from: approved
+          to: invalidated
+          trigger: material_change_detected
+        - from: executing
+          to: executed
+          trigger: task_terminal
+
+  PlanStep:
+    type: object
+    description: One declarative plan step. Steps are immutable after plan creation.
+    required: [step_id, operation, parameters_hash, failure_policy]
+    properties:
+      step_id:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[a-z0-9][a-z0-9_.-]*$'
+      operation:
+        type: string
+        maxLength: 128
+      depends_on:
+        type: array
+        maxItems: 64
+        items:
+          type: string
+          maxLength: 64
+      failure_policy:
+        $ref: '#/schemas/TaskStepFailurePolicy'
+      parameters_hash:
+        type: string
+        maxLength: 128
+        description: Hash of the canonicalized parameters. Raw secrets are never stored in a plan.
+      reversible:
+        type: boolean
+        default: false
+        description: Whether this step declares an explicit approved rollback step.
+
+  ImpactConfidence:
+    type: string
+    description: Confidence of an impacted relationship. Removed relationships are historical only.
+    enum: [active, unverified, stale]
+
+  ImpactSnapshot:
+    type: object
+    description: |
+      Frozen impact analysis captured at Dry Run time. It is part of the plan fingerprint,
+      so a material impact change invalidates the approval.
+    required: [captured_at, directly_changed, indirectly_affected]
+    properties:
+      captured_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      directly_changed:
+        type: array
+        maxItems: 2000
+        items:
+          $ref: '#/schemas/ImpactedResource'
+      indirectly_affected:
+        type: array
+        maxItems: 5000
+        items:
+          $ref: '#/schemas/ImpactedResource'
+      depth_limit_reached:
+        type: boolean
+        default: false
+        description: True when traversal hit the depth bound, so the snapshot is explicitly partial.
+      blocked_relationships:
+        type: array
+        maxItems: 500
+        description: Unverified or stale relationships that block a Critical plan by policy.
+        items:
+          $ref: './inventory.yaml#/schemas/ResourceRelationship'
+
+  ImpactedResource:
+    type: object
+    description: One resource in the impact snapshot with explicit confidence.
+    required: [resource_id, kind, confidence]
+    properties:
+      resource_id:
+        $ref: './common.yaml#/schemas/ResourceId'
+      kind:
+        $ref: './inventory.yaml#/schemas/ResourceKind'
+      confidence:
+        $ref: '#/schemas/ImpactConfidence'
+      path:
+        type: array
+        maxItems: 10
+        description: Bounded relationship path from the directly changed resource.
+        items:
+          $ref: './common.yaml#/schemas/ResourceId'
+
+  Plan:
+    type: object
+    description: |
+      Immutable Dry Run plan. The Plan ID plus fingerprint bind the complete target set,
+      steps, parameters and impact snapshot. Re-submitting the same plan is idempotent.
+    required: [id, status, risk, fingerprint, targets, steps, impact, created_at, created_by, expires_at]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/PlanId'
+      status:
+        $ref: '#/schemas/PlanStatus'
+      task_type:
+        type: string
+        maxLength: 128
+      risk:
+        $ref: '#/schemas/RiskLevel'
+      fingerprint:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_.:-]+$'
+      targets:
+        type: array
+        minItems: 1
+        maxItems: 500
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      steps:
+        type: array
+        minItems: 1
+        maxItems: 100
+        items:
+          $ref: '#/schemas/PlanStep'
+      impact:
+        $ref: '#/schemas/ImpactSnapshot'
+      requires_approval:
+        type: boolean
+        description: True when risk policy demands an independent human approval.
+      dry_run_only:
+        type: boolean
+        default: false
+      created_by:
+        $ref: './common.yaml#/schemas/Principal'
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      approval_id:
+        $ref: './common.yaml#/schemas/ApprovalId'
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+        description: Set once the plan is bound to its single execution task.
+
+  ApprovalStatus:
+    type: string
+    description: |
+      Approval lifecycle. Approval expires by risk level, is invalidated by material plan
+      change or permission reduction, and can never be silently reused for another plan.
+    enum: [pending, granted, rejected, expired, revoked]
+    x-fleetops-state-machine:
+      machine: ApprovalLifecycle
+      initial: pending
+      terminal: [rejected, expired, revoked]
+      transitions:
+        - from: pending
+          to: granted
+          trigger: approved
+        - from: pending
+          to: rejected
+          trigger: rejected
+        - from: pending
+          to: expired
+          trigger: approval_expired
+        - from: granted
+          to: revoked
+          trigger: material_plan_change
+        - from: granted
+          to: revoked
+          trigger: permission_revoked
+        - from: granted
+          to: expired
+          trigger: approval_expired
+
+  StepUpMethod:
+    type: string
+    description: Fresh MFA method used for approval or emergency override.
+    enum: [webauthn, totp, recovery_code]
+
+  Approval:
+    type: object
+    description: |
+      Approval bound to one plan fingerprint. Self-approval by a permitted requester
+      requires fresh MFA. An emergency override is one-time, reasoned, MFA-protected and
+      bound to the exact plan fingerprint; it never bypasses identity or authorization.
+    required: [id, plan_id, plan_fingerprint, status, risk, requested_at, expires_at]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/ApprovalId'
+      plan_id:
+        $ref: './common.yaml#/schemas/PlanId'
+      plan_fingerprint:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_.:-]+$'
+      status:
+        $ref: '#/schemas/ApprovalStatus'
+      risk:
+        $ref: '#/schemas/RiskLevel'
+      requested_by:
+        $ref: './common.yaml#/schemas/Principal'
+      requested_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      decided_by:
+        $ref: './common.yaml#/schemas/Principal'
+      decided_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      decision_reason:
+        type: string
+        maxLength: 512
+      step_up:
+        $ref: '#/schemas/StepUpEvidence'
+      self_approved:
+        type: boolean
+        default: false
+      emergency_override:
+        $ref: '#/schemas/EmergencyOverride'
+
+  StepUpEvidence:
+    type: object
+    description: Evidence that fresh MFA happened for this decision. Never contains the MFA secret.
+    required: [method, satisfied_at]
+    properties:
+      method:
+        $ref: '#/schemas/StepUpMethod'
+      satisfied_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      valid_until:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  EmergencyOverride:
+    type: object
+    description: |
+      One-time Owner override for Critical plans blocked by uncertain relationships. It is
+      bound to the exact Plan ID and fingerprint and only clears the explicitly listed
+      Unverified/Stale relationships.
+    required: [plan_id, plan_fingerprint, reason, cleared_relationship_ids, approved_at, approved_by]
+    properties:
+      plan_id:
+        $ref: './common.yaml#/schemas/PlanId'
+      plan_fingerprint:
+        type: string
+        maxLength: 128
+      reason:
+        type: string
+        minLength: 8
+        maxLength: 1024
+      cleared_relationship_ids:
+        type: array
+        minItems: 1
+        maxItems: 500
+        items:
+          type: string
+          format: uuid
+      approved_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      approved_by:
+        $ref: './common.yaml#/schemas/Principal'
+
+  ApprovalDecision:
+    type: object
+    description: Approval or rejection decision submitted by an authorized principal.
+    required: [decision, step_up_method]
+    additionalProperties: false
+    properties:
+      decision:
+        type: string
+        enum: [approve, reject]
+      step_up_method:
+        $ref: '#/schemas/StepUpMethod'
+      reason:
+        type: string
+        maxLength: 512
+      expected_fingerprint:
+        type: string
+        maxLength: 128
+        description: Client's view of the fingerprint; a mismatch fails with plan_fingerprint_mismatch.
+
+  AuditOutcome:
+    type: string
+    description: Stable audit outcome. Never a free-form sentence and never localized.
+    enum: [success, failure, denied, unknown]
+    x-fleetops-extensible: true
+
+  AuditActor:
+    type: object
+    description: |
+      Actor recorded in audit. Agent actions are attributed to the Agent identity and its
+      owning user so that a permission ceiling breach is always visible.
+    required: [principal, principal_kind]
+    properties:
+      principal:
+        $ref: './common.yaml#/schemas/Principal'
+      principal_kind:
+        $ref: './common.yaml#/schemas/PrincipalKind'
+      owning_user_id:
+        $ref: './common.yaml#/schemas/UserId'
+        description: Owning user for an Agent principal. Their ceiling always applies.
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      credential_fingerprint:
+        type: string
+        maxLength: 128
+        description: Fingerprint of the credential used, never the credential itself.
+
+  AuditEvent:
+    type: object
+    description: |
+      Append-only audit event. Events are never updated or deleted before retention
+      expiry. Sensitive values are removed by redaction before the event is persisted, so
+      a redacted field is recorded as redacted rather than silently dropped.
+
+      `recorded_at` and `integrity` are mandatory: an event without collection time cannot
+      be ordered against a late batch, and an event without chain linkage cannot be verified
+      as evidence. A reader must be able to reject an unlinked record, so neither field may
+      be omitted.
+    required: [id, sequence, occurred_at, recorded_at, action, outcome, actor, sensitivity, redaction, integrity]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/AuditEventId'
+      sequence:
+        type: integer
+        minimum: 1
+        description: Monotonic per-instance sequence used to detect gaps in the hash chain.
+      occurred_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      recorded_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+        description: Control Plane collection time. Differs from occurred_at when data arrives late.
+      action:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$'
+        description: Stable dotted action identifier such as `auth.session.created`.
+      outcome:
+        $ref: '#/schemas/AuditOutcome'
+      actor:
+        $ref: '#/schemas/AuditActor'
+      target:
+        type: array
+        maxItems: 100
+        description: Resources addressed by this action.
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      plan_id:
+        $ref: './common.yaml#/schemas/PlanId'
+      export_id:
+        $ref: './common.yaml#/schemas/ExportId'
+      request_id:
+        $ref: './common.yaml#/schemas/RequestId'
+        description: Correlates the audit event with the originating request.
+      transport:
+        type: string
+        description: Interface that produced the event. Business rules are identical for all of them.
+        enum: [web, rest, cli, mcp, agent, scheduler, internal]
+      source_ip:
+        type: string
+        maxLength: 64
+        x-fleetops-sensitivity: sensitive
+      user_agent:
+        type: string
+        maxLength: 256
+        x-fleetops-sensitivity: sensitive
+      sensitivity:
+        $ref: './common.yaml#/schemas/Sensitivity'
+      redaction:
+        $ref: '#/schemas/RedactionRecord'
+      detail:
+        type: object
+        description: |
+          Structured, language-neutral detail. Must not contain credentials, session
+          tokens, private keys or raw environment secret values; those are redacted
+          before persistence and recorded in `redaction`.
+        additionalProperties: true
+      integrity:
+        $ref: '#/schemas/AuditIntegrity'
+
+  RedactionRule:
+    type: string
+    description: |
+      Stable redaction rule identifiers applied before persistence. Known credentials are
+      always redacted; the listed rules describe which detector matched.
+    enum:
+      - credential_key_name
+      - bearer_token
+      - basic_auth
+      - private_key_block
+      - cookie_header
+      - connection_string
+      - env_secret_value
+      - session_token
+      - api_key_pattern
+      - secret_value_field
+    x-fleetops-extensible: true
+
+  RedactionRecord:
+    type: object
+    description: |
+      Redaction record attached to persisted audit, event and evidence metadata. It proves
+      that filtering happened instead of relying on the writer to remember.
+    required: [profile, rules_applied, redacted_field_count]
+    properties:
+      profile:
+        $ref: './common.yaml#/schemas/RedactionProfile'
+      rules_applied:
+        type: array
+        maxItems: 32
+        items:
+          $ref: '#/schemas/RedactionRule'
+      redacted_fields:
+        type: array
+        maxItems: 64
+        description: Field paths that were replaced. Only paths, never the removed values.
+        items:
+          type: string
+          maxLength: 128
+      redacted_field_count:
+        type: integer
+        minimum: 0
+
+  AuditIntegrity:
+    type: object
+    description: |
+      Hash-chain linkage owned by #33. Event content plus prev_hash produces hash; signed
+      checkpoints anchor the chain externally.
+    required: [prev_hash, hash]
+    properties:
+      prev_hash:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_-]+$'
+        description: Hash of the previous event, or the documented genesis value.
+      hash:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_-]+$'
+      checkpoint_id:
+        type: string
+        format: uuid
+        description: Signed checkpoint covering this event, when one exists.

@@ -15,7 +15,8 @@
     "format:check": "prettier --check .",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.tools.json",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "test:contracts": "vitest run src/api"
   },
   "dependencies": {
     "react": "19.3.1",
