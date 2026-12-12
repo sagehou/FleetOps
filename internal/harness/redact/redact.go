@@ -1,0 +1,125 @@
+// Package redact removes credential material from harness logs, reports and
+// artifacts.
+//
+// Every byte the harness captures is untrusted: component logs, mock service
+// responses and failure messages can all contain tokens the topology issued.
+// Redaction happens on the way to disk, so an artifact never contains a
+// registered secret or a credential-shaped substring.
+package redact
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Placeholder replaces every redacted value.
+const Placeholder = "[REDACTED]"
+
+// minSecretLength is the shortest registered secret that is replaced. Shorter
+// values would rewrite ordinary words and make logs unreadable.
+const minSecretLength = 8
+
+// Redactor replaces registered secrets and credential-shaped substrings.
+//
+// Registration happens while the topology starts; String and Bytes are safe for
+// concurrent use afterwards.
+type Redactor struct {
+	mu      sync.Mutex
+	secrets []string
+}
+
+// New returns a Redactor with no registered secrets.
+func New() *Redactor {
+	return &Redactor{}
+}
+
+// Register remembers a literal secret such as a mock-issued token. Values
+// shorter than minSecretLength are ignored.
+func (r *Redactor) Register(secret string) {
+	secret = strings.TrimSpace(secret)
+	if len(secret) < minSecretLength {
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.secrets = append(r.secrets, secret)
+	// Longest first, so a secret that contains another one is replaced whole.
+	sort.Slice(r.secrets, func(i, j int) bool {
+		return len(r.secrets[i]) > len(r.secrets[j])
+	})
+}
+
+// Secrets reports how many secrets are registered.
+func (r *Redactor) Secrets() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return len(r.secrets)
+}
+
+// String redacts a single string.
+func (r *Redactor) String(s string) string {
+	if s == "" {
+		return s
+	}
+
+	r.mu.Lock()
+	secrets := append([]string(nil), r.secrets...)
+	r.mu.Unlock()
+
+	for _, secret := range secrets {
+		s = strings.ReplaceAll(s, secret, Placeholder)
+	}
+	for _, pattern := range patterns {
+		s = pattern.re.ReplaceAllString(s, pattern.replace)
+	}
+
+	return s
+}
+
+// Bytes redacts a byte slice.
+func (r *Redactor) Bytes(b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+
+	return []byte(r.String(string(b)))
+}
+
+// patterns covers credential shapes that appear before a value is registered,
+// for example a token echoed by a third-party error message.
+var patterns = []struct {
+	re      *regexp.Regexp
+	replace string
+}{
+	{
+		re:      regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`),
+		replace: Placeholder,
+	},
+	{
+		re:      regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*)(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+`),
+		replace: "${1}" + Placeholder,
+	},
+	{
+		// Keyword-value pairs: `"access_token":"..."`, `client_secret=...` and
+		// similar shapes emitted by mock services and error messages.
+		re:      regexp.MustCompile(`(?i)(["']?(?:password|passwd|client_secret|access_token|refresh_token|id_token|api_key|apikey)["']?\s*[:=]\s*["']?)[^"'\s,;}]+`),
+		replace: "${1}" + Placeholder,
+	},
+	{
+		re:      regexp.MustCompile(`([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@`),
+		replace: "${1}" + Placeholder + "@",
+	},
+	{
+		re:      regexp.MustCompile(`(?i)\b(cookie|set-cookie)\s*:\s*[^\r\n]+`),
+		replace: "${1}: " + Placeholder,
+	},
+	{
+		re:      regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}`),
+		replace: "${1}" + Placeholder,
+	},
+}

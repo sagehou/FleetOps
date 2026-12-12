@@ -132,7 +132,7 @@ jobs:
 
       - name: Verify host binaries run
         run: |
-          for b in bin/fleetops-*; do
+          for b in bin/fleetops*; do
             echo "running $b"
             "$b" -version
           done
@@ -542,9 +542,11 @@ jobs:
           failures = []
 
           for arch, machine in EXPECTED.items():
-              binaries = sorted(pathlib.Path("dist/linux-" + arch).glob("fleetops-*"))
-              if len(binaries) != 2:
-                  failures.append(f"linux/{arch}: expected 2 binaries, found {len(binaries)}")
+              # `fleetopsctl` has no hyphen, so the glob must not assume one.
+              binaries = sorted(pathlib.Path("dist/linux-" + arch).glob("fleetops*"))
+              # One binary per cmd/ entry: controlplane, agent and the CLI.
+              if len(binaries) != 3:
+                  failures.append(f"linux/{arch}: expected 3 binaries, found {len(binaries)}")
               for path in binaries:
                   header = path.read_bytes()[:20]
                   if header[:4] != b"\x7fELF":
@@ -562,7 +564,7 @@ jobs:
 
       - name: Execute the linux/amd64 binaries natively
         run: |
-          for b in dist/linux-amd64/fleetops-*; do
+          for b in dist/linux-amd64/fleetops*; do
             echo "running $b"
             "$b" -version
           done
@@ -577,7 +579,7 @@ jobs:
           # No physical ARM device is required: each static binary runs inside an
           # emulated arm64 container.
           mkdir -p dist/arm64-runs
-          for b in dist/linux-arm64/fleetops-*; do
+          for b in dist/linux-arm64/fleetops*; do
             name=$(basename "$b")
             echo "running $name under emulated arm64"
             docker run --rm --platform linux/arm64 \
@@ -590,7 +592,7 @@ jobs:
       - name: Record artifact checksums
         run: |
           cd dist
-          find linux-amd64 linux-arm64 -type f -name 'fleetops-*' -print0 \
+          find linux-amd64 linux-arm64 -type f -name 'fleetops*' -print0 \
             | sort -z \
             | xargs -0 sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -605,6 +607,61 @@ jobs:
             dist/arm64-runs/
             dist/SHA256SUMS.txt
           if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Integration harness: the disposable topology, mock services, fault injection
+  # and threat-model regression owned by Issue #53.
+  # ---------------------------------------------------------------------------
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Build the binaries the topology starts
+        run: make go-build
+
+      - name: Harness unit tests
+        run: make harness-verify
+
+      - name: Integration harness
+        env:
+          # Artifacts go to the runner's temporary directory, never the checkout.
+          FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+        run: make integration
+
+      - name: Summarize the harness result
+        if: always()
+        env:
+          FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+        run: |
+          summary="${FLEETOPS_HARNESS_ARTIFACTS}/report.md"
+          if [ -f "$summary" ]; then
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No harness report was produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload harness artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-harness
+          path: ${{ runner.temp }}/harness-artifacts
+          if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
@@ -660,12 +717,21 @@ jobs:
         run: make secret-scan
 
       - name: Secret scan (git history)
+        env:
+          # Scan the history of the commit under test, not every ref in the
+          # repository. `gitleaks git` defaults to every ref, so on a shared
+          # repository one in-progress branch would fail every other pull
+          # request for a finding that is not part of it. HEAD still covers the
+          # whole branch history plus `main`, which is exactly what this check
+          # is asserting.
+          GITLEAKS_LOG_OPTS: HEAD
         run: |
           gitleaks git . \
             --config .gitleaks.toml \
             --redact \
             --no-banner \
             --exit-code 1 \
+            --log-opts "$GITLEAKS_LOG_OPTS" \
             --report-format sarif \
             --report-path "$RUNNER_TEMP/gitleaks-history.sarif"
 
@@ -788,6 +854,130 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # CLI integration (Issue #13).
+  #
+  # What this job actually does today: runs the CLI tests with `-race` and coverage, builds both
+  # binaries, and asserts the observable CLI contract on the real executable — the shared version
+  # document, the transport exit code for an unreachable endpoint, locale-aware help, and JSON that
+  # is byte-identical across locales.
+  #
+  # What it does NOT do yet: start the Control Plane on a port and run read-only queries against
+  # it. `cmd/fleetops-controlplane` has no HTTP listener until #4/#8 land; the read-only queries are
+  # covered by the in-process server in `internal/cli/command/integration_test.go`. When the
+  # listener exists, the "Drive the real binaries" step below points at it and the assertions stay
+  # the same.
+  # ---------------------------------------------------------------------------
+  cli-integration:
+    name: cli-integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: CLI package tests with race detector and coverage
+        run: |
+          set -o pipefail
+          mkdir -p dist/cli
+          go test -race -covermode=atomic -coverprofile=dist/cli/coverage.out ./internal/cli/... \
+            -v 2>&1 | tee dist/cli/cli-test.log
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          if [ -s dist/cli/coverage.out ]; then
+            {
+              echo '### CLI coverage'
+              echo '```text'
+              go tool cover -func=dist/cli/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build the CLI and the Control Plane
+        run: |
+          mkdir -p bin
+          go build -trimpath -o bin/fleetopsctl ./cmd/fleetopsctl
+          go build -trimpath -o bin/fleetops-controlplane ./cmd/fleetops-controlplane
+
+      - name: Drive the real binaries
+        run: |
+          set -euo pipefail
+          # No Control Plane listener exists yet (#4/#8 add it), so this step asserts what the
+          # binaries can actually be asked today: that both report the shared build document and
+          # that the CLI fails cleanly and predictably when the endpoint cannot serve a request,
+          # instead of crashing or inventing a result.
+          ./bin/fleetops-controlplane -version > dist/cli/controlplane-version.json
+          ./bin/fleetopsctl -version > dist/cli/cli-version.json
+          python3 - <<'PY'
+          import json, pathlib
+          for name in ("controlplane", "cli"):
+              doc = json.loads(pathlib.Path(f"dist/cli/{name}-version.json").read_text())
+              assert doc["goos"] and doc["goarch"], doc
+          print("version documents are valid JSON")
+          PY
+
+          # A refused connection must map to the transport exit code (10), not to a crash.
+          set +e
+          ./bin/fleetopsctl --server http://127.0.0.1:1 --output json health > dist/cli/unreachable.json
+          status=$?
+          set -e
+          test "$status" -eq 10 || { echo "expected exit 10, got $status"; cat dist/cli/unreachable.json; exit 1; }
+          python3 - <<'PY'
+          import json, pathlib
+          doc = json.loads(pathlib.Path("dist/cli/unreachable.json").read_text())
+          assert doc["error"]["transport"] is True, doc
+          assert doc["error"]["code"] == "dependency_unavailable", doc
+          assert doc["exit_code"] == 10, doc
+          print("transport failure maps to the documented exit code")
+          PY
+
+      - name: Human output honours both locales
+        run: |
+          set -euo pipefail
+          ./bin/fleetopsctl --help > dist/cli/help-en.txt
+          LANG=zh_CN.UTF-8 ./bin/fleetopsctl --help > dist/cli/help-zh.txt
+          grep -q 'Commands' dist/cli/help-en.txt
+          grep -q '命令' dist/cli/help-zh.txt
+          # Usage lines are never localized, in either language.
+          for text in dist/cli/help-en.txt dist/cli/help-zh.txt; do
+            grep -q 'collection-policy get <nodeId>' "$text"
+            grep -q 'node metrics <nodeId>' "$text"
+          done
+
+      - name: JSON output is identical in both locales
+        run: |
+          set -euo pipefail
+          # `status` deliberately reports the resolved locale, so the machine-help document is
+          # used here: it is the shape a script parses and it must not vary by language.
+          ./bin/fleetopsctl --help --output json > dist/cli/help-machine-en.json
+          LANG=zh_CN.UTF-8 ./bin/fleetopsctl --help --output json > dist/cli/help-machine-zh.json
+          diff -u dist/cli/help-machine-en.json dist/cli/help-machine-zh.json
+          # A contract payload must also be identical. The mock-server tests cover that, and this
+          # asserts the document is valid JSON rather than localized prose.
+          python3 -c 'import json,sys; json.load(open(sys.argv[1]))' dist/cli/help-machine-en.json
+          echo "JSON output is locale-independent"
+
+      - name: Upload CLI diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-reports
+          path: dist/cli/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Aggregate gate. This is the check branch protection must require.
   # ---------------------------------------------------------------------------
   ci-required:
@@ -801,10 +991,12 @@ jobs:
       - telemetry
       - web
       - cross-build
+      - integration
       - security
       - workflow-lint
       - contracts
       - i18n
+      - cli-integration
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -814,10 +1006,16 @@ jobs:
         telemetry=${{ needs.telemetry.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
+        integration=${{ needs.integration.result }}
         security=${{ needs.security.result }}
         workflow-lint=${{ needs.workflow-lint.result }}
         contracts=${{ needs.contracts.result }}
         i18n=${{ needs.i18n.result }}
+        cli-integration=${{ needs.cli-integration.result }}
+      # The declared dependency set, so the gate can prove that every dependency
+      # it waits on is actually reported. Adding a job to `needs` without adding
+      # it to RESULTS is caught here instead of silently weakening the gate.
+      DECLARED_NEEDS: ${{ toJSON(needs) }}
     steps:
       - name: Verify every required job succeeded
         run: |
@@ -850,8 +1048,12 @@ jobs:
             fi
           done
 
-          if [ "$count" -ne 9 ]; then
-            echo "::error title=Required check results missing::expected 9 job results, got ${count}"
+          # Compare the reported results against the declared needs. A hardcoded
+          # expected count silently rots the moment another job joins the gate;
+          # deriving it from `needs` keeps the two definitions in sync.
+          expected=$(printf '%s' "$DECLARED_NEEDS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          if [ "$count" -ne "$expected" ]; then
+            echo "::error title=Required check results missing::reported ${count} results for ${expected} declared needs"
             failed=1
           fi
 

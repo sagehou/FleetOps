@@ -81,7 +81,10 @@ This repository is the clean implementation repository. The previous repository 
 ```
 cmd/fleetops-controlplane/   Control Plane entrypoint (Go)
 cmd/fleetops-agent/          Linux Agent entrypoint (Go)
+cmd/fleetopsctl/             fleetopsctl CLI entrypoint (Go)
+internal/cli/                CLI: API client, credentials, locale, output, commands
 internal/                    Shared and module packages (Go modular monolith)
+internal/harness/            Integration harness, mocks, fault injection and fixtures (#53)
 internal/app/                Application services: the only business-rule layer
 internal/domain/             Domain model, invariants and generated contract vocabulary
 api/openapi/                 Canonical OpenAPI 3.1 contract (owned by Issue #3)
@@ -90,12 +93,13 @@ tools/contract-gen/          Deterministic contract generator
 web/                         React + TypeScript Web Console workspace
 web/src/api/                 Generated API client types and locale negotiation
 docs/                        Normative specifications and ADR index
+docs/INTEGRATION-HARNESS.md  Integration harness contract (#53)
 .github/workflows/ci.yml     Required checks (the only merge gate)
 .github/pull_request_template.md
 Makefile                     Unified task entry point
 ```
 
-Later Issues add modules under `internal/`, the Agent runtime under `internal/agent` and Web features under `web/src/**`. The shared contract under `api/openapi/` and `internal/app/` is owned by Issue #3: adapters call application services, and DTOs come from the generated types rather than being redeclared. Read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value or a lifecycle transition.
+Later Issues add modules under `internal/`, the Agent runtime under `internal/agent` and Web features under `web/src/**`. The CLI is documented in [docs/CLI.md](docs/CLI.md): commands, exit codes, credential handling and the `node metrics` contract gap. The shared contract under `api/openapi/` and `internal/app/` is owned by Issue #3: adapters call application services, and DTOs come from the generated types rather than being redeclared. Read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value or a lifecycle transition.
 
 ## Local development setup
 
