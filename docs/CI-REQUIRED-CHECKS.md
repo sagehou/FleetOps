@@ -15,6 +15,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `workflow-lint` | actionlint over `.github/workflows/**` | a workflow has a syntax, expression or shell error |
 | `contracts` | OpenAPI 3.1 lint, reproducible bundle, generated Go/TypeScript/JSON drift, Go contract tests with `-race`, TypeScript contract tests, isolated type-check of the generated client | the document is invalid, a committed generated artefact is stale, or any contract test or type check fails |
 | `i18n` | locale catalog schema validation (tags, metadata, plural categories), key and placeholder parity across locales, unused/missing/dynamic keys, inline user-visible text, i18n unit and component tests | a catalog is incomplete or inconsistent, a key is unused without an exemption, a component hard-codes user-visible text, or an i18n test fails |
+| `cli-integration` | `internal/cli/**` tests with `-race` and coverage, CLI and Control Plane build, version documents, transport-failure exit code, zh-CN/en-US help rendering, byte-identical JSON across locales | a CLI test fails, the CLI cannot be built, an exit code or JSON document is wrong, or human output stops matching the resolved locale |
 | `ci-required` | aggregate gate | any check above is not `success` |
 
 `ci-required` is the only check that needs to be required. It runs with `if: always()` and expands its `needs` results, so a skipped, cancelled or missing dependency produces a failure rather than a silently absent check.

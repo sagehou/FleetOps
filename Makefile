@@ -25,7 +25,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 GO_PACKAGES := ./...
-GO_BINARIES := fleetops-controlplane fleetops-agent
+GO_BINARIES := fleetops-controlplane fleetops-agent fleetopsctl
 TARGET_OS := linux
 TARGET_ARCHES := amd64 arm64
 
