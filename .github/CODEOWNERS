@@ -1,0 +1,22 @@
+# FleetOps CODEOWNERS
+#
+# Ownership mirrors docs/PARALLEL-WORK.md "Logical file ownership". The entries
+# are review routing hints: branch protection and the required `ci-required`
+# check remain the merge authority.
+#
+# The engineering/CI baseline (#2) owns workflows, root build files, lint
+# configuration and the PR template so no feature branch can silently change the
+# checks that gate it.
+/.github/                    @sagehou
+/Makefile                    @sagehou
+/.golangci.yml               @sagehou
+/.gitleaks.toml              @sagehou
+/go.mod                      @sagehou
+/go.sum                      @sagehou
+/.editorconfig               @sagehou
+/.gitignore                  @sagehou
+/web/package.json            @sagehou
+/web/package-lock.json       @sagehou
+/web/eslint.config.js        @sagehou
+/web/tsconfig*.json          @sagehou
+/web/vite.config.ts          @sagehou

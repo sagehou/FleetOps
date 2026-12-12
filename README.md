@@ -54,7 +54,63 @@ Use GitHub-hosted runners, Linux containers, QEMU where needed, fake executables
 
 This repository is the clean implementation repository. The previous repository was renamed to `fleetops-old` and is retained as a historical reference. This repository starts with a fresh canonical issue sequence and normative documents. Issue #7 is a closed duplicate from the interrupted migration; do not assign it. Open task titles use matching [NNN] prefixes. Do not copy old repository issue numbers into new dependencies.
 
+## Repository layout
+
+```
+cmd/fleetops-controlplane/   Control Plane entrypoint (Go)
+cmd/fleetops-agent/          Linux Agent entrypoint (Go)
+internal/                    Shared and module packages (Go modular monolith)
+web/                         React + TypeScript Web Console workspace
+docs/                        Normative specifications and ADR index
+.github/workflows/ci.yml     Required checks (the only merge gate)
+.github/pull_request_template.md
+Makefile                     Unified task entry point
+```
+
+Later Issues add modules under `internal/`, the Agent runtime under `internal/agent`, Web features under `web/src/**`, and contracts owned by Issue #3. The skeleton deliberately contains no product logic.
+
+## Local development setup
+
+A fresh clone needs only the toolchains the repository pins. No other packages, services, containers or credentials are required.
+
+| Tool | Version | Source of truth |
+|---|---|---|
+| Go | 1.27.5 | `go.mod` |
+| Node.js | 24.24.0 (LTS) | `.github/workflows/ci.yml` (`NODE_VERSION`) |
+| golangci-lint | v2.16.0 | `.github/workflows/ci.yml` (`GOLANGCI_LINT_VERSION`) |
+| gitleaks | 8.30.1 | `.github/workflows/ci.yml` (`GITLEAKS_VERSION`) |
+| govulncheck | v1.11.0 | `.github/workflows/ci.yml` (`GOVULNCHECK_VERSION`) |
+
+`make` orchestrates every task; `make help` lists the targets.
+
+```sh
+git clone https://github.com/sagehou/FleetOps.git
+cd FleetOps
+
+# Go: no external module dependencies yet, nothing to download
+go version                 # must report go1.27.5
+make go-verify             # go.mod tidy, gofmt, vet, golangci-lint, race tests
+
+# Web: dependencies come from the committed lockfile
+make web-install           # npm ci in web/
+make web-verify            # eslint, prettier, typecheck, vitest coverage, build
+
+# Cross-architecture build (no physical ARM device needed)
+make cross-build           # dist/linux-amd64 + dist/linux-arm64
+```
+
+Optional convenience targets for the full local run:
+
+```sh
+make ci                    # every check the pull request workflow runs
+make clean                 # remove bin/, dist/, web/dist/ and web/coverage/
+```
+
+Local runs are a convenience only. **Acceptance of any Issue requires the GitHub Actions run**, linked in the pull request. See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch, commit and pull request protocol, and [docs/CI-REQUIRED-CHECKS.md](docs/CI-REQUIRED-CHECKS.md) for the required checks and the repository ruleset they must be pinned to.
+
+Nothing in this repository may require a real VPS, physical ARM hardware, production credentials, manual deployment or an environment maintained by hand in order to merge.
 
 ## Languages
 
 FleetOps is internationalized from the foundation. The first release supports Simplified Chinese (`zh-CN`) and English (`en-US`), detects the browser language on first visit, allows a saved per-user language preference, and keeps timezone settings separate. All required locale validation runs in GitHub Actions. See [Issue #57](https://github.com/sagehou/FleetOps/issues/57) and [Project Baseline](docs/PROJECT-BASELINE.md).
+

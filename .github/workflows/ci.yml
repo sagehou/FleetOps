@@ -1,0 +1,475 @@
+# FleetOps required CI gate.
+#
+# Every required compile, lint, test, cross-build and security check for the
+# repository runs here, on GitHub-hosted runners, through the Makefile targets so
+# a local `make ci` and this workflow execute the same commands. Local runs are
+# convenience only: a check is not "done" until it is green in Actions.
+#
+# Issue #2 constraints honoured here:
+#   * No path filters. A required check must never be skipped, so every job runs
+#     on every pull request and on every push to main.
+#   * Stable check names. Job ids never embed a branch name, matrix value or
+#     timestamp, so branch protection can require them permanently.
+#   * `ci-required` is the single aggregate gate. It runs with `if: always()` and
+#     fails unless every upstream job succeeded, so a skipped, cancelled or
+#     failed dependency can never be read as a pass.
+#   * No production secrets. Pull request runs need nothing beyond the read-only
+#     GITHUB_TOKEN.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  # Manual re-runs are supplementary convenience. Automatic PR/push triggers are
+  # the contract and are never replaced by a manual dispatch.
+  workflow_dispatch:
+
+# Least privilege: read-only repository access for every job.
+permissions:
+  contents: read
+
+# Superseded pull request runs are cancelled so stale commits stop consuming
+# runners. Only a newer run for the same ref cancels an older one, so the checks
+# for the current commit are never cancelled by their own workflow. Push runs to
+# main are never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Deterministic, non-interactive Go behaviour in CI.
+  GOFLAGS: -buildvcs=false
+  GOTOOLCHAIN: local
+  # Pinned tool versions used by required checks.
+  GOLANGCI_LINT_VERSION: v2.16.0
+  GOVULNCHECK_VERSION: v1.11.0
+  GITLEAKS_VERSION: 8.30.1
+  ACTIONLINT_VERSION: 1.7.12
+  NODE_VERSION: 24.24.0
+  ARTIFACT_RETENTION_DAYS: 14
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Go: module tidiness, gofmt, vet, lint, unit tests and race tests.
+  # ---------------------------------------------------------------------------
+  go:
+    name: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # go.mod pins the supported toolchain; setup-go resolves that patch.
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record toolchain and build metadata
+        run: |
+          mkdir -p dist/go
+          {
+            echo "go=$(go version)"
+            echo "module=$(go list -m)"
+            echo "commit=${GITHUB_SHA}"
+            echo "ref=${GITHUB_REF}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/go/build-metadata.txt
+
+      - name: Check go.mod is tidy
+        run: make go-tidy-check
+
+      - name: gofmt
+        run: make go-format
+
+      - name: go vet
+        run: make go-vet
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          # Fail on every issue; there is no legacy backlog to grandfather.
+          only-new-issues: false
+          verify: true
+          args: --config=.golangci.yml ./...
+
+      - name: Unit tests with race detector and coverage
+        run: make go-test
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          if [ -s dist/go/coverage.out ]; then
+            {
+              echo '### Go coverage'
+              echo '```text'
+              go tool cover -func=dist/go/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build host binaries
+        run: make go-build
+
+      - name: Verify host binaries run
+        run: |
+          for b in bin/fleetops-*; do
+            echo "running $b"
+            "$b" -version
+          done
+
+      - name: Upload Go reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-reports
+          path: |
+            dist/go/
+            bin/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Web: ESLint, Prettier, typecheck, unit tests and production build.
+  # ---------------------------------------------------------------------------
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies from the lockfile
+        run: make web-install
+
+      - name: ESLint
+        run: make web-lint
+
+      - name: Prettier
+        run: make web-format-check
+
+      - name: Typecheck
+        run: make web-typecheck
+
+      - name: Unit tests with coverage
+        run: make web-test
+
+      - name: Production build
+        run: make web-build
+
+      - name: Coverage summary
+        if: always()
+        working-directory: web
+        run: |
+          if [ -s coverage/coverage-summary.json ]; then
+            {
+              echo '### Web coverage'
+              echo '| metric | percent |'
+              echo '| --- | --- |'
+              # Quoted heredoc: the script is JavaScript, not shell, so nothing
+              # inside it may be expanded by the shell.
+              node <<'JS'
+          const total = require('./coverage/coverage-summary.json').total;
+          for (const key of ['statements', 'branches', 'functions', 'lines']) {
+            console.log(`| ${key} | ${total[key].pct}% |`);
+          }
+          JS
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Web reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-reports
+          path: |
+            web/coverage/
+            web/dist/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Cross-build: linux/amd64 and linux/arm64, plus real execution of both.
+  # ---------------------------------------------------------------------------
+  cross-build:
+    name: cross-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Cross-build linux/amd64 and linux/arm64
+        run: make cross-build
+
+      - name: Verify the ELF architecture of every artifact
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import struct
+          import sys
+
+          # e_machine values from the ELF specification.
+          EXPECTED = {"amd64": 62, "arm64": 183}
+          failures = []
+
+          for arch, machine in EXPECTED.items():
+              binaries = sorted(pathlib.Path("dist/linux-" + arch).glob("fleetops-*"))
+              if len(binaries) != 2:
+                  failures.append(f"linux/{arch}: expected 2 binaries, found {len(binaries)}")
+              for path in binaries:
+                  header = path.read_bytes()[:20]
+                  if header[:4] != b"\x7fELF":
+                      failures.append(f"{path}: not an ELF binary")
+                      continue
+                  got = struct.unpack("<H", header[18:20])[0]
+                  if got != machine:
+                      failures.append(f"{path}: e_machine={got}, want {machine} (linux/{arch})")
+                  print(f"{path}: e_machine={got} (linux/{arch}) OK")
+
+          if failures:
+              print("\n".join(failures), file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Execute the linux/amd64 binaries natively
+        run: |
+          for b in dist/linux-amd64/fleetops-*; do
+            echo "running $b"
+            "$b" -version
+          done
+
+      - name: Register QEMU for foreign architectures
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Execute the linux/arm64 binaries under QEMU
+        run: |
+          # No physical ARM device is required: each static binary runs inside an
+          # emulated arm64 container.
+          mkdir -p dist/arm64-runs
+          for b in dist/linux-arm64/fleetops-*; do
+            name=$(basename "$b")
+            echo "running $name under emulated arm64"
+            docker run --rm --platform linux/arm64 \
+              --mount "type=bind,src=$PWD/dist/linux-arm64,dst=/mnt,readonly" \
+              alpine:3.25.0 "/mnt/$name" -version \
+              | tee "dist/arm64-runs/$name.json"
+            grep -q '"goarch":"arm64"' "dist/arm64-runs/$name.json"
+          done
+
+      - name: Record artifact checksums
+        run: |
+          cd dist
+          find linux-amd64 linux-arm64 -type f -name 'fleetops-*' -print0 \
+            | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload cross-build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cross-build-linux-amd64-arm64
+          path: |
+            dist/linux-amd64/
+            dist/linux-arm64/
+            dist/arm64-runs/
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Security: secret scanning and dependency auditing.
+  # ---------------------------------------------------------------------------
+  security:
+    name: security
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history so the secret scan covers every commit, not only HEAD.
+          fetch-depth: 0
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Verify module checksums
+        run: go mod verify
+
+      - name: Install gitleaks
+        run: |
+          set -euo pipefail
+          version="${GITLEAKS_VERSION}"
+          archive="gitleaks_${version}_linux_x64.tar.gz"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${version}"
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" "$base/$archive"
+          curl -sSfL -o "$RUNNER_TEMP/checksums.txt" "$base/gitleaks_${version}_checksums.txt"
+          # Verify against the checksum published in the same release; fail closed.
+          ( cd "$RUNNER_TEMP" && grep " ${archive}\$" checksums.txt | sha256sum -c - )
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          chmod 0755 "$RUNNER_TEMP/gitleaks-bin/gitleaks"
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" version
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
+
+      - name: Secret scan (working tree)
+        run: make secret-scan
+
+      - name: Secret scan (git history)
+        run: |
+          gitleaks git . \
+            --config .gitleaks.toml \
+            --redact \
+            --no-banner \
+            --exit-code 1 \
+            --report-format sarif \
+            --report-path "$RUNNER_TEMP/gitleaks-history.sarif"
+
+      - name: Install govulncheck
+        run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+
+      - name: Go vulnerability check
+        run: make go-vulncheck
+
+      - name: Install Web dependencies from the lockfile
+        run: make web-install
+
+      - name: Web dependency audit
+        run: make web-audit
+
+      - name: Upload security reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-reports
+          path: ${{ runner.temp }}/gitleaks-history.sarif
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # The workflow definition itself is linted by actionlint.
+  # ---------------------------------------------------------------------------
+  workflow-lint:
+    name: workflow-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        run: |
+          docker run --rm \
+            --volume "$PWD:/repo" \
+            --workdir /repo \
+            "rhysd/actionlint:${ACTIONLINT_VERSION}" \
+            -color=false
+
+  # ---------------------------------------------------------------------------
+  # Aggregate gate. This is the check branch protection must require.
+  # ---------------------------------------------------------------------------
+  ci-required:
+    name: ci-required
+    # `always()` guarantees this gate runs even when a dependency was skipped or
+    # cancelled, so a missing required check can never be mistaken for success.
+    if: always()
+    needs:
+      - go
+      - web
+      - cross-build
+      - security
+      - workflow-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULTS: >-
+        go=${{ needs.go.result }}
+        web=${{ needs.web.result }}
+        cross-build=${{ needs.cross-build.result }}
+        security=${{ needs.security.result }}
+        workflow-lint=${{ needs.workflow-lint.result }}
+    steps:
+      - name: Verify every required job succeeded
+        run: |
+          set -euo pipefail
+          failed=0
+          count=0
+          {
+            echo '### Required checks'
+            echo '| job | result |'
+            echo '| --- | --- |'
+            for entry in $RESULTS; do
+              echo "| ${entry%%=*} | ${entry#*=} |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # A job that fails because it was skipped or cancelled is reported by
+          # needs.<job>.result; a missing entry must never pass silently.
+          for entry in $RESULTS; do
+            job=${entry%%=*}
+            result=${entry#*=}
+            if [ -z "$job" ] || [ -z "$result" ]; then
+              echo "::error title=Malformed result entry::${entry}"
+              failed=1
+              continue
+            fi
+            count=$((count + 1))
+            if [ "$result" != "success" ]; then
+              echo "::error title=Required check not successful::${job}: ${result}"
+              failed=1
+            fi
+          done
+
+          if [ "$count" -ne 5 ]; then
+            echo "::error title=Required check results missing::expected 5 job results, got ${count}"
+            failed=1
+          fi
+
+          exit "$failed"
