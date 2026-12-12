@@ -45,6 +45,13 @@ event and inventory reports; `internal/controlplane/telemetry` applies the serve
 deduplicates replays. Read [docs/TELEMETRY.md](docs/TELEMETRY.md) for the defaults, the idempotency
 keys, the liveness thresholds and what another Issue owns.
 
+## Command line
+
+`cmd/fleetopsctl` is a thin adapter over the REST contract: it consumes the generated Go types,
+never re-declares an error code and never bypasses server-side authorization. Read
+[docs/CLI.md](docs/CLI.md) for the command list, the JSON and exit-code contract, credential
+storage and the `node metrics` contract gap.
+
 ## Persistence
 
 `internal/persistence` is the storage contract and `internal/persistence/sqlitestore` is the SQLite
@@ -81,6 +88,8 @@ This repository is the clean implementation repository. The previous repository 
 ```
 cmd/fleetops-controlplane/   Control Plane entrypoint (Go)
 cmd/fleetops-agent/          Linux Agent entrypoint (Go)
+cmd/fleetopsctl/             fleetopsctl CLI entrypoint (Go)
+internal/cli/                CLI: API client, credentials, output, commands
 internal/                    Shared and module packages (Go modular monolith)
 internal/harness/            Integration harness, mocks, fault injection and fixtures (#53)
 internal/persistence/        Storage contract and SQLite implementation (#4)
@@ -93,6 +102,7 @@ tools/contract-gen/          Deterministic contract generator
 web/                         React + TypeScript Web Console workspace
 web/src/api/                 Generated API client types and locale negotiation
 docs/                        Normative specifications and ADR index
+docs/CLI.md                  fleetopsctl commands, output contract and exit codes (#13)
 docs/INTEGRATION-HARNESS.md  Integration harness contract (#53)
 .github/workflows/ci.yml     Required checks (the only merge gate)
 .github/pull_request_template.md
