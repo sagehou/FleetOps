@@ -8,7 +8,7 @@ import (
 
 // NotificationRepository stores the notification pipeline's durable state.
 //
-// Issue #15 owns this repository against schema additions it appends in migration 0004. The
+// Issue #15 owns this repository against schema additions it appends in migration 0005. The
 // repository consumes the event log rather than being called from the ingestion transaction:
 // notification work can therefore fail, slow down or be restarted without touching the
 // acknowledgement an Agent depends on.

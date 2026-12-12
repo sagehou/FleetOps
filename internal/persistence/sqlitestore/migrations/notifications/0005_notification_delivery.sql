@@ -27,7 +27,7 @@ CREATE TABLE notification_events (
 CREATE INDEX notification_events_seen_idx ON notification_events (seen_at);
 
 -- Intake scans unobserved events by receive time. The event log had no index for that ordering,
--- so migration 0004 adds one; it does not change what an event row means.
+-- so migration 0005 adds one; it does not change what an event row means.
 CREATE INDEX events_received_idx ON events (received_at, event_id);
 
 -- ---------------------------------------------------------------------------

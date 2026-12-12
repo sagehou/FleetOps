@@ -171,8 +171,9 @@ func (s *Service) SubmitHeartbeat(ctx context.Context, actor app.Actor, heartbea
 
 	// Resolve the current configuration token before the heartbeat is recorded. A failure
 	// here means the request is retried without a partial success; the reported token is
-	// never substituted for a server truth we could not read.
-	configRevision := heartbeat.ConfigRevision
+	// never substituted for a server truth we could not read. Without a source the server
+	// holds no revision, so the ack reports zero instead of echoing the Agent's claim.
+	configRevision := int64(0)
 	configChanged := false
 	if s.configRevisions != nil {
 		current, err := s.configRevisions.CurrentConfigRevision(ctx, binding.NodeID)

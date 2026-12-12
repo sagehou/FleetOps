@@ -13,8 +13,8 @@
 //	migrations/base/      0001_base_schema.sql                   (Issue #4)
 //	migrations/profile/   0002_profile_preferences.sql           (Issue #4, contract from #3)
 //	migrations/telemetry/ 0003_telemetry_ingestion.sql           (Issue #10)
-//	migrations/notifications/ 0004_notification_delivery.sql     (Issue #15)
-//	migrations/telemetry/ 0005_platform_virtualization.sql       (Issue #10)
+//	migrations/telemetry/ 0004_platform_virtualization.sql       (Issue #10)
+//	migrations/notifications/ 0005_notification_delivery.sql     (Issue #15)
 //	migrations/policy/    0006_collection_policy_sync.sql        (Issue #11)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory

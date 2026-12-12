@@ -524,7 +524,7 @@ func TestNotificationQueriesRequireInstanceScope(t *testing.T) {
 	}
 }
 
-// TestNotificationMigrationIsAdditiveAndContiguous proves migration 0004 is appended, unique and
+// TestNotificationMigrationIsAdditiveAndContiguous proves migration 0005 is appended, unique and
 // creates the pipeline's tables without changing the meaning of the event log.
 func TestNotificationMigrationIsAdditiveAndContiguous(t *testing.T) {
 	t.Parallel()
@@ -533,15 +533,15 @@ func TestNotificationMigrationIsAdditiveAndContiguous(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
-	migration, ok := set.Lookup(4)
+	migration, ok := set.Lookup(5)
 	if !ok {
-		t.Fatal("migration 0004 is not embedded")
+		t.Fatal("migration 0005 is not embedded")
 	}
-	if !strings.HasSuffix(migration.Source, "0004_notification_delivery.sql") {
-		t.Errorf("migration 0004 source = %q, want 0004_notification_delivery.sql", migration.Source)
+	if !strings.HasSuffix(migration.Source, "0005_notification_delivery.sql") {
+		t.Errorf("migration 0005 source = %q, want 0005_notification_delivery.sql", migration.Source)
 	}
-	if latest := set.Latest(); latest < 4 {
-		t.Errorf("latest migration = %d, want at least 4", latest)
+	if latest := set.Latest(); latest < 5 {
+		t.Errorf("latest migration = %d, want at least 5", latest)
 	}
 
 	store := openTestStore(t)

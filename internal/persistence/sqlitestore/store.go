@@ -247,10 +247,14 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 	if plan.CurrentVersion > 0 {
 		// A database that already holds a schema is snapshotted first. A brand-new empty file has
 		// nothing worth preserving, and refusing to migrate it would block first-run setup.
+		// The name carries nanoseconds: a preempted migration can be retried within the same
+		// second, and a second-resolution name would make that retry fail on the existing backup
+		// instead of completing the upgrade.
+		backupName := fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion,
+			s.clock.Now().UTC().Format("20060102T150405.000000000Z"))
 		snapshot, backupErr := s.Backup(ctx, persistence.BackupRequest{
-			Destination: filepath.Join(s.config.BackupDirectory,
-				fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion, s.clock.Now().UTC().Format("20060102T150405.000000000Z"))),
-			Reason: fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
+			Destination: filepath.Join(s.config.BackupDirectory, backupName),
+			Reason:      fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
 		})
 		if backupErr != nil {
 			return result, fmt.Errorf("%w: refusing to migrate without a verified backup: %w", persistence.ErrMigrationFailed, backupErr)
@@ -460,10 +464,10 @@ func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRep
 func (r *repos) Agents() persistence.AgentRepository           { return &agentRepo{r: r} }
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
 func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
+func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
 }
-func (r *repos) Policies() persistence.PolicyRepository { return &policyRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {
@@ -502,12 +506,6 @@ func mapError(err error) error {
 	if err == nil {
 		return nil
 	}
-	// Repository statements go through sqliteconn, which classifies driver errors already.
-	// Migration statements receive the raw *sql.DB writer, so a legitimate SQLITE_BUSY during
-	// concurrent migration would otherwise escape as an unclassified driver error instead of
-	// the persistence vocabulary. Classify is idempotent: it returns an already-classified
-	// error unchanged.
-	err = sqliteconn.Classify(err)
 	switch {
 	case errors.Is(err, persistence.ErrNotFound),
 		errors.Is(err, persistence.ErrConflict),
@@ -522,10 +520,8 @@ func mapError(err error) error {
 	case errors.Is(err, sqliteconn.ErrClosed):
 		return persistence.ErrClosed
 	case sqliteconn.IsBusy(err):
-		// The migration runner and Inspect call the driver directly, so a busy error can reach
-		// this point as a raw *sqlite.Error rather than the wrapped sentinel. Classifying it here
-		// is what makes a concurrent migration a reportable contention outcome (ErrBusy) instead
-		// of an unclassified migration failure.
+		// The migration runner and Inspect return driver errors directly, bypassing the
+		// sentinel wrapping, so classify a raw SQLITE_BUSY here as well.
 		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrBusy):
 		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)

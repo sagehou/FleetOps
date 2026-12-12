@@ -39,7 +39,7 @@ Deliberately **not** delivered:
 | Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
 | Adaptive sampling tiers, aggregation and Median/MAD detection | #32 |
 | Long-term retention and pruning of metric history | #28 |
-| Notification delivery for critical events | #15 |
+| Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
 
 ## Defaults
@@ -176,7 +176,7 @@ client input into a server-held fact.
 `PlatformInfo.virtualization` is an additive contract field (optional, unbounded value set).
 The Agent fills it from the procfs hypervisor detection: the CPU `hypervisor` flag plus the
 DMI product name, for example `kvm`. A host without a hypervisor reports the literal `none`.
-The Control Plane stores it in `nodes.platform_virtualization` (migration `0005`) and the node
+The Control Plane stores it in `nodes.platform_virtualization` (migration `0004`) and the node
 hydrator returns it as `domain.PlatformInfo.Virtualization`, so inventory, persistence and
 the node API expose the same reported value.
 
