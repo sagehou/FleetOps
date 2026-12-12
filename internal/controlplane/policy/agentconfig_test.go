@@ -18,9 +18,9 @@ func TestAgentConfigSnapshotAndConditionalETag(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	node := seedNode(t, store, testNodeID, nil)
-	seedActiveAgent(t, store, testUserID, node.ID, testAgentID)
+	seedActiveAgent(t, store, node.ID)
 	service := newPolicyService(t, store, nil)
 	global := createPolicy(t, service, adminActor(), policyInput("idem-global-01", "global",
 		contract.CollectionPolicyScopeGlobal, nil, 60))
@@ -99,9 +99,9 @@ func TestAgentConfigHonoursNodePolicy(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	node := seedNode(t, store, testNodeID, nil)
-	seedActiveAgent(t, store, testUserID, node.ID, testAgentID)
+	seedActiveAgent(t, store, node.ID)
 	service := newPolicyService(t, store, nil)
 	createPolicy(t, service, adminActor(), policyInput("idem-global-01", "global",
 		contract.CollectionPolicyScopeGlobal, nil, 60))
@@ -124,9 +124,9 @@ func TestAgentConfigAuthorizationIsDenyByDefault(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	node := seedNode(t, store, testNodeID, nil)
-	seedActiveAgent(t, store, testUserID, node.ID, testAgentID)
+	seedActiveAgent(t, store, node.ID)
 	service := newPolicyService(t, store, nil)
 	createPolicy(t, service, adminActor(), policyInput("idem-global-01", "global",
 		contract.CollectionPolicyScopeGlobal, nil, 60))
@@ -167,9 +167,9 @@ func TestAgentConfigWithoutPolicy(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	node := seedNode(t, store, testNodeID, nil)
-	seedActiveAgent(t, store, testUserID, node.ID, testAgentID)
+	seedActiveAgent(t, store, node.ID)
 	service := newPolicyService(t, store, nil)
 
 	if _, _, err := service.GetAgentConfig(ctx, agentActor(), ""); !errors.Is(err, policy.ErrNoPolicy) {
@@ -183,9 +183,9 @@ func TestAgentConfigETagNormalization(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	node := seedNode(t, store, testNodeID, nil)
-	seedActiveAgent(t, store, testUserID, node.ID, testAgentID)
+	seedActiveAgent(t, store, node.ID)
 	service := newPolicyService(t, store, nil)
 	createPolicy(t, service, adminActor(), policyInput("idem-global-01", "global",
 		contract.CollectionPolicyScopeGlobal, nil, 60))

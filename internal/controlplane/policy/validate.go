@@ -221,17 +221,17 @@ func validateAnomaly(anomaly domain.AnomalyPolicy) error {
 }
 
 // checkRange rejects an integer outside its declared range.
-func checkRange(field string, value, min, max int64) error {
-	if value < min || value > max {
-		return fmt.Errorf("%w: %s %d is outside [%d, %d]", ErrInvalidPolicy, field, value, min, max)
+func checkRange(field string, value, low, high int64) error {
+	if value < low || value > high {
+		return fmt.Errorf("%w: %s %d is outside [%d, %d]", ErrInvalidPolicy, field, value, low, high)
 	}
 	return nil
 }
 
 // checkFloatRange rejects a numeric value outside its declared range.
-func checkFloatRange(field string, value, min, max float64) error {
-	if value < min || value > max {
-		return fmt.Errorf("%w: %s %g is outside [%g, %g]", ErrInvalidPolicy, field, value, min, max)
+func checkFloatRange(field string, value, low, high float64) error {
+	if value < low || value > high {
+		return fmt.Errorf("%w: %s %g is outside [%g, %g]", ErrInvalidPolicy, field, value, low, high)
 	}
 	return nil
 }

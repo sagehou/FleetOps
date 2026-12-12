@@ -13,7 +13,7 @@ import (
 // collectionPolicyFixture builds one complete policy. The identity fields are supplied by the
 // caller so a test can create several revisions of the same logical policy.
 func collectionPolicyFixture(t *testing.T, id, revisionID, name string, scope domain.CollectionPolicyScope,
-	scopeID *string, revision int64, normal domain.Seconds, author domain.UserID) domain.CollectionPolicy {
+	scopeID *string, normal domain.Seconds, author domain.UserID) domain.CollectionPolicy {
 	t.Helper()
 	now := timeAt(t)
 	policy := domain.CollectionPolicy{
@@ -21,7 +21,7 @@ func collectionPolicyFixture(t *testing.T, id, revisionID, name string, scope do
 		Name:       name,
 		Scope:      scope,
 		ScopeID:    scopeID,
-		Revision:   revision,
+		Revision:   1,
 		RevisionID: revisionID,
 		Categories: []domain.MetricCategory{contract.MetricCategoryBasic, contract.MetricCategoryDisk},
 		Sampling: domain.SamplingPolicy{

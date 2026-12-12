@@ -17,12 +17,12 @@ import (
 // deployment into a permanent degraded state before an operator creates the global policy.
 var ErrNoConfiguration = errors.New("control plane has no agent configuration for this node")
 
-// ConfigFetcher fetches the effective configuration revision.
+// Fetcher fetches the effective configuration revision.
 //
 // notModified is true for a 304/If-None-Match hit. The implementation maps a 404 to
 // ErrNoConfiguration rather than a generic failure, because that distinction decides whether
 // the Agent reports degraded health.
-type ConfigFetcher interface {
+type Fetcher interface {
 	FetchConfig(ctx context.Context, etag string) (snapshot generated.AgentConfigSnapshot, notModified bool, err error)
 }
 
@@ -47,7 +47,7 @@ type SyncResult struct {
 // triggers (the timer and a heartbeat hint) cannot race into two accepted revisions.
 type Syncer struct {
 	store   *Store
-	fetcher ConfigFetcher
+	fetcher Fetcher
 	now     func() time.Time
 
 	mu      sync.Mutex
@@ -56,7 +56,7 @@ type Syncer struct {
 }
 
 // NewSyncer validates the dependencies and returns a syncer.
-func NewSyncer(store *Store, fetcher ConfigFetcher, now func() time.Time) (*Syncer, error) {
+func NewSyncer(store *Store, fetcher Fetcher, now func() time.Time) (*Syncer, error) {
 	if store == nil {
 		return nil, errors.New("configuration store is required")
 	}

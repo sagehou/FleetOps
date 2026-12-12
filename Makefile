@@ -173,7 +173,7 @@ telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 # so it needs no service, real VPS or privileged runner.
 
 POLICY_DIR ?= $(DIST_DIR)/policy
-POLICY_PACKAGES := ./internal/controlplane/policy/... ./internal/agent/config/... ./internal/agent/telemetry/... ./internal/persistence/...
+POLICY_PACKAGES := ./internal/controlplane/policy/... ./internal/controlplane/telemetry ./internal/agent ./internal/agent/config/... ./internal/agent/telemetry/... ./internal/persistence/...
 # The policy gate runs the policy-specific tests, not a second copy of the whole persistence
 # suite. The full suite has its own `persistence` job; duplicating it here made the
 # lock-contention tests contend with two concurrent jobs on the same runner.

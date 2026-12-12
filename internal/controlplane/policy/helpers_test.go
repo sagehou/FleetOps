@@ -58,11 +58,11 @@ func newTestStore(t *testing.T) *sqlitestore.Store {
 }
 
 // seedPolicyUser creates the author account.
-func seedPolicyUser(t *testing.T, store *sqlitestore.Store, id domain.UserID) {
+func seedPolicyUser(t *testing.T, store *sqlitestore.Store) {
 	t.Helper()
 	err := store.Users().CreateUser(context.Background(), persistence.UserAccount{
-		ID:       id,
-		Username: "policy-owner-" + id[len(id)-4:],
+		ID:       testUserID,
+		Username: "policy-owner-admin",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -98,11 +98,10 @@ func seedNode(t *testing.T, store *sqlitestore.Store, id domain.NodeID, groupID 
 }
 
 // seedActiveAgent creates and activates one Agent identity with two capabilities.
-func seedActiveAgent(t *testing.T, store *sqlitestore.Store, userID domain.UserID,
-	nodeID domain.NodeID, agentID domain.AgentIdentityID) {
+func seedActiveAgent(t *testing.T, store *sqlitestore.Store, nodeID domain.NodeID) {
 	t.Helper()
 	ctx := context.Background()
-	identity, err := domain.NewAgentIdentity(agentID, nodeID, "fingerprint-"+agentID,
+	identity, err := domain.NewAgentIdentity(testAgentID, nodeID, "fingerprint-"+testAgentID,
 		contract.AgentKeyAlgorithmMLDsaX65, testNow)
 	if err != nil {
 		t.Fatalf("construct agent identity: %v", err)
@@ -111,7 +110,7 @@ func seedActiveAgent(t *testing.T, store *sqlitestore.Store, userID domain.UserI
 		{Kind: contract.AgentCapabilityKindMetrics, Scope: []domain.ResourceScope{domain.InstanceScope()}},
 		{Kind: contract.AgentCapabilityKindInventory, Scope: []domain.ResourceScope{domain.InstanceScope()}},
 	}
-	if err := store.Agents().CreateAgentIdentity(ctx, *identity, userID); err != nil {
+	if err := store.Agents().CreateAgentIdentity(ctx, *identity, testUserID); err != nil {
 		t.Fatalf("create agent identity: %v", err)
 	}
 	if err := identity.ApplyTrigger("enrollment_consumed", testNow); err != nil {

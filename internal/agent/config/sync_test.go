@@ -21,7 +21,7 @@ type fakeFetcher struct {
 	etags       []string
 }
 
-// FetchConfig implements config.ConfigFetcher.
+// FetchConfig implements config.Fetcher.
 func (f *fakeFetcher) FetchConfig(_ context.Context, etag string) (generated.AgentConfigSnapshot, bool, error) {
 	f.calls++
 	f.etags = append(f.etags, etag)

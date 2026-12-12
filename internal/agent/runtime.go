@@ -48,11 +48,11 @@ type Options struct {
 	// disabled instead of inventing an unauthenticated channel. When it is set, telemetry
 	// is enabled only after a stored Agent identity is found.
 	Uploader telemetry.Uploader
-	// ConfigFetcher fetches the effective configuration revision. It is optional for the
+	// Fetcher fetches the effective configuration revision. It is optional for the
 	// same reason as Uploader: without an enrolled identity and a signed transport the Agent
 	// keeps the documented defaults. It is separate from Uploader so a test can exercise
 	// policy sync without enabling telemetry delivery.
-	ConfigFetcher config.ConfigFetcher
+	Fetcher config.Fetcher
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// ShutdownTimeout bounds the ordered shutdown. Zero uses DefaultShutdownTimeout.
@@ -143,8 +143,8 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	}
 
 	var configSyncer *config.Syncer
-	if options.ConfigFetcher != nil {
-		configSyncer, err = config.NewSyncer(configStore, options.ConfigFetcher, options.Now)
+	if options.Fetcher != nil {
+		configSyncer, err = config.NewSyncer(configStore, options.Fetcher, options.Now)
 		if err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("build configuration sync: %w", err)

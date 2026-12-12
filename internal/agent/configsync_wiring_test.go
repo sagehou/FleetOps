@@ -10,15 +10,15 @@ import (
 	"github.com/sagehou/FleetOps/internal/api/generated"
 )
 
-// fakeConfigFetcher serves a controllable effective configuration.
-type fakeConfigFetcher struct {
+// fakeFetcher serves a controllable effective configuration.
+type fakeFetcher struct {
 	snapshot    generated.AgentConfigSnapshot
 	notModified bool
 	err         error
 }
 
-// FetchConfig implements config.ConfigFetcher.
-func (f *fakeConfigFetcher) FetchConfig(context.Context, string) (generated.AgentConfigSnapshot, bool, error) {
+// FetchConfig implements config.Fetcher.
+func (f *fakeFetcher) FetchConfig(context.Context, string) (generated.AgentConfigSnapshot, bool, error) {
 	return f.snapshot, f.notModified, f.err
 }
 
@@ -54,11 +54,11 @@ func TestRuntimeAppliesFetchedConfigurationWithoutRestart(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	fetcher := &fakeConfigFetcher{snapshot: effectiveSnapshot(1, 120, 45)}
+	fetcher := &fakeFetcher{snapshot: effectiveSnapshot(1, 120, 45)}
 	runtime, err := agent.New(ctx, agent.Options{
-		DataDir:       t.TempDir(),
-		Logger:        testLogger(),
-		ConfigFetcher: fetcher,
+		DataDir: t.TempDir(),
+		Logger:  testLogger(),
+		Fetcher: fetcher,
 	})
 	if err != nil {
 		t.Fatalf("build runtime: %v", err)

@@ -39,7 +39,7 @@ func TestCollectionPolicyThreeLevelPrecedence(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	parent := seedGroup(t, store, testGroupID, nil)
 	child := seedGroup(t, store, testChildGroupID, &parent.ID)
 	groupNode := seedNode(t, store, testNodeID, &child.ID)
@@ -133,7 +133,7 @@ func TestCollectionPolicyGroupCycleIsAConflict(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	first := seedGroup(t, store, testGroupID, nil)
 	second := seedGroup(t, store, testChildGroupID, &first.ID)
 	// The schema catches a self-reference but not a longer cycle. Force one directly so the
@@ -156,7 +156,7 @@ func TestCollectionPolicyRejectsInvalidAndDuplicateContent(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	service := newPolicyService(t, store, nil)
 	actor := adminActor()
 	created := createPolicy(t, service, actor, policyInput("idem-global-01", "global",
@@ -255,7 +255,7 @@ func TestCollectionPolicyCreateIsIdempotent(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	service := newPolicyService(t, store, nil)
 	actor := adminActor()
 	input := policyInput("idem-replay-1", "global", contract.CollectionPolicyScopeGlobal, nil, 60)
@@ -295,7 +295,7 @@ func TestCollectionPolicyAuditRecordsEveryAcceptedChange(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	audit := &fakeAudit{}
 	service := newPolicyService(t, store, audit)
 	actor := adminActor()
@@ -343,7 +343,7 @@ func TestEffectivePolicyForNodeAuthorization(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	group := seedGroup(t, store, testGroupID, nil)
 	node := seedNode(t, store, testNodeID, &group.ID)
 	other := seedNode(t, store, testOtherNodeID, nil)
@@ -379,7 +379,7 @@ func TestEffectivePolicyForNodeWithoutPolicy(t *testing.T) {
 
 	ctx := context.Background()
 	store := newTestStore(t)
-	seedPolicyUser(t, store, testUserID)
+	seedPolicyUser(t, store)
 	node := seedNode(t, store, testNodeID, nil)
 	service := newPolicyService(t, store, nil)
 	if _, err := service.EffectivePolicyForNode(ctx, adminActor(), node.ID); !errors.Is(err, policy.ErrNoPolicy) {
