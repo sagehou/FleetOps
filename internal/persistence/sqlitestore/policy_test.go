@@ -13,7 +13,7 @@ import (
 // collectionPolicyFixture builds one complete policy. The identity fields are supplied by the
 // caller so a test can create several revisions of the same logical policy.
 func collectionPolicyFixture(t *testing.T, id, revisionID, name string, scope domain.CollectionPolicyScope,
-	scopeID *string, normal domain.Seconds, author domain.UserID) domain.CollectionPolicy {
+	scopeID *string, author domain.UserID) domain.CollectionPolicy {
 	t.Helper()
 	now := timeAt(t)
 	policy := domain.CollectionPolicy{
@@ -25,7 +25,7 @@ func collectionPolicyFixture(t *testing.T, id, revisionID, name string, scope do
 		RevisionID: revisionID,
 		Categories: []domain.MetricCategory{contract.MetricCategoryBasic, contract.MetricCategoryDisk},
 		Sampling: domain.SamplingPolicy{
-			NormalSeconds:        normal,
+			NormalSeconds:        60,
 			AnomalySeconds:       15,
 			SevereAnomalySeconds: 5,
 		},
@@ -96,7 +96,7 @@ func TestPolicyRepositoryStoresImmutableRevisions(t *testing.T) {
 	}
 	userID := seedUser(t, store, nodeID(90), "policy-author")
 	global := collectionPolicyFixture(t, nodeID(10), nodeID(11), "global", contract.CollectionPolicyScopeGlobal,
-		nil, 60, userID)
+		nil, userID)
 
 	created, err := store.Policies().CreateCollectionPolicy(ctx, persistence.PolicyCreateRequest{
 		Policy:        global,
@@ -200,7 +200,7 @@ func TestPolicyRepositoryRejectsDuplicateScope(t *testing.T) {
 	}
 	userID := seedUser(t, store, nodeID(90), "policy-author")
 	first := collectionPolicyFixture(t, nodeID(10), nodeID(11), "global", contract.CollectionPolicyScopeGlobal,
-		nil, 60, userID)
+		nil, userID)
 	if _, err := store.Policies().CreateCollectionPolicy(ctx, persistence.PolicyCreateRequest{
 		Policy:        first,
 		ChangeSummary: "created",
@@ -208,7 +208,7 @@ func TestPolicyRepositoryRejectsDuplicateScope(t *testing.T) {
 		t.Fatalf("create first policy: %v", err)
 	}
 	second := collectionPolicyFixture(t, nodeID(12), nodeID(13), "another global", contract.CollectionPolicyScopeGlobal,
-		nil, 60, userID)
+		nil, userID)
 	_, err := store.Policies().CreateCollectionPolicy(ctx, persistence.PolicyCreateRequest{
 		Policy:        second,
 		ChangeSummary: "created",
@@ -236,7 +236,7 @@ func TestPolicyIdempotentCreateReplaysAndConflicts(t *testing.T) {
 	}
 	userID := seedUser(t, store, nodeID(90), "policy-author")
 	policy := collectionPolicyFixture(t, nodeID(10), nodeID(11), "global", contract.CollectionPolicyScopeGlobal,
-		nil, 60, userID)
+		nil, userID)
 	idempotency := &persistence.PolicyIdempotency{
 		UserID:      userID,
 		Key:         "idem-0001",
@@ -295,7 +295,7 @@ func TestPolicyListPagination(t *testing.T) {
 		id := nodeID(20 + index)
 		scopeID := nodeID(40 + index)
 		policy := collectionPolicyFixture(t, id, nodeID(30+index), name, contract.CollectionPolicyScopeNode,
-			&scopeID, 60, userID)
+			&scopeID, userID)
 		if _, err := store.Policies().CreateCollectionPolicy(ctx, persistence.PolicyCreateRequest{
 			Policy:        policy,
 			ChangeSummary: "created",
