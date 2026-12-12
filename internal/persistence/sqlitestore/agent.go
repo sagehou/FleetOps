@@ -1,0 +1,366 @@
+package sqlitestore
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/persistence"
+)
+
+// agentRepo stores Agent identities and their capabilities.
+//
+// The identity row and its capability rows are written together: an identity without its grants
+// would authenticate into an empty permission set, which is a confusing failure mode rather than a
+// safe default.
+type agentRepo struct {
+	r *repos
+}
+
+var _ persistence.AgentRepository = (*agentRepo)(nil)
+
+const agentColumns = `id, node_id, display_name, status, key_algorithm, public_key_fingerprint,
+	key_created_at, rotation_due_at, agent_version, last_seen_at, revoked_at, revocation_reason,
+	owning_user_id, created_at, updated_at`
+
+// agentRow is the scanned identity tuple.
+type agentRow struct {
+	id               string
+	nodeID           string
+	displayName      string
+	status           string
+	keyAlgorithm     string
+	fingerprint      string
+	keyCreatedAt     string
+	rotationDueAt    sql.NullString
+	agentVersion     string
+	lastSeenAt       sql.NullString
+	revokedAt        sql.NullString
+	revocationReason string
+	owningUserID     string
+	createdAt        string
+	updatedAt        string
+}
+
+// scanAgent reads one identity row.
+func scanAgent(row *sql.Row) (domain.AgentIdentity, error) {
+	var scanned agentRow
+	if err := row.Scan(&scanned.id, &scanned.nodeID, &scanned.displayName, &scanned.status,
+		&scanned.keyAlgorithm, &scanned.fingerprint, &scanned.keyCreatedAt, &scanned.rotationDueAt,
+		&scanned.agentVersion, &scanned.lastSeenAt, &scanned.revokedAt, &scanned.revocationReason,
+		&scanned.owningUserID, &scanned.createdAt, &scanned.updatedAt); err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	return hydrateAgent(scanned)
+}
+
+// hydrateAgent rebuilds an identity through the domain hydrator.
+func hydrateAgent(scanned agentRow) (domain.AgentIdentity, error) {
+	identity, err := domain.HydrateAgentIdentity(scanned.id, domain.AgentIdentityStatus(scanned.status),
+		scanned.nodeID, scanned.fingerprint, domain.AgentKeyAlgorithm(scanned.keyAlgorithm))
+	if err != nil {
+		return domain.AgentIdentity{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	identity.DisplayName = scanned.displayName
+	identity.AgentVersion = scanned.agentVersion
+	identity.RevocationReason = scanned.revocationReason
+	keyCreated, err := parseTime(scanned.keyCreatedAt)
+	if err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	created, err := parseTime(scanned.createdAt)
+	if err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	updated, err := parseTime(scanned.updatedAt)
+	if err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	rotationDue, err := parseTimePtr(scanned.rotationDueAt)
+	if err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	lastSeen, err := parseTimePtr(scanned.lastSeenAt)
+	if err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	revoked, err := parseTimePtr(scanned.revokedAt)
+	if err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	identity.KeyCreatedAt = keyCreated
+	identity.CreatedAt = created
+	identity.UpdatedAt = updated
+	identity.RotationDueAt = rotationDue
+	identity.LastSeenAt = lastSeen
+	identity.RevokedAt = revoked
+	return *identity, nil
+}
+
+// CreateAgentIdentity inserts an identity and its capabilities atomically.
+func (a *agentRepo) CreateAgentIdentity(ctx context.Context, identity domain.AgentIdentity, owningUserID domain.UserID) error {
+	if identity.ID == "" || identity.NodeID == "" {
+		return fmt.Errorf("%w: agent identity id and node id are required", persistence.ErrInvalidRecord)
+	}
+	if owningUserID == "" {
+		return fmt.Errorf("%w: an agent identity requires its owning user", persistence.ErrInvalidRecord)
+	}
+	if !contract.AgentIdentityLifecycleIsKnown(identity.Status()) {
+		return fmt.Errorf("%w: undeclared agent identity status %q", persistence.ErrInvalidRecord, identity.Status())
+	}
+	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		statement := `INSERT INTO agent_identities ` + agentInsertColumns() + `
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		if _, err := tx.ExecContext(ctx, statement, identity.ID, identity.NodeID, identity.DisplayName,
+			string(identity.Status()), string(identity.KeyAlgorithm), identity.PublicKeyFingerprint,
+			formatTime(identity.KeyCreatedAt), formatTimePtr(identity.RotationDueAt), identity.AgentVersion,
+			formatTimePtr(identity.LastSeenAt), formatTimePtr(identity.RevokedAt), identity.RevocationReason,
+			owningUserID, formatTime(identity.CreatedAt), formatTime(identity.UpdatedAt)); err != nil {
+			return err
+		}
+		for _, capability := range identity.Capabilities {
+			if err := insertCapability(ctx, tx, identity.ID, capability, identity.CreatedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// agentInsertColumns lists the insert target columns for agent_identities.
+func agentInsertColumns() string {
+	return `(id, node_id, display_name, status, key_algorithm, public_key_fingerprint,
+		key_created_at, rotation_due_at, agent_version, last_seen_at, revoked_at, revocation_reason,
+		owning_user_id, created_at, updated_at)`
+}
+
+// insertCapability writes one granted capability, including its scope and constraints.
+//
+// The scope and constraints are stored as JSON because their shape is a typed nested structure in
+// the contract; flattening it into columns would create a second schema for the same data.
+//
+// Both are persisted rather than defaulted. A granted capability without its scope would widen to
+// every resource the kind allows, and without its constraints would lose the limits the operator
+// set - Issue #31 computes "the Agent never exceeds its owning user" from exactly these two values,
+// so dropping them would make that check vacuous instead of failing it.
+func insertCapability(ctx context.Context, tx dbTX, agentID domain.AgentIdentityID, capability domain.AgentCapability, at domain.Timestamp) error {
+	if !isKnownCapabilityKind(capability.Kind) {
+		return fmt.Errorf("%w: undeclared agent capability %q", persistence.ErrInvalidRecord, capability.Kind)
+	}
+	for _, scope := range capability.Scope {
+		if !isKnownScopeType(scope.Type) {
+			return fmt.Errorf("%w: undeclared resource scope type %q", persistence.ErrInvalidRecord, scope.Type)
+		}
+		if scope.Type != contract.ScopeTypeInstance && scope.ID == "" {
+			return fmt.Errorf("%w: scope %q requires a resource identifier", persistence.ErrInvalidRecord, scope.Type)
+		}
+	}
+	scopes, err := marshalJSON(capability.Scope, "[]")
+	if err != nil {
+		return err
+	}
+	constraints, err := marshalJSON(capability.Constraints, "{}")
+	if err != nil {
+		return err
+	}
+	statement := `INSERT INTO agent_capabilities (agent_id, kind, status, scopes, constraints, granted_at, updated_at)
+		VALUES (?, ?, 'granted', ?, ?, ?, ?)`
+	_, execErr := tx.ExecContext(ctx, statement, agentID, string(capability.Kind), scopes, constraints,
+		formatTime(at), formatTime(at))
+	return execErr
+}
+
+// isKnownScopeType reports whether a scope type is declared by the contract.
+func isKnownScopeType(kind domain.ScopeType) bool {
+	for _, candidate := range contract.ScopeTypeValues {
+		if candidate == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func isKnownCapabilityKind(kind domain.AgentCapabilityKind) bool {
+	for _, candidate := range contract.AgentCapabilityKindValues {
+		if candidate == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// GetAgentIdentity returns one identity with its capabilities.
+func (a *agentRepo) GetAgentIdentity(ctx context.Context, id domain.AgentIdentityID) (domain.AgentIdentity, error) {
+	if id == "" {
+		return domain.AgentIdentity{}, fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
+	}
+	query := "SELECT " + agentColumns + " FROM agent_identities WHERE id = ?"
+	identity, err := scanAgent(a.r.read().QueryRowContext(ctx, query, id))
+	if err != nil {
+		return domain.AgentIdentity{}, mapError(err)
+	}
+	capabilities, err := loadCapabilities(ctx, a.r.read(), id)
+	if err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	identity.Capabilities = capabilities
+	return identity, nil
+}
+
+// loadCapabilities reads the granted capabilities of one identity, with their scope and constraints.
+func loadCapabilities(ctx context.Context, handle dbTX, id domain.AgentIdentityID) ([]domain.AgentCapability, error) {
+	rows, err := handle.QueryContext(ctx,
+		"SELECT kind, scopes, constraints FROM agent_capabilities WHERE agent_id = ? ORDER BY kind", id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var capabilities []domain.AgentCapability
+	for rows.Next() {
+		var (
+			kind      string
+			scopesRaw string
+			consRaw   string
+		)
+		if err := rows.Scan(&kind, &scopesRaw, &consRaw); err != nil {
+			return nil, mapError(err)
+		}
+		if err := ensureKnown(isKnownCapabilityKind(domain.AgentCapabilityKind(kind)), "agent capability", kind); err != nil {
+			return nil, err
+		}
+		capability := domain.AgentCapability{Kind: domain.AgentCapabilityKind(kind)}
+		if err := decodeJSON(scopesRaw, "[]", &capability.Scope); err != nil {
+			return nil, err
+		}
+		for _, scope := range capability.Scope {
+			if err := ensureKnown(isKnownScopeType(scope.Type), "resource scope type", string(scope.Type)); err != nil {
+				return nil, err
+			}
+		}
+		if err := decodeJSON(consRaw, "{}", &capability.Constraints); err != nil {
+			return nil, err
+		}
+		capabilities = append(capabilities, capability)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return capabilities, nil
+}
+
+// UpdateAgentIdentity persists an identity's mutable fields.
+func (a *agentRepo) UpdateAgentIdentity(ctx context.Context, identity domain.AgentIdentity) error {
+	if identity.ID == "" {
+		return fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
+	}
+	if !contract.AgentIdentityLifecycleIsKnown(identity.Status()) {
+		return fmt.Errorf("%w: undeclared agent identity status %q", persistence.ErrInvalidRecord, identity.Status())
+	}
+	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		statement := `UPDATE agent_identities SET display_name = ?, status = ?, key_algorithm = ?,
+			public_key_fingerprint = ?, rotation_due_at = ?, agent_version = ?, last_seen_at = ?,
+			revoked_at = ?, revocation_reason = ?, updated_at = ? WHERE id = ?`
+		result, err := tx.ExecContext(ctx, statement, identity.DisplayName, string(identity.Status()),
+			string(identity.KeyAlgorithm), identity.PublicKeyFingerprint, formatTimePtr(identity.RotationDueAt),
+			identity.AgentVersion, formatTimePtr(identity.LastSeenAt), formatTimePtr(identity.RevokedAt),
+			identity.RevocationReason, formatTime(identity.UpdatedAt), identity.ID)
+		if err != nil {
+			return err
+		}
+		return requireAffected(result, "agent identity", identity.ID)
+	})
+}
+
+// ListAgentIdentities returns one page of identities.
+func (a *agentRepo) ListAgentIdentities(ctx context.Context, filter persistence.AgentFilter, page persistence.Page) (persistence.AgentIdentityPage, error) {
+	limit := clampLimit(page.Limit)
+	cursorKey, err := decodeCursor(page.Cursor)
+	if err != nil {
+		return persistence.AgentIdentityPage{}, err
+	}
+	query := strings.Builder{}
+	query.WriteString("SELECT " + agentColumns + " FROM agent_identities WHERE 1 = 1")
+	args := make([]any, 0, 6)
+	if len(filter.Statuses) > 0 {
+		query.WriteString(" AND status IN (" + placeholders(len(filter.Statuses)) + ")")
+		for _, status := range filter.Statuses {
+			if !contract.AgentIdentityLifecycleIsKnown(status) {
+				return persistence.AgentIdentityPage{}, fmt.Errorf("%w: undeclared agent identity status %q", persistence.ErrInvalidRecord, status)
+			}
+			args = append(args, string(status))
+		}
+	}
+	if filter.NodeID != nil {
+		query.WriteString(" AND node_id = ?")
+		args = append(args, *filter.NodeID)
+	}
+	comparison, direction := orderDirection(page.Descending)
+	if cursorKey != "" {
+		query.WriteString(" AND id " + comparison + " ?")
+		args = append(args, cursorKey)
+	}
+	query.WriteString(" ORDER BY id " + direction + " LIMIT ?")
+	args = append(args, limit+1)
+
+	rows, err := a.r.read().QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return persistence.AgentIdentityPage{}, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]domain.AgentIdentity, 0, limit)
+	for rows.Next() {
+		var scanned agentRow
+		if err := rows.Scan(&scanned.id, &scanned.nodeID, &scanned.displayName, &scanned.status,
+			&scanned.keyAlgorithm, &scanned.fingerprint, &scanned.keyCreatedAt, &scanned.rotationDueAt,
+			&scanned.agentVersion, &scanned.lastSeenAt, &scanned.revokedAt, &scanned.revocationReason,
+			&scanned.owningUserID, &scanned.createdAt, &scanned.updatedAt); err != nil {
+			return persistence.AgentIdentityPage{}, mapError(err)
+		}
+		identity, err := hydrateAgent(scanned)
+		if err != nil {
+			return persistence.AgentIdentityPage{}, err
+		}
+		items = append(items, identity)
+	}
+	if err := rows.Err(); err != nil {
+		return persistence.AgentIdentityPage{}, mapError(err)
+	}
+	pageResult := persistence.AgentIdentityPage{Items: items}
+	if len(items) > limit {
+		pageResult.Items = items[:limit]
+		pageResult.HasMore = true
+		pageResult.NextCursor = encodeCursor(pageResult.Items[len(pageResult.Items)-1].ID)
+	}
+	return pageResult, nil
+}
+
+// CountAgentIdentitiesByStatus reports identity counts per state.
+func (a *agentRepo) CountAgentIdentitiesByStatus(ctx context.Context) (map[domain.AgentIdentityStatus]int, error) {
+	rows, err := a.r.read().QueryContext(ctx,
+		"SELECT status, count(*) FROM agent_identities GROUP BY status")
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	counts := make(map[domain.AgentIdentityStatus]int, len(contract.AgentIdentityStatusValues))
+	for rows.Next() {
+		var (
+			status string
+			count  int
+		)
+		if err := rows.Scan(&status, &count); err != nil {
+			return nil, mapError(err)
+		}
+		if err := ensureKnown(contract.AgentIdentityLifecycleIsKnown(domain.AgentIdentityStatus(status)), "agent identity status", status); err != nil {
+			return nil, err
+		}
+		counts[domain.AgentIdentityStatus(status)] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return counts, nil
+}

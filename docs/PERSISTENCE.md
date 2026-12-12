@@ -1,0 +1,282 @@
+# FleetOps Persistence
+
+Owner: Issue #4. Consumers: every module that stores Control Plane state.
+
+This page documents the storage contract, the connection policy, the migration convention and the
+backup/restore procedure. The normative sources remain Issue #1, `docs/ARCHITECTURE.md` and
+`docs/SECURITY-INVARIANTS.md`; this page explains how the implementation satisfies them.
+
+## Layering
+
+```
+internal/app                    application services (authorization, business rules)
+        |
+internal/persistence            storage contract: interfaces, errors, page types. No SQL.
+        |
+internal/persistence/sqlitestore SQLite implementation: repositories, migrations, mapping
+        |
+internal/persistence/migrate    forward-only migration runner
+internal/storage/sqliteconn     the only package that imports the SQLite driver
+internal/storage/sqlitebackup   consistent snapshot and isolated restore verification
+```
+
+Two rules are structural rather than conventional:
+
+- **No SQL above the implementation.** `internal/persistence` declares interfaces and error
+  sentinels only. An application service cannot open a transaction, write a statement or depend on a
+  driver type, because none of those exist in the package it imports.
+- **One driver import.** `internal/storage/sqliteconn` is the only file set that imports
+  `modernc.org/sqlite`. The driver is pure Go, so the cross-build needs no CGO toolchain and the
+  AMD64/ARM64 binaries build from the same source.
+
+## Connection policy
+
+Every database is opened by `sqliteconn.Open` with two pools:
+
+| Pool | Connections | Purpose | Extra pragma |
+|---|---|---|---|
+| writer | exactly 1 | every write, migrations, backup | `_txlock=immediate` |
+| reader | `ReadConnections` (default 4) | every read | `query_only(1)` |
+
+The pragma set is fixed and pinned by `TestPragmaContractIsPinned`:
+
+```sql
+PRAGMA journal_mode = WAL
+PRAGMA synchronous = FULL
+PRAGMA foreign_keys = ON
+PRAGMA busy_timeout = 5000
+PRAGMA wal_autocheckpoint = 1000
+```
+
+`Settings.Fingerprint()` is a SHA-256 over exactly those statements. It exists so the Control Plane
+and the Agent database (Issue #5) can assert they are configured identically at runtime instead of
+relying on a code review. **Changing any pragma changes the fingerprint and breaks that test
+deliberately.**
+
+Why one writer:
+
+- SQLite admits one writer at a time regardless, so a single-connection pool turns self-inflicted
+  `SQLITE_BUSY` between our own goroutines into a queue instead of an error.
+- `BEGIN IMMEDIATE` takes the write lock at `BEGIN`, so contention fails at a known point instead
+  of surfacing as a `COMMIT` error after the work is done.
+- A write transaction that must fit in one connection stays short, which is the documented rule.
+
+### Busy handling
+
+`Store.WriteTx` retries a whole transaction function on `SQLITE_BUSY`/`SQLITE_LOCKED` with
+exponential backoff and jitter, bounded by `BusyAttempts` (default 5). A retry replays the function,
+so a caller must pass an operation whose side effects are the SQL statements themselves.
+
+Every attempt is counted. `Store.Health` reports `BusyRetries` and `BusyFailures`, so contention is
+observable without enabling debug logging. A write that exhausts the budget returns `ErrBusy`; it is
+never silently dropped.
+
+### Filesystem guard
+
+The guard is on by default. `AllowNetworkFilesystem` is the only way past it, and that polarity is
+deliberate: the project baseline forbids a live WAL database on shared NFS, so the unsafe state has
+to be requested explicitly rather than forgotten. Both `sqliteconn.Config` and `sqlitestore.Config`
+default to refusing, and the store forwards the option rather than deriving it, so a caller cannot
+reach NFS by leaving a field at its zero value.
+
+It refuses to open a database on a known network or cluster filesystem
+(NFS, CIFS, SMB, Ceph, GlusterFS, Lustre, 9p, virtiofs, common FUSE network mounts). Detection parses
+`/proc/self/mountinfo` rather than shelling out, because the runtime image has no `findmnt`, and the
+longest matching mount wins so a bind mount is not shadowed by its parent.
+
+This is a hard startup failure, not a warning: a shared NFS WAL database corrupts under concurrent
+writers, and the failure mode is silent data loss.
+
+## Migrations
+
+### File convention
+
+```
+internal/persistence/sqlitestore/migrations/
+  base/     0001_base_schema.sql
+  profile/  0002_profile_preferences.sql
+```
+
+- A file is named `NNNN_lower_snake_case.sql`.
+- `NNNN` is a **global** version number, zero-padded, starting at 1 and contiguous.
+- Each feature Issue owns its own directory and appends the next number. It never edits an existing
+  file and never reuses a version.
+- `sqlitestore/migrations.go` lists the directories to merge. A feature adds its directory there;
+  the loader fails loudly on a duplicate or a gap, so a half-shipped history cannot reach production.
+
+**Issues appending a migration** (current owners):
+
+| Range | Owner | Status |
+|---|---|---|
+| 0001 | #4 base schema | shipped |
+| 0002 | #4 Profile locale/timezone persistence | shipped |
+| 0003+ | next feature Issue | append in a new directory |
+
+### Runner behaviour
+
+`migrate.Apply`:
+
+1. Creates `schema_migrations` if absent (the only write a read-only start performs).
+2. Compares the applied ledger against the embedded set. It fails closed on:
+   - a **checksum mismatch** (`ErrChecksumMismatch`): the committed file changed after it was
+     applied, which is a history rewrite;
+   - an **unknown applied version** (`ErrSchemaTooNew`): the database came from a newer build;
+   - a **dirty row** (`ErrDirtyMigration`): a migration started and never finished.
+3. Calls `BeforeApply` before the first pending migration. Issue #4 uses it to take a verified
+   backup of a **non-empty** database. A brand-new empty file is not snapshotted, because refusing to
+   migrate it would block first-run setup.
+4. Applies each migration in its own transaction. SQLite supports transactional DDL, so a failure
+   leaves the database at the last successful version with a ledger that matches.
+
+Applied migrations are never edited. If a schema change is needed after a release, it is a new
+migration.
+
+## Pagination
+
+List operations take `Page{Cursor, Limit, Descending}`. The cursor is an opaque keyset token, so a
+page stays stable when rows are inserted before it - `OFFSET` would shift and silently repeat or skip
+a row. `Descending` reverses both the sort order and the cursor comparison together; reversing only
+the sort would return the first page forever.
+
+`Limit` is clamped by the implementation, not trusted from the caller.
+
+## Schema conventions
+
+- Identifiers are UUID text in canonical lowercase hyphenated form, checked by length and case.
+- Every instant is UTC RFC 3339 with a fixed nine-digit fraction and a literal `Z`. Fixed width makes
+  lexical order chronological, so index ranges and keyset pagination work. A local offset fails a
+  `CHECK`.
+- Every enum column is `TEXT` with a `CHECK` against the values in
+  `internal/domain/contract/vocabulary.gen.go`. The database refuses an undeclared value.
+- JSON columns are `TEXT` containing a JSON object or array, validated with `json_valid`. No query
+  depends on key order.
+- Booleans are `INTEGER` 0/1 with a `CHECK`; `NULL` cannot stand for false.
+- Tables are `STRICT`.
+- No PostgreSQL-specific SQL: no `SERIAL`, no `JSONB`, no arrays.
+
+### Invariants enforced by the schema, not only by code
+
+| Invariant | Mechanism |
+|---|---|
+| Audit is append-only | `BEFORE UPDATE`/`BEFORE DELETE` triggers on `audit_events` raise `ABORT` |
+| Audit events carry chain linkage | `hash` and `prev_hash` are `NOT NULL` with a 64-hex `CHECK` |
+| Agent audit records its owning user | `CHECK (actor_kind <> 'agent' OR owning_user_id <> '')` |
+| A granted capability keeps its scope and constraints | `agent_capabilities.scopes` / `.constraints` are JSON columns written and read back unchanged; scope types are CHECKed against the contract |
+| Plan content is immutable | trigger rejects any change to fingerprint, type, risk, targets, steps, impact or author |
+| A plan executes at most once | `plans.task_id` is write-once and uniquely indexed |
+| One task per plan | `UNIQUE INDEX tasks_plan_unique` on `plans.id` |
+| An incomplete core cannot be described as valid evidence | `CHECK (core_complete = 1)` on `export_manifests` |
+| A ready export has a digest | `CHECK ((status IN ('ready','held')) = (integrity_sha256 IS NOT NULL))` |
+| A retired node has a retirement time | `CHECK ((status = 'retired') = (retired_at IS NOT NULL))` |
+| A finished task has a finish time | `CHECK` over the terminal status set |
+| An unknown outcome explains itself | `CHECK (status <> 'unknown' OR unknown_reason <> '')` |
+| Policy tiers never get slower during an incident | `CHECK (sampling_severe <= sampling_anomaly <= sampling_normal)` |
+| Profile locale and time zone are separate columns | table design in `0002` |
+| An unsupported locale is not storable | repository validation plus the schema's canonical-spelling `CHECK` |
+
+## Ownership boundaries
+
+Issue #4 owns the **base schema and the persistence interfaces**, not every aggregate's storage.
+`docs/PARALLEL-WORK.md` assigns the rest explicitly. The tables exist and are tested here; the owning
+Issue adds only its repository:
+
+| Tables | Owning Issue |
+|---|---|
+| `metric_batches`, `metric_samples`, `event_batches`, `events`, `inventory_snapshots`, `resources` | #10, #40/#41 |
+| `collection_policies`, `collection_policy_revisions` | #11 |
+| `tasks`, `task_steps` | #20 |
+| `plans`, `approvals` | #25/#42/#43 |
+| `audit_events` (append-only triggers live in 0001) | #33 |
+| `exports`, `export_manifests` | #44–#49 |
+| `users` credentials, MFA, sessions, OIDC bindings | #8 |
+
+`users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
+acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,
+display name, email and lifecycle state. There is no credential column, so a preference update
+statement cannot name one.
+
+## Backup and restore
+
+### Online backup
+
+`Store.Backup` produces a snapshot with `VACUUM INTO`, which SQLite documents as a consistent
+snapshot of a live database:
+
+- It runs outside a transaction (`SQLite` rejects `VACUUM INTO` inside one) and takes its own read
+  transaction, so concurrent writers continue and their newer commits are simply not included.
+- It writes a rollback-journal (single-file) database with **no `-wal` sidecar**, which
+  `normalizeSnapshot` asserts rather than assumes: a snapshot with a WAL next to it would mean part
+  of the data is outside the hashed bytes.
+- The destination must not exist. Overwriting a snapshot destroys the restore point it represents.
+
+### Verification
+
+Every backup verifies itself before it is reported as successful:
+
+1. `PRAGMA integrity_check` must return `ok`.
+2. `PRAGMA foreign_key_check` must report no violation.
+3. The schema version is read from `schema_migrations`.
+4. Every user table is counted, so a truncated snapshot is visible.
+
+A snapshot that fails any step is deleted and the call returns `ErrBackupFailed`. A corrupt file
+never reaches the backup directory with a success status.
+
+### Restore verification
+
+`Store.VerifyRestore` restores into an **isolated workspace** and checks the copy. The live database
+is never opened for write and never replaced, so verification can run on a schedule in production.
+
+The workspace is cleared only if it contains nothing but the previous restore. A directory holding
+anything else is refused (`ErrWorkspaceNotOwned`): "remove everything here" is the most dangerous
+operation in the package, so it is guarded by an allowlist rather than a recursive delete.
+
+`ApplyMigrations` proves forward compatibility: an older snapshot is migrated to the current schema
+before checking, which is the property a restore point needs to stay useful after an upgrade.
+
+## Failure behaviour
+
+| Condition | Detection | Result |
+|---|---|---|
+| Write lock contention | `SQLITE_BUSY`/`SQLITE_LOCKED` | bounded retry, then `ErrBusy`; counted in `Health` |
+| Disk full | `SQLITE_FULL` | `ErrDiskFull`; the transaction rolls back, the file stays valid |
+| Corruption | `SQLITE_CORRUPT`/`SQLITE_NOTADB`, `integrity_check` | `ErrCorrupt` / `ErrIntegrity` |
+| Read-only file | `SQLITE_READONLY` | `ErrReadOnly` |
+| Constraint violation | `SQLITE_CONSTRAINT` | `ErrConflict` |
+| Network filesystem | mount table parse | startup failure, `ErrNonLocalFilesystem` |
+| Edited migration | checksum comparison | `ErrMigrationDiverged` |
+| Newer schema | unknown applied version | `ErrSchemaTooNew` |
+
+A failed write is never reported as success and never silently dropped.
+
+## Verification in GitHub Actions
+
+The `persistence` job in `.github/workflows/ci.yml` runs:
+
+```sh
+make persistence-test          # race detector, coverage, full test log
+make persistence-test-repeat   # -count=5 on the concurrency-sensitive tests
+```
+
+The repeat run exists because a single green pass does not prove a race is absent.
+
+The job also:
+
+- asserts the runner's workspace is a local filesystem, so a green run cannot be explained by an NFS
+  mount;
+- asserts that each named acceptance test actually ran, so a future refactor cannot drop the evidence
+  while leaving the checklist ticked;
+- uploads `dist/persistence/` (build metadata, test log, repeat log, coverage) as an artifact.
+
+Disk-full and corruption are injected deterministically (`PRAGMA max_page_count`, a mid-file
+overwrite) rather than by trying to exhaust the runner's disk, so the checks are reproducible and
+need no privilege.
+
+## Operational notes
+
+- The database directory is created with mode `0700`; a snapshot inherits the same discipline.
+- `Store.Close` runs a `TRUNCATE` checkpoint, which leaves a zero-length WAL and removes the `-shm`
+  file. A clean stop is therefore distinguishable from a crash.
+- The Docker volume holding the database must be a local persistent volume. The filesystem guard
+  enforces this at startup.
+- Retention, cleanup and the backup schedule belong to Issue #28; this Issue provides the primitive
+  and the verification, not the policy.

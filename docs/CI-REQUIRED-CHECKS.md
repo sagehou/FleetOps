@@ -9,6 +9,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | Check name | Purpose | Fails when |
 |---|---|---|
 | `go` | module tidiness, `gofmt`, `go vet`, `golangci-lint`, unit tests with `-race`, coverage, host build and run | any formatting, lint, vet or test problem; `go.mod` not tidy |
+| `persistence` | SQLite migration from empty and from an older version, migration concurrency, restart, WAL checkpoint, online backup and isolated restore verification, corruption and disk-full injection, plus a repeat run of the concurrency-sensitive tests | a migration, concurrency, restart, backup/restore, corruption or disk-full test fails; the runner workspace is not a local filesystem; or a named acceptance test did not run |
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, production build | any lint, format, type or test failure, or coverage below 80% |
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
 | `integration` | harness unit tests, then the disposable topology: real binaries, mock OIDC/Gotify/Healthchecks/MCP, separate databases, fault injection, MCP cross-revision conformance and the threat-model registry | a harness case fails, the case catalogue and the reported cases disagree, or a registered secret reaches an artifact |
@@ -18,6 +19,11 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `i18n` | locale catalog schema validation (tags, metadata, plural categories), key and placeholder parity across locales, unused/missing/dynamic keys, inline user-visible text, i18n unit and component tests | a catalog is incomplete or inconsistent, a key is unused without an exemption, a component hard-codes user-visible text, or an i18n test fails |
 | `cli-integration` | `internal/cli/**` tests with `-race` and coverage, CLI and Control Plane build, version documents, transport-failure exit code, zh-CN/en-US help rendering, byte-identical JSON across locales | a CLI test fails, the CLI cannot be built, an exit code or JSON document is wrong, or human output stops matching the resolved locale |
 | `ci-required` | aggregate gate | any check above is not `success` |
+
+`persistence` runs its own job rather than being folded into `go` because its evidence is runtime
+behaviour (migrations, locking, restart, backup/restore, injected faults), not a compile result, and
+because it uploads a separate artifact set. The SQLite driver is pure Go, so the job needs no
+service, container or privilege and stays inside the GitHub-hosted-runner rule.
 
 `ci-required` is the only check that needs to be required. It runs with `if: always()` and expands its `needs` results, so a skipped, cancelled or missing dependency produces a failure rather than a silently absent check.
 
