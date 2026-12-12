@@ -402,13 +402,13 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.EnrollmentCo
 			return eventErr
 		}
 		event := domain.Event{
-			ID:         domain.EventID(eventID),
+			ID:         eventID,
 			Type:       contract.EventTypeNodeEnrolled,
 			Severity:   contract.SeverityInfo,
 			OccurredAt: now,
 			NodeID:     &node.ID,
 			Source:     "controlplane.enrollment",
-			Payload:    map[string]any{"agent_id": string(agent.ID)},
+			Payload:    map[string]any{"agent_id": agent.ID},
 		}
 		if _, recordErr := repos.Telemetry().RecordEvent(ctx, event, now); recordErr != nil {
 			return recordErr

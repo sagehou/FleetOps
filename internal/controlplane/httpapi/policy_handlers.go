@@ -26,8 +26,7 @@ func (s *Server) handleListCollectionPolicies(w http.ResponseWriter, r *http.Req
 			problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "scope is not a declared value"))
 			return
 		}
-		value := domain.CollectionPolicyScope(scope)
-		filter.Scope = &value
+		filter.Scope = &scope
 	}
 	if raw := strings.TrimSpace(query.Get("scope_id")); raw != "" {
 		filter.ScopeID = &raw
@@ -66,11 +65,7 @@ func (s *Server) handleCreateCollectionPolicy(w http.ResponseWriter, r *http.Req
 		problem(w, r, err)
 		return
 	}
-	input, err := policyInput(request)
-	if err != nil {
-		problem(w, r, err)
-		return
-	}
+	input := policyInput(request)
 	input.IdempotencyKey = r.Header.Get(idempotencyKeyHeader)
 	result, err := s.cfg.Policies.CreateCollectionPolicy(r.Context(),
 		actx.Actor(domain.TransportREST), input)
@@ -107,11 +102,7 @@ func (s *Server) handleReviseCollectionPolicy(w http.ResponseWriter, r *http.Req
 		problem(w, r, err)
 		return
 	}
-	input, err := policyInput(request)
-	if err != nil {
-		problem(w, r, err)
-		return
-	}
+	input := policyInput(request)
 	policy, err := s.cfg.Policies.ReviseCollectionPolicy(r.Context(),
 		actx.Actor(domain.TransportREST), r.PathValue("policyId"), input)
 	if err != nil {
@@ -124,7 +115,7 @@ func (s *Server) handleReviseCollectionPolicy(w http.ResponseWriter, r *http.Req
 // handleEffectivePolicy returns the server-resolved node > group > global policy.
 func (s *Server) handleEffectivePolicy(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	effective, err := s.cfg.Policies.EffectivePolicyForNode(r.Context(),
-		actx.Actor(domain.TransportREST), domain.NodeID(r.PathValue("nodeId")))
+		actx.Actor(domain.TransportREST), r.PathValue("nodeId"))
 	if err != nil {
 		problem(w, r, serviceError(err))
 		return
@@ -133,7 +124,7 @@ func (s *Server) handleEffectivePolicy(w http.ResponseWriter, r *http.Request, a
 }
 
 // policyInput maps the generated create/revise payload onto the application input.
-func policyInput(request generated.CollectionPolicyCreate) (app.CollectionPolicyInput, error) {
+func policyInput(request generated.CollectionPolicyCreate) app.CollectionPolicyInput {
 	input := app.CollectionPolicyInput{
 		Name:             request.Name,
 		Scope:            domain.CollectionPolicyScope(request.Scope),
@@ -157,7 +148,7 @@ func policyInput(request generated.CollectionPolicyCreate) (app.CollectionPolicy
 	for _, category := range request.Categories {
 		input.Categories = append(input.Categories, domain.MetricCategory(category))
 	}
-	return input, nil
+	return input
 }
 
 // apiCollectionPolicy maps one domain policy to the frozen wire shape.
@@ -315,8 +306,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request, actx a
 	}
 	filter := app.EventFilter{}
 	if raw := strings.TrimSpace(query.Get("node_id")); raw != "" {
-		nodeID := domain.NodeID(raw)
-		filter.NodeID = &nodeID
+		filter.NodeID = &raw
 	}
 	for _, raw := range query["severity"] {
 		severity, parseErr := contract.ParseSeverity(raw)
@@ -324,7 +314,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request, actx a
 			problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "severity is not a declared value"))
 			return
 		}
-		filter.Severities = append(filter.Severities, domain.Severity(severity))
+		filter.Severities = append(filter.Severities, severity)
 	}
 	if raw := strings.TrimSpace(query.Get("from")); raw != "" {
 		instant, parseErr := time.Parse(time.RFC3339, raw)

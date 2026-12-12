@@ -307,7 +307,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 
 	heartbeatStart := time.Now()
 	count, err := waitForCount(ctx, controlPlaneProbe,
-		`SELECT COUNT(*) FROM agent_heartbeats WHERE agent_id = ?`, 1, 30*time.Second, agentID)
+		`SELECT COUNT(*) FROM agent_heartbeats WHERE agent_id = ?`, 30*time.Second, agentID)
 	if err != nil {
 		fail("wait for a durable heartbeat: %v (rows=%d)", err, count)
 	}
@@ -315,7 +315,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 
 	configStart := time.Now()
 	revisionRows, err := waitForCount(ctx, agentProbe,
-		`SELECT COUNT(*) FROM agent_config_revision WHERE revision > 0`, 1, 20*time.Second)
+		`SELECT COUNT(*) FROM agent_config_revision WHERE revision > 0`, 20*time.Second)
 	if err != nil {
 		fail("wait for the Agent to accept a configuration revision: %v", err)
 	}
@@ -324,17 +324,17 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 
 	metricStart := time.Now()
 	samples, err := waitForCount(ctx, controlPlaneProbe,
-		`SELECT COUNT(*) FROM metric_samples WHERE agent_id = ?`, 1, 100*time.Second, agentID)
+		`SELECT COUNT(*) FROM metric_samples WHERE agent_id = ?`, 100*time.Second, agentID)
 	if err != nil {
 		fail("wait for metric samples: %v (rows=%d)", err, samples)
 	}
 	inventoryCount, err := waitForCount(ctx, controlPlaneProbe,
-		`SELECT COUNT(*) FROM inventory_snapshots WHERE agent_id = ?`, 1, 30*time.Second, agentID)
+		`SELECT COUNT(*) FROM inventory_snapshots WHERE agent_id = ?`, 30*time.Second, agentID)
 	if err != nil {
 		fail("wait for an inventory snapshot: %v (rows=%d)", err, inventoryCount)
 	}
 	eventCount, err := waitForCount(ctx, controlPlaneProbe,
-		`SELECT COUNT(*) FROM events WHERE type = 'node.enrolled' AND node_id = ?`, 1, 30*time.Second, node.ID)
+		`SELECT COUNT(*) FROM events WHERE type = 'node.enrolled' AND node_id = ?`, 30*time.Second, node.ID)
 	if err != nil {
 		fail("wait for the node.enrolled event: %v (rows=%d)", err, eventCount)
 	}

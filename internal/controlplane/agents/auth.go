@@ -29,7 +29,7 @@ func (s *Service) AuthenticateAgentRequest(ctx context.Context, request *http.Re
 	if agentID == "" {
 		return app.Actor{}, ErrInvalidToken
 	}
-	agent, err := s.store.Agents().GetAgentIdentity(ctx, domain.AgentIdentityID(agentID))
+	agent, err := s.store.Agents().GetAgentIdentity(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
 			// Do not reveal whether the identity exists.
@@ -64,7 +64,7 @@ func (s *Service) AuthenticateAgentRequest(ctx context.Context, request *http.Re
 		OwningUserID: &owning,
 		Scopes: []domain.ResourceScope{{
 			Type: contract.ScopeTypeNode,
-			ID:   string(agent.NodeID),
+			ID:   agent.NodeID,
 		}},
 		Transport: domain.TransportAgent,
 	}, nil

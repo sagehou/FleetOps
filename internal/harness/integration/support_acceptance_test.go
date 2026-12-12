@@ -160,20 +160,11 @@ func (p *sqliteProbe) count(ctx context.Context, query string, args ...any) (int
 	return value, nil
 }
 
-// scalarString runs one scalar text query.
-func (p *sqliteProbe) scalarString(ctx context.Context, query string, args ...any) (string, error) {
-	var value sql.NullString
-	if err := p.db.QueryRowContext(ctx, query, args...).Scan(&value); err != nil {
-		return "", err
-	}
-	return value.String, nil
-}
-
 // waitForCount polls until a query reports at least want rows.
 //
 // Polling is bounded and predicate-driven; it is an assertion that eventually observes the
 // committed state, not a fixed sleep that hopes the state is ready.
-func waitForCount(ctx context.Context, probe *sqliteProbe, query string, want int,
+func waitForCount(ctx context.Context, probe *sqliteProbe, query string,
 	timeout time.Duration, args ...any) (int, error) {
 	deadline := time.Now().Add(timeout)
 	last := 0
@@ -185,7 +176,7 @@ func waitForCount(ctx context.Context, probe *sqliteProbe, query string, want in
 		value, err := probe.count(ctx, query, args...)
 		if err == nil {
 			last = value
-			if value >= want {
+			if value > 0 {
 				return value, nil
 			}
 		} else {
@@ -195,38 +186,7 @@ func waitForCount(ctx context.Context, probe *sqliteProbe, query string, want in
 			if lastErr != nil {
 				return last, fmt.Errorf("last query error: %w", lastErr)
 			}
-			return last, errTimeoutRows(query, last, want)
-		}
-		select {
-		case <-ctx.Done():
-			return last, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-}
-
-func errTimeoutRows(query string, got, want int) error {
-	return fmt.Errorf("query %q reported %d rows, want at least %d", query, got, want)
-}
-
-// waitForSQLLiteral polls one scalar string until it equals want.
-func waitForSQLLiteral(ctx context.Context, probe *sqliteProbe, query, want string,
-	timeout time.Duration, args ...any) (string, error) {
-	deadline := time.Now().Add(timeout)
-	last := ""
-	for {
-		if err := ctx.Err(); err != nil {
-			return last, err
-		}
-		value, err := probe.scalarString(ctx, query, args...)
-		if err == nil {
-			last = value
-			if value == want {
-				return value, nil
-			}
-		}
-		if !time.Now().Before(deadline) {
-			return last, fmt.Errorf("query %q returned %q, want %q", query, last, want)
+			return last, fmt.Errorf("query %q reported %d rows, want at least 1", query, last)
 		}
 		select {
 		case <-ctx.Done():
@@ -337,9 +297,9 @@ func (r *acceptanceReport) write(path string) error {
 	builder.WriteString("## Step evidence\n\n")
 	builder.WriteString("| # | step | evidence | duration |\n| --- | --- | --- | --- |\n")
 	for index, step := range r.Steps {
-		builder.WriteString(fmt.Sprintf("| %d | %s | %s | %s |\n", index+1,
+		fmt.Fprintf(&builder, "| %d | %s | %s | %s |\n", index+1,
 			markdownValue(step.Name), markdownValue(step.Evidence),
-			step.Duration.Round(time.Millisecond).String()))
+			step.Duration.Round(time.Millisecond).String())
 	}
 	builder.WriteString("\n")
 

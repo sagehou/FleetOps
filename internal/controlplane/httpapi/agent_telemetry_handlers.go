@@ -85,11 +85,7 @@ func (s *Server) handleAgentMetricBatch(w http.ResponseWriter, r *http.Request) 
 		problem(w, r, err)
 		return
 	}
-	batch, err := domainMetricBatch(request)
-	if err != nil {
-		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, err.Error()))
-		return
-	}
+	batch := domainMetricBatch(request)
 	ack, err := s.cfg.Telemetry.SubmitMetricBatch(r.Context(), actor, batch)
 	if err != nil {
 		problem(w, r, serviceError(err))
@@ -143,11 +139,7 @@ func (s *Server) handleAgentInventory(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, err)
 		return
 	}
-	report, err := domainInventoryReport(request)
-	if err != nil {
-		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, err.Error()))
-		return
-	}
+	report := domainInventoryReport(request)
 	ack, err := s.cfg.Telemetry.SubmitInventory(r.Context(), actor, report)
 	if err != nil {
 		problem(w, r, serviceError(err))
@@ -182,7 +174,7 @@ func (s *Server) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 
 // --- wire to domain conversions ------------------------------------------------
 
-func domainMetricBatch(batch generated.MetricBatch) (domain.MetricBatch, error) {
+func domainMetricBatch(batch generated.MetricBatch) domain.MetricBatch {
 	out := domain.MetricBatch{
 		BatchID:        domain.BatchID(batch.BatchID),
 		NodeID:         domain.NodeID(batch.NodeID),
@@ -215,7 +207,7 @@ func domainMetricBatch(batch generated.MetricBatch) (domain.MetricBatch, error) 
 		}
 		out.Samples = append(out.Samples, mapped)
 	}
-	return out, nil
+	return out
 }
 
 func domainEventReport(report generated.EventReport) domain.EventReport {
@@ -257,7 +249,7 @@ func domainEventReport(report generated.EventReport) domain.EventReport {
 	return out
 }
 
-func domainInventoryReport(report generated.InventoryReport) (domain.InventoryReport, error) {
+func domainInventoryReport(report generated.InventoryReport) domain.InventoryReport {
 	out := domain.InventoryReport{
 		BatchID:     domain.BatchID(report.BatchID),
 		NodeID:      domain.NodeID(report.NodeID),
@@ -311,7 +303,7 @@ func domainInventoryReport(report generated.InventoryReport) (domain.InventoryRe
 		}
 		out.Resources = append(out.Resources, mapped)
 	}
-	return out, nil
+	return out
 }
 
 func stringValue(value *string) string {
