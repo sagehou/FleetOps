@@ -219,6 +219,13 @@ const (
 	ErrorCodeStateTransitionRejected ErrorCode = "state_transition_rejected"
 	ErrorCodeApprovalRequired        ErrorCode = "approval_required"
 	ErrorCodeApprovalExpired         ErrorCode = "approval_expired"
+	ErrorCodeMFARequired             ErrorCode = "mfa_required"
+	ErrorCodeMFAInvalid              ErrorCode = "mfa_invalid"
+	ErrorCodeSessionExpired          ErrorCode = "session_expired"
+	ErrorCodeStepUpRequired          ErrorCode = "step_up_required"
+	ErrorCodeSetupRequired           ErrorCode = "setup_required"
+	ErrorCodeSetupClosed             ErrorCode = "setup_closed"
+	ErrorCodeOidcFailed              ErrorCode = "oidc_failed"
 	ErrorCodePlanFingerprintMismatch ErrorCode = "plan_fingerprint_mismatch"
 	ErrorCodePlanNotExecutable       ErrorCode = "plan_not_executable"
 	ErrorCodeTaskNotCancellable      ErrorCode = "task_not_cancellable"
@@ -244,6 +251,13 @@ var ErrorCodeValues = []ErrorCode{
 	"state_transition_rejected",
 	"approval_required",
 	"approval_expired",
+	"mfa_required",
+	"mfa_invalid",
+	"session_expired",
+	"step_up_required",
+	"setup_required",
+	"setup_closed",
+	"oidc_failed",
 	"plan_fingerprint_mismatch",
 	"plan_not_executable",
 	"task_not_cancellable",
@@ -596,6 +610,40 @@ var MetricUnitValues = []MetricUnit{
 
 // MetricUnitExtensible reports whether unknown values must be tolerated by clients.
 const MetricUnitExtensible = true
+
+// MFAMethod is the generated form of the MfaMethod schema.
+type MFAMethod string
+
+// MFAMethod values generated from the MfaMethod schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	MFAMethodTOTP         MFAMethod = "totp"
+	MFAMethodRecoveryCode MFAMethod = "recovery_code"
+)
+
+// MFAMethodValues lists every legal MfaMethod value once.
+var MFAMethodValues = []MFAMethod{
+	"totp",
+	"recovery_code",
+}
+
+// MFANextStep is the generated form of the MfaNextStep schema.
+type MFANextStep string
+
+// MFANextStep values generated from the MfaNextStep schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	MFANextStepMFAVerify MFANextStep = "mfa_verify"
+	MFANextStepMFAEnroll MFANextStep = "mfa_enroll"
+)
+
+// MFANextStepValues lists every legal MfaNextStep value once.
+var MFANextStepValues = []MFANextStep{
+	"mfa_verify",
+	"mfa_enroll",
+}
 
 // NodeGroupStatus is the generated form of the NodeGroupStatus schema.
 type NodeGroupStatus string
@@ -1132,6 +1180,47 @@ var UploadTierValues = []UploadTier{
 	"normal",
 	"anomaly",
 	"severe_anomaly",
+}
+
+// UserRole is the generated form of the UserRole schema.
+type UserRole string
+
+// UserRole values generated from the UserRole schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	UserRoleOwner    UserRole = "owner"
+	UserRoleAdmin    UserRole = "admin"
+	UserRoleOperator UserRole = "operator"
+	UserRoleViewer   UserRole = "viewer"
+)
+
+// UserRoleValues lists every legal UserRole value once.
+var UserRoleValues = []UserRole{
+	"owner",
+	"admin",
+	"operator",
+	"viewer",
+}
+
+// UserRoleExtensible reports whether unknown values must be tolerated by clients.
+const UserRoleExtensible = true
+
+// UserStatus is the generated form of the UserStatus schema.
+type UserStatus string
+
+// UserStatus values generated from the UserStatus schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	UserStatusActive   UserStatus = "active"
+	UserStatusDisabled UserStatus = "disabled"
+)
+
+// UserStatusValues lists every legal UserStatus value once.
+var UserStatusValues = []UserStatus{
+	"active",
+	"disabled",
 }
 
 // AgentCapabilityLifecycle declares the legal AgentCapabilityStatus transitions.
@@ -2655,6 +2744,28 @@ func ParseMetricUnit(raw string) (MetricUnit, error) {
 	return "", fmt.Errorf("unknown MetricUnit value %q", raw)
 }
 
+// ParseMFAMethod validates untrusted input against the declared MfaMethod values.
+func ParseMFAMethod(raw string) (MFAMethod, error) {
+	value := MFAMethod(strings.TrimSpace(raw))
+	for _, candidate := range MFAMethodValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown MfaMethod value %q", raw)
+}
+
+// ParseMFANextStep validates untrusted input against the declared MfaNextStep values.
+func ParseMFANextStep(raw string) (MFANextStep, error) {
+	value := MFANextStep(strings.TrimSpace(raw))
+	for _, candidate := range MFANextStepValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown MfaNextStep value %q", raw)
+}
+
 // ParsePrincipalKind validates untrusted input against the declared PrincipalKind values.
 func ParsePrincipalKind(raw string) (PrincipalKind, error) {
 	value := PrincipalKind(strings.TrimSpace(raw))
@@ -2829,4 +2940,26 @@ func ParseUploadTier(raw string) (UploadTier, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown UploadTier value %q", raw)
+}
+
+// ParseUserRole validates untrusted input against the declared UserRole values.
+func ParseUserRole(raw string) (UserRole, error) {
+	value := UserRole(strings.TrimSpace(raw))
+	for _, candidate := range UserRoleValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown UserRole value %q", raw)
+}
+
+// ParseUserStatus validates untrusted input against the declared UserStatus values.
+func ParseUserStatus(raw string) (UserStatus, error) {
+	value := UserStatus(strings.TrimSpace(raw))
+	for _, candidate := range UserStatusValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown UserStatus value %q", raw)
 }

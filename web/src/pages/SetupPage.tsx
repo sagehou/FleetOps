@@ -1,21 +1,13 @@
 /**
- * Setup route placeholder.
+ * Setup route.
  *
- * Issue #8 replaces the body with the token-gated Setup Wizard. The shell guarantees that an
- * instance reporting `setup_required` arrives here without showing a login failure or asking
- * the operator to run a CLI command.
+ * Reached only while the instance reports `setup_required`; the real token-gated wizard lives
+ * in the shared authentication flow (Issue #8).
  */
 
-import { AuthLayout } from '../components/AuthLayout'
-import { useTranslation } from '../i18n'
+import { AuthRoute } from '../auth/AuthRoute'
 
-/** Renders the setup placeholder. */
+/** Renders the first-run setup wizard. */
 export function SetupPage() {
-  const t = useTranslation()
-
-  return (
-    <AuthLayout title={t('pages.setup.title')}>
-      <p className="auth__body">{t('pages.setup.body')}</p>
-    </AuthLayout>
-  )
+  return <AuthRoute mode="setup" />
 }

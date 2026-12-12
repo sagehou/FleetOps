@@ -278,6 +278,19 @@ transport state. The two coexist because they answer different questions:
 So "stateless" is a property of the protocol, and a lease is a property of the application. #34
 owns the transport adapter, #36 owns the Tasks/subscription behaviour; both consume these shapes.
 
+## Human authentication surface (Issue #8)
+
+`api/openapi/components/auth.yaml` and the `/api/v1/auth/**`, `/api/v1/users/**` and
+`/api/v1/oidc-providers/**` paths are an additive extension of the frozen #3 contract: no existing
+schema, enum value or state machine was changed. The only frozen artefact that gained values is
+`ErrorCode` (`mfa_required`, `mfa_invalid`, `session_expired`, `step_up_required`,
+`setup_required`, `setup_closed`, `oidc_failed`).
+
+The behavioural rules, the setup-token location, session binding, OIDC issuer+subject binding and
+the operational limits are documented in [AUTH.md](AUTH.md). Downstream Issues consume the generated
+DTOs and call `app.AuthService`/`app.OIDCService`; they do not re-declare a session shape or invent
+another external-identity key.
+
 ## Boundaries for downstream Issues
 
 | Issue | Consumes | Must not |

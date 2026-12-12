@@ -6,27 +6,21 @@
  * through this small gateway and injected into the app; tests provide a fake instead of
  * standing up an API.
  *
- * The gateway is also the explicit integration seam for Issue #8. Until #8 adds the setup
- * probe to the OpenAPI contract, `GET /api/v1/setup/status` is read through a local shape and
- * a 404 means "this build has no setup mode", which keeps the shell usable against today's
- * Control Plane. Everything else is typed by the generated Issue #3 contract.
+ * The gateway is the explicit integration seam for Issue #8: it reads the setup probe and
+ * the authenticated session from the auth surface added to the contract, then maps the
+ * session's user to the shell's read-only profile view. The map is deliberately small; the
+ * profile/preferences API remains owned by its own issue.
  */
 
 import { ApiError, type ApiClient, type RequestOptions } from './client'
-import type { Profile } from './schema.gen.js'
+import type { AuthSession, Profile } from './schema.gen.js'
 
 /** Keeps a rethrown rejection an Error without exposing untrusted text to a caller. */
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error('session bootstrap failed')
 }
 
-/**
- * Provisional probe for the setup mode owned by Issue #8.
- *
- * This endpoint is not part of the v1 OpenAPI document yet. It is kept behind the gateway so
- * that adding it to the contract and regenerating `schema.gen.ts` changes one import here,
- * not the shell.
- */
+/** Setup probe added by Issue #8. */
 export interface SetupStatus {
   readonly setup_required: boolean
 }
@@ -47,12 +41,28 @@ export interface SessionGateway {
   load(options?: SessionLoadOptions): Promise<SessionState>
 }
 
+/** Maps the authentication session's user onto the shell's read-only profile view. */
+function toProfile(session: AuthSession): Profile {
+  const user = session.user
+  return {
+    user_id: user.id,
+    username: user.username,
+    ...(user.display_name === undefined ? {} : { display_name: user.display_name }),
+    ...(user.email === undefined ? {} : { email: user.email }),
+    roles: [user.role],
+    locale_settings: { preferred_locale: 'auto', timezone: 'auto' },
+    mfa_enrolled: user.mfa_enrolled,
+    created_at: user.created_at,
+    updated_at: user.updated_at,
+  }
+}
+
 /**
  * Creates the HTTP-backed gateway.
  *
  * Order matters: setup mode is checked first because an uninitialized instance has no user
- * account to authenticate. An initialized instance answers `/profile`; `401` is the expected
- * signed-out response, not an error page.
+ * account to authenticate. An initialized instance answers the session endpoint; `401` is the
+ * expected signed-out response, not an error page.
  */
 export function createHttpSessionGateway(client: ApiClient): SessionGateway {
   return {
@@ -62,7 +72,10 @@ export function createHttpSessionGateway(client: ApiClient): SessionGateway {
 
       let setupRequired = false
       try {
-        const status = await client.get<SetupStatus | undefined>('/setup/status', requestOptions)
+        const status = await client.get<SetupStatus | undefined>(
+          '/auth/setup/status',
+          requestOptions,
+        )
         setupRequired = status?.setup_required === true
       } catch (error) {
         // A Control Plane from before Issue #8 has no setup probe. Treat the instance as
@@ -80,9 +93,9 @@ export function createHttpSessionGateway(client: ApiClient): SessionGateway {
       if (setupRequired) return { kind: 'setup_required' }
 
       try {
-        const profile = await client.get<Profile | undefined>('/profile', requestOptions)
-        if (profile === undefined) throw new ApiError(0, null)
-        return { kind: 'authenticated', profile }
+        const session = await client.get<AuthSession | undefined>('/auth/session', requestOptions)
+        if (session === undefined) throw new ApiError(0, null)
+        return { kind: 'authenticated', profile: toProfile(session) }
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) return { kind: 'anonymous' }
         throw asError(error)

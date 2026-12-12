@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest'
 
 import { App } from '../App'
 import { createApiClient } from '../api/client'
-import type { Profile } from '../api/schema.gen.js'
+import type { AuthSession } from '../api/schema.gen.js'
 import { createHttpSessionGateway } from '../api/session'
 import { createMemoryHistory } from '../router/history'
 import {
@@ -28,20 +28,32 @@ import {
   nowIso,
 } from './fixtures'
 
-const profile: Profile = {
-  user_id: 'user-1',
-  username: 'admin',
-  display_name: 'Administrator',
-  locale_settings: { preferred_locale: 'en-US', timezone: 'UTC', time_format: 'h24' },
-  mfa_enrolled: true,
-  created_at: '2026-01-02T03:04:05Z',
-  updated_at: '2026-01-03T04:05:06Z',
+const session: AuthSession = {
+  user: {
+    id: 'user-1',
+    username: 'admin',
+    display_name: 'Administrator',
+    role: 'owner',
+    status: 'active',
+    mfa_enrolled: true,
+    created_at: '2026-01-02T03:04:05Z',
+    updated_at: '2026-01-03T04:05:06Z',
+  },
+  session: {
+    id: 'session-1',
+    created_at: '2026-01-02T03:04:05Z',
+    last_seen_at: '2026-01-02T03:04:05Z',
+    idle_expires_at: '2026-01-02T03:34:05Z',
+    absolute_expires_at: '2026-01-02T15:04:05Z',
+    current: true,
+  },
+  csrf_token: 'csrf-token',
 }
 
 function routes() {
   return {
-    'GET /setup/status': () => ({ status: 200, body: { setup_required: false } }),
-    'GET /profile': () => ({ status: 200, body: profile }),
+    'GET /auth/setup/status': () => ({ status: 200, body: { setup_required: false } }),
+    'GET /auth/session': () => ({ status: 200, body: session }),
     'GET /nodes': () => ({ status: 200, body: { items: [makeNode()], page_info: {} } }),
     'GET /nodes/node-1': () => ({ status: 200, body: makeNode() }),
     'GET /node-groups': () => ({ status: 200, body: { items: [makeGroup()], page_info: {} } }),

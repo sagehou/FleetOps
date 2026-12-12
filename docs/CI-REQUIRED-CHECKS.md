@@ -9,6 +9,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | Check name | Purpose | Fails when |
 |---|---|---|
 | `go` | module tidiness, `gofmt`, `go vet`, `golangci-lint`, unit tests with `-race`, coverage, host build and run | any formatting, lint, vet or test problem; `go.mod` not tidy |
+| `auth` | setup token single use and concurrent completion, mandatory MFA, session issuance and revocation, TOTP and recovery-code replay, CSRF/origin enforcement, authorization negatives, and OIDC state/nonce/PKCE/issuer/audience/signature/expiry negatives | a setup, MFA, session, replay/revocation, authorization-negative or OIDC-negative test fails |
 | `persistence` | SQLite migration from empty and from an older version, migration concurrency, restart, WAL checkpoint, online backup and isolated restore verification, corruption and disk-full injection, plus a repeat run of the concurrency-sensitive tests | a migration, concurrency, restart, backup/restore, corruption or disk-full test fails; the runner workspace is not a local filesystem; or a named acceptance test did not run |
 | `telemetry` | Heartbeat and inventory ingestion, metric batching, duplicate delivery, network-fault classification, the seven-day offline boundary, the 15m/30m liveness sweep and the collector, plus a repeated duplicate/fault run | a persistence, idempotency, retry, liveness or payload-limit test fails; a named acceptance test did not run |
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
@@ -27,6 +28,11 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 behaviour (migrations, locking, restart, backup/restore, injected faults), not a compile result, and
 because it uploads a separate artifact set. The SQLite driver is pure Go, so the job needs no
 service, container or privilege and stays inside the GitHub-hosted-runner rule.
+
+`auth` runs its own job so the Issue #8 evidence is a named check rather than a log line inside
+`go`. It runs the same tests `go-test` already executes, with per-test verbose output, and uploads
+`dist/auth/`. The aggregate gate derives its expected result count from `needs`, so adding this job
+cannot silently weaken `ci-required`.
 
 `telemetry` is separate for the same reason: duplicate delivery, a retry after a network fault and
 the liveness sweep are runtime properties that a compile-only check cannot prove. Its SQLite tests use

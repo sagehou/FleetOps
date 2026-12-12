@@ -1,0 +1,779 @@
+# Human authentication, sessions, MFA and optional OIDC providers.
+#
+# Issue #8 owns this surface. It is an additive extension of the contract frozen by Issue #3:
+# no schema, enum or state machine declared before this file is modified. Every path here is
+# new, and the only change to a frozen artefact is the ErrorCode enum gaining the auth-specific
+# values listed in the pull request.
+#
+# Secrets (passwords, one-time setup tokens, TOTP secrets, recovery codes, session tokens,
+# client secrets) are marked x-fleetops-sensitivity: secret. They are never logged, never
+# returned after their one-time display and never written to audit detail.
+
+parameters:
+  CsrfToken:
+    name: X-CSRF-Token
+    in: header
+    required: true
+    description: |
+      Per-session CSRF token returned by `GET /api/v1/auth/session`. It is derived from a
+      server-side secret and is never accepted as authentication by itself.
+    schema:
+      type: string
+      minLength: 32
+      maxLength: 128
+
+schemas:
+  UserStatus:
+    type: string
+    description: |
+      Account lifecycle. Only `active` accounts may authenticate. `disabled` keeps the row so
+      ownership, audit attribution and Agent ceilings survive; it is not deletion.
+    enum: [active, disabled]
+
+  UserRole:
+    type: string
+    description: |
+      Baseline preset role granted by Issue #8. Permission and resource-scope separation is
+      completed by Issue #31, which may add custom roles; these four names stay stable because
+      they are persisted and audited values.
+    enum: [owner, admin, operator, viewer]
+    x-fleetops-extensible: true
+
+  MfaMethod:
+    type: string
+    description: |
+      Second factor a user can present. At least one method is always enrolled. WebAuthn is
+      reserved for the Passkey follow-up; it is not advertised until implemented.
+    enum: [totp, recovery_code]
+
+  User:
+    type: object
+    description: |
+      One human account. Roles are additive but at least one is required. Resource scopes are
+      enforced on every read and write by the service, not by the adapter.
+    required: [id, username, role, status, mfa_enrolled, created_at, updated_at]
+    properties:
+      id:
+        $ref: './common.yaml#/schemas/UserId'
+      username:
+        type: string
+        minLength: 3
+        maxLength: 64
+        pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+        description: Login name. Compared case-insensitively and never used as an email address.
+      display_name:
+        type: string
+        maxLength: 128
+      email:
+        type: string
+        format: email
+        maxLength: 254
+        description: Optional contact address. It is never an identity and never links accounts.
+      role:
+        $ref: '#/schemas/UserRole'
+      scopes:
+        type: array
+        maxItems: 64
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      status:
+        $ref: '#/schemas/UserStatus'
+      mfa_enrolled:
+        type: boolean
+        description: True once at least one second factor is confirmed.
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      last_login_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  UserList:
+    type: object
+    required: [items, page_info]
+    properties:
+      items:
+        type: array
+        maxItems: 200
+        items:
+          $ref: '#/schemas/User'
+      page_info:
+        $ref: './common.yaml#/schemas/PageInfo'
+
+  UserCreate:
+    type: object
+    description: |
+      Administrator-created account. Self-registration does not exist. When the temporary
+      password is omitted the server generates one and returns it exactly once.
+    required: [username, display_name, role]
+    additionalProperties: false
+    properties:
+      username:
+        type: string
+        minLength: 3
+        maxLength: 64
+        pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+      display_name:
+        type: string
+        minLength: 1
+        maxLength: 128
+      email:
+        type: string
+        format: email
+        maxLength: 254
+      role:
+        $ref: '#/schemas/UserRole'
+      temporary_password:
+        type: string
+        minLength: 16
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+        description: Optional one-time password chosen by the administrator.
+
+  UserCreated:
+    type: object
+    description: Created account plus the one-time temporary password when the server generated it.
+    required: [user]
+    properties:
+      user:
+        $ref: '#/schemas/User'
+      temporary_password:
+        type: string
+        minLength: 16
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+        description: Returned exactly once; never readable again and never logged.
+
+  UserPatch:
+    type: object
+    description: |
+      Account lifecycle and role update. A user cannot change their own role or status, and the
+      last active owner cannot be demoted or disabled.
+    additionalProperties: false
+    minProperties: 1
+    properties:
+      status:
+        $ref: '#/schemas/UserStatus'
+      role:
+        $ref: '#/schemas/UserRole'
+
+  UserResetRequest:
+    type: object
+    description: |
+      Administrator recovery of an ordinary account. The administrator must present fresh MFA.
+      Existing sessions are revoked; the account must enroll MFA again at next login.
+    required: [temporary_password, reason]
+    additionalProperties: false
+    properties:
+      temporary_password:
+        type: string
+        minLength: 16
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+      reason:
+        type: string
+        minLength: 4
+        maxLength: 256
+
+  UserResetResult:
+    type: object
+    required: [user, revoked_sessions]
+    properties:
+      user:
+        $ref: '#/schemas/User'
+      revoked_sessions:
+        type: integer
+        minimum: 0
+
+  SetupStatus:
+    type: object
+    description: |
+      Unauthenticated-safe first-run state. It exposes only whether the instance is still waiting
+      for its owner; it never exposes the token, its hash or the token file path.
+    required: [setup_required, initialized]
+    properties:
+      setup_required:
+        type: boolean
+      initialized:
+        type: boolean
+
+  SetupBeginRequest:
+    type: object
+    description: |
+      First setup step: prove possession of the local setup token, then choose the initial owner
+      credentials. No user is created until the TOTP challenge is completed, so an abandoned
+      browser tab cannot leave a half-initialized instance.
+    required: [setup_token, username, display_name, password]
+    additionalProperties: false
+    properties:
+      setup_token:
+        type: string
+        minLength: 32
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+      username:
+        type: string
+        minLength: 3
+        maxLength: 64
+        pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+      display_name:
+        type: string
+        minLength: 1
+        maxLength: 128
+      email:
+        type: string
+        format: email
+        maxLength: 254
+      password:
+        type: string
+        minLength: 16
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+
+  SetupBeginResult:
+    type: object
+    description: TOTP enrollment material for the initial owner. The secret is shown once.
+    required: [setup_id, totp_secret, otpauth_uri, expires_at]
+    properties:
+      setup_id:
+        type: string
+        minLength: 32
+        maxLength: 128
+        x-fleetops-sensitivity: secret
+        description: Single-use setup challenge identifier. Not a session and not a login token.
+      totp_secret:
+        type: string
+        minLength: 16
+        maxLength: 64
+        x-fleetops-sensitivity: secret
+      otpauth_uri:
+        type: string
+        format: uri
+        x-fleetops-sensitivity: secret
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  SetupCompleteRequest:
+    type: object
+    required: [setup_id, totp_code]
+    additionalProperties: false
+    properties:
+      setup_id:
+        type: string
+        minLength: 32
+        maxLength: 128
+        x-fleetops-sensitivity: secret
+      totp_code:
+        type: string
+        pattern: '^[0-9]{6}$'
+        x-fleetops-sensitivity: secret
+
+  SetupCompleteResult:
+    type: object
+    description: |
+      Completed initialization. The setup token is consumed in the same transaction as the
+      owner row, role, MFA factor and completion marker.
+    required: [user, recovery_codes, recovery_codes_remaining]
+    properties:
+      user:
+        $ref: '#/schemas/User'
+      recovery_codes:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: string
+          minLength: 8
+          maxLength: 32
+          x-fleetops-sensitivity: secret
+      recovery_codes_remaining:
+        type: integer
+        minimum: 0
+
+  LoginRequest:
+    type: object
+    description: |
+      Native credential login. Exactly one of `username` or `email` identifies the account;
+      supplying both or neither is rejected with `validation_failed`. Email is compared
+      trimmed and case-insensitively; if legacy data contains more than one account with that
+      email, the login is refused rather than choosing one. Unknown email, unknown username and
+      a wrong password all return the same 401 shape and run the same password-hash work.
+    required: [password]
+    additionalProperties: false
+    properties:
+      username:
+        type: string
+        minLength: 1
+        maxLength: 254
+      email:
+        type: string
+        minLength: 1
+        maxLength: 254
+      password:
+        type: string
+        minLength: 1
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+
+  LoginResult:
+    type: object
+    description: |
+      Password verification result. MFA is mandatory for every human account, so a successful
+      password check returns a challenge rather than a session. The response is identical for
+      an unknown user and a wrong password. An account without a confirmed factor (newly
+      created or reset by an administrator) is told to enroll instead of verify.
+    required: [mfa_required, next_step, challenge_id, methods, expires_at]
+    properties:
+      mfa_required:
+        type: boolean
+      next_step:
+        $ref: '#/schemas/MfaNextStep'
+      challenge_id:
+        type: string
+        minLength: 32
+        maxLength: 128
+        x-fleetops-sensitivity: secret
+      methods:
+        type: array
+        minItems: 1
+        items:
+          $ref: '#/schemas/MfaMethod'
+      totp_secret:
+        type: string
+        minLength: 16
+        maxLength: 64
+        x-fleetops-sensitivity: secret
+        description: Present only when next_step is mfa_enroll. Shown once.
+      otpauth_uri:
+        type: string
+        format: uri
+        x-fleetops-sensitivity: secret
+        description: Present only when next_step is mfa_enroll. Shown once.
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  MfaNextStep:
+    type: string
+    description: |
+      What the client must do after a correct password. `mfa_verify` presents an existing
+      factor; `mfa_enroll` confirms a newly generated TOTP secret and receives recovery codes.
+    enum: [mfa_verify, mfa_enroll]
+
+  MfaEnrollCompleteRequest:
+    type: object
+    description: Confirm the TOTP secret from the mfa_enroll challenge and, on success, start the session.
+    required: [challenge_id, code]
+    additionalProperties: false
+    properties:
+      challenge_id:
+        type: string
+        minLength: 32
+        maxLength: 128
+        x-fleetops-sensitivity: secret
+      code:
+        type: string
+        pattern: '^[0-9]{6}$'
+        x-fleetops-sensitivity: secret
+
+  MfaEnrollCompleteResult:
+    type: object
+    description: |
+      First-factor enrollment completed. Recovery codes are returned exactly once and the
+      session is created in the same transaction, so a lost response requires an administrator
+      reset rather than leaving a half-enrolled account.
+    required: [session, recovery_codes, recovery_codes_remaining]
+    properties:
+      session:
+        $ref: '#/schemas/AuthSession'
+      recovery_codes:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: string
+          minLength: 8
+          maxLength: 32
+          x-fleetops-sensitivity: secret
+      recovery_codes_remaining:
+        type: integer
+        minimum: 0
+
+  MfaVerifyRequest:
+    type: object
+    required: [challenge_id, method, code]
+    additionalProperties: false
+    properties:
+      challenge_id:
+        type: string
+        minLength: 32
+        maxLength: 128
+        x-fleetops-sensitivity: secret
+      method:
+        $ref: '#/schemas/MfaMethod'
+      code:
+        type: string
+        minLength: 6
+        maxLength: 32
+        x-fleetops-sensitivity: secret
+
+  SessionInfo:
+    type: object
+    description: |
+      Server-side session metadata. Source IPs are intentionally absent: the owner can see the
+      device description without turning the session list into a location log.
+    required: [id, created_at, last_seen_at, idle_expires_at, absolute_expires_at, current]
+    properties:
+      id:
+        type: string
+        format: uuid
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      last_seen_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      mfa_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      idle_expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      absolute_expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      current:
+        type: boolean
+      user_agent:
+        type: string
+        maxLength: 256
+
+  SessionList:
+    type: object
+    required: [items]
+    properties:
+      items:
+        type: array
+        maxItems: 100
+        items:
+          $ref: '#/schemas/SessionInfo'
+
+  AuthSession:
+    type: object
+    description: |
+      Current authenticated session. `csrf_token` must be sent in X-CSRF-Token for every
+      cookie-authenticated mutation; it is not a credential on its own.
+    required: [user, session, csrf_token]
+    properties:
+      user:
+        $ref: '#/schemas/User'
+      session:
+        $ref: '#/schemas/SessionInfo'
+      csrf_token:
+        type: string
+        minLength: 32
+        maxLength: 128
+        x-fleetops-sensitivity: secret
+
+  PasswordChangeRequest:
+    type: object
+    required: [current_password, new_password]
+    additionalProperties: false
+    properties:
+      current_password:
+        type: string
+        minLength: 1
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+      new_password:
+        type: string
+        minLength: 16
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+
+  TotpEnrollment:
+    type: object
+    description: Pending TOTP enrollment. It becomes active only after a code is confirmed.
+    required: [enrollment_id, secret, otpauth_uri, expires_at]
+    properties:
+      enrollment_id:
+        type: string
+        minLength: 32
+        maxLength: 128
+        x-fleetops-sensitivity: secret
+      secret:
+        type: string
+        minLength: 16
+        maxLength: 64
+        x-fleetops-sensitivity: secret
+      otpauth_uri:
+        type: string
+        format: uri
+        x-fleetops-sensitivity: secret
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  TotpConfirmRequest:
+    type: object
+    required: [enrollment_id, code]
+    additionalProperties: false
+    properties:
+      enrollment_id:
+        type: string
+        minLength: 32
+        maxLength: 128
+        x-fleetops-sensitivity: secret
+      code:
+        type: string
+        pattern: '^[0-9]{6}$'
+        x-fleetops-sensitivity: secret
+
+  RecoveryCodesResult:
+    type: object
+    description: |
+      One-time recovery codes. Plaintext is returned only here; persistence keeps only hashes.
+      Generating a new set invalidates every previous code.
+    required: [recovery_codes, remaining]
+    properties:
+      recovery_codes:
+        type: array
+        minItems: 1
+        maxItems: 20
+        items:
+          type: string
+          minLength: 8
+          maxLength: 32
+          x-fleetops-sensitivity: secret
+      remaining:
+        type: integer
+        minimum: 0
+
+  OidcProviderSummary:
+    type: object
+    description: Public provider entry for the login page. It exposes no issuer, client id or secret.
+    required: [id, display_name]
+    properties:
+      id:
+        type: string
+        format: uuid
+      display_name:
+        type: string
+        maxLength: 128
+
+  OidcProviderSummaryList:
+    type: object
+    required: [items]
+    properties:
+      items:
+        type: array
+        maxItems: 32
+        items:
+          $ref: '#/schemas/OidcProviderSummary'
+
+  OidcProvider:
+    type: object
+    description: |
+      Configured provider (administrator view). The client secret itself is never part of this
+      shape: only the name of the file or secret-store entry that supplies it.
+    required: [id, slug, display_name, issuer, client_id, client_secret_ref, redirect_uri, enabled, trust_idp_mfa, auto_provision, created_at, updated_at]
+    properties:
+      id:
+        type: string
+        format: uuid
+      slug:
+        type: string
+        minLength: 2
+        maxLength: 64
+        pattern: '^[a-z0-9][a-z0-9-]*$'
+      display_name:
+        type: string
+        minLength: 1
+        maxLength: 128
+      issuer:
+        type: string
+        format: uri
+        description: Exact issuer URL; the ID Token `iss` must match byte-for-byte.
+      client_id:
+        type: string
+        minLength: 1
+        maxLength: 256
+      client_secret_ref:
+        type: string
+        minLength: 1
+        maxLength: 512
+        description: Secret file path or secret-store key. The secret value is never stored in SQLite.
+      scopes:
+        type: array
+        maxItems: 20
+        items:
+          type: string
+          maxLength: 64
+      redirect_uri:
+        type: string
+        format: uri
+        description: Exact registered redirect URI. A prefix or wildcard match is refused.
+      enabled:
+        type: boolean
+      trust_idp_mfa:
+        type: boolean
+        description: |
+          When explicitly enabled, a verified MFA claim from this trusted issuer satisfies the
+          local second factor. The claim never grants a role or links an account by email.
+      auto_provision:
+        type: boolean
+        description: |
+          When enabled together with an allowlist, an unknown issuer+subject may create a local
+          account with the lowest role. Disabled by default; email is never used as the key.
+      allowlist:
+        type: array
+        maxItems: 200
+        description: Explicit issuer+subject values permitted for automatic provisioning.
+        items:
+          type: string
+          maxLength: 512
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  OidcProviderList:
+    type: object
+    required: [items]
+    properties:
+      items:
+        type: array
+        maxItems: 32
+        items:
+          $ref: '#/schemas/OidcProvider'
+
+  OidcProviderInput:
+    type: object
+    description: |
+      Add or update a provider. The issuer is immutable after creation because changing it
+      would silently re-interpret existing issuer+subject bindings.
+    required: [slug, display_name, issuer, client_id, client_secret_ref, redirect_uri]
+    additionalProperties: false
+    properties:
+      slug:
+        type: string
+        minLength: 2
+        maxLength: 64
+        pattern: '^[a-z0-9][a-z0-9-]*$'
+      display_name:
+        type: string
+        minLength: 1
+        maxLength: 128
+      issuer:
+        type: string
+        format: uri
+      client_id:
+        type: string
+        minLength: 1
+        maxLength: 256
+      client_secret_ref:
+        type: string
+        minLength: 1
+        maxLength: 512
+      scopes:
+        type: array
+        maxItems: 20
+        items:
+          type: string
+          maxLength: 64
+      redirect_uri:
+        type: string
+        format: uri
+      enabled:
+        type: boolean
+        default: false
+      trust_idp_mfa:
+        type: boolean
+        default: false
+      auto_provision:
+        type: boolean
+        default: false
+      allowlist:
+        type: array
+        maxItems: 200
+        items:
+          type: string
+          maxLength: 512
+
+  OidcProviderTestResult:
+    type: object
+    description: |
+      Discovery test result. `detail` is a safe English summary: it never contains a client
+      secret, an access token or a raw provider response body.
+    required: [ok, issuer]
+    properties:
+      ok:
+        type: boolean
+      issuer:
+        type: string
+        format: uri
+      authorization_endpoint_valid:
+        type: boolean
+      token_endpoint_valid:
+        type: boolean
+      jwks_uri_valid:
+        type: boolean
+      detail:
+        type: string
+        maxLength: 512
+
+  OidcAuthorizeRequest:
+    type: object
+    description: |
+      Start an Authorization Code + PKCE flow. The transaction state is stored server-side and
+      bound to this browser; the returned URL carries state and nonce but never a secret.
+    additionalProperties: false
+    properties:
+      redirect_after:
+        type: string
+        maxLength: 512
+        description: Same-origin path to return to after login. Absolute URLs are rejected.
+      password:
+        type: string
+        minLength: 1
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+        description: |
+          Required when the caller already holds a session: linking an external identity is an
+          explicit action confirmed with the account password immediately beforehand. It is
+          ignored for a login flow.
+
+  OidcAuthorizeResult:
+    type: object
+    required: [authorization_url, expires_at]
+    properties:
+      authorization_url:
+        type: string
+        format: uri
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  LinkedIdentity:
+    type: object
+    required: [id, provider_id, issuer, subject, linked_at]
+    properties:
+      id:
+        type: string
+        format: uuid
+      provider_id:
+        type: string
+        format: uuid
+      provider_display_name:
+        type: string
+        maxLength: 128
+      issuer:
+        type: string
+        format: uri
+      subject:
+        type: string
+        maxLength: 512
+      linked_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  LinkedIdentityList:
+    type: object
+    required: [items]
+    properties:
+      items:
+        type: array
+        maxItems: 32
+        items:
+          $ref: '#/schemas/LinkedIdentity'

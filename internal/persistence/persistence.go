@@ -45,6 +45,9 @@ import (
 var (
 	// ErrNotFound reports that the addressed row does not exist.
 	ErrNotFound = errors.New("record not found")
+	// ErrAmbiguousIdentity reports more than one account matching a login identity. Email is not
+	// guaranteed unique in legacy data, so login refuses to guess instead of taking the first row.
+	ErrAmbiguousIdentity = errors.New("login identity is ambiguous")
 	// ErrConflict reports a uniqueness or foreign-key rule violation, or an append-only
 	// invariant violation.
 	ErrConflict = errors.New("record conflicts with existing state")
@@ -89,6 +92,10 @@ type Repositories interface {
 	Telemetry() TelemetryRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
+	// Auth is the additive authentication surface owned by Issue #8. It is separate from
+	// Users(): that repository is a plain account directory and deliberately has no credential
+	// column, while this one holds credentials, factors, sessions and OIDC bindings.
+	Auth() AuthRepository
 }
 
 // Repositories this package deliberately does not declare yet.
@@ -277,6 +284,9 @@ type UserRepository interface {
 	GetUser(ctx context.Context, id domain.UserID) (UserAccount, error)
 	// GetUserByUsername resolves a login name case-insensitively.
 	GetUserByUsername(ctx context.Context, username string) (UserAccount, error)
+	// GetUserByEmail resolves an email case-insensitively. More than one match returns
+	// ErrAmbiguousIdentity; login must not pick one.
+	GetUserByEmail(ctx context.Context, email string) (UserAccount, error)
 	// ListUsers returns every account, ordered by username.
 	ListUsers(ctx context.Context) ([]UserAccount, error)
 	// UpdateUserStatus changes only the lifecycle state of an account.

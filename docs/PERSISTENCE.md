@@ -99,6 +99,7 @@ internal/persistence/sqlitestore/migrations/
   telemetry/     0004_platform_virtualization.sql
   notifications/ 0005_notification_delivery.sql
   policy/        0006_collection_policy_sync.sql
+  auth/          0007_auth.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -118,7 +119,8 @@ internal/persistence/sqlitestore/migrations/
 | 0004 | #10 platform virtualization reported by the Agent | shipped |
 | 0005 | #15 notification observation, queue and attempt ledger | shipped |
 | 0006 | #11 policy revision audit, configuration token and create idempotency | shipped |
-| 0007+ | next feature Issue | append in a new directory |
+| 0007 | #8 credentials, MFA, sessions, setup state and OIDC bindings | shipped |
+| 0008+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

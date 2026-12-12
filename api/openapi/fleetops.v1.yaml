@@ -61,6 +61,12 @@ tags:
     description: Tasks, plans, approvals and audit.
   - name: evidence
     description: Immutable evidence exports, manifests and Legal Hold metadata.
+  - name: auth
+    description: Human authentication, sessions, MFA and optional OIDC providers.
+  - name: users
+    description: Human account administration.
+  - name: oidc-providers
+    description: Optional external identity provider configuration.
   - name: mcp
     description: MCP 2026-07-28 request metadata and application subscription leases.
 x-fleetops-versioning:
@@ -79,6 +85,932 @@ x-fleetops-conventions:
   request_id_header: X-Request-Id
   locale_header: Accept-Language
 paths:
+  # ===========================================================================
+  # Authentication (Issue #8). Additive extension of the #3 contract.
+  # ===========================================================================
+  /api/v1/auth/setup/status:
+    get:
+      operationId: getAuthSetupStatus
+      tags: [auth]
+      summary: Report whether the instance still requires its first owner
+      description: |
+        Public and unauthenticated-safe. It exposes only whether setup is still required; it
+        never reveals the setup token, its digest or the token file path.
+      security: []
+      responses:
+        '200':
+          description: First-run state.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/SetupStatus'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/setup/begin:
+    post:
+      operationId: beginAuthSetup
+      tags: [auth]
+      summary: Validate the setup token and start owner + TOTP enrollment
+      description: |
+        The token is compared against its stored digest in constant time. No user row is created
+        here: an abandoned setup leaves only an expiring challenge, never a half-initialized
+        instance. Rate limited independently of the token value.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/SetupBeginRequest'
+      responses:
+        '200':
+          description: TOTP enrollment material for the first owner.
+          headers:
+            Set-Cookie:
+              description: Short-lived, host-only setup challenge binding.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/SetupBeginResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/setup/complete:
+    post:
+      operationId: completeAuthSetup
+      tags: [auth]
+      summary: Atomically create the first owner and close setup mode
+      description: |
+        Creates the account, Owner role, credential, confirmed TOTP factor and recovery-code
+        digests; consumes the setup token; marks setup complete; and appends the audit event in
+        one transaction. A second concurrent completion fails with `409 setup_closed`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/SetupCompleteRequest'
+      responses:
+        '200':
+          description: Setup finished. Recovery codes are returned exactly once.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/SetupCompleteResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/login:
+    post:
+      operationId: beginNativeLogin
+      tags: [auth]
+      summary: Verify a username or email and password and return the mandatory MFA challenge
+      description: |
+        Unknown username, unknown email, ambiguous legacy email and a wrong password
+        return the same 401 shape, and an Argon2id verification runs even for an unknown identity so
+        response timing does not reveal account existence. Failures are rate limited by identity
+        and source address with progressive backoff.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/LoginRequest'
+      responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '200':
+          description: Challenge for the second factor (or for first-time enrollment).
+          headers:
+            Set-Cookie:
+              description: Short-lived, host-only MFA challenge binding.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/LoginResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/mfa/verify:
+    post:
+      operationId: completeMfaChallenge
+      tags: [auth]
+      summary: Present a TOTP or recovery code and start a session
+      description: |
+        The challenge token must match the HttpOnly challenge cookie as well as the request body.
+        A challenge is single use, expires after five minutes, is revoked on success and is
+        invalidated after a bounded number of failed attempts.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/MfaVerifyRequest'
+      responses:
+        '200':
+          description: Authenticated session.
+          headers:
+            Set-Cookie:
+              description: HttpOnly, Secure, SameSite=Lax session cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/AuthSession'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/mfa/enroll/complete:
+    post:
+      operationId: completeFirstMfaEnrollment
+      tags: [auth]
+      summary: Confirm the enrollment secret and create the first session
+      description: |
+        For an account that has no confirmed factor yet (newly created or reset). The TOTP
+        secret came from the `mfa_enroll` login step; confirming it creates the factor, the
+        one-time recovery codes and the session in one transaction.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/MfaEnrollCompleteRequest'
+      responses:
+        '200':
+          description: Enrollment confirmed; recovery codes shown once.
+          headers:
+            Set-Cookie:
+              description: HttpOnly, Secure, SameSite=Lax session cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/MfaEnrollCompleteResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/session:
+    get:
+      operationId: getAuthSession
+      tags: [auth]
+      summary: Read the current session, user and CSRF token
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Current authenticated session.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/AuthSession'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/logout:
+    post:
+      operationId: logoutAuthSession
+      tags: [auth]
+      summary: Revoke the current session
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '204':
+          description: Session revoked. The cookie is cleared.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/credential:
+    post:
+      operationId: changeAuthPassword
+      tags: [auth]
+      summary: Change the caller's password and rotate the session
+      description: |
+        Requires the current password. Every other session of the account is revoked immediately
+        and the current session token is rotated. The new password is never written to logs or
+        audit detail.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/PasswordChangeRequest'
+      responses:
+        '200':
+          description: password changed; the response carries the rotated session.
+          headers:
+            Set-Cookie:
+              description: Rotated session cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/AuthSession'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/sessions:
+    get:
+      operationId: listAuthSessions
+      tags: [auth]
+      summary: List the caller's active sessions
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Active sessions, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/SessionList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/sessions/{sessionId}:
+    delete:
+      operationId: revokeAuthSession
+      tags: [auth]
+      summary: Revoke one of the caller's sessions immediately
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '204':
+          description: Session revoked. The next request with its cookie is unauthenticated.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/mfa/totp/enroll:
+    post:
+      operationId: beginTotpEnrollment
+      tags: [auth]
+      summary: Start TOTP enrollment for an already authenticated account
+      description: |
+        Requires fresh MFA evidence (step-up within the configured window). The pending secret
+        is not active until a code confirms it.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Pending enrollment material, shown once.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/TotpEnrollment'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/mfa/totp/confirm:
+    post:
+      operationId: confirmTotpEnrollment
+      tags: [auth]
+      summary: Confirm and activate a pending TOTP secret
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/TotpConfirmRequest'
+      responses:
+        '204':
+          description: Factor activated. Existing recovery codes stay valid.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/recovery-codes:
+    post:
+      operationId: regenerateRecoveryCodes
+      tags: [auth]
+      summary: Replace every recovery code with a fresh one-time set
+      description: |
+        Requires fresh MFA evidence. The previous set is invalidated in the same transaction;
+        plaintext is returned exactly once.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '200':
+          description: New recovery codes, shown once.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/RecoveryCodesResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/oidc/providers:
+    get:
+      operationId: listEnabledOidcProviders
+      tags: [auth]
+      summary: List providers enabled for login
+      description: |
+        Public, minimal and cacheable. Only the display name and opaque provider id are exposed;
+        no issuer, client id or redirect URI is disclosed to an unauthenticated caller.
+      security: []
+      responses:
+        '200':
+          description: Enabled providers.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/OidcProviderSummaryList'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/oidc/providers/{providerId}/authorize:
+    post:
+      operationId: beginOidcAuthorization
+      tags: [auth]
+      summary: Start Authorization Code + PKCE for one provider
+      description: |
+        Creates a server-side transaction bound to this browser (state cookie), with an exact
+        redirect URI, S256 PKCE verifier and nonce. An immediately disabled or unavailable
+        provider fails without affecting native login.
+      security: []
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/OidcAuthorizeRequest'
+      responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '200':
+          description: Authorization URL to navigate to.
+          headers:
+            Set-Cookie:
+              description: Host-only state binding for the transaction.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/OidcAuthorizeResult'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/oidc/callback:
+    get:
+      operationId: completeOidcAuthorization
+      tags: [auth]
+      summary: Complete an OIDC login or link transaction
+      description: |
+        Validates state, nonce, PKCE, the exact redirect URI, the ID Token signature against the
+        provider JWKS, issuer, audience and expiry. An unknown issuer+subject is denied unless
+        explicit allowlisted auto-provisioning is enabled; a matching email never links an
+        existing account. On success a session cookie is set and the browser is redirected.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 4096
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        '302':
+          description: Redirect to the Web application (session established or link requested).
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+            Set-Cookie:
+              schema:
+                type: string
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/oidc/links:
+    get:
+      operationId: listLinkedOidcIdentities
+      tags: [auth]
+      summary: List the caller's external identities
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Linked identities.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/LinkedIdentityList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/auth/oidc/links/{identityId}:
+    delete:
+      operationId: unlinkOidcIdentity
+      tags: [auth]
+      summary: Unlink an external identity from the caller's account
+      description: |
+        Requires fresh MFA. The local account and its audit history are kept; only the binding
+        is removed. Native login always remains possible.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: identityId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '204':
+          description: Identity unlinked.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/users:
+    get:
+      operationId: listUsers
+      tags: [users]
+      summary: List human accounts within the administrator's scope
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - $ref: './components/common.yaml#/parameters/Limit'
+      responses:
+        '200':
+          description: Accounts.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/UserList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: createUser
+      tags: [users]
+      summary: Create an account with a one-time temporary password
+      description: |
+        Self-registration does not exist. The new account must enroll TOTP at first login and is
+        denied every other operation until it does.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/UserCreate'
+      responses:
+        '201':
+          description: Account created; a generated temporary password is returned once.
+          headers:
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/UserCreated'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/users/{userId}:
+    patch:
+      operationId: updateUser
+      tags: [users]
+      summary: Change an account's role or lifecycle state
+      description: |
+        A user cannot change their own role or status. The last active Owner cannot be demoted
+        or disabled. Disabling revokes every session immediately.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/UserPatch'
+      responses:
+        '200':
+          description: Updated account.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/User'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/users/{userId}/reset-credentials:
+    post:
+      operationId: resetUserCredentials
+      tags: [users]
+      summary: Administrator reset of an ordinary account
+      description: |
+        Requires fresh MFA from the administrator, refuses to reset an Owner, replaces the password,
+        removes the TOTP factor and recovery codes and revokes every session. The user must enroll
+        again at next login. The event is audited without the temporary password.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/UserResetRequest'
+      responses:
+        '200':
+          description: Credentials reset; sessions revoked.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/UserResetResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/oidc-providers:
+    get:
+      operationId: listOidcProviders
+      tags: [oidc-providers]
+      summary: List configured providers (administrator view)
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Providers, including disabled ones.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/OidcProviderList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: createOidcProvider
+      tags: [oidc-providers]
+      summary: Add a provider (disabled until explicitly enabled)
+      description: |
+        The client secret is read from a secret file at use time and is never stored in SQLite.
+        The issuer is immutable after creation.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/OidcProviderInput'
+      responses:
+        '201':
+          description: Provider created.
+          headers:
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/OidcProvider'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/oidc-providers/{providerId}:
+    patch:
+      operationId: updateOidcProvider
+      tags: [oidc-providers]
+      summary: Update or enable/disable a provider
+      description: |
+        Changing the issuer is rejected. Disabling a provider invalidates its pending
+        transactions but never deletes accounts, links or audit history.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/auth.yaml#/schemas/OidcProviderInput'
+      responses:
+        '200':
+          description: Updated provider.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/OidcProvider'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    delete:
+      operationId: deleteOidcProvider
+      tags: [oidc-providers]
+      summary: Remove a provider configuration
+      description: |
+        Fails while external identities are still linked, so a delete cannot silently orphan an
+        account's only login path. Unlink first.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '204':
+          description: Provider removed.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/oidc-providers/{providerId}/test:
+    post:
+      operationId: testOidcProvider
+      tags: [oidc-providers]
+      summary: Run OpenID discovery and endpoint sanity checks
+      description: |
+        Reads the configured secret file, performs discovery and reports endpoint validity. The
+        client secret, tokens and raw provider body are never returned or logged.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: providerId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '200':
+          description: Test result.
+          content:
+            application/json:
+              schema:
+                $ref: './components/auth.yaml#/schemas/OidcProviderTestResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/capabilities:
     get:
       operationId: getCapabilities

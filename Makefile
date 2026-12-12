@@ -9,7 +9,7 @@
 # Issue #3 owns the contract targets (contracts-*); Issue #53 owns the integration harness
 # targets (integration, harness-verify); Issue #57 owns the i18n targets (i18n-*); Issue #15
 # owns the notification targets (notifications-*). Everything else is repository-wide.
-# Issue #4 owns the persistence targets (persistence-*).
+# Issue #4 owns the persistence targets (persistence-*); Issue #8 owns go-auth-conformance.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -251,6 +251,17 @@ go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
 	# The whole package, not a `-run` filter: a renamed test must not silently drop out of
 	# the evidence, and this suite is small enough that verbosity costs nothing.
 	$(GO) test -race -count=1 -v ./internal/mcp/
+
+.PHONY: go-auth-conformance
+go-auth-conformance: ## Run authentication, replay/revocation and authorization-negative tests
+	mkdir -p $(DIST_DIR)/auth
+	# Named evidence for Issue #8: the same tests `go-test` runs, kept verbose so the
+	# setup, MFA, session-revocation, token-replay, OIDC-negative and authorization cases
+	# are individually visible in the Actions log.
+	$(GO) test -race -count=1 -v \
+		./internal/auth/... ./internal/domain/... \
+		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
+		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
 
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)

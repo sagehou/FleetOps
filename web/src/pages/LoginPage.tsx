@@ -1,20 +1,13 @@
 /**
- * Login route placeholder.
+ * Sign-in route.
  *
- * Issue #8 replaces the body with the real native login and optional OIDC entry points. The
- * route itself is owned by the shell so an unauthenticated session lands somewhere stable.
+ * The shell owns the route and the redirect guards; the real form, OIDC entry points and MFA
+ * state live in the shared authentication flow (Issue #8).
  */
 
-import { AuthLayout } from '../components/AuthLayout'
-import { useTranslation } from '../i18n'
+import { AuthRoute } from '../auth/AuthRoute'
 
-/** Renders the login placeholder. */
+/** Renders the native and OIDC sign-in flow. */
 export function LoginPage() {
-  const t = useTranslation()
-
-  return (
-    <AuthLayout title={t('pages.login.title')}>
-      <p className="auth__body">{t('pages.login.body')}</p>
-    </AuthLayout>
-  )
+  return <AuthRoute mode="login" />
 }

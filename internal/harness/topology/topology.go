@@ -248,11 +248,15 @@ func (t *Topology) startBinaries(ctx context.Context) error {
 		name:    "controlplane",
 		binary:  "fleetops-controlplane",
 		workDir: filepath.Join(t.root, "controlplane"),
-		// Issue #10 gave the Control Plane a required local state directory. Its
-		// default is /var/lib/fleetops-controlplane, which an unprivileged runner
-		// cannot create, so the harness passes an explicit path inside the
-		// disposable root just as it does for the Agent.
-		args: []string{"-data-dir", filepath.Join(t.root, "controlplane", "state")},
+		// The Control Plane needs an explicit local state directory (its default,
+		// /var/lib/fleetops, is not writable for an unprivileged runner), so the
+		// harness keeps the database, backups and setup token inside the disposable
+		// topology root. It also binds an ephemeral port so parallel restart cases
+		// cannot collide.
+		args: []string{
+			"-data-dir", filepath.Join(t.root, "controlplane", "state"),
+			"-listen", "127.0.0.1:0",
+		},
 	})
 	if err != nil {
 		return err
