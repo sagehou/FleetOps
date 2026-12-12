@@ -1,0 +1,134 @@
+package mcp
+
+import (
+	"context"
+
+	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/domain"
+)
+
+// Authorization ports for the read-only surface.
+//
+// Two layers answer authorization, and both run on every call because either alone is
+// insufficient:
+//
+//  1. The application service reaches final decisions. Every node read goes through
+//     app.NodeService, which takes an app.Actor and authorizes server-side against resource
+//     scopes. That layer is owned by #3 and is not reimplemented here.
+//  2. The Authorizer narrows visibility and pre-checks a call. It exists because tool and
+//     resource *catalogues* are not application entities: nothing in internal/app lists
+//     "which tools may this Agent see". #8 (authentication) and #31 (RBAC) will supply the
+//     real implementation, and #37 will feed it the Agent's effective permissions.
+//
+// The direction of trust is one-way: this package may hide more than the application
+// service allows, never less. A denial here is final; an allow here only means "continue to
+// the service", which authorizes again. List filtering is visibility, never authorization.
+
+// Action is one authorization decision this surface asks for.
+//
+// Actions are stable machine values, so a future RBAC policy can map them without parsing
+// tool names, and audit detail can record what was asked rather than what was rendered.
+type Action string
+
+// The actions the read-only surface checks.
+const (
+	// ActionListNodes asks whether any node may be listed at all. It gates the
+	// fleetops_list_nodes tool and the node collection resource.
+	ActionListNodes Action = "nodes.list"
+	// ActionReadNode asks whether one specific node may be read. It gates
+	// fleetops_get_node_status, the per-node resources and the node entries a list returns.
+	ActionReadNode Action = "nodes.read"
+	// ActionReadNodeMetrics asks whether one node's metric history may be read. It is
+	// separate from ActionReadNode because a role may see health without seeing telemetry.
+	ActionReadNodeMetrics Action = "nodes.metrics.read"
+)
+
+// Target identifies what a decision is about.
+//
+// Exactly the identifiers relevant to the action are set; an unset field means "not scoped
+// to that object", which is how an instance-wide question is expressed.
+type Target struct {
+	NodeID      *domain.NodeID
+	NodeGroupID *domain.NodeGroupID
+	ResourceID  *domain.ResourceID
+	Action      Action
+}
+
+// Decision is the outcome of one authorization check.
+//
+// Reason is a stable code (for example `scope_not_granted`) and never a localized sentence:
+// it goes into audit detail and, at most, into a client's error table.
+type Decision struct {
+	Allowed bool
+	Reason  string
+}
+
+// deny is the decision for a refused action.
+func deny(reason string) Decision { return Decision{Allowed: false, Reason: reason} }
+
+// Authorizer decides whether the caller may see or invoke one capability.
+//
+// Implementations must be safe for concurrent use and must decide from the actor's current
+// grants on every call: a cached decision would keep a revoked permission alive, which
+// security invariant 8 forbids.
+type Authorizer interface {
+	// Authorize decides one action on one target for the authenticated actor.
+	//
+	// An error means the decision could not be made, which the server treats as a denial
+	// (fail closed) and reports as an internal failure rather than an empty result.
+	Authorize(ctx context.Context, actor app.Actor, target Target) (Decision, error)
+}
+
+// DenyAll is the fail-closed Authorizer used until a real policy decision point exists.
+//
+// It exists so wiring a server without authorization is a deliberate act with an obviously
+// safe consequence: every tool and resource disappears from the catalogue and every call is
+// refused. A server that silently defaulted to "allow" would expose the whole fleet the
+// first time an integration forgot one argument.
+type DenyAll struct{}
+
+// Authorize implements Authorizer.
+func (DenyAll) Authorize(context.Context, app.Actor, Target) (Decision, error) {
+	return deny("authorizer_deny_all"), nil
+}
+
+// RateClass separates read and write quotas. The read-only surface only ever spends read
+// quota, which is why a future write path cannot silently consume the same budget.
+type RateClass string
+
+// Declared rate classes.
+const (
+	RateClassRead  RateClass = "read"
+	RateClassWrite RateClass = "write"
+)
+
+// LimitDecision is one rate-limit verdict.
+type LimitDecision struct {
+	Allowed bool
+	// RetryAfterSeconds is reported in the Problem document and, by the transport, in the
+	// Retry-After header.
+	RetryAfterSeconds int
+}
+
+// RateLimiter enforces global and per-Agent quotas.
+//
+// #37 owns the policy: limits, burst sizes, read/write separation, Retry-After values and
+// the Owner/Admin exemption. This port exists so the call path is already unified and the
+// policy can be installed without touching tool code or inventing numbers here.
+type RateLimiter interface {
+	// Allow spends one request of the given class for this actor.
+	Allow(ctx context.Context, actor app.Actor, class RateClass) (LimitDecision, error)
+}
+
+// Unlimited is the placeholder limiter.
+//
+// It deliberately allows everything instead of guessing thresholds: inventing a limit that
+// the owner never approved would either throttle legitimate automation or imply protection
+// the deployment does not have. docs/MCP-READONLY.md records this as an open integration
+// point owned by #37.
+type Unlimited struct{}
+
+// Allow implements RateLimiter.
+func (Unlimited) Allow(context.Context, app.Actor, RateClass) (LimitDecision, error) {
+	return LimitDecision{Allowed: true}, nil
+}
