@@ -1,0 +1,52 @@
+// Package sqlitestore implements the persistence contract on SQLite.
+//
+// It is the only package that knows the schema. Everything above it (application services, REST,
+// MCP, CLI) talks to internal/persistence, and everything below it (pragma policy, pooling, busy
+// retry, filesystem checks) lives in internal/storage. The driver import is confined to
+// internal/storage/sqliteconn, so swapping a driver version is a one-line change in go.mod plus
+// that package, not a schema-wide review.
+//
+// # Migration ownership
+//
+// Migrations are embedded from per-feature directories:
+//
+//	migrations/base/    0001_base_schema.sql            (Issue #4)
+//	migrations/profile/ 0002_profile_preferences.sql    (Issue #4, contract from #3)
+//
+// A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
+// and adds that directory to the EmbedFS list below. It never edits an existing migration and
+// never reuses a version number: the version is the numeric prefix and is global across
+// directories. See docs/PERSISTENCE.md for the full convention.
+package sqlitestore
+
+import (
+	"embed"
+	"fmt"
+
+	"github.com/sagehou/FleetOps/internal/persistence/migrate"
+)
+
+// migrationFS holds every migration this build ships.
+//
+//go:embed migrations/base/*.sql migrations/profile/*.sql
+var migrationFS embed.FS
+
+// migrationRoots lists the directories to merge, in the order they are documented. The loader
+// merges by version number, so the order here only affects error messages and the upgrade of a
+// brand-new database; correctness comes from the merged, contiguous version sequence.
+var migrationRoots = []string{
+	"migrations/base",
+	"migrations/profile",
+}
+
+// Migrations returns the embedded migration set for the Control Plane database.
+//
+// A feature package contributes its own directory by adding it to migrationRoots; the merge fails
+// loudly on a duplicate or a gap, so a half-shipped history cannot reach production.
+func Migrations() (*migrate.Set, error) {
+	set, err := migrate.LoadAll(migrationFS, migrationRoots...)
+	if err != nil {
+		return nil, fmt.Errorf("load embedded migrations: %w", err)
+	}
+	return set, nil
+}

@@ -144,6 +144,142 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Persistence (Issue #4): migrations, concurrency, restart, WAL lifecycle and
+  # backup/restore verification.
+  #
+  # These are runtime properties, so they cannot be covered by a compile-only check.
+  # The SQLite driver is pure Go, and every test writes to the runner's own temporary
+  # directory, so the whole gate needs no service, container, privilege or network
+  # filesystem. Disk-full and corruption are injected deterministically rather than
+  # by trying to exhaust the runner's disk, so the check is reproducible.
+  # ---------------------------------------------------------------------------
+  persistence:
+    name: persistence
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner storage metadata
+        run: |
+          mkdir -p dist/persistence
+          {
+            echo "go=$(go version)"
+            echo "sqlite_driver=$(go list -m modernc.org/sqlite)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "filesystem=$(df -T . | tail -n 1)"
+          } | tee dist/persistence/build-metadata.txt
+
+      - name: Prove the test workspace is a local filesystem
+        # The project baseline forbids a live WAL database on a network filesystem. This asserts
+        # the runner's workspace is local, so a green run cannot be explained by an NFS mount.
+        run: |
+          set -euo pipefail
+          target=$(readlink -f .)
+          while [ -n "$target" ]; do
+            type=$(findmnt -no FSTYPE --target "$target" || true)
+            if [ -n "$type" ]; then
+              echo "workspace $target is on $type"
+              case "$type" in
+                nfs|nfs4|cifs|smb3|afs|ceph|glusterfs|9p|virtiofs)
+                  echo "::error title=Non-local filesystem::required persistence tests run on ${type}"
+                  exit 1
+                  ;;
+              esac
+              break
+            fi
+            target=$(dirname "$target")
+            [ "$target" = "/" ] || continue
+            break
+          done
+
+      - name: Migration, concurrency, restart and backup/restore tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make persistence-test
+
+      - name: Repeat the concurrency-sensitive tests
+        # A single green pass does not prove a race is absent. The repeat run uses -count=5 on the
+        # busy, concurrent, restart, checkpoint, backup, restore and disk-full tests.
+        shell: bash
+        run: |
+          set -o pipefail
+          make persistence-test-repeat
+
+      - name: Persistence coverage summary
+        if: always()
+        run: |
+          if [ -s dist/persistence/coverage.out ]; then
+            {
+              echo '### Persistence coverage'
+              echo '```text'
+              go tool cover -func=dist/persistence/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue lists six acceptance criteria and a set of required test areas. This step fails
+        # if a test that proves one of them disappears, so a future refactor cannot quietly drop
+        # the evidence while leaving the checklist ticked.
+        run: |
+          set -euo pipefail
+          required=(
+            TestMigrateEmptyDatabase
+            TestUpgradeFromBaseSchemaOnly
+            TestMigrationConcurrency
+            TestRestartPreservesDataAndSchema
+            TestCheckpointTruncateShrinksWAL
+            TestDockerVolumeLayout
+            TestBackupIsConsistentAndVerified
+            TestRestorePreservesTablesIndexesForeignKeysAndData
+            TestRestoreDetectsCorruption
+            TestDiskFullIsReportedNotSwallowed
+            TestLocaleAndTimeZoneAreIndependent
+            TestUnsupportedLocaleIsRejectedNotStored
+            TestProfilePreferencesSurviveDatabaseConstraints
+            TestPragmaContractIsPinned
+            TestFilesystemDetectionRefusesNetworkMounts
+            TestAuditTableIsAppendOnly
+            TestPlanContentIsImmutable
+            TestConcurrentEnrollmentConsumptionIsSingleUse
+          )
+          log=dist/persistence/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log" && ! grep -q -- "--- SKIP: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload persistence reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: persistence-reports
+          path: dist/persistence/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Web: ESLint, Prettier, typecheck, unit tests and production build.
   # ---------------------------------------------------------------------------
   web:
@@ -503,6 +639,7 @@ jobs:
     if: always()
     needs:
       - go
+      - persistence
       - web
       - cross-build
       - security
@@ -513,6 +650,7 @@ jobs:
     env:
       RESULTS: >-
         go=${{ needs.go.result }}
+        persistence=${{ needs.persistence.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         security=${{ needs.security.result }}
@@ -550,8 +688,8 @@ jobs:
             fi
           done
 
-          if [ "$count" -ne 6 ]; then
-            echo "::error title=Required check results missing::expected 6 job results, got ${count}"
+          if [ "$count" -ne 7 ]; then
+            echo "::error title=Required check results missing::expected 7 job results, got ${count}"
             failed=1
           fi
 
