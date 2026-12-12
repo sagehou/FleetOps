@@ -421,12 +421,21 @@ jobs:
         run: make secret-scan
 
       - name: Secret scan (git history)
+        env:
+          # Scan the history of the commit under test, not every ref in the
+          # repository. `gitleaks git` defaults to every ref, so on a shared
+          # repository one in-progress branch would fail every other pull
+          # request for a finding that is not part of it. HEAD still covers the
+          # whole branch history plus `main`, which is exactly what this check
+          # is asserting.
+          GITLEAKS_LOG_OPTS: HEAD
         run: |
           gitleaks git . \
             --config .gitleaks.toml \
             --redact \
             --no-banner \
             --exit-code 1 \
+            --log-opts "$GITLEAKS_LOG_OPTS" \
             --report-format sarif \
             --report-path "$RUNNER_TEMP/gitleaks-history.sarif"
 
@@ -575,6 +584,10 @@ jobs:
         security=${{ needs.security.result }}
         workflow-lint=${{ needs.workflow-lint.result }}
         contracts=${{ needs.contracts.result }}
+      # The declared dependency set, so the gate can prove that every dependency
+      # it waits on is actually reported. Adding a job to `needs` without adding
+      # it to RESULTS is caught here instead of silently weakening the gate.
+      DECLARED_NEEDS: ${{ toJSON(needs) }}
     steps:
       - name: Verify every required job succeeded
         run: |
@@ -607,8 +620,12 @@ jobs:
             fi
           done
 
-          if [ "$count" -ne 6 ]; then
-            echo "::error title=Required check results missing::expected 6 job results, got ${count}"
+          # Compare the reported results against the declared needs. A hardcoded
+          # expected count silently rots the moment another job joins the gate;
+          # deriving it from `needs` keeps the two definitions in sync.
+          expected=$(printf '%s' "$DECLARED_NEEDS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          if [ "$count" -ne "$expected" ]; then
+            echo "::error title=Required check results missing::reported ${count} results for ${expected} declared needs"
             failed=1
           fi
 
