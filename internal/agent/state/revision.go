@@ -9,7 +9,6 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/api/generated"
-	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // RevisionStore persists the accepted Agent configuration revision.
