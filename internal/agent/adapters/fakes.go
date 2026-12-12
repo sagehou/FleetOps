@@ -243,3 +243,48 @@ func (c *FakeClock) Advance(d time.Duration) {
 func (c *FakeClock) Set(instant time.Time) {
 	c.Advance(instant.UTC().Sub(c.Now()))
 }
+
+// FakeMetrics is a settable MetricsSource.
+//
+// It is a simulator, not a mock: a collector test sets one value and asserts how the Agent
+// mapped it, so the test never reads the runner's real CPU or disk.
+type FakeMetrics struct {
+	SampleValue HostMetrics
+	Err         error
+
+	mu    sync.Mutex
+	calls int
+}
+
+// Sample implements MetricsSource.
+func (f *FakeMetrics) Sample(_ context.Context) (HostMetrics, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.Err != nil {
+		return HostMetrics{}, f.Err
+	}
+	return f.SampleValue, nil
+}
+
+// SetSample replaces the next sample value and clears any previous error.
+func (f *FakeMetrics) SetSample(value HostMetrics) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.SampleValue = value
+	f.Err = nil
+}
+
+// SetError makes every subsequent sample fail.
+func (f *FakeMetrics) SetError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Err = err
+}
+
+// Calls reports how many times Sample ran.
+func (f *FakeMetrics) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}

@@ -222,6 +222,19 @@ type TelemetryService interface {
 	ListEvents(ctx context.Context, actor Actor, filter EventFilter, page PageRequest) (ListResult[domain.Event], error)
 }
 
+// HeartbeatService owns Agent liveness ingestion and the missing-heartbeat sweep.
+//
+// The sweep is a system action rather than a caller-scoped read: it reconciles stored
+// last-heartbeat instants with the configured unstable/offline thresholds and records one
+// event per real transition. It is idempotent, so running it on every Control Plane tick is
+// safe even when several instances would overlap.
+type HeartbeatService interface {
+	SubmitHeartbeat(ctx context.Context, actor Actor, heartbeat domain.Heartbeat) (domain.HeartbeatAck, error)
+	// EvaluateConnectivity evaluates every known Agent and applies the transitions whose
+	// thresholds have passed at now. It returns only the transitions it actually applied.
+	EvaluateConnectivity(ctx context.Context, now domain.Timestamp) ([]domain.ConnectivityTransition, error)
+}
+
 // EventFilter is the declared event list filter.
 type EventFilter struct {
 	Severities []domain.Severity
@@ -476,6 +489,7 @@ type Services struct {
 	NodeGroups NodeGroupService
 	Agents     AgentService
 	Telemetry  TelemetryService
+	Heartbeat  HeartbeatService
 	Policies   PolicyService
 	Tasks      TaskService
 	Plans      PlanService

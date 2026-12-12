@@ -10,6 +10,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 |---|---|---|
 | `go` | module tidiness, `gofmt`, `go vet`, `golangci-lint`, unit tests with `-race`, coverage, host build and run | any formatting, lint, vet or test problem; `go.mod` not tidy |
 | `persistence` | SQLite migration from empty and from an older version, migration concurrency, restart, WAL checkpoint, online backup and isolated restore verification, corruption and disk-full injection, plus a repeat run of the concurrency-sensitive tests | a migration, concurrency, restart, backup/restore, corruption or disk-full test fails; the runner workspace is not a local filesystem; or a named acceptance test did not run |
+| `telemetry` | Heartbeat and inventory ingestion, metric batching, duplicate delivery, network-fault classification, the seven-day offline boundary, the 15m/30m liveness sweep and the collector, plus a repeated duplicate/fault run | a persistence, idempotency, retry, liveness or payload-limit test fails; a named acceptance test did not run |
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, production build | any lint, format, type or test failure, or coverage below 80% |
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
 | `security` | gitleaks on the working tree and full history, `govulncheck`, `npm audit --audit-level=high`, `go mod verify` | a secret is found, a high/critical advisory affects the module or Web dependencies, or module checksums fail |
@@ -21,6 +22,11 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 behaviour (migrations, locking, restart, backup/restore, injected faults), not a compile result, and
 because it uploads a separate artifact set. The SQLite driver is pure Go, so the job needs no
 service, container or privilege and stays inside the GitHub-hosted-runner rule.
+
+`telemetry` is separate for the same reason: duplicate delivery, a retry after a network fault and
+the liveness sweep are runtime properties that a compile-only check cannot prove. Its SQLite tests use
+temporary directories, its transport tests use `httptest`, and its host is a fake metrics provider, so
+the job needs no real VPS, service or privileged runner.
 
 `ci-required` is the only check that needs to be required. It runs with `if: always()` and expands its `needs` results, so a skipped, cancelled or missing dependency produces a failure rather than a silently absent check.
 

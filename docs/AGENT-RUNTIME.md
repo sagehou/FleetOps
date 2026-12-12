@@ -24,7 +24,7 @@ Deliberately **not** delivered, because another Issue owns it:
 
 | Concern | Issue |
 |---|---|
-| Heartbeat/inventory/metric/event collection and their transport | #10, #32 |
+| Adaptive sampling tiers, aggregation and anomaly detection | #32 |
 | Dynamic collection policy resolution | #11 |
 | Docker/Compose discovery | #17 |
 | systemd inventory | #18 |
@@ -33,8 +33,12 @@ Deliberately **not** delivered, because another Issue owns it:
 | Privileged helper operations | #52 |
 | Agent identity keys and ML-DSA-65 | #30 |
 
-The loop jobs in this Issue are placeholders that exercise the wiring. They never
-fabricate a network result.
+Issue #10 replaced the heartbeat, collection, upload, inventory and event placeholders
+with real jobs. A planned `task_poll` job remains a placeholder because task polling is
+owned by #20. None of the jobs fabricates a network result: telemetry is enabled only when
+an authenticated transport is injected and a stored Agent identity exists, and it is
+disabled with an explicit log line otherwise. The exact ingestion guarantees are documented
+in [TELEMETRY.md](TELEMETRY.md).
 
 ## Durability
 
