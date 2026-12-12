@@ -13,6 +13,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
 | `security` | gitleaks on the working tree and full history, `govulncheck`, `npm audit --audit-level=high`, `go mod verify` | a secret is found, a high/critical advisory affects the module or Web dependencies, or module checksums fail |
 | `workflow-lint` | actionlint over `.github/workflows/**` | a workflow has a syntax, expression or shell error |
+| `contracts` | OpenAPI 3.1 lint, reproducible bundle, generated Go/TypeScript/JSON drift, Go contract tests with `-race`, TypeScript contract tests, isolated type-check of the generated client | the document is invalid, a committed generated artefact is stale, or any contract test or type check fails |
 | `ci-required` | aggregate gate | any check above is not `success` |
 
 `ci-required` is the only check that needs to be required. It runs with `if: always()` and expands its `needs` results, so a skipped, cancelled or missing dependency produces a failure rather than a silently absent check.
