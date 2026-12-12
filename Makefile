@@ -165,9 +165,12 @@ contracts-test: contracts-test-go contracts-test-ts ## Run every contract test
 contracts-test-go: ## Run domain and contract tests (race detector)
 	$(GO) test -race ./internal/domain/...
 
+# Vitest, not `node --test`: the contract tests are TypeScript files under web/src/api,
+# so a stale `*.test.mjs` glob matched nothing and exited 0, reporting a pass for zero
+# tests. Vitest exits non-zero when it finds no test file, so the gate cannot pass empty.
 .PHONY: contracts-test-ts
-contracts-test-ts: ## Run the TypeScript/JavaScript contract tests
-	node --test "web/src/api/*.test.mjs"
+contracts-test-ts: ## Run the TypeScript contract tests
+	cd $(WEB_DIR) && $(NPM) run test:contracts
 
 .PHONY: contracts-typecheck-ts
 contracts-typecheck-ts: ## Type-check the generated client types in isolation

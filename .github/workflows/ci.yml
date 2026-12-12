@@ -461,7 +461,7 @@ jobs:
 
       - name: Third-party TypeScript generator agrees with the contract
         run: |
-          npx --yes openapi-typescript@${OPENAPI_TS_VERSION} \
+          npx --yes "openapi-typescript@${OPENAPI_TS_VERSION}" \
             api/openapi/fleetops.v1.yaml -o "$RUNNER_TEMP/openapi-typescript.ts"
           test -s "$RUNNER_TEMP/openapi-typescript.ts"
 
