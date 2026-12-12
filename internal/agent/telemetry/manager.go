@@ -1,0 +1,752 @@
+package telemetry
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"sync"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/state"
+	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/idgen"
+)
+
+// Manager bounds and defaults.
+const (
+	// DefaultMaxSamplesPerBatch keeps one report well inside the contract's 5000-sample
+	// maximum. A smaller batch also bounds one failed delivery to one retry unit.
+	DefaultMaxSamplesPerBatch = 1000
+	// DefaultMaxPayloadBytes bounds one encoded report before it reaches the wire.
+	DefaultMaxPayloadBytes = 1 << 20
+	// DefaultMaxBufferedSamples bounds the in-memory metric buffer.
+	DefaultMaxBufferedSamples = 5000
+	// DefaultMaxBufferedBytes bounds the same buffer by size.
+	DefaultMaxBufferedBytes = 4 << 20
+	// DefaultMaxDeliveriesPerRun bounds one upload loop iteration.
+	DefaultMaxDeliveriesPerRun = 10
+	// DefaultRetryBase is the first retry delay.
+	DefaultRetryBase = 5 * time.Second
+	// DefaultRetryMax caps the exponential retry delay.
+	DefaultRetryMax = 5 * time.Minute
+)
+
+// ErrInventoryUnavailable reports that no OS adapter can produce an inventory snapshot.
+var ErrInventoryUnavailable = errors.New("inventory collection is not available")
+
+// errUnsupportedDelivery reports an outbox row this Issue does not own.
+var errUnsupportedDelivery = errors.New("unsupported delivery kind")
+
+// Config configures an Agent telemetry manager.
+type Config struct {
+	// AgentID and NodeID identify this Agent. They are required; a report that cannot name
+	// its sender could never be authorized.
+	AgentID domain.AgentIdentityID
+	NodeID  domain.NodeID
+	// AgentVersion is reported in every heartbeat.
+	AgentVersion string
+	// Store supplies the accepted revision and its cadence.
+	Store *config.Store
+	// Outbox is the durable at-least-once buffer.
+	Outbox *state.Outbox
+	// Uploader delivers encoded contract reports.
+	Uploader Uploader
+	// Metrics samples host resources. A nil source disables metric collection.
+	Metrics adapters.MetricsSource
+	// OS reads static platform identity for inventory. A nil source disables inventory.
+	OS adapters.OSHost
+	// Now is the clock. A nil function uses the system clock.
+	Now func() time.Time
+	// Rand returns a value in [0,1) for retry jitter. A nil function uses the
+	// process-wide math/rand/v2 source; tests inject a fixed value.
+	Rand func() float64
+	// Logger receives operational warnings. A nil logger discards them.
+	Logger *slog.Logger
+
+	MaxSamplesPerBatch  int
+	MaxPayloadBytes     int
+	MaxBufferedSamples  int
+	MaxBufferedBytes    int
+	MaxDeliveriesPerRun int
+	RetryBase           time.Duration
+	RetryMax            time.Duration
+}
+
+// Manager collects metrics, batches them, and delivers reports through the durable outbox.
+//
+// The split between collection and upload is real: collection only appends to a bounded
+// in-memory buffer, and upload only moves complete batches into the outbox and drains
+// acknowledged rows. A slow or failing network therefore cannot block sampling, which is the
+// property that keeps the last values before an incident available.
+type Manager struct {
+	config Config
+	logger *slog.Logger
+
+	mu           sync.Mutex
+	pending      []generated.MetricSample
+	pendingBytes int
+}
+
+// NewManager validates the configuration and returns a manager.
+func NewManager(config Config) (*Manager, error) {
+	if config.AgentID == "" || config.NodeID == "" {
+		return nil, errors.New("agent id and node id are required")
+	}
+	if config.Store == nil {
+		return nil, errors.New("agent configuration store is required")
+	}
+	if config.Outbox == nil {
+		return nil, errors.New("agent outbox is required")
+	}
+	if config.Uploader == nil {
+		return nil, errors.New("telemetry uploader is required")
+	}
+	if config.Now == nil {
+		config.Now = time.Now
+	}
+	if config.Rand == nil {
+		config.Rand = rand.Float64
+	}
+	if config.Logger == nil {
+		config.Logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	}
+	if config.MaxSamplesPerBatch <= 0 || config.MaxSamplesPerBatch > 5000 {
+		config.MaxSamplesPerBatch = DefaultMaxSamplesPerBatch
+	}
+	if config.MaxPayloadBytes <= 0 {
+		config.MaxPayloadBytes = DefaultMaxPayloadBytes
+	}
+	if config.MaxBufferedSamples <= 0 {
+		config.MaxBufferedSamples = DefaultMaxBufferedSamples
+	}
+	if config.MaxBufferedBytes <= 0 {
+		config.MaxBufferedBytes = DefaultMaxBufferedBytes
+	}
+	if config.MaxDeliveriesPerRun <= 0 {
+		config.MaxDeliveriesPerRun = DefaultMaxDeliveriesPerRun
+	}
+	if config.RetryBase <= 0 {
+		config.RetryBase = DefaultRetryBase
+	}
+	if config.RetryMax <= 0 {
+		config.RetryMax = DefaultRetryMax
+	}
+	if config.RetryBase > config.RetryMax {
+		return nil, errors.New("retry base must not exceed retry maximum")
+	}
+	return &Manager{config: config, logger: config.Logger}, nil
+}
+
+// Collect samples the host and appends the samples to the bounded metric buffer.
+//
+// A missing metrics adapter is a normal host condition (a minimal container), not a loop
+// failure: it returns nil and leaves the health report to the capability accounting.
+func (m *Manager) Collect(ctx context.Context) error {
+	if m.config.Metrics == nil {
+		return nil
+	}
+	sample, err := m.config.Metrics.Sample(ctx)
+	if err != nil {
+		return fmt.Errorf("sample host metrics: %w", err)
+	}
+	samples, err := m.metricSamples(sample)
+	if err != nil {
+		return err
+	}
+	m.appendSamples(samples)
+	return nil
+}
+
+// Upload moves buffered samples into the outbox and drains ready deliveries.
+func (m *Manager) Upload(ctx context.Context) error {
+	return m.Flush(ctx)
+}
+
+// Flush drains the metric buffer and every ready delivery.
+//
+// Drain happens first so a shutdown persists sampled metrics as durable outbox rows even
+// when the network is down. Delivery then tries the whole ready set; a failure leaves the
+// row buffered for the next run.
+func (m *Manager) Flush(ctx context.Context) error {
+	if err := m.drainPending(ctx); err != nil {
+		return err
+	}
+	return m.FlushOutbox(ctx)
+}
+
+// FlushOutbox attempts every ready delivery once.
+func (m *Manager) FlushOutbox(ctx context.Context) error {
+	now := m.config.Now().UTC()
+	deliveries, err := m.config.Outbox.NextReady(ctx, now, m.config.MaxDeliveriesPerRun)
+	if err != nil {
+		return fmt.Errorf("read ready deliveries: %w", err)
+	}
+
+	var firstErr error
+	for _, delivery := range deliveries {
+		deliveryErr := m.deliver(ctx, delivery)
+		switch {
+		case deliveryErr == nil:
+			if err := m.config.Outbox.DeleteAcknowledged(ctx, delivery.Kind, delivery.ItemID, now); err != nil {
+				return fmt.Errorf("record acknowledgement: %w", err)
+			}
+		case errors.Is(deliveryErr, ErrRetryable):
+			if err := m.config.Outbox.RecordAttempt(ctx, delivery.Kind, delivery.ItemID,
+				now.Add(m.retryDelay(delivery.Attempts))); err != nil {
+				return fmt.Errorf("record delivery attempt: %w", err)
+			}
+			if firstErr == nil {
+				firstErr = deliveryErr
+			}
+		case errors.Is(deliveryErr, ErrPermanent), errors.Is(deliveryErr, ErrPayloadTooLarge):
+			// A permanently rejected report will never succeed. It is not deleted and no
+			// acknowledgement is recorded: the server never accepted it, so disappearing
+			// silently would lose the only evidence of the rejection. MarkRejected takes
+			// it out of the ready queue while it stays inside the bounded buffer; the
+			// count is visible as OutboxStats.Rejected and ages out with retention.
+			m.logger.Warn("telemetry report rejected permanently",
+				slog.String("kind", delivery.Kind),
+				slog.String("item_id", delivery.ItemID),
+				slog.String("error", deliveryErr.Error()))
+			if err := m.config.Outbox.MarkRejected(ctx, delivery.Kind, delivery.ItemID, now, deliveryErr.Error()); err != nil {
+				return fmt.Errorf("record rejected delivery: %w", err)
+			}
+		default:
+			// An unknown delivery kind is a programming error, not data to discard. It is
+			// reported and left in place so it cannot be silently lost.
+			m.logger.Error("telemetry delivery failed unexpectedly",
+				slog.String("kind", delivery.Kind),
+				slog.String("error", deliveryErr.Error()))
+			if firstErr == nil {
+				firstErr = deliveryErr
+			}
+		}
+	}
+	return firstErr
+}
+
+// Heartbeat reports liveness and returns the Control Plane's scheduling hints.
+func (m *Manager) Heartbeat(ctx context.Context) (generated.HeartbeatResponse, error) {
+	active := m.config.Store.Active()
+	return m.config.Uploader.SubmitHeartbeat(ctx, generated.HeartbeatRequest{
+		AgentID:        generated.AgentIdentityID(m.config.AgentID),
+		SentAt:         m.config.Now().UTC(),
+		AgentVersion:   m.config.AgentVersion,
+		ConfigRevision: active.Revision,
+	})
+}
+
+// CollectInventory builds and durably queues one full inventory snapshot.
+//
+// It is queued rather than sent inline so a restart between collection and delivery still
+// has the snapshot. The upload loop performs the actual delivery.
+func (m *Manager) CollectInventory(ctx context.Context) error {
+	if m.config.OS == nil {
+		return ErrInventoryUnavailable
+	}
+	info, err := m.config.OS.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("read host identity: %w", err)
+	}
+	batchID, err := idgen.UUID()
+	if err != nil {
+		return fmt.Errorf("generate inventory batch id: %w", err)
+	}
+	now := m.config.Now().UTC()
+	displayName := info.Name
+	if info.Version != "" {
+		displayName += " " + info.Version
+	}
+	if displayName == "" {
+		displayName = "node " + m.config.NodeID
+	}
+	nodeID := generated.NodeID(m.config.NodeID)
+	// The contract uses the literal "none" for a host without a hypervisor. Normalise here
+	// so an OS adapter that does not report the field still produces a complete platform
+	// record instead of an omitted value.
+	virtualization := info.Virtualization
+	if virtualization == "" {
+		virtualization = "none"
+	}
+	report := generated.InventoryReport{
+		BatchID:         generated.BatchID(batchID),
+		NodeID:          nodeID,
+		AgentIdentityID: generated.AgentIdentityID(m.config.AgentID),
+		CollectedAt:     now,
+		Platform: &generated.PlatformInfo{
+			OS:             stringPointer(info.Name),
+			OSVersion:      stringPointer(info.Version),
+			Kernel:         stringPointer(info.Kernel),
+			Architecture:   stringPointer(info.Arch),
+			Virtualization: stringPointer(virtualization),
+		},
+		Resources: []generated.Resource{{
+			ID:          generated.ResourceID(m.config.NodeID),
+			Kind:        generated.ResourceKindNode,
+			NodeID:      &nodeID,
+			DisplayName: displayName,
+			Visibility:  generated.ResourceVisibility(contract.ResourceVisibilityActive),
+			Provenance: &generated.ResourceProvenance{
+				Source:     generated.RelationshipSource(contract.RelationshipSourceAgentDiscovery),
+				ObservedAt: now,
+			},
+		}},
+	}
+
+	payload, err := json.Marshal(report)
+	if err != nil {
+		return fmt.Errorf("encode inventory report: %w", err)
+	}
+	delivery := state.Delivery{
+		Kind:      state.KindInventorySnapshot,
+		ItemID:    batchID,
+		Payload:   payload,
+		Priority:  state.PriorityMetricBatch,
+		CreatedAt: now,
+	}
+	if err := m.config.Outbox.Enqueue(ctx, delivery); err != nil {
+		if errors.Is(err, state.ErrDuplicateDelivery) {
+			return nil
+		}
+		return fmt.Errorf("queue inventory report: %w", err)
+	}
+	return nil
+}
+
+// PublishEvent durably queues one event and, for a critical event, attempts immediate
+// delivery.
+//
+// Durability comes first: a failed immediate attempt leaves the report in the outbox, so a
+// partition delays a critical event but never loses it. The returned error describes the
+// delivery attempt, not whether the event was accepted locally.
+func (m *Manager) PublishEvent(ctx context.Context, event domain.Event) error {
+	if err := event.Validate(); err != nil {
+		return fmt.Errorf("invalid event: %w", err)
+	}
+	if _, err := contract.ParseEventType(string(event.Type)); err != nil {
+		return fmt.Errorf("invalid event type: %w", err)
+	}
+	if _, err := contract.ParseSeverity(string(event.Severity)); err != nil {
+		return fmt.Errorf("invalid event severity: %w", err)
+	}
+	batchID, err := idgen.UUID()
+	if err != nil {
+		return fmt.Errorf("generate event batch id: %w", err)
+	}
+	report := generated.EventReport{
+		BatchID: generated.BatchID(batchID),
+		NodeID:  generated.NodeID(m.config.NodeID),
+		AgentID: generated.AgentIdentityID(m.config.AgentID),
+		Events:  []generated.Event{generatedEvent(event)},
+	}
+	payload, err := json.Marshal(report)
+	if err != nil {
+		return fmt.Errorf("encode event report: %w", err)
+	}
+	now := m.config.Now().UTC()
+	if err := m.config.Outbox.Enqueue(ctx, state.Delivery{
+		Kind:      state.KindEventReport,
+		ItemID:    batchID,
+		Payload:   payload,
+		Priority:  state.PriorityImportantEvent,
+		CreatedAt: now,
+	}); err != nil {
+		return fmt.Errorf("queue event report: %w", err)
+	}
+	if event.IsCritical() {
+		return m.FlushOutbox(ctx)
+	}
+	return nil
+}
+
+// Pending reports the buffered metric samples and their estimated size.
+func (m *Manager) Pending() (samples int, bytes int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.pending), m.pendingBytes
+}
+
+// deliver attempts one outbox row exactly once.
+func (m *Manager) deliver(ctx context.Context, delivery state.Delivery) error {
+	switch delivery.Kind {
+	case state.KindMetricBatch:
+		var batch generated.MetricBatch
+		if err := json.Unmarshal(delivery.Payload, &batch); err != nil {
+			return fmt.Errorf("%w: decode metric batch: %w", ErrPermanent, err)
+		}
+		ack, err := m.config.Uploader.SubmitMetricBatch(ctx, batch)
+		if err != nil {
+			return err
+		}
+		if ack.BatchID != batch.BatchID || !ack.Accepted {
+			return fmt.Errorf("%w: batch %s was not acknowledged", ErrPermanent, batch.BatchID)
+		}
+		return nil
+	case state.KindEventReport:
+		var report generated.EventReport
+		if err := json.Unmarshal(delivery.Payload, &report); err != nil {
+			return fmt.Errorf("%w: decode event report: %w", ErrPermanent, err)
+		}
+		ack, err := m.config.Uploader.SubmitEvents(ctx, report)
+		if err != nil {
+			return err
+		}
+		if ack.BatchID != report.BatchID {
+			return fmt.Errorf("%w: event batch %s was not acknowledged", ErrPermanent, report.BatchID)
+		}
+		return nil
+	case state.KindInventorySnapshot:
+		var report generated.InventoryReport
+		if err := json.Unmarshal(delivery.Payload, &report); err != nil {
+			return fmt.Errorf("%w: decode inventory report: %w", ErrPermanent, err)
+		}
+		ack, err := m.config.Uploader.SubmitInventory(ctx, report)
+		if err != nil {
+			return err
+		}
+		if ack.BatchID != report.BatchID || !ack.Accepted {
+			return fmt.Errorf("%w: inventory batch %s was not acknowledged", ErrPermanent, report.BatchID)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: %q", errUnsupportedDelivery, delivery.Kind)
+	}
+}
+
+// drainPending turns buffered samples into durable outbox rows.
+func (m *Manager) drainPending(ctx context.Context) error {
+	for {
+		batch, count, payload, err := m.buildBatch()
+		if err != nil {
+			return err
+		}
+		if batch == nil {
+			m.mu.Lock()
+			empty := len(m.pending) == 0
+			m.mu.Unlock()
+			if empty {
+				return nil
+			}
+			continue
+		}
+		now := m.config.Now().UTC()
+		enqueueErr := m.config.Outbox.Enqueue(ctx, state.Delivery{
+			Kind:      state.KindMetricBatch,
+			ItemID:    string(batch.BatchID),
+			Payload:   payload,
+			Priority:  state.PriorityMetricBatch,
+			CreatedAt: now,
+		})
+		switch {
+		case enqueueErr == nil:
+			m.mu.Lock()
+			m.dropHeadLocked(count)
+			m.mu.Unlock()
+		case errors.Is(enqueueErr, state.ErrDuplicateDelivery):
+			m.mu.Lock()
+			m.dropHeadLocked(count)
+			m.mu.Unlock()
+		default:
+			return fmt.Errorf("queue metric batch: %w", enqueueErr)
+		}
+	}
+}
+
+// buildBatch takes the largest prefix that fits both limits.
+//
+// It returns a nil batch when the head sample alone exceeds the payload bound; that sample is
+// dropped (ordinary metrics are the class the offline policy allows discarding) and the loop
+// continues with the rest.
+func (m *Manager) buildBatch() (*generated.MetricBatch, int, []byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if len(m.pending) == 0 {
+		return nil, 0, nil, nil
+	}
+	count := len(m.pending)
+	if count > m.config.MaxSamplesPerBatch {
+		count = m.config.MaxSamplesPerBatch
+	}
+	for count >= 1 {
+		batchID, err := idgen.UUID()
+		if err != nil {
+			return nil, 0, nil, fmt.Errorf("generate metric batch id: %w", err)
+		}
+		revision := m.config.Store.Active().Revision
+		batch := &generated.MetricBatch{
+			BatchID:        generated.BatchID(batchID),
+			NodeID:         generated.NodeID(m.config.NodeID),
+			AgentID:        generated.AgentIdentityID(m.config.AgentID),
+			Tier:           generated.UploadTier(contract.UploadTierNormal),
+			ConfigRevision: &revision,
+			Samples:        append([]generated.MetricSample(nil), m.pending[:count]...),
+		}
+		payload, err := json.Marshal(batch)
+		if err != nil {
+			return nil, 0, nil, fmt.Errorf("encode metric batch: %w", err)
+		}
+		if len(payload) <= m.config.MaxPayloadBytes {
+			return batch, count, payload, nil
+		}
+		if count == 1 {
+			m.logger.Warn("dropping a metric sample that exceeds the payload limit")
+			m.dropHeadLocked(1)
+			return nil, 0, nil, nil
+		}
+		count /= 2
+	}
+	return nil, 0, nil, nil
+}
+
+// appendSamples appends a collection and enforces both buffer bounds.
+func (m *Manager) appendSamples(samples []generated.MetricSample) {
+	if len(samples) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pending = append(m.pending, samples...)
+	for _, sample := range samples {
+		m.pendingBytes += estimateSampleBytes(sample)
+	}
+
+	dropped := 0
+	for len(m.pending) > m.config.MaxBufferedSamples ||
+		m.pendingBytes > m.config.MaxBufferedBytes {
+		if len(m.pending) == 0 {
+			break
+		}
+		m.dropHeadLocked(1)
+		dropped++
+	}
+	if dropped > 0 {
+		// Ordinary metrics are the documented first class to discard when the buffer is
+		// full; the count is logged so the loss is visible instead of silent.
+		m.logger.Warn("metric buffer is full; dropped oldest samples",
+			slog.Int("dropped", dropped),
+			slog.Int("buffered", len(m.pending)))
+	}
+}
+
+// dropHeadLocked removes count samples and repairs the byte estimate.
+func (m *Manager) dropHeadLocked(count int) {
+	if count <= 0 || len(m.pending) == 0 {
+		return
+	}
+	if count > len(m.pending) {
+		count = len(m.pending)
+	}
+	m.pending = append([]generated.MetricSample(nil), m.pending[count:]...)
+	total := 0
+	for _, sample := range m.pending {
+		total += estimateSampleBytes(sample)
+	}
+	m.pendingBytes = total
+}
+
+// retryDelay doubles from the base, caps at the configured maximum and applies the
+// accepted revision's symmetric jitter.
+//
+// The jitter is the same setting the scheduler uses for loop cadences. Without it a fleet
+// that lost the Control Plane at the same instant would retry in lockstep and hit the
+// recovering server with one synchronized burst.
+func (m *Manager) retryDelay(attempts int) time.Duration {
+	delay := m.config.RetryBase
+	for index := 0; index < attempts; index++ {
+		if delay >= m.config.RetryMax {
+			break
+		}
+		delay *= 2
+	}
+	if delay > m.config.RetryMax {
+		delay = m.config.RetryMax
+	}
+	return jitterDelay(delay, m.config.Store.Active().JitterFraction, m.config.Rand)
+}
+
+// jitterDelay spreads d by ±fraction, clamped so the result stays positive.
+func jitterDelay(d time.Duration, fraction float64, randFloat func() float64) time.Duration {
+	if fraction <= 0 || randFloat == nil {
+		return d
+	}
+	if fraction > config.MaxJitterFraction {
+		fraction = config.MaxJitterFraction
+	}
+	offset := (randFloat()*2 - 1) * fraction
+	jittered := time.Duration(float64(d) * (1 + offset))
+	if jittered <= 0 {
+		return time.Millisecond
+	}
+	return jittered
+}
+
+// metricSamples maps one host sample onto contract samples.
+func (m *Manager) metricSamples(sample adapters.HostMetrics) ([]generated.MetricSample, error) {
+	collectedAt := sample.Provenance.CollectedAt
+	if collectedAt.IsZero() {
+		collectedAt = m.config.Now().UTC()
+	}
+	samples := make([]generated.MetricSample, 0, 6+4*len(sample.Disks)+2*len(sample.Networks))
+	enabled := m.enabledCategories()
+
+	add := func(series string, kind contract.MetricKind, category contract.MetricCategory,
+		unit contract.MetricUnit, value float64, labels map[string]string) error {
+		if enabled != nil {
+			if _, allowed := enabled[category]; !allowed {
+				// The policy disabled this category. Skipping before UUID generation keeps a
+				// disabled category from consuming buffer space or creating sample IDs that
+				// will never be sent.
+				return nil
+			}
+		}
+		id, err := idgen.UUID()
+		if err != nil {
+			return fmt.Errorf("generate sample id: %w", err)
+		}
+		convertedCategory := generated.MetricCategory(category)
+		samples = append(samples, generated.MetricSample{
+			SampleID:  id,
+			SeriesKey: series,
+			Kind:      generated.MetricKind(kind),
+			Category:  &convertedCategory,
+			Unit:      generated.MetricUnit(unit),
+			Value:     value,
+			Labels:    labels,
+			SampledAt: collectedAt,
+		})
+		return nil
+	}
+
+	basic := contract.MetricCategoryBasic
+	if err := add("system.cpu.usage_percent", contract.MetricKindGauge, basic,
+		contract.MetricUnitPercent, sample.CPUPercent, nil); err != nil {
+		return nil, err
+	}
+	if err := add("system.memory.used_bytes", contract.MetricKindGauge, basic,
+		contract.MetricUnitBytes, float64(sample.MemoryUsedBytes), nil); err != nil {
+		return nil, err
+	}
+	if err := add("system.memory.total_bytes", contract.MetricKindGauge, basic,
+		contract.MetricUnitBytes, float64(sample.MemoryTotalBytes), nil); err != nil {
+		return nil, err
+	}
+	for index, load := range []float64{sample.Load1, sample.Load5, sample.Load15} {
+		if err := add(fmt.Sprintf("system.load.%d", index+1), contract.MetricKindGauge, basic,
+			contract.MetricUnitCount, load, nil); err != nil {
+			return nil, err
+		}
+	}
+	if err := add("system.uptime.seconds", contract.MetricKindGauge, basic,
+		contract.MetricUnitSeconds, float64(sample.UptimeSeconds), nil); err != nil {
+		return nil, err
+	}
+
+	for _, disk := range sample.Disks {
+		labels := map[string]string{"mount": disk.MountPoint}
+		if err := add("system.disk.used_bytes", contract.MetricKindGauge, contract.MetricCategoryDisk,
+			contract.MetricUnitBytes, float64(disk.UsedBytes), labels); err != nil {
+			return nil, err
+		}
+		if err := add("system.disk.total_bytes", contract.MetricKindGauge, contract.MetricCategoryDisk,
+			contract.MetricUnitBytes, float64(disk.TotalBytes), labels); err != nil {
+			return nil, err
+		}
+		if err := add("system.disk.inode_used", contract.MetricKindGauge, contract.MetricCategoryDisk,
+			contract.MetricUnitCount, float64(disk.UsedInodes), labels); err != nil {
+			return nil, err
+		}
+		if err := add("system.disk.inode_total", contract.MetricKindGauge, contract.MetricCategoryDisk,
+			contract.MetricUnitCount, float64(disk.TotalInodes), labels); err != nil {
+			return nil, err
+		}
+	}
+	for _, network := range sample.Networks {
+		labels := map[string]string{"interface": network.Interface}
+		if err := add("system.network.received_bytes", contract.MetricKindCounter,
+			contract.MetricCategoryNetwork, contract.MetricUnitBytes, float64(network.RxBytes), labels); err != nil {
+			return nil, err
+		}
+		if err := add("system.network.transmitted_bytes", contract.MetricKindCounter,
+			contract.MetricCategoryNetwork, contract.MetricUnitBytes, float64(network.TxBytes), labels); err != nil {
+			return nil, err
+		}
+	}
+	return samples, nil
+}
+
+// enabledCategories returns the category gate of the accepted revision.
+//
+// A nil map means "no local gating": a revision stored before the first policy arrived has no
+// categories, and silently dropping all detailed metrics then would change pre-#11 behaviour
+// without an operator action.
+func (m *Manager) enabledCategories() map[contract.MetricCategory]struct{} {
+	categories := m.config.Store.Active().EnabledCategories
+	if len(categories) == 0 {
+		return nil
+	}
+	enabled := make(map[contract.MetricCategory]struct{}, len(categories))
+	for _, category := range categories {
+		enabled[category] = struct{}{}
+	}
+	return enabled
+}
+
+// estimateSampleBytes approximates the encoded size for the in-memory bound.
+//
+// It over-counts rather than under-counts: a buffer that admits a little less than its byte
+// budget is safer than one that exceeds it.
+func estimateSampleBytes(sample generated.MetricSample) int {
+	size := 192 + len(sample.SeriesKey) + len(sample.SampleID)
+	for key, value := range sample.Labels {
+		size += len(key) + len(value) + 8
+	}
+	if sample.StateValue != nil {
+		size += len(*sample.StateValue)
+	}
+	return size
+}
+
+// generatedEvent converts a domain event into the contract wire shape.
+func generatedEvent(event domain.Event) generated.Event {
+	out := generated.Event{
+		ID:         generated.EventID(event.ID),
+		Type:       generated.EventType(event.Type),
+		Severity:   generated.Severity(event.Severity),
+		OccurredAt: event.OccurredAt,
+		Source:     event.Source,
+		Payload:    event.Payload,
+	}
+	if out.Payload == nil {
+		out.Payload = map[string]any{}
+	}
+	if event.NodeID != nil {
+		nodeID := generated.NodeID(*event.NodeID)
+		out.NodeID = &nodeID
+	}
+	if event.ResourceID != nil {
+		resourceID := generated.ResourceID(*event.ResourceID)
+		out.ResourceID = &resourceID
+	}
+	if event.TaskID != nil {
+		taskID := generated.TaskID(*event.TaskID)
+		out.TaskID = &taskID
+	}
+	if event.CorrelationID != "" {
+		out.CorrelationID = stringPointer(event.CorrelationID)
+	}
+	return out
+}
+
+// stringPointer returns a pointer to a copy of value.
+func stringPointer(value string) *string {
+	return &value
+}

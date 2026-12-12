@@ -6,8 +6,10 @@
 #
 # Override the Go toolchain with GO=... and the npm executable with NPM=... .
 #
-# Issue #3 owns the contract targets (contracts-*); Issue #57 owns the i18n targets (i18n-*).
-# Everything else is repository-wide.
+# Issue #3 owns the contract targets (contracts-*); Issue #53 owns the integration harness
+# targets (integration, harness-verify); Issue #57 owns the i18n targets (i18n-*); Issue #15
+# owns the notification targets (notifications-*). Everything else is repository-wide.
+# Issue #4 owns the persistence targets (persistence-*); Issue #8 owns go-auth-conformance.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -41,7 +43,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify ## Run every Go, Web, i18n, contract and persistence gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify ## Run every Go, Web, i18n, contract, persistence, telemetry and notification gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -126,6 +128,121 @@ persistence-coverage: ## Report persistence package coverage from the last run
 
 .PHONY: persistence-verify
 persistence-verify: persistence-test persistence-coverage ## Run the persistence gate
+
+## --- telemetry (Issue #10) ------------------------------------------------
+#
+# The telemetry gate runs the Agent collectors and batching, the Control Plane ingestion
+# service and its SQLite repository, and the transport. Its evidence is runtime behaviour:
+# duplicate delivery, a restart between sampling and upload, a network fault, the 7-day
+# offline window and the configured liveness thresholds. The SQLite tests use t.TempDir(),
+# and the transport tests use httptest, so the gate needs no service or real host.
+
+TELEMETRY_DIR ?= $(DIST_DIR)/telemetry
+TELEMETRY_PACKAGES := ./internal/agent/... ./internal/controlplane/... ./internal/persistence/... ./internal/idgen/...
+
+.PHONY: telemetry-test
+telemetry-test: ## Run telemetry unit, idempotency and fault-injection tests
+	mkdir -p $(TELEMETRY_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(TELEMETRY_DIR)/coverage.out \
+		$(TELEMETRY_PACKAGES) 2>&1 | tee $(TELEMETRY_DIR)/test.log
+
+.PHONY: telemetry-test-repeat
+telemetry-test-repeat: ## Re-run the duplicate-delivery and network-fault tests
+	mkdir -p $(TELEMETRY_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestCollectBatches|TestRetryReuses|TestMetricBatchReplay|TestRecordHeartbeatIsIdempotent|TestEventReportDeduplicates|TestConnectivitySweep|TestCriticalEvent|TestHTTPClientClassifiesFailures|TestOfflineBufferRetentionBoundary' \
+		$(TELEMETRY_PACKAGES) 2>&1 | tee $(TELEMETRY_DIR)/repeat.log
+
+.PHONY: telemetry-coverage
+telemetry-coverage: ## Report telemetry coverage from the last run
+	@if [ -s $(TELEMETRY_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(TELEMETRY_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make telemetry-test first"; exit 1; \
+	fi
+
+.PHONY: telemetry-verify
+telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
+
+## --- collection policy (Issue #11) ---------------------------------------
+#
+# The policy gate exercises runtime behaviour, not just types: three-tier resolution with
+# nested groups, immutable revisions, idempotent creation, the Agent configuration ETag and
+# conditional GET, durable dynamic apply, and every failure path that must keep the last
+# accepted configuration. It reuses the SQLite and httptest doubles from the telemetry gate,
+# so it needs no service, real VPS or privileged runner.
+
+POLICY_DIR ?= $(DIST_DIR)/policy
+POLICY_PACKAGES := ./internal/controlplane/policy/... ./internal/controlplane/telemetry ./internal/agent ./internal/agent/config/... ./internal/agent/telemetry/... ./internal/persistence/...
+# The policy gate runs the policy-specific tests, not a second copy of the whole persistence
+# suite. The full suite has its own `persistence` job; duplicating it here made the
+# lock-contention tests contend with two concurrent jobs on the same runner.
+POLICY_TEST_RUN ?= TestCollectionPolicy|TestEffectivePolicyForNode|TestAgentConfig|TestSyncer|TestHeartbeatCarriesConfigRevisionHint|TestHeartbeatConfigRevisionFailure|TestHTTPClientFetchesConfig|TestMetricSamplesHonourEnabledCategories|TestPolicy|TestRuntimeAppliesFetchedConfiguration|TestFromSnapshotCopiesCategoryGate|TestValidateRejectsAnIncoherentCategoryGate
+
+.PHONY: policy-test
+policy-test: ## Run collection-policy inheritance, sync and conflict tests
+	mkdir -p $(POLICY_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(POLICY_DIR)/coverage.out \
+		-run '$(POLICY_TEST_RUN)' \
+		$(POLICY_PACKAGES) 2>&1 | tee $(POLICY_DIR)/test.log
+
+.PHONY: policy-test-repeat
+policy-test-repeat: ## Re-run the revision, sync and conflict tests to catch flakiness
+	mkdir -p $(POLICY_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestCollectionPolicy|TestEffectivePolicyForNode|TestAgentConfig|TestSyncer|TestHeartbeatCarriesConfigRevisionHint|TestHeartbeatConfigRevisionFailure|TestHTTPClientFetchesConfig|TestMetricSamplesHonourEnabledCategories|TestPolicyRepository|TestPolicyIdempotent|TestRuntimeAppliesFetchedConfiguration' \
+		$(POLICY_PACKAGES) 2>&1 | tee $(POLICY_DIR)/repeat.log
+
+.PHONY: policy-coverage
+policy-coverage: ## Report policy and Agent-sync coverage from the last run
+	@if [ -s $(POLICY_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(POLICY_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make policy-test first"; exit 1; \
+	fi
+
+.PHONY: policy-verify
+policy-verify: policy-test policy-coverage ## Run the collection policy gate
+
+## --- notifications (Issue #15) ---------------------------------------------
+#
+# The notification gate proves runtime behaviour, not a compile result: episode aggregation,
+# recovery, the bounded retry budget, queue expiry, locale completeness, redaction and the
+# Gotify adapter against the shared harness mock. Everything runs in a temporary directory
+# and on loopback, so no real notifier, secret or VPS is involved.
+
+NOTIFY_DIR ?= $(DIST_DIR)/notifications
+NOTIFY_PACKAGES := ./internal/controlplane/notify/...
+
+.PHONY: notifications-test
+notifications-test: ## Run notification routing, deduplication, retry, expiry and Gotify tests
+	mkdir -p $(NOTIFY_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(NOTIFY_DIR)/coverage.out \
+		$(NOTIFY_PACKAGES) 2>&1 | tee $(NOTIFY_DIR)/test.log
+
+.PHONY: notifications-test-repeat
+notifications-test-repeat: ## Re-run duplicate-delivery, retry, expiry and mock-Gotify tests
+	mkdir -p $(NOTIFY_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestNotificationPipelineAggregates|TestNotificationRecovery|TestNotificationRetryIsBounded|TestNotificationExpiryAndQueueBound|TestNotificationIntakeIsExactlyOnce|TestGotifyMockTreatsDuplicate|TestGotifyOutageDoesNotBlock' \
+		$(NOTIFY_PACKAGES) 2>&1 | tee $(NOTIFY_DIR)/repeat.log
+
+.PHONY: notifications-coverage
+notifications-coverage: ## Report notification coverage from the last run
+	@if [ -s $(NOTIFY_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(NOTIFY_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make notifications-test first"; exit 1; \
+	fi
+
+.PHONY: notifications-verify
+notifications-verify: notifications-test notifications-coverage ## Run the notification gate
 
 .PHONY: go-mcp-conformance
 go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests

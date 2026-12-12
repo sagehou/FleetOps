@@ -1,4 +1,4 @@
--- 0003_auth.sql
+-- 0007_auth.sql
 --
 -- Native authentication, sessions, MFA, first-run setup and optional OIDC (Issue #8).
 --

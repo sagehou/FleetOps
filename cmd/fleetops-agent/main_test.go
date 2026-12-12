@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
@@ -152,6 +153,25 @@ func TestRunCheckFailsOnUnusableDataDir(t *testing.T) {
 	err := run([]string{"-check", "-data-dir", file}, &out)
 	if err == nil {
 		t.Fatal("expected -check to fail when the data directory cannot be created")
+	}
+}
+
+// TestSystemHostProvidesMetricsAndPlatform proves the binary does not start with empty
+// capability adapters: the procfs collector supplies both metric sampling and inventory
+// identity, so telemetry has a real source once a signed transport is injected.
+func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
+	t.Parallel()
+
+	host, err := systemHost()
+	if err != nil {
+		t.Fatalf("build system host: %v", err)
+	}
+	available := host.Available()
+	if !available[adapters.CapabilityMetrics] {
+		t.Error("the system host has no metrics source")
+	}
+	if !available[adapters.CapabilityOS] {
+		t.Error("the system host has no platform-identity source")
 	}
 }
 

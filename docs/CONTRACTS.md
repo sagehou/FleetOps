@@ -191,6 +191,20 @@ Metric batches, event reports and inventory snapshots are at-least-once. Each ca
 client identifier, and the acknowledgement is the only signal that lets an Agent delete local
 data. A replayed batch is acknowledged idempotently and never double-counts.
 
+## Heartbeat ingestion
+
+`POST /api/v1/agent/heartbeat` is idempotent per `(agent_id, sent_at)`. The acknowledgement is
+the durable record of acceptance, and `next_heartbeat_after_seconds` is authoritative for the
+Agent's next wait (bounded to 15–3600 seconds). A heartbeat never mutates authorization or
+approval state.
+
+The liveness classification the Control Plane derives from silence (`online`, `unstable`,
+`offline`, with 15m/30m defaults) is internal bookkeeping. It is deliberately separate from
+`NodeStatus`: a missed heartbeat records evidence and an event, while the Node lifecycle state
+machine remains owned by the node/identity work. The application surface is
+`app.HeartbeatService`; the Agent-side implementation is Issue #10 and the authenticated
+transport is supplied by #9/#30.
+
 ## Evidence export: identity, lifecycle, manifest and Legal Hold
 
 Contract: `api/openapi/components/evidence.yaml`, surfaces `/api/v1/exports` and

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -27,10 +26,6 @@ import (
 // what makes lexical order chronological order, which the indexes and the cursor pagination rely
 // on; a variable-length format would sort "…:00Z" after "…:00.5Z" and silently break range queries.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
-
-// preMigrationBackupSequence makes every attempt's snapshot path unique, including a retry in
-// the same clock tick after a preempted migration already wrote one.
-var preMigrationBackupSequence atomic.Uint64
 
 // Config configures a Control Plane store.
 type Config struct {
@@ -165,6 +160,21 @@ func (s *Store) Enrollments() persistence.EnrollmentRepository {
 	return &enrollmentRepo{r: &repos{store: s}}
 }
 
+// Policies returns the collection policy repository.
+func (s *Store) Policies() persistence.PolicyRepository {
+	return &policyRepo{r: &repos{store: s}}
+}
+
+// Telemetry returns the liveness and ingestion repository.
+func (s *Store) Telemetry() persistence.TelemetryRepository {
+	return &telemetryRepo{r: &repos{store: s}}
+}
+
+// Notifications returns the notification queue and its attempt ledger.
+func (s *Store) Notifications() persistence.NotificationRepository {
+	return &notificationRepo{r: &repos{store: s}}
+}
+
 // WriteTx runs fn inside one write transaction.
 func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error {
 	if s == nil || s.db == nil {
@@ -213,7 +223,7 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 	}
 	plan, err := migrate.Inspect(ctx, s.db.Writer(), s.migrations)
 	if err != nil {
-		return persistence.MigrationResult{}, mapError(sqliteconn.Classify(err))
+		return persistence.MigrationResult{}, mapError(err)
 	}
 	result := persistence.MigrationResult{
 		From:   plan.CurrentVersion,
@@ -240,11 +250,14 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 	if plan.CurrentVersion > 0 {
 		// A database that already holds a schema is snapshotted first. A brand-new empty file has
 		// nothing worth preserving, and refusing to migrate it would block first-run setup.
+		// The name carries nanoseconds: a preempted migration can be retried within the same
+		// second, and a second-resolution name would make that retry fail on the existing backup
+		// instead of completing the upgrade.
+		backupName := fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion,
+			s.clock.Now().UTC().Format("20060102T150405.000000000Z"))
 		snapshot, backupErr := s.Backup(ctx, persistence.BackupRequest{
-			Destination: filepath.Join(s.config.BackupDirectory,
-				fmt.Sprintf("pre-migration-v%d-%s-%d.sqlite", plan.CurrentVersion,
-					s.clock.Now().UTC().Format("20060102T150405Z"), preMigrationBackupSequence.Add(1))),
-			Reason: fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
+			Destination: filepath.Join(s.config.BackupDirectory, backupName),
+			Reason:      fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
 		})
 		if backupErr != nil {
 			return result, fmt.Errorf("%w: refusing to migrate without a verified backup: %w", persistence.ErrMigrationFailed, backupErr)
@@ -256,7 +269,7 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 		Logger: s.logf,
 	})
 	if err != nil {
-		return result, fmt.Errorf("%w: %w", persistence.ErrMigrationFailed, mapError(sqliteconn.Classify(err)))
+		return result, fmt.Errorf("%w: %w", persistence.ErrMigrationFailed, mapError(err))
 	}
 	result.BackupPath = backupPath
 	// Applied, not Pending: under concurrency another process may have recorded a version while this
@@ -454,6 +467,11 @@ func (r *repos) NodeGroups() persistence.NodeGroupRepository   { return &nodeGro
 func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRepo{r: r} }
 func (r *repos) Agents() persistence.AgentRepository           { return &agentRepo{r: r} }
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
+func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
+func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
+func (r *repos) Notifications() persistence.NotificationRepository {
+	return &notificationRepo{r: r}
+}
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {
@@ -505,6 +523,10 @@ func mapError(err error) error {
 	switch {
 	case errors.Is(err, sqliteconn.ErrClosed):
 		return persistence.ErrClosed
+	case sqliteconn.IsBusy(err):
+		// The migration runner and Inspect return driver errors directly, bypassing the
+		// sentinel wrapping, so classify a raw SQLITE_BUSY here as well.
+		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrBusy):
 		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrDiskFull):

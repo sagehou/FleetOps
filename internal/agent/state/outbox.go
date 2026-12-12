@@ -69,7 +69,10 @@ var ErrDuplicateDelivery = errors.New("delivery is already buffered")
 //     partition cannot fill the disk. When the buffer is full, the oldest items of
 //     the least important class are evicted, never the whole buffer.
 //   - Durable. Rows are written before the caller acknowledges anything, and
-//     removed only by DeleteAcknowledged after a durable server acknowledgement.
+//     removed only by DeleteAcknowledged after a durable server acknowledgement. A
+//     permanently rejected row is retained as a rejected row instead: it was never
+//     accepted, so deleting it would discard evidence and pretend an acknowledgement
+//     that never happened.
 type Outbox struct {
 	db        *DB
 	maxBytes  int64
@@ -343,6 +346,39 @@ func (o *Outbox) IsAcknowledged(ctx context.Context, kind, itemID string) (bool,
 	return true, nil
 }
 
+// MarkRejected records that the Control Plane refused a delivery permanently.
+//
+// The row is deliberately not deleted and no acknowledgement is recorded: the report was
+// never accepted, so deleting it would lose the evidence and recording an ack would claim a
+// server confirmation that never happened. The row is excluded from NextReady, remains
+// inside the bounded buffer and ages out under the same retention as any other buffered
+// item. OutboxStats.Rejected counts these rows.
+func (o *Outbox) MarkRejected(ctx context.Context, kind, itemID string, rejectedAt time.Time, reason string) error {
+	if err := requireNonEmpty("kind", kind); err != nil {
+		return err
+	}
+	if err := requireNonEmpty("item_id", itemID); err != nil {
+		return err
+	}
+	if rejectedAt.IsZero() {
+		rejectedAt = o.now().UTC()
+	}
+	// A server error string is untrusted input. Bound it so one pathological response
+	// cannot grow the row without limit.
+	if len(reason) > 512 {
+		reason = reason[:512]
+	}
+	if _, err := o.db.sql.ExecContext(ctx, `
+UPDATE agent_outbox
+   SET rejected_at = COALESCE(rejected_at, ?),
+       rejection_reason = COALESCE(rejection_reason, ?)
+ WHERE kind = ? AND item_id = ?`,
+		FormatTime(rejectedAt), reason, kind, itemID); err != nil {
+		return fmt.Errorf("mark delivery rejected: %w", err)
+	}
+	return nil
+}
+
 // RecordAttempt schedules a retry after a failed delivery.
 //
 // Retries are bounded by the caller's budget: this method only records the
@@ -368,7 +404,7 @@ func (o *Outbox) NextReady(ctx context.Context, now time.Time, limit int) ([]Del
 	rows, err := o.db.sql.QueryContext(ctx, `
 SELECT id, kind, item_id, payload, priority, attempts, next_attempt_at, created_at
   FROM agent_outbox
- WHERE next_attempt_at <= ?
+ WHERE next_attempt_at <= ? AND rejected_at IS NULL
  ORDER BY priority ASC, next_attempt_at ASC, id ASC
  LIMIT ?`, FormatTime(now), limit)
 	if err != nil {
@@ -413,8 +449,11 @@ SELECT id, kind, item_id, payload, priority, attempts, next_attempt_at, created_
 func (o *Outbox) Stats(ctx context.Context) (OutboxStats, error) {
 	var stats OutboxStats
 	if err := o.db.sql.QueryRowContext(ctx, `
-SELECT COALESCE(SUM(payload_bytes), 0), COUNT(*) FROM agent_outbox`).
-		Scan(&stats.Bytes, &stats.Items); err != nil {
+SELECT COALESCE(SUM(payload_bytes), 0),
+       COUNT(*),
+       COALESCE(SUM(CASE WHEN rejected_at IS NOT NULL THEN 1 ELSE 0 END), 0)
+  FROM agent_outbox`).
+		Scan(&stats.Bytes, &stats.Items, &stats.Rejected); err != nil {
 		return OutboxStats{}, fmt.Errorf("read outbox statistics: %w", err)
 	}
 	return stats, nil
@@ -424,6 +463,9 @@ SELECT COALESCE(SUM(payload_bytes), 0), COUNT(*) FROM agent_outbox`).
 type OutboxStats struct {
 	Bytes int64
 	Items int
+	// Rejected counts rows the Control Plane refused permanently. They are still
+	// buffered (not acknowledged) and are removed only by retention eviction.
+	Rejected int
 }
 
 // EvictExpired drops deliveries older than retention.

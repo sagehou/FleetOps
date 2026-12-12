@@ -1,8 +1,9 @@
 // Command fleetops-controlplane is the FleetOps Control Plane entrypoint.
 //
-// It parses flags, opens the SQLite store, mints the first-run setup token when the instance is
-// empty, and serves the REST adapter plus the built Web application. Authentication decisions live
-// in internal/app and internal/controlplane/authsvc; this file is wiring only.
+// It parses flags, opens the SQLite store, starts the missing-heartbeat sweep, mints the first-run
+// setup token when the instance is empty, and serves the REST adapter plus the built Web
+// application. Authentication decisions live in internal/app and internal/controlplane/authsvc;
+// this file is wiring only.
 package main
 
 import (
@@ -23,6 +24,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/logging"
@@ -56,6 +58,7 @@ func run(args []string, stdout io.Writer) error {
 	regenerateToken := fs.Bool("regenerate-setup-token", false, "issue a fresh local setup token and exit")
 	sessionIdle := fs.Duration("session-idle", 0, "global idle session lifetime (default 30m)")
 	sessionAbsolute := fs.Duration("session-absolute", 0, "global absolute session lifetime (default 12h)")
+	livenessInterval := fs.Duration("liveness-interval", time.Minute, "cadence of the missing-heartbeat sweep")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -101,6 +104,9 @@ func run(args []string, stdout io.Writer) error {
 	if err := policy.Validate(); err != nil {
 		return fmt.Errorf("session policy: %w", err)
 	}
+	if *livenessInterval <= 0 {
+		return fmt.Errorf("liveness interval must be positive, got %s", *livenessInterval)
+	}
 	if *dataDir == "" {
 		return errors.New("data directory is required")
 	}
@@ -131,7 +137,27 @@ func run(args []string, stdout io.Writer) error {
 	logger.Info("controlplane starting",
 		slog.Any("build", buildinfo.Current()),
 		slog.String("schema_from", fmt.Sprintf("%d", migration.From)),
-		slog.String("schema_to", fmt.Sprintf("%d", migration.To)))
+		slog.String("schema_to", fmt.Sprintf("%d", migration.To)),
+		slog.Duration("liveness_interval", *livenessInterval))
+
+	// The missing-heartbeat sweep owns one goroutine. It is stopped before the store closes: the
+	// deferred Stop below runs first because the close was deferred earlier.
+	heartbeats, err := telemetry.New(telemetry.Config{Repository: store.Telemetry()})
+	if err != nil {
+		return fmt.Errorf("build telemetry service: %w", err)
+	}
+	sweeper, err := telemetry.NewSweeper(telemetry.SweeperConfig{
+		Service:  heartbeats,
+		Interval: *livenessInterval,
+		Logger:   logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build liveness sweep: %w", err)
+	}
+	if err := sweeper.Start(ctx); err != nil {
+		return fmt.Errorf("start liveness sweep: %w", err)
+	}
+	defer sweeper.Stop()
 
 	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: policy, Logger: logger})
 	if err != nil {

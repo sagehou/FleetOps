@@ -222,12 +222,41 @@ type TelemetryService interface {
 	ListEvents(ctx context.Context, actor Actor, filter EventFilter, page PageRequest) (ListResult[domain.Event], error)
 }
 
+// HeartbeatService owns Agent liveness ingestion and the missing-heartbeat sweep.
+//
+// The sweep is a system action rather than a caller-scoped read: it reconciles stored
+// last-heartbeat instants with the configured unstable/offline thresholds and records one
+// event per real transition. It is idempotent, so running it on every Control Plane tick is
+// safe even when several instances would overlap.
+type HeartbeatService interface {
+	SubmitHeartbeat(ctx context.Context, actor Actor, heartbeat domain.Heartbeat) (domain.HeartbeatAck, error)
+	// EvaluateConnectivity evaluates every known Agent and applies the transitions whose
+	// thresholds have passed at now. It returns only the transitions it actually applied.
+	EvaluateConnectivity(ctx context.Context, now domain.Timestamp) ([]domain.ConnectivityTransition, error)
+}
+
 // EventFilter is the declared event list filter.
 type EventFilter struct {
 	Severities []domain.Severity
 	NodeID     *domain.NodeID
 	From       *domain.Timestamp
 	To         *domain.Timestamp
+}
+
+// NotificationService owns durable event notification delivery.
+//
+// Process is a system action: it observes committed events, aggregates repeats into one alert
+// episode, renders a localized message and delivers it through the configured adapter. It never
+// runs inside ingestion, so a notifier outage cannot delay or fail an Agent report.
+//
+// The query methods are the operator surface for failure inspection. They are deny-by-default
+// until #9/#30 mount a route and #31 resolves group/resource scopes; the service never widens the
+// caller's scope on its own.
+type NotificationService interface {
+	Process(ctx context.Context, now domain.Timestamp) (domain.NotificationProcessResult, error)
+	ListNotifications(ctx context.Context, actor Actor, filter domain.NotificationFilter, page PageRequest) (ListResult[domain.Notification], error)
+	Status(ctx context.Context, actor Actor) (domain.NotificationStatus, error)
+	DeliveryAttempts(ctx context.Context, actor Actor, notificationID string) ([]domain.NotificationAttempt, error)
 }
 
 // PolicyService owns collection policy and its revision history.
@@ -241,6 +270,45 @@ type PolicyService interface {
 	// EffectivePolicyForNode resolves node > group > global precedence server-side so an
 	// Agent never merges policy locally.
 	EffectivePolicyForNode(ctx context.Context, actor Actor, nodeID domain.NodeID) (domain.EffectiveCollectionPolicy, error)
+}
+
+// AgentConfigService owns the effective configuration revision an Agent fetches.
+//
+// The frozen OpenAPI defines GET /api/v1/agent/config and AgentConfigSnapshot, but no
+// application-service method existed for it. This interface is additive and does not
+// redefine the contract: the adapter maps it onto AgentConfigSnapshot, and the Agent
+// validates the mapped revision locally before accepting it.
+//
+// The effective collection policy is resolved here, server-side, so an Agent never merges
+// global, node-group and node policies itself.
+type AgentConfigService interface {
+	// GetAgentConfig returns the configuration for the calling Agent. When ifNoneMatch
+	// equals the current revision's ETag, notModified is true and the caller must answer
+	// 304 without a body.
+	GetAgentConfig(ctx context.Context, actor Actor, ifNoneMatch string) (config AgentConfig, notModified bool, err error)
+}
+
+// AgentConfig is one effective Agent configuration revision.
+//
+// It carries the contract fields plus the resolved policy and the runtime limits. ETag is
+// stable for a given Revision and content; GeneratedAt is provenance, not the acceptance
+// instant.
+type AgentConfig struct {
+	Revision            int64
+	ETag                string
+	GeneratedAt         domain.Timestamp
+	HeartbeatInterval   domain.Seconds
+	TaskPollInterval    *domain.Seconds
+	Policy              domain.EffectiveCollectionPolicy
+	EnabledCapabilities []domain.AgentCapabilityKind
+	Limits              AgentRuntimeLimits
+}
+
+// AgentRuntimeLimits are the hard caps the Agent enforces locally.
+type AgentRuntimeLimits struct {
+	OfflineBufferRetentionHours int
+	OfflineBufferMaxBytes       int64
+	MaxLogLinesPerRequest       int
 }
 
 // FilterScope narrows a policy list by scope kind.
@@ -471,16 +539,19 @@ type HealthService interface {
 // An adapter receives this value and nothing else. Handing an adapter the storage handle or
 // the router would let it reimplement rules, which is exactly what this boundary prevents.
 type Services struct {
-	Profile    ProfileService
-	Nodes      NodeService
-	NodeGroups NodeGroupService
-	Agents     AgentService
-	Telemetry  TelemetryService
-	Policies   PolicyService
-	Tasks      TaskService
-	Plans      PlanService
-	Audit      AuditService
-	Evidence   EvidenceService
-	MCP        McpService
-	Health     HealthService
+	Profile     ProfileService
+	Nodes       NodeService
+	NodeGroups  NodeGroupService
+	Agents      AgentService
+	Telemetry   TelemetryService
+	Heartbeat   HeartbeatService
+	Notify      NotificationService
+	Policies    PolicyService
+	AgentConfig AgentConfigService
+	Tasks       TaskService
+	Plans       PlanService
+	Audit       AuditService
+	Evidence    EvidenceService
+	MCP         McpService
+	Health      HealthService
 }

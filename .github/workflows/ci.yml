@@ -332,6 +332,345 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Telemetry (Issue #10): heartbeat, inventory, metric batching and idempotency.
+  #
+  # The evidence is runtime behaviour: duplicate delivery, a restart between sampling and
+  # upload, a network fault, the seven-day offline window and configurable liveness
+  # thresholds. SQLite uses t.TempDir(), the transport uses httptest, and the host is a
+  # fake metrics provider, so no real VPS, service or privileged runner is involved.
+  # ---------------------------------------------------------------------------
+  telemetry:
+    name: telemetry
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/telemetry
+          {
+            echo "go=$(go version)"
+            echo "sqlite_driver=$(go list -m modernc.org/sqlite)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/telemetry/build-metadata.txt
+
+      - name: Heartbeat, inventory, metric batching and idempotency tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make telemetry-test
+
+      - name: Repeat duplicate-delivery and network-fault tests
+        # One green pass is not evidence that a retry path is stable. The repeat run exercises
+        # duplicate batches, replayed heartbeats, the connectivity sweep and the HTTP fault
+        # taxonomy five times with the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make telemetry-test-repeat
+
+      - name: Telemetry coverage summary
+        if: always()
+        run: |
+          if [ -s dist/telemetry/coverage.out ]; then
+            {
+              echo '### Telemetry coverage'
+              echo '```text'
+              go tool cover -func=dist/telemetry/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves each item.
+        # This fails when a test is renamed or removed, so the checklist cannot go stale.
+        run: |
+          set -euo pipefail
+          required=(
+            TestHeartbeatPersistsAndDeduplicates
+            TestRecordHeartbeatIsIdempotent
+            TestMetricBatchDeduplicatesBatchAndSampleIDs
+            TestMetricBatchReplayIsAcknowledgedWithoutDoubleCounting
+            TestEventReportDeduplicatesEventIDs
+            TestInventoryDeduplicatesAndRespectsCollectionOrder
+            TestListEventsPaginatesInBothDirections
+            TestConnectivitySweepTransitionsOnceAndEmitsRecovery
+            TestConnectivityThresholdsAreConfigurable
+            TestCriticalEventMustBeReportedAlone
+            TestCollectBatchesAndDeletesAfterAcknowledgement
+            TestRetryReusesTheSameBatchID
+            TestCriticalEventIsDeliveredImmediately
+            TestMetricBufferDropsOldestWhenFull
+            TestOfflineBufferRetentionBoundary
+            TestOversizedPayloadIsDroppedBeforeSending
+            TestHTTPClientPostsToFrozenRoutes
+            TestHTTPClientClassifiesFailures
+            TestProcCollectorSamplesMetrics
+            TestHeartbeatHintIsAuthoritativeAndClamped
+            TestTelemetryHeartbeatUsesTheStoredIdentityAndHint
+          )
+          log=dist/telemetry/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log" && ! grep -q -- "--- SKIP: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload telemetry reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: telemetry-reports
+          path: dist/telemetry/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Collection policy (Issue #11): three-tier resolution, immutable revisions,
+  # idempotency, Agent configuration ETag/conditional GET and durable dynamic
+  # apply. SQLite uses t.TempDir(), the transport httptest, and the Agent is a
+  # simulated principal, so no real VPS, service or privileged runner is needed.
+  # ---------------------------------------------------------------------------
+  policy:
+    name: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/policy
+          {
+            echo "go=$(go version)"
+            echo "sqlite_driver=$(go list -m modernc.org/sqlite)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/policy/build-metadata.txt
+
+      - name: Policy inheritance, revision, sync and conflict tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make policy-test
+
+      - name: Repeat the revision, rollback and sync tests
+        # A single pass does not prove a compare-and-set or a conditional GET is stable.
+        # The repeat run exercises the three-tier merge, stale revisions, every rollback
+        # path and the apply loop five times with the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make policy-test-repeat
+
+      - name: Policy coverage summary
+        if: always()
+        run: |
+          if [ -s dist/policy/coverage.out ]; then
+            {
+              echo '### Collection policy coverage'
+              echo '```text'
+              go tool cover -func=dist/policy/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves each item.
+        # This fails when a test is renamed or removed, so the checklist cannot go stale.
+        run: |
+          set -euo pipefail
+          required=(
+            TestCollectionPolicyThreeLevelPrecedence
+            TestCollectionPolicyGroupCycleIsAConflict
+            TestCollectionPolicyRejectsInvalidAndDuplicateContent
+            TestCollectionPolicyCreateIsIdempotent
+            TestCollectionPolicyAuditRecordsEveryAcceptedChange
+            TestEffectivePolicyForNodeAuthorization
+            TestEffectivePolicyForNodeWithoutPolicy
+            TestAgentConfigSnapshotAndConditionalETag
+            TestAgentConfigHonoursNodePolicy
+            TestAgentConfigAuthorizationIsDenyByDefault
+            TestAgentConfigWithoutPolicy
+            TestAgentConfigETagNormalization
+            TestSyncerAppliesNewRevisionsWithoutRestart
+            TestSyncerKeepsLastAcceptedRevisionOnFailure
+            TestSyncerTreatsNoConfigurationAsIdle
+            TestFromSnapshotCopiesCategoryGate
+            TestValidateRejectsAnIncoherentCategoryGate
+            TestRuntimeAppliesFetchedConfigurationWithoutRestart
+            TestHeartbeatCarriesConfigRevisionHint
+            TestHeartbeatConfigRevisionFailureDoesNotRecordTheHeartbeat
+            TestHTTPClientFetchesConfigConditionally
+            TestMetricSamplesHonourEnabledCategories
+            TestPolicyMigrationAddsRevisionAuditAndConfigState
+            TestPolicyRepositoryStoresImmutableRevisions
+            TestPolicyRepositoryRejectsDuplicateScope
+            TestPolicyIdempotentCreateReplaysAndConflicts
+            TestPolicyListPagination
+          )
+          log=dist/policy/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log" && ! grep -q -- "--- SKIP: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload policy reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: policy-reports
+          path: dist/policy/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Notifications: routing, episode aggregation, bounded retry, expiry,
+  # localization, redaction and the Gotify adapter against the shared mock.
+  #
+  # The evidence is runtime behaviour: a repeated event produces one push, a
+  # recovery closes exactly one episode, an outage is retried a bounded number of
+  # times, the queue never grows without bound, and no token or event payload
+  # reaches a stored error or a push message. SQLite uses t.TempDir() and Gotify
+  # is the in-process harness mock, so no real service or credential is needed.
+  # ---------------------------------------------------------------------------
+  notifications:
+    name: notifications
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/notifications
+          {
+            echo "go=$(go version)"
+            echo "sqlite_driver=$(go list -m modernc.org/sqlite)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/notifications/build-metadata.txt
+
+      - name: Notification routing, deduplication, retry and adapter tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make notifications-test
+
+      - name: Repeat duplicate-delivery, retry and expiry tests
+        # A single green pass is weak evidence for a retry state machine. The repeat
+        # run exercises episode aggregation, recovery, bounded retry, queue expiry
+        # and the mock Gotify duplicate path five times with the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make notifications-test-repeat
+
+      - name: Notification coverage summary
+        if: always()
+        run: |
+          if [ -s dist/notifications/coverage.out ]; then
+            {
+              echo '### Notification coverage'
+              echo '```text'
+              go tool cover -func=dist/notifications/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # Issue #15's checklist is only meaningful if a named test proves each item.
+        # This fails when a test is renamed or removed, so the checklist cannot go
+        # stale after the PR is merged.
+        run: |
+          set -euo pipefail
+          required=(
+            TestNotificationPipelineAggregatesDuplicatesByNodeTypeAndResource
+            TestNotificationRecoveryClosesTheEpisodeAndNotifiesOnce
+            TestNotificationRetryIsBoundedAndObservable
+            TestNotificationExpiryAndQueueBoundAreObservable
+            TestNotificationTextIsLocalizedAndRedacted
+            TestGotifyAdapterClassifiesTransientAndPermanentFailures
+            TestGotifyAdapterNeverLeaksTheAppToken
+            TestGotifyMockTreatsDuplicateDeliveryAsSafe
+            TestGotifyOutageDoesNotBlockTelemetryIngestion
+            TestNotificationFailuresAreQueryableAndAudited
+            TestNotificationIntakeIsExactlyOncePerEvent
+            TestNotificationDeliverySurvivesRestart
+            TestNotificationQueriesRequireInstanceScope
+            TestNotificationMigrationIsAdditiveAndContiguous
+          )
+          log=dist/notifications/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload notification reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notifications-reports
+          path: dist/notifications/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Web: ESLint, Prettier, typecheck, unit tests and production build.
   # ---------------------------------------------------------------------------
   web:
@@ -916,6 +1255,9 @@ jobs:
       - go
       - auth
       - persistence
+      - telemetry
+      - policy
+      - notifications
       - web
       - cross-build
       - integration
@@ -931,6 +1273,9 @@ jobs:
         go=${{ needs.go.result }}
         auth=${{ needs.auth.result }}
         persistence=${{ needs.persistence.result }}
+        telemetry=${{ needs.telemetry.result }}
+        policy=${{ needs.policy.result }}
+        notifications=${{ needs.notifications.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}

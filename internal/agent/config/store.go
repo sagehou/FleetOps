@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // Persister stores the accepted revision durably.
@@ -50,6 +51,7 @@ type StoredRevision struct {
 	OfflineBufferMaxBytes int64
 	MaxLogLinesPerRequest int
 	EnabledCapabilities   []generated.AgentCapabilityKind
+	EnabledCategories     []contract.MetricCategory
 }
 
 // ToStored converts a revision to its persisted form, rounding durations up to
@@ -72,6 +74,7 @@ func (r Revision) ToStored() StoredRevision {
 		OfflineBufferMaxBytes: r.Limits.OfflineBufferMaxBytes,
 		MaxLogLinesPerRequest: r.Limits.MaxLogLinesPerRequest,
 		EnabledCapabilities:   append([]generated.AgentCapabilityKind(nil), r.EnabledCapabilities...),
+		EnabledCategories:     append([]contract.MetricCategory(nil), r.EnabledCategories...),
 	}
 }
 
@@ -96,6 +99,7 @@ func (s StoredRevision) ToRevision() Revision {
 			MaxLogLinesPerRequest:  s.MaxLogLinesPerRequest,
 		},
 		EnabledCapabilities: append([]generated.AgentCapabilityKind(nil), s.EnabledCapabilities...),
+		EnabledCategories:   append([]contract.MetricCategory(nil), s.EnabledCategories...),
 	}
 }
 
@@ -123,6 +127,11 @@ type Store struct {
 	lastError error
 	// lastRejectedRevision is the token of the rejected update, or -1.
 	lastRejectedRevision int64
+	// heartbeatHint is the cadence the Control Plane returned in its last heartbeat
+	// acknowledgement. It is advisory runtime state, not a configuration revision: the
+	// contract makes the server's hint authoritative for scheduling, so it overrides the
+	// heartbeat interval without rewriting the accepted revision.
+	heartbeatHint time.Duration
 }
 
 // NewStore builds a store and loads the last accepted revision.
@@ -184,11 +193,37 @@ func loadAcceptedRevision(ctx context.Context, persister Persister) (Revision, e
 // Active returns the revision currently in force.
 //
 // The returned value is a copy, so a caller cannot mutate the active revision by
-// holding onto it.
+// holding onto it. A heartbeat hint returned by the Control Plane is applied to the
+// copy, because the contract makes the server's scheduling hint authoritative without
+// creating a new configuration revision.
 func (s *Store) Active() Revision {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return cloneRevision(s.active)
+	revision := cloneRevision(s.active)
+	if s.heartbeatHint > 0 {
+		revision.HeartbeatInterval = s.heartbeatHint
+	}
+	return revision
+}
+
+// SetHeartbeatHint records the cadence from a heartbeat acknowledgement.
+//
+// The hint is clamped to the same bounds a configured revision must satisfy, so a faulty
+// or hostile response cannot schedule a loop outside the documented range. A zero hint
+// clears the override and restores the accepted revision's cadence.
+func (s *Store) SetHeartbeatHint(hint time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case hint <= 0:
+		s.heartbeatHint = 0
+	case hint < MinHeartbeatInterval:
+		s.heartbeatHint = MinHeartbeatInterval
+	case hint > MaxHeartbeatInterval:
+		s.heartbeatHint = MaxHeartbeatInterval
+	default:
+		s.heartbeatHint = hint
+	}
 }
 
 // LastError reports why the most recent load or apply failed, or nil.
@@ -253,6 +288,9 @@ func (s *Store) Apply(ctx context.Context, revision Revision, now time.Time) err
 	}
 
 	s.active = revision
+	// A new accepted revision supersedes the last server hint; the next heartbeat
+	// acknowledgement will provide a fresh one.
+	s.heartbeatHint = 0
 	s.lastError = nil
 	s.lastRejectedRevision = -1
 	return nil
