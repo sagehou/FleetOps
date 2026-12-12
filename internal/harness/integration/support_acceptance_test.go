@@ -398,14 +398,14 @@ func componentTails(topo *topology.Topology) string {
 }
 
 // tailLines reads the last max lines of a file.
-func tailLines(path string, max int) string {
+func tailLines(path string, limit int) string {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
 	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
-	if len(lines) > max {
-		lines = lines[len(lines)-max:]
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
 	}
 	return strings.Join(lines, "\n")
 }
