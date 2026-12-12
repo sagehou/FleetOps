@@ -68,6 +68,9 @@ func TestCapabilityInterfacesHaveNoExecSurface(t *testing.T) {
 func TestObservationInterfacesAreReadOnly(t *testing.T) {
 	t.Parallel()
 
+	// Verbs are matched as whole words. A substring match would reject a read-only
+	// name such as ListInstalled, because it contains "install", and a check that
+	// fires on a legitimate method gets disabled rather than fixed.
 	mutatingVerbs := []string{
 		"start", "stop", "restart", "kill", "remove", "create",
 		"enable", "disable", "upgrade", "install", "update", "delete", "write",
@@ -82,16 +85,41 @@ func TestObservationInterfacesAreReadOnly(t *testing.T) {
 
 	for _, iface := range interfaces {
 		for index := 0; index < iface.NumMethod(); index++ {
-			name := strings.ToLower(iface.Method(index).Name)
+			methodName := iface.Method(index).Name
 			for _, verb := range mutatingVerbs {
-				if strings.Contains(name, verb) {
+				if containsWord(methodName, verb) {
 					t.Errorf("%s.%s exposes a mutating operation; lifecycle changes belong to the task pipeline",
-						iface.Name(), iface.Method(index).Name)
+						iface.Name(), methodName)
 				}
 			}
 		}
 	}
 }
+
+// containsWord reports whether name contains verb as a whole word.
+//
+// Method names are CamelCase, so a word boundary is a transition from a lower-case or
+// digit to an upper-case letter, plus the start of the name.
+func containsWord(name, verb string) bool {
+	lowered := strings.ToLower(name)
+	for offset := 0; offset <= len(lowered)-len(verb); offset++ {
+		if !strings.HasPrefix(lowered[offset:], verb) {
+			continue
+		}
+		end := offset + len(verb)
+		// The character after the verb must start a new word: end of name, or the
+		// boundary between a lower-case run and an upper-case letter in the original.
+		if end == len(name) || isUpper(name[end]) {
+			if offset == 0 || isUpper(name[offset]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isUpper reports whether b is an ASCII upper-case letter.
+func isUpper(b byte) bool { return b >= 'A' && b <= 'Z' }
 
 // TestAgentPackagesImportNoExecutionPackage keeps the no-shell property true for the
 // whole runtime, not only for the interfaces.

@@ -31,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // CGO-free SQLite driver: the only driver import in the repository.
@@ -141,9 +142,13 @@ func pragmaQuery() string {
 
 // configure reads the pragmas back.
 //
-// Reading them is deliberate: a driver that silently ignored a DSN parameter
-// would leave the Agent claiming durability it does not have, and that failure
-// must surface at startup rather than during an incident.
+// Reading them is deliberate: a driver that silently ignored a DSN parameter would
+// leave the Agent claiming durability it does not have, and that failure must surface
+// at startup rather than during an incident.
+//
+// The comparison is case-insensitive because SQLite reports journal_mode in lower
+// case ("wal") even though the pragma is usually written in upper case. The value the
+// Agent requests stays WAL; only the read-back comparison tolerates SQLite's casing.
 func (db *DB) configure(ctx context.Context) error {
 	checks := []struct {
 		pragma string
@@ -162,7 +167,7 @@ func (db *DB) configure(ctx context.Context) error {
 		if err := row.Scan(&got); err != nil {
 			return fmt.Errorf("read pragma %s: %w", check.pragma, err)
 		}
-		if got != check.want {
+		if !strings.EqualFold(got, check.want) {
 			return fmt.Errorf("pragma %s is %q, want %q", check.pragma, got, check.want)
 		}
 	}

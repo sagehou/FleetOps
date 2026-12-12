@@ -168,7 +168,7 @@ func TestLoopsRunOnIndependentCadences(t *testing.T) {
 	// Advance ten minutes: the heartbeat must have run about five times and the
 	// collection exactly once. A shared ticker would force the collection cadence on
 	// the heartbeat or delay it behind a slow collection.
-	clock.Advance(10 * time.Minute)
+	advance(t, clock, 2, 10*time.Minute)
 	waitFor(t, func() bool {
 		return heartbeat.count() >= 5 && collection.count() >= 1
 	})
@@ -206,18 +206,20 @@ func TestCadenceChangeTakesEffectWithoutRestart(t *testing.T) {
 	t.Cleanup(func() { _ = runner.Stop() })
 
 	// At an hourly cadence nothing runs within a minute.
-	clock.Advance(time.Minute)
+	advance(t, clock, 1, time.Minute)
 	if got := heartbeat.count(); got != 0 {
 		t.Fatalf("heartbeat runs before its cadence = %d, want 0", got)
 	}
 
 	// A new revision with a short cadence must be picked up immediately: the pending
-	// wait is interrupted, not merely re-read a day later.
+	// wait is interrupted, not merely re-read a day later. The notification drops the
+	// parked waiter, so the loop re-registers with the new cadence; waiting for that
+	// re-registration is what makes the assertion about the new cadence, not the old.
 	revision.HeartbeatInterval = 30 * time.Second
 	cfg.set(revision)
 	runner.NotifyConfigChanged()
 
-	clock.Advance(30 * time.Second)
+	advance(t, clock, 1, 30*time.Second)
 	waitFor(t, func() bool { return heartbeat.count() >= 1 })
 }
 
@@ -262,13 +264,13 @@ func TestFailingLoopBacksOffWithoutBlockingOthers(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	clock.Advance(10 * time.Second)
+	advance(t, clock, 2, 10*time.Second)
 	waitFor(t, func() bool { return failing.count() >= 1 && healthy.count() >= 1 })
 
 	// A failing upload must not stop the heartbeat: that is the whole reason the loops
 	// are independent.
 	before := healthy.count()
-	clock.Advance(20 * time.Second)
+	advance(t, clock, 1, 20*time.Second)
 	waitFor(t, func() bool { return healthy.count() > before })
 
 	failedMu.Lock()
@@ -319,7 +321,7 @@ func TestRunIsBoundedByTimeout(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	clock.Advance(10 * time.Second)
+	advance(t, clock, 1, 10*time.Second)
 	waitFor(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -357,7 +359,7 @@ func TestStopWaitsForRunningLoops(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	clock.Advance(10 * time.Second)
+	advance(t, clock, 1, 10*time.Second)
 	waitFor(t, func() bool { return len(entered) > 0 })
 
 	// Stop must not return until the loop has actually exited: a flush after Stop
@@ -415,7 +417,7 @@ func TestLoopWithoutCadenceParks(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	clock.Advance(time.Hour)
+	advance(t, clock, 1, time.Hour)
 	if got := job.count(); got != 0 {
 		t.Errorf("parked loop ran %d times, want 0", got)
 	}
@@ -454,14 +456,17 @@ func TestHealthReportsPerLoopAccounting(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	clock.Advance(10 * time.Second)
+	advance(t, clock, 2, 10*time.Second)
+	// Both loops must have recorded a run before the snapshot is taken: the upload loop
+	// fails, and a snapshot taken between the two runs would read as "never ran".
 	waitFor(t, func() bool {
-		for _, health := range runner.Health() {
-			if health.Runs > 0 {
-				return true
+		runs := 0
+		for _, entry := range runner.Health() {
+			if entry.Runs > 0 {
+				runs++
 			}
 		}
-		return false
+		return runs == 2
 	})
 
 	health := runner.Health()
@@ -513,7 +518,7 @@ func TestRunnerSurvivesCancelledParentContext(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	clock.Advance(10 * time.Second)
+	advance(t, clock, 1, 10*time.Second)
 	waitFor(t, func() bool { return job.count() >= 1 })
 
 	cancel()
@@ -532,20 +537,31 @@ func TestRunnerSurvivesCancelledParentContext(t *testing.T) {
 
 // waitFor polls until the condition holds or the deadline passes.
 //
-// The scheduler releases waiters from a fake clock on a background goroutine, so a
-// short poll is the deterministic way to observe the effect without depending on
-// goroutine scheduling order. The budget is a constant because every call site needs
-// the same bound: a longer wait would only hide a scheduler that never fires.
+// A short poll is the deterministic way to observe an effect that a loop reaches on its
+// own goroutine. The budget is a constant because every call site needs the same bound:
+// a longer wait would only hide a scheduler that never fires.
 func waitFor(t *testing.T, condition func() bool) {
 	t.Helper()
 
-	timeout := waitBudget
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(waitBudget)
 	for time.Now().Before(deadline) {
 		if condition() {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("condition was not satisfied within %s", timeout)
+	t.Fatalf("condition was not satisfied within %s", waitBudget)
+}
+
+// advance moves the fake clock forward once the expected number of waits is parked.
+//
+// A loop registers its next wait only after its previous run returns, and a
+// configuration change drops the parked wait and re-registers it. Advancing before the
+// registration would miss the tick entirely, so the wait is observed first: that is what
+// makes the sequence deterministic instead of timing-dependent.
+func advance(t *testing.T, clock *adapters.FakeClock, waiters int, d time.Duration) {
+	t.Helper()
+
+	waitFor(t, func() bool { return clock.Waiters() >= waiters })
+	clock.Advance(d)
 }

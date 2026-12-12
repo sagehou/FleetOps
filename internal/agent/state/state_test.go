@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,7 +48,9 @@ func TestOpenAppliesDurabilityPragmas(t *testing.T) {
 	if err := db.SQL().QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
 		t.Fatalf("read journal_mode: %v", err)
 	}
-	if journalMode != state.JournalModeWAL {
+	// SQLite reports journal_mode in lower case even though the pragma is written in
+	// upper case, so the assertion compares without regard to case.
+	if !strings.EqualFold(journalMode, state.JournalModeWAL) {
 		t.Errorf("journal_mode = %q, want %q", journalMode, state.JournalModeWAL)
 	}
 

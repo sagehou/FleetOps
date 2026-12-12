@@ -243,3 +243,13 @@ func (c *FakeClock) Advance(d time.Duration) {
 func (c *FakeClock) Set(instant time.Time) {
 	c.Advance(instant.UTC().Sub(c.Now()))
 }
+
+// Waiters reports how many waits are currently registered.
+//
+// A test uses it to advance the clock only after a loop has actually parked, which
+// makes the sequence deterministic instead of relying on goroutine scheduling luck.
+func (c *FakeClock) Waiters() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.waiters)
+}
