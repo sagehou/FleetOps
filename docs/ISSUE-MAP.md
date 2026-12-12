@@ -1,7 +1,7 @@
 # FleetOps Issue Map
 
 Project overview and common rules: [Issue #1](https://github.com/sagehou/FleetOps/issues/1).
-Project progress tracker: [Issue #55](https://github.com/sagehou/FleetOps/issues/55).
+Project progress tracker: [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
 
 | Issue | Work package |
 |---:|---|
@@ -11,54 +11,54 @@ Project progress tracker: [Issue #55](https://github.com/sagehou/FleetOps/issues
 | #4 | Control Plane SQLite persistence, migrations and online backup |
 | #5 | Go Agent runtime, local state and scheduler |
 | #6 | React/TypeScript Web Console shell |
-| #7 | Native auth, mandatory MFA, sessions and optional OIDC |
-| #8 | Bootstrap, Agent enrollment and identity lifecycle |
-| #9 | Heartbeat, inventory, metrics and batch reporting |
-| #10 | Global/group/node collection policies |
-| #11 | Dashboard, node details and policy UI |
-| #12 | fleetopsctl CLI |
-| #13 | Initial read-only Remote MCP |
-| #14 | Event notification pipeline and Gotify |
-| #15 | First vertical end-to-end enrollment slice |
-| #16 | Docker Engine and Compose discovery |
-| #17 | systemd Service/Timer inventory |
-| #18 | Bounded log query and live log streaming |
-| #19 | Durable Task Engine, idempotency, cancellation and recovery |
-| #20 | Controlled Docker/systemd lifecycle operations |
-| #21 | Configuration fingerprints, drift and redacted Diff |
-| #22 | Watchtower observation and update-event correlation |
-| #23 | Linux package update detection and planning |
-| #24 | Risk classification, Dry Run and approval |
-| #25 | Approved package update execution and health verification |
-| #26 | Healthchecks.io integration |
-| #27 | Data retention, SQLite operations and Control Plane backup |
-| #28 | V1 security review, CI release gate and multi-architecture artifacts |
-| #29 | ML-DSA-65 identity, hybrid TLS and signed operation authorization |
-| #30 | Multi-user RBAC, resource scopes and Agent permission ceilings |
-| #31 | Adaptive telemetry, aggregation, Median/MAD anomaly detection |
-| #32 | Audit hash chain, signed checkpoints and external anchoring |
-| #33 | MCP 2026-07-28 transport and 2025-11-25 compatibility |
-| #34 | MCP Tools, Resources, Prompts, Templates and Completion |
-| #35 | MCP Tasks, MRTR, progress and subscription leases |
-| #36 | MCP Agent credentials, opaque/static tokens and rate limits |
-| #37 | Canonical Skills and client adapters |
-| #38 | MCP client config, keystore and update management |
-| #39 | Stable Resource identity, discovery and relationship graph |
-| #40 | Dependency query, impact analysis and permission filtering |
-| #41 | Immutable Dry Run plan, impact snapshot and idempotent execution |
-| #42 | Risk approval, MFA step-up and Unknown reconciliation |
-| #43 | Evidence snapshot, core/optional evidence and provenance |
-| #44 | Two-stage redaction, attachment validation, ClamAV and quarantine |
-| #45 | AES-256 ZIP, strict-redacted ZIP, Manifest/README and SHA-256 |
-| #46 | Evidence task lifecycle, temp storage, queues, quotas and cleanup |
-| #47 | MCP evidence preauthorization, Strict ZIP and authenticated delivery |
-| #48 | Export ID Legal Hold and 90-day review |
-| #49 | Restic adapter and Local/S3/SSH storage backends |
-| #50 | Application-consistent backup, restore validation and DR |
-| #51 | Restricted privileged helper and fixed typed operations |
-| #52 | Integration harness, fault injection and threat-model regression |
-| #53 | Full systemd management and protected Drop-in workflow |
-| #54 | Compose configuration snapshots, Diff, restore and local-secret boundary |
+| #8 | Native auth, mandatory MFA, sessions and optional OIDC |
+| #9 | Bootstrap, Agent enrollment and identity lifecycle |
+| #10 | Heartbeat, inventory, metrics and batch reporting |
+| #11 | Global/group/node collection policies |
+| #12 | Dashboard, node details and policy UI |
+| #13 | fleetopsctl CLI |
+| #14 | Initial read-only Remote MCP |
+| #15 | Event notification pipeline and Gotify |
+| #16 | First vertical end-to-end enrollment slice |
+| #17 | Docker Engine and Compose discovery |
+| #18 | systemd Service/Timer inventory |
+| #19 | Bounded log query and live log streaming |
+| #20 | Durable Task Engine, idempotency, cancellation and recovery |
+| #21 | Controlled Docker/systemd lifecycle operations |
+| #22 | Configuration fingerprints, drift and redacted Diff |
+| #23 | Watchtower observation and update-event correlation |
+| #24 | Linux package update detection and planning |
+| #25 | Risk classification, Dry Run and approval |
+| #26 | Approved package update execution and health verification |
+| #27 | Healthchecks.io integration |
+| #28 | Data retention, SQLite operations and Control Plane backup |
+| #29 | V1 security review, CI release gate and multi-architecture artifacts |
+| #30 | ML-DSA-65 identity, hybrid TLS and signed operation authorization |
+| #31 | Multi-user RBAC, resource scopes and Agent permission ceilings |
+| #32 | Adaptive telemetry, aggregation, Median/MAD anomaly detection |
+| #33 | Audit hash chain, signed checkpoints and external anchoring |
+| #34 | MCP 2026-07-28 transport and 2025-11-25 compatibility |
+| #35 | MCP Tools, Resources, Prompts, Templates and Completion |
+| #36 | MCP Tasks, MRTR, progress and subscription leases |
+| #37 | MCP Agent credentials, opaque/static tokens and rate limits |
+| #38 | Canonical Skills and client adapters |
+| #39 | MCP client config, keystore and update management |
+| #40 | Stable Resource identity, discovery and relationship graph |
+| #41 | Dependency query, impact analysis and permission filtering |
+| #42 | Immutable Dry Run plan, impact snapshot and idempotent execution |
+| #43 | Risk approval, MFA step-up and Unknown reconciliation |
+| #44 | Evidence snapshot, core/optional evidence and provenance |
+| #45 | Two-stage redaction, attachment validation, ClamAV and quarantine |
+| #46 | AES-256 ZIP, strict-redacted ZIP, Manifest/README and SHA-256 |
+| #47 | Evidence task lifecycle, temp storage, queues, quotas and cleanup |
+| #48 | MCP evidence preauthorization, Strict ZIP and authenticated delivery |
+| #49 | Export ID Legal Hold and 90-day review |
+| #50 | Restic adapter and Local/S3/SSH storage backends |
+| #51 | Application-consistent backup, restore validation and DR |
+| #52 | Restricted privileged helper and fixed typed operations |
+| #53 | Integration harness, fault injection and threat-model regression |
+| #54 | Full systemd management and protected Drop-in workflow |
+| #55 | Compose configuration snapshots, Diff, restore and local-secret boundary |
 | #55 | Project progress tracker and dependency overview |
 
 All required validation is GitHub Actions-only. Real VPS, physical ARM, production credentials and manual deployment are never merge/release blockers.
