@@ -38,6 +38,13 @@ layer. Generated Go types, TypeScript types and the state-machine manifest are c
 verified in CI; read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value
 or a lifecycle transition. `make contracts-neat` reproduces every contract check locally.
 
+## Persistence
+
+`internal/persistence` is the storage contract and `internal/persistence/sqlitestore` is the SQLite
+implementation. Read [docs/PERSISTENCE.md](docs/PERSISTENCE.md) before adding a table, a migration or
+a repository: it documents the connection pragmas, the forward-only migration convention (one
+directory per feature, globally unique version numbers) and the backup/restore procedure.
+
 ## Product boundaries
 
 - FleetOps owns identity, authorization, policy, task orchestration, inventory, telemetry, events, audit, MCP and Web Console.

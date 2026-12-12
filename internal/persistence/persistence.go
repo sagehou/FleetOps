@@ -1,0 +1,447 @@
+// Package persistence defines how FleetOps stores and retrieves Control Plane state.
+//
+// # Position in the layering
+//
+//	REST / MCP / CLI / Web adapters
+//	        |
+//	        v
+//	internal/app  (application services: authorization and business rules)
+//	        |
+//	        v
+//	internal/persistence  (this package: storage contract, no SQL)
+//	        |
+//	        v
+//	internal/persistence/sqlitestore  (SQLite implementation)
+//
+// The contract is deliberately free of SQL, of *sql.DB and of driver types. That is what lets a
+// test substitute an in-memory fake, and what keeps the SQLite-specific pragma and connection
+// policy in exactly one implementation package (internal/storage/sqliteconn).
+//
+// # Aggregates and transactions
+//
+// Storage is exposed per aggregate because that is how the application services are shaped, and
+// because "one repository per aggregate" keeps foreign keys meaningful. Cross-aggregate
+// consistency is expressed with Store.WriteTx, which hands the callback a Repositories view bound
+// to the same transaction. A caller that needs to persist a task and its audit record together
+// must use WriteTx; the repositories themselves do not open nested transactions.
+//
+// # Record types
+//
+// Repository methods speak in domain types (domain.Node, domain.AuditEvent, ...) rather than
+// hand-rolled row structs, so a schema change cannot quietly change a business rule. Where the
+// domain value and the row differ (a private lifecycle field, for example) the repository maps
+// both ways and rejects an undeclared stored value instead of coercing it.
+package persistence
+
+import (
+	"context"
+	"errors"
+
+	"github.com/sagehou/FleetOps/internal/domain"
+)
+
+// Storage errors. Every method documents which of these it can return; adapters map them onto
+// the stable API error codes (`not_found`, `conflict`, ...) without importing a SQL error.
+var (
+	// ErrNotFound reports that the addressed row does not exist.
+	ErrNotFound = errors.New("record not found")
+	// ErrConflict reports a uniqueness or foreign-key rule violation, or an append-only
+	// invariant violation.
+	ErrConflict = errors.New("record conflicts with existing state")
+	// ErrInvalidRecord reports a value the persistence layer refuses to store: an undeclared
+	// enum value, a missing identifier, a failed domain validation.
+	ErrInvalidRecord = errors.New("record is not storable")
+	// ErrBusy reports that the database stayed locked for the whole bounded retry budget.
+	ErrBusy = errors.New("database is busy")
+	// ErrDiskFull reports that storage could not grow.
+	ErrDiskFull = errors.New("database is out of disk space")
+	// ErrCorrupt reports an unreadable or internally inconsistent database file.
+	ErrCorrupt = errors.New("database is corrupt")
+	// ErrClosed reports use of a store after Close.
+	ErrClosed = errors.New("store is closed")
+	// ErrSchemaTooNew reports a database written by a newer FleetOps build. It is a hard stop:
+	// an older binary must never migrate or open a newer schema.
+	ErrSchemaTooNew = errors.New("database schema is newer than this build")
+	// ErrMigrationFailed reports a migration that did not apply.
+	ErrMigrationFailed = errors.New("migration failed")
+	// ErrMigrationDiverged reports an edited or missing migration that was already applied.
+	ErrMigrationDiverged = errors.New("applied migration history diverged from the repository")
+	// ErrBackupFailed reports a backup that could not be produced or verified.
+	ErrBackupFailed = errors.New("backup failed")
+	// ErrRestoreVerificationFailed reports a backup that did not restore to a consistent database.
+	ErrRestoreVerificationFailed = errors.New("restore verification failed")
+	// ErrEmptyPage reports a list request whose cursor cannot be read.
+	ErrEmptyPage = errors.New("pagination cursor is invalid")
+)
+
+// Repositories is the aggregate-scoped view of storage.
+//
+// The same interface is returned from Store and from a Store.WriteTx callback. In the second
+// case every method runs inside one transaction, so a caller cannot accidentally leave half of an
+// update committed.
+type Repositories interface {
+	Users() UserRepository
+	Profiles() ProfileRepository
+	NodeGroups() NodeGroupRepository
+	Nodes() NodeRepository
+	Agents() AgentRepository
+	Enrollments() EnrollmentRepository
+}
+
+// Repositories this package deliberately does not declare yet.
+//
+// Issue #4 owns the base schema and the persistence *interfaces*, not every aggregate's storage.
+// AGENTS.md and docs/PARALLEL-WORK.md assign those explicitly, and declaring a repository before its
+// owner has decided the access pattern would either pre-empt that design or leave a stub that
+// returns "not implemented" for a table that is already in the schema.
+//
+// The tables for all of them exist in migration 0001, so the owning Issue adds only a repository
+// against a schema that is already reviewed and tested:
+//
+//	Table group                      Owning Issue
+//	metric_batches, metric_samples,
+//	event_batches, events,
+//	inventory_snapshots, resources   #10 (ingestion), #40/#41 (resource graph)
+//	collection_policies,
+//	collection_policy_revisions      #11
+//	tasks, task_steps                #20
+//	plans, approvals                 #25/#42/#43
+//	audit_events                     #33 (append-only triggers are in 0001 and tested here)
+//	exports, export_manifests        #44-#49
+//
+// Two properties of those tables are already enforced by the schema and covered by Issue #4 tests,
+// so an owning Issue inherits them rather than re-implementing them: audit_events rejects UPDATE and
+// DELETE through triggers, and plans reject any change to their content columns.
+
+// Store is the complete persistence surface of the Control Plane.
+//
+// The application services hold one Store for the process lifetime and never see a database
+// handle. Maintenance operations (Migrate, Backup, VerifyRestore, Checkpoint) live here because
+// they are properties of the storage engine, not of any aggregate.
+type Store interface {
+	Repositories
+
+	// Migrate applies every pending migration in order, taking a backup first when the database
+	// already holds a schema. It is safe to call on every start: an up-to-date database is a
+	// no-op that still verifies applied checksums.
+	Migrate(ctx context.Context) (MigrationResult, error)
+
+	// SchemaVersion reports the applied schema version and the highest version this build knows.
+	SchemaVersion(ctx context.Context) (applied int64, latest int64, err error)
+
+	// Backup writes one consistent snapshot to destination and verifies it. The destination must
+	// not exist; its parent directory is created with mode 0700.
+	Backup(ctx context.Context, request BackupRequest) (BackupResult, error)
+
+	// VerifyRestore restores a snapshot into an isolated directory, checks integrity, foreign
+	// keys, schema version and row counts, and reports the result. The live database is never
+	// touched, so this is safe to run on a scheduled basis.
+	VerifyRestore(ctx context.Context, request RestoreRequest) (RestoreResult, error)
+
+	// Checkpoint runs a WAL checkpoint. TRUNCATE is used at shutdown and before an offline copy.
+	Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointResult, error)
+
+	// Health reports storage health without exposing file paths or SQL detail.
+	Health(ctx context.Context) (Health, error)
+
+	// WriteTx runs fn inside one write transaction. fn may be replayed when another process held
+	// the write lock, so it must be a pure function of its inputs.
+	WriteTx(ctx context.Context, fn func(ctx context.Context, repos Repositories) error) error
+
+	// ReadTx runs fn inside one read transaction, giving a consistent multi-query snapshot.
+	ReadTx(ctx context.Context, fn func(ctx context.Context, repos Repositories) error) error
+
+	// Close checkpoints the WAL and closes the pools. It is idempotent.
+	Close() error
+}
+
+// CheckpointMode mirrors the four documented SQLite checkpoint modes.
+type CheckpointMode string
+
+// Checkpoint modes. The names are the SQLite keywords; nothing here is localized.
+const (
+	CheckpointPassive  CheckpointMode = "PASSIVE"
+	CheckpointFull     CheckpointMode = "FULL"
+	CheckpointRestart  CheckpointMode = "RESTART"
+	CheckpointTruncate CheckpointMode = "TRUNCATE"
+)
+
+// CheckpointResult describes one WAL checkpoint.
+type CheckpointResult struct {
+	Mode              CheckpointMode
+	Busy              int
+	LogFrames         int
+	CheckpointedFrame int
+}
+
+// MigrationResult describes one Migrate call.
+type MigrationResult struct {
+	// Applied lists the versions this call applied, in order. Empty means up to date.
+	Applied []int64
+	// From and To are the schema versions before and after.
+	From int64
+	To   int64
+	// Latest is the newest version this build embeds.
+	Latest int64
+	// BackupPath is the pre-migration snapshot taken before a non-empty database was upgraded.
+	BackupPath string
+	// NoOp reports that nothing had to be applied.
+	NoOp bool
+}
+
+// BackupRequest selects what to snapshot.
+type BackupRequest struct {
+	// Destination is the file to write. It must not exist.
+	Destination string
+	// Reason is recorded in the result so a later restore can explain why the snapshot exists.
+	Reason string
+	// SkipVerification is only for a caller that verifies the snapshot separately. The zero value
+	// verifies, which is what every production path uses.
+	SkipVerification bool
+}
+
+// BackupResult describes one verified snapshot.
+type BackupResult struct {
+	Path          string
+	Reason        string
+	SHA256        string
+	SizeBytes     int64
+	SchemaVersion int64
+	SQLiteVersion string
+	Tables        int
+	DurationMS    int64
+	Verified      bool
+}
+
+// RestoreRequest selects a snapshot to verify.
+type RestoreRequest struct {
+	// BackupPath is the snapshot to restore.
+	BackupPath string
+	// Workspace is an empty or non-existent directory the snapshot is restored into. It is
+	// removed before use, so a caller must pass a directory it owns.
+	Workspace string
+	// ApplyMigrations runs pending migrations against the restored copy before checking, proving
+	// the snapshot is forward compatible.
+	ApplyMigrations bool
+}
+
+// RestoreResult reports a verified restore.
+type RestoreResult struct {
+	BackupPath    string
+	WorkspacePath string
+	SHA256        string
+	SizeBytes     int64
+	SchemaVersion int64
+	Tables        int
+	Indexes       int
+	ForeignKeys   int
+	Rows          map[string]int64
+	Migrated      bool
+	DurationMS    int64
+}
+
+// Health is the storage health the readiness probe reports.
+type Health struct {
+	// State is ok when the schema is current and the file passes a cheap check.
+	State domain.HealthState
+	// SchemaVersion and LatestVersion describe migration state.
+	SchemaVersion int64
+	LatestVersion int64
+	// JournalMode is the effective journal mode, reported so an operator can see that WAL is on.
+	JournalMode string
+	// WALSizeBytes is the current write-ahead log size.
+	WALSizeBytes int64
+	// BusyRetries and BusyFailures make lock contention observable.
+	BusyRetries  uint64
+	BusyFailures uint64
+	// LastErrorCode is a stable code, never a formatted message.
+	LastErrorCode string
+}
+
+// UserRepository stores the minimal account directory the rest of the schema references.
+//
+// Issue #8 owns authentication: passwords, MFA factors, sessions and OIDC bindings live in its own
+// tables and are deliberately absent here. What #4 needs from this repository is a row a foreign
+// key can point at, so an Agent's owning user, an audit actor and a policy author all resolve.
+//
+// Every method here is a plain directory operation. None of them authenticates, authorizes or
+// issues a session, and there is no credential column to write even by accident.
+type UserRepository interface {
+	// CreateUser inserts an account row. A duplicate id or username fails with ErrConflict.
+	CreateUser(ctx context.Context, account UserAccount) error
+	// GetUser returns one account row.
+	GetUser(ctx context.Context, id domain.UserID) (UserAccount, error)
+	// GetUserByUsername resolves a login name case-insensitively.
+	GetUserByUsername(ctx context.Context, username string) (UserAccount, error)
+	// ListUsers returns every account, ordered by username.
+	ListUsers(ctx context.Context) ([]UserAccount, error)
+	// UpdateUserStatus changes only the lifecycle state of an account.
+	UpdateUserStatus(ctx context.Context, id domain.UserID, status UserStatus) error
+}
+
+// UserStatus is the account lifecycle state stored in the users table.
+//
+// It is a plain string alias rather than a contract enum because the API contract does not expose
+// account lifecycle yet; Issue #8 will publish it and this type becomes the generated alias. The
+// values are a closed set and the column has a CHECK constraint, so a typo fails at the boundary.
+type UserStatus string
+
+// Declared account states.
+const (
+	UserStatusActive   UserStatus = "active"
+	UserStatusDisabled UserStatus = "disabled"
+	UserStatusDeleted  UserStatus = "deleted"
+)
+
+// UserAccount is the account directory row.
+//
+// DisplayName is untrusted operator input and is never used for authorization. Email is optional
+// and is not an identity: Issue #8 binds OIDC by issuer plus subject, never by email.
+type UserAccount struct {
+	ID          domain.UserID
+	Username    string
+	DisplayName string
+	Email       string
+	Status      UserStatus
+	CreatedAt   domain.Timestamp
+	UpdatedAt   domain.Timestamp
+}
+
+// ProfileRepository stores account-scoped rendering preferences.
+//
+// Identity columns (username, email, roles, MFA state) belong to Issue #8 and are deliberately
+// absent: a preference update must never be able to rewrite credential state, and this interface
+// makes that structural.
+type ProfileRepository interface {
+	// GetPreferences returns the stored preferences for a user. A missing row returns the
+	// documented defaults rather than ErrNotFound, because a user who never opened the settings
+	// page has not chosen anything and `auto` is the honest answer.
+	GetPreferences(ctx context.Context, userID domain.UserID) (domain.ProfilePreferences, error)
+	// SavePreferences validates and stores both preferences.
+	//
+	// An unsupported locale is rejected with ErrInvalidRecord and the stored row is unchanged: a
+	// silent replacement would hide a missing catalog entry.
+	SavePreferences(ctx context.Context, userID domain.UserID, preferences domain.ProfilePreferences) (domain.ProfilePreferences, error)
+	// UpdatePreferences applies a partial patch, leaving omitted fields untouched.
+	UpdatePreferences(ctx context.Context, userID domain.UserID, patch domain.PreferencePatch, now domain.Timestamp) (domain.ProfilePreferences, error)
+	// ListProfiles returns stored preference rows for export and support tooling.
+	ListProfiles(ctx context.Context) ([]StoredProfilePreferences, error)
+	// DeletePreferences removes a row. Account deletion owns the call; it is asynchronous there.
+	DeletePreferences(ctx context.Context, userID domain.UserID) error
+}
+
+// StoredProfilePreferences is one persisted preference row with its owner.
+type StoredProfilePreferences struct {
+	UserID      domain.UserID
+	Preferences domain.ProfilePreferences
+}
+
+// NodeGroupRepository stores node grouping.
+type NodeGroupRepository interface {
+	GetNodeGroup(ctx context.Context, id domain.NodeGroupID) (domain.NodeGroup, error)
+	ListNodeGroups(ctx context.Context, filter NodeGroupFilter, page Page) (NodeGroupPage, error)
+	CreateNodeGroup(ctx context.Context, group domain.NodeGroup) error
+	UpdateNodeGroup(ctx context.Context, group domain.NodeGroup) error
+	// CountMembers reports how many nodes reference the group.
+	CountMembers(ctx context.Context, id domain.NodeGroupID) (int, error)
+}
+
+// NodeGroupFilter is a declared filter, not a query language.
+type NodeGroupFilter struct {
+	Statuses []domain.NodeGroupStatus
+	Query    string
+}
+
+// NodeGroupPage is one page of groups.
+type NodeGroupPage struct {
+	Items      []domain.NodeGroup
+	NextCursor string
+	HasMore    bool
+}
+
+// NodeRepository stores nodes and their reported state.
+type NodeRepository interface {
+	GetNode(ctx context.Context, id domain.NodeID) (domain.Node, error)
+	ListNodes(ctx context.Context, filter NodeFilter, page Page) (NodePage, error)
+	// CreateNode inserts a node in its constructed lifecycle state.
+	CreateNode(ctx context.Context, node domain.Node) error
+	// UpdateNode persists mutable metadata only. The lifecycle is written by UpdateNodeStatus so
+	// a metadata update can never move a node through the state machine.
+	UpdateNode(ctx context.Context, node domain.Node) error
+	// UpdateNodeStatus persists a lifecycle transition produced by the domain state machine.
+	UpdateNodeStatus(ctx context.Context, node domain.Node) error
+	// CountNodesByStatus reports the number of nodes in each state.
+	CountNodesByStatus(ctx context.Context) (map[domain.NodeStatus]int, error)
+}
+
+// NodeFilter is the declared node list filter.
+type NodeFilter struct {
+	Statuses    []domain.NodeStatus
+	NodeGroupID *domain.NodeGroupID
+	Query       string
+}
+
+// NodePage is one page of nodes.
+type NodePage struct {
+	Items      []domain.Node
+	NextCursor string
+	HasMore    bool
+}
+
+// AgentRepository stores Agent identities and their granted capabilities.
+type AgentRepository interface {
+	GetAgentIdentity(ctx context.Context, id domain.AgentIdentityID) (domain.AgentIdentity, error)
+	ListAgentIdentities(ctx context.Context, filter AgentFilter, page Page) (AgentIdentityPage, error)
+	// CreateAgentIdentity inserts an identity and its capability grants in one transaction.
+	// owningUserID is an explicit parameter rather than part of the identity: it is the
+	// authorization ceiling binding, not a property of the device, and a create without it must
+	// fail to compile rather than reach the database with an empty value.
+	CreateAgentIdentity(ctx context.Context, identity domain.AgentIdentity, owningUserID domain.UserID) error
+	UpdateAgentIdentity(ctx context.Context, identity domain.AgentIdentity) error
+	// CountAgentIdentitiesByStatus reports identity counts per lifecycle state.
+	CountAgentIdentitiesByStatus(ctx context.Context) (map[domain.AgentIdentityStatus]int, error)
+}
+
+// AgentFilter is the declared Agent list filter.
+type AgentFilter struct {
+	Statuses []domain.AgentIdentityStatus
+	NodeID   *domain.NodeID
+}
+
+// AgentIdentityPage is one page of Agent identities.
+type AgentIdentityPage struct {
+	Items      []domain.AgentIdentity
+	NextCursor string
+	HasMore    bool
+}
+
+// EnrollmentRepository stores one-time bootstrap records. Only token hashes are stored.
+type EnrollmentRepository interface {
+	GetEnrollment(ctx context.Context, id domain.EnrollmentID) (domain.Enrollment, error)
+	CreateEnrollment(ctx context.Context, enrollment domain.Enrollment, tokenHash string) error
+	// ConsumeEnrollment atomically moves an issued enrollment to consumed and returns it. A
+	// replay, an expired token or a revoked token fails with ErrConflict instead of succeeding
+	// twice, which is what makes the bootstrap single-use under concurrent delivery.
+	ConsumeEnrollment(ctx context.Context, id domain.EnrollmentID, agentID domain.AgentIdentityID, now domain.Timestamp) (domain.Enrollment, error)
+	// FindEnrollmentByTokenHash resolves the hash presented by an Agent.
+	FindEnrollmentByTokenHash(ctx context.Context, tokenHash string) (domain.Enrollment, error)
+}
+
+// Page is the storage-level pagination input.
+//
+// The cursor is opaque to callers and implementation-defined; a caller passes back what it
+// received. Limit is clamped by the implementation rather than trusted.
+type Page struct {
+	Cursor string
+	Limit  int
+	// Descending reverses the implementation's default order.
+	Descending bool
+}
+
+// Pagination bounds shared by every list operation.
+const (
+	// DefaultPageLimit is used when a caller asks for no specific size.
+	DefaultPageLimit = 50
+	// MaxPageLimit caps a single page, matching the API contract.
+	MaxPageLimit = 200
+)

@@ -1,0 +1,597 @@
+package sqlitestore_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/persistence"
+	"github.com/sagehou/FleetOps/internal/persistence/migrate"
+	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+	"github.com/sagehou/FleetOps/internal/storage/sqliteconn"
+)
+
+// openStore opens a store on a fresh temporary directory.
+//
+// Every test gets a fresh database and its own backup directory: the tests exercise migration,
+// backup and restart paths, and a shared file would make them interfere.
+func openStore(t *testing.T) *sqlitestore.Store {
+	t.Helper()
+	directory := t.TempDir()
+	config := sqlitestore.Config{
+		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
+		BackupDirectory:  filepath.Join(directory, "backups"),
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	}
+	store, err := sqlitestore.New(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := store.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+	return store
+}
+
+// TestEmbeddedMigrationsLoad proves the shipped migration set is well formed.
+//
+// It runs before every database test because a gap or a duplicate version would otherwise fail
+// later with a confusing error.
+func TestEmbeddedMigrationsLoad(t *testing.T) {
+	t.Parallel()
+
+	set, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load embedded migrations: %v", err)
+	}
+	migrations := set.Migrations()
+	if len(migrations) < 2 {
+		t.Fatalf("embedded migrations = %d, want at least the base schema and the profile migration", len(migrations))
+	}
+	// Versions start at 1 and are contiguous, which is what makes an upgrade path well defined.
+	for index, migration := range migrations {
+		want := int64(index + 1)
+		if migration.Version != want {
+			t.Errorf("migration %d has version %d, want %d", index, migration.Version, want)
+		}
+		if migration.Checksum == "" {
+			t.Errorf("migration %d has no checksum", migration.Version)
+		}
+	}
+	if got := set.Latest(); got != int64(len(migrations)) {
+		t.Errorf("latest version = %d, want %d", got, len(migrations))
+	}
+	// The profile migration is the one this Issue adds; the base schema must not contain it, because
+	// that is what makes the upgrade path testable.
+	base, ok := set.Lookup(1)
+	if !ok {
+		t.Fatal("version 1 is missing")
+	}
+	if base.Name != "base_schema" {
+		t.Errorf("version 1 name = %q, want base_schema", base.Name)
+	}
+	profile, ok := set.Lookup(2)
+	if !ok {
+		t.Fatal("version 2 is missing")
+	}
+	if profile.Name != "profile_preferences" {
+		t.Errorf("version 2 name = %q, want profile_preferences", profile.Name)
+	}
+}
+
+// TestMigrateEmptyDatabase brings an empty file to the newest schema.
+//
+// This is the first acceptance criterion: an empty database migrates to the latest schema.
+func TestMigrateEmptyDatabase(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	result, err := store.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("migrate empty database: %v", err)
+	}
+	if result.From != 0 {
+		t.Errorf("from version = %d, want 0 for an empty database", result.From)
+	}
+	if result.To != result.Latest {
+		t.Errorf("to version = %d, want the latest %d", result.To, result.Latest)
+	}
+	if len(result.Applied) == 0 {
+		t.Fatal("no migrations were applied to an empty database")
+	}
+	if result.BackupPath != "" {
+		t.Errorf("an empty database should not need a pre-migration backup, got %q", result.BackupPath)
+	}
+
+	applied, latest, err := store.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("read schema version: %v", err)
+	}
+	if applied != latest {
+		t.Fatalf("schema version = %d, latest = %d", applied, latest)
+	}
+
+	// Every table the schema declares must exist, so a partially applied migration cannot pass.
+	wantTables := []string{
+		"users", "profile_preferences", "node_groups", "nodes", "agent_identities",
+		"agent_capabilities", "enrollments", "metric_batches", "metric_samples", "event_batches",
+		"events", "inventory_snapshots", "resources", "collection_policies",
+		"collection_policy_revisions", "tasks", "task_steps", "plans", "approvals", "audit_events",
+		"exports", "export_manifests",
+	}
+	for _, table := range wantTables {
+		var count int
+		err := store.Database().Reader().QueryRowContext(ctx,
+			"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = ?", table).Scan(&count)
+		if err != nil {
+			t.Fatalf("look up table %s: %v", table, err)
+		}
+		if count != 1 {
+			t.Errorf("table %s is missing after migration", table)
+		}
+	}
+}
+
+// TestMigrateIsIdempotent proves a second start is a no-op rather than a re-application.
+func TestMigrateIsIdempotent(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("first migrate: %v", err)
+	}
+	second, err := store.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	if !second.NoOp {
+		t.Errorf("second migrate applied %v, want a no-op", second.Applied)
+	}
+	if second.BackupPath != "" {
+		t.Errorf("a no-op migration took a backup at %q", second.BackupPath)
+	}
+}
+
+// TestUpgradeFromBaseSchemaOnly proves an existing database is upgraded in order.
+//
+// This is the "old schema upgrades in sequence" acceptance criterion: the database is created at
+// version 1 only, then reopened and migrated to the latest version. The upgrade must take a
+// verified backup first and leave the existing rows intact.
+func TestUpgradeFromBaseSchemaOnly(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "data", "controlplane.sqlite")
+	backupDirectory := filepath.Join(directory, "backups")
+
+	// Build a version-1 database by applying only the base schema file.
+	full, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	base, ok := full.Lookup(1)
+	if !ok {
+		t.Fatal("version 1 is missing")
+	}
+	baseSet, err := migrate.Load(fstest.MapFS{
+		"base/0001_base_schema.sql": &fstest.MapFile{Data: []byte(base.Statements)},
+	}, "base")
+	if err != nil {
+		t.Fatalf("build a base-only migration set: %v", err)
+	}
+
+	first, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:            path,
+		BackupDirectory: backupDirectory,
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if _, err := baseSet.Apply(ctx, first.Database().Writer(), migrate.Options{}); err != nil {
+		t.Fatalf("apply base schema only: %v", err)
+	}
+	// Seed a row so the upgrade has something to preserve.
+	if _, err := first.Database().Writer().ExecContext(ctx,
+		"INSERT INTO users (id, username, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+		"11111111-1111-1111-1111-111111111111", "sage", "Sage",
+		"2026-01-01T00:00:00.000000000Z", "2026-01-01T00:00:00.000000000Z"); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close version-1 store: %v", err)
+	}
+
+	// Reopen with the full migration set: this is the upgrade path.
+	second, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:             path,
+		BackupDirectory:  backupDirectory,
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	})
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer func() { _ = second.Close() }()
+
+	result, err := second.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	if len(result.Applied) != 1 || result.Applied[0] != 2 {
+		t.Fatalf("applied = %v, want exactly version 2", result.Applied)
+	}
+	if result.From != 1 {
+		t.Errorf("from version = %d, want 1", result.From)
+	}
+	// The upgrade took a backup, and the backup was verified before the migration ran.
+	if result.BackupPath == "" {
+		t.Fatal("the upgrade did not take a pre-migration backup")
+	}
+	if _, statErr := os.Stat(result.BackupPath); statErr != nil {
+		t.Fatalf("pre-migration backup is missing: %v", statErr)
+	}
+
+	// The migration is additive: the seeded row survives and the new table exists.
+	var username string
+	if err := second.Database().Reader().QueryRowContext(ctx,
+		"SELECT username FROM users WHERE id = ?", "11111111-1111-1111-1111-111111111111").Scan(&username); err != nil {
+		t.Fatalf("read seeded user after upgrade: %v", err)
+	}
+	if username != "sage" {
+		t.Fatalf("username = %q, want %q", username, "sage")
+	}
+	var tableCount int
+	if err := second.Database().Reader().QueryRowContext(ctx,
+		"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'profile_preferences'").Scan(&tableCount); err != nil {
+		t.Fatalf("look up profile_preferences: %v", err)
+	}
+	if tableCount != 1 {
+		t.Fatal("profile_preferences is missing after the upgrade")
+	}
+}
+
+// TestMigrationChecksumDivergenceFailsClosed proves an edited migration is refused.
+//
+// Without this, a developer could edit an applied migration and have production silently diverge
+// from development.
+func TestMigrationChecksumDivergenceFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	// Rewrite the recorded checksum, which is what editing the file would produce.
+	if _, err := store.Database().Writer().ExecContext(ctx,
+		"UPDATE schema_migrations SET checksum = ? WHERE version = 1",
+		fakeHexHash("a-checksum-that-was-never-computed")); err != nil {
+		t.Fatalf("tamper with the ledger: %v", err)
+	}
+	_, err := store.Migrate(ctx)
+	if !errors.Is(err, persistence.ErrMigrationDiverged) {
+		t.Fatalf("migrate after editing a migration returned %v, want ErrMigrationDiverged", err)
+	}
+}
+
+// TestSchemaTooNewFailsClosed proves an older binary refuses a newer database.
+func TestSchemaTooNewFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	// A row with no embedded migration is exactly what a newer build would leave behind.
+	if _, err := store.Database().Writer().ExecContext(ctx,
+		`INSERT INTO schema_migrations (version, name, source, checksum, applied_at, duration_ms, dirty)
+		 VALUES (99, 'from_the_future', 'future/0099_future.sql', ?, '2026-01-01T00:00:00.000000000Z', 1, 0)`,
+		fakeHexHash("a-migration-from-a-newer-build")); err != nil {
+		t.Fatalf("insert a future migration row: %v", err)
+	}
+	if _, err := store.Migrate(ctx); !errors.Is(err, persistence.ErrSchemaTooNew) {
+		t.Fatalf("migrate on a newer schema returned %v, want ErrSchemaTooNew", err)
+	}
+}
+
+// TestMigrationConcurrency proves several processes migrating at once apply each version once.
+//
+// The racers are independent stores, each with its own connection pools, opened against the same
+// file in the same instant. Nothing but SQLite's write lock and the shared ledger serialises them,
+// so a version applied twice, or a ledger with duplicate rows, shows up here.
+func TestMigrationConcurrency(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "data", "controlplane.sqlite")
+
+	const racers = 6
+	type outcome struct {
+		applied []int64
+		err     error
+	}
+	stores := make([]*sqlitestore.Store, 0, racers)
+	for index := 0; index < racers; index++ {
+		store, err := sqlitestore.New(ctx, sqlitestore.Config{
+			Path:            path,
+			BackupDirectory: filepath.Join(directory, "backups"),
+			// A two-second busy window is enough for a loser to wait for the winner and then observe
+			// the result, and short enough that a genuine deadlock fails the test instead of hanging it.
+			Settings:     sqliteconn.Settings{BusyTimeout: 2 * time.Second},
+			BusyAttempts: 5,
+		})
+		if err != nil {
+			t.Fatalf("open store %d: %v", index, err)
+		}
+		stores = append(stores, store)
+	}
+	t.Cleanup(func() {
+		for _, store := range stores {
+			if err := store.Close(); err != nil {
+				t.Errorf("close store: %v", err)
+			}
+		}
+	})
+
+	start := make(chan struct{})
+	outcomes := make(chan outcome, racers)
+	var wait sync.WaitGroup
+	for _, store := range stores {
+		wait.Add(1)
+		go func(store *sqlitestore.Store) {
+			defer wait.Done()
+			<-start
+			result, err := store.Migrate(ctx)
+			outcomes <- outcome{applied: result.Applied, err: err}
+		}(store)
+	}
+	close(start)
+	wait.Wait()
+	close(outcomes)
+
+	appliedCount := make(map[int64]int)
+	var succeeded, busy int
+	for result := range outcomes {
+		if result.err != nil {
+			// Losing the lock is a legitimate outcome, but it must be reported as contention rather
+			// than swallowed, and it must not leave anything behind.
+			if !errors.Is(result.err, persistence.ErrBusy) {
+				t.Fatalf("concurrent migrate failed with %v, want ErrBusy or success", result.err)
+			}
+			busy++
+			continue
+		}
+		succeeded++
+		for _, version := range result.applied {
+			appliedCount[version]++
+		}
+	}
+	if succeeded == 0 {
+		t.Fatalf("no racer migrated: %d reported busy", busy)
+	}
+
+	set, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	for _, migration := range set.Migrations() {
+		if got := appliedCount[migration.Version]; got != 1 {
+			t.Errorf("version %d was reported applied %d times, want exactly once", migration.Version, got)
+		}
+	}
+
+	// The file itself is the authority: every migration once, a consistent ledger, an intact database.
+	verifier, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:            path,
+		BackupDirectory: filepath.Join(directory, "backups"),
+	})
+	if err != nil {
+		t.Fatalf("reopen after the race: %v", err)
+	}
+	defer func() { _ = verifier.Close() }()
+	applied, latest, err := verifier.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("read schema version after the race: %v", err)
+	}
+	if applied != latest {
+		t.Fatalf("schema version after the race = %d, want %d", applied, latest)
+	}
+	var ledgerRows int
+	if err := verifier.Database().Reader().QueryRowContext(ctx,
+		"SELECT count(*) FROM schema_migrations").Scan(&ledgerRows); err != nil {
+		t.Fatalf("count ledger rows: %v", err)
+	}
+	if int64(ledgerRows) != latest {
+		t.Fatalf("ledger has %d rows for %d migrations: a version was recorded twice", ledgerRows, latest)
+	}
+	if err := verifier.Database().IntegrityCheck(ctx); err != nil {
+		t.Fatalf("integrity check after the race: %v", err)
+	}
+	if result, err := verifier.Migrate(ctx); err != nil {
+		t.Fatalf("migrate after the race: %v", err)
+	} else if !result.NoOp {
+		t.Fatalf("a further migrate applied %v, so the race left work behind", result.Applied)
+	}
+}
+
+// TestMigrationIsPreemptedByAnotherWriter proves a migration that loses the write lock leaves the
+// database exactly where it was.
+//
+// This is the mid-migration preemption case: another process holds the write lock while this one
+// tries to upgrade. The failure must be reported as contention, the ledger must not gain a row, and
+// the pending migration's table must not exist - a partially applied migration is the one state that
+// would need manual repair.
+func TestMigrationIsPreemptedByAnotherWriter(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "data", "controlplane.sqlite")
+	backups := filepath.Join(directory, "backups")
+
+	// Start at version 1 so there is real work to preempt.
+	full, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	base, ok := full.Lookup(1)
+	if !ok {
+		t.Fatal("version 1 is missing")
+	}
+	baseSet, err := migrate.Load(fstest.MapFS{
+		"base/0001_base_schema.sql": &fstest.MapFile{Data: []byte(base.Statements)},
+	}, "base")
+	if err != nil {
+		t.Fatalf("build a base-only migration set: %v", err)
+	}
+	seed, err := sqlitestore.New(ctx, sqlitestore.Config{Path: path, BackupDirectory: backups})
+	if err != nil {
+		t.Fatalf("open seed store: %v", err)
+	}
+	if _, err := baseSet.Apply(ctx, seed.Database().Writer(), migrate.Options{}); err != nil {
+		t.Fatalf("apply base schema only: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+
+	// A held write lock, exactly as another process would hold it during its own migration.
+	holder, err := sqliteconn.Open(ctx, sqliteconn.Config{Path: path})
+	if err != nil {
+		t.Fatalf("open holder: %v", err)
+	}
+	defer func() { _ = holder.Close() }()
+	if _, err := holder.Writer().ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("take the write lock: %v", err)
+	}
+
+	store, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:            path,
+		BackupDirectory: backups,
+		// Short busy window: the point is the refusal, not how long it waits.
+		Settings:     sqliteconn.Settings{BusyTimeout: 50 * time.Millisecond},
+		BusyAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	if _, err := store.Migrate(ctx); err == nil {
+		t.Fatal("a migration succeeded while another writer held the lock")
+	} else if !errors.Is(err, persistence.ErrBusy) && !errors.Is(err, persistence.ErrMigrationFailed) {
+		t.Fatalf("preempted migration returned %v, want ErrBusy or ErrMigrationFailed", err)
+	}
+
+	// Nothing may be half-applied while the lock is still held. The ledger is read through the
+	// holder's reader rather than through the store: SchemaVersion needs the write lock to create its
+	// ledger table if absent, and asking for it here would just reproduce the preemption.
+	var applied int64
+	if err := holder.Reader().QueryRowContext(ctx,
+		"SELECT coalesce(max(version), 0) FROM schema_migrations").Scan(&applied); err != nil {
+		t.Fatalf("read the applied version after a preempted migration: %v", err)
+	}
+	if applied != 1 {
+		t.Errorf("schema version after a preempted migration = %d, want 1", applied)
+	}
+	var profileTable int
+	if err := holder.Reader().QueryRowContext(ctx,
+		"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'profile_preferences'").
+		Scan(&profileTable); err != nil {
+		t.Fatalf("look for the pending table: %v", err)
+	}
+	if profileTable != 0 {
+		t.Error("the pending migration's table exists after a preempted migration")
+	}
+
+	// Once the other writer goes away the same store completes the upgrade.
+	if _, err := holder.Writer().ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatalf("release the write lock: %v", err)
+	}
+	result, err := store.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("migrate after the lock was released: %v", err)
+	}
+	if len(result.Applied) != 1 || result.Applied[0] != 2 {
+		t.Fatalf("applied after release = %v, want [2]", result.Applied)
+	}
+}
+
+// TestRestartPreservesDataAndSchema proves a process restart reopens the same state.
+func TestRestartPreservesDataAndSchema(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "data", "controlplane.sqlite")
+	backups := filepath.Join(directory, "backups")
+
+	first, err := sqlitestore.New(ctx, sqlitestore.Config{Path: path, BackupDirectory: backups})
+	if err != nil {
+		t.Fatalf("open first store: %v", err)
+	}
+	if _, err := first.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	user := persistence.UserAccount{
+		ID:       "22222222-2222-2222-2222-222222222222",
+		Username: "operator",
+	}
+	if err := first.Users().CreateUser(ctx, user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	zhCN := "zh-CN"
+	shanghai := "Asia/Shanghai"
+	if _, err := first.Profiles().UpdatePreferences(ctx, user.ID, domain.PreferencePatch{
+		Locale:   &zhCN,
+		TimeZone: &shanghai,
+	}, domain.Timestamp{}); err != nil {
+		t.Fatalf("save preferences: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first store: %v", err)
+	}
+
+	second, err := sqlitestore.New(ctx, sqlitestore.Config{Path: path, BackupDirectory: backups})
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer func() { _ = second.Close() }()
+	// Migrate on restart is a no-op, which is what makes restart safe.
+	result, err := second.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("migrate after restart: %v", err)
+	}
+	if !result.NoOp {
+		t.Errorf("restart applied %v, want a no-op", result.Applied)
+	}
+	preferences, err := second.Profiles().GetPreferences(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("read preferences after restart: %v", err)
+	}
+	if preferences.Locale.String() != "zh-CN" {
+		t.Errorf("locale after restart = %q, want zh-CN", preferences.Locale.String())
+	}
+	if preferences.TimeZone.String() != "Asia/Shanghai" {
+		t.Errorf("timezone after restart = %q, want Asia/Shanghai", preferences.TimeZone.String())
+	}
+	account, err := second.Users().GetUser(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("read user after restart: %v", err)
+	}
+	if account.Username != "operator" {
+		t.Errorf("username after restart = %q, want operator", account.Username)
+	}
+}
