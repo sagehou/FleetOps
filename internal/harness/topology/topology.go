@@ -248,6 +248,11 @@ func (t *Topology) startBinaries(ctx context.Context) error {
 		name:    "controlplane",
 		binary:  "fleetops-controlplane",
 		workDir: filepath.Join(t.root, "controlplane"),
+		// The Control Plane opens its SQLite store at startup since #10 and
+		// otherwise falls back to /var/lib/fleetops-controlplane, which an
+		// unprivileged runner cannot create. An explicit path keeps its state
+		// inside the disposable root, exactly like the Agent's.
+		args: []string{"-data-dir", filepath.Join(t.root, "controlplane", "state")},
 	})
 	if err != nil {
 		return err
