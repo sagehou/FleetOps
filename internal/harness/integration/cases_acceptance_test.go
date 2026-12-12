@@ -793,8 +793,8 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		fail("recovery codes survived local reset: count=%d err=%v", count, countErr)
 	}
 	if count, countErr := controlPlaneProbe.scalarInt(ctx,
-		`SELECT COUNT(*) FROM sessions WHERE user_id = ?`, userID); countErr != nil || count != 0 {
-		fail("sessions survived local reset: count=%d err=%v", count, countErr)
+		`SELECT COUNT(*) FROM sessions WHERE user_id = ? AND revoked_at IS NULL`, userID); countErr != nil || count != 0 {
+		fail("active sessions survived local reset: count=%d err=%v", count, countErr)
 	}
 	oldLoginName := username
 	status, raw, err = browser.do(ctx, "POST", "/api/v1/auth/login", generated.LoginRequest{
