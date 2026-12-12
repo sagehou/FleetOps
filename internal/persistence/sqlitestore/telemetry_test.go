@@ -487,7 +487,7 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 		NodeID:      nodeID,
 		AgentID:     agentID,
 		CollectedAt: instant,
-		Platform:    domain.PlatformInfo{OS: "linux", OSVersion: "6.0", Kernel: "6.1", Architecture: "amd64"},
+		Platform:    domain.PlatformInfo{OS: "linux", OSVersion: "6.0", Kernel: "6.1", Architecture: "amd64", Virtualization: "kvm"},
 		Resources: []domain.Resource{{
 			ID:          "resource-1",
 			Kind:        contract.ResourceKindNode,
@@ -517,7 +517,7 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 	late := newer
 	late.BatchID = "inventory-0"
 	late.CollectedAt = instant.Add(-time.Minute)
-	late.Platform = domain.PlatformInfo{OS: "linux", OSVersion: "5.0", Kernel: "5.0", Architecture: "amd64"}
+	late.Platform = domain.PlatformInfo{OS: "linux", OSVersion: "5.0", Kernel: "5.0", Architecture: "amd64", Virtualization: "xen"}
 	late.Resources = []domain.Resource{{
 		ID:          "resource-1",
 		Kind:        contract.ResourceKindNode,
@@ -550,6 +550,10 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 	}
 	if node.Platform.OSVersion != "6.0" {
 		t.Errorf("node platform version = %q, want the newer snapshot", node.Platform.OSVersion)
+	}
+	if node.Platform.Virtualization != "kvm" {
+		t.Errorf("node platform virtualization = %q, want kvm from the newer snapshot",
+			node.Platform.Virtualization)
 	}
 }
 

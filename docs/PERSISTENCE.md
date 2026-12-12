@@ -111,7 +111,8 @@ internal/persistence/sqlitestore/migrations/
 | 0001 | #4 base schema | shipped |
 | 0002 | #4 Profile locale/timezone persistence | shipped |
 | 0003 | #10 heartbeat ledger and liveness state | shipped |
-| 0004+ | next feature Issue | append in a new directory |
+| 0004 | #10 platform virtualization reported by the Agent | shipped |
+| 0005+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

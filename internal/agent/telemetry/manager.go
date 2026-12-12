@@ -269,19 +269,24 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 		displayName = "node " + m.config.NodeID
 	}
 	nodeID := generated.NodeID(m.config.NodeID)
-	// PlatformInfo has no virtualization field in the frozen contract. The collector reads
-	// it, but forcing it into another field (for example the display name) would make a
-	// rendering label carry machine data; adding the wire field is a #3 contract change.
+	// The contract uses the literal "none" for a host without a hypervisor. Normalise here
+	// so an OS adapter that does not report the field still produces a complete platform
+	// record instead of an omitted value.
+	virtualization := info.Virtualization
+	if virtualization == "" {
+		virtualization = "none"
+	}
 	report := generated.InventoryReport{
 		BatchID:         generated.BatchID(batchID),
 		NodeID:          nodeID,
 		AgentIdentityID: generated.AgentIdentityID(m.config.AgentID),
 		CollectedAt:     now,
 		Platform: &generated.PlatformInfo{
-			OS:           stringPointer(info.Name),
-			OSVersion:    stringPointer(info.Version),
-			Kernel:       stringPointer(info.Kernel),
-			Architecture: stringPointer(info.Arch),
+			OS:             stringPointer(info.Name),
+			OSVersion:      stringPointer(info.Version),
+			Kernel:         stringPointer(info.Kernel),
+			Architecture:   stringPointer(info.Arch),
+			Virtualization: stringPointer(virtualization),
 		},
 		Resources: []generated.Resource{{
 			ID:          generated.ResourceID(m.config.NodeID),

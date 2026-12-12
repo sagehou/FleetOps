@@ -522,15 +522,16 @@ ON CONFLICT (id) DO UPDATE SET
 		// late snapshot is kept as history, but it must not overwrite a newer observation.
 		if applied && (report.Platform.OS != "" || report.Platform.OSVersion != "" ||
 			report.Platform.Kernel != "" || report.Platform.Architecture != "" ||
-			report.Platform.MachineIDHash != "") {
+			report.Platform.MachineIDHash != "" || report.Platform.Virtualization != "") {
 			if _, err := tx.ExecContext(ctx, `
 UPDATE nodes
    SET platform_os = ?, platform_os_version = ?, platform_kernel = ?,
-       platform_arch = ?, platform_machine_id_hash = ?, updated_at = ?
+       platform_arch = ?, platform_machine_id_hash = ?, platform_virtualization = ?,
+       updated_at = ?
  WHERE id = ?`,
 				report.Platform.OS, report.Platform.OSVersion, report.Platform.Kernel,
 				report.Platform.Architecture, report.Platform.MachineIDHash,
-				formatTime(receivedAt), report.NodeID); err != nil {
+				report.Platform.Virtualization, formatTime(receivedAt), report.NodeID); err != nil {
 				return fmt.Errorf("update node platform: %w", err)
 			}
 		}

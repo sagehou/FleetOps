@@ -446,6 +446,51 @@ func TestHeartbeatRejectsFutureSourceTime(t *testing.T) {
 	}
 }
 
+// TestInventoryVirtualizationPersistsAndReadsBack proves the platform field the Agent
+// collects reaches the stored node and comes back through the node repository, instead of
+// being dropped on the way in.
+func TestInventoryVirtualizationPersistsAndReadsBack(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	nodeID := f.nodeID
+	report := domain.InventoryReport{
+		BatchID:     "inventory-virtualization",
+		NodeID:      nodeID,
+		AgentID:     f.agentID,
+		CollectedAt: instant(),
+		Platform: domain.PlatformInfo{
+			OS:             "linux",
+			OSVersion:      "6.0",
+			Kernel:         "6.1",
+			Architecture:   "amd64",
+			Virtualization: "kvm",
+		},
+		Resources: []domain.Resource{{
+			ID:          domain.ResourceID(nodeID),
+			Kind:        contract.ResourceKindNode,
+			NodeID:      &nodeID,
+			DisplayName: "telemetry-host",
+			Visibility:  contract.ResourceVisibilityActive,
+			Provenance: domain.ResourceProvenance{
+				Source:     contract.RelationshipSourceAgentDiscovery,
+				ObservedAt: instant(),
+			},
+		}},
+	}
+	if _, err := f.service.SubmitInventory(ctx, f.agentActor(), report); err != nil {
+		t.Fatalf("submit inventory: %v", err)
+	}
+	node, err := f.store.Nodes().GetNode(ctx, nodeID)
+	if err != nil {
+		t.Fatalf("read stored node: %v", err)
+	}
+	if node.Platform.Virtualization != "kvm" {
+		t.Fatalf("stored virtualization = %q, want kvm", node.Platform.Virtualization)
+	}
+}
+
 // TestListEventsIsDenyByDefault proves the event read surface requires a scope and honours a
 // node restriction.
 func TestListEventsIsDenyByDefault(t *testing.T) {

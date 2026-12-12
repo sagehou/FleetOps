@@ -173,9 +173,12 @@ Agent configuration revision is stored yet (policy distribution is #11), so the 
 returns `0` instead of echoing the Agent's claimed `config_revision`; echoing it would turn a
 client input into a server-held fact.
 
-The procfs collector reads the hypervisor from the kernel, but the frozen `PlatformInfo`
-schema has no virtualization field. The value is collected and is not transmitted: adding a
-wire field is a #3 contract change, not a #10 invention.
+`PlatformInfo.virtualization` is an additive contract field (optional, unbounded value set).
+The Agent fills it from the procfs hypervisor detection: the CPU `hypervisor` flag plus the
+DMI product name, for example `kvm`. A host without a hypervisor reports the literal `none`.
+The Control Plane stores it in `nodes.platform_virtualization` (migration `0004`) and the node
+hydrator returns it as `domain.PlatformInfo.Virtualization`, so inventory, persistence and
+the node API expose the same reported value.
 
 ## Evidence
 
@@ -187,6 +190,7 @@ The `telemetry` job in `.github/workflows/ci.yml` runs, with the race detector:
 | Repeated reports do not create duplicate events or batches | `TestRecordHeartbeatIsIdempotent`, `TestMetricBatchDeduplicatesBatchAndSampleIDs`, `TestEventReportDeduplicatesEventIDs` |
 | Offline, recovery, delayed, out-of-order and backfill paths | `TestConnectivitySweepTransitionsOnceAndEmitsRecovery`, `TestConnectivityTransitionRefusesStaleHeartbeatEvidence`, `TestHeartbeatFromUnstableDoesNotRecordRecovery`, `TestHeartbeatFromUnstableEmitsNoRecovery`, `TestInventoryDeduplicatesAndRespectsCollectionOrder`, `TestOfflineBufferRetentionBoundary`, `TestRetryReusesTheSameBatchID` |
 | Defaults, jitter and payload limits are automatically verifiable | `TestHeartbeatHintIsAuthoritativeAndClamped`, `TestOversizedPayloadIsDroppedBeforeSending`, `TestProcCollectorSamplesMetrics`, `TestTelemetryHeartbeatUsesTheStoredIdentityAndHint`, `TestRetryDelayUsesTheRevisionJitter` |
+| Virtualization is collected, reported, stored and read back | `TestProcCollectorReadsPlatformIdentity`, `TestProcCollectorReportsNoHypervisorAsNone`, `TestInventoryCarriesTheDetectedVirtualization`, `TestInventoryDeduplicatesAndRespectsCollectionOrder`, `TestInventoryVirtualizationPersistsAndReadsBack` |
 | Network faults are handled without losing data | `TestHTTPClientClassifiesFailures`, `TestHTTPClientNetworkFailureKeepsTheBatchAndRetries`, `TestCriticalEventIsDeliveredImmediately`, `TestCollectBatchesAndDeletesAfterAcknowledgement` |
 | A permanent rejection retains data instead of faking an acknowledgement | `TestPermanentRejectionIsRetainedWithoutAcknowledging` |
 | The liveness sweep has an owned, stoppable lifecycle | `TestSweeperRunsOnStartAndStopsCleanly`, `TestSweeperRejectsASecondStart`, `TestSweeperKeepsRunningAfterAFailedSweep` |

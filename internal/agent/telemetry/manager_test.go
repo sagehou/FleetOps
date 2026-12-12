@@ -147,6 +147,13 @@ func (f *fakeUploader) eventCalls() []generated.EventReport {
 	return append([]generated.EventReport(nil), f.eventReports...)
 }
 
+// inventoryCalls reports the inventory snapshots the transport accepted.
+func (f *fakeUploader) inventoryCalls() []generated.InventoryReport {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]generated.InventoryReport(nil), f.inventories...)
+}
+
 // agentFixture is one manager with a real Agent database and outbox.
 type agentFixture struct {
 	manager *agenttelemetry.Manager
@@ -722,6 +729,47 @@ func TestHTTPClientNetworkFailureKeepsTheBatchAndRetries(t *testing.T) {
 			}
 			if requests != 2 {
 				t.Fatalf("requests = %d, want the failed attempt and the retry", requests)
+			}
+		})
+	}
+}
+
+// TestInventoryCarriesTheDetectedVirtualization proves the collected hypervisor reaches the
+// inventory report instead of being dropped when PlatformInfo is assembled.
+func TestInventoryCarriesTheDetectedVirtualization(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "hypervisor detected", value: "kvm", want: "kvm"},
+		{name: "no hypervisor", value: "", want: "none"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			f := newAgentFixture(t, nil)
+			f.osHost.InfoValue.Virtualization = testCase.value
+			if err := f.manager.CollectInventory(ctx); err != nil {
+				t.Fatalf("collect inventory: %v", err)
+			}
+			if err := f.manager.FlushOutbox(ctx); err != nil {
+				t.Fatalf("flush inventory: %v", err)
+			}
+			reports := f.up.inventoryCalls()
+			if len(reports) != 1 {
+				t.Fatalf("inventory reports = %d, want 1", len(reports))
+			}
+			platform := reports[0].Platform
+			if platform == nil || platform.Virtualization == nil {
+				t.Fatalf("platform virtualization is missing from the report: %+v", platform)
+			}
+			if *platform.Virtualization != testCase.want {
+				t.Errorf("virtualization = %q, want %q", *platform.Virtualization, testCase.want)
 			}
 		})
 	}

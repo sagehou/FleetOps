@@ -560,7 +560,8 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 	}
 	platform := report.Platform
 	if len(platform.OS) > 64 || len(platform.OSVersion) > 128 ||
-		len(platform.Kernel) > 128 || len(platform.MachineIDHash) > 128 {
+		len(platform.Kernel) > 128 || len(platform.MachineIDHash) > 128 ||
+		len(platform.Virtualization) > 64 {
 		return errors.New("platform field exceeds its contract length")
 	}
 	switch platform.Architecture {
