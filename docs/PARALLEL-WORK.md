@@ -4,6 +4,7 @@
 
 - Gate A: #1 project overview and common development contract is committed.
 - Gate B: #2 engineering/CI and #3 shared domain/API contract can proceed in parallel. #3 must be accepted before broad feature fan-out.
+- Gate B2: #57 establishes the shared locale contract after #2/#3; it can run alongside #4/#5. #6/#8/#12/#13/#14 consume it and must not create independent i18n systems.
 - Gate C: #4/#5/#8/#9 foundations are stable before integrated enrollment and task execution.
 - Gate D: #16 first end-to-end enrollment/telemetry/Web/MCP read chain passes in GitHub Actions.
 - Gate E: #20/#25/#30/#31/#33/#52 pass their invariants before mutating MCP tools or privileged operations are exposed.
@@ -13,7 +14,7 @@
 
 | Lane | Issues | Ownership |
 |---|---|---|
-| Engineering/contracts | #2, #3 | CI/build foundation; shared OpenAPI/domain contracts |
+| Engineering/contracts | #2, #3, #57 | CI/build, shared API contracts and localization foundation |
 | Persistence | #4, #28 | Control Plane SQLite, migrations, backup and retention |
 | Agent | #5, #9, #10, #11 | runtime, enrollment, telemetry, scheduler and policy sync |
 | Web | #6, #8, #12 | React shell, authentication/setup and dashboard |
@@ -30,10 +31,11 @@
 
 - #1 owns the canonical project overview/common development contract.
 - #2 owns .github/workflows/**, root build files, lint/format config and PR template.
-- #3 owns OpenAPI source, shared domain/state enums, common errors and generated API contracts.
+- #3 owns OpenAPI source, shared domain/state enums, common errors, Profile locale/timezone API and generated API contracts.
+- #57 owns shared locale resolver, catalog format, locale validation and translation contract. Web feature issues consume it.
 - #4 owns Control Plane persistence interfaces and base migrations; feature migrations are additive.
 - #5 owns Agent runtime/scheduler/local state; collectors use typed interfaces.
-- #6/#12 own Web UI; generated API types remain owned by #3.
+- #6/#12 own Web UI; generated API types remain owned by #3. They consume #57 and do not implement separate locale detection or translation stores.
 - #8 owns human authentication; #9 owns enrollment/device lifecycle; #30 owns cryptographic adapters and keys.
 - #10/#11/#32 own telemetry, collection policy and anomaly packages; shared schema changes go through #3.
 - #20 owns Task Engine. #21/#26/#52 own operation adapters and restricted privilege boundary.
