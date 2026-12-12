@@ -1,0 +1,256 @@
+// Package agent assembles the Agent runtime.
+//
+// This package is the seam between the process entrypoint and the loops: it opens
+// local state, loads the accepted configuration revision, builds the scheduler and
+// performs an ordered shutdown. It deliberately contains no collection logic and no
+// host access, so everything below it stays independently testable with fakes.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/health"
+	"github.com/sagehou/FleetOps/internal/agent/scheduler"
+	"github.com/sagehou/FleetOps/internal/agent/state"
+	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+)
+
+// DefaultShutdownTimeout bounds how long shutdown waits for loops and a flush.
+const DefaultShutdownTimeout = 30 * time.Second
+
+// defaultMaxOutboxItems bounds the buffer row count in addition to its byte budget.
+//
+// Many tiny rows cost more than their payloads, so a byte budget alone is not a
+// sufficient bound on a long partition.
+const defaultMaxOutboxItems = 10000
+
+// Options configure a Runtime.
+type Options struct {
+	// DataDir holds the local SQLite database. It is required.
+	DataDir string
+	// Logger receives structured output. It is required.
+	Logger *slog.Logger
+	// Host supplies the typed capability adapters. A zero Host means every
+	// capability is unavailable, which is normal until #17/#18 land.
+	Host adapters.Host
+	// Now is the clock. A nil function uses the system clock.
+	Now func() time.Time
+	// ShutdownTimeout bounds the ordered shutdown. Zero uses DefaultShutdownTimeout.
+	ShutdownTimeout time.Duration
+}
+
+// Runtime is one running Agent.
+type Runtime struct {
+	logger  *slog.Logger
+	db      *state.DB
+	outbox  *state.Outbox
+	store   *config.Store
+	runner  *scheduler.Runner
+	health  *health.Tracker
+	host    adapters.Host
+	timeout time.Duration
+	now     func() time.Time
+
+	shutdownOnce sync.Once
+	shutdownErr  error
+}
+
+// New prepares a runtime without starting any loop.
+//
+// Preparation is where a broken local database is reported, because that is the one
+// failure the Agent cannot work around: without durable local state it cannot
+// honour "persist before acknowledging". A missing accepted revision is not a
+// failure; it means the Agent starts on the documented defaults and keeps working
+// offline.
+func New(ctx context.Context, options Options) (*Runtime, error) {
+	if options.DataDir == "" {
+		return nil, errors.New("agent data directory is required")
+	}
+	if options.Logger == nil {
+		return nil, errors.New("agent logger is required")
+	}
+	if options.Now == nil {
+		options.Now = time.Now
+	}
+	if options.ShutdownTimeout <= 0 {
+		options.ShutdownTimeout = DefaultShutdownTimeout
+	}
+
+	db, err := state.Open(ctx, options.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("open agent local state: %w", err)
+	}
+
+	tracker := health.NewTracker(buildinfo.Current().Version, options.Now())
+	tracker.SetDatabase(contract.HealthStateOk, "opened")
+
+	configStore, err := config.NewStore(ctx, state.NewRevisionStore(db), options.Now())
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("load accepted configuration: %w", err)
+	}
+
+	active := configStore.Active()
+	if loadErr := configStore.LastError(); loadErr != nil {
+		// A stored revision that cannot be used is reported, and the documented
+		// defaults stay active. Refusing to start would turn one bad row into an
+		// outage the Agent cannot repair from the server.
+		options.Logger.Warn("accepted configuration revision was not usable; using defaults",
+			slog.String("error", loadErr.Error()))
+		tracker.SetConfig(contract.HealthStateDegraded, "stored_revision_rejected")
+	} else {
+		tracker.SetConfig(contract.HealthStateOk, "revision="+strconv.FormatInt(active.Revision, 10))
+	}
+
+	outbox, err := state.NewOutbox(db, state.OutboxOptions{
+		MaxBytes:  active.Limits.OfflineBufferMaxBytes,
+		MaxItems:  defaultMaxOutboxItems,
+		Retention: active.Limits.OfflineBufferRetention,
+		Now:       options.Now,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open offline buffer: %w", err)
+	}
+	tracker.SetOutbox(contract.HealthStateOk, "open")
+
+	runtime := &Runtime{
+		logger:  options.Logger,
+		db:      db,
+		outbox:  outbox,
+		store:   configStore,
+		health:  tracker,
+		host:    options.Host,
+		timeout: options.ShutdownTimeout,
+		now:     options.Now,
+	}
+
+	runner, err := scheduler.NewRunner(scheduler.Options{
+		Config: configStore,
+		Logger: options.Logger,
+		Clock:  clockFunc{now: options.Now},
+		OnLoopError: func(loop string, loopErr error) {
+			options.Logger.Warn("scheduler loop error",
+				slog.String("loop", loop),
+				slog.String("error", loopErr.Error()))
+		},
+	}, buildSpecs(runtime))
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("build scheduler: %w", err)
+	}
+	runtime.runner = runner
+
+	return runtime, nil
+}
+
+// Run starts the loops and blocks until ctx is cancelled, then shuts down in order.
+//
+// Shutdown order is the important part: loops stop first, so no producer can add
+// work while the buffer is being flushed, and the database closes last, after the
+// flush has finished.
+func (r *Runtime) Run(ctx context.Context) error {
+	if err := r.runner.Start(ctx); err != nil {
+		return fmt.Errorf("start scheduler: %w", err)
+	}
+	r.logger.Info("agent runtime started",
+		slog.Int("loops", len(r.runner.Loops())),
+		slog.Int64("config_revision", r.store.Active().Revision))
+
+	<-ctx.Done()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), r.timeout)
+	defer cancel()
+	return r.Shutdown(shutdownCtx)
+}
+
+// Shutdown stops the loops, flushes the buffer and closes local state.
+//
+// The flush is bounded by ctx. A shutdown that cannot finish in time reports the error
+// instead of blocking a systemd stop indefinitely; buffered rows are durable, so the next
+// start resumes from them.
+//
+// Shutdown is safe to call twice. A second call must not report a closed-database error:
+// systemd and a signal handler can both reach it, and a spurious failure would be recorded
+// as a crash that never happened. Only the first call performs the work.
+func (r *Runtime) Shutdown(ctx context.Context) error {
+	r.shutdownOnce.Do(func() {
+		stopErr := r.runner.Stop()
+		flushErr := r.flush(ctx)
+		closeErr := r.db.Close()
+		r.shutdownErr = errors.Join(stopErr, flushErr, closeErr)
+	})
+	return r.shutdownErr
+}
+
+// flush makes durable state consistent before exit.
+//
+// It evicts rows past the retention window and records buffer occupancy. It never
+// deletes an unacknowledged row: an item leaves the buffer only after a server
+// acknowledgement, otherwise shutdown would silently drop the data the buffer
+// exists to protect.
+func (r *Runtime) flush(ctx context.Context) error {
+	active := r.store.Active()
+	if _, err := r.outbox.EvictExpired(ctx, r.now(), active.Limits.OfflineBufferRetention); err != nil {
+		return fmt.Errorf("flush offline buffer: %w", err)
+	}
+	stats, err := r.outbox.Stats(ctx)
+	if err != nil {
+		return fmt.Errorf("flush offline buffer: %w", err)
+	}
+	r.logger.Info("offline buffer flushed",
+		slog.Int64("bytes", stats.Bytes),
+		slog.Int("items", stats.Items))
+	return nil
+}
+
+// Health reports the runtime's health.
+func (r *Runtime) Health() health.Report {
+	return r.health.Readiness()
+}
+
+// Liveness reports process health, ignoring dependencies.
+func (r *Runtime) Liveness() health.Report {
+	return r.health.Liveness()
+}
+
+// Config returns the configuration store, so a future configuration poll loop can
+// apply a revision and wake the scheduler.
+func (r *Runtime) Config() *config.Store { return r.store }
+
+// ApplyRevision accepts a new configuration revision and wakes the loops.
+//
+// This is the single entry point a future configuration poll (#11) calls. The store
+// validates and persists first, and only a successful apply interrupts the pending
+// waits, so a rejected revision leaves every loop on its current cadence.
+func (r *Runtime) ApplyRevision(ctx context.Context, revision config.Revision, now time.Time) error {
+	if err := r.store.Apply(ctx, revision, now); err != nil {
+		return err
+	}
+	active := r.store.Active()
+	r.health.SetConfig(contract.HealthStateOk, "revision="+strconv.FormatInt(active.Revision, 10))
+	r.runner.NotifyConfigChanged()
+	return nil
+}
+
+// clockFunc adapts a Now function into the scheduler's Clock.
+type clockFunc struct {
+	now func() time.Time
+}
+
+// Now implements scheduler.Clock.
+func (c clockFunc) Now() time.Time { return c.now() }
+
+// After implements scheduler.Clock.
+func (c clockFunc) After(ctx context.Context, d time.Duration) <-chan time.Time {
+	return realAfter(ctx, d)
+}

@@ -1,0 +1,130 @@
+# Agent Runtime (Issue #5)
+
+This page records what the Agent runtime guarantees, the exact durability settings it
+uses, and the operational limits an operator must respect. It is the reference a
+reviewer needs in order to check the claims in the code; the normative sources remain
+Issue #1 and the documents in `docs/`.
+
+## What this Issue delivers, and what it does not
+
+Delivered:
+
+- `internal/agent/config` — the accepted configuration revision, its validation, and
+  the durable store that keeps it.
+- `internal/agent/state` — the Agent's own SQLite database: identity reference,
+  accepted revision, task records, outbox and acknowledgements.
+- `internal/agent/scheduler` — independent loops with jitter, bounded backoff,
+  per-run timeouts, cancellation and runtime cadence changes.
+- `internal/agent/adapters` — the typed host-capability interfaces plus fakes.
+- `internal/agent/health` — liveness and readiness reporting.
+- `internal/agent` — the assembly and ordered shutdown.
+- `deploy/systemd/` — the unit and the install layout.
+
+Deliberately **not** delivered, because another Issue owns it:
+
+| Concern | Issue |
+|---|---|
+| Heartbeat/inventory/metric/event collection and their transport | #10, #32 |
+| Dynamic collection policy resolution | #11 |
+| Docker/Compose discovery | #17 |
+| systemd inventory | #18 |
+| Bounded log query and streaming | #19 |
+| Task execution and task polling protocol | #20 |
+| Privileged helper operations | #52 |
+| Agent identity keys and ML-DSA-65 | #30 |
+
+The loop jobs in this Issue are placeholders that exercise the wiring. They never
+fabricate a network result.
+
+## Durability
+
+The Agent database is separate from the Control Plane database and is never shared.
+Pragmas are applied on every pooled connection through the DSN, not once on the pool:
+
+| Pragma | Value | Why |
+|---|---|---|
+| `journal_mode` | `WAL` | readers do not block the writer; crash recovery from the WAL |
+| `synchronous` | `FULL` | a commit is on disk before the call returns |
+| `foreign_keys` | `ON` | a dependent row cannot outlive its parent |
+| `busy_timeout` | `5000` ms | bounded wait for the writer lock instead of an immediate `SQLITE_BUSY` |
+
+`PRAGMA synchronous` is reported numerically by SQLite; `FULL` is `2`. The open path
+reads all four values back and fails startup if a driver silently ignored a DSN
+parameter, so the Agent cannot claim durability it does not have.
+
+The database and its directory are `0600` and `0700`. The state directory must be on a
+local persistent disk. Never point it at NFS: a live WAL database on a shared
+filesystem corrupts.
+
+## Bounded offline buffer
+
+The outbox is bounded three ways, all enforced on every insert:
+
+1. total payload bytes (`offline_buffer_max_bytes` from the contract),
+2. row count,
+3. age (`offline_buffer_retention_hours`, default 168 hours = 7 days).
+
+When it is full, eviction starts from the least important class and never removes an
+item at or above the incoming item's priority. The order, fixed by
+`docs/PROJECT-BASELINE.md`, is: task results → anomaly raw data → important events →
+ordinary metric batches. A burst of ordinary metric batches therefore cannot destroy a
+task result.
+
+An item leaves the buffer only after a durable server acknowledgement. Submission is
+never enough, and shutdown never deletes unacknowledged rows.
+
+## Scheduler
+
+Seven loops are scheduled independently: `heartbeat`, `collection`, `upload`,
+`inventory`, `event`, `task_poll`, `health`. There is no shared ticker; a slow
+collection cycle cannot delay a heartbeat.
+
+- The cadence is read from the accepted revision before every tick, so a new revision
+  changes the next wait without a restart.
+- A configuration change interrupts a pending wait. Without that, a loop with a 24 hour
+  inventory interval would keep the old cadence for a day.
+- Jitter is symmetric and defaults to 10%, clamped to ±50%.
+- A failing loop backs off exponentially from 1s to 5 minutes with jitter, and its
+  failure is reported through health. Failures never stop the other loops.
+- Every run is bounded by its own timeout, and every wait is cancellable.
+
+The interval is measured from the end of the previous run, so an overrunning run delays
+its own next tick instead of stacking runs.
+
+## Unprivileged operation
+
+The Agent runs as a dedicated unprivileged system account. The unit sets
+`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, a syscall filter and exactly
+one writable path (`ReadWritePaths=/var/lib/fleetops-agent`). There is no `ExecReload`:
+configuration is delivered by the Control Plane and applied by the Agent, and a reload
+signal could half-apply a revision.
+
+There is no arbitrary shell interface anywhere in the runtime, and this is enforced by
+tests that inspect interface method sets and package imports rather than trusting a
+convention.
+
+### Docker access is an explicit decision
+
+Docker socket access is root-equivalent. The service account is **not** added to the
+`docker` group by the install layout. If Docker observation (#17) is enabled, the
+operator adds it deliberately and records the decision, accepting that whoever controls
+the Agent process effectively controls the Docker daemon.
+
+## Cross-architecture builds
+
+The Agent is a static, CGO-free binary. The SQLite driver (`modernc.org/sqlite`) is pure
+Go, so `CGO_ENABLED=0 GOOS=linux GOARCH=amd64|arm64` produces both targets from one
+runner. `make cross-build` builds both, GitHub Actions executes the `amd64` binary
+natively and the `arm64` binary under QEMU, and verifies the ELF `e_machine` of each
+artifact. No physical ARM hardware is required and none is a merge condition.
+
+## Diagnostics
+
+`fleetops-agent --check --data-dir=<dir>` opens local state, prints a health report as
+JSON and exits non-zero when the report is not `ok`. The systemd unit runs it as
+`ExecStartPost`, so a broken install fails at start instead of after the first
+collection cycle.
+
+Liveness deliberately describes the process only: an unreachable Control Plane must not
+cause a restart, because the bounded offline buffer exists precisely so the Agent can
+keep working through an outage.
