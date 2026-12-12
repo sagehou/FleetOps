@@ -1,9 +1,12 @@
 package integration
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -305,16 +308,68 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		"topology/real-binaries-restart")
 }
 
-// TestAgentRestartKeepsLocalState is the Agent-side durability case.
+// TestAgentRestartKeepsLocalState proves the real Agent's local SQLite state
+// survives a restart.
 //
-// Skipped for the same reason as the Control Plane case: the record it would read
-// lives in the test double, not in the Agent's real local SQLite database (#5).
+// Issue #5 landed a genuine local database and a `-check` diagnostic that opens
+// it and reports health, so this case no longer has to rely on a test double. It
+// restarts the supervised binary and then asks the binary itself to reopen the
+// same directory and report: a state directory that did not survive, or a
+// database that no longer opens, fails the case.
 func TestAgentRestartKeepsLocalState(t *testing.T) {
-	c := newCase(t, "agent-restart-preserves-local-state", "fault", "#5", "persistence.4",
-		"the Agent keeps its own local state across a restart, asserted against its real database")
+	c := newCase(t, "agent-restart-preserves-local-state", "topology", "#5", "",
+		"the real Agent reopens its local SQLite state after a restart and reports healthy")
 
-	c.Skip("pending #4/#5: the Agent's local database does not exist yet; the topology datastore is a " +
-		"test double and cannot prove durable local state")
+	ctx, cancel := timeoutContext(t, 3*time.Minute)
+	defer cancel()
+
+	binaries := binariesDir()
+	if binaries == "" {
+		c.Skip("no built binaries: FLEETOPS_HARNESS_BINARIES is unset (make go-build populates it)")
+	}
+
+	topo := startProcessTopology(ctx, t, binaries)
+	dataDir := topo.AgentDataDir()
+	c.Detail("agentDataDir", dataDir)
+
+	restarter := fault.Restart{Restarter: supervisorAdapter{topo.Agent}, SettleDelay: 200 * time.Millisecond}
+	before, after, err := restarter.Inject(ctx, false)
+	c.NoError(err, "restart the Agent gracefully")
+	c.Require(after == before+1, "start count went %d -> %d, want exactly one restart", before, after)
+	c.Step("Agent restarted gracefully: start %d -> %d", before, after)
+
+	// Ask the product binary itself to reopen the state directory. The report is
+	// the product's own answer, not the harness's opinion of a double.
+	report, err := inspectAgentHealth(ctx, filepath.Join(binaries, "fleetops-agent"), dataDir)
+	c.NoError(err, "reopen the Agent's local state after the restart")
+	c.Require(report["State"] == "ok", "agent health after restart = %v, want ok", report["State"])
+
+	database, _ := report["Database"].(map[string]any)
+	c.Require(database["State"] == "ok", "agent database health = %v, want ok", database["State"])
+	c.Step("the product reopened its local database and reported %v", report["State"])
+	c.Pass()
+}
+
+// inspectAgentHealth runs the Agent's own -check diagnostic against a state
+// directory and decodes the JSON report.
+func inspectAgentHealth(ctx context.Context, binary, dataDir string) (map[string]any, error) {
+	cmd := exec.CommandContext(ctx, binary, "-check", "-data-dir", dataDir) // #nosec G204 // fixed binary and flag set
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("agent -check: %w", err)
+	}
+
+	// The check writes structured log lines to the same stream before the report;
+	// the last JSON object is the report.
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		var report map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &report); err == nil && report["State"] != nil {
+			return report, nil
+		}
+	}
+
+	return nil, fmt.Errorf("agent -check produced no health report")
 }
 
 // containsString reports whether values contains want.

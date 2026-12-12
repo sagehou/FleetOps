@@ -244,7 +244,11 @@ func (t *Topology) startBinaries(ctx context.Context) error {
 		return fmt.Errorf("topology: start binaries: %w", err)
 	}
 
-	controlPlane, err := t.newSupervisor("controlplane", "fleetops-controlplane", filepath.Join(t.root, "controlplane"))
+	controlPlane, err := t.newSupervisor(componentSpec{
+		name:    "controlplane",
+		binary:  "fleetops-controlplane",
+		workDir: filepath.Join(t.root, "controlplane"),
+	})
 	if err != nil {
 		return err
 	}
@@ -252,7 +256,16 @@ func (t *Topology) startBinaries(ctx context.Context) error {
 		return err
 	}
 
-	agent, err := t.newSupervisor("agent", "fleetops-agent", filepath.Join(t.root, "agent"))
+	agent, err := t.newSupervisor(componentSpec{
+		name:    "agent",
+		binary:  "fleetops-agent",
+		workDir: filepath.Join(t.root, "agent"),
+		// The Agent's local state directory is a required flag since #5: without
+		// it the process falls back to /var/lib/fleetops-agent, which an
+		// unprivileged runner cannot create. Passing an explicit path is also what
+		// keeps every component's state inside the disposable root.
+		args: []string{"-data-dir", filepath.Join(t.root, "agent", "state")},
+	})
 	if err != nil {
 		return err
 	}
@@ -263,21 +276,35 @@ func (t *Topology) startBinaries(ctx context.Context) error {
 	return nil
 }
 
-func (t *Topology) newSupervisor(name, binary, workDir string) (*process.Supervisor, error) {
-	path := filepath.Join(t.opts.BinariesDir, binary)
+// componentSpec describes one supervised product binary.
+type componentSpec struct {
+	// name is the component name used for logs, probes and the topology field.
+	name string
+	// binary is the file name inside BinariesDir.
+	binary string
+	// workDir is the process working directory, inside the topology root.
+	workDir string
+	// args are component-specific flags, appended after the shared log flag.
+	args []string
+}
+
+func (t *Topology) newSupervisor(spec componentSpec) (*process.Supervisor, error) {
+	path := filepath.Join(t.opts.BinariesDir, spec.binary)
 	// The supervisor owns the log files, so the readiness probe reads exactly
 	// the file the child writes.
-	probePath := filepath.Join(t.scratch, name+".stdout.log")
+	probePath := filepath.Join(t.scratch, spec.name+".stdout.log")
+
+	args := append([]string{"-log-format", "json"}, spec.args...)
 
 	supervisor, err := process.New(process.Spec{
-		Name:   name,
+		Name:   spec.name,
 		Binary: path,
-		Args:   []string{"-log-format", "json"},
-		Dir:    workDir,
-		Ready:  process.WaitForLogLine(probePath, name+" starting"),
+		Args:   args,
+		Dir:    spec.workDir,
+		Ready:  process.WaitForLogLine(probePath, spec.name+" starting"),
 	}, t.rep, t.scratch)
 	if err != nil {
-		return nil, fmt.Errorf("topology: prepare %s: %w", name, err)
+		return nil, fmt.Errorf("topology: prepare %s: %w", spec.name, err)
 	}
 
 	t.closers = append(t.closers, func() error {
@@ -286,13 +313,13 @@ func (t *Topology) newSupervisor(name, binary, workDir string) (*process.Supervi
 		return nil
 	})
 
-	switch name {
+	switch spec.name {
 	case "controlplane":
 		t.ControlPlane = supervisor
 	case "agent":
 		t.Agent = supervisor
 	default:
-		return nil, fmt.Errorf("topology: unknown component %q", name)
+		return nil, fmt.Errorf("topology: unknown component %q", spec.name)
 	}
 
 	return supervisor, nil
@@ -315,6 +342,18 @@ func (t *Topology) ProxyTo(endpoint string) (*fault.Network, error) {
 	t.closers = append(t.closers, proxy.Close)
 
 	return proxy, nil
+}
+
+// AgentDataDir reports the Agent's local state directory inside the topology.
+//
+// It exists so a case can ask the product binary to reopen the same directory, for
+// example `fleetops-agent -check`, instead of assuming the state survived.
+func (t *Topology) AgentDataDir() string {
+	if t.opts.BinariesDir == "" {
+		return ""
+	}
+
+	return filepath.Join(t.root, "agent", "state")
 }
 
 // MCPEndpoint reports the mock MCP endpoint URL.

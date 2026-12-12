@@ -49,7 +49,7 @@ internal/harness/
 | Field | Status | What it is |
 |---|---|---|
 | `OIDC`, `Gotify`, `Healthchecks`, `MCP` | present | loopback mock services on ephemeral ports |
-| `ControlPlaneDB`, `AgentDB` | **pending #4** | the topology starts with two *separate* SQLite files, but the repository is the `store` test double (see below), not the real driver |
+| `ControlPlaneDB`, `AgentDB` | **pending #4** | the topology starts with two *separate* datastore files, but they are the `store` test double (see below), not a real driver. The product's own Control Plane persistence (#4) does not exist yet |
 | `Disk` | present | a simulated filesystem with reservable capacity |
 | `ControlPlane`, `Agent` | present | supervised real binaries, when `StartBinaries` is set |
 | Web console | **pending #6** | the topology has no Web component yet: #6 owns the shell and nothing in the harness serves or drives it |
@@ -70,9 +70,14 @@ Because of that, a case that only reads or writes `store` cannot prove that the
 *product* persisted a task before acknowledging it. Such a case is registered but
 **skipped**, with #4 named as the owner. Coverage counts it as skipped, never as
 covered. `fault/control-plane-restart-preserves-accepted-work` is the clearest
-example: it currently verifies the supervision and the restart path, but "the
-accepted work survived" needs the real repository and is reported as skipped until
-#4 lands.
+example: the supervision and restart path are proven by
+`topology/real-binaries-restart`, but "the accepted work survived" needs the real
+repository and is reported as skipped until #4 lands.
+
+The Agent side is different: #5 landed a genuine local SQLite database and a
+`fleetops-agent -check` diagnostic, so `topology/agent-restart-preserves-local-state`
+restarts the supervised binary and then asks the product to reopen the same state
+directory and report its health. That is real evidence, not a double.
 
 ## Adding a case
 
@@ -183,8 +188,7 @@ table above and its invariants are reported as `skipped`, never as covered.
 | Gap | Owner | Effect on the report |
 |---|---|---|
 | Web console component in the topology | #6 | no case drives the Web shell; a future `web/*` case turns green without a harness edit |
-| Real SQLite driver behind `ControlPlaneDB`/`AgentDB` | #4 | `persistence.1` (accepted work survives a restart) is skipped; the supervision half is still proven by `topology/real-binaries-restart` |
-| Product-side acceptance | #5 | `fault/agent-restart-preserves-local-state` is skipped: the Agent has no local database yet |
+| Real Control Plane persistence behind `ControlPlaneDB` | #4 | `persistence.1` (accepted work survives a restart) is skipped; the supervision half is still proven by `topology/real-binaries-restart` |
 
 - It does not implement the cross-module vertical slice. That is `e2e/cross-module-vertical-slice`,
   skipped until #8, #9, #10 and #16 land.

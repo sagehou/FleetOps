@@ -31,7 +31,6 @@ func Catalogue() []string {
 		"e2e/fingerprint-change-invalidates-approval",
 		"e2e/revocation-cancels-pending",
 		"e2e/unknown-result-reconciled",
-		"fault/agent-restart-preserves-local-state",
 		"fault/control-plane-restart-preserves-accepted-work",
 		"fault/duplicate-delivery-idempotent",
 		"fault/network-reset-is-retryable",
@@ -47,6 +46,7 @@ func Catalogue() []string {
 		"store/restart-recovers-committed-records",
 		"topology/agent-and-controlplane-separate-databases",
 		"topology/baseline-services",
+		"topology/agent-restart-preserves-local-state",
 		"topology/real-binaries-restart",
 	}
 }
