@@ -758,7 +758,12 @@ schemas:
       Append-only audit event. Events are never updated or deleted before retention
       expiry. Sensitive values are removed by redaction before the event is persisted, so
       a redacted field is recorded as redacted rather than silently dropped.
-    required: [id, sequence, occurred_at, action, outcome, actor, sensitivity, redaction]
+
+      `recorded_at` and `integrity` are mandatory: an event without collection time cannot
+      be ordered against a late batch, and an event without chain linkage cannot be verified
+      as evidence. A reader must be able to reject an unlinked record, so neither field may
+      be omitted.
+    required: [id, sequence, occurred_at, recorded_at, action, outcome, actor, sensitivity, redaction, integrity]
     properties:
       id:
         $ref: './common.yaml#/schemas/AuditEventId'

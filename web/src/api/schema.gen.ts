@@ -234,6 +234,10 @@ export interface AuditActor {
  * Append-only audit event. Events are never updated or deleted before retention
  * expiry. Sensitive values are removed by redaction before the event is persisted, so
  * a redacted field is recorded as redacted rather than silently dropped.
+ * `recorded_at` and `integrity` are mandatory: an event without collection time cannot
+ * be ordered against a late batch, and an event without chain linkage cannot be verified
+ * as evidence. A reader must be able to reject an unlinked record, so neither field may
+ * be omitted.
  */
 export interface AuditEvent {
   id: AuditEventId;
@@ -242,7 +246,7 @@ export interface AuditEvent {
    */
   sequence: number;
   occurred_at: Timestamp;
-  recorded_at?: Timestamp;
+  recorded_at: Timestamp;
   /**
    * Stable dotted action identifier such as `auth.session.created`.
    */
@@ -271,7 +275,7 @@ export interface AuditEvent {
    * before persistence and recorded in `redaction`.
    */
   detail?: Record<string, unknown>;
-  integrity?: AuditIntegrity;
+  integrity: AuditIntegrity;
 }
 
 /**
@@ -612,9 +616,208 @@ export interface EventReportAck {
 export type EventType = "node.enrolled" | "node.retired" | "node.disabled" | "node.enabled" | "node.unreachable" | "node.recovered" | "agent.rotation_due" | "agent.suspended" | "agent.revoked" | "metric.anomaly.detected" | "metric.anomaly.recovered" | "task.created" | "task.awaiting_approval" | "task.approved" | "task.claimed" | "task.cancelled" | "task.unknown" | "task.succeeded" | "task.failed" | "approval.granted" | "approval.rejected" | "approval.expired" | "policy.revision_changed" | "config.drift_detected" | "config.drift_cleared" | "export.requested" | "export.completed" | "export.failed" | "backup.completed" | "backup.failed";
 
 /**
+ * `manifest.json` inside every evidence ZIP. It has its own schema version, independent
+ * of the API version, and an exporter version. Additive fields keep backward compatibility;
+ * a breaking structural change increments `schema_version` major.
+ */
+export interface EvidenceManifest {
+  /**
+   * Manifest schema version such as `1.0`. Breaking structure bumps the major.
+   */
+  schema_version: string;
+  /**
+   * Build version of the exporter that produced this package.
+   */
+  exporter_version: string;
+  export_id: ExportId-2;
+  format: ExportFormat;
+  generated_at: Timestamp;
+  /**
+   * Frozen evidence scope. Later data never joins this snapshot.
+   */
+  scope: ResourceScope[];
+  cutoff_at: Timestamp;
+  related_log_window?: ExportLogWindow;
+  core_evidence: ManifestCoreEvidence;
+  /**
+   * Explicit absent optional evidence, each with source, reason and time.
+   */
+  missing_evidence?: ExportMissingEvidence[];
+  redaction: ExportRedactionSummary;
+  files: ManifestFileEntry[];
+  package: ExportPackageIntegrity;
+  legal_hold: ExportLegalHold;
+  readme?: ExportReadmeMetadata;
+}
+
+/**
+ * Export metadata. Survives ZIP deletion but never retains ZIP content, an AES ZIP
+ * passphrase or sensitive file content, so the record can be listed and audited after
+ * cleanup.
+ */
+export interface Export {
+  id: ExportId-2;
+  status: ExportStatus;
+  format: ExportFormat;
+  task_id?: TaskId;
+  plan_id?: PlanId;
+  scope: ResourceScope[];
+  cutoff_at?: Timestamp;
+  redaction?: ExportRedactionSummary;
+  created_at: Timestamp;
+  created_by: Principal;
+  created_by_agent_id?: AgentIdentityId;
+  expires_at: Timestamp;
+  ready_at?: Timestamp;
+  deleted_at?: Timestamp;
+  integrity?: ExportPackageIntegrity;
+  legal_hold?: ExportLegalHold;
+  manifest?: EvidenceManifest;
+  download_count?: number;
+  last_downloaded_at?: Timestamp;
+  policy_valid_until?: Timestamp;
+}
+
+/**
+ * The two delivery formats are intentionally different artefacts, not a toggle. The
+ * AES-256 ZIP is for a human in the Web UI; the strict-redacted ordinary ZIP is what an
+ * MCP Agent may receive. The ordinary ZIP is redacted but not application-encrypted at
+ * rest, and must never be described as encrypted.
+ */
+export type ExportFormat = "aes256_zip" | "strict_redacted_zip";
+
+/**
  * Immutable evidence Export UUID.
  */
 export type ExportId = string;
+
+/**
+ * Immutable Export UUID, assigned once at creation and never reused or renumbered.
+ * Re-exporting the same scope produces a new Export ID; the earlier snapshot is never
+ * overwritten. Consumers must treat this identifier as the only stable reference to an
+ * evidence package.
+ */
+export type ExportId-2 = string;
+
+/**
+ * Legal Hold state as recorded inside the manifest. A hold preserves the ZIP, Export
+ * metadata and related audit only; it does not extend source-log retention, and it does
+ * not change access permissions.
+ */
+export interface ExportLegalHold {
+  active: boolean;
+  held_at?: Timestamp;
+  held_by?: Principal;
+  reason?: string;
+  next_review_at?: Timestamp;
+}
+
+/**
+ * Cursor-paginated evidence export list.
+ */
+export interface ExportList {
+  items: Export[];
+  page_info: PageInfo;
+}
+
+/**
+ * The related-log window actually used. Defaults are 15 minutes before task start, all
+ * task-time logs, and 15 minutes after task end, bounded by source retention.
+ */
+export interface ExportLogWindow {
+  before_seconds: number;
+  after_seconds: number;
+  /**
+   * True when source retention, not policy, limited the window.
+   */
+  bounded_by_retention?: boolean;
+}
+
+/**
+ * Explicit record of absent optional evidence. Partial optional evidence is allowed only
+ * with source, reason and time, so a reader can tell "not applicable" from "lost".
+ */
+export interface ExportMissingEvidence {
+  /**
+   * Stable source identifier, for example `agent_logs` or `user_attachments`.
+   */
+  source: string;
+  /**
+   * Stable machine reason. Never a localized sentence.
+   */
+  reason: "not_collected" | "retention_elapsed" | "collection_failed" | "excluded_by_policy" | "permission_denied" | "quarantined" | "unsupported_type";
+  recorded_at: Timestamp;
+  /**
+   * Safe English operator detail. Never contains secret values.
+   */
+  detail?: string;
+}
+
+/**
+ * Whole-package integrity. Only a ZIP-wide SHA-256 is recorded: no per-file hashes, and no
+ * checksum file inside the ZIP. The digest is also delivered as an external `.sha256`
+ * sidecar and shown in Web/MCP. It proves byte integrity, not signer identity.
+ */
+export interface ExportPackageIntegrity {
+  /**
+   * Hex SHA-256 of the complete ZIP file.
+   */
+  sha256: string;
+  size_bytes: number;
+  /**
+   * True when an external `.sha256` sidecar accompanies the download.
+   */
+  sidecar_sha256_available: boolean;
+  /**
+   * HTTPS delivery supports Range and If-Range for resumable transfers.
+   */
+  range_requests_supported?: boolean;
+  integrity_verified_at?: Timestamp;
+}
+
+/**
+ * Metadata describing `README.txt`. The README records objective facts only: task type,
+ * target nodes, execution time, steps, final state, unfinished items, missing evidence and
+ * redaction profile. No speculative AI conclusions are permitted.
+ */
+export interface ExportReadmeMetadata {
+  contains_objective_facts_only: true;
+  encoding: "utf-8";
+  newline_preserved?: boolean;
+  unfinished_items?: string[];
+}
+
+/**
+ * What the export redaction pass did. Counts and rule identifiers only: no removed value
+ * and no secret plaintext may appear here, because a summary is metadata that is itself
+ * retained and exported.
+ */
+export interface ExportRedactionSummary {
+  profile: RedactionProfile;
+  rules_applied: RedactionRule[];
+  redacted_field_count: number;
+  /**
+   * True when the export-time re-scan ran. Known credentials must not enter evidence
+   * storage in plaintext, and export performs a second scan before packaging.
+   */
+  second_pass_completed: boolean;
+  /**
+   * Count of items per sensitive category that survived redaction by design.
+   */
+  unredacted_category_counts?: Record<string, number>;
+  /**
+   * Files whose scan failed. Such files are Unscanned, never silently included.
+   */
+  scan_failures?: number;
+}
+
+/**
+ * Export lifecycle. `expired` is the ordinary terminal state (default 24h lifetime);
+ * `failed` and `cancelled` are terminal too. A package under Legal Hold stays in
+ * `expired` and is released only through the guarded `released` transition, so the
+ * ordinary "terminal is immutable" rule still holds for everything else.
+ */
+export type ExportStatus = "requested" | "queued" | "preparing" | "packaging" | "ready" | "expired" | "failed" | "cancelled" | "held";
 
 /**
  * Capability advertisement. Flags are hints for adapters; server-side authorization
@@ -791,6 +994,246 @@ export type Limit = number;
  * require a contract or client release.
  */
 export type LocalePreference = string;
+
+/**
+ * The mandatory core of an evidence package. Packaging must not proceed unless every
+ * required element is present and passess integrity validation.
+ */
+export interface ManifestCoreEvidence {
+  task_id: TaskId;
+  plan_id?: PlanId;
+  plan_fingerprint?: string;
+  approval_ids?: ApprovalId[];
+  /**
+   * Security audit records that must be included and verified.
+   */
+  audit_event_ids: AuditEventId[];
+  /**
+   * False blocks export; the request fails instead of producing a partial package.
+   */
+  complete: boolean;
+}
+
+/**
+ * Per-file status inside the manifest. `unscanned` is the explicit state for
+ * passphrase-protected archives and files whose scan could not complete; it is never
+ * reported as clean. `quarantined` files never enter either ZIP.
+ */
+export type ManifestEntryStatus = "included" | "redacted" | "unscanned" | "excluded" | "quarantined";
+
+/**
+ * One file inside the package. No per-file hash is recorded: integrity is proven by the
+ * ZIP-wide SHA-256 only, which is why this entry carries size and metadata but no digest.
+ */
+export interface ManifestFileEntry {
+  /**
+   * Path relative to the ZIP root, using one of the standard directories
+   * (`metadata/`, `timeline/`, `commands/`, `logs/`, `resources/`, `audit/`). Absolute
+   * paths, `..` segments and backslashes are rejected by the packager.
+   */
+  path: string;
+  /**
+   * 50 MB per-file ceiling; exceeding it excludes the file from the package.
+   */
+  size_bytes: number;
+  /**
+   * Type detected from magic bytes and checked against the allowlist.
+   */
+  detected_type: string;
+  status: ManifestEntryStatus;
+  source_resource_id?: ResourceId;
+  source_node_id?: NodeId;
+  source_modified_at?: Timestamp;
+  collected_at?: Timestamp;
+  source_time?: SourceTime;
+  clock_sync?: ClockSyncState;
+  /**
+   * Preserved raw encoding such as `utf-8` or `binary`. Line endings are preserved.
+   */
+  encoding?: string;
+  redaction_profile?: RedactionProfile;
+  redacted_field_count?: number;
+}
+
+/**
+ * Advertised client capabilities for this request. Sampling, Roots and Logging are
+ * deprecated in 2026-07-28 and must not be relied on; FleetOps does not implement Sampling
+ * in v1. Absent flags mean the client does not support the capability.
+ */
+export interface McpClientCapabilities {
+  tools?: boolean;
+  resources?: boolean;
+  prompts?: boolean;
+  completions?: boolean;
+  /**
+   * Support for the `io.modelcontextprotocol/tasks` extension.
+   */
+  tasks_extension?: boolean;
+  /**
+   * Support for multi round-trip requests (input-required results).
+   */
+  mrtr?: boolean;
+  /**
+   * Support for `subscriptions/listen` streams.
+   */
+  subscriptions?: boolean;
+}
+
+/**
+ * Reported client identity. Informational only and never used for authorization: a client
+ * claiming a name or version gains nothing, because every call is authorized from the
+ * credential and the Agent's effective permissions.
+ */
+export interface McpClientInfo {
+  name: string;
+  version: string;
+}
+
+/**
+ * Value of the `Mcp-Method` routing header: the canonical protocol method name for this
+ * request. It lets a stateless endpoint route and rate-limit without parsing the body or
+ * relying on a session. Unknown methods are rejected with `unsupported_method` before any
+ * handler runs.
+ */
+export type McpMethod = string;
+
+/**
+ * Value of the `Mcp-Name` routing header: the invoked Tool, Resource or Prompt name.
+ * Empty for methods that address no single named capability such as `server/discover`.
+ * The server validates it against the permission-filtered capability set before dispatch,
+ * so a name is a routing hint and never an authorization.
+ */
+export type McpName = string;
+
+/**
+ * Pinned MCP protocol revisions. The primary profile is stateless; `2025-11-25` is a
+ * compatibility adapter and must stay isolated from the stateless core. HTTP+SSE is not
+ * supported and must not appear here.
+ */
+export type McpProtocolRevision = "2026-07-28" | "2025-11-25";
+
+/**
+ * Rate limit shape: global plus per Agent, read and write separated, with burst support and
+ * Retry-After. Owner/Admin bypass ordinary quotas but never system overload protection.
+ */
+export interface McpRateLimitHint {
+  read_limit_per_minute?: number;
+  write_limit_per_minute?: number;
+  burst?: number;
+  /**
+   * Present when the caller is currently limited.
+   */
+  retry_after_seconds?: number;
+}
+
+/**
+ * Per-request protocol metadata. Every MCP request is independent: there is no session
+ * identifier to carry state, so version, method and name travel with each request and the
+ * server re-authenticates and re-authorizes every call.
+ */
+export interface McpRequestMetadata {
+  protocol_revision: McpProtocolRevision;
+  method: McpMethod;
+  name?: McpName;
+  /**
+   * Stable codes this request may be rejected with when its metadata is malformed. A
+   * client can pre-validate against them instead of parsing prose.
+   */
+  rejection_codes: McpRequestRejectionCode[];
+  request_id?: RequestId;
+  client_info?: McpClientInfo;
+  capabilities?: McpClientCapabilities;
+  /**
+   * Present only on requests belonging to a `subscriptions/listen` stream. It identifies
+   * an application lease, not a protocol session.
+   */
+  subscription_lease_id?: string;
+  task_id?: TaskId;
+}
+
+/**
+ * Stable MCP-level rejection codes for request metadata problems. They mirror the REST
+ * `ErrorCode` vocabulary so one client error table covers both interfaces.
+ */
+export type McpRequestRejectionCode = "mcp_method_missing" | "mcp_method_unsupported" | "mcp_name_invalid" | "version_unsupported" | "origin_rejected" | "lease_limit_exceeded" | "lease_expired";
+
+/**
+ * Server capability advertisement. Every read and call is still filtered and authorized per
+ * Agent; the advertisement never widens access.
+ */
+export interface McpServerCapabilities {
+  tools?: boolean;
+  resources?: boolean;
+  resource_templates?: boolean;
+  prompts?: boolean;
+  completions?: boolean;
+  tasks_extension?: McpTasksExtensionSupport;
+  /**
+   * Input-required results; the client retries with input responses.
+   */
+  mrtr?: boolean;
+}
+
+/**
+ * `server/discover` replaces the removed initialize handshake. It is stateless: the client
+ * asks which revisions and capabilities this server supports, and nothing is remembered
+ * afterwards.
+ */
+export interface McpServerDiscoverRequest {
+  client_info: McpClientInfo;
+  client_capabilities: McpClientCapabilities;
+  preferred_protocol_revision?: McpProtocolRevision;
+}
+
+/**
+ * Discovery result. `session_id` is deliberately absent: there is no protocol session to
+ * establish. Negotiation is per request, and the client simply uses the negotiated revision
+ * in subsequent independent requests.
+ */
+export interface McpServerDiscoverResult {
+  protocol_revision: McpProtocolRevision;
+  supported_revisions: McpProtocolRevision[];
+  server_info: McpServerInfo;
+  capabilities: McpServerCapabilities;
+  transports: McpTransport[];
+  /**
+   * FleetOps provides long-lived change notifications through application subscriptions.
+   * This flag says so without implying a protocol session exists.
+   */
+  subscription_leases_supported: true;
+  rate_limit?: McpRateLimitHint;
+  request_metadata: McpRequestMetadata;
+}
+
+/**
+ * Server identity and build version reported by discovery.
+ */
+export interface McpServerInfo {
+  name: string;
+  version: string;
+}
+
+/**
+ * Tasks extension support. The 2026 extension exposes `tasks/get`, `tasks/cancel` and
+ * `tasks/update`; the pre-2026 `tasks/result` and `tasks/list` methods are not part of it.
+ * FleetOps Task IDs and states remain the source of truth behind the extension.
+ */
+export interface McpTasksExtensionSupport {
+  supported: boolean;
+  extension_id?: "io.modelcontextprotocol/tasks";
+  methods: "tasks/get" | "tasks/cancel" | "tasks/update"[];
+  /**
+   * Custom tools exposed over the same task engine when a client lacks the extension, so
+   * progress and cancellation stay available.
+   */
+  fallback_tools?: string[];
+}
+
+/**
+ * Supported transports. HTTP+SSE is intentionally absent: the deprecated transport must not
+ * be reintroduced through configuration, a feature flag or a compatibility shim.
+ */
+export type McpTransport = "streamable_http";
 
 /**
  * Batched metric upload. The batch ID is stable; a replayed batch is acknowledged
@@ -1463,6 +1906,83 @@ export interface StepUpEvidence {
 export type StepUpMethod = "webauthn" | "totp" | "recovery_code";
 
 /**
+ * One application subscription lease for a `subscriptions/listen` stream.
+ * How this coexists with "no protocol-level session":
+ * - The transport keeps no session. There is no `Mcp-Session-Id`, no handshake state and no
+ * server-side protocol conversation to resume.
+ * - The lease is ordinary application state, owned by FleetOps and enforced like a rate
+ * limit: it bounds concurrency, idle time and maximum lifetime per Agent.
+ * - On reconnect the client opens a new listen stream and re-subscribes. The server does not
+ * replay missed ordinary Resource updates; only critical events remain durable in the
+ * separate event and audit systems.
+ * - Revoking the lease changes nothing about authentication: the next request is
+ * re-authenticated and re-authorized regardless.
+ */
+export interface SubscriptionLease {
+  /**
+   * Application lease identity. Not a protocol session identifier.
+   */
+  id: string;
+  agent_id: AgentIdentityId;
+  owning_user_id?: UserId;
+  status: SubscriptionLeaseStatus;
+  opened_at: Timestamp;
+  last_activity_at?: Timestamp;
+  idle_timeout_seconds: number;
+  max_lifetime_seconds: number;
+  expires_at?: Timestamp;
+  closed_at?: Timestamp;
+  /**
+   * Resources this stream observes. Every update is filtered per Agent at emission time,
+   * so a subscription never widens visibility.
+   */
+  subscriptions?: SubscriptionTarget[];
+  /**
+   * Ordinary Resource changes are coalesced to the latest state rather than replayed as a
+   * sequence of deltas.
+   */
+  coalescing?: "latest_state";
+  /**
+   * Explicit: the server does not promise replay for missed ordinary updates. Clients
+   * re-read current state and rely on critical events for anything that must not be lost.
+   */
+  missed_updates_on_reconnect?: "not_replayed";
+}
+
+/**
+ * Cursor-paginated application subscription lease list.
+ */
+export interface SubscriptionLeaseList {
+  items: SubscriptionLease[];
+  page_info: PageInfo;
+}
+
+/**
+ * Application-level subscription lease lifecycle. A lease is not a protocol session: it
+ * bounds one listen stream and is expired by the application, so a dead stream is cleaned
+ * up without any protocol-level session teardown.
+ */
+export type SubscriptionLeaseStatus = "active" | "idle_expired" | "expired" | "revoked";
+
+/**
+ * One subscribed resource or resource class within a listen stream.
+ */
+export interface SubscriptionTarget {
+  /**
+   * What is being observed. `event` covers critical event notifications.
+   */
+  kind: "resource" | "node" | "task" | "event";
+  resource_id?: ResourceId;
+  node_id?: NodeId;
+  task_id?: TaskId;
+  /**
+   * Default is cache. `require_live` bypasses a completed cache but may join an in-flight
+   * identical query, so coalescing never weakens authorization filtering.
+   */
+  freshness_mode?: "cache" | "prefer_live" | "require_live";
+}
+
+/**
  * One locale the instance can render. Catalog validation is owned by
  */
 export interface SupportedLocale {
@@ -1769,6 +2289,31 @@ export const stateMachines = {
       { from: "issued", to: "revoked", trigger: "revoked" },
     ] as ReadonlyArray<{ from: EnrollmentStatus; to: EnrollmentStatus; trigger: string }>,
   },
+  ExportLifecycle: {
+    schema: "ExportStatus",
+    initial: "requested" as ExportStatus,
+    terminal: ["expired","failed","cancelled"] as ExportStatus[],
+    unknown: [] as ExportStatus[],
+    transitions: [
+      { from: "requested", to: "queued", trigger: "admitted" },
+      { from: "requested", to: "failed", trigger: "core_evidence_incomplete" },
+      { from: "requested", to: "failed", trigger: "integrity_check_failed" },
+      { from: "queued", to: "preparing", trigger: "scheduling_started" },
+      { from: "queued", to: "cancelled", trigger: "cancelled_before_start" },
+      { from: "queued", to: "cancelled", trigger: "permission_revoked" },
+      { from: "preparing", to: "packaging", trigger: "snapshot_frozen" },
+      { from: "preparing", to: "failed", trigger: "snapshot_failed" },
+      { from: "preparing", to: "cancelled", trigger: "cancelled_at_checkpoint" },
+      { from: "packaging", to: "ready", trigger: "package_sealed" },
+      { from: "packaging", to: "failed", trigger: "packaging_failed" },
+      { from: "packaging", to: "cancelled", trigger: "cancelled_at_checkpoint" },
+      { from: "ready", to: "expired", trigger: "lifetime_elapsed" },
+      { from: "ready", to: "held", trigger: "legal_hold_applied" },
+      { from: "held", to: "held", trigger: "legal_hold_reviewed" },
+      { from: "held", to: "held", trigger: "legal_hold_released" },
+      { from: "held", to: "expired", trigger: "legal_hold_released_and_lifetime_elapsed" },
+    ] as ReadonlyArray<{ from: ExportStatus; to: ExportStatus; trigger: string }>,
+  },
   HealthLifecycle: {
     schema: "HealthState",
     initial: "ok" as HealthState,
@@ -1868,6 +2413,19 @@ export const stateMachines = {
       { from: "unknown", to: "failed", trigger: "reconciled_absent" },
     ] as ReadonlyArray<{ from: StepStatus; to: StepStatus; trigger: string }>,
   },
+  SubscriptionLeaseLifecycle: {
+    schema: "SubscriptionLeaseStatus",
+    initial: "active" as SubscriptionLeaseStatus,
+    terminal: ["idle_expired","expired","revoked"] as SubscriptionLeaseStatus[],
+    unknown: [] as SubscriptionLeaseStatus[],
+    transitions: [
+      { from: "active", to: "idle_expired", trigger: "idle_timeout" },
+      { from: "active", to: "expired", trigger: "max_lifetime_reached" },
+      { from: "active", to: "revoked", trigger: "permission_revoked" },
+      { from: "active", to: "revoked", trigger: "agent_revoked" },
+      { from: "active", to: "revoked", trigger: "token_revoked" },
+    ] as ReadonlyArray<{ from: SubscriptionLeaseStatus; to: SubscriptionLeaseStatus; trigger: string }>,
+  },
   TaskLifecycle: {
     schema: "TaskStatus",
     initial: "queued" as TaskStatus,
@@ -1919,11 +2477,13 @@ export type ApiOperationId =
   | "createNodeGroup"
   | "createPlan"
   | "decidePlanApproval"
+  | "discoverMcpServer"
   | "getAgent"
   | "getAgentConfig"
   | "getCapabilities"
   | "getCollectionPolicy"
   | "getEffectiveCollectionPolicy"
+  | "getExport"
   | "getLiveness"
   | "getNode"
   | "getNodeGroup"
@@ -1937,8 +2497,10 @@ export type ApiOperationId =
   | "listAuditEvents"
   | "listCollectionPolicies"
   | "listEvents"
+  | "listExports"
   | "listNodeGroups"
   | "listNodes"
+  | "listSubscriptionLeases"
   | "listTasks"
   | "reportTaskProgress"
   | "reportTaskResult"
@@ -1973,11 +2535,13 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "createNodeGroup", method: "POST", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
   { operationId: "createPlan", method: "POST", path: "/api/v1/plans", tag: "operations", deprecated: false },
   { operationId: "decidePlanApproval", method: "POST", path: "/api/v1/plans/{planId}/approval", tag: "operations", deprecated: false },
+  { operationId: "discoverMcpServer", method: "POST", path: "/api/v1/mcp/discover", tag: "mcp", deprecated: false },
   { operationId: "getAgent", method: "GET", path: "/api/v1/agents/{agentId}", tag: "agents", deprecated: false },
   { operationId: "getAgentConfig", method: "GET", path: "/api/v1/agent/config", tag: "agents", deprecated: false },
   { operationId: "getCapabilities", method: "GET", path: "/api/v1/capabilities", tag: "meta", deprecated: false },
   { operationId: "getCollectionPolicy", method: "GET", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
   { operationId: "getEffectiveCollectionPolicy", method: "GET", path: "/api/v1/nodes/{nodeId}/collection-policy", tag: "telemetry", deprecated: false },
+  { operationId: "getExport", method: "GET", path: "/api/v1/exports/{exportId}", tag: "evidence", deprecated: false },
   { operationId: "getLiveness", method: "GET", path: "/api/v1/health/live", tag: "meta", deprecated: false },
   { operationId: "getNode", method: "GET", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "getNodeGroup", method: "GET", path: "/api/v1/node-groups/{groupId}", tag: "node-groups", deprecated: false },
@@ -1991,8 +2555,10 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listAuditEvents", method: "GET", path: "/api/v1/audit-events", tag: "operations", deprecated: false },
   { operationId: "listCollectionPolicies", method: "GET", path: "/api/v1/collection-policies", tag: "telemetry", deprecated: false },
   { operationId: "listEvents", method: "GET", path: "/api/v1/events", tag: "telemetry", deprecated: false },
+  { operationId: "listExports", method: "GET", path: "/api/v1/exports", tag: "evidence", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
+  { operationId: "listSubscriptionLeases", method: "GET", path: "/api/v1/mcp/subscription-leases", tag: "mcp", deprecated: false },
   { operationId: "listTasks", method: "GET", path: "/api/v1/tasks", tag: "operations", deprecated: false },
   { operationId: "reportTaskProgress", method: "POST", path: "/api/v1/agent/tasks/{taskId}/progress", tag: "operations", deprecated: false },
   { operationId: "reportTaskResult", method: "POST", path: "/api/v1/agent/tasks/{taskId}/result", tag: "operations", deprecated: false },

@@ -73,6 +73,12 @@ type manifestStateMachine struct {
 		To      string `json:"to"`
 		Trigger string `json:"trigger"`
 	} `json:"transitions"`
+	Guarded []struct {
+		From    string `json:"from"`
+		To      string `json:"to"`
+		Trigger string `json:"trigger"`
+		Guard   string `json:"guard"`
+	} `json:"guarded"`
 }
 
 type manifestOperation struct {
@@ -151,6 +157,15 @@ func TestEnumUnionsMatchContract(t *testing.T) {
 		"HealthState":           toStrings(contract.HealthStateValues),
 		"TimeFormatPreference":  toStrings(contract.TimeFormatPreferenceValues),
 		"SortOrder":             toStrings(contract.SortOrderValues),
+		// Evidence export and MCP metadata vocabularies are contract-owned too, so a drift in
+		// either must fail here rather than surface as a runtime mismatch in an adapter.
+		"ExportStatus":            toStrings(contract.ExportStatusValues),
+		"ExportFormat":            toStrings(contract.ExportFormatValues),
+		"ManifestEntryStatus":     toStrings(contract.ManifestEntryStatusValues),
+		"SubscriptionLeaseStatus": toStrings(contract.SubscriptionLeaseStatusValues),
+		"McpProtocolRevision":     toStrings(contract.MCPProtocolRevisionValues),
+		"McpTransport":            toStrings(contract.MCPTransportValues),
+		"McpRequestRejectionCode": toStrings(contract.MCPRequestRejectionCodeValues),
 	}
 
 	manifestBySchema := make(map[string]manifestEnum, len(manifest.Enums))
@@ -226,6 +241,55 @@ func TestStateMachineTablesMatchContract(t *testing.T) {
 		agentTransitions())
 	build("EnrollmentLifecycle", string(contract.EnrollmentLifecycleInitial), toStrings(contract.EnrollmentLifecycleTerminal), nil,
 		enrollmentTransitions())
+	build("ExportLifecycle", string(contract.ExportLifecycleInitial), toStrings(contract.ExportLifecycleTerminal), nil,
+		exportTransitions())
+	build("SubscriptionLeaseLifecycle", string(contract.SubscriptionLeaseLifecycleInitial), toStrings(contract.SubscriptionLeaseLifecycleTerminal), nil,
+		leaseTransitions())
+}
+
+// TestGuardedTransitionsMatchContract pins the Legal Hold escape hatch: `expired` stays
+// terminal for every ordinary trigger, and the only way out is the guarded release.
+func TestGuardedTransitionsMatchContract(t *testing.T) {
+	manifest := loadManifest(t)
+	var exportMachine *manifestStateMachine
+	for index := range manifest.StateMachines {
+		if manifest.StateMachines[index].Machine == "ExportLifecycle" {
+			exportMachine = &manifest.StateMachines[index]
+			break
+		}
+	}
+	if exportMachine == nil {
+		t.Fatal("manifest is missing ExportLifecycle")
+	}
+	if !slices.Contains(exportMachine.Terminal, "expired") {
+		t.Fatalf("expired must stay terminal, terminal=%v", exportMachine.Terminal)
+	}
+	for _, transition := range exportMachine.Transitions {
+		if transition.From == "expired" {
+			t.Fatalf("expired must have no ordinary transition, found %+v", transition)
+		}
+	}
+	if len(exportMachine.Guarded) != len(contract.ExportLifecycleGuarded) {
+		t.Fatalf("guarded table size mismatch: manifest=%d go=%d",
+			len(exportMachine.Guarded), len(contract.ExportLifecycleGuarded))
+	}
+	for index, guarded := range exportMachine.Guarded {
+		goEntry := contract.ExportLifecycleGuarded[index]
+		if guarded.From != string(goEntry.From) || guarded.To != string(goEntry.To) ||
+			guarded.Trigger != goEntry.Trigger || guarded.Guard != goEntry.Guard {
+			t.Fatalf("guarded entry %d mismatch: manifest=%+v go=%+v", index, guarded, goEntry)
+		}
+	}
+	// Only ExportLifecycle may carry a guarded escape hatch today; anything else must be a
+	// deliberate contract change reviewed here.
+	for _, machine := range manifest.StateMachines {
+		if machine.Machine == "ExportLifecycle" {
+			continue
+		}
+		if len(machine.Guarded) != 0 {
+			t.Fatalf("%s declares guarded transitions unexpectedly: %+v", machine.Machine, machine.Guarded)
+		}
+	}
 }
 
 // TestOperationsHaveStableErrorModel checks that every operation declares at least one problem
@@ -353,6 +417,22 @@ func approvalTransitions() []contractTransitionInput {
 func agentTransitions() []contractTransitionInput {
 	out := make([]contractTransitionInput, 0, len(contract.AgentIdentityLifecycleTransitions))
 	for _, entry := range contract.AgentIdentityLifecycleTransitions {
+		out = append(out, contractTransitionInput{From: string(entry.From), To: string(entry.To), Trigger: entry.Trigger})
+	}
+	return out
+}
+
+func exportTransitions() []contractTransitionInput {
+	out := make([]contractTransitionInput, 0, len(contract.ExportLifecycleTransitions))
+	for _, entry := range contract.ExportLifecycleTransitions {
+		out = append(out, contractTransitionInput{From: string(entry.From), To: string(entry.To), Trigger: entry.Trigger})
+	}
+	return out
+}
+
+func leaseTransitions() []contractTransitionInput {
+	out := make([]contractTransitionInput, 0, len(contract.SubscriptionLeaseLifecycleTransitions))
+	for _, entry := range contract.SubscriptionLeaseLifecycleTransitions {
 		out = append(out, contractTransitionInput{From: string(entry.From), To: string(entry.To), Trigger: entry.Trigger})
 	}
 	return out

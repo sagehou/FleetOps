@@ -138,7 +138,7 @@ type AgentKeyAlgorithm string
 
 // Allowed values for the generated enum.
 const (
-	AgentKeyAlgorithmMlDsaX65 AgentKeyAlgorithm = "ml-dsa-65"
+	AgentKeyAlgorithmMLDsaX65 AgentKeyAlgorithm = "ml-dsa-65"
 )
 
 // AgentRevocationRequest is the generated Go form of the `AgentRevocationRequest` schema.
@@ -252,6 +252,10 @@ type AuditActor struct {
 // Append-only audit event. Events are never updated or deleted before retention
 // expiry. Sensitive values are removed by redaction before the event is persisted, so
 // a redacted field is recorded as redacted rather than silently dropped.
+// `recorded_at` and `integrity` are mandatory: an event without collection time cannot
+// be ordered against a late batch, and an event without chain linkage cannot be verified
+// as evidence. A reader must be able to reject an unlinked record, so neither field may
+// be omitted.
 type AuditEvent struct {
 	// Monotonic per-instance sequence used to detect gaps in the hash chain.
 	// Stable dotted action identifier such as `auth.session.created`.
@@ -263,7 +267,7 @@ type AuditEvent struct {
 	ID          AuditEventID    `json:"id"`
 	Sequence    int64           `json:"sequence"`
 	OccurredAt  Timestamp       `json:"occurred_at"`
-	RecordedAt  *Timestamp      `json:"recorded_at,omitempty"`
+	RecordedAt  Timestamp       `json:"recorded_at"`
 	Action      string          `json:"action"`
 	Outcome     AuditOutcome    `json:"outcome"`
 	Actor       AuditActor      `json:"actor"`
@@ -278,7 +282,7 @@ type AuditEvent struct {
 	Sensitivity Sensitivity     `json:"sensitivity"`
 	Redaction   RedactionRecord `json:"redaction"`
 	Detail      map[string]any  `json:"detail,omitempty"`
-	Integrity   *AuditIntegrity `json:"integrity,omitempty"`
+	Integrity   AuditIntegrity  `json:"integrity"`
 }
 
 // AuditEventID is the generated Go form of the `AuditEventId` schema.
@@ -641,9 +645,187 @@ const (
 	EventTypeBackupFailed           EventType = "backup.failed"
 )
 
+// EvidenceManifest is the generated Go form of the `EvidenceManifest` schema.
+// `manifest.json` inside every evidence ZIP. It has its own schema version, independent
+// of the API version, and an exporter version. Additive fields keep backward compatibility;
+// a breaking structural change increments `schema_version` major.
+type EvidenceManifest struct {
+	// Manifest schema version such as `1.0`. Breaking structure bumps the major.
+	// Build version of the exporter that produced this package.
+	// Frozen evidence scope. Later data never joins this snapshot.
+	// Explicit absent optional evidence, each with source, reason and time.
+	SchemaVersion    string                  `json:"schema_version"`
+	ExporterVersion  string                  `json:"exporter_version"`
+	ExportID         ExportID2               `json:"export_id"`
+	Format           ExportFormat            `json:"format"`
+	GeneratedAt      Timestamp               `json:"generated_at"`
+	Scope            []ResourceScope         `json:"scope"`
+	CutoffAt         Timestamp               `json:"cutoff_at"`
+	RelatedLogWindow *ExportLogWindow        `json:"related_log_window,omitempty"`
+	CoreEvidence     ManifestCoreEvidence    `json:"core_evidence"`
+	MissingEvidence  []ExportMissingEvidence `json:"missing_evidence,omitempty"`
+	Redaction        ExportRedactionSummary  `json:"redaction"`
+	Files            []ManifestFileEntry     `json:"files"`
+	Package          ExportPackageIntegrity  `json:"package"`
+	LegalHold        ExportLegalHold         `json:"legal_hold"`
+	Readme           *ExportReadmeMetadata   `json:"readme,omitempty"`
+}
+
+// Export is the generated Go form of the `Export` schema.
+// Export metadata. Survives ZIP deletion but never retains ZIP content, an AES ZIP
+// passphrase or sensitive file content, so the record can be listed and audited after
+// cleanup.
+type Export struct {
+	ID               ExportID2               `json:"id"`
+	Status           ExportStatus            `json:"status"`
+	Format           ExportFormat            `json:"format"`
+	TaskID           *TaskID                 `json:"task_id,omitempty"`
+	PlanID           *PlanID                 `json:"plan_id,omitempty"`
+	Scope            []ResourceScope         `json:"scope"`
+	CutoffAt         *Timestamp              `json:"cutoff_at,omitempty"`
+	Redaction        *ExportRedactionSummary `json:"redaction,omitempty"`
+	CreatedAt        Timestamp               `json:"created_at"`
+	CreatedBy        Principal               `json:"created_by"`
+	CreatedByAgentID *AgentIdentityID        `json:"created_by_agent_id,omitempty"`
+	ExpiresAt        Timestamp               `json:"expires_at"`
+	ReadyAt          *Timestamp              `json:"ready_at,omitempty"`
+	DeletedAt        *Timestamp              `json:"deleted_at,omitempty"`
+	Integrity        *ExportPackageIntegrity `json:"integrity,omitempty"`
+	LegalHold        *ExportLegalHold        `json:"legal_hold,omitempty"`
+	Manifest         *EvidenceManifest       `json:"manifest,omitempty"`
+	DownloadCount    *int64                  `json:"download_count,omitempty"`
+	LastDownloadedAt *Timestamp              `json:"last_downloaded_at,omitempty"`
+	PolicyValidUntil *Timestamp              `json:"policy_valid_until,omitempty"`
+}
+
+// ExportFormat is the generated Go form of the `ExportFormat` enum.
+// The two delivery formats are intentionally different artefacts, not a toggle. The
+// AES-256 ZIP is for a human in the Web UI; the strict-redacted ordinary ZIP is what an
+// MCP Agent may receive. The ordinary ZIP is redacted but not application-encrypted at
+// rest, and must never be described as encrypted.
+type ExportFormat string
+
+// Allowed values for the generated enum.
+const (
+	ExportFormatAES256Zip         ExportFormat = "aes256_zip"
+	ExportFormatStrictRedactedZip ExportFormat = "strict_redacted_zip"
+)
+
 // ExportID is the generated Go form of the `ExportId` schema.
 // Immutable evidence Export UUID.
 type ExportID string
+
+// ExportID2 is the generated Go form of the `ExportId-2` schema.
+// Immutable Export UUID, assigned once at creation and never reused or renumbered.
+// Re-exporting the same scope produces a new Export ID; the earlier snapshot is never
+// overwritten. Consumers must treat this identifier as the only stable reference to an
+// evidence package.
+type ExportID2 string
+
+// ExportLegalHold is the generated Go form of the `ExportLegalHold` schema.
+// Legal Hold state as recorded inside the manifest. A hold preserves the ZIP, Export
+// metadata and related audit only; it does not extend source-log retention, and it does
+// not change access permissions.
+type ExportLegalHold struct {
+	Active       bool       `json:"active"`
+	HeldAt       *Timestamp `json:"held_at,omitempty"`
+	HeldBy       *Principal `json:"held_by,omitempty"`
+	Reason       *string    `json:"reason,omitempty"`
+	NextReviewAt *Timestamp `json:"next_review_at,omitempty"`
+}
+
+// ExportList is the generated Go form of the `ExportList` schema.
+// Cursor-paginated evidence export list.
+type ExportList struct {
+	Items    []Export `json:"items"`
+	PageInfo PageInfo `json:"page_info"`
+}
+
+// ExportLogWindow is the generated Go form of the `ExportLogWindow` schema.
+// The related-log window actually used. Defaults are 15 minutes before task start, all
+// task-time logs, and 15 minutes after task end, bounded by source retention.
+type ExportLogWindow struct {
+	// True when source retention, not policy, limited the window.
+	BeforeSeconds      int64 `json:"before_seconds"`
+	AfterSeconds       int64 `json:"after_seconds"`
+	BoundedByRetention *bool `json:"bounded_by_retention,omitempty"`
+}
+
+// ExportMissingEvidence is the generated Go form of the `ExportMissingEvidence` schema.
+// Explicit record of absent optional evidence. Partial optional evidence is allowed only
+// with source, reason and time, so a reader can tell "not applicable" from "lost".
+type ExportMissingEvidence struct {
+	// Stable source identifier, for example `agent_logs` or `user_attachments`.
+	// Stable machine reason. Never a localized sentence.
+	// Safe English operator detail. Never contains secret values.
+	Source     string    `json:"source"`
+	Reason     string    `json:"reason"`
+	RecordedAt Timestamp `json:"recorded_at"`
+	Detail     *string   `json:"detail,omitempty"`
+}
+
+// ExportPackageIntegrity is the generated Go form of the `ExportPackageIntegrity` schema.
+// Whole-package integrity. Only a ZIP-wide SHA-256 is recorded: no per-file hashes, and no
+// checksum file inside the ZIP. The digest is also delivered as an external `.sha256`
+// sidecar and shown in Web/MCP. It proves byte integrity, not signer identity.
+type ExportPackageIntegrity struct {
+	// Hex SHA-256 of the complete ZIP file.
+	// True when an external `.sha256` sidecar accompanies the download.
+	// HTTPS delivery supports Range and If-Range for resumable transfers.
+	SHA256                 string     `json:"sha256"`
+	SizeBytes              int64      `json:"size_bytes"`
+	SidecarSHA256Available bool       `json:"sidecar_sha256_available"`
+	RangeRequestsSupported *bool      `json:"range_requests_supported,omitempty"`
+	IntegrityVerifiedAt    *Timestamp `json:"integrity_verified_at,omitempty"`
+}
+
+// ExportReadmeMetadata is the generated Go form of the `ExportReadmeMetadata` schema.
+// Metadata describing `README.txt`. The README records objective facts only: task type,
+// target nodes, execution time, steps, final state, unfinished items, missing evidence and
+// redaction profile. No speculative AI conclusions are permitted.
+type ExportReadmeMetadata struct {
+	ContainsObjectiveFactsOnly bool     `json:"contains_objective_facts_only"`
+	Encoding                   string   `json:"encoding"`
+	NewlinePreserved           *bool    `json:"newline_preserved,omitempty"`
+	UnfinishedItems            []string `json:"unfinished_items,omitempty"`
+}
+
+// ExportRedactionSummary is the generated Go form of the `ExportRedactionSummary` schema.
+// What the export redaction pass did. Counts and rule identifiers only: no removed value
+// and no secret plaintext may appear here, because a summary is metadata that is itself
+// retained and exported.
+type ExportRedactionSummary struct {
+	// True when the export-time re-scan ran. Known credentials must not enter evidence
+	// storage in plaintext, and export performs a second scan before packaging.
+	// Count of items per sensitive category that survived redaction by design.
+	// Files whose scan failed. Such files are Unscanned, never silently included.
+	Profile                  RedactionProfile `json:"profile"`
+	RulesApplied             []RedactionRule  `json:"rules_applied"`
+	RedactedFieldCount       int64            `json:"redacted_field_count"`
+	SecondPassCompleted      bool             `json:"second_pass_completed"`
+	UnredactedCategoryCounts map[string]int64 `json:"unredacted_category_counts,omitempty"`
+	ScanFailures             *int64           `json:"scan_failures,omitempty"`
+}
+
+// ExportStatus is the generated Go form of the `ExportStatus` enum.
+// Export lifecycle. `expired` is the ordinary terminal state (default 24h lifetime);
+// `failed` and `cancelled` are terminal too. A package under Legal Hold stays in
+// `expired` and is released only through the guarded `released` transition, so the
+// ordinary "terminal is immutable" rule still holds for everything else.
+type ExportStatus string
+
+// Allowed values for the generated enum.
+const (
+	ExportStatusRequested ExportStatus = "requested"
+	ExportStatusQueued    ExportStatus = "queued"
+	ExportStatusPreparing ExportStatus = "preparing"
+	ExportStatusPackaging ExportStatus = "packaging"
+	ExportStatusReady     ExportStatus = "ready"
+	ExportStatusExpired   ExportStatus = "expired"
+	ExportStatusFailed    ExportStatus = "failed"
+	ExportStatusCancelled ExportStatus = "cancelled"
+	ExportStatusHeld      ExportStatus = "held"
+)
 
 // FeatureFlags is the generated Go form of the `FeatureFlags` schema.
 // Capability advertisement. Flags are hints for adapters; server-side authorization
@@ -800,6 +982,230 @@ type Limit int64
 // enum here: adding a locale is a catalog-only change (owned by #57) that must not
 // require a contract or client release.
 type LocalePreference string
+
+// ManifestCoreEvidence is the generated Go form of the `ManifestCoreEvidence` schema.
+// The mandatory core of an evidence package. Packaging must not proceed unless every
+// required element is present and passess integrity validation.
+type ManifestCoreEvidence struct {
+	// Security audit records that must be included and verified.
+	// False blocks export; the request fails instead of producing a partial package.
+	TaskID          TaskID         `json:"task_id"`
+	PlanID          *PlanID        `json:"plan_id,omitempty"`
+	PlanFingerprint *string        `json:"plan_fingerprint,omitempty"`
+	ApprovalIds     []ApprovalID   `json:"approval_ids,omitempty"`
+	AuditEventIds   []AuditEventID `json:"audit_event_ids"`
+	Complete        bool           `json:"complete"`
+}
+
+// ManifestEntryStatus is the generated Go form of the `ManifestEntryStatus` enum.
+// Per-file status inside the manifest. `unscanned` is the explicit state for
+// passphrase-protected archives and files whose scan could not complete; it is never
+// reported as clean. `quarantined` files never enter either ZIP.
+type ManifestEntryStatus string
+
+// Allowed values for the generated enum.
+const (
+	ManifestEntryStatusIncluded    ManifestEntryStatus = "included"
+	ManifestEntryStatusRedacted    ManifestEntryStatus = "redacted"
+	ManifestEntryStatusUnscanned   ManifestEntryStatus = "unscanned"
+	ManifestEntryStatusExcluded    ManifestEntryStatus = "excluded"
+	ManifestEntryStatusQuarantined ManifestEntryStatus = "quarantined"
+)
+
+// ManifestFileEntry is the generated Go form of the `ManifestFileEntry` schema.
+// One file inside the package. No per-file hash is recorded: integrity is proven by the
+// ZIP-wide SHA-256 only, which is why this entry carries size and metadata but no digest.
+type ManifestFileEntry struct {
+	// Path relative to the ZIP root, using one of the standard directories
+	// (`metadata/`, `timeline/`, `commands/`, `logs/`, `resources/`, `audit/`). Absolute
+	// paths, `..` segments and backslashes are rejected by the packager.
+	// 50 MB per-file ceiling; exceeding it excludes the file from the package.
+	// Type detected from magic bytes and checked against the allowlist.
+	// Preserved raw encoding such as `utf-8` or `binary`. Line endings are preserved.
+	Path               string              `json:"path"`
+	SizeBytes          int64               `json:"size_bytes"`
+	DetectedType       string              `json:"detected_type"`
+	Status             ManifestEntryStatus `json:"status"`
+	SourceResourceID   *ResourceID         `json:"source_resource_id,omitempty"`
+	SourceNodeID       *NodeID             `json:"source_node_id,omitempty"`
+	SourceModifiedAt   *Timestamp          `json:"source_modified_at,omitempty"`
+	CollectedAt        *Timestamp          `json:"collected_at,omitempty"`
+	SourceTime         *SourceTime         `json:"source_time,omitempty"`
+	ClockSync          *ClockSyncState     `json:"clock_sync,omitempty"`
+	Encoding           *string             `json:"encoding,omitempty"`
+	RedactionProfile   *RedactionProfile   `json:"redaction_profile,omitempty"`
+	RedactedFieldCount *int64              `json:"redacted_field_count,omitempty"`
+}
+
+// MCPClientCapabilities is the generated Go form of the `McpClientCapabilities` schema.
+// Advertised client capabilities for this request. Sampling, Roots and Logging are
+// deprecated in 2026-07-28 and must not be relied on; FleetOps does not implement Sampling
+// in v1. Absent flags mean the client does not support the capability.
+type MCPClientCapabilities struct {
+	// Support for the `io.modelcontextprotocol/tasks` extension.
+	// Support for multi round-trip requests (input-required results).
+	// Support for `subscriptions/listen` streams.
+	Tools          *bool `json:"tools,omitempty"`
+	Resources      *bool `json:"resources,omitempty"`
+	Prompts        *bool `json:"prompts,omitempty"`
+	Completions    *bool `json:"completions,omitempty"`
+	TasksExtension *bool `json:"tasks_extension,omitempty"`
+	Mrtr           *bool `json:"mrtr,omitempty"`
+	Subscriptions  *bool `json:"subscriptions,omitempty"`
+}
+
+// MCPClientInfo is the generated Go form of the `McpClientInfo` schema.
+// Reported client identity. Informational only and never used for authorization: a client
+// claiming a name or version gains nothing, because every call is authorized from the
+// credential and the Agent's effective permissions.
+type MCPClientInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// MCPMethod is the generated Go form of the `McpMethod` schema.
+// Value of the `Mcp-Method` routing header: the canonical protocol method name for this
+// request. It lets a stateless endpoint route and rate-limit without parsing the body or
+// relying on a session. Unknown methods are rejected with `unsupported_method` before any
+// handler runs.
+type MCPMethod string
+
+// MCPName is the generated Go form of the `McpName` schema.
+// Value of the `Mcp-Name` routing header: the invoked Tool, Resource or Prompt name.
+// Empty for methods that address no single named capability such as `server/discover`.
+// The server validates it against the permission-filtered capability set before dispatch,
+// so a name is a routing hint and never an authorization.
+type MCPName string
+
+// MCPProtocolRevision is the generated Go form of the `McpProtocolRevision` enum.
+// Pinned MCP protocol revisions. The primary profile is stateless; `2025-11-25` is a
+// compatibility adapter and must stay isolated from the stateless core. HTTP+SSE is not
+// supported and must not appear here.
+type MCPProtocolRevision string
+
+// Allowed values for the generated enum.
+const (
+	MCPProtocolRevisionX2026X07X28 MCPProtocolRevision = "2026-07-28"
+	MCPProtocolRevisionX2025X11X25 MCPProtocolRevision = "2025-11-25"
+)
+
+// MCPRateLimitHint is the generated Go form of the `McpRateLimitHint` schema.
+// Rate limit shape: global plus per Agent, read and write separated, with burst support and
+// Retry-After. Owner/Admin bypass ordinary quotas but never system overload protection.
+type MCPRateLimitHint struct {
+	// Present when the caller is currently limited.
+	ReadLimitPerMinute  *int64 `json:"read_limit_per_minute,omitempty"`
+	WriteLimitPerMinute *int64 `json:"write_limit_per_minute,omitempty"`
+	Burst               *int64 `json:"burst,omitempty"`
+	RetryAfterSeconds   *int64 `json:"retry_after_seconds,omitempty"`
+}
+
+// MCPRequestMetadata is the generated Go form of the `McpRequestMetadata` schema.
+// Per-request protocol metadata. Every MCP request is independent: there is no session
+// identifier to carry state, so version, method and name travel with each request and the
+// server re-authenticates and re-authorizes every call.
+type MCPRequestMetadata struct {
+	// Stable codes this request may be rejected with when its metadata is malformed. A
+	// client can pre-validate against them instead of parsing prose.
+	// Present only on requests belonging to a `subscriptions/listen` stream. It identifies
+	// an application lease, not a protocol session.
+	ProtocolRevision    MCPProtocolRevision       `json:"protocol_revision"`
+	Method              MCPMethod                 `json:"method"`
+	Name                *MCPName                  `json:"name,omitempty"`
+	RejectionCodes      []MCPRequestRejectionCode `json:"rejection_codes"`
+	RequestID           *RequestID                `json:"request_id,omitempty"`
+	ClientInfo          *MCPClientInfo            `json:"client_info,omitempty"`
+	Capabilities        *MCPClientCapabilities    `json:"capabilities,omitempty"`
+	SubscriptionLeaseID *string                   `json:"subscription_lease_id,omitempty"`
+	TaskID              *TaskID                   `json:"task_id,omitempty"`
+}
+
+// MCPRequestRejectionCode is the generated Go form of the `McpRequestRejectionCode` enum.
+// Stable MCP-level rejection codes for request metadata problems. They mirror the REST
+// `ErrorCode` vocabulary so one client error table covers both interfaces.
+type MCPRequestRejectionCode string
+
+// Allowed values for the generated enum.
+const (
+	MCPRequestRejectionCodeMCPMethodMissing     MCPRequestRejectionCode = "mcp_method_missing"
+	MCPRequestRejectionCodeMCPMethodUnsupported MCPRequestRejectionCode = "mcp_method_unsupported"
+	MCPRequestRejectionCodeMCPNameInvalid       MCPRequestRejectionCode = "mcp_name_invalid"
+	MCPRequestRejectionCodeVersionUnsupported   MCPRequestRejectionCode = "version_unsupported"
+	MCPRequestRejectionCodeOriginRejected       MCPRequestRejectionCode = "origin_rejected"
+	MCPRequestRejectionCodeLeaseLimitExceeded   MCPRequestRejectionCode = "lease_limit_exceeded"
+	MCPRequestRejectionCodeLeaseExpired         MCPRequestRejectionCode = "lease_expired"
+)
+
+// MCPServerCapabilities is the generated Go form of the `McpServerCapabilities` schema.
+// Server capability advertisement. Every read and call is still filtered and authorized per
+// Agent; the advertisement never widens access.
+type MCPServerCapabilities struct {
+	// Input-required results; the client retries with input responses.
+	Tools             *bool                     `json:"tools,omitempty"`
+	Resources         *bool                     `json:"resources,omitempty"`
+	ResourceTemplates *bool                     `json:"resource_templates,omitempty"`
+	Prompts           *bool                     `json:"prompts,omitempty"`
+	Completions       *bool                     `json:"completions,omitempty"`
+	TasksExtension    *MCPTasksExtensionSupport `json:"tasks_extension,omitempty"`
+	Mrtr              *bool                     `json:"mrtr,omitempty"`
+}
+
+// MCPServerDiscoverRequest is the generated Go form of the `McpServerDiscoverRequest` schema.
+// `server/discover` replaces the removed initialize handshake. It is stateless: the client
+// asks which revisions and capabilities this server supports, and nothing is remembered
+// afterwards.
+type MCPServerDiscoverRequest struct {
+	ClientInfo                MCPClientInfo         `json:"client_info"`
+	ClientCapabilities        MCPClientCapabilities `json:"client_capabilities"`
+	PreferredProtocolRevision *MCPProtocolRevision  `json:"preferred_protocol_revision,omitempty"`
+}
+
+// MCPServerDiscoverResult is the generated Go form of the `McpServerDiscoverResult` schema.
+// Discovery result. `session_id` is deliberately absent: there is no protocol session to
+// establish. Negotiation is per request, and the client simply uses the negotiated revision
+// in subsequent independent requests.
+type MCPServerDiscoverResult struct {
+	// FleetOps provides long-lived change notifications through application subscriptions.
+	// This flag says so without implying a protocol session exists.
+	ProtocolRevision            MCPProtocolRevision   `json:"protocol_revision"`
+	SupportedRevisions          []MCPProtocolRevision `json:"supported_revisions"`
+	ServerInfo                  MCPServerInfo         `json:"server_info"`
+	Capabilities                MCPServerCapabilities `json:"capabilities"`
+	Transports                  []MCPTransport        `json:"transports"`
+	SubscriptionLeasesSupported bool                  `json:"subscription_leases_supported"`
+	RateLimit                   *MCPRateLimitHint     `json:"rate_limit,omitempty"`
+	RequestMetadata             MCPRequestMetadata    `json:"request_metadata"`
+}
+
+// MCPServerInfo is the generated Go form of the `McpServerInfo` schema.
+// Server identity and build version reported by discovery.
+type MCPServerInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// MCPTasksExtensionSupport is the generated Go form of the `McpTasksExtensionSupport` schema.
+// Tasks extension support. The 2026 extension exposes `tasks/get`, `tasks/cancel` and
+// `tasks/update`; the pre-2026 `tasks/result` and `tasks/list` methods are not part of it.
+// FleetOps Task IDs and states remain the source of truth behind the extension.
+type MCPTasksExtensionSupport struct {
+	// Custom tools exposed over the same task engine when a client lacks the extension, so
+	// progress and cancellation stay available.
+	Supported     bool     `json:"supported"`
+	ExtensionID   *string  `json:"extension_id,omitempty"`
+	Methods       []string `json:"methods"`
+	FallbackTools []string `json:"fallback_tools,omitempty"`
+}
+
+// MCPTransport is the generated Go form of the `McpTransport` enum.
+// Supported transports. HTTP+SSE is intentionally absent: the deprecated transport must not
+// be reintroduced through configuration, a feature flag or a compatibility shim.
+type MCPTransport string
+
+// Allowed values for the generated enum.
+const (
+	MCPTransportStreamableHTTP MCPTransport = "streamable_http"
+)
 
 // MetricBatch is the generated Go form of the `MetricBatch` schema.
 // Batched metric upload. The batch ID is stable; a replayed batch is acknowledged
@@ -1520,6 +1926,75 @@ const (
 	StepUpMethodTOTP         StepUpMethod = "totp"
 	StepUpMethodRecoveryCode StepUpMethod = "recovery_code"
 )
+
+// SubscriptionLease is the generated Go form of the `SubscriptionLease` schema.
+// One application subscription lease for a `subscriptions/listen` stream.
+// How this coexists with "no protocol-level session":
+// - The transport keeps no session. There is no `Mcp-Session-Id`, no handshake state and no
+// server-side protocol conversation to resume.
+// - The lease is ordinary application state, owned by FleetOps and enforced like a rate
+// limit: it bounds concurrency, idle time and maximum lifetime per Agent.
+// - On reconnect the client opens a new listen stream and re-subscribes. The server does not
+// replay missed ordinary Resource updates; only critical events remain durable in the
+// separate event and audit systems.
+// - Revoking the lease changes nothing about authentication: the next request is
+// re-authenticated and re-authorized regardless.
+type SubscriptionLease struct {
+	// Application lease identity. Not a protocol session identifier.
+	// Resources this stream observes. Every update is filtered per Agent at emission time,
+	// so a subscription never widens visibility.
+	// Ordinary Resource changes are coalesced to the latest state rather than replayed as a
+	// sequence of deltas.
+	// Explicit: the server does not promise replay for missed ordinary updates. Clients
+	// re-read current state and rely on critical events for anything that must not be lost.
+	ID                       string                  `json:"id"`
+	AgentID                  AgentIdentityID         `json:"agent_id"`
+	OwningUserID             *UserID                 `json:"owning_user_id,omitempty"`
+	Status                   SubscriptionLeaseStatus `json:"status"`
+	OpenedAt                 Timestamp               `json:"opened_at"`
+	LastActivityAt           *Timestamp              `json:"last_activity_at,omitempty"`
+	IdleTimeoutSeconds       int64                   `json:"idle_timeout_seconds"`
+	MaxLifetimeSeconds       int64                   `json:"max_lifetime_seconds"`
+	ExpiresAt                *Timestamp              `json:"expires_at,omitempty"`
+	ClosedAt                 *Timestamp              `json:"closed_at,omitempty"`
+	Subscriptions            []SubscriptionTarget    `json:"subscriptions,omitempty"`
+	Coalescing               *string                 `json:"coalescing,omitempty"`
+	MissedUpdatesOnReconnect *string                 `json:"missed_updates_on_reconnect,omitempty"`
+}
+
+// SubscriptionLeaseList is the generated Go form of the `SubscriptionLeaseList` schema.
+// Cursor-paginated application subscription lease list.
+type SubscriptionLeaseList struct {
+	Items    []SubscriptionLease `json:"items"`
+	PageInfo PageInfo            `json:"page_info"`
+}
+
+// SubscriptionLeaseStatus is the generated Go form of the `SubscriptionLeaseStatus` enum.
+// Application-level subscription lease lifecycle. A lease is not a protocol session: it
+// bounds one listen stream and is expired by the application, so a dead stream is cleaned
+// up without any protocol-level session teardown.
+type SubscriptionLeaseStatus string
+
+// Allowed values for the generated enum.
+const (
+	SubscriptionLeaseStatusActive      SubscriptionLeaseStatus = "active"
+	SubscriptionLeaseStatusIdleExpired SubscriptionLeaseStatus = "idle_expired"
+	SubscriptionLeaseStatusExpired     SubscriptionLeaseStatus = "expired"
+	SubscriptionLeaseStatusRevoked     SubscriptionLeaseStatus = "revoked"
+)
+
+// SubscriptionTarget is the generated Go form of the `SubscriptionTarget` schema.
+// One subscribed resource or resource class within a listen stream.
+type SubscriptionTarget struct {
+	// What is being observed. `event` covers critical event notifications.
+	// Default is cache. `require_live` bypasses a completed cache but may join an in-flight
+	// identical query, so coalescing never weakens authorization filtering.
+	Kind          string      `json:"kind"`
+	ResourceID    *ResourceID `json:"resource_id,omitempty"`
+	NodeID        *NodeID     `json:"node_id,omitempty"`
+	TaskID        *TaskID     `json:"task_id,omitempty"`
+	FreshnessMode *string     `json:"freshness_mode,omitempty"`
+}
 
 // SupportedLocale is the generated Go form of the `SupportedLocale` schema.
 // One locale the instance can render. Catalog validation is owned by

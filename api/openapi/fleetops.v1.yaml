@@ -59,6 +59,10 @@ tags:
     description: Metric batches, events and collection policy.
   - name: operations
     description: Tasks, plans, approvals and audit.
+  - name: evidence
+    description: Immutable evidence exports, manifests and Legal Hold metadata.
+  - name: mcp
+    description: MCP 2026-07-28 request metadata and application subscription leases.
 x-fleetops-versioning:
   current: v1
   path_version: /api/v1
@@ -1794,6 +1798,180 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/exports:
+    get:
+      operationId: listExports
+      tags: [evidence]
+      summary: List evidence exports
+      description: |
+        Export metadata only. ZIP content, AES ZIP passphrases and sensitive file content are
+        never returned here, so an export can still be listed and audited after its ZIP was
+        cleaned up. Entries are filtered by the caller's resource scope.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - $ref: './components/common.yaml#/parameters/From'
+        - $ref: './components/common.yaml#/parameters/To'
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: array
+            maxItems: 9
+            items:
+              $ref: './components/evidence.yaml#/schemas/ExportStatus'
+          style: form
+          explode: true
+        - name: task_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/TaskId'
+        - name: legal_hold
+          in: query
+          required: false
+          description: Filter by Legal Hold state.
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: One page of export metadata.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/exports/{exportId}:
+    parameters:
+      - name: exportId
+        in: path
+        required: true
+        schema:
+          $ref: './components/evidence.yaml#/schemas/ExportId'
+    get:
+      operationId: getExport
+      tags: [evidence]
+      summary: Read one export and its manifest
+      description: |
+        Returns export metadata together with the manifest of the package. The manifest is
+        immutable: a re-export creates a new Export ID rather than changing this record.
+      responses:
+        '200':
+          description: Export metadata and manifest.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/evidence.yaml#/schemas/Export'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/mcp/discover:
+    post:
+      operationId: discoverMcpServer
+      tags: [mcp]
+      summary: MCP 2026-07-28 capability discovery
+      description: |
+        Exposed for conformance testing and adapter development: the same exchange the MCP
+        endpoint performs for `server/discover`. It replaces the removed initialize handshake
+        and returns no session identifier, because the profile is stateless at the protocol
+        layer. Version negotiation is per request.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: './components/mcp.yaml#/parameters/McpMethodHeader'
+        - $ref: './components/mcp.yaml#/parameters/McpNameHeader'
+        - $ref: './components/mcp.yaml#/parameters/McpProtocolVersionHeader'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/mcp.yaml#/schemas/McpServerDiscoverRequest'
+      responses:
+        '200':
+          description: Negotiated revision, capabilities and transports.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpServerDiscoverResult'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/mcp/subscription-leases:
+    get:
+      operationId: listSubscriptionLeases
+      tags: [mcp]
+      summary: List application subscription leases
+      description: |
+        Lists active and recently closed leases for the caller's Agents. A lease bounds one
+        `subscriptions/listen` stream; it is application state, not a protocol session.
+      parameters:
+        - $ref: './components/mcp.yaml#/parameters/McpProtocolVersionHeader'
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - $ref: './components/common.yaml#/parameters/Cursor'
+        - name: agent_id
+          in: query
+          required: false
+          schema:
+            $ref: './components/common.yaml#/schemas/AgentIdentityId'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: './components/mcp.yaml#/schemas/SubscriptionLeaseStatus'
+      responses:
+        '200':
+          description: One page of subscription leases.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionLeaseList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
 components:
   securitySchemes:
     sessionCookie:
@@ -2155,5 +2333,31 @@ components:
           maxItems: 200
           items:
             $ref: './components/operations.yaml#/schemas/AuditEvent'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    ExportList:
+      type: object
+      description: Cursor-paginated evidence export list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/evidence.yaml#/schemas/Export'
+        page_info:
+          $ref: './components/common.yaml#/schemas/PageInfo'
+
+    SubscriptionLeaseList:
+      type: object
+      description: Cursor-paginated application subscription lease list.
+      required: [items, page_info]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: './components/mcp.yaml#/schemas/SubscriptionLease'
         page_info:
           $ref: './components/common.yaml#/schemas/PageInfo'

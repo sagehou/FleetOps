@@ -56,6 +56,14 @@
     {
       "name": "operations",
       "description": "Tasks, plans, approvals and audit."
+    },
+    {
+      "name": "evidence",
+      "description": "Immutable evidence exports, manifests and Legal Hold metadata."
+    },
+    {
+      "name": "mcp",
+      "description": "MCP 2026-07-28 request metadata and application subscription leases."
     }
   ],
   "paths": {
@@ -2765,6 +2773,279 @@
           }
         }
       }
+    },
+    "/api/v1/exports": {
+      "get": {
+        "operationId": "listExports",
+        "tags": [
+          "evidence"
+        ],
+        "summary": "List evidence exports",
+        "description": "Export metadata only. ZIP content, AES ZIP passphrases and sensitive file content are\nnever returned here, so an export can still be listed and audited after its ZIP was\ncleaned up. Entries are filtered by the caller's resource scope.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "$ref": "#/components/parameters/From"
+          },
+          {
+            "$ref": "#/components/parameters/To"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "maxItems": 9,
+              "items": {
+                "$ref": "#/components/schemas/ExportStatus"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TaskId"
+            }
+          },
+          {
+            "name": "legal_hold",
+            "in": "query",
+            "required": false,
+            "description": "Filter by Legal Hold state.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of export metadata.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/exports/{exportId}": {
+      "parameters": [
+        {
+          "name": "exportId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/ExportId-2"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getExport",
+        "tags": [
+          "evidence"
+        ],
+        "summary": "Read one export and its manifest",
+        "description": "Returns export metadata together with the manifest of the package. The manifest is\nimmutable: a re-export creates a new Export ID rather than changing this record.\n",
+        "responses": {
+          "200": {
+            "description": "Export metadata and manifest.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Export"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/discover": {
+      "post": {
+        "operationId": "discoverMcpServer",
+        "tags": [
+          "mcp"
+        ],
+        "summary": "MCP 2026-07-28 capability discovery",
+        "description": "Exposed for conformance testing and adapter development: the same exchange the MCP\nendpoint performs for `server/discover`. It replaces the removed initialize handshake\nand returns no session identifier, because the profile is stateless at the protocol\nlayer. Version negotiation is per request.\n",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/McpMethodHeader"
+          },
+          {
+            "$ref": "#/components/parameters/McpNameHeader"
+          },
+          {
+            "$ref": "#/components/parameters/McpProtocolVersionHeader"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerDiscoverRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Negotiated revision, capabilities and transports.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDiscoverResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/subscription-leases": {
+      "get": {
+        "operationId": "listSubscriptionLeases",
+        "tags": [
+          "mcp"
+        ],
+        "summary": "List application subscription leases",
+        "description": "Lists active and recently closed leases for the caller's Agents. A lease bounds one\n`subscriptions/listen` stream; it is application state, not a protocol session.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/McpProtocolVersionHeader"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AgentIdentityId"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SubscriptionLeaseStatus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of subscription leases.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionLeaseList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3255,6 +3536,46 @@
             "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/AuditEvent"
+            }
+          },
+          "page_info": {
+            "$ref": "#/components/schemas/PageInfo"
+          }
+        }
+      },
+      "ExportList": {
+        "type": "object",
+        "description": "Cursor-paginated evidence export list.",
+        "required": [
+          "items",
+          "page_info"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/Export"
+            }
+          },
+          "page_info": {
+            "$ref": "#/components/schemas/PageInfo"
+          }
+        }
+      },
+      "SubscriptionLeaseList": {
+        "type": "object",
+        "description": "Cursor-paginated application subscription lease list.",
+        "required": [
+          "items",
+          "page_info"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionLease"
             }
           },
           "page_info": {
@@ -7172,16 +7493,18 @@
       },
       "AuditEvent": {
         "type": "object",
-        "description": "Append-only audit event. Events are never updated or deleted before retention\nexpiry. Sensitive values are removed by redaction before the event is persisted, so\na redacted field is recorded as redacted rather than silently dropped.\n",
+        "description": "Append-only audit event. Events are never updated or deleted before retention\nexpiry. Sensitive values are removed by redaction before the event is persisted, so\na redacted field is recorded as redacted rather than silently dropped.\n\n`recorded_at` and `integrity` are mandatory: an event without collection time cannot\nbe ordered against a late batch, and an event without chain linkage cannot be verified\nas evidence. A reader must be able to reject an unlinked record, so neither field may\nbe omitted.\n",
         "required": [
           "id",
           "sequence",
           "occurred_at",
+          "recorded_at",
           "action",
           "outcome",
           "actor",
           "sensitivity",
-          "redaction"
+          "redaction",
+          "integrity"
         ],
         "properties": {
           "id": {
@@ -7271,6 +7594,1137 @@
             "$ref": "#/components/schemas/AuditIntegrity"
           }
         }
+      },
+      "ExportStatus": {
+        "type": "string",
+        "description": "Export lifecycle. `expired` is the ordinary terminal state (default 24h lifetime);\n`failed` and `cancelled` are terminal too. A package under Legal Hold stays in\n`expired` and is released only through the guarded `released` transition, so the\nordinary \"terminal is immutable\" rule still holds for everything else.\n",
+        "enum": [
+          "requested",
+          "queued",
+          "preparing",
+          "packaging",
+          "ready",
+          "expired",
+          "failed",
+          "cancelled",
+          "held"
+        ],
+        "x-fleetops-state-machine": {
+          "machine": "ExportLifecycle",
+          "initial": "requested",
+          "terminal": [
+            "expired",
+            "failed",
+            "cancelled"
+          ],
+          "guarded": [
+            {
+              "from": "expired",
+              "to": "expired",
+              "trigger": "released",
+              "guard": "legal_hold",
+              "description": "Clearing a Legal Hold keeps the package at `expired`; the hold state is recorded\non the export, and the ZIP is then cleaned up by the durable cleanup queue.\n"
+            }
+          ],
+          "transitions": [
+            {
+              "from": "requested",
+              "to": "queued",
+              "trigger": "admitted",
+              "description": "Accepted into the bounded queue; rejected at capacity instead of dropped."
+            },
+            {
+              "from": "requested",
+              "to": "failed",
+              "trigger": "core_evidence_incomplete",
+              "description": "Missing Task/Plan/approval/audit evidence blocks export entirely."
+            },
+            {
+              "from": "requested",
+              "to": "failed",
+              "trigger": "integrity_check_failed"
+            },
+            {
+              "from": "queued",
+              "to": "preparing",
+              "trigger": "scheduling_started"
+            },
+            {
+              "from": "queued",
+              "to": "cancelled",
+              "trigger": "cancelled_before_start"
+            },
+            {
+              "from": "queued",
+              "to": "cancelled",
+              "trigger": "permission_revoked"
+            },
+            {
+              "from": "preparing",
+              "to": "packaging",
+              "trigger": "snapshot_frozen",
+              "description": "Scope and cutoff time are frozen; later data never joins this snapshot."
+            },
+            {
+              "from": "preparing",
+              "to": "failed",
+              "trigger": "snapshot_failed"
+            },
+            {
+              "from": "preparing",
+              "to": "cancelled",
+              "trigger": "cancelled_at_checkpoint"
+            },
+            {
+              "from": "packaging",
+              "to": "ready",
+              "trigger": "package_sealed"
+            },
+            {
+              "from": "packaging",
+              "to": "failed",
+              "trigger": "packaging_failed"
+            },
+            {
+              "from": "packaging",
+              "to": "cancelled",
+              "trigger": "cancelled_at_checkpoint"
+            },
+            {
+              "from": "ready",
+              "to": "expired",
+              "trigger": "lifetime_elapsed",
+              "description": "Default 24h. Blocks new downloads; active transfers get a bounded grace."
+            },
+            {
+              "from": "ready",
+              "to": "held",
+              "trigger": "legal_hold_applied",
+              "description": "Hold preserves the ZIP, Export metadata and related audit only."
+            },
+            {
+              "from": "held",
+              "to": "held",
+              "trigger": "legal_hold_reviewed",
+              "description": "90-day review reminder; the hold itself is unchanged."
+            },
+            {
+              "from": "held",
+              "to": "held",
+              "trigger": "legal_hold_released",
+              "description": "Release requires fresh MFA and a reason; the package stays available."
+            },
+            {
+              "from": "held",
+              "to": "expired",
+              "trigger": "legal_hold_released_and_lifetime_elapsed"
+            }
+          ]
+        }
+      },
+      "ExportId-2": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Immutable Export UUID, assigned once at creation and never reused or renumbered.\nRe-exporting the same scope produces a new Export ID; the earlier snapshot is never\noverwritten. Consumers must treat this identifier as the only stable reference to an\nevidence package.\n"
+      },
+      "ExportFormat": {
+        "type": "string",
+        "description": "The two delivery formats are intentionally different artefacts, not a toggle. The\nAES-256 ZIP is for a human in the Web UI; the strict-redacted ordinary ZIP is what an\nMCP Agent may receive. The ordinary ZIP is redacted but not application-encrypted at\nrest, and must never be described as encrypted.\n",
+        "enum": [
+          "aes256_zip",
+          "strict_redacted_zip"
+        ]
+      },
+      "ExportRedactionSummary": {
+        "type": "object",
+        "description": "What the export redaction pass did. Counts and rule identifiers only: no removed value\nand no secret plaintext may appear here, because a summary is metadata that is itself\nretained and exported.\n",
+        "required": [
+          "profile",
+          "rules_applied",
+          "redacted_field_count",
+          "second_pass_completed"
+        ],
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/RedactionProfile"
+          },
+          "rules_applied": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/RedactionRule"
+            }
+          },
+          "redacted_field_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "second_pass_completed": {
+            "type": "boolean",
+            "description": "True when the export-time re-scan ran. Known credentials must not enter evidence\nstorage in plaintext, and export performs a second scan before packaging.\n"
+          },
+          "unredacted_category_counts": {
+            "type": "object",
+            "description": "Count of items per sensitive category that survived redaction by design.",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "scan_failures": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Files whose scan failed. Such files are Unscanned, never silently included."
+          }
+        }
+      },
+      "ExportPackageIntegrity": {
+        "type": "object",
+        "description": "Whole-package integrity. Only a ZIP-wide SHA-256 is recorded: no per-file hashes, and no\nchecksum file inside the ZIP. The digest is also delivered as an external `.sha256`\nsidecar and shown in Web/MCP. It proves byte integrity, not signer identity.\n",
+        "required": [
+          "sha256",
+          "size_bytes",
+          "sidecar_sha256_available"
+        ],
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Hex SHA-256 of the complete ZIP file."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967296
+          },
+          "sidecar_sha256_available": {
+            "type": "boolean",
+            "description": "True when an external `.sha256` sidecar accompanies the download."
+          },
+          "range_requests_supported": {
+            "type": "boolean",
+            "default": true,
+            "description": "HTTPS delivery supports Range and If-Range for resumable transfers."
+          },
+          "integrity_verified_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "ExportLegalHold": {
+        "type": "object",
+        "description": "Legal Hold state as recorded inside the manifest. A hold preserves the ZIP, Export\nmetadata and related audit only; it does not extend source-log retention, and it does\nnot change access permissions.\n",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "held_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "held_by": {
+            "$ref": "#/components/schemas/Principal"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "next_review_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Review reminder cadence is 90 days."
+          }
+        }
+      },
+      "ExportLogWindow": {
+        "type": "object",
+        "description": "The related-log window actually used. Defaults are 15 minutes before task start, all\ntask-time logs, and 15 minutes after task end, bounded by source retention.\n",
+        "required": [
+          "before_seconds",
+          "after_seconds"
+        ],
+        "properties": {
+          "before_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400,
+            "default": 900
+          },
+          "after_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400,
+            "default": 900
+          },
+          "bounded_by_retention": {
+            "type": "boolean",
+            "default": false,
+            "description": "True when source retention, not policy, limited the window."
+          }
+        }
+      },
+      "ManifestCoreEvidence": {
+        "type": "object",
+        "description": "The mandatory core of an evidence package. Packaging must not proceed unless every\nrequired element is present and passess integrity validation.\n",
+        "required": [
+          "task_id",
+          "audit_event_ids",
+          "complete"
+        ],
+        "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "plan_id": {
+            "$ref": "#/components/schemas/PlanId"
+          },
+          "plan_fingerprint": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "approval_ids": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/ApprovalId"
+            }
+          },
+          "audit_event_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10000,
+            "description": "Security audit records that must be included and verified.",
+            "items": {
+              "$ref": "#/components/schemas/AuditEventId"
+            }
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "False blocks export; the request fails instead of producing a partial package."
+          }
+        }
+      },
+      "ExportMissingEvidence": {
+        "type": "object",
+        "description": "Explicit record of absent optional evidence. Partial optional evidence is allowed only\nwith source, reason and time, so a reader can tell \"not applicable\" from \"lost\".\n",
+        "required": [
+          "source",
+          "reason",
+          "recorded_at"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Stable source identifier, for example `agent_logs` or `user_attachments`."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "not_collected",
+              "retention_elapsed",
+              "collection_failed",
+              "excluded_by_policy",
+              "permission_denied",
+              "quarantined",
+              "unsupported_type"
+            ],
+            "description": "Stable machine reason. Never a localized sentence."
+          },
+          "recorded_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Safe English operator detail. Never contains secret values."
+          }
+        }
+      },
+      "ManifestEntryStatus": {
+        "type": "string",
+        "description": "Per-file status inside the manifest. `unscanned` is the explicit state for\npassphrase-protected archives and files whose scan could not complete; it is never\nreported as clean. `quarantined` files never enter either ZIP.\n",
+        "enum": [
+          "included",
+          "redacted",
+          "unscanned",
+          "excluded",
+          "quarantined"
+        ]
+      },
+      "ManifestFileEntry": {
+        "type": "object",
+        "description": "One file inside the package. No per-file hash is recorded: integrity is proven by the\nZIP-wide SHA-256 only, which is why this entry carries size and metadata but no digest.\n",
+        "required": [
+          "path",
+          "size_bytes",
+          "detected_type",
+          "status"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^[A-Za-z0-9_./-]+$",
+            "description": "Path relative to the ZIP root, using one of the standard directories\n(`metadata/`, `timeline/`, `commands/`, `logs/`, `resources/`, `audit/`). Absolute\npaths, `..` segments and backslashes are rejected by the packager.\n"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 52428800,
+            "description": "50 MB per-file ceiling; exceeding it excludes the file from the package."
+          },
+          "detected_type": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Type detected from magic bytes and checked against the allowlist."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ManifestEntryStatus"
+          },
+          "source_resource_id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "source_node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "source_modified_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "collected_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Control Plane collection time, which can differ from the source time."
+          },
+          "source_time": {
+            "$ref": "#/components/schemas/SourceTime"
+          },
+          "clock_sync": {
+            "$ref": "#/components/schemas/ClockSyncState"
+          },
+          "encoding": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Preserved raw encoding such as `utf-8` or `binary`. Line endings are preserved."
+          },
+          "redaction_profile": {
+            "$ref": "#/components/schemas/RedactionProfile"
+          },
+          "redacted_field_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ExportReadmeMetadata": {
+        "type": "object",
+        "description": "Metadata describing `README.txt`. The README records objective facts only: task type,\ntarget nodes, execution time, steps, final state, unfinished items, missing evidence and\nredaction profile. No speculative AI conclusions are permitted.\n",
+        "required": [
+          "contains_objective_facts_only",
+          "encoding"
+        ],
+        "properties": {
+          "contains_objective_facts_only": {
+            "type": "boolean",
+            "const": true
+          },
+          "encoding": {
+            "type": "string",
+            "const": "utf-8"
+          },
+          "newline_preserved": {
+            "type": "boolean",
+            "default": true
+          },
+          "unfinished_items": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "maxLength": 512
+            }
+          }
+        }
+      },
+      "EvidenceManifest": {
+        "type": "object",
+        "description": "`manifest.json` inside every evidence ZIP. It has its own schema version, independent\nof the API version, and an exporter version. Additive fields keep backward compatibility;\na breaking structural change increments `schema_version` major.\n",
+        "required": [
+          "schema_version",
+          "exporter_version",
+          "export_id",
+          "format",
+          "generated_at",
+          "scope",
+          "cutoff_at",
+          "core_evidence",
+          "redaction",
+          "files",
+          "package",
+          "legal_hold"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+$",
+            "description": "Manifest schema version such as `1.0`. Breaking structure bumps the major."
+          },
+          "exporter_version": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Build version of the exporter that produced this package."
+          },
+          "export_id": {
+            "$ref": "#/components/schemas/ExportId-2"
+          },
+          "format": {
+            "$ref": "#/components/schemas/ExportFormat"
+          },
+          "generated_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "scope": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "description": "Frozen evidence scope. Later data never joins this snapshot.",
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            }
+          },
+          "cutoff_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Frozen cutoff instant; evidence after it is excluded by construction."
+          },
+          "related_log_window": {
+            "$ref": "#/components/schemas/ExportLogWindow"
+          },
+          "core_evidence": {
+            "$ref": "#/components/schemas/ManifestCoreEvidence"
+          },
+          "missing_evidence": {
+            "type": "array",
+            "maxItems": 64,
+            "description": "Explicit absent optional evidence, each with source, reason and time.",
+            "items": {
+              "$ref": "#/components/schemas/ExportMissingEvidence"
+            }
+          },
+          "redaction": {
+            "$ref": "#/components/schemas/ExportRedactionSummary"
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 20000,
+            "items": {
+              "$ref": "#/components/schemas/ManifestFileEntry"
+            }
+          },
+          "package": {
+            "$ref": "#/components/schemas/ExportPackageIntegrity"
+          },
+          "legal_hold": {
+            "$ref": "#/components/schemas/ExportLegalHold"
+          },
+          "readme": {
+            "$ref": "#/components/schemas/ExportReadmeMetadata"
+          }
+        }
+      },
+      "Export": {
+        "type": "object",
+        "description": "Export metadata. Survives ZIP deletion but never retains ZIP content, an AES ZIP\npassphrase or sensitive file content, so the record can be listed and audited after\ncleanup.\n",
+        "required": [
+          "id",
+          "status",
+          "format",
+          "created_at",
+          "created_by",
+          "expires_at",
+          "scope"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ExportId-2"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExportStatus"
+          },
+          "format": {
+            "$ref": "#/components/schemas/ExportFormat"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "plan_id": {
+            "$ref": "#/components/schemas/PlanId"
+          },
+          "scope": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            }
+          },
+          "cutoff_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "redaction": {
+            "$ref": "#/components/schemas/ExportRedactionSummary"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/Principal"
+          },
+          "created_by_agent_id": {
+            "$ref": "#/components/schemas/AgentIdentityId",
+            "description": "Recorded when an Agent created the export, alongside the owning user."
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Default 24 hours after creation."
+          },
+          "ready_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "deleted_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "integrity": {
+            "$ref": "#/components/schemas/ExportPackageIntegrity"
+          },
+          "legal_hold": {
+            "$ref": "#/components/schemas/ExportLegalHold"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/EvidenceManifest",
+            "description": "Present once packaging completes. Kept in metadata after cleanup so an audit reader\ncan still see what the deleted package contained.\n"
+          },
+          "download_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_downloaded_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "policy_valid_until": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Preauthorization validity for MCP exports (30/90/180/365/custom days). Permission\ntightening applies immediately to queued, running and downloadable exports.\n"
+          }
+        }
+      },
+      "McpMethod": {
+        "type": "string",
+        "description": "Value of the `Mcp-Method` routing header: the canonical protocol method name for this\nrequest. It lets a stateless endpoint route and rate-limit without parsing the body or\nrelying on a session. Unknown methods are rejected with `unsupported_method` before any\nhandler runs.\n",
+        "maxLength": 128,
+        "pattern": "^(\\$|[a-zA-Z])[a-zA-Z0-9_]*/[a-zA-Z0-9_]+$",
+        "examples": [
+          "server/discover",
+          "tools/list",
+          "tools/call",
+          "resources/read",
+          "prompts/get",
+          "completion/complete",
+          "subscriptions/listen",
+          "tasks/get",
+          "tasks/cancel"
+        ],
+        "x-fleetops-extensible": true
+      },
+      "McpName": {
+        "type": "string",
+        "description": "Value of the `Mcp-Name` routing header: the invoked Tool, Resource or Prompt name.\nEmpty for methods that address no single named capability such as `server/discover`.\nThe server validates it against the permission-filtered capability set before dispatch,\nso a name is a routing hint and never an authorization.\n",
+        "maxLength": 256,
+        "pattern": "^[a-zA-Z0-9_.:/-]*$"
+      },
+      "McpProtocolRevision": {
+        "type": "string",
+        "description": "Pinned MCP protocol revisions. The primary profile is stateless; `2025-11-25` is a\ncompatibility adapter and must stay isolated from the stateless core. HTTP+SSE is not\nsupported and must not appear here.\n",
+        "enum": [
+          "2026-07-28",
+          "2025-11-25"
+        ],
+        "x-fleetops-primary": "2026-07-28"
+      },
+      "McpClientInfo": {
+        "type": "object",
+        "description": "Reported client identity. Informational only and never used for authorization: a client\nclaiming a name or version gains nothing, because every call is authorized from the\ncredential and the Agent's effective permissions.\n",
+        "required": [
+          "name",
+          "version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "McpClientCapabilities": {
+        "type": "object",
+        "description": "Advertised client capabilities for this request. Sampling, Roots and Logging are\ndeprecated in 2026-07-28 and must not be relied on; FleetOps does not implement Sampling\nin v1. Absent flags mean the client does not support the capability.\n",
+        "additionalProperties": false,
+        "properties": {
+          "tools": {
+            "type": "boolean",
+            "default": true
+          },
+          "resources": {
+            "type": "boolean",
+            "default": true
+          },
+          "prompts": {
+            "type": "boolean",
+            "default": true
+          },
+          "completions": {
+            "type": "boolean",
+            "default": true
+          },
+          "tasks_extension": {
+            "type": "boolean",
+            "default": false,
+            "description": "Support for the `io.modelcontextprotocol/tasks` extension."
+          },
+          "mrtr": {
+            "type": "boolean",
+            "default": false,
+            "description": "Support for multi round-trip requests (input-required results)."
+          },
+          "subscriptions": {
+            "type": "boolean",
+            "default": false,
+            "description": "Support for `subscriptions/listen` streams."
+          }
+        }
+      },
+      "McpServerDiscoverRequest": {
+        "type": "object",
+        "description": "`server/discover` replaces the removed initialize handshake. It is stateless: the client\nasks which revisions and capabilities this server supports, and nothing is remembered\nafterwards.\n",
+        "required": [
+          "client_info",
+          "client_capabilities"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "client_info": {
+            "$ref": "#/components/schemas/McpClientInfo"
+          },
+          "client_capabilities": {
+            "$ref": "#/components/schemas/McpClientCapabilities"
+          },
+          "preferred_protocol_revision": {
+            "$ref": "#/components/schemas/McpProtocolRevision"
+          }
+        }
+      },
+      "McpServerInfo": {
+        "type": "object",
+        "description": "Server identity and build version reported by discovery.",
+        "required": [
+          "name",
+          "version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "McpTasksExtensionSupport": {
+        "type": "object",
+        "description": "Tasks extension support. The 2026 extension exposes `tasks/get`, `tasks/cancel` and\n`tasks/update`; the pre-2026 `tasks/result` and `tasks/list` methods are not part of it.\nFleetOps Task IDs and states remain the source of truth behind the extension.\n",
+        "required": [
+          "supported",
+          "methods"
+        ],
+        "properties": {
+          "supported": {
+            "type": "boolean"
+          },
+          "extension_id": {
+            "type": "string",
+            "const": "io.modelcontextprotocol/tasks"
+          },
+          "methods": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "enum": [
+                "tasks/get",
+                "tasks/cancel",
+                "tasks/update"
+              ]
+            }
+          },
+          "fallback_tools": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "Custom tools exposed over the same task engine when a client lacks the extension, so\nprogress and cancellation stay available.\n",
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        }
+      },
+      "McpServerCapabilities": {
+        "type": "object",
+        "description": "Server capability advertisement. Every read and call is still filtered and authorized per\nAgent; the advertisement never widens access.\n",
+        "additionalProperties": false,
+        "properties": {
+          "tools": {
+            "type": "boolean",
+            "default": true
+          },
+          "resources": {
+            "type": "boolean",
+            "default": true
+          },
+          "resource_templates": {
+            "type": "boolean",
+            "default": true
+          },
+          "prompts": {
+            "type": "boolean",
+            "default": true
+          },
+          "completions": {
+            "type": "boolean",
+            "default": true
+          },
+          "tasks_extension": {
+            "$ref": "#/components/schemas/McpTasksExtensionSupport"
+          },
+          "mrtr": {
+            "type": "boolean",
+            "default": true,
+            "description": "Input-required results; the client retries with input responses."
+          }
+        }
+      },
+      "McpTransport": {
+        "type": "string",
+        "description": "Supported transports. HTTP+SSE is intentionally absent: the deprecated transport must not\nbe reintroduced through configuration, a feature flag or a compatibility shim.\n",
+        "enum": [
+          "streamable_http"
+        ],
+        "x-fleetops-excluded-transports": [
+          "http_sse"
+        ]
+      },
+      "McpRateLimitHint": {
+        "type": "object",
+        "description": "Rate limit shape: global plus per Agent, read and write separated, with burst support and\nRetry-After. Owner/Admin bypass ordinary quotas but never system overload protection.\n",
+        "properties": {
+          "read_limit_per_minute": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "write_limit_per_minute": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "burst": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retry_after_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Present when the caller is currently limited."
+          }
+        }
+      },
+      "McpRequestRejectionCode": {
+        "type": "string",
+        "description": "Stable MCP-level rejection codes for request metadata problems. They mirror the REST\n`ErrorCode` vocabulary so one client error table covers both interfaces.\n",
+        "enum": [
+          "mcp_method_missing",
+          "mcp_method_unsupported",
+          "mcp_name_invalid",
+          "version_unsupported",
+          "origin_rejected",
+          "lease_limit_exceeded",
+          "lease_expired"
+        ],
+        "x-fleetops-extensible": true
+      },
+      "McpRequestMetadata": {
+        "type": "object",
+        "description": "Per-request protocol metadata. Every MCP request is independent: there is no session\nidentifier to carry state, so version, method and name travel with each request and the\nserver re-authenticates and re-authorizes every call.\n",
+        "required": [
+          "protocol_revision",
+          "method",
+          "rejection_codes"
+        ],
+        "properties": {
+          "protocol_revision": {
+            "$ref": "#/components/schemas/McpProtocolRevision"
+          },
+          "method": {
+            "$ref": "#/components/schemas/McpMethod"
+          },
+          "name": {
+            "$ref": "#/components/schemas/McpName"
+          },
+          "rejection_codes": {
+            "type": "array",
+            "maxItems": 16,
+            "description": "Stable codes this request may be rejected with when its metadata is malformed. A\nclient can pre-validate against them instead of parsing prose.\n",
+            "items": {
+              "$ref": "#/components/schemas/McpRequestRejectionCode"
+            }
+          },
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId",
+            "description": "Client-chosen request identifier scoped to this request only. A broken stream is not\nresumable by event ID; the client reissues the request with a new ID and relies on\napplication-level idempotency or a Task ID.\n"
+          },
+          "client_info": {
+            "$ref": "#/components/schemas/McpClientInfo"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/McpClientCapabilities"
+          },
+          "subscription_lease_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Present only on requests belonging to a `subscriptions/listen` stream. It identifies\nan application lease, not a protocol session.\n"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/TaskId",
+            "description": "Set when this request refers to durable work tracked by the Task Engine."
+          }
+        }
+      },
+      "McpServerDiscoverResult": {
+        "type": "object",
+        "description": "Discovery result. `session_id` is deliberately absent: there is no protocol session to\nestablish. Negotiation is per request, and the client simply uses the negotiated revision\nin subsequent independent requests.\n",
+        "required": [
+          "protocol_revision",
+          "supported_revisions",
+          "server_info",
+          "capabilities",
+          "transports",
+          "subscription_leases_supported",
+          "request_metadata"
+        ],
+        "properties": {
+          "protocol_revision": {
+            "$ref": "#/components/schemas/McpProtocolRevision",
+            "description": "The revision this response was produced for."
+          },
+          "supported_revisions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/McpProtocolRevision"
+            }
+          },
+          "server_info": {
+            "$ref": "#/components/schemas/McpServerInfo"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/McpServerCapabilities"
+          },
+          "transports": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/McpTransport"
+            }
+          },
+          "subscription_leases_supported": {
+            "type": "boolean",
+            "const": true,
+            "description": "FleetOps provides long-lived change notifications through application subscriptions.\nThis flag says so without implying a protocol session exists.\n"
+          },
+          "rate_limit": {
+            "$ref": "#/components/schemas/McpRateLimitHint"
+          },
+          "request_metadata": {
+            "$ref": "#/components/schemas/McpRequestMetadata"
+          }
+        }
+      },
+      "SubscriptionLeaseStatus": {
+        "type": "string",
+        "description": "Application-level subscription lease lifecycle. A lease is not a protocol session: it\nbounds one listen stream and is expired by the application, so a dead stream is cleaned\nup without any protocol-level session teardown.\n",
+        "enum": [
+          "active",
+          "idle_expired",
+          "expired",
+          "revoked"
+        ],
+        "x-fleetops-state-machine": {
+          "machine": "SubscriptionLeaseLifecycle",
+          "initial": "active",
+          "terminal": [
+            "idle_expired",
+            "expired",
+            "revoked"
+          ],
+          "transitions": [
+            {
+              "from": "active",
+              "to": "idle_expired",
+              "trigger": "idle_timeout",
+              "description": "Default idle timeout is 30 minutes without a keep-alive or event."
+            },
+            {
+              "from": "active",
+              "to": "expired",
+              "trigger": "max_lifetime_reached"
+            },
+            {
+              "from": "active",
+              "to": "revoked",
+              "trigger": "permission_revoked",
+              "description": "Permission reduction removes the lease immediately, like any other access."
+            },
+            {
+              "from": "active",
+              "to": "revoked",
+              "trigger": "agent_revoked"
+            },
+            {
+              "from": "active",
+              "to": "revoked",
+              "trigger": "token_revoked"
+            }
+          ]
+        }
+      },
+      "SubscriptionTarget": {
+        "type": "object",
+        "description": "One subscribed resource or resource class within a listen stream.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "resource",
+              "node",
+              "task",
+              "event"
+            ],
+            "description": "What is being observed. `event` covers critical event notifications."
+          },
+          "resource_id": {
+            "$ref": "#/components/schemas/ResourceId"
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "task_id": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "freshness_mode": {
+            "type": "string",
+            "enum": [
+              "cache",
+              "prefer_live",
+              "require_live"
+            ],
+            "default": "cache",
+            "description": "Default is cache. `require_live` bypasses a completed cache but may join an in-flight\nidentical query, so coalescing never weakens authorization filtering.\n"
+          }
+        }
+      },
+      "SubscriptionLease": {
+        "type": "object",
+        "description": "One application subscription lease for a `subscriptions/listen` stream.\n\nHow this coexists with \"no protocol-level session\":\n\n- The transport keeps no session. There is no `Mcp-Session-Id`, no handshake state and no\n  server-side protocol conversation to resume.\n- The lease is ordinary application state, owned by FleetOps and enforced like a rate\n  limit: it bounds concurrency, idle time and maximum lifetime per Agent.\n- On reconnect the client opens a new listen stream and re-subscribes. The server does not\n  replay missed ordinary Resource updates; only critical events remain durable in the\n  separate event and audit systems.\n- Revoking the lease changes nothing about authentication: the next request is\n  re-authenticated and re-authorized regardless.\n",
+        "required": [
+          "id",
+          "agent_id",
+          "status",
+          "opened_at",
+          "idle_timeout_seconds",
+          "max_lifetime_seconds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Application lease identity. Not a protocol session identifier."
+          },
+          "agent_id": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          },
+          "owning_user_id": {
+            "$ref": "#/components/schemas/UserId",
+            "description": "The Agent's owning user, whose permission ceiling applies to the stream."
+          },
+          "status": {
+            "$ref": "#/components/schemas/SubscriptionLeaseStatus"
+          },
+          "opened_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "last_activity_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "idle_timeout_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 3600,
+            "default": 1800
+          },
+          "max_lifetime_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 86400
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "closed_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "subscriptions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "description": "Resources this stream observes. Every update is filtered per Agent at emission time,\nso a subscription never widens visibility.\n",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionTarget"
+            }
+          },
+          "coalescing": {
+            "type": "string",
+            "enum": [
+              "latest_state"
+            ],
+            "description": "Ordinary Resource changes are coalesced to the latest state rather than replayed as a\nsequence of deltas.\n"
+          },
+          "missed_updates_on_reconnect": {
+            "type": "string",
+            "enum": [
+              "not_replayed"
+            ],
+            "description": "Explicit: the server does not promise replay for missed ordinary updates. Clients\nre-read current state and rely on critical events for anything that must not be lost.\n"
+          }
+        }
       }
     },
     "parameters": {
@@ -7348,6 +8802,33 @@
         "description": "Exclusive upper time bound.",
         "schema": {
           "$ref": "#/components/schemas/Timestamp"
+        }
+      },
+      "McpMethodHeader": {
+        "name": "Mcp-Method",
+        "in": "header",
+        "required": true,
+        "description": "Canonical protocol method name for this request. Because the 2026-07-28 profile is\nstateless, this header is the only routing context available before the body is parsed.\nIt is validated against the declared method set and never treated as authorization.\n",
+        "schema": {
+          "$ref": "#/components/schemas/McpMethod"
+        }
+      },
+      "McpNameHeader": {
+        "name": "Mcp-Name",
+        "in": "header",
+        "required": false,
+        "description": "Invoked Tool, Resource or Prompt name. Omitted for methods that address no single named\ncapability such as `server/discover`. The server checks it against the caller's\npermission-filtered capability set before dispatch.\n",
+        "schema": {
+          "$ref": "#/components/schemas/McpName"
+        }
+      },
+      "McpProtocolVersionHeader": {
+        "name": "MCP-Protocol-Version",
+        "in": "header",
+        "required": true,
+        "description": "Selects the stateless 2026-07-28 core or the isolated 2025-11-25 compatibility adapter.\nAn unsupported value fails with `version_unsupported`. There is no session to resume, so\nthe version travels with every request.\n",
+        "schema": {
+          "$ref": "#/components/schemas/McpProtocolRevision"
         }
       }
     },

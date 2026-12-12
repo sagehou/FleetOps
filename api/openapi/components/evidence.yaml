@@ -1,0 +1,492 @@
+# Evidence export contract: immutable Export ID, lifecycle, Manifest and Legal Hold.
+#
+# Issue #3 owns these shapes; #44–#49 implement snapshot, redaction, packaging, lifecycle and
+# hold. This file defines contracts only: no packaging logic, no ZIP writer, no hashing code.
+#
+# Normative source: docs/EVIDENCE-EXPORT.md and ADR-0009. Two rules shape everything here:
+#
+#   1. An Export ID is immutable and never reused. A re-export is a new Export, never an
+#      overwrite, so a manifest reference stays meaningful years later.
+#   2. Core evidence must be complete and integrity-valid or the export is blocked. Optional
+#      evidence may be partial only with explicit missing-source/reason/time metadata.
+
+schemas:
+  ExportId:
+    type: string
+    format: uuid
+    description: |
+      Immutable Export UUID, assigned once at creation and never reused or renumbered.
+      Re-exporting the same scope produces a new Export ID; the earlier snapshot is never
+      overwritten. Consumers must treat this identifier as the only stable reference to an
+      evidence package.
+
+  ExportFormat:
+    type: string
+    description: |
+      The two delivery formats are intentionally different artefacts, not a toggle. The
+      AES-256 ZIP is for a human in the Web UI; the strict-redacted ordinary ZIP is what an
+      MCP Agent may receive. The ordinary ZIP is redacted but not application-encrypted at
+      rest, and must never be described as encrypted.
+    enum: [aes256_zip, strict_redacted_zip]
+
+  ExportStatus:
+    type: string
+    description: |
+      Export lifecycle. `expired` is the ordinary terminal state (default 24h lifetime);
+      `failed` and `cancelled` are terminal too. A package under Legal Hold stays in
+      `expired` and is released only through the guarded `released` transition, so the
+      ordinary "terminal is immutable" rule still holds for everything else.
+    enum:
+      - requested
+      - queued
+      - preparing
+      - packaging
+      - ready
+      - expired
+      - failed
+      - cancelled
+      - held
+    x-fleetops-state-machine:
+      machine: ExportLifecycle
+      initial: requested
+      terminal: [expired, failed, cancelled]
+      guarded:
+        - from: expired
+          to: expired
+          trigger: released
+          guard: legal_hold
+          description: |
+            Clearing a Legal Hold keeps the package at `expired`; the hold state is recorded
+            on the export, and the ZIP is then cleaned up by the durable cleanup queue.
+      transitions:
+        - from: requested
+          to: queued
+          trigger: admitted
+          description: Accepted into the bounded queue; rejected at capacity instead of dropped.
+        - from: requested
+          to: failed
+          trigger: core_evidence_incomplete
+          description: Missing Task/Plan/approval/audit evidence blocks export entirely.
+        - from: requested
+          to: failed
+          trigger: integrity_check_failed
+        - from: queued
+          to: preparing
+          trigger: scheduling_started
+        - from: queued
+          to: cancelled
+          trigger: cancelled_before_start
+        - from: queued
+          to: cancelled
+          trigger: permission_revoked
+        - from: preparing
+          to: packaging
+          trigger: snapshot_frozen
+          description: Scope and cutoff time are frozen; later data never joins this snapshot.
+        - from: preparing
+          to: failed
+          trigger: snapshot_failed
+        - from: preparing
+          to: cancelled
+          trigger: cancelled_at_checkpoint
+        - from: packaging
+          to: ready
+          trigger: package_sealed
+        - from: packaging
+          to: failed
+          trigger: packaging_failed
+        - from: packaging
+          to: cancelled
+          trigger: cancelled_at_checkpoint
+        - from: ready
+          to: expired
+          trigger: lifetime_elapsed
+          description: Default 24h. Blocks new downloads; active transfers get a bounded grace.
+        - from: ready
+          to: held
+          trigger: legal_hold_applied
+          description: Hold preserves the ZIP, Export metadata and related audit only.
+        - from: held
+          to: held
+          trigger: legal_hold_reviewed
+          description: 90-day review reminder; the hold itself is unchanged.
+        - from: held
+          to: held
+          trigger: legal_hold_released
+          description: Release requires fresh MFA and a reason; the package stays available.
+        - from: held
+          to: expired
+          trigger: legal_hold_released_and_lifetime_elapsed
+
+  ExportRedactionSummary:
+    type: object
+    description: |
+      What the export redaction pass did. Counts and rule identifiers only: no removed value
+      and no secret plaintext may appear here, because a summary is metadata that is itself
+      retained and exported.
+    required: [profile, rules_applied, redacted_field_count, second_pass_completed]
+    properties:
+      profile:
+        $ref: './common.yaml#/schemas/RedactionProfile'
+      rules_applied:
+        type: array
+        maxItems: 32
+        items:
+          $ref: './operations.yaml#/schemas/RedactionRule'
+      redacted_field_count:
+        type: integer
+        minimum: 0
+      second_pass_completed:
+        type: boolean
+        description: |
+          True when the export-time re-scan ran. Known credentials must not enter evidence
+          storage in plaintext, and export performs a second scan before packaging.
+      unredacted_category_counts:
+        type: object
+        description: Count of items per sensitive category that survived redaction by design.
+        additionalProperties:
+          type: integer
+          minimum: 0
+      scan_failures:
+        type: integer
+        minimum: 0
+        description: Files whose scan failed. Such files are Unscanned, never silently included.
+
+  ExportMissingEvidence:
+    type: object
+    description: |
+      Explicit record of absent optional evidence. Partial optional evidence is allowed only
+      with source, reason and time, so a reader can tell "not applicable" from "lost".
+    required: [source, reason, recorded_at]
+    properties:
+      source:
+        type: string
+        maxLength: 128
+        description: Stable source identifier, for example `agent_logs` or `user_attachments`.
+      reason:
+        type: string
+        enum:
+          - not_collected
+          - retention_elapsed
+          - collection_failed
+          - excluded_by_policy
+          - permission_denied
+          - quarantined
+          - unsupported_type
+        description: Stable machine reason. Never a localized sentence.
+      recorded_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      detail:
+        type: string
+        maxLength: 512
+        description: Safe English operator detail. Never contains secret values.
+
+  ManifestEntryStatus:
+    type: string
+    description: |
+      Per-file status inside the manifest. `unscanned` is the explicit state for
+      passphrase-protected archives and files whose scan could not complete; it is never
+      reported as clean. `quarantined` files never enter either ZIP.
+    enum: [included, redacted, unscanned, excluded, quarantined]
+
+  ManifestFileEntry:
+    type: object
+    description: |
+      One file inside the package. No per-file hash is recorded: integrity is proven by the
+      ZIP-wide SHA-256 only, which is why this entry carries size and metadata but no digest.
+    required: [path, size_bytes, detected_type, status]
+    properties:
+      path:
+        type: string
+        maxLength: 512
+        pattern: '^[A-Za-z0-9_./-]+$'
+        description: |
+          Path relative to the ZIP root, using one of the standard directories
+          (`metadata/`, `timeline/`, `commands/`, `logs/`, `resources/`, `audit/`). Absolute
+          paths, `..` segments and backslashes are rejected by the packager.
+      size_bytes:
+        type: integer
+        minimum: 0
+        maximum: 52428800
+        description: 50 MB per-file ceiling; exceeding it excludes the file from the package.
+      detected_type:
+        type: string
+        maxLength: 128
+        description: Type detected from magic bytes and checked against the allowlist.
+      status:
+        $ref: '#/schemas/ManifestEntryStatus'
+      source_resource_id:
+        $ref: './common.yaml#/schemas/ResourceId'
+      source_node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      source_modified_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      collected_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+        description: Control Plane collection time, which can differ from the source time.
+      source_time:
+        $ref: './common.yaml#/schemas/SourceTime'
+      clock_sync:
+        $ref: './inventory.yaml#/schemas/ClockSyncState'
+      encoding:
+        type: string
+        maxLength: 32
+        description: Preserved raw encoding such as `utf-8` or `binary`. Line endings are preserved.
+      redaction_profile:
+        $ref: './common.yaml#/schemas/RedactionProfile'
+      redacted_field_count:
+        type: integer
+        minimum: 0
+
+  ManifestCoreEvidence:
+    type: object
+    description: |
+      The mandatory core of an evidence package. Packaging must not proceed unless every
+      required element is present and passess integrity validation.
+    required: [task_id, audit_event_ids, complete]
+    properties:
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      plan_id:
+        $ref: './common.yaml#/schemas/PlanId'
+      plan_fingerprint:
+        type: string
+        maxLength: 128
+      approval_ids:
+        type: array
+        maxItems: 64
+        items:
+          $ref: './common.yaml#/schemas/ApprovalId'
+      audit_event_ids:
+        type: array
+        minItems: 1
+        maxItems: 10000
+        description: Security audit records that must be included and verified.
+        items:
+          $ref: './common.yaml#/schemas/AuditEventId'
+      complete:
+        type: boolean
+        description: False blocks export; the request fails instead of producing a partial package.
+
+  EvidenceManifest:
+    type: object
+    description: |
+      `manifest.json` inside every evidence ZIP. It has its own schema version, independent
+      of the API version, and an exporter version. Additive fields keep backward compatibility;
+      a breaking structural change increments `schema_version` major.
+    required:
+      - schema_version
+      - exporter_version
+      - export_id
+      - format
+      - generated_at
+      - scope
+      - cutoff_at
+      - core_evidence
+      - redaction
+      - files
+      - package
+      - legal_hold
+    properties:
+      schema_version:
+        type: string
+        pattern: '^\d+\.\d+$'
+        description: Manifest schema version such as `1.0`. Breaking structure bumps the major.
+      exporter_version:
+        type: string
+        maxLength: 64
+        description: Build version of the exporter that produced this package.
+      export_id:
+        $ref: '#/schemas/ExportId'
+      format:
+        $ref: '#/schemas/ExportFormat'
+      generated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      scope:
+        type: array
+        minItems: 1
+        maxItems: 500
+        description: Frozen evidence scope. Later data never joins this snapshot.
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      cutoff_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+        description: Frozen cutoff instant; evidence after it is excluded by construction.
+      related_log_window:
+        $ref: '#/schemas/ExportLogWindow'
+      core_evidence:
+        $ref: '#/schemas/ManifestCoreEvidence'
+      missing_evidence:
+        type: array
+        maxItems: 64
+        description: Explicit absent optional evidence, each with source, reason and time.
+        items:
+          $ref: '#/schemas/ExportMissingEvidence'
+      redaction:
+        $ref: '#/schemas/ExportRedactionSummary'
+      files:
+        type: array
+        maxItems: 20000
+        items:
+          $ref: '#/schemas/ManifestFileEntry'
+      package:
+        $ref: '#/schemas/ExportPackageIntegrity'
+      legal_hold:
+        $ref: '#/schemas/ExportLegalHold'
+      readme:
+        $ref: '#/schemas/ExportReadmeMetadata'
+
+  ExportLogWindow:
+    type: object
+    description: |
+      The related-log window actually used. Defaults are 15 minutes before task start, all
+      task-time logs, and 15 minutes after task end, bounded by source retention.
+    required: [before_seconds, after_seconds]
+    properties:
+      before_seconds:
+        type: integer
+        minimum: 0
+        maximum: 86400
+        default: 900
+      after_seconds:
+        type: integer
+        minimum: 0
+        maximum: 86400
+        default: 900
+      bounded_by_retention:
+        type: boolean
+        default: false
+        description: True when source retention, not policy, limited the window.
+
+  ExportPackageIntegrity:
+    type: object
+    description: |
+      Whole-package integrity. Only a ZIP-wide SHA-256 is recorded: no per-file hashes, and no
+      checksum file inside the ZIP. The digest is also delivered as an external `.sha256`
+      sidecar and shown in Web/MCP. It proves byte integrity, not signer identity.
+    required: [sha256, size_bytes, sidecar_sha256_available]
+    properties:
+      sha256:
+        type: string
+        pattern: '^[a-f0-9]{64}$'
+        description: Hex SHA-256 of the complete ZIP file.
+      size_bytes:
+        type: integer
+        minimum: 1
+        maximum: 4294967296
+      sidecar_sha256_available:
+        type: boolean
+        description: True when an external `.sha256` sidecar accompanies the download.
+      range_requests_supported:
+        type: boolean
+        default: true
+        description: HTTPS delivery supports Range and If-Range for resumable transfers.
+      integrity_verified_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  ExportLegalHold:
+    type: object
+    description: |
+      Legal Hold state as recorded inside the manifest. A hold preserves the ZIP, Export
+      metadata and related audit only; it does not extend source-log retention, and it does
+      not change access permissions.
+    required: [active]
+    properties:
+      active:
+        type: boolean
+      held_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      held_by:
+        $ref: './common.yaml#/schemas/Principal'
+      reason:
+        type: string
+        maxLength: 1024
+      next_review_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+        description: Review reminder cadence is 90 days.
+
+  ExportReadmeMetadata:
+    type: object
+    description: |
+      Metadata describing `README.txt`. The README records objective facts only: task type,
+      target nodes, execution time, steps, final state, unfinished items, missing evidence and
+      redaction profile. No speculative AI conclusions are permitted.
+    required: [contains_objective_facts_only, encoding]
+    properties:
+      contains_objective_facts_only:
+        type: boolean
+        const: true
+      encoding:
+        type: string
+        const: utf-8
+      newline_preserved:
+        type: boolean
+        default: true
+      unfinished_items:
+        type: array
+        maxItems: 64
+        items:
+          type: string
+          maxLength: 512
+
+  Export:
+    type: object
+    description: |
+      Export metadata. Survives ZIP deletion but never retains ZIP content, an AES ZIP
+      passphrase or sensitive file content, so the record can be listed and audited after
+      cleanup.
+    required: [id, status, format, created_at, created_by, expires_at, scope]
+    properties:
+      id:
+        $ref: '#/schemas/ExportId'
+      status:
+        $ref: '#/schemas/ExportStatus'
+      format:
+        $ref: '#/schemas/ExportFormat'
+      task_id:
+        $ref: './common.yaml#/schemas/TaskId'
+      plan_id:
+        $ref: './common.yaml#/schemas/PlanId'
+      scope:
+        type: array
+        minItems: 1
+        maxItems: 500
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      cutoff_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      redaction:
+        $ref: '#/schemas/ExportRedactionSummary'
+      created_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      created_by:
+        $ref: './common.yaml#/schemas/Principal'
+      created_by_agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+        description: Recorded when an Agent created the export, alongside the owning user.
+      expires_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+        description: Default 24 hours after creation.
+      ready_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      deleted_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      integrity:
+        $ref: '#/schemas/ExportPackageIntegrity'
+      legal_hold:
+        $ref: '#/schemas/ExportLegalHold'
+      manifest:
+        $ref: '#/schemas/EvidenceManifest'
+        description: |
+          Present once packaging completes. Kept in metadata after cleanup so an audit reader
+          can still see what the deleted package contained.
+      download_count:
+        type: integer
+        minimum: 0
+      last_downloaded_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      policy_valid_until:
+        $ref: './common.yaml#/schemas/Timestamp'
+        description: |
+          Preauthorization validity for MCP exports (30/90/180/365/custom days). Permission
+          tightening applies immediately to queued, running and downloadable exports.

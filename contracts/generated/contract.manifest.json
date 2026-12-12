@@ -174,6 +174,33 @@
       "extensible": true
     },
     {
+      "schema": "ExportFormat",
+      "go_type": "ExportFormat",
+      "ts_type": "ExportFormat",
+      "values": [
+        "aes256_zip",
+        "strict_redacted_zip"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "ExportStatus",
+      "go_type": "ExportStatus",
+      "ts_type": "ExportStatus",
+      "values": [
+        "requested",
+        "queued",
+        "preparing",
+        "packaging",
+        "ready",
+        "expired",
+        "failed",
+        "cancelled",
+        "held"
+      ],
+      "extensible": false
+    },
+    {
       "schema": "HealthState",
       "go_type": "HealthState",
       "ts_type": "HealthState",
@@ -192,6 +219,53 @@
         "active",
         "unverified",
         "stale"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "ManifestEntryStatus",
+      "go_type": "ManifestEntryStatus",
+      "ts_type": "ManifestEntryStatus",
+      "values": [
+        "included",
+        "redacted",
+        "unscanned",
+        "excluded",
+        "quarantined"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "McpProtocolRevision",
+      "go_type": "MCPProtocolRevision",
+      "ts_type": "McpProtocolRevision",
+      "values": [
+        "2026-07-28",
+        "2025-11-25"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "McpRequestRejectionCode",
+      "go_type": "MCPRequestRejectionCode",
+      "ts_type": "McpRequestRejectionCode",
+      "values": [
+        "mcp_method_missing",
+        "mcp_method_unsupported",
+        "mcp_name_invalid",
+        "version_unsupported",
+        "origin_rejected",
+        "lease_limit_exceeded",
+        "lease_expired"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "McpTransport",
+      "go_type": "MCPTransport",
+      "ts_type": "McpTransport",
+      "values": [
+        "streamable_http"
       ],
       "extensible": false
     },
@@ -472,6 +546,18 @@
       "extensible": false
     },
     {
+      "schema": "SubscriptionLeaseStatus",
+      "go_type": "SubscriptionLeaseStatus",
+      "ts_type": "SubscriptionLeaseStatus",
+      "values": [
+        "active",
+        "idle_expired",
+        "expired",
+        "revoked"
+      ],
+      "extensible": false
+    },
+    {
       "schema": "TaskStatus",
       "go_type": "TaskStatus",
       "ts_type": "TaskStatus",
@@ -545,6 +631,7 @@
         "ceiling_restored",
         "revoked"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "granted",
@@ -597,6 +684,7 @@
         "rotation_completed",
         "rotation_due"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "pending_enrollment",
@@ -685,6 +773,7 @@
         "permission_revoked",
         "rejected"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "pending",
@@ -746,6 +835,7 @@
         "revoked",
         "ttl_elapsed"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "issued",
@@ -768,6 +858,161 @@
       ]
     },
     {
+      "schema": "ExportStatus",
+      "machine": "ExportLifecycle",
+      "go_type": "ExportStatus",
+      "initial": "requested",
+      "terminal": [
+        "expired",
+        "failed",
+        "cancelled"
+      ],
+      "unknown_states": [],
+      "states": [
+        "requested",
+        "queued",
+        "preparing",
+        "packaging",
+        "ready",
+        "expired",
+        "failed",
+        "cancelled",
+        "held"
+      ],
+      "triggers": [
+        "admitted",
+        "cancelled_at_checkpoint",
+        "cancelled_before_start",
+        "core_evidence_incomplete",
+        "integrity_check_failed",
+        "legal_hold_applied",
+        "legal_hold_released",
+        "legal_hold_released_and_lifetime_elapsed",
+        "legal_hold_reviewed",
+        "lifetime_elapsed",
+        "package_sealed",
+        "packaging_failed",
+        "permission_revoked",
+        "released",
+        "scheduling_started",
+        "snapshot_failed",
+        "snapshot_frozen"
+      ],
+      "guarded": [
+        {
+          "from": "expired",
+          "to": "expired",
+          "trigger": "released",
+          "guard": "legal_hold",
+          "description": "Clearing a Legal Hold keeps the package at `expired`; the hold state is recorded\non the export, and the ZIP is then cleaned up by the durable cleanup queue.\n"
+        }
+      ],
+      "transitions": [
+        {
+          "from": "requested",
+          "to": "queued",
+          "trigger": "admitted",
+          "description": "Accepted into the bounded queue; rejected at capacity instead of dropped."
+        },
+        {
+          "from": "requested",
+          "to": "failed",
+          "trigger": "core_evidence_incomplete",
+          "description": "Missing Task/Plan/approval/audit evidence blocks export entirely."
+        },
+        {
+          "from": "requested",
+          "to": "failed",
+          "trigger": "integrity_check_failed",
+          "description": ""
+        },
+        {
+          "from": "queued",
+          "to": "preparing",
+          "trigger": "scheduling_started",
+          "description": ""
+        },
+        {
+          "from": "queued",
+          "to": "cancelled",
+          "trigger": "cancelled_before_start",
+          "description": ""
+        },
+        {
+          "from": "queued",
+          "to": "cancelled",
+          "trigger": "permission_revoked",
+          "description": ""
+        },
+        {
+          "from": "preparing",
+          "to": "packaging",
+          "trigger": "snapshot_frozen",
+          "description": "Scope and cutoff time are frozen; later data never joins this snapshot."
+        },
+        {
+          "from": "preparing",
+          "to": "failed",
+          "trigger": "snapshot_failed",
+          "description": ""
+        },
+        {
+          "from": "preparing",
+          "to": "cancelled",
+          "trigger": "cancelled_at_checkpoint",
+          "description": ""
+        },
+        {
+          "from": "packaging",
+          "to": "ready",
+          "trigger": "package_sealed",
+          "description": ""
+        },
+        {
+          "from": "packaging",
+          "to": "failed",
+          "trigger": "packaging_failed",
+          "description": ""
+        },
+        {
+          "from": "packaging",
+          "to": "cancelled",
+          "trigger": "cancelled_at_checkpoint",
+          "description": ""
+        },
+        {
+          "from": "ready",
+          "to": "expired",
+          "trigger": "lifetime_elapsed",
+          "description": "Default 24h. Blocks new downloads; active transfers get a bounded grace."
+        },
+        {
+          "from": "ready",
+          "to": "held",
+          "trigger": "legal_hold_applied",
+          "description": "Hold preserves the ZIP, Export metadata and related audit only."
+        },
+        {
+          "from": "held",
+          "to": "held",
+          "trigger": "legal_hold_reviewed",
+          "description": "90-day review reminder; the hold itself is unchanged."
+        },
+        {
+          "from": "held",
+          "to": "held",
+          "trigger": "legal_hold_released",
+          "description": "Release requires fresh MFA and a reason; the package stays available."
+        },
+        {
+          "from": "held",
+          "to": "expired",
+          "trigger": "legal_hold_released_and_lifetime_elapsed",
+          "description": ""
+        }
+      ]
+    },
+    {
       "schema": "HealthState",
       "machine": "HealthLifecycle",
       "go_type": "HealthState",
@@ -785,6 +1030,7 @@
         "partial_dependency_failure",
         "partial_recovery"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "ok",
@@ -839,6 +1085,7 @@
         "archived",
         "restored"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "active",
@@ -883,6 +1130,7 @@
         "registration_cancelled",
         "retired"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "pending",
@@ -1019,6 +1267,7 @@
         "permission_revoked",
         "task_terminal"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "proposed",
@@ -1106,6 +1355,7 @@
         "removed",
         "repeated_miss"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "unverified",
@@ -1190,6 +1440,7 @@
         "step_outcome_uncertain",
         "step_started"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "pending",
@@ -1237,6 +1488,64 @@
           "from": "unknown",
           "to": "failed",
           "trigger": "reconciled_absent",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "SubscriptionLeaseStatus",
+      "machine": "SubscriptionLeaseLifecycle",
+      "go_type": "SubscriptionLeaseStatus",
+      "initial": "active",
+      "terminal": [
+        "idle_expired",
+        "expired",
+        "revoked"
+      ],
+      "unknown_states": [],
+      "states": [
+        "active",
+        "idle_expired",
+        "expired",
+        "revoked"
+      ],
+      "triggers": [
+        "agent_revoked",
+        "idle_timeout",
+        "max_lifetime_reached",
+        "permission_revoked",
+        "token_revoked"
+      ],
+      "guarded": [],
+      "transitions": [
+        {
+          "from": "active",
+          "to": "idle_expired",
+          "trigger": "idle_timeout",
+          "description": "Default idle timeout is 30 minutes without a keep-alive or event."
+        },
+        {
+          "from": "active",
+          "to": "expired",
+          "trigger": "max_lifetime_reached",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "revoked",
+          "trigger": "permission_revoked",
+          "description": "Permission reduction removes the lease immediately, like any other access."
+        },
+        {
+          "from": "active",
+          "to": "revoked",
+          "trigger": "agent_revoked",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "revoked",
+          "trigger": "token_revoked",
           "description": ""
         }
       ]
@@ -1296,6 +1605,7 @@
         "stopped_at_checkpoint_with_partial_application",
         "ttl_elapsed"
       ],
+      "guarded": [],
       "transitions": [
         {
           "from": "queued",
@@ -1621,6 +1931,21 @@
       ]
     },
     {
+      "operation_id": "discoverMcpServer",
+      "method": "POST",
+      "path": "/api/v1/mcp/discover",
+      "tag": "mcp",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
       "operation_id": "getAgent",
       "method": "GET",
       "path": "/api/v1/agents/{agentId}",
@@ -1675,6 +2000,19 @@
       "method": "GET",
       "path": "/api/v1/nodes/{nodeId}/collection-policy",
       "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getExport",
+      "method": "GET",
+      "path": "/api/v1/exports/{exportId}",
+      "tag": "evidence",
       "deprecated": false,
       "problem_statuses": [
         "401",
@@ -1843,6 +2181,19 @@
       ]
     },
     {
+      "operation_id": "listExports",
+      "method": "GET",
+      "path": "/api/v1/exports",
+      "tag": "evidence",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listNodeGroups",
       "method": "GET",
       "path": "/api/v1/node-groups",
@@ -1866,6 +2217,19 @@
         "403",
         "422",
         "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listSubscriptionLeases",
+      "method": "GET",
+      "path": "/api/v1/mcp/subscription-leases",
+      "tag": "mcp",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
         "500"
       ]
     },

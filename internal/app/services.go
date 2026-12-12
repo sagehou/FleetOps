@@ -390,6 +390,75 @@ type AuditFilter struct {
 	To      *domain.Timestamp
 }
 
+// EvidenceService owns export metadata, manifests and Legal Hold.
+//
+// Packaging, redaction, ZIP writing and storage belong to #44–#49. This interface fixes the
+// shape those Issues implement so REST, MCP and CLI adapters cannot invent parallel export
+// lifecycles or describe the two ZIP formats differently.
+type EvidenceService interface {
+	ListExports(ctx context.Context, actor Actor, filter ExportFilter, page PageRequest) (ListResult[domain.Export], error)
+	GetExport(ctx context.Context, actor Actor, id domain.ExportID) (domain.Export, error)
+	// ReadManifest returns the immutable manifest of a completed package.
+	ReadManifest(ctx context.Context, actor Actor, id domain.ExportID) (domain.EvidenceManifest, error)
+	// ApplyLegalHold preserves a completed package. Owner/Admin only, with a reason.
+	ApplyLegalHold(ctx context.Context, actor Actor, id domain.ExportID, reason string) (domain.Export, error)
+	// ReleaseLegalHold clears a hold. Requires fresh MFA and a reason; the export stays expired.
+	ReleaseLegalHold(ctx context.Context, actor Actor, id domain.ExportID, reason string) (domain.Export, error)
+}
+
+// ExportFilter is the declared export list filter. Legal hold filtering is explicit rather than
+// a free-form query so a hold cannot be hidden behind a display filter.
+type ExportFilter struct {
+	Statuses  []domain.ExportStatus
+	TaskID    *domain.TaskID
+	LegalHold *bool
+	From      *domain.Timestamp
+	To        *domain.Timestamp
+}
+
+// McpService exposes the MCP 2026-07-28 metadata surface for adapters and conformance tests.
+//
+// It is deliberately separate from the transport: #34 owns the stateless transport and version
+// adapters, #36 owns the Tasks extension and subscription behaviour, and both consume this
+// contract instead of defining their own protocol metadata or lease semantics.
+type McpService interface {
+	// Discover replaces the removed initialize handshake. Negotiation is per request and the
+	// result carries no session identifier.
+	Discover(ctx context.Context, actor Actor, request McpDiscoverRequest) (McpDiscoverResult, error)
+	// ListSubscriptionLeases reports application leases, not protocol sessions.
+	ListSubscriptionLeases(ctx context.Context, actor Actor, filter LeaseFilter, page PageRequest) (ListResult[domain.SubscriptionLease], error)
+	// RevokeSubscriptionLease closes one stream immediately, for example after a permission
+	// reduction. Revoking a lease never substitutes for re-authenticating the next request.
+	RevokeSubscriptionLease(ctx context.Context, actor Actor, leaseID string, reason string) (domain.SubscriptionLease, error)
+}
+
+// McpDiscoverRequest is the adapter-side discovery input after header validation.
+type McpDiscoverRequest struct {
+	ClientName        string
+	ClientVersion     string
+	PreferredRevision string
+	Capabilities      map[string]bool
+}
+
+// McpDiscoverResult is the negotiated capability set.
+type McpDiscoverResult struct {
+	ProtocolRevision   string
+	SupportedRevisions []string
+	ServerName         string
+	ServerVersion      string
+	Transports         []string
+	TasksExtension     bool
+	Mrtr               bool
+	SubscriptionLeases bool
+	Capabilities       map[string]bool
+}
+
+// LeaseFilter narrows a subscription lease list.
+type LeaseFilter struct {
+	AgentID *domain.AgentIdentityID
+	Status  *domain.SubscriptionLeaseStatus
+}
+
 // HealthService reports instance readiness without leaking internals.
 type HealthService interface {
 	Liveness(ctx context.Context) (domain.HealthReport, error)
@@ -411,5 +480,7 @@ type Services struct {
 	Tasks      TaskService
 	Plans      PlanService
 	Audit      AuditService
+	Evidence   EvidenceService
+	MCP        McpService
 	Health     HealthService
 }

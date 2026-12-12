@@ -103,7 +103,7 @@ type AgentKeyAlgorithm string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	AgentKeyAlgorithmMlDsaX65 AgentKeyAlgorithm = "ml-dsa-65"
+	AgentKeyAlgorithmMLDsaX65 AgentKeyAlgorithm = "ml-dsa-65"
 )
 
 // AgentKeyAlgorithmValues lists every legal AgentKeyAlgorithm value once.
@@ -332,6 +332,54 @@ var EventTypeValues = []EventType{
 // EventTypeExtensible reports whether unknown values must be tolerated by clients.
 const EventTypeExtensible = true
 
+// ExportFormat is the generated form of the ExportFormat schema.
+type ExportFormat string
+
+// ExportFormat values generated from the ExportFormat schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	ExportFormatAES256Zip         ExportFormat = "aes256_zip"
+	ExportFormatStrictRedactedZip ExportFormat = "strict_redacted_zip"
+)
+
+// ExportFormatValues lists every legal ExportFormat value once.
+var ExportFormatValues = []ExportFormat{
+	"aes256_zip",
+	"strict_redacted_zip",
+}
+
+// ExportStatus is the generated form of the ExportStatus schema.
+type ExportStatus string
+
+// ExportStatus values generated from the ExportStatus schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	ExportStatusRequested ExportStatus = "requested"
+	ExportStatusQueued    ExportStatus = "queued"
+	ExportStatusPreparing ExportStatus = "preparing"
+	ExportStatusPackaging ExportStatus = "packaging"
+	ExportStatusReady     ExportStatus = "ready"
+	ExportStatusExpired   ExportStatus = "expired"
+	ExportStatusFailed    ExportStatus = "failed"
+	ExportStatusCancelled ExportStatus = "cancelled"
+	ExportStatusHeld      ExportStatus = "held"
+)
+
+// ExportStatusValues lists every legal ExportStatus value once.
+var ExportStatusValues = []ExportStatus{
+	"requested",
+	"queued",
+	"preparing",
+	"packaging",
+	"ready",
+	"expired",
+	"failed",
+	"cancelled",
+	"held",
+}
+
 // HealthState is the generated form of the HealthState schema.
 type HealthState string
 
@@ -368,6 +416,91 @@ var ImpactConfidenceValues = []ImpactConfidence{
 	"active",
 	"unverified",
 	"stale",
+}
+
+// ManifestEntryStatus is the generated form of the ManifestEntryStatus schema.
+type ManifestEntryStatus string
+
+// ManifestEntryStatus values generated from the ManifestEntryStatus schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	ManifestEntryStatusIncluded    ManifestEntryStatus = "included"
+	ManifestEntryStatusRedacted    ManifestEntryStatus = "redacted"
+	ManifestEntryStatusUnscanned   ManifestEntryStatus = "unscanned"
+	ManifestEntryStatusExcluded    ManifestEntryStatus = "excluded"
+	ManifestEntryStatusQuarantined ManifestEntryStatus = "quarantined"
+)
+
+// ManifestEntryStatusValues lists every legal ManifestEntryStatus value once.
+var ManifestEntryStatusValues = []ManifestEntryStatus{
+	"included",
+	"redacted",
+	"unscanned",
+	"excluded",
+	"quarantined",
+}
+
+// MCPProtocolRevision is the generated form of the McpProtocolRevision schema.
+type MCPProtocolRevision string
+
+// MCPProtocolRevision values generated from the McpProtocolRevision schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	MCPProtocolRevisionX2026X07X28 MCPProtocolRevision = "2026-07-28"
+	MCPProtocolRevisionX2025X11X25 MCPProtocolRevision = "2025-11-25"
+)
+
+// MCPProtocolRevisionValues lists every legal McpProtocolRevision value once.
+var MCPProtocolRevisionValues = []MCPProtocolRevision{
+	"2026-07-28",
+	"2025-11-25",
+}
+
+// MCPRequestRejectionCode is the generated form of the McpRequestRejectionCode schema.
+type MCPRequestRejectionCode string
+
+// MCPRequestRejectionCode values generated from the McpRequestRejectionCode schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	MCPRequestRejectionCodeMCPMethodMissing     MCPRequestRejectionCode = "mcp_method_missing"
+	MCPRequestRejectionCodeMCPMethodUnsupported MCPRequestRejectionCode = "mcp_method_unsupported"
+	MCPRequestRejectionCodeMCPNameInvalid       MCPRequestRejectionCode = "mcp_name_invalid"
+	MCPRequestRejectionCodeVersionUnsupported   MCPRequestRejectionCode = "version_unsupported"
+	MCPRequestRejectionCodeOriginRejected       MCPRequestRejectionCode = "origin_rejected"
+	MCPRequestRejectionCodeLeaseLimitExceeded   MCPRequestRejectionCode = "lease_limit_exceeded"
+	MCPRequestRejectionCodeLeaseExpired         MCPRequestRejectionCode = "lease_expired"
+)
+
+// MCPRequestRejectionCodeValues lists every legal McpRequestRejectionCode value once.
+var MCPRequestRejectionCodeValues = []MCPRequestRejectionCode{
+	"mcp_method_missing",
+	"mcp_method_unsupported",
+	"mcp_name_invalid",
+	"version_unsupported",
+	"origin_rejected",
+	"lease_limit_exceeded",
+	"lease_expired",
+}
+
+// MCPRequestRejectionCodeExtensible reports whether unknown values must be tolerated by clients.
+const MCPRequestRejectionCodeExtensible = true
+
+// MCPTransport is the generated form of the McpTransport schema.
+type MCPTransport string
+
+// MCPTransport values generated from the McpTransport schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	MCPTransportStreamableHTTP MCPTransport = "streamable_http"
+)
+
+// MCPTransportValues lists every legal McpTransport value once.
+var MCPTransportValues = []MCPTransport{
+	"streamable_http",
 }
 
 // MetricCategory is the generated form of the MetricCategory schema.
@@ -886,6 +1019,27 @@ var StepUpMethodValues = []StepUpMethod{
 	"recovery_code",
 }
 
+// SubscriptionLeaseStatus is the generated form of the SubscriptionLeaseStatus schema.
+type SubscriptionLeaseStatus string
+
+// SubscriptionLeaseStatus values generated from the SubscriptionLeaseStatus schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	SubscriptionLeaseStatusActive      SubscriptionLeaseStatus = "active"
+	SubscriptionLeaseStatusIdleExpired SubscriptionLeaseStatus = "idle_expired"
+	SubscriptionLeaseStatusExpired     SubscriptionLeaseStatus = "expired"
+	SubscriptionLeaseStatusRevoked     SubscriptionLeaseStatus = "revoked"
+)
+
+// SubscriptionLeaseStatusValues lists every legal SubscriptionLeaseStatus value once.
+var SubscriptionLeaseStatusValues = []SubscriptionLeaseStatus{
+	"active",
+	"idle_expired",
+	"expired",
+	"revoked",
+}
+
 // TaskStatus is the generated form of the TaskStatus schema.
 type TaskStatus string
 
@@ -1349,6 +1503,160 @@ func ParseEnrollmentStatus(raw string) (EnrollmentStatus, error) {
 	state := EnrollmentStatus(strings.TrimSpace(raw))
 	if !EnrollmentLifecycleIsKnown(state) {
 		return "", fmt.Errorf("unknown EnrollmentStatus value %q", raw)
+	}
+	return state, nil
+}
+
+// ExportLifecycle declares the legal ExportStatus transitions.
+// A state may only change through a documented trigger; anything else is rejected.
+type ExportLifecycleTransition struct {
+	From    ExportStatus
+	To      ExportStatus
+	Trigger string
+}
+
+// ExportLifecycleInitial is the only state a new ExportStatus may start in.
+const ExportLifecycleInitial ExportStatus = "requested"
+
+// ExportLifecycleTerminal lists states with no outgoing transitions.
+var ExportLifecycleTerminal = []ExportStatus{
+	"expired",
+	"failed",
+	"cancelled",
+}
+
+// ExportLifecycleUnknown lists states whose real-world outcome is unconfirmed.
+var ExportLifecycleUnknown = []ExportStatus{}
+
+// ExportLifecycleTriggers lists every declared trigger name once.
+var ExportLifecycleTriggers = []string{
+	"admitted",
+	"cancelled_at_checkpoint",
+	"cancelled_before_start",
+	"core_evidence_incomplete",
+	"integrity_check_failed",
+	"legal_hold_applied",
+	"legal_hold_released",
+	"legal_hold_released_and_lifetime_elapsed",
+	"legal_hold_reviewed",
+	"lifetime_elapsed",
+	"package_sealed",
+	"packaging_failed",
+	"permission_revoked",
+	"released",
+	"scheduling_started",
+	"snapshot_failed",
+	"snapshot_frozen",
+}
+
+// ExportLifecycleGuardedTransition is a transition that leaves a terminal state only
+// when an external guard (such as Legal Hold) is satisfied. Ordinary triggers never
+// leave a terminal state, so immutability holds unless the guard applies.
+type ExportLifecycleGuardedTransition struct {
+	From    ExportStatus
+	To      ExportStatus
+	Trigger string
+	Guard   string
+}
+
+// ExportLifecycleGuarded lists every guarded transition.
+var ExportLifecycleGuarded = []ExportLifecycleGuardedTransition{
+	{From: "expired", To: "expired", Trigger: "released", Guard: "legal_hold"},
+}
+
+// ExportLifecycleIsGuarded reports whether leaving the state requires a guard.
+func ExportLifecycleIsGuarded(state ExportStatus) bool {
+	for _, entry := range ExportLifecycleGuarded {
+		if entry.From == state {
+			return true
+		}
+	}
+	return false
+}
+
+// ExportLifecycleGuardedTarget resolves a guarded transition, reporting which guard
+// must be satisfied first. It never applies the transition itself.
+func ExportLifecycleGuardedTarget(from ExportStatus, trigger string) (ExportStatus, string, bool) {
+	for _, entry := range ExportLifecycleGuarded {
+		if entry.From == from && entry.Trigger == trigger {
+			return entry.To, entry.Guard, true
+		}
+	}
+	return from, "", false
+}
+
+// ExportLifecycleTransitions is the complete transition table.
+var ExportLifecycleTransitions = []ExportLifecycleTransition{
+	{From: "requested", To: "queued", Trigger: "admitted"},
+	{From: "requested", To: "failed", Trigger: "core_evidence_incomplete"},
+	{From: "requested", To: "failed", Trigger: "integrity_check_failed"},
+	{From: "queued", To: "preparing", Trigger: "scheduling_started"},
+	{From: "queued", To: "cancelled", Trigger: "cancelled_before_start"},
+	{From: "queued", To: "cancelled", Trigger: "permission_revoked"},
+	{From: "preparing", To: "packaging", Trigger: "snapshot_frozen"},
+	{From: "preparing", To: "failed", Trigger: "snapshot_failed"},
+	{From: "preparing", To: "cancelled", Trigger: "cancelled_at_checkpoint"},
+	{From: "packaging", To: "ready", Trigger: "package_sealed"},
+	{From: "packaging", To: "failed", Trigger: "packaging_failed"},
+	{From: "packaging", To: "cancelled", Trigger: "cancelled_at_checkpoint"},
+	{From: "ready", To: "expired", Trigger: "lifetime_elapsed"},
+	{From: "ready", To: "held", Trigger: "legal_hold_applied"},
+	{From: "held", To: "held", Trigger: "legal_hold_reviewed"},
+	{From: "held", To: "held", Trigger: "legal_hold_released"},
+	{From: "held", To: "expired", Trigger: "legal_hold_released_and_lifetime_elapsed"},
+}
+
+// ExportLifecycleNext resolves the target state for a trigger from the current state.
+func ExportLifecycleNext(from ExportStatus, trigger string) (ExportStatus, error) {
+	for _, transition := range ExportLifecycleTransitions {
+		if transition.From == from && transition.Trigger == trigger {
+			return transition.To, nil
+		}
+	}
+	return from, fmt.Errorf("transition rejected: %s cannot apply trigger %q", from, trigger)
+}
+
+// ExportLifecycleCanTransition reports whether the trigger is legal from the state.
+func ExportLifecycleCanTransition(from ExportStatus, trigger string) bool {
+	_, err := ExportLifecycleNext(from, trigger)
+	return err == nil
+}
+
+// ExportLifecycleIsTerminal reports whether the state accepts no further transitions.
+func ExportLifecycleIsTerminal(state ExportStatus) bool {
+	for _, terminal := range ExportLifecycleTerminal {
+		if terminal == state {
+			return true
+		}
+	}
+	return false
+}
+
+// ExportLifecycleIsKnown reports whether the value is a declared state.
+func ExportLifecycleIsKnown(state ExportStatus) bool {
+	for _, candidate := range ExportStatusValues {
+		if candidate == state {
+			return true
+		}
+	}
+	return false
+}
+
+// ExportLifecycleIsUnknownOutcome reports whether the state needs reconciliation.
+func ExportLifecycleIsUnknownOutcome(state ExportStatus) bool {
+	for _, unknown := range ExportLifecycleUnknown {
+		if unknown == state {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseExportStatus validates untrusted input against the declared ExportStatus values.
+func ParseExportStatus(raw string) (ExportStatus, error) {
+	state := ExportStatus(strings.TrimSpace(raw))
+	if !ExportLifecycleIsKnown(state) {
+		return "", fmt.Errorf("unknown ExportStatus value %q", raw)
 	}
 	return state, nil
 }
@@ -1939,6 +2247,100 @@ func ParseStepStatus(raw string) (StepStatus, error) {
 	return state, nil
 }
 
+// SubscriptionLeaseLifecycle declares the legal SubscriptionLeaseStatus transitions.
+// A state may only change through a documented trigger; anything else is rejected.
+type SubscriptionLeaseLifecycleTransition struct {
+	From    SubscriptionLeaseStatus
+	To      SubscriptionLeaseStatus
+	Trigger string
+}
+
+// SubscriptionLeaseLifecycleInitial is the only state a new SubscriptionLeaseStatus may start in.
+const SubscriptionLeaseLifecycleInitial SubscriptionLeaseStatus = "active"
+
+// SubscriptionLeaseLifecycleTerminal lists states with no outgoing transitions.
+var SubscriptionLeaseLifecycleTerminal = []SubscriptionLeaseStatus{
+	"idle_expired",
+	"expired",
+	"revoked",
+}
+
+// SubscriptionLeaseLifecycleUnknown lists states whose real-world outcome is unconfirmed.
+var SubscriptionLeaseLifecycleUnknown = []SubscriptionLeaseStatus{}
+
+// SubscriptionLeaseLifecycleTriggers lists every declared trigger name once.
+var SubscriptionLeaseLifecycleTriggers = []string{
+	"agent_revoked",
+	"idle_timeout",
+	"max_lifetime_reached",
+	"permission_revoked",
+	"token_revoked",
+}
+
+// SubscriptionLeaseLifecycleTransitions is the complete transition table.
+var SubscriptionLeaseLifecycleTransitions = []SubscriptionLeaseLifecycleTransition{
+	{From: "active", To: "idle_expired", Trigger: "idle_timeout"},
+	{From: "active", To: "expired", Trigger: "max_lifetime_reached"},
+	{From: "active", To: "revoked", Trigger: "permission_revoked"},
+	{From: "active", To: "revoked", Trigger: "agent_revoked"},
+	{From: "active", To: "revoked", Trigger: "token_revoked"},
+}
+
+// SubscriptionLeaseLifecycleNext resolves the target state for a trigger from the current state.
+func SubscriptionLeaseLifecycleNext(from SubscriptionLeaseStatus, trigger string) (SubscriptionLeaseStatus, error) {
+	for _, transition := range SubscriptionLeaseLifecycleTransitions {
+		if transition.From == from && transition.Trigger == trigger {
+			return transition.To, nil
+		}
+	}
+	return from, fmt.Errorf("transition rejected: %s cannot apply trigger %q", from, trigger)
+}
+
+// SubscriptionLeaseLifecycleCanTransition reports whether the trigger is legal from the state.
+func SubscriptionLeaseLifecycleCanTransition(from SubscriptionLeaseStatus, trigger string) bool {
+	_, err := SubscriptionLeaseLifecycleNext(from, trigger)
+	return err == nil
+}
+
+// SubscriptionLeaseLifecycleIsTerminal reports whether the state accepts no further transitions.
+func SubscriptionLeaseLifecycleIsTerminal(state SubscriptionLeaseStatus) bool {
+	for _, terminal := range SubscriptionLeaseLifecycleTerminal {
+		if terminal == state {
+			return true
+		}
+	}
+	return false
+}
+
+// SubscriptionLeaseLifecycleIsKnown reports whether the value is a declared state.
+func SubscriptionLeaseLifecycleIsKnown(state SubscriptionLeaseStatus) bool {
+	for _, candidate := range SubscriptionLeaseStatusValues {
+		if candidate == state {
+			return true
+		}
+	}
+	return false
+}
+
+// SubscriptionLeaseLifecycleIsUnknownOutcome reports whether the state needs reconciliation.
+func SubscriptionLeaseLifecycleIsUnknownOutcome(state SubscriptionLeaseStatus) bool {
+	for _, unknown := range SubscriptionLeaseLifecycleUnknown {
+		if unknown == state {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseSubscriptionLeaseStatus validates untrusted input against the declared SubscriptionLeaseStatus values.
+func ParseSubscriptionLeaseStatus(raw string) (SubscriptionLeaseStatus, error) {
+	state := SubscriptionLeaseStatus(strings.TrimSpace(raw))
+	if !SubscriptionLeaseLifecycleIsKnown(state) {
+		return "", fmt.Errorf("unknown SubscriptionLeaseStatus value %q", raw)
+	}
+	return state, nil
+}
+
 // TaskLifecycle declares the legal TaskStatus transitions.
 // A state may only change through a documented trigger; anything else is rejected.
 type TaskLifecycleTransition struct {
@@ -2154,6 +2556,17 @@ func ParseEventType(raw string) (EventType, error) {
 	return "", fmt.Errorf("unknown EventType value %q", raw)
 }
 
+// ParseExportFormat validates untrusted input against the declared ExportFormat values.
+func ParseExportFormat(raw string) (ExportFormat, error) {
+	value := ExportFormat(strings.TrimSpace(raw))
+	for _, candidate := range ExportFormatValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown ExportFormat value %q", raw)
+}
+
 // ParseImpactConfidence validates untrusted input against the declared ImpactConfidence values.
 func ParseImpactConfidence(raw string) (ImpactConfidence, error) {
 	value := ImpactConfidence(strings.TrimSpace(raw))
@@ -2163,6 +2576,50 @@ func ParseImpactConfidence(raw string) (ImpactConfidence, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown ImpactConfidence value %q", raw)
+}
+
+// ParseManifestEntryStatus validates untrusted input against the declared ManifestEntryStatus values.
+func ParseManifestEntryStatus(raw string) (ManifestEntryStatus, error) {
+	value := ManifestEntryStatus(strings.TrimSpace(raw))
+	for _, candidate := range ManifestEntryStatusValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown ManifestEntryStatus value %q", raw)
+}
+
+// ParseMCPProtocolRevision validates untrusted input against the declared McpProtocolRevision values.
+func ParseMCPProtocolRevision(raw string) (MCPProtocolRevision, error) {
+	value := MCPProtocolRevision(strings.TrimSpace(raw))
+	for _, candidate := range MCPProtocolRevisionValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown McpProtocolRevision value %q", raw)
+}
+
+// ParseMCPRequestRejectionCode validates untrusted input against the declared McpRequestRejectionCode values.
+func ParseMCPRequestRejectionCode(raw string) (MCPRequestRejectionCode, error) {
+	value := MCPRequestRejectionCode(strings.TrimSpace(raw))
+	for _, candidate := range MCPRequestRejectionCodeValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown McpRequestRejectionCode value %q", raw)
+}
+
+// ParseMCPTransport validates untrusted input against the declared McpTransport values.
+func ParseMCPTransport(raw string) (MCPTransport, error) {
+	value := MCPTransport(strings.TrimSpace(raw))
+	for _, candidate := range MCPTransportValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown McpTransport value %q", raw)
 }
 
 // ParseMetricCategory validates untrusted input against the declared MetricCategory values.

@@ -258,3 +258,134 @@ test('node status is never writable through a metadata patch', () => {
   assert.ok(transition.properties.trigger, 'transitions are requested by trigger name');
   assert.equal(transition.properties.status, undefined, 'clients must not submit a target state');
 });
+
+// ---------------------------------------------------------------------------------------
+// Evidence export, MCP metadata and audit integrity (Issue #3 follow-up)
+// ---------------------------------------------------------------------------------------
+
+test('evidence export contract declares a manifest with a package digest', () => {
+  const evidence = bundle.components.schemas;
+  assert.ok(evidence.EvidenceManifest, 'EvidenceManifest schema is missing');
+  const required = evidence.EvidenceManifest.required;
+  for (const field of ['schema_version', 'exporter_version', 'export_id', 'format', 'core_evidence', 'redaction', 'files', 'package', 'legal_hold']) {
+    assert.ok(required.includes(field), `EvidenceManifest must require ${field}`);
+  }
+  // Integrity is whole-package only: a per-file hash field would contradict the spec.
+  const packageIntegrity = evidence.ExportPackageIntegrity;
+  assert.ok(packageIntegrity.required.includes('sha256'));
+  assert.deepEqual(Object.keys(packageIntegrity.properties).sort(), [
+    'integrity_verified_at',
+    'range_requests_supported',
+    'sha256',
+    'sidecar_sha256_available',
+    'size_bytes',
+  ]);
+  const fileProps = Object.keys(evidence.ManifestFileEntry.properties);
+  for (const forbidden of ['sha256', 'hash', 'checksum', 'digest']) {
+    assert.ok(!fileProps.includes(forbidden), `ManifestFileEntry must not carry ${forbidden}`);
+  }
+});
+
+test('evidence manifest records redaction summary and legal hold', () => {
+  const evidence = bundle.components.schemas;
+  const redactionProps = Object.keys(evidence.ExportRedactionSummary.properties);
+  assert.ok(redactionProps.includes('profile'));
+  assert.ok(redactionProps.includes('rules_applied'));
+  assert.ok(redactionProps.includes('redacted_field_count'));
+  assert.ok(redactionProps.includes('second_pass_completed'));
+  // Counts and paths only: no field may carry a removed value.
+  for (const forbidden of ['redacted_values', 'values', 'plaintext', 'secrets']) {
+    assert.ok(!redactionProps.includes(forbidden), `redaction summary must not expose ${forbidden}`);
+  }
+  const hold = evidence.ExportLegalHold;
+  assert.ok(hold.required.includes('active'));
+  assert.ok(Object.keys(hold.properties).includes('next_review_at'));
+});
+
+test('export lifecycle keeps expired terminal and releases a hold through a guard', () => {
+  const machine = manifest.state_machines.find((m) => m.machine === 'ExportLifecycle');
+  assert.ok(machine, 'ExportLifecycle is missing');
+  assert.ok(machine.terminal.includes('expired'), 'expired must remain terminal');
+  assert.deepEqual(
+    machine.transitions.filter((t) => t.from === 'expired'),
+    [],
+    'expired must have no ordinary transition',
+  );
+  assert.equal(machine.guarded.length, 1);
+  assert.deepEqual(machine.guarded[0], {
+    from: 'expired',
+    to: 'expired',
+    trigger: 'released',
+    guard: 'legal_hold',
+    description: machine.guarded[0].description,
+  });
+});
+
+test('MCP metadata declares routing headers and no protocol session', () => {
+  const mcp = bundle.components.schemas;
+  const headerParams = bundle.components.parameters;
+  // Routing metadata is HTTP header parameters, not a JSON body field.
+  for (const name of ['McpMethodHeader', 'McpNameHeader', 'McpProtocolVersionHeader']) {
+    assert.ok(headerParams[name], `${name} parameter is missing`);
+    assert.equal(headerParams[name].in, 'header');
+  }
+  assert.ok(mcp.McpMethod.pattern, 'McpMethod must constrain its shape');
+  const discoverOp = bundle.paths['/api/v1/mcp/discover'].post;
+  const refs = (discoverOp.parameters || []).map((p) => p.$ref || '');
+  assert.ok(refs.some((r) => r.endsWith('/parameters/McpMethodHeader')));
+  assert.ok(refs.some((r) => r.endsWith('/parameters/McpProtocolVersionHeader')));
+  // The discover response carries the per-request metadata contract, including the
+  // rejection codes a client can pre-validate against.
+  assert.ok(mcp.McpServerDiscoverResult.required.includes('request_metadata'));
+  assert.ok(mcp.McpRequestMetadata.required.includes('rejection_codes'));
+  assert.ok(mcp.McpRequestRejectionCode.enum.includes('version_unsupported'));
+  assert.ok(mcp.McpRequestRejectionCode.enum.includes('lease_limit_exceeded'));
+
+  const discover = mcp.McpServerDiscoverResult;
+  assert.ok(discover, 'McpServerDiscoverResult is missing');
+  assert.equal(discover.properties.session_id, undefined, 'discovery must not return a session id');
+  assert.ok(discover.required.includes('supported_revisions'));
+  assert.ok(discover.required.includes('transports'));
+
+  const transports = mcp.McpTransport.enum;
+  assert.deepEqual(transports, ['streamable_http']);
+  assert.ok(!transports.includes('http_sse'), 'HTTP+SSE must not be advertised');
+});
+
+test('MCP tasks extension uses 2026 methods only', () => {
+  const extension = bundle.components.schemas.McpTasksExtensionSupport;
+  assert.equal(extension.properties.extension_id.const, 'io.modelcontextprotocol/tasks');
+  const methods = extension.properties.methods.items.enum;
+  assert.deepEqual([...methods].sort(), ['tasks/cancel', 'tasks/get', 'tasks/update']);
+  assert.ok(!methods.includes('tasks/result'), 'pre-2026 tasks/result must not be listed');
+  assert.ok(!methods.includes('tasks/list'), 'pre-2026 tasks/list must not be listed');
+});
+
+test('subscription lease is an application entity, not a protocol session', () => {
+  const lease = bundle.components.schemas.SubscriptionLease;
+  assert.ok(lease, 'SubscriptionLease is missing');
+  for (const field of ['id', 'agent_id', 'status', 'opened_at', 'idle_timeout_seconds', 'max_lifetime_seconds']) {
+    assert.ok(lease.required.includes(field), `SubscriptionLease must require ${field}`);
+  }
+  assert.equal(lease.properties.session_id, undefined, 'a lease must not be a session');
+  assert.equal(lease.properties.missed_updates_on_reconnect.const ?? lease.properties.missed_updates_on_reconnect.enum[0], 'not_replayed');
+
+  const leaseMachine = manifest.state_machines.find((m) => m.machine === 'SubscriptionLeaseLifecycle');
+  assert.ok(leaseMachine, 'SubscriptionLeaseLifecycle is missing');
+  assert.ok(leaseMachine.terminal.includes('revoked'));
+  const revokeTriggers = leaseMachine.transitions.filter((t) => t.to === 'revoked').map((t) => t.trigger).sort();
+  assert.deepEqual(revokeTriggers, ['agent_revoked', 'permission_revoked', 'token_revoked']);
+});
+
+test('audit events require collection time and chain integrity', () => {
+  const audit = bundle.components.schemas.AuditEvent;
+  for (const field of ['recorded_at', 'integrity', 'redaction', 'sequence']) {
+    assert.ok(audit.required.includes(field), `AuditEvent must require ${field}`);
+  }
+  // `integrity` is a $ref, so resolve the named schema before asserting on its shape.
+  const integrityRef = audit.properties.integrity.$ref;
+  const integrityName = integrityRef.split('/').pop();
+  const integrity = bundle.components.schemas[integrityName];
+  assert.ok(integrity.required.includes('prev_hash'));
+  assert.ok(integrity.required.includes('hash'));
+});

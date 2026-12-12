@@ -72,6 +72,7 @@ const INITIALISMS = new Map(
   [
     'id', 'url', 'uri', 'api', 'http', 'https', 'ip', 'tls', 'uuid', 'ttl', 'etag', 'mfa',
     'json', 'yaml', 'sql', 'db', 'os', 'cpu', 'mcp', 'jwt', 'totp', 'mtls', 'dns', 'arn',
+    'aes', 'sha', 'rsa', 'ml', 'kex',
   ].map((word) => [word, word.toUpperCase()]),
 );
 
@@ -88,6 +89,12 @@ function goExportName(name) {
   const out = words.map((word) => {
     const lower = word.toLowerCase();
     if (INITIALISMS.has(lower)) return INITIALISMS.get(lower);
+    // Appendix words such as `aes256` or `sha256` keep the acronym upper-case and the digits
+    // attached, so generated identifiers read `ExportFormatAES256Zip` rather than `Aes256`.
+    const numeric = /^([a-z]{2,5})(\d+)$/.exec(lower);
+    if (numeric && INITIALISMS.has(`${numeric[1]}`)) {
+      return `${INITIALISMS.get(numeric[1])}${numeric[2]}`;
+    }
     return lower.charAt(0).toUpperCase() + lower.slice(1);
   });
   const joined = out.join('');
@@ -507,6 +514,32 @@ function buildManifest(bundle) {
         }
       }
       if (!known.has(machine.initial)) fail(`${schemaName}: unknown initial state ${machine.initial}`);
+      // A guarded transition leaves a state that is terminal for ordinary purposes (a Legal
+      // Hold keeps a completed export alive until it is explicitly released). Modelled as a
+      // guard rather than by dropping `expired` from the terminal set, so the ordinary rule
+      // "terminal is immutable" still holds everywhere else.
+      const guarded = (machine.guarded || []).map((entry) => {
+        if (!known.has(entry.from)) fail(`${schemaName}: guarded transition from unknown state ${entry.from}`);
+        if (!known.has(entry.to)) fail(`${schemaName}: guarded transition to unknown state ${entry.to}`);
+        if (!entry.guard) fail(`${schemaName}: guarded transition without a guard name`);
+        if (!entry.trigger) fail(`${schemaName}: guarded transition without a trigger`);
+        if (!(machine.terminal || []).includes(entry.from)) {
+          fail(`${schemaName}: guarded transition must start from a terminal state, got ${entry.from}`);
+        }
+        const conflicting = transitions.find(
+          (transition) => transition.from === entry.from && transition.trigger === entry.trigger,
+        );
+        if (conflicting) {
+          fail(`${schemaName}: trigger ${entry.trigger} from ${entry.from} is declared both guarded and unguarded`);
+        }
+        return {
+          from: entry.from,
+          to: entry.to,
+          trigger: entry.trigger,
+          guard: entry.guard,
+          description: entry.description || '',
+        };
+      });
       machines.push({
         schema: schemaName,
         machine: machine.machine,
@@ -515,7 +548,11 @@ function buildManifest(bundle) {
         terminal: (machine.terminal || []).slice(),
         unknown_states: (machine.unknown_states || []).slice(),
         states: node.enum.slice(),
-        triggers: Array.from(new Set(transitions.map((transition) => transition.trigger))).sort(),
+        triggers: Array.from(new Set([
+          ...transitions.map((transition) => transition.trigger),
+          ...guarded.map((entry) => entry.trigger),
+        ])).sort(),
+        guarded,
         transitions,
       });
     }
@@ -661,6 +698,48 @@ function renderGoContractFile(manifest) {
     for (const trigger of machine.triggers) out.push(`\t${JSON.stringify(trigger)},`);
     out.push('}');
     out.push('');
+    if (machine.guarded.length > 0) {
+      out.push(`// ${machine.machine}GuardedTransition is a transition that leaves a terminal state only`);
+      out.push('// when an external guard (such as Legal Hold) is satisfied. Ordinary triggers never');
+      out.push('// leave a terminal state, so immutability holds unless the guard applies.');
+      out.push(`type ${machine.machine}GuardedTransition struct {`);
+      out.push('\tFrom    ' + goType);
+      out.push('\tTo      ' + goType);
+      out.push('\tTrigger string');
+      out.push('\tGuard   string');
+      out.push('}');
+      out.push('');
+      out.push(`// ${machine.machine}Guarded lists every guarded transition.`);
+      out.push(`var ${machine.machine}Guarded = []${machine.machine}GuardedTransition{`);
+      for (const entry of machine.guarded) {
+        out.push(
+          `\t{From: ${JSON.stringify(entry.from)}, To: ${JSON.stringify(entry.to)}, Trigger: ${JSON.stringify(entry.trigger)}, Guard: ${JSON.stringify(entry.guard)}},`,
+        );
+      }
+      out.push('}');
+      out.push('');
+      out.push(`// ${machine.machine}IsGuarded reports whether leaving the state requires a guard.`);
+      out.push(`func ${machine.machine}IsGuarded(state ${goType}) bool {`);
+      out.push('\tfor _, entry := range ' + machine.machine + 'Guarded {');
+      out.push('\t\tif entry.From == state {');
+      out.push('\t\t\treturn true');
+      out.push('\t\t}');
+      out.push('\t}');
+      out.push('\treturn false');
+      out.push('}');
+      out.push('');
+      out.push(`// ${machine.machine}GuardedTarget resolves a guarded transition, reporting which guard`);
+      out.push('// must be satisfied first. It never applies the transition itself.');
+      out.push(`func ${machine.machine}GuardedTarget(from ${goType}, trigger string) (${goType}, string, bool) {`);
+      out.push('\tfor _, entry := range ' + machine.machine + 'Guarded {');
+      out.push('\t\tif entry.From == from && entry.Trigger == trigger {');
+      out.push('\t\t\treturn entry.To, entry.Guard, true');
+      out.push('\t\t}');
+      out.push('\t}');
+      out.push('\treturn from, "", false');
+      out.push('}');
+      out.push('');
+    }
     out.push(`// ${machine.machine}Transitions is the complete transition table.`);
     out.push(`var ${machine.machine}Transitions = []${machine.machine}Transition{`);
     for (const transition of machine.transitions) {

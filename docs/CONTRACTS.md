@@ -9,7 +9,7 @@ fit together.
 | Artefact | Path | Who owns it |
 |---|---|---|
 | OpenAPI 3.1 source | `api/openapi/fleetops.v1.yaml` | #3 |
-| OpenAPI fragments | `api/openapi/components/*.yaml` | #3 |
+| OpenAPI fragments | `api/openapi/components/*.yaml` (`common`, `inventory`, `identity`, `telemetry`, `operations`, `profile`, `evidence`, `mcp`) | #3 |
 | Resolved bundle | `contracts/generated/fleetops.v1.bundle.json` | #3 (generated) |
 | Contract manifest | `contracts/generated/contract.manifest.json` | #3 (generated) |
 | Go vocabulary | `internal/domain/contract/vocabulary.gen.go` | #3 (generated) |
@@ -172,7 +172,11 @@ delete path for audit data.
 
 Required shape: `id`, monotonic `sequence`, `occurred_at`, `recorded_at`, stable dotted `action`,
 `outcome`, `actor`, `sensitivity`, `redaction` and `integrity` (`prev_hash` + `hash`, owned by
-#33).
+#33). All ten are `required` in the contract, with no optional variants: an event without
+collection time cannot be ordered against a late batch, and an event without chain linkage
+cannot be verified as evidence. A reader must be able to reject an unlinked record, so neither
+field may be omitted — if a future design wants them optional, the contract and this document
+change together in the same PR.
 
 - An Agent action records both the Agent and its owning user, so a permission-ceiling breach is
   always visible.
@@ -187,12 +191,78 @@ Metric batches, event reports and inventory snapshots are at-least-once. Each ca
 client identifier, and the acknowledgement is the only signal that lets an Agent delete local
 data. A replayed batch is acknowledged idempotently and never double-counts.
 
-## MCP metadata carried by the contract
+## Evidence export: identity, lifecycle, manifest and Legal Hold
+
+Contract: `api/openapi/components/evidence.yaml`, surfaces `/api/v1/exports` and
+`/api/v1/exports/{exportId}`. #3 owns the shapes; #44–#49 implement snapshot, redaction,
+packaging, lifecycle and hold. No packaging, hashing or ZIP logic lives in this repository yet.
+
+**Export identity.** `ExportId` is an immutable UUID assigned once. Re-exporting the same scope
+creates a **new** Export ID; an existing snapshot is never overwritten or renumbered, which is
+what keeps a manifest reference meaningful after cleanup.
+
+**Lifecycle** (`ExportLifecycle`): `requested → queued → preparing → packaging → ready`, with
+`expired` (default 24h), `failed` and `cancelled` terminal. Core-evidence or integrity failure
+fails at `requested`, before any packaging work.
+
+`expired` stays terminal for every ordinary trigger. The one exception is a Legal Hold release,
+declared as a **guarded** transition (`expired --released/legal_hold--> expired`): the state does
+not change, only the hold precondition is cleared, and the durable cleanup queue then removes the
+package. This keeps "terminal is immutable" true everywhere else while still letting an Owner
+release a hold.
+
+**Manifest** (`manifest.json` inside every ZIP): independent `schema_version`, `exporter_version`,
+frozen `scope` + `cutoff_at`, `core_evidence` (`complete` must be true or export is blocked),
+explicit `missing_evidence` entries (source + reason + time), `redaction` summary, per-file
+`files`, `package` integrity and `legal_hold`.
+
+- **Integrity is ZIP-wide only**: `package.sha256` plus size, an external `.sha256` sidecar and
+  Range/If-Range support. There are deliberately **no per-file hashes** and no checksum file
+  inside the ZIP. The digest proves byte integrity, not signer identity.
+- **README.txt** records objective facts only (task type, targets, execution time, steps, final
+  state, unfinished items, missing evidence, redaction profile). No speculative conclusions.
+- **Redaction summary** carries the profile, applied rules, counts and scan failures. It records
+  field counts and rule identifiers, never a removed value; AES ZIP passphrases are never stored
+  or included in metadata.
+- **Legal Hold** preserves the ZIP, export metadata and related audit only. It never extends
+  source-log retention and never changes access permissions; review reminders are every 90 days.
+
+## MCP request metadata and subscription leases
 
 `CapabilitiesResponse.protocol_revisions` pins MCP `2026-07-28` as primary and advertises
-`streamable_http` only. HTTP+SSE is intentionally absent: the deprecated transport must not be
-reintroduced through a feature flag. No protocol-level session is modelled. FleetOps maintains
-application-level subscription leases as separate domain entries, owned by #36.
+`streamable_http` only. HTTP+SSE is intentionally absent and `McpTransport` rejects it by
+construction: the deprecated transport must not be reintroduced through a feature flag.
+
+**Request metadata** (`api/openapi/components/mcp.yaml`)
+
+| Shape | Purpose |
+|---|---|
+| `McpMethodHeader` / `McpNameHeader` / `McpProtocolVersionHeader` (header parameters) | `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version` on every request; validated before the body is parsed |
+| `McpMethod` / `McpName` | Constrained routing values, e.g. `server/discover`, `tools/call` |
+| `McpRequestMetadata` | Per-request protocol metadata plus `rejection_codes` a client can pre-validate |
+| `McpServerDiscoverRequest` / `McpServerDiscoverResult` | Stateless replacement for the removed initialize handshake |
+| `McpServerCapabilities`, `McpTasksExtensionSupport`, `McpRateLimitHint` | Capability, Tasks-extension and rate-limit advertisement |
+
+`McpServerDiscoverResult` has no `session_id` field, and none may be added: negotiation is per
+request. The Tasks extension advertises only `tasks/get`, `tasks/cancel` and `tasks/update`; the
+pre-2026 `tasks/result` and `tasks/list` methods are not listed.
+
+**Application subscription lease vs "no protocol session"**
+
+`SubscriptionLease` and `SubscriptionLeaseLifecycle` are ordinary application entities, not
+transport state. The two coexist because they answer different questions:
+
+- The transport stores nothing between requests: no `Mcp-Session-Id`, no handshake state, no
+  conversation to resume. Every request is re-authenticated and re-authorized.
+- The lease is a resource bound, enforced like a rate limit: it caps concurrent listen streams
+  per Agent, applies a 30-minute idle timeout (`idle_timeout_seconds` default 1800) and a
+  maximum lifetime, and is revoked immediately on permission or token revocation.
+- Reconnects open a new lease and re-subscribe. `missed_updates_on_reconnect` is `not_replayed`:
+  missed ordinary Resource updates are never promised, while critical events stay durable in the
+  separate event and audit systems.
+
+So "stateless" is a property of the protocol, and a lease is a property of the application. #34
+owns the transport adapter, #36 owns the Tasks/subscription behaviour; both consume these shapes.
 
 ## Boundaries for downstream Issues
 
@@ -206,7 +276,8 @@ application-level subscription leases as separate domain entries, owned by #36.
 | #25, #42, #43 | `Plan`, `Approval`, `EmergencyOverride` | widen an approval window |
 | #33 | `AuditEvent`, `RedactionRecord`, `AuditIntegrity` | add a mutable audit path |
 | #40, #41 | `Resource`, `ResourceRelationship`, `ImpactSnapshot` | invent relationship types |
-| #44–#49 | `Sensitivity`, `RedactionProfile`, `ExportId` | change redaction profiles |
+| #44–#49 | `Export`, `ExportStatus`, `EvidenceManifest`, `PackageIntegrity`, `LegalHold`, `Sensitivity`, `RedactionProfile` | change redaction profiles, add per-file hashes, or invent a second export lifecycle |
+| #34, #36 | `McpRequestMetadata`, header parameters, `McpServerDiscoverResult`, `SubscriptionLease` | add a protocol session, re-add `Mcp-Session-Id`, or list pre-2026 task methods |
 | #57, #6, #8, #12 | `LocalePreference`, `ProfilePreferences`, capabilities | hard-code a locale list or infer language from IP |
 
 ## Changing the contract
