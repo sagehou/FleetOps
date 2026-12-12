@@ -44,7 +44,7 @@ help: ## Show available targets
 verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify ## Run every Go, Web, i18n, contract and persistence gate
 
 .PHONY: ci
-ci: verify cross-build contracts-lint ## Run everything the pull request workflow runs
+ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
 
 ## --- Go --------------------------------------------------------------------
 
@@ -261,6 +261,41 @@ contracts-typecheck-ts: ## Type-check the generated client types in isolation
 
 .PHONY: contracts-neat
 contracts-neat: contracts-bundle contracts-lint contracts-generate contracts-verify contracts-test contracts-typecheck-ts ## Bundle, lint, regenerate and test everything
+
+## --- integration harness ---------------------------------------------------
+
+# Harness artifacts are never committed: the default is under dist/ (gitignored),
+# and GitHub Actions overrides it with the runner's temporary directory so the
+# checkout stays untouched. `make clean` removes the default location.
+HARNESS_ARTIFACTS ?= $(DIST_DIR)/harness
+HARNESS_TIMEOUT ?= 20m
+# The unit packages, explicitly excluding the suite: running the topology in both
+# targets would double the cost of the gate for no extra coverage.
+HARNESS_UNIT_PACKAGES := \
+	./internal/harness/fault/... \
+	./internal/harness/fixtures/... \
+	./internal/harness/mcpclient/... \
+	./internal/harness/mock/... \
+	./internal/harness/process/... \
+	./internal/harness/redact/... \
+	./internal/harness/report/... \
+	./internal/harness/store/... \
+	./internal/harness/topology/...
+
+.PHONY: integration
+integration: go-build ## Run the integration harness suite into $(HARNESS_ARTIFACTS)
+	# An already-exported FLEETOPS_HARNESS_ARTIFACTS wins, so CI can point the run
+	# at the runner's temp directory and upload exactly what the suite wrote.
+	artifacts="$${FLEETOPS_HARNESS_ARTIFACTS:-$(HARNESS_ARTIFACTS)}"; \
+	mkdir -p "$$artifacts"; \
+	FLEETOPS_HARNESS_ARTIFACTS="$$artifacts" \
+	FLEETOPS_HARNESS_BINARIES=$(GOBIN_DIR) \
+		$(GO) test -count=1 -timeout $(HARNESS_TIMEOUT) -v ./internal/harness/integration/... \
+		| tee "$$artifacts/harness-gotest.log"
+
+.PHONY: harness-verify
+harness-verify: ## Run the harness unit tests (the suite runs under `integration`)
+	$(GO) test -race -count=1 $(HARNESS_UNIT_PACKAGES)
 
 ## --- security --------------------------------------------------------------
 
