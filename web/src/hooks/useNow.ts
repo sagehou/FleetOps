@@ -19,7 +19,6 @@ const DEFAULT_INTERVAL_MS = 60_000
  * a cascading effect update.
  */
 export function useNow(intervalMs: number = DEFAULT_INTERVAL_MS): number {
-  // eslint-disable-next-line react-hooks/purity -- relative timestamps need a wall-clock seed
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
