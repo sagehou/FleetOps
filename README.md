@@ -128,6 +128,7 @@ make go-verify             # go.mod tidy, gofmt, vet, golangci-lint, race tests
 # Web: dependencies come from the committed lockfile
 make web-install           # npm ci in web/
 make web-verify            # eslint, prettier, typecheck, vitest coverage, build
+make web-test-real-cp      # jsdom drives web/dist against a real Control Plane binary
 
 # Contracts: OpenAPI lint, generation drift, contract tests, type checks
 make contracts-lint        # Redocly lint of api/openapi/fleetops.v1.yaml

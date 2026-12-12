@@ -64,6 +64,9 @@ type Options struct {
 	// ControlPlaneEnv and AgentEnv are extra environment entries for the child.
 	ControlPlaneEnv []string
 	AgentEnv        []string
+	// WebDir is the built Web application served by the Control Plane. Empty leaves the
+	// API-only root handler in place.
+	WebDir string
 	// StoreOptions configures both databases.
 	StoreOptions store.Options
 	// DiskCapacityBytes is the simulated disk size. Zero uses 256 MiB.
@@ -282,6 +285,9 @@ func (t *Topology) StartControlPlane(ctx context.Context) error {
 	args := []string{
 		"-data-dir", t.ControlPlaneDataDir(),
 		"-listen", strings.TrimPrefix(t.controlPlaneURL, "http://"),
+	}
+	if t.opts.WebDir != "" {
+		args = append(args, "-web-dir", t.opts.WebDir)
 	}
 	args = append(args, t.opts.ControlPlaneArgs...)
 	controlPlane, err := t.newSupervisor(componentSpec{

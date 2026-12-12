@@ -772,6 +772,22 @@ jobs:
       - name: Production build
         run: make web-build
 
+      - name: Install Go for the real Control Plane acceptance
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Build the product binaries for the real Control Plane
+        run: make go-build
+
+      - name: Real Control Plane Web acceptance
+        # Loads web/dist into jsdom and drives setup, MFA and node creation against the
+        # real fleetops-controlplane binary. No mocked API responses are used.
+        run: make web-test-real-cp
+
       - name: Upload Web production bundle
         # The Control Plane serves this directory via -web-dir. Keeping it as its own
         # artifact makes the release bundle independent of the coverage report.
@@ -969,6 +985,16 @@ jobs:
           cache: true
           cache-dependency-path: go.mod
 
+      - name: Install Node.js for the Web bundle
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the production Web bundle the Control Plane serves
+        run: make web-install web-build
+
       - name: Build the binaries the topology starts
         run: make go-build
 
@@ -979,6 +1005,8 @@ jobs:
         env:
           # Artifacts go to the runner's temporary directory, never the checkout.
           FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+          # The vertical acceptance asks the Control Plane to serve the production bundle.
+          FLEETOPS_HARNESS_WEB_DIST: ${{ github.workspace }}/web/dist
         run: make integration
 
       - name: Summarize the harness result

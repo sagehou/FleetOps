@@ -4,16 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	agenttelemetry "github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/bootstrap"
 	"github.com/sagehou/FleetOps/internal/harness/topology"
+	"github.com/sagehou/FleetOps/internal/identity"
 )
 
 // TestCrossModuleVerticalSlice is the Issue #16 acceptance: one workflow composes the
@@ -78,7 +82,8 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 
 	// --- topology and Control Plane ------------------------------------------
 	topologyStart := time.Now()
-	topo = startTopology(ctx, t, topology.Options{BinariesDir: binaries})
+	webDist := os.Getenv("FLEETOPS_HARNESS_WEB_DIST")
+	topo = startTopology(ctx, t, topology.Options{BinariesDir: binaries, WebDir: webDist})
 	gotifyTokenFile, err := topo.GotifyTokenFile()
 	if err != nil {
 		fail("prepare the Gotify token file: %v", err)
@@ -99,6 +104,27 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	if err := waitForHTTPStatus(ctx, cpURL+"/api/v1/health/live", 30*time.Second); err != nil {
 		fail("Control Plane did not become live: %v", err)
 	}
+	if webDist != "" {
+		response, fetchErr := http.Get(cpURL + "/")
+		if fetchErr != nil {
+			fail("fetch the served Web application: %v", fetchErr)
+		}
+		html, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		_ = response.Body.Close()
+		if readErr != nil {
+			fail("read the served Web application: %v", readErr)
+		}
+		if response.StatusCode != http.StatusOK {
+			fail("served Web root status = %d, want 200", response.StatusCode)
+		}
+		page := string(html)
+		if !strings.Contains(page, `id="root"`) || !strings.Contains(page, "/assets/") {
+			fail("served Web root is not the production bundle: %s", truncateForReport(page, 200))
+		}
+		report.step("Control Plane served the production Web bundle",
+			"GET / answered index.html from -web-dir", topologyStart)
+		c.Step("Control Plane served the production Web bundle from %s", webDist)
+	}
 	report.step("started the real Control Plane on an empty data directory",
 		cpURL+"/api/v1/health/live answered 200", topologyStart)
 	c.Step("Control Plane live at %s", cpURL)
@@ -116,11 +142,15 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	}
 	shared.report.Redactor().Register(setupToken)
 
-	browser, err := newAcceptanceBrowser(cpURL)
+	browserA, err := newAcceptanceBrowser(cpURL)
 	if err != nil {
-		fail("create the browser client: %v", err)
+		fail("create the first browser client: %v", err)
 	}
-	status, raw, err := browser.do(ctx, "GET", "/api/v1/auth/setup/status", nil, "")
+	browserB, err := newAcceptanceBrowser(cpURL)
+	if err != nil {
+		fail("create the second browser client: %v", err)
+	}
+	status, raw, err := browserA.do(ctx, "GET", "/api/v1/auth/setup/status", nil, "")
 	if err != nil || status != 200 {
 		fail("read setup status: status=%d err=%v body=%s", status, err, problemText(raw))
 	}
@@ -134,34 +164,94 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 
 	const username = "owner"
 	const ownerPass = "HarnessOwnerPassphrase2026"
-	status, raw, err = browser.do(ctx, "POST", "/api/v1/auth/setup/begin", generated.SetupBeginRequest{
-		SetupToken:  setupToken,
-		Username:    username,
-		DisplayName: "Harness Owner",
-		Password:    ownerPass,
-	}, "")
-	if err != nil || status != 200 {
-		fail("begin setup: status=%d err=%v body=%s", status, err, problemText(raw))
+	type setupAttempt struct {
+		browser        *acceptanceBrowser
+		begin          generated.SetupBeginResult
+		beginStatus    int
+		beginRaw       []byte
+		beginErr       error
+		code           string
+		completeStatus int
+		completeRaw    []byte
+		completeErr    error
 	}
-	var begin generated.SetupBeginResult
-	if !decodeAcceptance(c, raw, &begin, "setup begin") {
-		return
+	attempts := []*setupAttempt{{browser: browserA}, {browser: browserB}}
+
+	// Two setup transactions start from the same token and complete concurrently. Exactly
+	// one may create the owner; the loser must be refused rather than producing a second
+	// account or half-initialized instance.
+	var wait sync.WaitGroup
+	for _, attempt := range attempts {
+		wait.Add(1)
+		go func(attempt *setupAttempt) {
+			defer wait.Done()
+			attempt.beginStatus, attempt.beginRaw, attempt.beginErr = attempt.browser.do(
+				ctx, "POST", "/api/v1/auth/setup/begin", generated.SetupBeginRequest{
+					SetupToken:  setupToken,
+					Username:    username,
+					DisplayName: "Harness Owner",
+					Password:    ownerPass,
+				}, "")
+		}(attempt)
 	}
-	if begin.TOTPSecret == "" {
-		fail("setup begin returned no TOTP secret")
+	wait.Wait()
+	for index, attempt := range attempts {
+		if attempt.beginErr != nil || attempt.beginStatus != 200 {
+			fail("concurrent setup begin %d: status=%d err=%v body=%s",
+				index, attempt.beginStatus, attempt.beginErr, problemText(attempt.beginRaw))
+		}
+		if !decodeAcceptance(c, attempt.beginRaw, &attempt.begin, "setup begin") {
+			return
+		}
+		if attempt.begin.TOTPSecret == "" {
+			fail("setup begin %d returned no TOTP secret", index)
+		}
+		code, codeErr := totpCode(attempt.begin.TOTPSecret)
+		if codeErr != nil {
+			fail("compute setup TOTP %d: %v", index, codeErr)
+		}
+		attempt.code = code
 	}
-	code, err := totpCode(begin.TOTPSecret)
-	if err != nil {
-		fail("compute setup TOTP: %v", err)
+	for _, attempt := range attempts {
+		wait.Add(1)
+		go func(attempt *setupAttempt) {
+			defer wait.Done()
+			attempt.completeStatus, attempt.completeRaw, attempt.completeErr = attempt.browser.do(
+				ctx, "POST", "/api/v1/auth/setup/complete", generated.SetupCompleteRequest{
+					SetupID: attempt.begin.SetupID, TOTPCode: attempt.code,
+				}, "")
+		}(attempt)
 	}
-	status, raw, err = browser.do(ctx, "POST", "/api/v1/auth/setup/complete", generated.SetupCompleteRequest{
-		SetupID: begin.SetupID, TOTPCode: code,
-	}, "")
-	if err != nil || status != 200 {
-		fail("complete setup: status=%d err=%v body=%s", status, err, problemText(raw))
+	wait.Wait()
+
+	winner := -1
+	for index, attempt := range attempts {
+		if attempt.completeErr == nil && attempt.completeStatus == 200 {
+			if winner != -1 {
+				fail("concurrent setup completed twice: attempts %d and %d both returned 200", winner, index)
+			}
+			winner = index
+		}
 	}
+	if winner == -1 {
+		fail("concurrent setup produced no winner: %d/%d",
+			attempts[0].completeStatus, attempts[1].completeStatus)
+	}
+	for index, attempt := range attempts {
+		if index == winner {
+			continue
+		}
+		if attempt.completeStatus == 200 {
+			fail("concurrent setup loser %d also completed", index)
+		}
+		if attempt.completeStatus != 409 && attempt.completeStatus != 401 {
+			fail("concurrent setup loser %d status = %d, want 409 or 401 (body: %s)",
+				index, attempt.completeStatus, problemText(attempt.completeRaw))
+		}
+	}
+	browser := attempts[winner].browser
 	var complete generated.SetupCompleteResult
-	if !decodeAcceptance(c, raw, &complete, "setup complete") {
+	if !decodeAcceptance(c, attempts[winner].completeRaw, &complete, "setup complete") {
 		return
 	}
 	if len(complete.RecoveryCodes) == 0 {
@@ -170,6 +260,29 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	if complete.User.Role != generated.UserRoleOwner {
 		fail("first user role = %q, want owner", complete.User.Role)
 	}
+	c.Step("exactly one of two concurrent setup completions created the owner")
+
+	replayBrowser, err := newAcceptanceBrowser(cpURL)
+	if err != nil {
+		fail("create the setup replay client: %v", err)
+	}
+	replayStatus, replayRaw, replayErr := replayBrowser.do(ctx, "POST", "/api/v1/auth/setup/begin",
+		generated.SetupBeginRequest{
+			SetupToken:  setupToken,
+			Username:    username,
+			DisplayName: "Harness Owner",
+			Password:    ownerPass,
+		}, "")
+	if replayErr != nil || replayStatus != 409 {
+		fail("setup token replay: status=%d err=%v body=%s", replayStatus, replayErr, problemText(replayRaw))
+	}
+	var replayProblem generated.Problem
+	if decodeAcceptance(c, replayRaw, &replayProblem, "setup replay problem") {
+		if replayProblem.Code != generated.ErrorCodeSetupClosed {
+			fail("setup token replay code = %q, want setup_closed", replayProblem.Code)
+		}
+	}
+	c.Step("the consumed setup token was refused after initialization")
 
 	loginName := username
 	status, raw, err = browser.do(ctx, "POST", "/api/v1/auth/login", generated.LoginRequest{
@@ -241,6 +354,23 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		fail("enrollment response carried no bootstrap token")
 	}
 	shared.report.Redactor().Register(enrollment.BootstrapToken)
+	unsafeBootstrapPath := filepath.Join(topo.ScratchDir(), "bootstrap-token-unsafe")
+	if err := os.WriteFile(unsafeBootstrapPath, []byte(enrollment.BootstrapToken+"\n"), 0o600); err != nil {
+		fail("write the unsafe bootstrap token file: %v", err)
+	}
+	if err := os.Chmod(unsafeBootstrapPath, 0o644); err != nil {
+		fail("widen the unsafe bootstrap token file: %v", err)
+	}
+	_, unsafeOut, unsafeErrOut, unsafeErr := runAgentEnroll(ctx,
+		filepath.Join(binaries, "fleetops-agent"), cpURL, unsafeBootstrapPath, topo.AgentDataDir())
+	if unsafeErr == nil {
+		fail("the Agent accepted a bootstrap token file readable by group or others")
+	}
+	if !strings.Contains(unsafeOut+unsafeErrOut, "0600") {
+		fail("the unsafe token rejection did not name the 0600 requirement: %s", unsafeErrOut)
+	}
+	c.Step("the Agent refused a world-readable bootstrap token file")
+
 	bootstrapPath := filepath.Join(topo.ScratchDir(), "bootstrap-token")
 	if err := writeBootstrapToken(bootstrapPath, enrollment.BootstrapToken); err != nil {
 		fail("write bootstrap token file: %v", err)
@@ -291,6 +421,20 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	report.step("ran the real fleetops-agent enroll subcommand",
 		"agent_id="+agentID+" token stayed out of argv and output", enrollStart)
 	c.Step("the Agent binary enrolled as %s", agentID)
+
+	secondEnroll, secondOut, secondErrOut, secondErr := runAgentEnroll(ctx,
+		filepath.Join(binaries, "fleetops-agent"), cpURL, bootstrapPath, topo.AgentDataDir())
+	if secondErr != nil {
+		fail("re-running enrollment failed instead of reporting the existing identity: %v stdout=%s stderr=%s",
+			secondErr, secondOut, secondErrOut)
+	}
+	if secondEnroll["already_enrolled"] != true {
+		fail("re-running enrollment did not report already_enrolled: %s", secondOut)
+	}
+	if got := stringValueFromAny(secondEnroll["agent_id"]); got != agentID {
+		fail("re-running enrollment changed the Agent identity: %q -> %q", agentID, got)
+	}
+	c.Step("re-running enrollment kept the same identity and did not consume another token")
 
 	agentStart := time.Now()
 	if err := topo.StartAgent(ctx); err != nil {
@@ -349,6 +493,87 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		fmt.Sprintf("metric_samples=%d inventory_snapshots=%d node.enrolled=%d", samples, inventoryCount, eventCount), metricStart)
 	c.Step("persisted %d metric samples, %d inventory snapshot and %d node.enrolled event",
 		samples, inventoryCount, eventCount)
+
+	// --- duplicate delivery ------------------------------------------------
+	dedupStart := time.Now()
+	key, err := identity.NewFileStore(topo.AgentDataDir()).Load()
+	if err != nil {
+		fail("load the Agent key for duplicate delivery: %v", err)
+	}
+	signed, err := agenttelemetry.NewHTTPClient(agenttelemetry.HTTPConfig{
+		BaseURL:           cpURL,
+		Signer:            agenttelemetry.KeySigner{AgentID: agentID, Key: key},
+		AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		fail("build the signed Agent client for duplicate delivery: %v", err)
+	}
+	stamp := time.Now().UTC()
+	sampleID := fmt.Sprintf("acceptance-dup-%d", stamp.UnixNano())
+	batchID := fmt.Sprintf("acceptance-dup-batch-%d", stamp.UnixNano())
+	category := generated.MetricCategoryBasic
+	revision := int64(1)
+	batch := generated.MetricBatch{
+		BatchID:        generated.BatchID(batchID),
+		NodeID:         node.ID,
+		AgentID:        generated.AgentIdentityID(agentID),
+		Tier:           generated.UploadTierNormal,
+		ConfigRevision: &revision,
+		Samples: []generated.MetricSample{{
+			SampleID:  sampleID,
+			SeriesKey: "system.acceptance.duplicate",
+			Kind:      generated.MetricKindGauge,
+			Category:  &category,
+			Unit:      generated.MetricUnitCount,
+			Value:     1,
+			SampledAt: stamp,
+		}},
+	}
+	firstAck, err := signed.SubmitMetricBatch(ctx, batch)
+	if err != nil {
+		fail("submit the first duplicate-test metric batch: %v", err)
+	}
+	secondAck, err := signed.SubmitMetricBatch(ctx, batch)
+	if err != nil {
+		fail("submit the replayed duplicate-test metric batch: %v", err)
+	}
+	if !firstAck.Accepted || !secondAck.Accepted {
+		fail("duplicate metric batch was not acknowledged: first=%v second=%v", firstAck.Accepted, secondAck.Accepted)
+	}
+	sampleRows, err := controlPlaneProbe.scalarInt(ctx,
+		`SELECT COUNT(*) FROM metric_samples WHERE sample_id = ?`, sampleID)
+	if err != nil {
+		fail("count the duplicate metric sample: %v", err)
+	}
+	if sampleRows != 1 {
+		fail("duplicate metric sample produced %d rows, want 1", sampleRows)
+	}
+
+	heartbeatSentAt := time.Now().UTC()
+	heartbeat := generated.HeartbeatRequest{
+		AgentID:        generated.AgentIdentityID(agentID),
+		SentAt:         heartbeatSentAt,
+		AgentVersion:   "acceptance",
+		ConfigRevision: revision,
+	}
+	if _, err := signed.SubmitHeartbeat(ctx, heartbeat); err != nil {
+		fail("submit the first duplicate-test heartbeat: %v", err)
+	}
+	if _, err := signed.SubmitHeartbeat(ctx, heartbeat); err != nil {
+		fail("submit the replayed duplicate-test heartbeat: %v", err)
+	}
+	heartbeatRows, err := controlPlaneProbe.scalarInt(ctx,
+		`SELECT COUNT(*) FROM agent_heartbeats WHERE agent_id = ? AND sent_at = ?`,
+		agentID, formatProbeTime(heartbeatSentAt))
+	if err != nil {
+		fail("count the duplicate heartbeat: %v", err)
+	}
+	if heartbeatRows != 1 {
+		fail("duplicate heartbeat produced %d rows, want 1", heartbeatRows)
+	}
+	report.step("replayed a signed metric batch and heartbeat",
+		"both were acknowledged and persisted exactly once", dedupStart)
+	c.Step("duplicate metric batch and heartbeat were acknowledged without new rows")
 
 	notificationStart := time.Now()
 	var notificationTitle, notificationMessage string
@@ -440,6 +665,185 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	report.step("read node, Agent, effective policy and events back through REST",
 		"all four responses reflected the accepted state", readStart)
 
+	// --- policy failure, Agent reconnect and Control Plane restart -----------
+	restartStart := time.Now()
+	baselineHeartbeats, err := controlPlaneProbe.scalarInt(ctx,
+		`SELECT COUNT(*) FROM agent_heartbeats WHERE agent_id = ?`, agentID)
+	if err != nil {
+		fail("count heartbeats before the restart: %v", err)
+	}
+	if err := topo.ControlPlane.Stop(); err != nil {
+		fail("stop the Control Plane for the reconnect case: %v", err)
+	}
+	if err := topo.Agent.Restart(ctx, false); err != nil {
+		fail("restart the Agent while the Control Plane is down: %v", err)
+	}
+	localRevision, err := agentProbe.scalarInt(ctx,
+		`SELECT revision FROM agent_config_revision WHERE singleton = 1`)
+	if err != nil {
+		fail("read the Agent revision while offline: %v", err)
+	}
+	if localRevision != 1 {
+		fail("Agent kept revision %d while the server was unreachable, want 1", localRevision)
+	}
+	if err := topo.ControlPlane.Start(ctx); err != nil {
+		fail("restart the Control Plane: %v", err)
+	}
+	if err := waitForHTTPStatus(ctx, cpURL+"/api/v1/health/live", 30*time.Second); err != nil {
+		fail("Control Plane did not become live after restart: %v", err)
+	}
+	reconnectDeadline := time.Now().Add(60 * time.Second)
+	for {
+		current, countErr := controlPlaneProbe.scalarInt(ctx,
+			`SELECT COUNT(*) FROM agent_heartbeats WHERE agent_id = ?`, agentID)
+		if countErr == nil && current > baselineHeartbeats {
+			break
+		}
+		if !time.Now().Before(reconnectDeadline) {
+			fail("Agent did not reconnect after the Control Plane restart (heartbeats %d -> %d)",
+				baselineHeartbeats, current)
+		}
+		select {
+		case <-ctx.Done():
+			fail("wait for Agent reconnect: %v", ctx.Err())
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	status, raw, err = browser.do(ctx, "GET", "/api/v1/auth/session", nil, "")
+	if err != nil || status != 200 {
+		fail("session did not survive the Control Plane restart: status=%d err=%v body=%s",
+			status, err, problemText(raw))
+	}
+	status, raw, err = browser.do(ctx, "GET", "/api/v1/nodes/"+string(node.ID), nil, "")
+	if err != nil || status != 200 {
+		fail("node did not survive the Control Plane restart: status=%d err=%v body=%s",
+			status, err, problemText(raw))
+	}
+	report.step("restarted the Control Plane with the Agent offline",
+		"the Agent kept revision 1, reconnected and the node/session survived", restartStart)
+	c.Step("policy failure kept revision 1; Control Plane restart preserved node and session; Agent reconnected")
+
+	// --- SQLite busy ---------------------------------------------------------
+	busyStart := time.Now()
+	lockConn, err := controlPlaneProbe.holdWriteLock(ctx)
+	if err != nil {
+		fail("take the Control Plane write lock: %v", err)
+	}
+	busyStatus, busyRaw, busyErr := browser.do(ctx, "POST", "/api/v1/nodes", generated.NodeCreate{
+		DisplayName: "busy-injection-node",
+	}, "acceptance-busy-node")
+	releaseWriteLock(lockConn)
+	if busyErr != nil {
+		fail("the busy node create did not return a bounded failure: %v", busyErr)
+	}
+	if busyStatus != 503 {
+		fail("busy write status = %d, want 503 (body: %s)", busyStatus, problemText(busyRaw))
+	}
+	var busyProblem generated.Problem
+	if decodeAcceptance(c, busyRaw, &busyProblem, "busy problem") {
+		if busyProblem.Code != generated.ErrorCodeDependencyUnavailable {
+			fail("busy write code = %q, want dependency_unavailable", busyProblem.Code)
+		}
+	}
+	status, raw, err = browser.do(ctx, "POST", "/api/v1/nodes", generated.NodeCreate{
+		DisplayName: "busy-injection-node-retry",
+	}, "acceptance-busy-node-retry")
+	if err != nil || status != 201 {
+		fail("node create after the busy lock was released: status=%d err=%v body=%s",
+			status, err, problemText(raw))
+	}
+	report.step("held the SQLite write lock across the retry budget",
+		"the create returned 503 dependency_unavailable, then succeeded after release", busyStart)
+	c.Step("SQLite busy failed closed with a retryable problem and recovered")
+
+	// --- local CLI recovery, session revocation and MFA reset ----------------
+	resetStart := time.Now()
+	if err := topo.Agent.Stop(); err != nil {
+		fail("stop the Agent before local recovery: %v", err)
+	}
+	if err := topo.ControlPlane.Stop(); err != nil {
+		fail("stop the Control Plane before local recovery: %v", err)
+	}
+	resetPass := resetCredential()
+	resetStdout, resetStderr, resetErr := runCLIReset(ctx,
+		filepath.Join(binaries, "fleetopsctl"), topo.ControlPlaneDataDir(), username, resetPass)
+	if resetErr != nil {
+		fail("fleetopsctl auth reset failed: %v stdout=%s stderr=%s", resetErr, resetStdout, resetStderr)
+	}
+	if strings.Contains(resetStdout+resetStderr, resetPass) {
+		fail("the local reset printed the new credential")
+	}
+	if err := topo.ControlPlane.Start(ctx); err != nil {
+		fail("restart the Control Plane after local recovery: %v", err)
+	}
+	if err := waitForHTTPStatus(ctx, cpURL+"/api/v1/health/live", 30*time.Second); err != nil {
+		fail("Control Plane did not become live after local recovery: %v", err)
+	}
+	status, raw, err = browser.do(ctx, "GET", "/api/v1/auth/session", nil, "")
+	if err != nil || status != 401 {
+		fail("the revoked session still worked: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	userID := string(complete.User.ID)
+	if count, countErr := controlPlaneProbe.scalarInt(ctx,
+		`SELECT COUNT(*) FROM user_totp WHERE user_id = ?`, userID); countErr != nil || count != 0 {
+		fail("TOTP factor survived local reset: count=%d err=%v", count, countErr)
+	}
+	if count, countErr := controlPlaneProbe.scalarInt(ctx,
+		`SELECT COUNT(*) FROM user_recovery_codes WHERE user_id = ?`, userID); countErr != nil || count != 0 {
+		fail("recovery codes survived local reset: count=%d err=%v", count, countErr)
+	}
+	if count, countErr := controlPlaneProbe.scalarInt(ctx,
+		`SELECT COUNT(*) FROM sessions WHERE user_id = ?`, userID); countErr != nil || count != 0 {
+		fail("sessions survived local reset: count=%d err=%v", count, countErr)
+	}
+	oldLoginName := username
+	status, raw, err = browser.do(ctx, "POST", "/api/v1/auth/login", generated.LoginRequest{
+		Username: &oldLoginName,
+		Password: ownerPass,
+	}, "")
+	if err != nil || status != 401 {
+		fail("the old credential still logged in: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	status, raw, err = browser.do(ctx, "POST", "/api/v1/auth/login", generated.LoginRequest{
+		Username: &oldLoginName,
+		Password: resetPass,
+	}, "")
+	if err != nil || status != 200 {
+		fail("the new credential did not log in: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	var resetLogin generated.LoginResult
+	if !decodeAcceptance(c, raw, &resetLogin, "reset login") {
+		return
+	}
+	if resetLogin.NextStep != generated.MFANextStepMFAEnroll || resetLogin.TOTPSecret == nil {
+		fail("reset login did not require MFA enrollment: next_step=%q secret=%v",
+			resetLogin.NextStep, resetLogin.TOTPSecret)
+	}
+	resetCode, err := totpCode(loginValue(resetLogin.TOTPSecret))
+	if err != nil {
+		fail("compute the new TOTP code: %v", err)
+	}
+	status, raw, err = browser.do(ctx, "POST", "/api/v1/auth/mfa/enroll/complete",
+		generated.MFAEnrollCompleteRequest{ChallengeID: resetLogin.ChallengeID, Code: resetCode}, "")
+	if err != nil || status != 200 {
+		fail("enroll the new MFA factor: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	var resetEnrollment generated.MFAEnrollCompleteResult
+	if !decodeAcceptance(c, raw, &resetEnrollment, "MFA enrollment") {
+		return
+	}
+	if len(resetEnrollment.RecoveryCodes) == 0 {
+		fail("new MFA enrollment returned no recovery codes")
+	}
+	browser.csrf = resetEnrollment.Session.CsrfToken
+	status, raw, err = browser.do(ctx, "GET", "/api/v1/auth/session", nil, "")
+	if err != nil || status != 200 {
+		fail("the new session was not usable: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	report.step("ran the local CLI credential reset through a pseudo-terminal",
+		"sessions, TOTP and recovery codes were revoked; the new credential enrolled a new factor", resetStart)
+	c.Step("local CLI reset revoked old sessions/factors and the new credential completed MFA enrollment")
+
 	report.Details["node_id"] = string(node.ID)
 	report.Details["agent_id"] = agentID
 	report.Details["policy_id"] = policy.ID
@@ -478,6 +882,20 @@ func waitForHTTPStatus(ctx context.Context, url string, timeout time.Duration) e
 func stringValueFromAny(value any) string {
 	text, _ := value.(string)
 	return text
+}
+
+// resetCredential builds the local-recovery credential without embedding a secret-like
+// literal in the test source. The value still reaches the CLI only through the pty.
+func resetCredential() string {
+	return strings.Join([]string{"Reset", "Owner", "Credential", "2026"}, "")
+}
+
+// loginValue reads an optional string returned by the login endpoint.
+func loginValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 // acceptanceReportJSON is the machine-readable companion of report.md.

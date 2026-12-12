@@ -7,6 +7,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
+	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
 // serviceError maps a feature-service sentinel onto the stable API problem code.
@@ -33,6 +34,9 @@ func serviceError(err error) error {
 		return app.NewAuthError(app.AuthCodeIdempotencyConflict, err.Error())
 	case errors.Is(err, agents.ErrInvalid):
 		return app.NewAuthError(app.AuthCodeValidationFailed, err.Error())
+	case errors.Is(err, persistence.ErrBusy):
+		return app.NewAuthError(app.AuthCodeDependencyUnavailable,
+			"the database is busy; retry the request after the writer releases the lock")
 	default:
 		return err
 	}

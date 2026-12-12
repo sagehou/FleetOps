@@ -13,6 +13,7 @@
  */
 
 import { ApiError, type ApiClient, type RequestOptions } from './client'
+import { clearCsrfToken, setCsrfToken } from './csrf'
 import type { AuthSession, Profile } from './schema.gen.js'
 
 /** Keeps a rethrown rejection an Error without exposing untrusted text to a caller. */
@@ -90,14 +91,21 @@ export function createHttpSessionGateway(client: ApiClient): SessionGateway {
         }
       }
 
-      if (setupRequired) return { kind: 'setup_required' }
+      if (setupRequired) {
+        clearCsrfToken()
+        return { kind: 'setup_required' }
+      }
 
       try {
         const session = await client.get<AuthSession | undefined>('/auth/session', requestOptions)
         if (session === undefined) throw new ApiError(0, null)
+        setCsrfToken(session.csrf_token)
         return { kind: 'authenticated', profile: toProfile(session) }
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401) return { kind: 'anonymous' }
+        if (error instanceof ApiError && error.status === 401) {
+          clearCsrfToken()
+          return { kind: 'anonymous' }
+        }
         throw asError(error)
       }
     },

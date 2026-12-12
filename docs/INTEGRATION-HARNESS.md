@@ -111,18 +111,53 @@ There is deliberately no fixed sleep in the case. Every asynchronous effect is a
 poll for a predicate: a committed row, a mock delivery or an HTTP response. A timeout names
 the predicate that never became true.
 
+### Web first-run acceptance
+
+The `web` CI job builds `web/dist`, builds the Go binaries and runs
+`web/src/test/real-cp-e2e.test.ts` with `FLEETOPS_WEB_ACCEPTANCE=1`. That test:
+
+- starts a real `fleetops-controlplane` with `-web-dir web/dist`;
+- asserts the served HTML is the production bundle;
+- imports the built bundle into jsdom and installs only a cookie-preserving fetch shim;
+- drives the rendered `/setup` wizard (token, owner, TOTP, recovery codes), native login,
+  recovery-code MFA, node creation and the node list.
+
+No API response is mocked. The shim only supplies browser behaviour jsdom lacks: resolving
+relative URLs against the loopback origin and retaining `Set-Cookie` values. The Go vertical
+acceptance separately starts the Control Plane with `-web-dir` and asserts the same bundle is
+served, so the topology layer and the UI layer are both covered.
+
+### Local CLI recovery and fault matrix
+
+After the normal enrollment/telemetry flow, the same case runs the interactive
+`fleetopsctl --data-dir ... auth reset-...` command through a pseudo-terminal. It asserts the
+new credential is not echoed, old sessions return 401, the TOTP factor and every recovery
+code are gone, the old credential is refused, and the new credential can complete MFA
+enrollment.
+
+The case also exercises: two concurrent setup completions with exactly one winner, setup
+token replay, a group/world-readable bootstrap token file refusal, idempotent re-enrollment,
+duplicate signed metric and heartbeat reports, Agent restart while the Control Plane is
+down (last accepted revision retained), Control Plane restart persistence/reconnect, and an
+external SQLite write lock producing a bounded `503 dependency_unavailable` followed by a
+successful retry.
+
 ### Known gaps the acceptance records instead of hiding
 
 | Gap | Owner | Evidence in the report |
 |---|---|---|
+| Signed operation authorization, key rotation, hybrid mTLS | #30 | the request-signing seam is proven; the full lifecycle is blocked and not claimed |
+| Full resource-scope authorization matrix | #31 | the acceptance uses an instance-scoped owner; scope resolution is not claimed |
+| Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
+| MCP 2026-07-28 transport over the product binary | #34 | only #14 library/contract consistency tests run; no MCP binary transport claim |
 | Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |
-| MCP query over the product binary | #34 | the read-only MCP service (#14) exists, but its transport is not mounted by the Control Plane entrypoint |
-| Headless browser drive of the Web DOM | #6/#16 follow-up | the JSON workflow is proven; the Web client's DOM path is covered by the Web unit/e2e tests |
 | WebAuthn/passkeys | #8 follow-up | TOTP and recovery codes are the shipped second factors |
-| Agent key rotation, hybrid mTLS | #30 | enrollment signs requests with the enrolled key; rotation returns `dependency_unavailable` |
+| Task Engine, approvals, evidence export, adaptive sampling | #20/#25/#32/#42–#49 | later product slices |
 
-The acceptance report also states these gaps so a green run cannot be read as "the whole
-product is finished".
+The acceptance report has two explicit sections — **Accepted (verified)** and **Not covered
+(blocked / later Issues)** — so a green run cannot be read as "the whole product is
+finished". **Issue #16 must remain open until #30, #31, #33 and #34 land**; its first
+enrollment chain is then a compatibility test, not a substitute for those deliverables.
 
 ## Adding a case
 
