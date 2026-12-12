@@ -22,9 +22,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +51,22 @@ type Options struct {
 	// StartBinaries runs the real Control Plane and Agent processes. A case that
 	// only needs the HTTP surface can leave it false.
 	StartBinaries bool
+	// StartControlPlane and StartAgent start only one component. A vertical case
+	// needs the Control Plane first, creates a node and enrollment, and starts the
+	// Agent afterwards; StartBinaries still starts both for the restart cases.
+	StartControlPlane bool
+	StartAgent        bool
+	// ControlPlaneArgs and AgentArgs are appended to the harness-owned flags. A
+	// later occurrence of a flag wins, so a case can override the generated
+	// listen address or the Agent server URL without rebuilding the topology.
+	ControlPlaneArgs []string
+	AgentArgs        []string
+	// ControlPlaneEnv and AgentEnv are extra environment entries for the child.
+	ControlPlaneEnv []string
+	AgentEnv        []string
+	// WebDir is the built Web application served by the Control Plane. Empty leaves the
+	// API-only root handler in place.
+	WebDir string
 	// StoreOptions configures both databases.
 	StoreOptions store.Options
 	// DiskCapacityBytes is the simulated disk size. Zero uses 256 MiB.
@@ -60,9 +78,11 @@ type Topology struct {
 	opts Options
 	rep  *report.Recorder
 	root string
-	// ControlPlane and Agent are nil when StartBinaries is false.
+	// ControlPlane and Agent are nil when the corresponding component was not started.
 	ControlPlane *process.Supervisor
 	Agent        *process.Supervisor
+	// controlPlaneURL is the loopback origin reserved for the Control Plane.
+	controlPlaneURL string
 	// Mock external services.
 	OIDC         *mock.OIDC
 	Gotify       *mock.Gotify
@@ -132,8 +152,15 @@ func Setup(ctx context.Context, opts Options) (*Topology, error) {
 
 		return nil, err
 	}
-	if opts.StartBinaries {
-		if err := t.startBinaries(ctx); err != nil {
+	if opts.StartBinaries || opts.StartControlPlane {
+		if err := t.StartControlPlane(ctx); err != nil {
+			_ = t.Close()
+
+			return nil, err
+		}
+	}
+	if opts.StartBinaries || opts.StartAgent {
+		if err := t.StartAgent(ctx); err != nil {
 			_ = t.Close()
 
 			return nil, err
@@ -236,27 +263,39 @@ func (t *Topology) startDisk() error {
 	return nil
 }
 
-func (t *Topology) startBinaries(ctx context.Context) error {
+// StartControlPlane starts the real Control Plane binary on a reserved loopback port.
+//
+// The port is reserved by binding and closing a listener before the child starts. That
+// leaves a small race with another process on the runner, but it keeps the child's own
+// arguments deterministic and lets a case build the origin before the process has logged
+// its address. The topology is disposable and binds only 127.0.0.1.
+func (t *Topology) StartControlPlane(ctx context.Context) error {
+	if t.ControlPlane != nil {
+		return errors.New("topology: Control Plane is already started")
+	}
 	if t.opts.BinariesDir == "" {
-		return errors.New("topology: StartBinaries needs BinariesDir")
+		return errors.New("topology: starting the Control Plane needs BinariesDir")
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("topology: start binaries: %w", err)
+		return fmt.Errorf("topology: start Control Plane: %w", err)
 	}
-
+	if err := t.reserveControlPlaneURL(); err != nil {
+		return err
+	}
+	args := []string{
+		"-data-dir", t.ControlPlaneDataDir(),
+		"-listen", strings.TrimPrefix(t.controlPlaneURL, "http://"),
+	}
+	if t.opts.WebDir != "" {
+		args = append(args, "-web-dir", t.opts.WebDir)
+	}
+	args = append(args, t.opts.ControlPlaneArgs...)
 	controlPlane, err := t.newSupervisor(componentSpec{
 		name:    "controlplane",
 		binary:  "fleetops-controlplane",
 		workDir: filepath.Join(t.root, "controlplane"),
-		// The Control Plane needs an explicit local state directory (its default,
-		// /var/lib/fleetops, is not writable for an unprivileged runner), so the
-		// harness keeps the database, backups and setup token inside the disposable
-		// topology root. It also binds an ephemeral port so parallel restart cases
-		// cannot collide.
-		args: []string{
-			"-data-dir", filepath.Join(t.root, "controlplane", "state"),
-			"-listen", "127.0.0.1:0",
-		},
+		args:    args,
+		env:     t.opts.ControlPlaneEnv,
 	})
 	if err != nil {
 		return err
@@ -264,16 +303,39 @@ func (t *Topology) startBinaries(ctx context.Context) error {
 	if err := controlPlane.Start(ctx); err != nil {
 		return err
 	}
+	return nil
+}
 
+// StartAgent starts the real Agent binary against the running Control Plane.
+//
+// The Agent stores the server URL during enrollment, but passing it explicitly keeps a
+// restarted harness deterministic and exercises the same path a systemd override uses.
+func (t *Topology) StartAgent(ctx context.Context) error {
+	if t.Agent != nil {
+		return errors.New("topology: Agent is already started")
+	}
+	if t.opts.BinariesDir == "" {
+		return errors.New("topology: starting the Agent needs BinariesDir")
+	}
+	if t.controlPlaneURL == "" {
+		return errors.New("topology: the Control Plane must be started before the Agent")
+	}
+	args := []string{
+		"-data-dir", t.AgentDataDir(),
+		"-server", t.controlPlaneURL,
+	}
+	if strings.HasPrefix(t.controlPlaneURL, "http://") {
+		// The harness uses a loopback origin. The client still refuses a non-loopback
+		// plain-HTTP URL; this flag only admits the local test endpoint.
+		args = append(args, "-allow-insecure-http")
+	}
+	args = append(args, t.opts.AgentArgs...)
 	agent, err := t.newSupervisor(componentSpec{
 		name:    "agent",
 		binary:  "fleetops-agent",
 		workDir: filepath.Join(t.root, "agent"),
-		// The Agent's local state directory is a required flag since #5: without
-		// it the process falls back to /var/lib/fleetops-agent, which an
-		// unprivileged runner cannot create. Passing an explicit path is also what
-		// keeps every component's state inside the disposable root.
-		args: []string{"-data-dir", filepath.Join(t.root, "agent", "state")},
+		args:    args,
+		env:     t.opts.AgentEnv,
 	})
 	if err != nil {
 		return err
@@ -281,8 +343,44 @@ func (t *Topology) startBinaries(ctx context.Context) error {
 	if err := agent.Start(ctx); err != nil {
 		return err
 	}
-
 	return nil
+}
+
+// reserveControlPlaneURL binds and releases an ephemeral loopback port.
+func (t *Topology) reserveControlPlaneURL() error {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("topology: reserve Control Plane port: %w", err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		return fmt.Errorf("topology: release Control Plane port: %w", err)
+	}
+	t.controlPlaneURL = "http://" + address
+	return nil
+}
+
+// AppendControlPlaneArgs adds flags before the Control Plane is started.
+//
+// It exists for values that depend on a mock bound during Setup (the Gotify URL and its
+// token file), which cannot be known when the caller builds Options.
+func (t *Topology) AppendControlPlaneArgs(args ...string) {
+	t.opts.ControlPlaneArgs = append(t.opts.ControlPlaneArgs, args...)
+}
+
+// AppendAgentArgs adds flags before the Agent is started.
+func (t *Topology) AppendAgentArgs(args ...string) {
+	t.opts.AgentArgs = append(t.opts.AgentArgs, args...)
+}
+
+// ControlPlaneURL reports the reserved loopback origin, or the empty string before start.
+func (t *Topology) ControlPlaneURL() string {
+	return t.controlPlaneURL
+}
+
+// ControlPlaneDataDir reports the Control Plane state directory inside the topology.
+func (t *Topology) ControlPlaneDataDir() string {
+	return filepath.Join(t.root, "controlplane", "state")
 }
 
 // componentSpec describes one supervised product binary.
@@ -295,6 +393,8 @@ type componentSpec struct {
 	workDir string
 	// args are component-specific flags, appended after the shared log flag.
 	args []string
+	// env is extra process environment, in KEY=value form.
+	env []string
 }
 
 func (t *Topology) newSupervisor(spec componentSpec) (*process.Supervisor, error) {
@@ -305,12 +405,19 @@ func (t *Topology) newSupervisor(spec componentSpec) (*process.Supervisor, error
 
 	args := append([]string{"-log-format", "json"}, spec.args...)
 
+	readyMarker := spec.name + " starting"
+	if spec.name == "agent" {
+		// The runtime logs "agent starting" before it opens local state; "agent runtime
+		// started" proves the scheduler and the injected transport were built.
+		readyMarker = "agent runtime started"
+	}
 	supervisor, err := process.New(process.Spec{
 		Name:   spec.name,
 		Binary: path,
 		Args:   args,
 		Dir:    spec.workDir,
-		Ready:  process.WaitForLogLine(probePath, spec.name+" starting"),
+		Env:    spec.env,
+		Ready:  process.WaitForLogLine(probePath, readyMarker),
 	}, t.rep, t.scratch)
 	if err != nil {
 		return nil, fmt.Errorf("topology: prepare %s: %w", spec.name, err)
@@ -368,6 +475,25 @@ func (t *Topology) AgentDataDir() string {
 // MCPEndpoint reports the mock MCP endpoint URL.
 func (t *Topology) MCPEndpoint() string {
 	return t.MCP.URL()
+}
+
+// GotifyTokenFile writes the mock Gotify app token to a 0600 file and returns its path.
+//
+// The product reads the token from a file so it can be rotated without a restart and never
+// appears in argv. Handing the mock token to the real binary through the same file path is
+// therefore part of the acceptance rather than a shortcut around it.
+func (t *Topology) GotifyTokenFile() (string, error) {
+	if t.Gotify == nil {
+		return "", errors.New("topology: no Gotify mock is running")
+	}
+	path := filepath.Join(t.scratch, "gotify-token")
+	if err := os.WriteFile(path, []byte(t.Gotify.Token()+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("topology: write Gotify token file: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return "", fmt.Errorf("topology: restrict Gotify token file: %w", err)
+	}
+	return path, nil
 }
 
 // MockEndpoints reports every external endpoint the topology exposes, for a case

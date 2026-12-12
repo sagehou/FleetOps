@@ -18,7 +18,8 @@
     "test:coverage": "vitest run --coverage",
     "test:contracts": "vitest run src/api",
     "test:i18n": "vitest run src/i18n",
-    "test:e2e": "vitest run src/test/api-mock-e2e.test.tsx"
+    "test:e2e": "vitest run src/test/api-mock-e2e.test.tsx",
+    "test:real-cp": "vitest run src/test/real-cp-e2e.test.ts"
   },
   "dependencies": {
     "react": "19.3.1",

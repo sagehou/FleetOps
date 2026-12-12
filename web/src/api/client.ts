@@ -10,6 +10,7 @@
  * sentence and the UI never displays an untrusted `detail` string.
  */
 
+import { getCsrfToken } from './csrf'
 import type { Problem } from './schema.gen.js'
 
 /** Stable error code for rendering; `unknown` covers transport and malformed responses. */
@@ -142,6 +143,13 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     }
     if (requestOptions.idempotencyKey !== undefined) {
       headers['Idempotency-Key'] = requestOptions.idempotencyKey
+    }
+    // Every cookie-authenticated mutation must echo the session's CSRF token. The token is
+    // held in one shared module because the authentication client and the page client are
+    // different modules that must not drift.
+    const csrfToken = getCsrfToken()
+    if (method !== 'GET' && csrfToken !== '' && !hasHeader(headers, 'X-CSRF-Token')) {
+      headers['X-CSRF-Token'] = csrfToken
     }
 
     const init: RequestInit = {

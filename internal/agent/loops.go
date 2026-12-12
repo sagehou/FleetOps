@@ -58,8 +58,11 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
-			Name: config.LoopCollection,
-			Job:  runtime.collectionJob(),
+			// The first sample runs at start so an Agent that just enrolled produces
+			// liveness evidence without waiting a full normal-sampling interval.
+			Name:       config.LoopCollection,
+			Job:        runtime.collectionJob(),
+			RunOnStart: true,
 		},
 		{
 			// The first sync runs at start so a restarted Agent picks up the newest policy
@@ -70,12 +73,18 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
-			Name: config.LoopUpload,
-			Job:  runtime.uploadJob(),
+			// An immediate pass drains anything a previous process left in the durable
+			// outbox before the first normal upload interval elapses.
+			Name:       config.LoopUpload,
+			Job:        runtime.uploadJob(),
+			RunOnStart: true,
 		},
 		{
-			Name: config.LoopInventory,
-			Job:  runtime.inventoryJob(),
+			// Inventory is a full snapshot, but the first one belongs to startup: an
+			// operator expects a freshly enrolled node to appear with its platform.
+			Name:       config.LoopInventory,
+			Job:        runtime.inventoryJob(),
+			RunOnStart: true,
 		},
 		{
 			Name: config.LoopEvent,
@@ -126,8 +135,11 @@ func (r *Runtime) heartbeatJob() scheduler.Job {
 			return fmt.Errorf("deliver heartbeat: %w", err)
 		}
 		if ack.NextHeartbeatAfterSeconds > 0 {
-			r.store.SetHeartbeatHint(time.Duration(ack.NextHeartbeatAfterSeconds) * time.Second)
-			r.runner.NotifyConfigChanged()
+			if r.store.SetHeartbeatHint(time.Duration(ack.NextHeartbeatAfterSeconds) * time.Second) {
+				// Only a real cadence change may interrupt other loops. Every ack carries the
+				// hint, so waking on an unchanged value would starve long-interval loops.
+				r.runner.NotifyConfigChanged()
+			}
 		}
 		if ack.ConfigChanged != nil && *ack.ConfigChanged {
 			// The heartbeat response is the control channel's change hint. Fetch now instead

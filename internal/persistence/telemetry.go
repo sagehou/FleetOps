@@ -57,6 +57,11 @@ type TelemetryRepository interface {
 	// history but does not overwrite current resource values.
 	ApplyInventoryReport(ctx context.Context, report domain.InventoryReport, receivedAt domain.Timestamp) (InventoryReportResult, error)
 
+	// RecordEvent stores one system-generated event. Agent reports go through
+	// ApplyEventReport; this entry point exists for events the Control Plane itself
+	// produces, such as node.enrolled, which have no Agent batch.
+	RecordEvent(ctx context.Context, event domain.Event, receivedAt domain.Timestamp) (bool, error)
+
 	// ListEvents returns one cursor page of events. AllowedNodeIDs is the caller's
 	// authorization set; an empty set is unrestricted only because the service produces it
 	// after confirming an instance-wide scope.

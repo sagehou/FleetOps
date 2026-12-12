@@ -6,20 +6,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/harness/fixtures"
 )
 
-// TestCrossModuleVerticalSlice is the acceptance check for Issue #53 itself: one
-// workflow drives a first-enrollment vertical slice from an empty database.
-//
-// It is skipped with an explicit reason until the modules it composes exist. The
-// skip is recorded in the report so the gap is visible in every run, rather than
-// silently passing. When #8, #9, #10 and #16 land, remove the skip.
-func TestCrossModuleVerticalSlice(t *testing.T) {
-	c := newCase(t, "cross-module-vertical-slice", "e2e", "#53", "",
-		"Setup -> login -> enrollment -> telemetry -> inventory -> MCP read -> dry run -> approval -> execute -> audit -> export -> revoke")
-
-	c.Skip("pending #8/#9/#10/#16: the enrollment, telemetry, inventory and task pipeline modules are not merged yet; " +
-		"this case is the executable form of the Issue #53 acceptance criterion and turns green when they land")
-}
-
 // TestAuthorizationNegativeMatrix is the acceptance check for the multi-user and
 // multi-Agent authorization matrix.
 //

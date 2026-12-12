@@ -6,6 +6,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -51,6 +52,21 @@ type Config struct {
 	// agent and enrollment routes are registered.
 	Nodes  app.NodeService
 	Agents app.AgentService
+	// AgentAuth authenticates a signed Agent request. It is required together with
+	// Telemetry, Heartbeat and AgentConfig to mount the Agent-facing routes.
+	AgentAuth AgentAuthenticator
+	// Telemetry, Heartbeat, Policies and AgentConfig are the Issue #10/#11 surfaces. They
+	// are optional so an authentication-only adapter keeps working.
+	Telemetry   app.TelemetryService
+	Heartbeat   app.HeartbeatService
+	Policies    app.PolicyService
+	AgentConfig app.AgentConfigService
+}
+
+// AgentAuthenticator proves the ML-DSA-65 signature on one Agent request and returns the
+// caller the telemetry and configuration services authorize against.
+type AgentAuthenticator interface {
+	AuthenticateAgentRequest(ctx context.Context, request *http.Request, body []byte) (app.Actor, error)
 }
 
 // Server is the HTTP adapter.
@@ -92,6 +108,11 @@ func (s *Server) Handler() http.Handler { return s.withCommon(s.mux) }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.Handler().ServeHTTP(w, r) }
 
 func (s *Server) routes() {
+	// Unauthenticated health probes. The Agent preflight uses /live for its clock check;
+	// a container or reverse proxy uses /ready to decide whether to route traffic.
+	s.mux.HandleFunc("GET /api/v1/health/live", s.public(s.handleHealthLive))
+	s.mux.HandleFunc("GET /api/v1/health/ready", s.public(s.handleHealthReady))
+
 	// Public authentication and setup.
 	s.mux.HandleFunc("GET /api/v1/auth/setup/status", s.public(s.handleSetupStatus))
 	s.mux.HandleFunc("POST /api/v1/auth/setup/begin", s.public(s.handleSetupBegin))
@@ -134,6 +155,24 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/nodes", s.authenticated(s.handleListNodes))
 		s.mux.HandleFunc("POST /api/v1/nodes", s.mutating(s.handleCreateNode))
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}", s.authenticated(s.handleGetNode))
+	}
+	if s.cfg.Policies != nil {
+		s.mux.HandleFunc("GET /api/v1/collection-policies", s.authenticated(s.handleListCollectionPolicies))
+		s.mux.HandleFunc("POST /api/v1/collection-policies", s.mutating(s.handleCreateCollectionPolicy))
+		s.mux.HandleFunc("GET /api/v1/collection-policies/{policyId}", s.authenticated(s.handleGetCollectionPolicy))
+		s.mux.HandleFunc("PUT /api/v1/collection-policies/{policyId}", s.mutating(s.handleReviseCollectionPolicy))
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/collection-policy", s.authenticated(s.handleEffectivePolicy))
+	}
+	if s.cfg.Telemetry != nil {
+		s.mux.HandleFunc("GET /api/v1/events", s.authenticated(s.handleListEvents))
+	}
+	if s.cfg.Agents != nil && s.cfg.AgentAuth != nil && s.cfg.Telemetry != nil &&
+		s.cfg.Heartbeat != nil && s.cfg.AgentConfig != nil {
+		s.mux.HandleFunc("POST /api/v1/agent/heartbeat", s.handleAgentHeartbeat)
+		s.mux.HandleFunc("POST /api/v1/agent/metrics/batches", s.handleAgentMetricBatch)
+		s.mux.HandleFunc("POST /api/v1/agent/events", s.handleAgentEvents)
+		s.mux.HandleFunc("POST /api/v1/agent/inventory", s.handleAgentInventory)
+		s.mux.HandleFunc("GET /api/v1/agent/config", s.handleAgentConfig)
 	}
 	if s.cfg.Agents != nil {
 		s.mux.HandleFunc("GET /api/v1/agents", s.authenticated(s.handleListAgents))

@@ -2,10 +2,12 @@
  * Typed client for the authentication surface.
  *
  * It speaks the generated contract types, sends the session cookie with `same-origin`
- * credentials and echoes the per-session CSRF token on mutations. It never stores the session or
- * CSRF token outside the server-issued cookie and the in-memory variable below.
+ * credentials and echoes the per-session CSRF token on mutations. The token is held in the
+ * shared `api/csrf` module so the page client cannot drift from the authentication client;
+ * the session itself remains only in the server-issued cookie.
  */
 
+import { clearCsrfToken, getCsrfToken, setCsrfToken } from '../api/csrf'
 import type {
   AuthSession,
   LinkedIdentityList,
@@ -45,8 +47,6 @@ export function errorCode(error: unknown): string {
   return error instanceof AuthApiError ? error.code : 'internal_error'
 }
 
-let csrfToken = ''
-
 interface RequestOptions {
   readonly method?: string
   readonly json?: unknown
@@ -61,6 +61,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     headers['Content-Type'] = 'application/json'
     body = JSON.stringify(options.json)
   }
+  const csrfToken = getCsrfToken()
   if (options.mutation === true && csrfToken !== '') {
     headers['X-CSRF-Token'] = csrfToken
   }
@@ -104,7 +105,7 @@ export const authApi = {
       method: 'POST',
       json: body,
     })
-    csrfToken = session.csrf_token
+    setCsrfToken(session.csrf_token)
     return session
   },
   completeEnrollment: async (body: MfaEnrollCompleteRequest): Promise<MfaEnrollCompleteResult> => {
@@ -112,12 +113,12 @@ export const authApi = {
       method: 'POST',
       json: body,
     })
-    csrfToken = result.session.csrf_token
+    setCsrfToken(result.session.csrf_token)
     return result
   },
   session: async (): Promise<AuthSession> => {
     const session = await request<AuthSession>('/api/v1/auth/session')
-    csrfToken = session.csrf_token
+    setCsrfToken(session.csrf_token)
     return session
   },
   logout: () => request<void>('/api/v1/auth/logout', { method: 'POST', mutation: true }),
@@ -127,7 +128,7 @@ export const authApi = {
       json: body,
       mutation: true,
     })
-    csrfToken = session.csrf_token
+    setCsrfToken(session.csrf_token)
     return session
   },
   listSessions: () => request<SessionList>('/api/v1/auth/sessions'),
@@ -154,5 +155,5 @@ export const authApi = {
 
 /** Clears the in-memory CSRF token when the shell returns to the login screen. */
 export function clearSessionState(): void {
-  csrfToken = ''
+  clearCsrfToken()
 }
