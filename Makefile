@@ -6,8 +6,10 @@
 #
 # Override the Go toolchain with GO=... and the npm executable with NPM=... .
 #
-# Issue #3 owns the contract targets (contracts-*); Issue #57 owns the i18n targets (i18n-*).
-# Everything else is repository-wide.
+# Issue #3 owns the contract targets (contracts-*); Issue #53 owns the integration harness
+# targets (integration, harness-verify); Issue #57 owns the i18n targets (i18n-*); Issue #15
+# owns the notification targets (notifications-*). Everything else is repository-wide.
+# Issue #4 owns the persistence targets (persistence-*).
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -41,7 +43,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify ## Run every Go, Web, i18n, persistence, telemetry and contract gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify ## Run every Go, Web, i18n, contract, persistence, telemetry and notification gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -205,6 +207,42 @@ policy-coverage: ## Report policy and Agent-sync coverage from the last run
 
 .PHONY: policy-verify
 policy-verify: policy-test policy-coverage ## Run the collection policy gate
+
+## --- notifications (Issue #15) ---------------------------------------------
+#
+# The notification gate proves runtime behaviour, not a compile result: episode aggregation,
+# recovery, the bounded retry budget, queue expiry, locale completeness, redaction and the
+# Gotify adapter against the shared harness mock. Everything runs in a temporary directory
+# and on loopback, so no real notifier, secret or VPS is involved.
+
+NOTIFY_DIR ?= $(DIST_DIR)/notifications
+NOTIFY_PACKAGES := ./internal/controlplane/notify/...
+
+.PHONY: notifications-test
+notifications-test: ## Run notification routing, deduplication, retry, expiry and Gotify tests
+	mkdir -p $(NOTIFY_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(NOTIFY_DIR)/coverage.out \
+		$(NOTIFY_PACKAGES) 2>&1 | tee $(NOTIFY_DIR)/test.log
+
+.PHONY: notifications-test-repeat
+notifications-test-repeat: ## Re-run duplicate-delivery, retry, expiry and mock-Gotify tests
+	mkdir -p $(NOTIFY_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestNotificationPipelineAggregates|TestNotificationRecovery|TestNotificationRetryIsBounded|TestNotificationExpiryAndQueueBound|TestNotificationIntakeIsExactlyOnce|TestGotifyMockTreatsDuplicate|TestGotifyOutageDoesNotBlock' \
+		$(NOTIFY_PACKAGES) 2>&1 | tee $(NOTIFY_DIR)/repeat.log
+
+.PHONY: notifications-coverage
+notifications-coverage: ## Report notification coverage from the last run
+	@if [ -s $(NOTIFY_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(NOTIFY_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make notifications-test first"; exit 1; \
+	fi
+
+.PHONY: notifications-verify
+notifications-verify: notifications-test notifications-coverage ## Run the notification gate
 
 .PHONY: go-mcp-conformance
 go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests

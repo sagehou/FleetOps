@@ -12,6 +12,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `persistence` | SQLite migration from empty and from an older version, migration concurrency, restart, WAL checkpoint, online backup and isolated restore verification, corruption and disk-full injection, plus a repeat run of the concurrency-sensitive tests | a migration, concurrency, restart, backup/restore, corruption or disk-full test fails; the runner workspace is not a local filesystem; or a named acceptance test did not run |
 | `telemetry` | Heartbeat and inventory ingestion, metric batching, duplicate delivery, network-fault classification, the seven-day offline boundary, the 15m/30m liveness sweep and the collector, plus a repeated duplicate/fault run | a persistence, idempotency, retry, liveness or payload-limit test fails; a named acceptance test did not run |
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
+| `notifications` | Event routing, episode deduplication/aggregation, recovery notices, bounded retry, queue expiry, localized/redacted text, the attempt ledger, migration 0005 and the Gotify adapter against the shared mock, plus a repeated duplicate/retry run | an aggregation, recovery, retry, expiry, redaction, authorization or adapter test fails; a named acceptance test did not run |
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, production build | any lint, format, type or test failure, or coverage below 80% |
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
 | `integration` | harness unit tests, then the disposable topology: real binaries, mock OIDC/Gotify/Healthchecks/MCP, separate databases, fault injection, MCP cross-revision conformance and the threat-model registry | a harness case fails, the case catalogue and the reported cases disagree, or a registered secret reaches an artifact |
@@ -36,6 +37,12 @@ the job needs no real VPS, service or privileged runner.
 fetch and the "last accepted configuration survives every failure" rule are runtime behaviour. It uses
 temporary SQLite directories, an `httptest` Control Plane and a simulated Agent, so no real VPS or
 privileged runner is involved. See [COLLECTION-POLICY.md](COLLECTION-POLICY.md).
+
+`notifications` is separate because its evidence is also runtime behaviour: one push per alert
+episode, one recovery per closed episode, a bounded retry schedule, visible expiry reasons and a
+token that never reaches a stored error or a message. Its SQLite tests use temporary directories and
+its notifier is the Issue #53 in-process Gotify mock on loopback, so it needs no real Gotify server,
+secret or VPS. See [NOTIFICATIONS.md](NOTIFICATIONS.md).
 
 `ci-required` is the only check that needs to be required. It runs with `if: always()` and expands its `needs` results, so a skipped, cancelled or missing dependency produces a failure rather than a silently absent check.
 

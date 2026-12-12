@@ -46,7 +46,7 @@ func collectionPolicyFixture(t *testing.T, id, revisionID, name string, scope do
 	return policy
 }
 
-// TestPolicyMigrationAddsRevisionAuditAndConfigState proves migration 0005 is additive.
+// TestPolicyMigrationAddsRevisionAuditAndConfigState proves migration 0006 is additive.
 func TestPolicyMigrationAddsRevisionAuditAndConfigState(t *testing.T) {
 	t.Parallel()
 

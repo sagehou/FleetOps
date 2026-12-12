@@ -522,6 +522,115 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Notifications: routing, episode aggregation, bounded retry, expiry,
+  # localization, redaction and the Gotify adapter against the shared mock.
+  #
+  # The evidence is runtime behaviour: a repeated event produces one push, a
+  # recovery closes exactly one episode, an outage is retried a bounded number of
+  # times, the queue never grows without bound, and no token or event payload
+  # reaches a stored error or a push message. SQLite uses t.TempDir() and Gotify
+  # is the in-process harness mock, so no real service or credential is needed.
+  # ---------------------------------------------------------------------------
+  notifications:
+    name: notifications
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/notifications
+          {
+            echo "go=$(go version)"
+            echo "sqlite_driver=$(go list -m modernc.org/sqlite)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/notifications/build-metadata.txt
+
+      - name: Notification routing, deduplication, retry and adapter tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make notifications-test
+
+      - name: Repeat duplicate-delivery, retry and expiry tests
+        # A single green pass is weak evidence for a retry state machine. The repeat
+        # run exercises episode aggregation, recovery, bounded retry, queue expiry
+        # and the mock Gotify duplicate path five times with the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make notifications-test-repeat
+
+      - name: Notification coverage summary
+        if: always()
+        run: |
+          if [ -s dist/notifications/coverage.out ]; then
+            {
+              echo '### Notification coverage'
+              echo '```text'
+              go tool cover -func=dist/notifications/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # Issue #15's checklist is only meaningful if a named test proves each item.
+        # This fails when a test is renamed or removed, so the checklist cannot go
+        # stale after the PR is merged.
+        run: |
+          set -euo pipefail
+          required=(
+            TestNotificationPipelineAggregatesDuplicatesByNodeTypeAndResource
+            TestNotificationRecoveryClosesTheEpisodeAndNotifiesOnce
+            TestNotificationRetryIsBoundedAndObservable
+            TestNotificationExpiryAndQueueBoundAreObservable
+            TestNotificationTextIsLocalizedAndRedacted
+            TestGotifyAdapterClassifiesTransientAndPermanentFailures
+            TestGotifyAdapterNeverLeaksTheAppToken
+            TestGotifyMockTreatsDuplicateDeliveryAsSafe
+            TestGotifyOutageDoesNotBlockTelemetryIngestion
+            TestNotificationFailuresAreQueryableAndAudited
+            TestNotificationIntakeIsExactlyOncePerEvent
+            TestNotificationDeliverySurvivesRestart
+            TestNotificationQueriesRequireInstanceScope
+            TestNotificationMigrationIsAdditiveAndContiguous
+          )
+          log=dist/notifications/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload notification reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notifications-reports
+          path: dist/notifications/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Web: ESLint, Prettier, typecheck, unit tests and production build.
   # ---------------------------------------------------------------------------
   web:
@@ -1107,6 +1216,7 @@ jobs:
       - persistence
       - telemetry
       - policy
+      - notifications
       - web
       - cross-build
       - integration
@@ -1123,6 +1233,7 @@ jobs:
         persistence=${{ needs.persistence.result }}
         telemetry=${{ needs.telemetry.result }}
         policy=${{ needs.policy.result }}
+        notifications=${{ needs.notifications.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}
