@@ -20,10 +20,61 @@ export const metadata = {
 } as const satisfies LocaleMetadataEntry
 
 export const messages = {
+  app: {
+    name: 'FleetOps',
+    documentTitle: '{page} · FleetOps',
+    skipToContent: 'Skip to main content',
+    primaryNavigation: 'Primary navigation',
+  },
   common: {
     retry: 'Retry',
     dismiss: 'Dismiss',
     requestId: 'Request ID: {requestId}',
+  },
+  nav: {
+    dashboard: 'Dashboard',
+    nodes: 'Nodes',
+    tasks: 'Tasks',
+    collectionPolicies: 'Collection Policies',
+    settings: 'Settings',
+    account: 'Account',
+  },
+  pages: {
+    placeholder: {
+      body: 'This area will be available in a later console update.',
+    },
+    login: {
+      title: 'Sign in',
+    },
+    setup: {
+      title: 'Initial setup',
+    },
+    settings: {
+      appearance: 'Appearance',
+      account: 'Account',
+      username: 'Username',
+      memberSince: 'Member since',
+      mfa: 'Multi-factor authentication',
+      mfaEnrolled: 'Enrolled',
+      mfaMissing: 'Not enrolled',
+    },
+    notFound: {
+      title: 'Page not found',
+      body: 'The page you requested does not exist.',
+      back: 'Back to dashboard',
+    },
+  },
+  shell: {
+    loading: 'Loading…',
+    loadFailed: 'The console could not start.',
+    errorTitle: 'Something went wrong',
+    errorBody: 'Reload this page or try again. If the problem continues, contact an administrator.',
+  },
+  theme: {
+    label: 'Theme',
+    system: 'Match system',
+    light: 'Light',
+    dark: 'Dark',
   },
   locale: {
     picker: {
@@ -45,7 +96,7 @@ export const messages = {
       back: 'Back',
     },
     setup: {
-      title: 'Set up FleetOps',
+      title: 'Initial setup',
       intro:
         'Create the first owner account. The one-time setup token is in the data volume at bootstrap/setup-token.',
       token: 'Setup token',

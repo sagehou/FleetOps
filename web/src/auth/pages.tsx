@@ -94,7 +94,9 @@ export function SetupPage({ onDone }: SetupPageProps) {
 
   return (
     <section className="auth-page" aria-labelledby="setup-title">
-      <h1 id="setup-title">{t('auth.setup.title')}</h1>
+      <h1 id="setup-title" className="auth__title">
+        {t('auth.setup.title')}
+      </h1>
       <p>{t('auth.setup.intro')}</p>
       {error === null ? null : <ErrorMessage code={error} onDismiss={() => setError(null)} />}
       {step === 'credentials' ? (
@@ -262,7 +264,9 @@ export function LoginPage({ onPending }: LoginPageProps) {
 
   return (
     <section className="auth-page" aria-labelledby="login-title">
-      <h1 id="login-title">{t('auth.login.title')}</h1>
+      <h1 id="login-title" className="auth__title">
+        {t('auth.login.title')}
+      </h1>
       {error === null ? null : <ErrorMessage code={error} onDismiss={() => setError(null)} />}
       <form className="auth-form" onSubmit={submit}>
         <label className="auth-field">
@@ -358,7 +362,9 @@ export function MfaPage({ pending, onSession, onCancel }: MfaPageProps) {
   if (codes.length > 0 && enrolledSession !== null) {
     return (
       <section className="auth-page" aria-labelledby="mfa-recovery-title">
-        <h1 id="mfa-recovery-title">{t('auth.mfa.recoveryTitle')}</h1>
+        <h1 id="mfa-recovery-title" className="auth__title">
+          {t('auth.mfa.recoveryTitle')}
+        </h1>
         <p>{t('auth.mfa.recoveryHint')}</p>
         {codeList(codes)}
         <button type="button" onClick={() => onSession(enrolledSession)}>
@@ -370,7 +376,9 @@ export function MfaPage({ pending, onSession, onCancel }: MfaPageProps) {
 
   return (
     <section className="auth-page" aria-labelledby="mfa-title">
-      <h1 id="mfa-title">{t('auth.mfa.title')}</h1>
+      <h1 id="mfa-title" className="auth__title">
+        {t('auth.mfa.title')}
+      </h1>
       {error === null ? null : <ErrorMessage code={error} onDismiss={() => setError(null)} />}
       <form className="auth-form" onSubmit={submit}>
         {enrolling ? (
@@ -537,7 +545,9 @@ export function HomePage({ session, onLogout, onExpired }: HomePageProps) {
 
   return (
     <section className="auth-page" aria-labelledby="account-title">
-      <h1 id="account-title">{t('auth.home.title')}</h1>
+      <h1 id="account-title" className="auth__title">
+        {t('auth.home.title')}
+      </h1>
       <p>{t('auth.home.signedInAs', { username: session.user.username })}</p>
       <p>{t('auth.home.role', { role: session.user.role })}</p>
       {error === null ? null : <ErrorMessage code={error} onDismiss={() => setError(null)} />}

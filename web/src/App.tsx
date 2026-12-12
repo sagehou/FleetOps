@@ -1,24 +1,105 @@
 /**
- * Web Console application shell.
+ * Console composition root.
  *
- * The shared locale provider wraps every page; the authentication shell owns routing between the
- * setup wizard, sign-in, MFA and the account page. All user-visible text comes from the catalog —
- * no page keeps its own copy or its own translation helper.
+ * The provider order is intentional:
+ *   - `ThemeProvider` needs no translations and owns the document palette.
+ *   - `SessionProvider` loads the one boot fact the routes depend on.
+ *   - `LocaleProvider` receives the signed-in profile's language and time zone once known,
+ *     but is mounted immediately so the boot screen is translated too.
+ *   - `ErrorBoundary` sits inside the localized providers so recovery copy is in the reader's
+ *     language.
+ *   - `Router` owns navigation for the whole tree.
+ *
+ * Feature pages consume these contexts; they never create another language, theme or session
+ * store.
  */
-import { AuthApp } from './auth/AuthApp'
-import { LanguagePicker, LocaleProvider } from './i18n'
 
-export function App() {
+import { useMemo } from 'react'
+
+import { createApiClient } from './api/client'
+import { createHttpSessionGateway, type SessionGateway } from './api/session'
+import { AppRoutes } from './app/AppRoutes'
+import { SessionProvider } from './app/SessionProvider'
+import { useSession } from './app/sessionContext'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { LocaleProvider, type LocaleStorage } from './i18n'
+import { Router } from './router/Router'
+import { createBrowserHistory, type AppHistory } from './router/history'
+import { ThemeProvider } from './theme/ThemeProvider'
+import type { ThemeStorage } from './theme/theme'
+
+const defaultSessionGateway = createHttpSessionGateway(createApiClient())
+
+/** Browser history is a singleton: StrictMode may render the root twice, but there is one URL. */
+let browserHistory: AppHistory | null = null
+function defaultBrowserHistory(): AppHistory {
+  browserHistory ??= createBrowserHistory()
+  return browserHistory
+}
+
+/** Props for {@link App}; tests inject the history, boot state and storage. */
+export interface AppProps {
+  readonly sessionGateway?: SessionGateway | undefined
+  readonly history?: AppHistory | undefined
+  readonly localeStorage?: LocaleStorage | null | undefined
+  readonly themeStorage?: ThemeStorage | null | undefined
+  readonly acceptedLanguages?: readonly string[] | undefined
+}
+
+interface LocalizedAppProps {
+  readonly history: AppHistory
+  readonly localeStorage: LocaleStorage | null | undefined
+  readonly acceptedLanguages: readonly string[] | undefined
+}
+
+function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAppProps) {
+  const session = useSession()
+  const profile =
+    session.status === 'ready' && session.session.kind === 'authenticated'
+      ? session.session.profile
+      : null
+  const profileLocale = profile?.locale_settings.preferred_locale ?? null
+  const timeZone = profile?.locale_settings.timezone
+  const timeFormat = profile?.locale_settings.time_format
+
+  const localeProps = {
+    profileLocale,
+    ...(localeStorage === undefined ? {} : { storage: localeStorage }),
+    ...(acceptedLanguages === undefined ? {} : { acceptedLanguages }),
+    ...(timeZone === undefined ? {} : { timeZone }),
+    ...(timeFormat === undefined ? {} : { timeFormat }),
+  }
+
   return (
-    <LocaleProvider>
-      <main className="app-shell" data-testid="app-shell">
-        <header className="app-header">
-          <LanguagePicker />
-        </header>
-        <div className="app-shell__frame">
-          <AuthApp />
-        </div>
-      </main>
+    <LocaleProvider {...localeProps}>
+      <ErrorBoundary>
+        <Router history={history}>
+          <AppRoutes />
+        </Router>
+      </ErrorBoundary>
     </LocaleProvider>
+  )
+}
+
+/** Renders the console shell and its providers. */
+export function App({
+  sessionGateway = defaultSessionGateway,
+  history,
+  localeStorage,
+  themeStorage,
+  acceptedLanguages,
+}: AppProps) {
+  const resolvedHistory = useMemo(() => history ?? defaultBrowserHistory(), [history])
+
+  return (
+    <ThemeProvider {...(themeStorage === undefined ? {} : { storage: themeStorage })}>
+      <SessionProvider gateway={sessionGateway}>
+        <LocalizedApp
+          history={resolvedHistory}
+          localeStorage={localeStorage}
+          acceptedLanguages={acceptedLanguages}
+        />
+      </SessionProvider>
+    </ThemeProvider>
   )
 }

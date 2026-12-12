@@ -80,14 +80,30 @@ function destination(pending: PendingMfa | null): string {
   return SAFE_DESTINATION.test(requested) ? requested : '/'
 }
 
-/** The authentication shell. It is mounted inside the LocaleProvider by `App`. */
-export function AuthApp() {
+/** Props for {@link AuthApp}. */
+export interface AuthAppProps {
+  /**
+   * `auto` probes the instance (standalone use). `setup` and `login` are used by the console
+   * shell, whose session gateway has already decided the route; probing again would race it.
+   */
+  readonly mode?: 'auto' | 'setup' | 'login' | undefined
+  /** Called after a successful login/MFA instead of rendering the standalone account page. */
+  readonly onAuthenticated?: (() => void) | undefined
+  /** Called after setup completion instead of switching the local view to login. */
+  readonly onSetupComplete?: (() => void) | undefined
+}
+
+/** The authentication shell. It is mounted inside the LocaleProvider by `App` or `AuthRoute`. */
+export function AuthApp({ mode = 'auto', onAuthenticated, onSetupComplete }: AuthAppProps = {}) {
   const t = useTranslation()
-  const [view, setView] = useState<AuthView>('loading')
+  const [view, setView] = useState<AuthView>(
+    mode === 'setup' ? 'setup' : mode === 'login' ? 'login' : 'loading',
+  )
   const [session, setSession] = useState<AuthSession | null>(null)
   const [pending, setPending] = useState<PendingMfa | null>(null)
 
   useEffect(() => {
+    if (mode !== 'auto') return
     let cancelled = false
     void (async () => {
       try {
@@ -100,7 +116,7 @@ export function AuthApp() {
         }
         const fromFragment = readFragmentPending()
         if (fromFragment !== null) {
-          replacePath('/mfa')
+          replacePath('/login')
           storePending(fromFragment)
           setPending(fromFragment)
           setView('mfa')
@@ -130,30 +146,53 @@ export function AuthApp() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [mode])
 
   const handleSetupDone = useCallback(() => {
     replacePath('/login')
+    if (onSetupComplete !== undefined) {
+      onSetupComplete()
+      return
+    }
     setView('login')
-  }, [])
+  }, [onSetupComplete])
 
   const handlePending = useCallback((next: PendingMfa) => {
     storePending(next)
     setPending(next)
-    replacePath('/mfa')
+    replacePath('/login')
     setView('mfa')
   }, [])
 
+  useEffect(() => {
+    if (mode === 'setup') {
+      setView('setup')
+      return
+    }
+    if (mode !== 'login') return
+    const stored = readFragmentPending() ?? readStoredPending()
+    if (stored !== null) {
+      handlePending(stored)
+      return
+    }
+    replacePath('/login')
+    setView('login')
+  }, [handlePending, mode])
+
   const handleSession = useCallback(
     (next: AuthSession) => {
-      const target = destination(pending)
       storePending(null)
       setPending(null)
+      if (onAuthenticated !== undefined) {
+        onAuthenticated()
+        return
+      }
+      const target = destination(pending)
       setSession(next)
       replacePath(target)
       setView('home')
     },
-    [pending],
+    [onAuthenticated, pending],
   )
 
   const handleLogout = useCallback(() => {

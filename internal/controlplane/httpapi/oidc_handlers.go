@@ -105,7 +105,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, destination, http.StatusFound)
 	case result.MFAPending != nil:
 		s.setCookie(w, mfaCookieName, result.MFAPending.ChallengeID, "/api/v1/auth/mfa", 10*time.Minute)
-		location := "/mfa#challenge=" + url.QueryEscape(result.MFAPending.ChallengeID) +
+		location := "/login#challenge=" + url.QueryEscape(result.MFAPending.ChallengeID) +
 			"&next=" + url.QueryEscape(destination) +
 			"&next_step=" + url.QueryEscape(string(result.MFAPending.NextStep))
 		if result.MFAPending.TOTPSecret != "" {

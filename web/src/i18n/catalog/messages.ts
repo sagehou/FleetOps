@@ -23,11 +23,67 @@ import type { PluralMessage } from './types'
  * never renames its key. Feature issues add their own namespace here and in every locale.
  */
 export interface Messages {
+  /** Product-level chrome that every layout uses. */
+  readonly app: {
+    readonly name: string
+    /** Browser tab title; `{page}` is the localized route title. */
+    readonly documentTitle: string
+    readonly skipToContent: string
+    readonly primaryNavigation: string
+  }
   readonly common: {
     readonly retry: string
     readonly dismiss: string
     /** Example of a required interpolation: the argument name appears in the type. */
     readonly requestId: string
+  }
+  /** Navigation labels are also the route titles, so a page move never renames a key. */
+  readonly nav: {
+    readonly dashboard: string
+    readonly nodes: string
+    readonly tasks: string
+    readonly collectionPolicies: string
+    readonly settings: string
+    readonly account: string
+  }
+  readonly pages: {
+    /** Shared copy for routes whose feature page ships in a later Issue. */
+    readonly placeholder: {
+      readonly body: string
+    }
+    readonly login: {
+      readonly title: string
+    }
+    readonly setup: {
+      readonly title: string
+    }
+    readonly settings: {
+      readonly appearance: string
+      readonly account: string
+      readonly username: string
+      readonly memberSince: string
+      readonly mfa: string
+      readonly mfaEnrolled: string
+      readonly mfaMissing: string
+    }
+    readonly notFound: {
+      readonly title: string
+      readonly body: string
+      readonly back: string
+    }
+  }
+  /** Shell-level state and recovery copy. */
+  readonly shell: {
+    readonly loading: string
+    readonly loadFailed: string
+    readonly errorTitle: string
+    readonly errorBody: string
+  }
+  readonly theme: {
+    readonly label: string
+    readonly system: string
+    readonly light: string
+    readonly dark: string
   }
   readonly locale: {
     readonly picker: {

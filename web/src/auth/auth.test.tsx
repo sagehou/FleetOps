@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AuthSession, SessionInfo, User } from '../api/schema.gen.js'
-import { App } from '../App'
+import { LocaleProvider } from '../i18n'
+import { AuthApp } from './AuthApp'
 
 const owner: User = {
   id: 'u1',
@@ -25,6 +26,14 @@ const sessionInfo: SessionInfo = {
 }
 
 const authSession: AuthSession = { user: owner, session: sessionInfo, csrf_token: 'csrf-token' }
+
+function renderAuth() {
+  return render(
+    <LocaleProvider>
+      <AuthApp />
+    </LocaleProvider>,
+  )
+}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -102,9 +111,9 @@ describe('setup wizard', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
 
-    expect(await screen.findByRole('heading', { name: 'Set up FleetOps' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Initial setup' })).toBeInTheDocument()
     await user.type(screen.getByLabelText('Setup token'), 'local-setup-token')
     await user.type(screen.getByLabelText('Username'), 'owner')
     await user.type(screen.getByLabelText('Display name'), 'Owner')
@@ -134,7 +143,7 @@ describe('setup wizard', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
     await user.type(await screen.findByLabelText('Setup token'), 'wrong')
     await user.type(screen.getByLabelText('Username'), 'owner')
     await user.type(screen.getByLabelText('Password'), 'test-credential-value')
@@ -163,7 +172,7 @@ describe('native login and MFA', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
 
     await user.type(await screen.findByLabelText('Username'), 'owner')
     await user.type(screen.getByLabelText('Password'), 'test-credential-value')
@@ -209,7 +218,7 @@ describe('native login and MFA', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
     await user.type(await screen.findByLabelText('Username'), 'owner')
     await user.type(screen.getByLabelText('Password'), 'test-credential-value')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
@@ -230,7 +239,7 @@ describe('native login and MFA', () => {
           json({ items: [{ id: 'provider-1', display_name: 'Mock IdP' }] }),
       }),
     )
-    render(<App />)
+    renderAuth()
     expect(await screen.findByRole('heading', { name: 'Continue with' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Mock IdP' })).toBeInTheDocument()
   })
@@ -242,7 +251,7 @@ describe('native login and MFA', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
     await user.type(await screen.findByLabelText('Username'), 'owner')
     await user.type(screen.getByLabelText('Password'), 'wrong-credential-value')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
@@ -268,7 +277,7 @@ describe('native login and MFA', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
     await user.type(await screen.findByLabelText('Setup token'), 'local-setup-token')
     await user.type(screen.getByLabelText('Username'), 'owner')
     await user.type(screen.getByLabelText('Password'), 'test-credential-value')
@@ -285,7 +294,7 @@ describe('native login and MFA', () => {
     )
     installFetch(baseRoutes())
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
     expect(await screen.findByRole('heading', { name: 'Second factor' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
@@ -305,7 +314,7 @@ describe('native login and MFA', () => {
         'POST /api/v1/auth/mfa/verify': () => json(authSession),
       }),
     )
-    render(<App />)
+    renderAuth()
     expect(await screen.findByRole('heading', { name: 'Second factor' })).toBeInTheDocument()
   })
 
@@ -322,7 +331,7 @@ describe('native login and MFA', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
     expect(await screen.findByText('OIDCSECRET')).toBeInTheDocument()
     await user.type(screen.getByLabelText('Code'), '222222')
     await user.click(screen.getByRole('button', { name: 'Verify' }))
@@ -369,7 +378,7 @@ describe('account page', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
     expect(await screen.findByRole('heading', { name: 'Account' })).toBeInTheDocument()
     expect(screen.getByText('This device')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Revoke' }))
@@ -400,7 +409,7 @@ describe('account page', () => {
       }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderAuth()
     expect(await screen.findByText('No other sessions.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Link Mock IdP' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Generate new recovery codes' }))
@@ -415,7 +424,7 @@ describe('account page', () => {
         'GET /api/v1/auth/sessions': () => problem('session_expired', 401),
       }),
     )
-    render(<App />)
+    renderAuth()
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
   })
 })
