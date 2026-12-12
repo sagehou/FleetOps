@@ -57,7 +57,7 @@ func TestSetupLifecycleAndSession(t *testing.T) {
 		t.Fatalf("setup after completion code = %q, want setup_closed", code)
 	}
 
-	session := loginWithTOTP(t, service, clock, ownerPassword, secret)
+	session := loginWithTOTP(t, service, clock, secret)
 	actx, err := service.Authenticate(ctx, session.SessionToken, testOrigin)
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
@@ -230,9 +230,9 @@ func TestChangePasswordRevokesOtherSessions(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, secret := setupOwner(t, service, clock)
-	first := loginWithTOTP(t, service, clock, ownerPassword, secret)
+	first := loginWithTOTP(t, service, clock, secret)
 	clock.Advance(30 * time.Second)
-	second := loginWithTOTP(t, service, clock, ownerPassword, secret)
+	second := loginWithTOTP(t, service, clock, secret)
 
 	rotated, err := service.ChangePassword(ctx, contextFor(first), ownerPassword, newPassword)
 	if err != nil {
@@ -257,7 +257,7 @@ func TestChangePasswordRevokesOtherSessions(t *testing.T) {
 func TestSessionIdleExpiry(t *testing.T) {
 	service, _, clock := newService(t)
 	_, secret := setupOwner(t, service, clock)
-	session := loginWithTOTP(t, service, clock, ownerPassword, secret)
+	session := loginWithTOTP(t, service, clock, secret)
 	clock.Advance(16 * time.Minute) // the owner session idles at 15 minutes
 	if _, err := service.Authenticate(context.Background(), session.SessionToken, testOrigin); authErrorCode(t, err) != app.AuthCodeSessionExpired {
 		t.Fatalf("an idle-expired session authenticated: %v", err)
@@ -268,7 +268,7 @@ func TestDisabledAccountCannotAuthenticate(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	created, operator := createUser(t, service, clock, contextFor(owner), "operator", domain.RoleOperator)
 	if _, err := service.Authenticate(ctx, operator.SessionToken, testOrigin); err != nil {
 		t.Fatalf("operator session before disable: %v", err)

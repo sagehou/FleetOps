@@ -13,7 +13,7 @@ func TestRoleAuthorizationNegatives(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 
 	_, operator := createUser(t, service, clock, ownerCtx, "operator", domain.RoleOperator)
@@ -69,7 +69,7 @@ func TestAdminResetUserCredentials(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 	created, operator := createUser(t, service, clock, ownerCtx, "operator", domain.RoleOperator)
 
@@ -95,7 +95,7 @@ func TestCreateUserRules(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 
 	created, err := service.CreateUser(ctx, ownerCtx, app.UserCreateInput{
@@ -123,7 +123,7 @@ func TestCreateUserIdempotency(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 	bodyHash := strings.Repeat("a", 64)
 	input := app.UserCreateInput{
@@ -154,7 +154,7 @@ func TestListUsersPagination(t *testing.T) {
 	service, _, clock := newService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 	for _, username := range []string{"alpha", "bravo", "charlie"} {
 		createUser(t, service, clock, ownerCtx, username, domain.RoleViewer)

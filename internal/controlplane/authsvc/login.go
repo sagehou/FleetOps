@@ -348,6 +348,7 @@ func (s *Service) VerifyMFA(ctx context.Context, input app.VerifyMFAInput) (app.
 			factor, err := repos.Auth().GetTOTP(ctx, challenge.UserID)
 			if err != nil || factor.ConfirmedAt == nil {
 				failureErr = mfaInvalid()
+				//nolint:nilerr // the failed attempt and its audit must commit before the caller returns failureErr.
 				return nil
 			}
 			step, ok := auth.VerifyTOTP(factor.Secret, input.Code, now)
@@ -361,7 +362,6 @@ func (s *Service) VerifyMFA(ctx context.Context, input app.VerifyMFAInput) (app.
 					return err
 				}
 				failureErr = mfaInvalid()
-				//nolint:nilerr // the failed attempt and its audit must commit before the caller returns failureErr.
 				return nil
 			}
 			advanced, err := repos.Auth().AdvanceTOTPStep(ctx, challenge.UserID, step)

@@ -132,11 +132,11 @@ func setupOwner(t *testing.T, service *authsvc.Service, clock *fakeClock) (app.S
 	return complete, begin.TOTPSecret
 }
 
-func loginWithTOTP(t *testing.T, service *authsvc.Service, clock *fakeClock, credential, secret string) app.SessionResult {
+func loginWithTOTP(t *testing.T, service *authsvc.Service, clock *fakeClock, secret string) app.SessionResult {
 	t.Helper()
 	ctx := context.Background()
 	login, err := service.Login(ctx, app.LoginInput{
-		Username: "owner", Password: credential, Origin: testOrigin,
+		Username: username, Password: credential, Origin: testOrigin,
 		SourceIP: testSourceIP, UserAgent: "authsvc-test",
 	})
 	if err != nil {
@@ -164,11 +164,11 @@ func loginWithTOTP(t *testing.T, service *authsvc.Service, clock *fakeClock, cre
 	return result
 }
 
-func loginAndEnroll(t *testing.T, service *authsvc.Service, clock *fakeClock, username, credential string) (app.SessionResult, string) {
+func loginAndEnroll(t *testing.T, service *authsvc.Service, clock *fakeClock, username, credential string) app.SessionResult {
 	t.Helper()
 	ctx := context.Background()
 	login, err := service.Login(ctx, app.LoginInput{
-		Username: "owner", Password: credential, Origin: testOrigin,
+		Username: username, Password: credential, Origin: testOrigin,
 		SourceIP: testSourceIP, UserAgent: "authsvc-test",
 	})
 	if err != nil {
@@ -192,7 +192,7 @@ func loginAndEnroll(t *testing.T, service *authsvc.Service, clock *fakeClock, us
 	if err != nil {
 		t.Fatalf("CompleteEnrollment: %v", err)
 	}
-	return result, login.TOTPSecret
+	return result
 }
 
 func contextFor(session app.SessionResult) app.AuthContext {
@@ -207,6 +207,6 @@ func createUser(t *testing.T, service *authsvc.Service, clock *fakeClock, actor 
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", username, err)
 	}
-	session, _ := loginAndEnroll(t, service, clock, username, created.TemporaryPassword)
+	session := loginAndEnroll(t, service, clock, username, created.TemporaryPassword)
 	return created, session
 }

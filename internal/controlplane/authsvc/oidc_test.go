@@ -238,7 +238,7 @@ func TestOIDCLinkLoginAndNegatives(t *testing.T) {
 	service, mock, clock := newOIDCService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 	provider := createMockProvider(t, service, ownerCtx, mock)
 
@@ -333,7 +333,7 @@ func TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist(t *testing.T) {
 	service, mock, clock := newOIDCService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 	provider := createMockProvider(t, service, ownerCtx, mock)
 
@@ -344,7 +344,7 @@ func TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	viewer, _ := loginAndEnroll(t, service, clock, "shared-email", created.TemporaryPassword)
+	viewer := loginAndEnroll(t, service, clock, "shared-email", created.TemporaryPassword)
 
 	mock.mu.Lock()
 	mock.subject = "unknown-subject"
@@ -406,7 +406,7 @@ func TestOIDCDisabledOrUnavailableDoesNotAffectNativeLogin(t *testing.T) {
 	service, mock, clock := newOIDCService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 	provider := createMockProvider(t, service, ownerCtx, mock)
 
@@ -436,7 +436,7 @@ func TestOIDCDisabledOrUnavailableDoesNotAffectNativeLogin(t *testing.T) {
 
 	// Native authentication is unaffected by either provider state.
 	clock.Advance(30 * time.Second)
-	session := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	session := loginWithTOTP(t, service, clock, ownerSecret)
 	if _, err := service.Authenticate(ctx, session.SessionToken, testOrigin); err != nil {
 		t.Errorf("native login after provider failures: %v", err)
 	}
@@ -446,7 +446,7 @@ func TestOIDCProviderTestAndDeletionGuards(t *testing.T) {
 	service, mock, clock := newOIDCService(t)
 	ctx := context.Background()
 	_, ownerSecret := setupOwner(t, service, clock)
-	owner := loginWithTOTP(t, service, clock, ownerPassword, ownerSecret)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
 	ownerCtx := contextFor(owner)
 	provider := createMockProvider(t, service, ownerCtx, mock)
 
