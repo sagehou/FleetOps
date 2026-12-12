@@ -58,8 +58,9 @@ interface RenderAppOptions {
 
 function renderApp(options: RenderAppOptions = {}) {
   const history = createMemoryHistory(options.path ?? '/')
-  const gateway: SessionGateway =
-    options.gateway ?? { load: () => Promise.resolve(options.state ?? authenticated) }
+  const gateway: SessionGateway = options.gateway ?? {
+    load: () => Promise.resolve(options.state ?? authenticated),
+  }
 
   const result = render(
     <App
@@ -157,10 +158,7 @@ describe('App shell', () => {
     expect(screen.getByRole('link', { name: 'Tasks' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Collection Policies' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute(
-      'aria-current',
-      'page',
-    )
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('aria-current', 'page')
     await waitFor(() => {
       expect(document.title).toBe('Dashboard · FleetOps')
     })

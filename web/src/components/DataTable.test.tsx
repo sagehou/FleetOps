@@ -50,12 +50,7 @@ describe('DataTable', () => {
 
   it('accepts a custom empty state', () => {
     withProvider(
-      <DataTable
-        columns={columns}
-        rows={[]}
-        rowKey={() => 'unused'}
-        empty={<p>No nodes</p>}
-      />,
+      <DataTable columns={columns} rows={[]} rowKey={() => 'unused'} empty={<p>No nodes</p>} />,
     )
 
     expect(screen.getByText('No nodes')).toBeInTheDocument()
