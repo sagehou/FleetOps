@@ -77,6 +77,11 @@ backoff. Without it, a fleet that lost the Control Plane together would retry to
 exponential backoff is therefore spread by ±10% by default and capped at the revision's
 `MaxJitterFraction` (50%).
 
+Every acknowledgement carries the hint, so the Agent wakes the other loops only when the
+effective cadence actually changes. Waking on an unchanged value would reset a long upload
+wait before it could elapse; the first-hint transition and a real policy change still wake
+the scheduler immediately.
+
 ## Idempotency
 
 Delivery is at-least-once, so every write path is keyed:
