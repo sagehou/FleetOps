@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { makeAgent, makeGroup, nowIso } from '../../test/fixtures'
-import { agentForNode, findGroup, groupAncestry, nearestActiveGroup } from './lookup'
+import { agentForNode, findGroup, groupAncestry } from './lookup'
 
 describe('findGroup', () => {
   it('returns a group by id and treats missing ids as absent', () => {
@@ -65,14 +65,5 @@ describe('groupAncestry', () => {
     const a = makeGroup({ id: 'a', parent_group_id: 'b' })
     const b = makeGroup({ id: 'b', parent_group_id: 'a' })
     expect(groupAncestry('a', [a, b]).map((group) => group.id)).toEqual(['a', 'b'])
-  })
-})
-
-describe('nearestActiveGroup', () => {
-  it('returns the first active group and skips an archived direct group', () => {
-    const archived = makeGroup({ id: 'archived', status: 'archived' })
-    const active = makeGroup({ id: 'active', status: 'active' })
-    expect(nearestActiveGroup([archived, active])).toBe(active)
-    expect(nearestActiveGroup([archived])).toBeUndefined()
   })
 })

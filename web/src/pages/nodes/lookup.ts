@@ -71,8 +71,3 @@ export function groupAncestry(
 
   return chain
 }
-
-/** Returns the nearest active group in an ancestry, which is the tier policy resolution uses. */
-export function nearestActiveGroup(ancestry: readonly NodeGroup[]): NodeGroup | undefined {
-  return ancestry.find((group) => group.status === 'active')
-}

@@ -15,7 +15,7 @@ import type {
   Severity,
   TaskStatus,
 } from '../api/schema.gen.js'
-import type { Connectivity, NodeBucket } from '../pages/nodes/nodeHealth'
+import type { Connectivity } from '../pages/nodes/nodeHealth'
 import type { StatusTone } from './StatusBadge'
 
 /** Node lifecycle labels. */
@@ -53,14 +53,6 @@ export const CONNECTIVITY_TONES = {
   offline: 'danger',
   unknown: 'neutral',
 } as const satisfies Record<Connectivity, StatusTone>
-
-/** Dashboard bucket labels. */
-export const BUCKET_KEYS = {
-  online: 'status.bucket.online',
-  attention: 'status.bucket.attention',
-  offline: 'status.bucket.offline',
-  inactive: 'status.bucket.inactive',
-} as const satisfies Record<NodeBucket, AppMessageKey>
 
 /** Task lifecycle labels. */
 export const TASK_STATUS_KEYS = {
