@@ -107,7 +107,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.auth.Login(r.Context(), app.LoginInput{
-		Username:  request.Username,
+		Username:  optionalString(request.Username),
+		Email:     optionalString(request.Email),
 		Password:  request.Password,
 		Origin:    s.requestOrigin(r),
 		SourceIP:  clientIP(r),
@@ -315,4 +316,13 @@ func (s *Server) handleRecoveryCodes(w http.ResponseWriter, r *http.Request, act
 		RecoveryCodes: result.Codes,
 		Remaining:     int64(result.Remaining),
 	})
+}
+
+// optionalString turns an optional generated field into the empty string the service treats as
+// absent. Login uses exactly one of username and email; the service rejects both.
+func optionalString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }

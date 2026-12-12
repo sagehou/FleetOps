@@ -97,6 +97,14 @@ func authErrorCode(t *testing.T, err error) string {
 
 func setupOwner(t *testing.T, service *authsvc.Service, clock *fakeClock) (app.SetupCompleteResult, string) {
 	t.Helper()
+	complete, secret, _ := setupOwnerAtStep(t, service, clock)
+	return complete, secret
+}
+
+// setupOwnerAtStep also returns the TOTP step consumed by setup. It advances the clock by one
+// window afterwards, so a normal login uses the next code, exactly as an operator would.
+func setupOwnerAtStep(t *testing.T, service *authsvc.Service, clock *fakeClock) (app.SetupCompleteResult, string, int64) {
+	t.Helper()
 	ctx := context.Background()
 	token, err := service.RotateSetupToken(ctx)
 	if err != nil {
@@ -114,7 +122,8 @@ func setupOwner(t *testing.T, service *authsvc.Service, clock *fakeClock) (app.S
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
-	code, err := auth.TOTPCode(begin.TOTPSecret, auth.TOTPStep(clock.Now()))
+	step := auth.TOTPStep(clock.Now())
+	code, err := auth.TOTPCode(begin.TOTPSecret, step)
 	if err != nil {
 		t.Fatalf("TOTPCode: %v", err)
 	}
@@ -129,7 +138,8 @@ func setupOwner(t *testing.T, service *authsvc.Service, clock *fakeClock) (app.S
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
-	return complete, begin.TOTPSecret
+	clock.Advance(30 * time.Second)
+	return complete, begin.TOTPSecret, step
 }
 
 func loginWithTOTP(t *testing.T, service *authsvc.Service, clock *fakeClock, secret string) app.SessionResult {

@@ -116,7 +116,7 @@ export const messages = {
     },
     login: {
       title: '登录',
-      username: '用户名',
+      username: '用户名或邮箱',
       password: '密码',
       submit: '登录',
       oidc: '使用以下方式继续',

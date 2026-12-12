@@ -183,9 +183,15 @@ func setupOwnerHTTP(t *testing.T, server *httpapi.Server, service *authsvc.Servi
 		t.Fatalf("setup complete = %d: %s", completeResult.status, completeResult.body)
 	}
 	decodeResponse[generated.SetupCompleteResult](t, completeResult)
+	// Setup consumed this step; a login immediately afterwards must use the next code.
+	clock.Advance(30 * time.Second)
+	loginCode, err := auth.TOTPCode(begin.TOTPSecret, auth.TOTPStep(clock.Now()))
+	if err != nil {
+		t.Fatalf("login TOTPCode: %v", err)
+	}
 
 	loginResult := doRequest(t, server, http.MethodPost, "/api/v1/auth/login", generated.LoginRequest{
-		Username: "owner", Password: ownerPassword,
+		Username: stringPointer("owner"), Password: ownerPassword,
 	}, nil, testOrigin, "")
 	if loginResult.status != http.StatusOK {
 		t.Fatalf("login = %d: %s", loginResult.status, loginResult.body)
@@ -196,7 +202,7 @@ func setupOwnerHTTP(t *testing.T, server *httpapi.Server, service *authsvc.Servi
 		t.Fatalf("MFA cookie = %+v, want an HttpOnly scoped cookie", mfaCookie)
 	}
 	verifyResult := doRequest(t, server, http.MethodPost, "/api/v1/auth/mfa/verify", generated.MFAVerifyRequest{
-		ChallengeID: login.ChallengeID, Method: generated.MFAMethodTOTP, Code: code,
+		ChallengeID: login.ChallengeID, Method: generated.MFAMethodTOTP, Code: loginCode,
 	}, map[string]string{"fleetops_mfa": mfaCookie.Value}, testOrigin, "")
 	if verifyResult.status != http.StatusOK {
 		t.Fatalf("MFA verify = %d: %s", verifyResult.status, verifyResult.body)
@@ -296,7 +302,7 @@ func TestHTTPCSRFOriginIdempotencyAndAuthz(t *testing.T) {
 	}
 
 	viewerLogin := doRequest(t, server, http.MethodPost, "/api/v1/auth/login", generated.LoginRequest{
-		Username: "viewer", Password: *createdUser.TemporaryPassword,
+		Username: stringPointer("viewer"), Password: *createdUser.TemporaryPassword,
 	}, nil, testOrigin, "")
 	if viewerLogin.status != http.StatusOK {
 		t.Fatalf("viewer login = %d: %s", viewerLogin.status, viewerLogin.body)
@@ -363,10 +369,10 @@ func TestHTTPProblemDoesNotDistinguishUnknownAccount(t *testing.T) {
 	setupOwnerHTTP(t, server, service, clock)
 
 	unknown := doRequest(t, server, http.MethodPost, "/api/v1/auth/login", generated.LoginRequest{
-		Username: "ghost", Password: "a-completely-wrong-credential",
+		Username: stringPointer("ghost"), Password: "wrong-credential-value",
 	}, nil, testOrigin, "")
 	wrong := doRequest(t, server, http.MethodPost, "/api/v1/auth/login", generated.LoginRequest{
-		Username: "owner", Password: "a-completely-wrong-credential",
+		Username: stringPointer("owner"), Password: "wrong-credential-value",
 	}, nil, testOrigin, "")
 	if unknown.status != http.StatusUnauthorized || wrong.status != http.StatusUnauthorized {
 		t.Fatalf("statuses = %d/%d, want 401/401", unknown.status, wrong.status)
@@ -399,3 +405,5 @@ func TestHTTPRootAndUnknownAPI(t *testing.T) {
 		t.Fatalf("unknown API = %d %s", missing.status, missing.body)
 	}
 }
+
+func stringPointer(value string) *string { return &value }

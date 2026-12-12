@@ -121,15 +121,26 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 	if err != nil {
 		return app.LoginResult{}, app.NewAuthError(app.AuthCodeValidationFailed, "the request origin is not valid")
 	}
-	accountKey, addressKey := rateKeys(input.Username, input.SourceIP)
+	username := domain.CanonicalUsername(input.Username)
+	email := domain.CanonicalEmail(input.Email)
+	if username != "" && email != "" {
+		return app.LoginResult{}, fieldError("identity", errors.New("provide exactly one of username or email"))
+	}
+	if username == "" && email == "" {
+		return app.LoginResult{}, fieldError("identity", errors.New("username or email is required"))
+	}
+	identity := username
+	if email != "" {
+		identity = email
+	}
+	accountKey, addressKey := rateKeys(identity, input.SourceIP)
 	if allowed, wait := s.allowRate(accountKey, addressKey); !allowed {
 		return app.LoginResult{}, &app.AuthError{
 			Code: app.AuthCodeRateLimited, Status: 429,
 			Detail: "too many failed attempts", RetryAfter: wait,
 		}
 	}
-	username := domain.CanonicalUsername(input.Username)
-	if username == "" || input.Password == "" {
+	if input.Password == "" {
 		s.failRate(accountKey, addressKey)
 		return app.LoginResult{}, unauthenticated()
 	}
@@ -141,7 +152,11 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 	)
 	readErr := s.store.ReadTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		var err error
-		account, err = repos.Users().GetUserByUsername(ctx, username)
+		if email != "" {
+			account, err = repos.Users().GetUserByEmail(ctx, email)
+		} else {
+			account, err = repos.Users().GetUserByUsername(ctx, username)
+		}
 		if err != nil {
 			return err
 		}
@@ -153,9 +168,13 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 		return err
 	})
 	if readErr != nil {
-		if errors.Is(readErr, persistence.ErrNotFound) {
+		if errors.Is(readErr, persistence.ErrNotFound) || errors.Is(readErr, persistence.ErrAmbiguousIdentity) {
+			reason := "unknown_identity"
+			if errors.Is(readErr, persistence.ErrAmbiguousIdentity) {
+				reason = "ambiguous_email"
+			}
 			s.dummyVerify(input.Password)
-			if err := s.auditLoginFailure(ctx, username, input, "unknown_account"); err != nil {
+			if err := s.auditLoginFailure(ctx, input, reason); err != nil {
 				return app.LoginResult{}, mapStoreError(err)
 			}
 			s.failRate(accountKey, addressKey)
@@ -173,7 +192,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 		if !user.IsActive() {
 			reason = "inactive_account"
 		}
-		if err := s.auditLoginFailure(ctx, username, input, reason); err != nil {
+		if err := s.auditLoginFailure(ctx, input, reason); err != nil {
 			return app.LoginResult{}, mapStoreError(err)
 		}
 		s.failRate(accountKey, addressKey)
@@ -261,11 +280,17 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 }
 
 // auditLoginFailure records a rejected credential attempt without revealing why to the caller.
-func (s *Service) auditLoginFailure(ctx context.Context, username string, input app.LoginInput, reason string) error {
+func (s *Service) auditLoginFailure(ctx context.Context, input app.LoginInput, reason string) error {
+	detail := map[string]any{"reason": reason}
+	if username := domain.CanonicalUsername(input.Username); username != "" {
+		detail["username"] = username
+	}
+	if email := domain.CanonicalEmail(input.Email); email != "" {
+		detail["email_digest"] = auth.Digest(email)
+	}
 	return s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		return s.appendAudit(ctx, repos, nil, domain.AuditActionLoginFailed,
-			domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent,
-			map[string]any{"username": username, "reason": reason})
+			domain.AuditOutcomeFailure, domain.TransportWeb, input.SourceIP, input.UserAgent, detail)
 	})
 }
 

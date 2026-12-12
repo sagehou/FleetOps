@@ -69,6 +69,7 @@ func (s *Service) CreateUser(ctx context.Context, actx app.AuthContext, input ap
 	if err := domain.ValidateUsername(input.Username); err != nil {
 		return app.CreatedUser{}, fieldError("username", err)
 	}
+	input.Email = domain.CanonicalEmail(input.Email)
 	if err := domain.ValidateEmail(input.Email); err != nil {
 		return app.CreatedUser{}, fieldError("email", err)
 	}

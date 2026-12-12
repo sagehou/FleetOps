@@ -41,13 +41,21 @@ func (s *Service) ResetPasswordLocal(ctx context.Context, username, replacement 
 			}
 			return err
 		}
-		loaded, err := s.loadUser(ctx, repos, account.ID)
-		if err != nil {
-			return err
-		}
 		if err := repos.Auth().UpsertCredential(ctx, persistence.Credential{
 			UserID: account.ID, Hash: hash, ChangedAt: now,
 		}); err != nil {
+			return err
+		}
+		// Recovery must also clear the factors. A lost authenticator is the common case; keeping
+		// the old TOTP secret and recovery codes would lock the owner out permanently.
+		if err := repos.Auth().DeleteTOTP(ctx, account.ID); err != nil {
+			return err
+		}
+		if err := repos.Auth().DeleteRecoveryCodes(ctx, account.ID); err != nil {
+			return err
+		}
+		loaded, err := s.loadUser(ctx, repos, account.ID)
+		if err != nil {
 			return err
 		}
 		count, err := repos.Auth().RevokeUserSessions(ctx, account.ID, "local_cli_reset", now)
@@ -59,6 +67,7 @@ func (s *Service) ResetPasswordLocal(ctx context.Context, username, replacement 
 			map[string]any{
 				"username":         loaded.Username,
 				"revoked_sessions": count,
+				"mfa_cleared":      true,
 				"reason":           "local_cli_reset",
 			}); err != nil {
 			return err

@@ -1011,9 +1011,15 @@ type LinkedIdentityList struct {
 type LocalePreference string
 
 // LoginRequest is the generated Go form of the `LoginRequest` schema.
+// Native credential login. Exactly one of `username` or `email` identifies the account;
+// supplying both or neither is rejected with `validation_failed`. Email is compared
+// trimmed and case-insensitively; if legacy data contains more than one account with that
+// email, the login is refused rather than choosing one. Unknown email, unknown username and
+// a wrong password all return the same 401 shape and run the same password-hash work.
 type LoginRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username *string `json:"username,omitempty"`
+	Email    *string `json:"email,omitempty"`
+	Password string  `json:"password"`
 }
 
 // LoginResult is the generated Go form of the `LoginResult` schema.

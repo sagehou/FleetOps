@@ -245,7 +245,10 @@ export function LoginPage({ onPending }: LoginPageProps) {
     setBusy(true)
     setError(null)
     try {
-      const result = await authApi.login({ username, password })
+      const identity = username.includes('@')
+        ? { email: username.trim() }
+        : { username: username.trim() }
+      const result = await authApi.login({ ...identity, password })
       onPending({
         challengeId: result.challenge_id,
         nextStep: result.next_step,

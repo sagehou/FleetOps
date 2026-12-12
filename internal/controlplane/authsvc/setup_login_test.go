@@ -2,6 +2,7 @@ package authsvc_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/auth"
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
 func TestSetupLifecycleAndSession(t *testing.T) {
@@ -282,5 +284,190 @@ func TestDisabledAccountCannotAuthenticate(t *testing.T) {
 	}
 	if _, err := service.Login(ctx, app.LoginInput{Username: "operator", Password: created.TemporaryPassword, Origin: testOrigin}); authErrorCode(t, err) != app.AuthCodeUnauthenticated {
 		t.Errorf("a disabled account was told apart from a wrong credential: %v", err)
+	}
+}
+
+func TestSetupTOTPIsSingleUse(t *testing.T) {
+	service, _, clock := newService(t)
+	ctx := context.Background()
+	complete, secret, setupStep := setupOwnerAtStep(t, service, clock)
+	if !complete.User.MFAEnrolled {
+		t.Fatal("setup owner is not MFA-enrolled")
+	}
+
+	login, err := service.Login(ctx, app.LoginInput{Username: "owner", Password: ownerPassword, Origin: testOrigin})
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	oldCode, err := auth.TOTPCode(secret, setupStep)
+	if err != nil {
+		t.Fatalf("TOTPCode: %v", err)
+	}
+	if _, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
+		ChallengeID: login.ChallengeID, Binding: login.ChallengeID,
+		Method: domain.MFAMethodTOTP, Code: oldCode, Origin: testOrigin,
+	}); authErrorCode(t, err) != app.AuthCodeMFAInvalid {
+		t.Fatalf("setup TOTP was accepted a second time: %v", err)
+	}
+
+	clock.Advance(30 * time.Second)
+	login, err = service.Login(ctx, app.LoginInput{Username: "owner", Password: ownerPassword, Origin: testOrigin})
+	if err != nil {
+		t.Fatalf("second Login: %v", err)
+	}
+	nextCode, err := auth.TOTPCode(secret, auth.TOTPStep(clock.Now()))
+	if err != nil {
+		t.Fatalf("TOTPCode(next): %v", err)
+	}
+	if _, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
+		ChallengeID: login.ChallengeID, Binding: login.ChallengeID,
+		Method: domain.MFAMethodTOTP, Code: nextCode, Origin: testOrigin,
+	}); err != nil {
+		t.Fatalf("the next TOTP window was rejected: %v", err)
+	}
+}
+
+func TestLocalOwnerResetClearsMFA(t *testing.T) {
+	service, store, clock := newService(t)
+	ctx := context.Background()
+	complete, oldSecret := setupOwner(t, service, clock)
+	oldRecovery := complete.RecoveryCodes[0]
+	oldSession := loginWithTOTP(t, service, clock, oldSecret)
+
+	replacement := "owner-recovered-credential"
+	user, revoked, err := service.ResetPasswordLocal(ctx, "owner", replacement)
+	if err != nil {
+		t.Fatalf("ResetPasswordLocal: %v", err)
+	}
+	if user.MFAEnrolled {
+		t.Fatal("local reset left MFA enrolled")
+	}
+	if revoked < 1 {
+		t.Fatalf("local reset revoked %d sessions, want at least one", revoked)
+	}
+	if _, err := store.Auth().GetTOTP(ctx, user.ID); !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("TOTP factor still exists after reset: %v", err)
+	}
+	if remaining, err := store.Auth().CountUnusedRecoveryCodes(ctx, user.ID); err != nil || remaining != 0 {
+		t.Fatalf("recovery codes after reset = %d, %v", remaining, err)
+	}
+	if _, err := service.Authenticate(ctx, oldSession.SessionToken, testOrigin); authErrorCode(t, err) != app.AuthCodeSessionExpired {
+		t.Fatalf("the pre-reset session still authenticates: %v", err)
+	}
+	if _, err := service.Login(ctx, app.LoginInput{Username: "owner", Password: ownerPassword, Origin: testOrigin}); authErrorCode(t, err) != app.AuthCodeUnauthenticated {
+		t.Fatalf("the old credential still logs in: %v", err)
+	}
+
+	login, err := service.Login(ctx, app.LoginInput{Username: "owner", Password: replacement, Origin: testOrigin})
+	if err != nil {
+		t.Fatalf("login with the recovery credential: %v", err)
+	}
+	if login.NextStep != app.MFANextStepEnroll {
+		t.Fatalf("next step after reset = %q, want enrollment", login.NextStep)
+	}
+	newSecret := login.TOTPSecret
+	newCode, err := auth.TOTPCode(newSecret, auth.TOTPStep(clock.Now()))
+	if err != nil {
+		t.Fatalf("TOTPCode(new): %v", err)
+	}
+	enrolled, err := service.CompleteEnrollment(ctx, app.CompleteEnrollmentInput{
+		ChallengeID: login.ChallengeID, Binding: login.ChallengeID, Code: newCode,
+		Origin: testOrigin,
+	})
+	if err != nil {
+		t.Fatalf("CompleteEnrollment after reset: %v", err)
+	}
+	if enrolled.SessionToken == "" || !enrolled.User.MFAEnrolled {
+		t.Fatalf("re-enrollment did not produce a usable MFA session: %+v", enrolled)
+	}
+
+	clock.Advance(30 * time.Second)
+	login, err = service.Login(ctx, app.LoginInput{Username: "owner", Password: replacement, Origin: testOrigin})
+	if err != nil {
+		t.Fatalf("login before old-factor checks: %v", err)
+	}
+	replayedOldCode, err := auth.TOTPCode(oldSecret, auth.TOTPStep(clock.Now()))
+	if err != nil {
+		t.Fatalf("TOTPCode(old): %v", err)
+	}
+	if _, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
+		ChallengeID: login.ChallengeID, Binding: login.ChallengeID,
+		Method: domain.MFAMethodTOTP, Code: replayedOldCode, Origin: testOrigin,
+	}); authErrorCode(t, err) != app.AuthCodeMFAInvalid {
+		t.Fatalf("the old TOTP factor was accepted: %v", err)
+	}
+	if _, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
+		ChallengeID: login.ChallengeID, Binding: login.ChallengeID,
+		Method: domain.MFAMethodRecoveryCode, Code: oldRecovery, Origin: testOrigin,
+	}); authErrorCode(t, err) != app.AuthCodeMFAInvalid {
+		t.Fatalf("an old recovery code was accepted: %v", err)
+	}
+	freshCode, err := auth.TOTPCode(newSecret, auth.TOTPStep(clock.Now()))
+	if err != nil {
+		t.Fatalf("TOTPCode(fresh): %v", err)
+	}
+	if _, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
+		ChallengeID: login.ChallengeID, Binding: login.ChallengeID,
+		Method: domain.MFAMethodTOTP, Code: freshCode, Origin: testOrigin,
+	}); err != nil {
+		t.Fatalf("the new TOTP factor was rejected: %v", err)
+	}
+}
+
+func TestEmailLoginAndAmbiguity(t *testing.T) {
+	service, _, clock := newService(t)
+	ctx := context.Background()
+	_, ownerSecret := setupOwner(t, service, clock)
+	owner := loginWithTOTP(t, service, clock, ownerSecret)
+	ownerCtx := contextFor(owner)
+
+	created, err := service.CreateUser(ctx, ownerCtx, app.UserCreateInput{
+		Username: "email-user", DisplayName: "Email User", Email: "Mixed@Example.COM",
+		Role: domain.RoleViewer,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	login, err := service.Login(ctx, app.LoginInput{
+		Email: "mixed@example.com", Password: created.TemporaryPassword,
+		Origin: testOrigin, SourceIP: "10.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("email login: %v", err)
+	}
+	if login.NextStep != app.MFANextStepEnroll {
+		t.Fatalf("email login next step = %q, want enrollment", login.NextStep)
+	}
+
+	_, errEmail := service.Login(ctx, app.LoginInput{
+		Email: "missing@example.com", Password: "wrong-credential-value",
+		Origin: testOrigin, SourceIP: "10.0.0.2",
+	})
+	_, errUser := service.Login(ctx, app.LoginInput{
+		Username: "missing-user", Password: "wrong-credential-value",
+		Origin: testOrigin, SourceIP: "10.0.0.3",
+	})
+	if authErrorCode(t, errEmail) != app.AuthCodeUnauthenticated || authErrorCode(t, errUser) != app.AuthCodeUnauthenticated {
+		t.Fatalf("unknown identities differ: email=%v username=%v", errEmail, errUser)
+	}
+
+	if _, err := service.Login(ctx, app.LoginInput{
+		Username: "email-user", Email: "mixed@example.com", Password: created.TemporaryPassword,
+		Origin: testOrigin, SourceIP: "10.0.0.4",
+	}); authErrorCode(t, err) != app.AuthCodeValidationFailed {
+		t.Fatalf("both identity fields were accepted: %v", err)
+	}
+
+	if _, err := service.CreateUser(ctx, ownerCtx, app.UserCreateInput{
+		Username: "email-two", DisplayName: "Email Two", Email: "mixed@example.com",
+		Role: domain.RoleViewer,
+	}); err != nil {
+		t.Fatalf("CreateUser duplicate email: %v", err)
+	}
+	if _, err := service.Login(ctx, app.LoginInput{
+		Email: "MIXED@example.com", Password: created.TemporaryPassword,
+		Origin: testOrigin, SourceIP: "10.0.0.5",
+	}); authErrorCode(t, err) != app.AuthCodeUnauthenticated {
+		t.Fatalf("ambiguous email was not refused: %v", err)
 	}
 }

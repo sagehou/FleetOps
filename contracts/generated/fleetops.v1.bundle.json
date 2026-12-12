@@ -223,8 +223,8 @@
         "tags": [
           "auth"
         ],
-        "summary": "Verify a username and password and return the mandatory MFA challenge",
-        "description": "Unknown user, disabled account and wrong password return the same 401 shape, and an\nArgon2id verification runs even for an unknown user so response timing does not reveal\naccount existence. Failures are rate limited by account and source address with\nprogressive backoff.\n",
+        "summary": "Verify a username or email and password and return the mandatory MFA challenge",
+        "description": "Unknown username, unknown email, ambiguous legacy email and a wrong password\nreturn the same 401 shape, and an Argon2id verification runs even for an unknown identity so\nresponse timing does not reveal account existence. Failures are rate limited by identity\nand source address with progressive backoff.\n",
         "security": [],
         "requestBody": {
           "required": true,
@@ -5436,13 +5436,18 @@
       },
       "LoginRequest": {
         "type": "object",
+        "description": "Native credential login. Exactly one of `username` or `email` identifies the account;\nsupplying both or neither is rejected with `validation_failed`. Email is compared\ntrimmed and case-insensitively; if legacy data contains more than one account with that\nemail, the login is refused rather than choosing one. Unknown email, unknown username and\na wrong password all return the same 401 shape and run the same password-hash work.\n",
         "required": [
-          "username",
           "password"
         ],
         "additionalProperties": false,
         "properties": {
           "username": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 254
+          },
+          "email": {
             "type": "string",
             "minLength": 1,
             "maxLength": 254

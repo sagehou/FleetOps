@@ -292,10 +292,20 @@ schemas:
 
   LoginRequest:
     type: object
-    required: [username, password]
+    description: |
+      Native credential login. Exactly one of `username` or `email` identifies the account;
+      supplying both or neither is rejected with `validation_failed`. Email is compared
+      trimmed and case-insensitively; if legacy data contains more than one account with that
+      email, the login is refused rather than choosing one. Unknown email, unknown username and
+      a wrong password all return the same 401 shape and run the same password-hash work.
+    required: [password]
     additionalProperties: false
     properties:
       username:
+        type: string
+        minLength: 1
+        maxLength: 254
+      email:
         type: string
         minLength: 1
         maxLength: 254

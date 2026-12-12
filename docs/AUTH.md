@@ -15,7 +15,7 @@ and the operational limits behind them.
   is cached between requests.
 - Credentials, setup tokens, TOTP secrets, recovery codes, session tokens and OIDC client secrets
   are never logged, never returned after their one-time display and never written to audit detail.
-  Login failures do not distinguish an unknown account from a wrong password.
+  Login failures do not distinguish an unknown username, an unknown email or a wrong password.
 
 ## First-run setup
 
@@ -43,13 +43,18 @@ part of a normal installation and requires filesystem access to the data volume.
 
 ## Passwords and MFA
 
+- Native login accepts exactly one of `username` or `email`. Email is trimmed and compared
+  case-insensitively; if legacy data has more than one account with the same email the login is
+  refused rather than choosing one. Unknown username, unknown email, ambiguous email and a wrong
+  password return the same 401 shape and run the same password-hash work.
 - Passwords are hashed with Argon2id (`m=65536`, `t=3`, `p=4`, 32-byte key, 16-byte salt) and stored
   as PHC strings. A successful login transparently rehashes a weaker stored hash.
 - The policy requires at least 16 characters, refuses leading/trailing whitespace, the username
   itself and a small denylist. It does not impose composition rules.
 - TOTP is RFC 6238 with a 30-second period, six digits, SHA-1 (the interoperable default) and a
   ±1-step window. A code step is recorded on the account, so replaying a code after a successful
-  verification fails even while it is still inside the window.
+  verification fails even while it is still inside the window. The step consumed by setup is
+  recorded before the first login, so the setup code cannot be reused as a login code.
 - Recovery codes are ten 50-bit values shown once as `XXXXX-XXXXX`. Only SHA-256 digests are stored;
   each code is consumed atomically with `UPDATE … WHERE used_at IS NULL`.
 - An account created by an administrator, or reset by one, has no confirmed factor. Its first
@@ -131,9 +136,10 @@ Native login is unaffected by a missing, disabled, misconfigured or unreachable 
 
 `fleetopsctl --data-dir <dir> auth reset-password --user <username>` prompts twice for the new
 credential with terminal echo disabled. The value is never accepted as a flag, environment variable,
-file argument or log line. On success it revokes every session of that account and appends a
-`auth.password.reset` audit event with transport `cli`. It does not create users and does not
-replace the Web setup wizard.
+file argument or log line. On success it revokes every session, deletes the TOTP factor and every
+recovery code, and appends a `auth.password.reset` audit event with transport `cli`. Clearing
+the factors is what makes recovery possible after a lost authenticator: the owner can enroll a new
+factor on the next login. It does not create users and does not replace the Web setup wizard.
 
 An administrator can reset an ordinary account in the Web console (fresh MFA required); an Owner
 is recovered only with the local CLI, so an administrator cannot take over the highest role.

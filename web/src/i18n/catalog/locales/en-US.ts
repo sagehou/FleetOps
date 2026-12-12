@@ -119,7 +119,7 @@ export const messages = {
     },
     login: {
       title: 'Sign in',
-      username: 'Username',
+      username: 'Username or email',
       password: 'Password',
       submit: 'Sign in',
       oidc: 'Continue with',

@@ -162,6 +162,7 @@ type SetupCompleteResult struct {
 // LoginInput is a native credential submission.
 type LoginInput struct {
 	Username  string
+	Email     string
 	Password  string
 	Origin    string
 	SourceIP  string

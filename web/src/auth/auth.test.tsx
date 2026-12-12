@@ -177,7 +177,7 @@ describe('native login and MFA', () => {
     const user = userEvent.setup()
     renderAuth()
 
-    await user.type(await screen.findByLabelText('Username'), 'owner')
+    await user.type(await screen.findByLabelText('Username or email'), 'owner')
     await user.type(screen.getByLabelText('Password'), 'test-credential-value')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
 
@@ -222,7 +222,7 @@ describe('native login and MFA', () => {
     )
     const user = userEvent.setup()
     renderAuth()
-    await user.type(await screen.findByLabelText('Username'), 'owner')
+    await user.type(await screen.findByLabelText('Username or email'), 'owner')
     await user.type(screen.getByLabelText('Password'), 'test-credential-value')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
 
@@ -255,7 +255,7 @@ describe('native login and MFA', () => {
     )
     const user = userEvent.setup()
     renderAuth()
-    await user.type(await screen.findByLabelText('Username'), 'owner')
+    await user.type(await screen.findByLabelText('Username or email'), 'owner')
     await user.type(screen.getByLabelText('Password'), 'wrong-credential-value')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Sign in to continue.')

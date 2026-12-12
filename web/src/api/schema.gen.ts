@@ -1016,9 +1016,15 @@ export interface LinkedIdentityList {
 export type LocalePreference = string;
 
 /**
+ * Native credential login. Exactly one of `username` or `email` identifies the account;
+ * supplying both or neither is rejected with `validation_failed`. Email is compared
+ * trimmed and case-insensitively; if legacy data contains more than one account with that
+ * email, the login is refused rather than choosing one. Unknown email, unknown username and
+ * a wrong password all return the same 401 shape and run the same password-hash work.
  */
 export interface LoginRequest {
-  username: string;
+  username?: string | undefined;
+  email?: string | undefined;
   password: string;
 }
 

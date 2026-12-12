@@ -327,6 +327,19 @@ func TestOIDCLinkLoginAndNegatives(t *testing.T) {
 	if _, err := mock.complete(service, "tampered-state"); authErrorCode(t, err) != app.AuthCodeOIDCFailed {
 		t.Errorf("tampered state was not rejected: %v", err)
 	}
+
+	// The redirect URI is part of the transaction and must still match the provider at callback
+	// time. Changing the registered provider URI after authorization must fail the callback.
+	mock.reset()
+	state = mock.begin(t, service, provider.ID, "", nil)
+	changedRedirect := provider
+	changedRedirect.RedirectURI = "https://attacker.example/callback"
+	if _, err := service.UpdateProvider(ctx, ownerCtx, provider.ID, providerInput(changedRedirect)); err != nil {
+		t.Fatalf("change provider redirect URI: %v", err)
+	}
+	if _, err := mock.complete(service, state); authErrorCode(t, err) != app.AuthCodeOIDCFailed {
+		t.Errorf("a changed redirect URI was not rejected: %v", err)
+	}
 }
 
 func TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist(t *testing.T) {

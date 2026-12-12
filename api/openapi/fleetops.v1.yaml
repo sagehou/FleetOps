@@ -189,12 +189,12 @@ paths:
     post:
       operationId: beginNativeLogin
       tags: [auth]
-      summary: Verify a username and password and return the mandatory MFA challenge
+      summary: Verify a username or email and password and return the mandatory MFA challenge
       description: |
-        Unknown user, disabled account and wrong password return the same 401 shape, and an
-        Argon2id verification runs even for an unknown user so response timing does not reveal
-        account existence. Failures are rate limited by account and source address with
-        progressive backoff.
+        Unknown username, unknown email, ambiguous legacy email and a wrong password
+        return the same 401 shape, and an Argon2id verification runs even for an unknown identity so
+        response timing does not reveal account existence. Failures are rate limited by identity
+        and source address with progressive backoff.
       security: []
       requestBody:
         required: true

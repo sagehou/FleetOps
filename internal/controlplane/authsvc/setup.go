@@ -169,7 +169,6 @@ func (s *Service) Complete(ctx context.Context, input app.SetupCompleteInput) (a
 			return app.NewAuthError(app.AuthCodeUnauthenticated, "the setup session is invalid")
 		}
 		step, ok := auth.VerifyTOTP(challenge.TOTPSecret, code, now)
-		_ = step
 		if !ok {
 			if incrementErr := repos.Auth().IncrementSetupAttempts(ctx, challenge.ID); incrementErr != nil {
 				return incrementErr
@@ -188,7 +187,7 @@ func (s *Service) Complete(ctx context.Context, input app.SetupCompleteInput) (a
 			ID:          userID,
 			Username:    challenge.Username,
 			DisplayName: challenge.DisplayName,
-			Email:       challenge.Email,
+			Email:       domain.CanonicalEmail(challenge.Email),
 			Status:      persistence.UserStatusActive,
 			CreatedAt:   now,
 			UpdatedAt:   now,
@@ -202,10 +201,11 @@ func (s *Service) Complete(ctx context.Context, input app.SetupCompleteInput) (a
 			return err
 		}
 		if err := repos.Auth().UpsertTOTP(ctx, persistence.TOTPFactor{
-			UserID:      userID,
-			Secret:      challenge.TOTPSecret,
-			ConfirmedAt: &now,
-			CreatedAt:   now,
+			UserID:       userID,
+			Secret:       challenge.TOTPSecret,
+			ConfirmedAt:  &now,
+			LastUsedStep: step,
+			CreatedAt:    now,
 		}); err != nil {
 			return err
 		}

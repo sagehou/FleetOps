@@ -110,6 +110,13 @@ func CanonicalUsername(username string) string {
 	return strings.ToLower(strings.TrimSpace(username))
 }
 
+// CanonicalEmail is the comparison form for an optional login email. The domain part is
+// case-insensitive in practice and the local part is treated the same way here so one account
+// cannot be reached by two casings that look identical to an operator.
+func CanonicalEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 // ValidateEmail validates an optional contact address. Email is never an identity: no account is
 // ever linked because an address matches.
 func ValidateEmail(email string) error {
