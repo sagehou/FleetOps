@@ -105,7 +105,7 @@ type Repositories interface {
 //	metric_batches, metric_samples,
 //	event_batches, events,
 //	inventory_snapshots, resources   #10 (ingestion), #40/#41 (resource graph)
-//	notification_*                   #15 (notification delivery, migration 0004)
+//	notification_*                   #15 (notification delivery, migration 0005)
 //	collection_policies,
 //	collection_policy_revisions      #11
 //	tasks, task_steps                #20

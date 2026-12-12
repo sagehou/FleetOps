@@ -10,7 +10,7 @@ Delivered:
 
 - `internal/domain/notification.go` — the event-to-episode routing table, deduplication key,
   retry/queue policies and the notification/attempt model.
-- `internal/persistence/notification.go` and migration `0004` — observation markers, alert
+- `internal/persistence/notification.go` and migration `0005` — observation markers, alert
   episodes, the outbound queue and the append-only attempt ledger.
 - `internal/controlplane/notify` — the pipeline sweep, localized rendering, the Gotify adapter and
   the authorized operator query surface.
