@@ -86,6 +86,10 @@ type Repositories interface {
 	Nodes() NodeRepository
 	Agents() AgentRepository
 	Enrollments() EnrollmentRepository
+	// Auth is the additive authentication surface owned by Issue #8. It is separate from
+	// Users(): that repository is a plain account directory and deliberately has no credential
+	// column, while this one holds credentials, factors, sessions and OIDC bindings.
+	Auth() AuthRepository
 }
 
 // Repositories this package deliberately does not declare yet.

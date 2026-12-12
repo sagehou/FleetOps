@@ -986,6 +986,7 @@ type Limit int64
 
 // LinkedIdentity is the generated Go form of the `LinkedIdentity` schema.
 type LinkedIdentity struct {
+	ID                  string    `json:"id"`
 	ProviderID          string    `json:"provider_id"`
 	ProviderDisplayName *string   `json:"provider_display_name,omitempty"`
 	Issuer              string    `json:"issuer"`
@@ -1549,21 +1550,17 @@ type NodeUpdate struct {
 // bound to this browser; the returned URL carries state and nonce but never a secret.
 type OidcAuthorizeRequest struct {
 	// Same-origin path to return to after login. Absolute URLs are rejected.
+	// Required when the caller already holds a session: linking an external identity is an
+	// explicit action confirmed with the account password immediately beforehand. It is
+	// ignored for a login flow.
 	RedirectAfter *string `json:"redirect_after,omitempty"`
+	Password      *string `json:"password,omitempty"`
 }
 
 // OidcAuthorizeResult is the generated Go form of the `OidcAuthorizeResult` schema.
 type OidcAuthorizeResult struct {
 	AuthorizationURL string    `json:"authorization_url"`
 	ExpiresAt        Timestamp `json:"expires_at"`
-}
-
-// OidcLinkRequest is the generated Go form of the `OidcLinkRequest` schema.
-// Explicit account link. The caller must already hold an authenticated session and confirm
-// the account password immediately before linking. Matching email alone never links.
-type OidcLinkRequest struct {
-	Ticket   string `json:"ticket"`
-	Password string `json:"password"`
 }
 
 // OidcProvider is the generated Go form of the `OidcProvider` schema.

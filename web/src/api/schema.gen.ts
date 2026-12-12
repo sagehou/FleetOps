@@ -989,6 +989,7 @@ export type Limit = number;
 /**
  */
 export interface LinkedIdentity {
+  id: string;
   provider_id: string;
   provider_display_name?: string | undefined;
   issuer: string;
@@ -1575,6 +1576,12 @@ export interface OidcAuthorizeRequest {
    * Same-origin path to return to after login. Absolute URLs are rejected.
    */
   redirect_after?: string | undefined;
+  /**
+   * Required when the caller already holds a session: linking an external identity is an
+   * explicit action confirmed with the account password immediately beforehand. It is
+   * ignored for a login flow.
+   */
+  password?: string | undefined;
 }
 
 /**
@@ -1582,15 +1589,6 @@ export interface OidcAuthorizeRequest {
 export interface OidcAuthorizeResult {
   authorization_url: string;
   expires_at: Timestamp;
-}
-
-/**
- * Explicit account link. The caller must already hold an authenticated session and confirm
- * the account password immediately before linking. Matching email alone never links.
- */
-export interface OidcLinkRequest {
-  ticket: string;
-  password: string;
 }
 
 /**
@@ -2917,7 +2915,6 @@ export type ApiOperationId =
   | "getReadiness"
   | "getTask"
   | "getVersion"
-  | "linkOidcIdentity"
   | "listAgentCapabilities"
   | "listAgents"
   | "listAuditEvents"
@@ -2971,7 +2968,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "beginOidcAuthorization", method: "POST", path: "/api/v1/auth/oidc/providers/{providerId}/authorize", tag: "auth", deprecated: false },
   { operationId: "beginTotpEnrollment", method: "POST", path: "/api/v1/auth/mfa/totp/enroll", tag: "auth", deprecated: false },
   { operationId: "cancelTask", method: "POST", path: "/api/v1/tasks/{taskId}/cancel", tag: "operations", deprecated: false },
-  { operationId: "changeAuthPassword", method: "POST", path: "/api/v1/auth/password", tag: "auth", deprecated: false },
+  { operationId: "changeAuthPassword", method: "POST", path: "/api/v1/auth/credential", tag: "auth", deprecated: false },
   { operationId: "claimAgentTask", method: "POST", path: "/api/v1/agent/tasks/claim", tag: "operations", deprecated: false },
   { operationId: "completeAuthSetup", method: "POST", path: "/api/v1/auth/setup/complete", tag: "auth", deprecated: false },
   { operationId: "completeFirstMfaEnrollment", method: "POST", path: "/api/v1/auth/mfa/enroll/complete", tag: "auth", deprecated: false },
@@ -3004,7 +3001,6 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "getReadiness", method: "GET", path: "/api/v1/health/ready", tag: "meta", deprecated: false },
   { operationId: "getTask", method: "GET", path: "/api/v1/tasks/{taskId}", tag: "operations", deprecated: false },
   { operationId: "getVersion", method: "GET", path: "/api/v1/version", tag: "meta", deprecated: false },
-  { operationId: "linkOidcIdentity", method: "POST", path: "/api/v1/auth/oidc/link", tag: "auth", deprecated: false },
   { operationId: "listAgentCapabilities", method: "GET", path: "/api/v1/agents/{agentId}/capabilities", tag: "agents", deprecated: false },
   { operationId: "listAgents", method: "GET", path: "/api/v1/agents", tag: "agents", deprecated: false },
   { operationId: "listAuditEvents", method: "GET", path: "/api/v1/audit-events", tag: "operations", deprecated: false },

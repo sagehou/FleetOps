@@ -138,6 +138,9 @@ func (s *Store) Repositories() persistence.Repositories {
 // Users returns the account directory repository.
 func (s *Store) Users() persistence.UserRepository { return &userRepo{r: &repos{store: s}} }
 
+// Auth returns the authentication repository.
+func (s *Store) Auth() persistence.AuthRepository { return &authRepo{r: &repos{store: s}} }
+
 // Profiles returns the profile preference repository.
 func (s *Store) Profiles() persistence.ProfileRepository { return &profileRepo{r: &repos{store: s}} }
 
@@ -439,6 +442,7 @@ type repos struct {
 var _ persistence.Repositories = (*repos)(nil)
 
 func (r *repos) Users() persistence.UserRepository             { return &userRepo{r: r} }
+func (r *repos) Auth() persistence.AuthRepository              { return &authRepo{r: r} }
 func (r *repos) Profiles() persistence.ProfileRepository       { return &profileRepo{r: r} }
 func (r *repos) NodeGroups() persistence.NodeGroupRepository   { return &nodeGroupRepo{r: r} }
 func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRepo{r: r} }

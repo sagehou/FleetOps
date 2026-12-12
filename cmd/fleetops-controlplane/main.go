@@ -1,23 +1,32 @@
 // Command fleetops-controlplane is the FleetOps Control Plane entrypoint.
 //
-// Issue #2 only establishes the process skeleton: argument parsing, structured
-// startup logging and a machine-readable version report. Business modules are
-// added by later issues under internal/controlplane and must be wired in here.
+// It parses flags, opens the SQLite store, mints the first-run setup token when the instance is
+// empty, and serves the REST adapter plus the built Web application. Authentication decisions live
+// in internal/app and internal/controlplane/authsvc; this file is wiring only.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
+	"time"
 
+	"github.com/sagehou/FleetOps/internal/bootstrap"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
+	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/logging"
+	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
 const serviceName = "fleetops-controlplane"
@@ -39,6 +48,14 @@ func run(args []string, stdout io.Writer) error {
 	logFormat := fs.String("log-format", logging.FormatJSON, "structured log format: json or text")
 	lang := fs.String("lang", "auto", "language for human-readable output: auto, en-US or zh-CN")
 	versionFormat := fs.String("version-format", i18n.FormatJSON, "version report format: json or human")
+	listen := fs.String("listen", ":8080", "HTTP listen address")
+	dataDir := fs.String("data-dir", "/var/lib/fleetops", "data directory for the database, backups and setup token")
+	webDir := fs.String("web-dir", "", "built Web application directory (default: ./web/dist when present)")
+	publicOrigin := fs.String("public-origin", "", "browser-visible origin; set it behind a reverse proxy so session binding is stable")
+	secureCookies := fs.Bool("secure-cookies", true, "set Secure on cookies; disable only for plain-HTTP development")
+	regenerateToken := fs.Bool("regenerate-setup-token", false, "issue a fresh local setup token and exit")
+	sessionIdle := fs.Duration("session-idle", 0, "global idle session lifetime (default 30m)")
+	sessionAbsolute := fs.Duration("session-absolute", 0, "global absolute session lifetime (default 12h)")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -65,7 +82,6 @@ func run(args []string, stdout io.Writer) error {
 		if err := i18n.WriteJSON(stdout, buildinfo.Current()); err != nil {
 			return fmt.Errorf("write build information: %w", err)
 		}
-
 		return nil
 	}
 
@@ -75,15 +91,108 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger := slog.New(handler).With(slog.String("service", serviceName))
 
-	// No long-running subsystems exist yet. Wait for a termination signal so the
-	// process lifecycle, signal handling and structured logs are already proven
-	// before later issues add modules.
+	policy := domain.DefaultSessionPolicy()
+	if *sessionIdle > 0 {
+		policy.Idle = *sessionIdle
+	}
+	if *sessionAbsolute > 0 {
+		policy.Absolute = *sessionAbsolute
+	}
+	if err := policy.Validate(); err != nil {
+		return fmt.Errorf("session policy: %w", err)
+	}
+	if *dataDir == "" {
+		return errors.New("data directory is required")
+	}
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+		return fmt.Errorf("create data directory: %w", err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger.Info("controlplane starting", slog.Any("build", buildinfo.Current()))
-	<-ctx.Done()
-	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
+	store, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:             filepath.Join(*dataDir, "fleetops.db"),
+		BackupDirectory:  filepath.Join(*dataDir, "backups"),
+		RestoreWorkspace: filepath.Join(*dataDir, "restore"),
+	})
+	if err != nil {
+		return fmt.Errorf("open control plane database: %w", err)
+	}
+	defer func() {
+		if closeErr := store.Close(); closeErr != nil {
+			logger.Error("database close failed", "error", closeErr)
+		}
+	}()
+	migration, err := store.Migrate(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate control plane database: %w", err)
+	}
+	logger.Info("controlplane starting",
+		slog.Any("build", buildinfo.Current()),
+		slog.String("schema_from", fmt.Sprintf("%d", migration.From)),
+		slog.String("schema_to", fmt.Sprintf("%d", migration.To)))
 
+	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: policy, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("initialise authentication: %w", err)
+	}
+	state, err := service.SetupState(ctx)
+	if err != nil {
+		return fmt.Errorf("read instance state: %w", err)
+	}
+	if state.SetupRequired() {
+		tokenPath, err := bootstrap.EnsureSetupToken(ctx, service, *dataDir, *regenerateToken)
+		if err != nil {
+			return fmt.Errorf("prepare setup token: %w", err)
+		}
+		logger.Info("setup required", "setup_token_file", tokenPath)
+		if *regenerateToken {
+			return nil
+		}
+	} else if *regenerateToken {
+		return errors.New("setup is already complete; a setup token cannot be regenerated")
+	}
+
+	if *webDir == "" {
+		if info, statErr := os.Stat("web/dist"); statErr == nil && info.IsDir() {
+			*webDir = "web/dist"
+		}
+	}
+	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
+		PublicOrigin:  *publicOrigin,
+		SecureCookies: *secureCookies,
+		WebDir:        *webDir,
+		Logger:        logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build HTTP adapter: %w", err)
+	}
+
+	server := &http.Server{
+		Addr:              *listen,
+		Handler:           apiHandler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.ListenAndServe() }()
+	logger.Info("controlplane listening", "address", *listen)
+
+	select {
+	case <-ctx.Done():
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve HTTP: %w", err)
+		}
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown HTTP server: %w", err)
+	}
+	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
 	return nil
 }

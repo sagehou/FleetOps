@@ -716,6 +716,15 @@ schemas:
         type: string
         maxLength: 512
         description: Same-origin path to return to after login. Absolute URLs are rejected.
+      password:
+        type: string
+        minLength: 1
+        maxLength: 256
+        x-fleetops-sensitivity: secret
+        description: |
+          Required when the caller already holds a session: linking an external identity is an
+          explicit action confirmed with the account password immediately beforehand. It is
+          ignored for a login flow.
 
   OidcAuthorizeResult:
     type: object
@@ -727,29 +736,13 @@ schemas:
       expires_at:
         $ref: './common.yaml#/schemas/Timestamp'
 
-  OidcLinkRequest:
-    type: object
-    description: |
-      Explicit account link. The caller must already hold an authenticated session and confirm
-      the account password immediately before linking. Matching email alone never links.
-    required: [ticket, password]
-    additionalProperties: false
-    properties:
-      ticket:
-        type: string
-        minLength: 32
-        maxLength: 128
-        x-fleetops-sensitivity: secret
-      password:
-        type: string
-        minLength: 1
-        maxLength: 256
-        x-fleetops-sensitivity: secret
-
   LinkedIdentity:
     type: object
-    required: [provider_id, issuer, subject, linked_at]
+    required: [id, provider_id, issuer, subject, linked_at]
     properties:
+      id:
+        type: string
+        format: uuid
       provider_id:
         type: string
         format: uuid

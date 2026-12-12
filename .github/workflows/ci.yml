@@ -110,6 +110,13 @@ jobs:
       - name: Unit tests with race detector and coverage
         run: make go-test
 
+      - name: Authentication, replay/revocation and authorization-negative tests
+        # Named evidence for #8: setup token single use, mandatory MFA, session revocation,
+        # TOTP/recovery-code replay, CSRF/origin checks, OIDC state/nonce/PKCE/issuer
+        # negatives and authorization denial. The same tests are in `go-test`; this step
+        # makes them individually readable in the run log.
+        run: make go-auth-conformance
+
       - name: MCP conformance and authorization-negative tests
         # Additive evidence for #14: the same tests `go-test` already runs, named so the
         # protocol-conformance and permission-matrix results are readable in the run log.
@@ -144,6 +151,7 @@ jobs:
           name: go-reports
           path: |
             dist/go/
+            dist/auth/
             bin/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}

@@ -449,7 +449,7 @@
         }
       }
     },
-    "/api/v1/auth/password": {
+    "/api/v1/auth/credential": {
       "post": {
         "operationId": "changeAuthPassword",
         "tags": [
@@ -875,66 +875,6 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
-          },
-          "429": {
-            "$ref": "#/components/responses/TooManyRequests"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/v1/auth/oidc/link": {
-      "post": {
-        "operationId": "linkOidcIdentity",
-        "tags": [
-          "auth"
-        ],
-        "summary": "Link a pending issuer+subject to the authenticated account",
-        "description": "The caller must hold a session and re-enter the account password. The link key is\n(provider, issuer, subject). An identical email on another account is irrelevant and\ncannot cause a link.\n",
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/CsrfToken"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/OidcLinkRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Identity linked.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LinkedIdentity"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "422": {
-            "$ref": "#/components/responses/ValidationFailed"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -5852,6 +5792,13 @@
             "type": "string",
             "maxLength": 512,
             "description": "Same-origin path to return to after login. Absolute URLs are rejected."
+          },
+          "password": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "x-fleetops-sensitivity": "secret",
+            "description": "Required when the caller already holds a session: linking an external identity is an\nexplicit action confirmed with the account password immediately beforehand. It is\nignored for a login flow.\n"
           }
         }
       },
@@ -5871,38 +5818,20 @@
           }
         }
       },
-      "OidcLinkRequest": {
-        "type": "object",
-        "description": "Explicit account link. The caller must already hold an authenticated session and confirm\nthe account password immediately before linking. Matching email alone never links.\n",
-        "required": [
-          "ticket",
-          "password"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "ticket": {
-            "type": "string",
-            "minLength": 32,
-            "maxLength": 128,
-            "x-fleetops-sensitivity": "secret"
-          },
-          "password": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "x-fleetops-sensitivity": "secret"
-          }
-        }
-      },
       "LinkedIdentity": {
         "type": "object",
         "required": [
+          "id",
           "provider_id",
           "issuer",
           "subject",
           "linked_at"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
           "provider_id": {
             "type": "string",
             "format": "uuid"

@@ -1,0 +1,436 @@
+// Package httpapi is the REST adapter for human authentication.
+//
+// It owns HTTP concerns only: JSON decoding, cookies, CSRF, origin checks and stable problem
+// responses. Every authorization decision is delegated to internal/app, so a handler cannot grant
+// a permission the service would refuse.
+package httpapi
+
+import (
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/domain"
+)
+
+// Cookie and header names. They are stable wire values.
+const (
+	sessionCookieName    = "fleetops_session"
+	setupCookieName      = "fleetops_setup"
+	mfaCookieName        = "fleetops_mfa"
+	oidcStateCookieName  = "fleetops_oidc_state"
+	csrfHeaderName       = "X-CSRF-Token"
+	idempotencyKeyHeader = "Idempotency-Key"
+)
+
+// Config configures the adapter.
+type Config struct {
+	// PublicOrigin is the browser-visible origin, for example https://fleetops.example.com.
+	// When empty the request's own scheme and Host are used; production deployments behind a
+	// reverse proxy must set it so a forwarded header cannot change session binding.
+	PublicOrigin string
+	// SecureCookies must be true wherever the browser reaches the service over TLS.
+	SecureCookies bool
+	// WebDir is the built Web application. Empty means API only.
+	WebDir string
+	// MaxBodyBytes bounds every request body.
+	MaxBodyBytes int64
+	// Logger receives operational lines.
+	Logger *slog.Logger
+}
+
+// Server is the HTTP adapter.
+type Server struct {
+	auth  app.AuthService
+	setup app.SetupService
+	oidc  app.OIDCService
+	cfg   Config
+	mux   *http.ServeMux
+}
+
+// New builds the adapter and registers every route.
+func New(authService app.AuthService, setupService app.SetupService, oidcService app.OIDCService, cfg Config) (*Server, error) {
+	if authService == nil || setupService == nil || oidcService == nil {
+		return nil, errors.New("httpapi: auth, setup and oidc services are required")
+	}
+	if cfg.MaxBodyBytes <= 0 {
+		cfg.MaxBodyBytes = 64 * 1024
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.PublicOrigin != "" {
+		normalized, err := normalizeOrigin(cfg.PublicOrigin)
+		if err != nil {
+			return nil, errors.New("httpapi: public origin is not a valid origin")
+		}
+		cfg.PublicOrigin = normalized
+	}
+	server := &Server{auth: authService, setup: setupService, oidc: oidcService, cfg: cfg, mux: http.NewServeMux()}
+	server.routes()
+	return server, nil
+}
+
+// Handler returns the complete handler, including common middleware.
+func (s *Server) Handler() http.Handler { return s.withCommon(s.mux) }
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.Handler().ServeHTTP(w, r) }
+
+func (s *Server) routes() {
+	// Public authentication and setup.
+	s.mux.HandleFunc("GET /api/v1/auth/setup/status", s.public(s.handleSetupStatus))
+	s.mux.HandleFunc("POST /api/v1/auth/setup/begin", s.public(s.handleSetupBegin))
+	s.mux.HandleFunc("POST /api/v1/auth/setup/complete", s.public(s.handleSetupComplete))
+	s.mux.HandleFunc("POST /api/v1/auth/login", s.public(s.handleLogin))
+	s.mux.HandleFunc("POST /api/v1/auth/mfa/verify", s.public(s.handleMFAVerify))
+	s.mux.HandleFunc("POST /api/v1/auth/mfa/enroll/complete", s.public(s.handleMFAEnrollComplete))
+
+	// Current session and its security settings.
+	s.mux.HandleFunc("GET /api/v1/auth/session", s.authenticated(s.handleSession))
+	s.mux.HandleFunc("POST /api/v1/auth/logout", s.mutating(s.handleLogout))
+	s.mux.HandleFunc("POST /api/v1/auth/credential", s.mutating(s.handlePasswordChange))
+	s.mux.HandleFunc("GET /api/v1/auth/sessions", s.authenticated(s.handleListSessions))
+	s.mux.HandleFunc("DELETE /api/v1/auth/sessions/{sessionId}", s.mutating(s.handleRevokeSession))
+	s.mux.HandleFunc("POST /api/v1/auth/mfa/totp/enroll", s.mutating(s.handleTOTPEnroll))
+	s.mux.HandleFunc("POST /api/v1/auth/mfa/totp/confirm", s.mutating(s.handleTOTPConfirm))
+	s.mux.HandleFunc("POST /api/v1/auth/recovery-codes", s.mutating(s.handleRecoveryCodes))
+
+	// Public OIDC login surface.
+	s.mux.HandleFunc("GET /api/v1/auth/oidc/providers", s.public(s.handleListEnabledProviders))
+	s.mux.HandleFunc("POST /api/v1/auth/oidc/providers/{providerId}/authorize", s.optionalAuth(s.handleOIDCAuthorize))
+	s.mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.public(s.handleOIDCCallback))
+	s.mux.HandleFunc("GET /api/v1/auth/oidc/links", s.authenticated(s.handleListLinks))
+	s.mux.HandleFunc("DELETE /api/v1/auth/oidc/links/{identityId}", s.mutating(s.handleUnlink))
+
+	// Account administration.
+	s.mux.HandleFunc("GET /api/v1/users", s.authenticated(s.handleListUsers))
+	s.mux.HandleFunc("POST /api/v1/users", s.mutating(s.handleCreateUser))
+	s.mux.HandleFunc("PATCH /api/v1/users/{userId}", s.mutating(s.handleUpdateUser))
+	s.mux.HandleFunc("POST /api/v1/users/{userId}/reset-credentials", s.mutating(s.handleResetUser))
+
+	// Provider administration.
+	s.mux.HandleFunc("GET /api/v1/oidc-providers", s.authenticated(s.handleListProviders))
+	s.mux.HandleFunc("POST /api/v1/oidc-providers", s.mutating(s.handleCreateProvider))
+	s.mux.HandleFunc("PATCH /api/v1/oidc-providers/{providerId}", s.mutating(s.handleUpdateProvider))
+	s.mux.HandleFunc("DELETE /api/v1/oidc-providers/{providerId}", s.mutating(s.handleDeleteProvider))
+	s.mux.HandleFunc("POST /api/v1/oidc-providers/{providerId}/test", s.mutating(s.handleTestProvider))
+
+	if s.cfg.WebDir != "" {
+		s.mux.Handle("/", s.webHandler())
+	} else {
+		s.mux.HandleFunc("/", s.handleRoot)
+	}
+}
+
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		problem(w, r, app.NewAuthError(app.AuthCodeNotFound, "the endpoint was not found"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("FleetOps Control Plane\n"))
+}
+
+// withCommon sets the request id, safe response headers and panic recovery.
+func (s *Server) withCommon(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := requestID(r)
+		r = withRequestID(r, id)
+		r.Header.Set("X-Request-Id", id)
+		w.Header().Set("X-Request-Id", id)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.cfg.Logger.Error("http handler panic")
+				problem(w, r, app.NewAuthError(app.AuthCodeInternal, "an internal error occurred"))
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) public(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := s.checkOrigin(r); err != nil {
+			problem(w, r, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, app.AuthContext)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := s.checkOrigin(r); err != nil {
+			problem(w, r, err)
+			return
+		}
+		actx, err := s.authenticate(r)
+		if err != nil {
+			s.clearCookie(w, sessionCookieName, "/")
+			problem(w, r, err)
+			return
+		}
+		next(w, r, actx)
+	}
+}
+
+func (s *Server) mutating(next func(http.ResponseWriter, *http.Request, app.AuthContext)) http.HandlerFunc {
+	return s.authenticated(func(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
+		if err := s.auth.CheckCSRF(r.Context(), actx, r.Header.Get(csrfHeaderName)); err != nil {
+			problem(w, r, err)
+			return
+		}
+		next(w, r, actx)
+	})
+}
+
+func (s *Server) optionalAuth(next func(http.ResponseWriter, *http.Request, *app.AuthContext)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := s.checkOrigin(r); err != nil {
+			problem(w, r, err)
+			return
+		}
+		var actx *app.AuthContext
+		if token := s.sessionToken(r); token != "" {
+			if resolved, err := s.authenticate(r); err == nil {
+				actx = &resolved
+			} else {
+				s.clearCookie(w, sessionCookieName, "/")
+			}
+		}
+		next(w, r, actx)
+	}
+}
+
+func (s *Server) authenticate(r *http.Request) (app.AuthContext, error) {
+	token := s.sessionToken(r)
+	if token == "" {
+		return app.AuthContext{}, errNoSession
+	}
+	actx, err := s.auth.Authenticate(r.Context(), token, s.requestOrigin(r))
+	if err != nil {
+		return app.AuthContext{}, err
+	}
+	return actx, nil
+}
+
+func (s *Server) sessionToken(r *http.Request) string {
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return ""
+	}
+	return cookie.Value
+}
+
+// checkOrigin rejects a cross-site mutation even when a stale CSRF token is present. A request with
+// neither Origin nor Referer (a CLI client) is allowed through and still needs the CSRF token.
+func (s *Server) checkOrigin(r *http.Request) error {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return nil
+	}
+	if value := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); value == "cross-site" {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "cross-site requests are not accepted")
+	}
+	expected := s.requestOrigin(r)
+	if origin := strings.TrimSuffix(strings.TrimSpace(r.Header.Get("Origin")), "/"); origin != "" {
+		if !strings.EqualFold(origin, expected) {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "the request origin is not accepted")
+		}
+		return nil
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		parsed, err := url.Parse(referer)
+		if err != nil {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "the request origin is not accepted")
+		}
+		if !strings.EqualFold(parsed.Scheme+"://"+parsed.Host, expected) {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "the request origin is not accepted")
+		}
+	}
+	return nil
+}
+
+// requestOrigin is the origin a session is bound to.
+func (s *Server) requestOrigin(r *http.Request) string {
+	if s.cfg.PublicOrigin != "" {
+		return s.cfg.PublicOrigin
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+func normalizeOrigin(raw string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("origin must be http or https")
+	}
+	if parsed.Host == "" {
+		return "", errors.New("origin must include a host")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("origin must be scheme and host only")
+	}
+	return parsed.Scheme + "://" + parsed.Host, nil
+}
+
+func (s *Server) setCookie(w http.ResponseWriter, name, value, path string, maxAge time.Duration) {
+	cookie := &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     path,
+		HttpOnly: true,
+		Secure:   s.cfg.SecureCookies,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(maxAge.Seconds()),
+	}
+	http.SetCookie(w, cookie)
+}
+
+func (s *Server) clearCookie(w http.ResponseWriter, name, path string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     path,
+		HttpOnly: true,
+		Secure:   s.cfg.SecureCookies,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+		Expires:  time.Unix(1, 0).UTC(),
+	})
+}
+
+// --- domain to wire conversions ------------------------------------------------
+
+func apiUser(user domain.User) generated.User {
+	out := generated.User{
+		ID:          generated.UserID(user.ID),
+		Username:    user.Username,
+		Role:        generated.UserRole(user.Role),
+		Scopes:      make([]generated.ResourceScope, 0, len(user.Scopes)),
+		Status:      generated.UserStatus(user.Status),
+		MFAEnrolled: user.MFAEnrolled,
+		CreatedAt:   user.CreatedAt,
+		UpdatedAt:   user.UpdatedAt,
+		LastLoginAt: user.LastLoginAt,
+	}
+	if user.DisplayName != "" {
+		display := user.DisplayName
+		out.DisplayName = &display
+	}
+	if user.Email != "" {
+		email := user.Email
+		out.Email = &email
+	}
+	for _, scope := range user.Scopes {
+		item := generated.ResourceScope{ScopeType: generated.ScopeType(scope.Type)}
+		if scope.ID != "" {
+			id := scope.ID
+			item.ScopeID = &id
+		}
+		out.Scopes = append(out.Scopes, item)
+	}
+	return out
+}
+
+func apiSession(session domain.Session, current bool) generated.SessionInfo {
+	out := generated.SessionInfo{
+		ID:                session.ID,
+		CreatedAt:         session.CreatedAt,
+		LastSeenAt:        session.LastSeenAt,
+		MFAAt:             &session.MFAAt,
+		IdleExpiresAt:     session.IdleExpiresAt,
+		AbsoluteExpiresAt: session.AbsoluteExpiresAt,
+		Current:           current,
+	}
+	if session.UserAgent != "" {
+		userAgent := session.UserAgent
+		out.UserAgent = &userAgent
+	}
+	return out
+}
+
+func apiAuthSession(result app.SessionResult, current bool) generated.AuthSession {
+	return generated.AuthSession{
+		User:      apiUser(result.User),
+		Session:   apiSession(result.Session, current),
+		CsrfToken: result.CSRFToken,
+	}
+}
+
+func apiPageInfo(page app.Page) generated.PageInfo {
+	out := generated.PageInfo{HasMore: page.HasMore, Limit: generated.Limit(page.Limit)}
+	if page.NextCursor != "" {
+		cursor := generated.Cursor(page.NextCursor)
+		out.NextCursor = &cursor
+	}
+	return out
+}
+
+// webHandler serves the built SPA and falls back to index.html for client routes.
+func (s *Server) webHandler() http.Handler {
+	fileServer := http.FileServer(http.Dir(s.cfg.WebDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			problem(w, r, app.NewAuthError(app.AuthCodeNotFound, "the endpoint was not found"))
+			return
+		}
+		cleaned := strings.TrimPrefix(r.URL.Path, "/")
+		if cleaned != "" {
+			// Clean a leading slash away before joining so a crafted "../" cannot escape the
+			// configured Web directory while the existence check runs.
+			info, err := os.Stat(filepath.Join(s.cfg.WebDir, filepath.Clean("/"+cleaned)))
+			if err == nil && !info.IsDir() {
+				w.Header().Set("Cache-Control", "public, max-age=300")
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, r, filepath.Join(s.cfg.WebDir, "index.html"))
+	})
+}
+
+// clientIP returns the peer address. Forwarded headers are deliberately not consulted: a
+// deployment behind a proxy configures the origin, but an untrusted header never decides identity
+// or rate-limit scope.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func parseLimit(r *http.Request) int {
+	value := r.URL.Query().Get("limit")
+	if value == "" {
+		return 0
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 1 {
+		return 0
+	}
+	return parsed
+}

@@ -25,11 +25,12 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 3. Read [Project baseline](docs/PROJECT-BASELINE.md).
 4. Read [Architecture](docs/ARCHITECTURE.md).
 5. Read [Security invariants](docs/SECURITY-INVARIANTS.md).
-6. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work, then the
+6. Read [Human authentication](docs/AUTH.md) before touching the setup wizard, login, MFA, sessions or OIDC.
+7. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work, then the
    [read-only MCP surface](docs/MCP-READONLY.md) for what is implemented.
-7. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.
-8. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
-9. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
+8. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.
+9. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
+10. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
 
 ## Shared contracts
 

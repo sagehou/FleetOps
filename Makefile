@@ -25,7 +25,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 GO_PACKAGES := ./...
-GO_BINARIES := fleetops-controlplane fleetops-agent
+GO_BINARIES := fleetops-controlplane fleetops-agent fleetopsctl
 TARGET_OS := linux
 TARGET_ARCHES := amd64 arm64
 
@@ -134,6 +134,17 @@ go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
 	# The whole package, not a `-run` filter: a renamed test must not silently drop out of
 	# the evidence, and this suite is small enough that verbosity costs nothing.
 	$(GO) test -race -count=1 -v ./internal/mcp/
+
+.PHONY: go-auth-conformance
+go-auth-conformance: ## Run authentication, replay/revocation and authorization-negative tests
+	mkdir -p $(DIST_DIR)/auth
+	# Named evidence for Issue #8: the same tests `go-test` runs, kept verbose so the
+	# setup, MFA, session-revocation, token-replay, OIDC-negative and authorization cases
+	# are individually visible in the Actions log.
+	$(GO) test -race -count=1 -v \
+		./internal/auth/... ./internal/domain/... \
+		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
+		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
 
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)

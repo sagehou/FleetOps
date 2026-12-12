@@ -32,6 +32,18 @@ const (
 	MsgLabelGoVersion MessageID = "cli.version.goVersion"
 	// MsgLabelPlatform labels the target platform.
 	MsgLabelPlatform MessageID = "cli.version.platform"
+
+	// CLI authentication recovery messages (Issue #8). They are prompt text only: each dynamic
+	// value is an identifier, a count or a filesystem path, never a credential.
+	MsgCLIAuthResetHeader   MessageID = "cli.auth.reset.header"
+	MsgCLIAuthResetUser     MessageID = "cli.auth.reset.user"
+	MsgCLIAuthResetPrompt   MessageID = "cli.auth.reset.prompt"
+	MsgCLIAuthResetConfirm  MessageID = "cli.auth.reset.confirm"
+	MsgCLIAuthResetMismatch MessageID = "cli.auth.reset.mismatch"
+	MsgCLIAuthResetTTY      MessageID = "cli.auth.reset.tty"
+	MsgCLIAuthResetDone     MessageID = "cli.auth.reset.done"
+	MsgCLIAuthResetFailed   MessageID = "cli.auth.reset.failed"
+	MsgCLIAuthSetupToken    MessageID = "cli.auth.setup.token"
 )
 
 // Catalog is one locale's human-readable messages.
@@ -65,6 +77,16 @@ var catalogs = map[string]*Catalog{
 			MsgLabelBuildTime: "Built",
 			MsgLabelGoVersion: "Go",
 			MsgLabelPlatform:  "Platform",
+
+			MsgCLIAuthResetHeader:   "Reset a FleetOps account credential",
+			MsgCLIAuthResetUser:     "Username",
+			MsgCLIAuthResetPrompt:   "New credential: ",
+			MsgCLIAuthResetConfirm:  "Repeat credential: ",
+			MsgCLIAuthResetMismatch: "The credentials do not match.",
+			MsgCLIAuthResetTTY:      "An interactive terminal is required.",
+			MsgCLIAuthResetDone:     "Credential reset for {username}; {count} session(s) revoked.",
+			MsgCLIAuthResetFailed:   "Reset failed: {detail}",
+			MsgCLIAuthSetupToken:    "Wrote a new setup token to {path}.",
 		},
 	},
 	"zh-CN": {
@@ -77,6 +99,16 @@ var catalogs = map[string]*Catalog{
 			MsgLabelBuildTime: "构建时间",
 			MsgLabelGoVersion: "Go 版本",
 			MsgLabelPlatform:  "平台",
+
+			MsgCLIAuthResetHeader:   "重置 FleetOps 账户凭据",
+			MsgCLIAuthResetUser:     "用户名",
+			MsgCLIAuthResetPrompt:   "新凭据：",
+			MsgCLIAuthResetConfirm:  "再次输入凭据：",
+			MsgCLIAuthResetMismatch: "两次输入的凭据不一致。",
+			MsgCLIAuthResetTTY:      "需要在交互式终端中运行。",
+			MsgCLIAuthResetDone:     "已重置 {username} 的凭据；撤销了 {count} 个会话。",
+			MsgCLIAuthResetFailed:   "重置失败：{detail}",
+			MsgCLIAuthSetupToken:    "已写入新的初始化令牌到 {path}。",
 		},
 	},
 }

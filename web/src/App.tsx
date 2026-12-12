@@ -1,16 +1,24 @@
 /**
  * Web Console application shell.
  *
- * Issue #2 deliberately ships no product UI: routing, layout and every
- * user-visible string belong to Issue #6 and Issue #57. AGENTS.md requires all
- * user-facing text to come from the shared locale catalog, so this skeleton
- * renders structure only — no hard-coded copy — and must not introduce a local
- * translation mechanism of its own.
+ * The shared locale provider wraps every page; the authentication shell owns routing between the
+ * setup wizard, sign-in, MFA and the account page. All user-visible text comes from the catalog —
+ * no page keeps its own copy or its own translation helper.
  */
+import { AuthApp } from './auth/AuthApp'
+import { LanguagePicker, LocaleProvider } from './i18n'
+
 export function App() {
   return (
-    <main className="app-shell" data-testid="app-shell">
-      <div className="app-shell__frame" aria-hidden="true" />
-    </main>
+    <LocaleProvider>
+      <main className="app-shell" data-testid="app-shell">
+        <header className="app-header">
+          <LanguagePicker />
+        </header>
+        <div className="app-shell__frame">
+          <AuthApp />
+        </div>
+      </main>
+    </LocaleProvider>
   )
 }
