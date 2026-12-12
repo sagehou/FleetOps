@@ -89,12 +89,13 @@ describe('theme helpers', () => {
     expect(systemPrefersDark({} as Window)).toBe(false)
 
     let change: ((event: MediaQueryListEvent) => void) | undefined
+    const removeEventListener = vi.fn()
     const query = {
       matches: true,
       addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
         change = listener
       },
-      removeEventListener: vi.fn(),
+      removeEventListener,
     } as unknown as MediaQueryList
     const target = { matchMedia: vi.fn(() => query) } as unknown as Window
     const listener = vi.fn()
@@ -104,7 +105,7 @@ describe('theme helpers', () => {
     change?.({ matches: false } as MediaQueryListEvent)
     expect(listener).toHaveBeenCalledWith(false)
     unsubscribe()
-    expect(query.removeEventListener).toHaveBeenCalled()
+    expect(removeEventListener).toHaveBeenCalled()
   })
 
   it('returns a no-op subscription when media queries are unavailable', () => {

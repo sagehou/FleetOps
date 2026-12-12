@@ -36,6 +36,14 @@ function Probe() {
   )
 }
 
+function restoreMatchMedia(descriptor: PropertyDescriptor | undefined): void {
+  if (descriptor === undefined) {
+    delete (window as { matchMedia?: unknown }).matchMedia
+    return
+  }
+  Object.defineProperty(window, 'matchMedia', descriptor)
+}
+
 function installMatchMedia(initial: boolean) {
   let listener: ((event: MediaQueryListEvent) => void) | undefined
   const query = {
@@ -46,7 +54,7 @@ function installMatchMedia(initial: boolean) {
     removeEventListener: vi.fn(),
   }
   const matchMedia = vi.fn(() => query as unknown as MediaQueryList)
-  const original = window.matchMedia
+  const original = Object.getOwnPropertyDescriptor(window, 'matchMedia')
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     writable: true,
@@ -59,11 +67,7 @@ function installMatchMedia(initial: boolean) {
       listener?.({ matches } as MediaQueryListEvent)
     },
     restore() {
-      if (original === undefined) {
-        delete (window as { matchMedia?: unknown }).matchMedia
-      } else {
-        window.matchMedia = original
-      }
+      restoreMatchMedia(original)
     },
   }
 }
@@ -135,7 +139,7 @@ describe('ThemeProvider', () => {
   })
 
   it('works without a media query implementation', () => {
-    const original = window.matchMedia
+    const original = Object.getOwnPropertyDescriptor(window, 'matchMedia')
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       writable: true,
@@ -150,11 +154,7 @@ describe('ThemeProvider', () => {
       )
       expect(screen.getByTestId('resolved')).toHaveTextContent('light')
     } finally {
-      Object.defineProperty(window, 'matchMedia', {
-        configurable: true,
-        writable: true,
-        value: original,
-      })
+      restoreMatchMedia(original)
     }
   })
 
