@@ -1,0 +1,587 @@
+// Package telemetry implements the Control Plane side of Agent telemetry ingestion.
+//
+// It is an application service: REST handlers, MCP and the CLI are adapters that call the
+// same methods, so authorization, validation, idempotency and the liveness sweep cannot be
+// reimplemented per transport. The package talks to internal/persistence and never to the
+// SQLite driver.
+//
+// The contract owns the shapes and the retry semantics (#3). This package supplies the
+// server-side rules that the contract leaves to the implementation:
+//
+//   - an Agent may only report for itself, and only for the node it is bound to;
+//   - a duplicate batch, report or heartbeat is acknowledged, never double-counted;
+//   - an acknowledged report is durably stored before the acknowledgement is produced;
+//   - a missed heartbeat is classified with the configured thresholds and produces exactly
+//     one event per real transition.
+package telemetry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/idgen"
+	"github.com/sagehou/FleetOps/internal/persistence"
+)
+
+// Errors an adapter maps to a protocol response.
+var (
+	// ErrForbidden reports a caller that is not the Agent it claims to be, is not active,
+	// or is reporting for a node it is not bound to. It deliberately does not distinguish
+	// the cases, so an unauthenticated caller cannot probe which identity exists.
+	ErrForbidden = errors.New("telemetry report is not authorized")
+	// ErrInvalidReport reports a report that fails contract validation.
+	ErrInvalidReport = errors.New("invalid telemetry report")
+)
+
+// Limits apply the contract's array bounds server-side even if an Agent ignores them.
+const (
+	// MaxSamplesPerBatch is the contract's maximum samples per metric batch.
+	MaxSamplesPerBatch = 5000
+	// MaxEventsPerReport is the contract's maximum events per report.
+	MaxEventsPerReport = 500
+	// MaxInventoryResources is the contract's maximum resources per snapshot.
+	MaxInventoryResources = 5000
+	// maxLabelsPerSample bounds low-cardinality dimensions.
+	maxLabelsPerSample = 32
+	// maxLabelLength bounds one label key or value.
+	maxLabelLength = 128
+	// maxSeriesKeyLength is the contract's series key bound.
+	maxSeriesKeyLength = 256
+	// maxFutureSkew is how far ahead of the server clock a reported instant may be.
+	// A larger value is rejected rather than clamped: backdating or forward-dating a
+	// sample would make source-time provenance meaningless.
+	maxFutureSkew = 5 * time.Minute
+)
+
+// Config configures the ingestion service.
+type Config struct {
+	// Repository is required.
+	Repository persistence.TelemetryRepository
+	// Connectivity contains the unstable/offline thresholds. Its zero value is replaced by
+	// the documented defaults.
+	Connectivity domain.ConnectivityPolicy
+	// Clock supplies report instants. A nil clock uses the system clock in UTC.
+	Clock domain.Clock
+	// HeartbeatHintSeconds is the cadence returned to every Agent. Zero uses 300 seconds.
+	HeartbeatHintSeconds domain.Seconds
+	// MaxSamples and MaxResources let an operator lower the contract maxima for a smaller
+	// instance. Zero means the contract maximum, not "unlimited".
+	MaxSamples   int
+	MaxEvents    int
+	MaxResources int
+}
+
+// Service implements the telemetry and heartbeat application surfaces.
+type Service struct {
+	repository persistence.TelemetryRepository
+	policy     domain.ConnectivityPolicy
+	clock      domain.Clock
+	hint       domain.Seconds
+	maxSamples int
+	maxEvents  int
+	maxRes     int
+}
+
+var (
+	_ app.TelemetryService = (*Service)(nil)
+	_ app.HeartbeatService = (*Service)(nil)
+)
+
+// New validates the configuration and returns an ingestion service.
+func New(config Config) (*Service, error) {
+	if config.Repository == nil {
+		return nil, errors.New("telemetry repository is required")
+	}
+	policy := config.Connectivity
+	if policy.UnstableAfter == 0 && policy.OfflineAfter == 0 {
+		policy = domain.DefaultConnectivityPolicy()
+	}
+	if err := policy.Validate(); err != nil {
+		return nil, fmt.Errorf("connectivity policy: %w", err)
+	}
+	clock := config.Clock
+	if clock == nil {
+		clock = domain.SystemClock{}
+	}
+	hint := config.HeartbeatHintSeconds
+	if hint == 0 {
+		hint = 300
+	}
+	// The response schema bounds the hint to [15, 3600] seconds. Rejecting an invalid
+	// configuration at construction is clearer than a response every Agent must ignore.
+	if hint < 15 || hint > 3600 {
+		return nil, fmt.Errorf("heartbeat hint %d is outside [15, 3600] seconds", hint)
+	}
+	service := &Service{
+		repository: config.Repository,
+		policy:     policy,
+		clock:      clock,
+		hint:       hint,
+		maxSamples: config.MaxSamples,
+		maxEvents:  config.MaxEvents,
+		maxRes:     config.MaxResources,
+	}
+	if service.maxSamples <= 0 || service.maxSamples > MaxSamplesPerBatch {
+		service.maxSamples = MaxSamplesPerBatch
+	}
+	if service.maxEvents <= 0 || service.maxEvents > MaxEventsPerReport {
+		service.maxEvents = MaxEventsPerReport
+	}
+	if service.maxRes <= 0 || service.maxRes > MaxInventoryResources {
+		service.maxRes = MaxInventoryResources
+	}
+	return service, nil
+}
+
+// SubmitHeartbeat records one liveness report.
+func (s *Service) SubmitHeartbeat(ctx context.Context, actor app.Actor, heartbeat domain.Heartbeat) (domain.HeartbeatAck, error) {
+	binding, err := s.authorizeAgent(ctx, actor, heartbeat.AgentID)
+	if err != nil {
+		return domain.HeartbeatAck{}, err
+	}
+	if err := heartbeat.Validate(); err != nil {
+		return domain.HeartbeatAck{}, fmt.Errorf("%w: %w", ErrInvalidReport, err)
+	}
+	now := s.now()
+	if heartbeat.SentAt.After(now.Add(maxFutureSkew)) {
+		return domain.HeartbeatAck{}, fmt.Errorf("%w: sent_at is more than %s in the future",
+			ErrInvalidReport, maxFutureSkew)
+	}
+
+	// The recovery event is prepared up front because only the repository, inside the same
+	// transaction as the heartbeat, knows the previous state. It is discarded when the
+	// heartbeat is a duplicate or the Agent was already online.
+	recovery, err := s.connectivityEvent(binding.NodeID, contract.EventTypeNodeRecovered,
+		contract.SeverityInfo, now, map[string]any{"reason": "heartbeat_received"})
+	if err != nil {
+		return domain.HeartbeatAck{}, err
+	}
+	record, err := s.repository.RecordHeartbeat(ctx, heartbeat, now, recovery)
+	if err != nil {
+		return domain.HeartbeatAck{}, fmt.Errorf("record heartbeat: %w", err)
+	}
+
+	return domain.HeartbeatAck{
+		Duplicate:  record.Duplicate,
+		ServerTime: now,
+		// The Control Plane does not yet store an Agent configuration revision
+		// (policy distribution is #11). Echoing heartbeat.ConfigRevision would turn a
+		// client claim into a server-held fact; the honest value is zero until the
+		// server has a revision of its own.
+		ConfigRevision:            0,
+		NextHeartbeatAfterSeconds: s.hint,
+	}, nil
+}
+
+// SubmitMetricBatch stores one metric batch and acknowledges it durably.
+func (s *Service) SubmitMetricBatch(ctx context.Context, actor app.Actor, batch domain.MetricBatch) (domain.MetricBatchAck, error) {
+	binding, err := s.authorizeAgent(ctx, actor, batch.AgentID)
+	if err != nil {
+		return domain.MetricBatchAck{}, err
+	}
+	if batch.NodeID != binding.NodeID {
+		return domain.MetricBatchAck{}, fmt.Errorf("%w: batch node %s is not the Agent's node",
+			ErrForbidden, batch.NodeID)
+	}
+	now := s.now()
+	if err := validateMetricBatch(batch, s.maxSamples, now); err != nil {
+		return domain.MetricBatchAck{}, fmt.Errorf("%w: %w", ErrInvalidReport, err)
+	}
+	result, err := s.repository.ApplyMetricBatch(ctx, batch, now)
+	if err != nil {
+		return domain.MetricBatchAck{}, fmt.Errorf("apply metric batch: %w", err)
+	}
+	return domain.MetricBatchAck{
+		BatchID:         batch.BatchID,
+		Accepted:        true,
+		AcceptedSamples: result.AcceptedSamples,
+		RejectedSamples: result.RejectedSamples,
+		ServerTime:      now,
+	}, nil
+}
+
+// SubmitEvents stores one event report and acknowledges it durably.
+func (s *Service) SubmitEvents(ctx context.Context, actor app.Actor, report domain.EventReport) (domain.EventReportAck, error) {
+	binding, err := s.authorizeAgent(ctx, actor, report.AgentID)
+	if err != nil {
+		return domain.EventReportAck{}, err
+	}
+	if report.NodeID != binding.NodeID {
+		return domain.EventReportAck{}, fmt.Errorf("%w: report node %s is not the Agent's node",
+			ErrForbidden, report.NodeID)
+	}
+	now := s.now()
+	if err := validateEventReport(report, s.maxEvents, now); err != nil {
+		return domain.EventReportAck{}, fmt.Errorf("%w: %w", ErrInvalidReport, err)
+	}
+	// The contract reserves critical delivery for an immediate single-event report.
+	// Accepting a batch containing critical events would let an adapter silently downgrade
+	// them to the ordinary cadence, so it is rejected instead.
+	for _, event := range report.Events {
+		if event.Severity == contract.SeverityCritical && len(report.Events) != 1 {
+			return domain.EventReportAck{}, fmt.Errorf("%w: critical event %s must be reported alone",
+				ErrInvalidReport, event.ID)
+		}
+	}
+	result, err := s.repository.ApplyEventReport(ctx, report, now)
+	if err != nil {
+		return domain.EventReportAck{}, fmt.Errorf("apply event report: %w", err)
+	}
+	return domain.EventReportAck{
+		BatchID:          report.BatchID,
+		AcceptedEventIDs: result.AcceptedEventIDs,
+		Duplicates:       result.Duplicates,
+		ServerTime:       now,
+	}, nil
+}
+
+// SubmitInventory stores one inventory snapshot.
+func (s *Service) SubmitInventory(ctx context.Context, actor app.Actor, report domain.InventoryReport) (domain.InventoryAck, error) {
+	binding, err := s.authorizeAgent(ctx, actor, report.AgentID)
+	if err != nil {
+		return domain.InventoryAck{}, err
+	}
+	if report.NodeID != binding.NodeID {
+		return domain.InventoryAck{}, fmt.Errorf("%w: inventory node %s is not the Agent's node",
+			ErrForbidden, report.NodeID)
+	}
+	now := s.now()
+	if err := validateInventory(report, s.maxRes, now); err != nil {
+		return domain.InventoryAck{}, fmt.Errorf("%w: %w", ErrInvalidReport, err)
+	}
+	result, err := s.repository.ApplyInventoryReport(ctx, report, now)
+	if err != nil {
+		return domain.InventoryAck{}, fmt.Errorf("apply inventory report: %w", err)
+	}
+	return domain.InventoryAck{
+		BatchID:    report.BatchID,
+		Accepted:   true,
+		Duplicate:  result.Duplicate,
+		ServerTime: now,
+	}, nil
+}
+
+// ListEvents returns one page of events for an authorized human caller.
+//
+// Full resource-scope resolution belongs to #31. Until it lands, the rule is explicit and
+// deny-by-default: an instance scope sees everything, node scopes see their nodes, and
+// every other scope (including no scope at all) is refused rather than widened.
+func (s *Service) ListEvents(ctx context.Context, actor app.Actor, filter app.EventFilter, page app.PageRequest) (app.ListResult[domain.Event], error) {
+	if actor.Principal.IsAgent() || actor.Principal.ID == "" {
+		return app.ListResult[domain.Event]{}, ErrForbidden
+	}
+	allowed, unrestricted, err := allowedNodes(actor)
+	if err != nil {
+		return app.ListResult[domain.Event]{}, err
+	}
+	if filter.NodeID != nil && !unrestricted && !containsNode(allowed, *filter.NodeID) {
+		return app.ListResult[domain.Event]{}, ErrForbidden
+	}
+	descending, err := sortDescending(page.Order)
+	if err != nil {
+		return app.ListResult[domain.Event]{}, err
+	}
+	storeFilter := persistence.EventFilter{
+		Severities: filter.Severities,
+		NodeID:     filter.NodeID,
+		From:       filter.From,
+		To:         filter.To,
+	}
+	if !unrestricted {
+		storeFilter.AllowedNodeIDs = allowed
+	}
+	result, err := s.repository.ListEvents(ctx, storeFilter, persistence.Page{
+		Cursor:     page.Cursor,
+		Limit:      page.Limit,
+		Descending: descending,
+	})
+	if err != nil {
+		return app.ListResult[domain.Event]{}, fmt.Errorf("list events: %w", err)
+	}
+	limit := page.Limit
+	if limit <= 0 {
+		limit = persistence.DefaultPageLimit
+	}
+	return app.ListResult[domain.Event]{
+		Items: result.Items,
+		Page: app.Page{
+			NextCursor: result.NextCursor,
+			HasMore:    result.HasMore,
+			Limit:      limit,
+		},
+	}, nil
+}
+
+// EvaluateConnectivity classifies every known Agent and records one event per real
+// transition. It never moves a node through its contract lifecycle: liveness is evidence,
+// and the node service owns the state machine.
+func (s *Service) EvaluateConnectivity(ctx context.Context, now domain.Timestamp) ([]domain.ConnectivityTransition, error) {
+	if now.IsZero() {
+		return nil, fmt.Errorf("%w: evaluation instant is required", ErrInvalidReport)
+	}
+	states, err := s.repository.HeartbeatStates(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read heartbeat states: %w", err)
+	}
+
+	var applied []domain.ConnectivityTransition
+	for _, state := range states {
+		if state.LastHeartbeatAt == nil {
+			// A node whose Agent has never reported has no baseline. Calling it offline
+			// would invent an outage that never started.
+			continue
+		}
+		target := s.policy.StateFor(*state.LastHeartbeatAt, now)
+		if target == state.State {
+			continue
+		}
+		transition := domain.ConnectivityTransition{
+			NodeID:          state.NodeID,
+			From:            state.State,
+			To:              target,
+			At:              now,
+			LastHeartbeatAt: state.LastHeartbeatAt,
+		}
+		event, err := s.transitionEvent(transition, state.State)
+		if err != nil {
+			return nil, err
+		}
+		recorded, err := s.repository.ApplyConnectivityTransition(ctx, transition, event)
+		if err != nil {
+			return nil, fmt.Errorf("apply connectivity transition for %s: %w", state.NodeID, err)
+		}
+		if recorded {
+			applied = append(applied, transition)
+		}
+	}
+	return applied, nil
+}
+
+// transitionEvent builds the event for one transition, or nil when the transition is not
+// externally meaningful (entering unstable, or leaving offline for unstable).
+func (s *Service) transitionEvent(transition domain.ConnectivityTransition, previous domain.ConnectivityState) (*domain.Event, error) {
+	switch transition.To {
+	case domain.ConnectivityOffline:
+		return s.connectivityEvent(transition.NodeID, contract.EventTypeNodeUnreachable,
+			contract.SeverityError, transition.At, map[string]any{
+				"previous_state": string(previous),
+				"reason":         "heartbeat_missed",
+			})
+	case domain.ConnectivityOnline:
+		if !domain.RecordsRecovery(previous) {
+			return nil, nil
+		}
+		return s.connectivityEvent(transition.NodeID, contract.EventTypeNodeRecovered,
+			contract.SeverityInfo, transition.At, map[string]any{
+				"previous_state": string(previous),
+				"reason":         "heartbeat_received",
+			})
+	case domain.ConnectivityUnstable:
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("%w: undeclared connectivity state %q", ErrInvalidReport, transition.To)
+	}
+}
+
+// connectivityEvent builds one server-generated event with a fresh id.
+func (s *Service) connectivityEvent(nodeID domain.NodeID, eventType contract.EventType,
+	severity contract.Severity, at domain.Timestamp, payload map[string]any) (*domain.Event, error) {
+	id, err := idgen.UUID()
+	if err != nil {
+		return nil, fmt.Errorf("generate event id: %w", err)
+	}
+	return &domain.Event{
+		ID:         id,
+		Type:       eventType,
+		Severity:   severity,
+		OccurredAt: at,
+		NodeID:     &nodeID,
+		Source:     "controlplane.telemetry",
+		Payload:    payload,
+	}, nil
+}
+
+// authorizeAgent checks the caller is the Agent it claims to be and that the identity is
+// still usable. A suspended, rotation-required or revoked identity is refused.
+func (s *Service) authorizeAgent(ctx context.Context, actor app.Actor, agentID domain.AgentIdentityID) (persistence.AgentBinding, error) {
+	if agentID == "" || !actor.Principal.IsAgent() || actor.Principal.ID != agentID {
+		return persistence.AgentBinding{}, ErrForbidden
+	}
+	binding, err := s.repository.AgentBinding(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			// Do not distinguish "unknown" from "not yours": both are a refusal.
+			return persistence.AgentBinding{}, ErrForbidden
+		}
+		return persistence.AgentBinding{}, fmt.Errorf("read agent binding: %w", err)
+	}
+	if binding.Status != contract.AgentIdentityStatusActive {
+		return persistence.AgentBinding{}, ErrForbidden
+	}
+	return binding, nil
+}
+
+// now returns the service clock in UTC.
+func (s *Service) now() domain.Timestamp {
+	return s.clock.Now().UTC()
+}
+
+// allowedNodes resolves the caller's event authorization set.
+func allowedNodes(actor app.Actor) ([]domain.NodeID, bool, error) {
+	var allowed []domain.NodeID
+	for _, scope := range actor.Scopes {
+		switch scope.Type {
+		case contract.ScopeTypeInstance:
+			return nil, true, nil
+		case contract.ScopeTypeNode:
+			if scope.ID != "" {
+				allowed = append(allowed, scope.ID)
+			}
+		case contract.ScopeTypeNodeGroup, contract.ScopeTypeResource:
+			// Groups and resources need #31's resolution; until then they grant nothing
+			// here rather than being interpreted as an implicit node set.
+		default:
+			return nil, false, ErrForbidden
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, false, ErrForbidden
+	}
+	return allowed, false, nil
+}
+
+// containsNode reports whether the set contains the node.
+func containsNode(nodes []domain.NodeID, nodeID domain.NodeID) bool {
+	for _, candidate := range nodes {
+		if candidate == nodeID {
+			return true
+		}
+	}
+	return false
+}
+
+// sortDescending maps the declared sort order onto the storage direction.
+func sortDescending(order string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(order)) {
+	case "", "asc", "ascending":
+		return false, nil
+	case "desc", "descending":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%w: unsupported sort order %q", ErrInvalidReport, order)
+	}
+}
+
+// validateMetricBatch applies the contract bounds the domain model does not carry.
+func validateMetricBatch(batch domain.MetricBatch, maxSamples int, now domain.Timestamp) error {
+	if err := batch.Validate(maxSamples); err != nil {
+		return err
+	}
+	if _, err := contract.ParseUploadTier(string(batch.Tier)); err != nil {
+		return err
+	}
+	for index, sample := range batch.Samples {
+		if len(sample.SeriesKey) > maxSeriesKeyLength {
+			return fmt.Errorf("sample %d: series key exceeds %d characters", index, maxSeriesKeyLength)
+		}
+		if _, err := contract.ParseMetricKind(string(sample.Kind)); err != nil {
+			return fmt.Errorf("sample %d: %w", index, err)
+		}
+		if _, err := contract.ParseMetricUnit(string(sample.Unit)); err != nil {
+			return fmt.Errorf("sample %d: %w", index, err)
+		}
+		if sample.Category != "" {
+			if _, err := contract.ParseMetricCategory(string(sample.Category)); err != nil {
+				return fmt.Errorf("sample %d: %w", index, err)
+			}
+		}
+		if len(sample.StateValue) > 64 {
+			return fmt.Errorf("sample %d: state value exceeds 64 characters", index)
+		}
+		if len(sample.Labels) > maxLabelsPerSample {
+			return fmt.Errorf("sample %d: %d labels, limit is %d", index, len(sample.Labels), maxLabelsPerSample)
+		}
+		for key, value := range sample.Labels {
+			if key == "" || len(key) > maxLabelLength || len(value) > maxLabelLength {
+				return fmt.Errorf("sample %d: label %q is empty or exceeds %d characters", index, key, maxLabelLength)
+			}
+		}
+		if sample.SampledAt.After(now.Add(maxFutureSkew)) {
+			return fmt.Errorf("sample %d: sampled_at is in the future", index)
+		}
+	}
+	return nil
+}
+
+// validateEventReport applies the contract bounds for events.
+func validateEventReport(report domain.EventReport, maxEvents int, now domain.Timestamp) error {
+	if err := report.Validate(); err != nil {
+		return err
+	}
+	if len(report.Events) > maxEvents {
+		return fmt.Errorf("event report has %d events, limit is %d", len(report.Events), maxEvents)
+	}
+	for index, event := range report.Events {
+		if _, err := contract.ParseEventType(string(event.Type)); err != nil {
+			return fmt.Errorf("event %d: %w", index, err)
+		}
+		if _, err := contract.ParseSeverity(string(event.Severity)); err != nil {
+			return fmt.Errorf("event %d: %w", index, err)
+		}
+		if len(event.Source) > 128 {
+			return fmt.Errorf("event %d: source exceeds 128 characters", index)
+		}
+		if len(event.CorrelationID) > 128 {
+			return fmt.Errorf("event %d: correlation id exceeds 128 characters", index)
+		}
+		if event.OccurredAt.After(now.Add(maxFutureSkew)) {
+			return fmt.Errorf("event %d: occurred_at is in the future", index)
+		}
+		if event.NodeID != nil && *event.NodeID != report.NodeID {
+			return fmt.Errorf("event %d: node does not match the report", index)
+		}
+	}
+	return nil
+}
+
+// validateInventory applies the contract bounds for an inventory snapshot.
+func validateInventory(report domain.InventoryReport, maxResources int, now domain.Timestamp) error {
+	if err := report.Validate(maxResources); err != nil {
+		return err
+	}
+	if report.CollectedAt.After(now.Add(maxFutureSkew)) {
+		return errors.New("collected_at is in the future")
+	}
+	platform := report.Platform
+	if len(platform.OS) > 64 || len(platform.OSVersion) > 128 ||
+		len(platform.Kernel) > 128 || len(platform.MachineIDHash) > 128 ||
+		len(platform.Virtualization) > 64 {
+		return errors.New("platform field exceeds its contract length")
+	}
+	switch platform.Architecture {
+	case "", "amd64", "arm64", "unknown":
+	default:
+		return fmt.Errorf("undeclared platform architecture %q", platform.Architecture)
+	}
+	for index, resource := range report.Resources {
+		if _, err := contract.ParseResourceKind(string(resource.Kind)); err != nil {
+			return fmt.Errorf("resource %d: %w", index, err)
+		}
+		if _, err := contract.ParseResourceVisibility(string(resource.Visibility)); err != nil {
+			return fmt.Errorf("resource %d: %w", index, err)
+		}
+		if len(resource.DisplayName) > 256 {
+			return fmt.Errorf("resource %d: display name exceeds 256 characters", index)
+		}
+		if resource.NodeID != nil && *resource.NodeID != report.NodeID {
+			return fmt.Errorf("resource %d: belongs to a different node", index)
+		}
+	}
+	return nil
+}

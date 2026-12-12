@@ -1538,11 +1538,16 @@ type PlanStepRequest struct {
 type PlatformInfo struct {
 	// Reported operating system identifier, for example `linux`.
 	// Salted hash of the host machine identifier. Never the raw value.
-	OS            *string `json:"os,omitempty"`
-	OSVersion     *string `json:"os_version,omitempty"`
-	Kernel        *string `json:"kernel,omitempty"`
-	Architecture  *string `json:"architecture,omitempty"`
-	MachineIDHash *string `json:"machine_id_hash,omitempty"`
+	// Hypervisor detected by the Agent from procfs: the CPU `hypervisor` flag plus the
+	// DMI product name, for example `kvm`. The literal value `none` means the host
+	// reports no hypervisor. This is reported data, not a verified platform fact, and
+	// the set of values is deliberately open.
+	OS             *string `json:"os,omitempty"`
+	OSVersion      *string `json:"os_version,omitempty"`
+	Kernel         *string `json:"kernel,omitempty"`
+	Architecture   *string `json:"architecture,omitempty"`
+	MachineIDHash  *string `json:"machine_id_hash,omitempty"`
+	Virtualization *string `json:"virtualization,omitempty"`
 }
 
 // Principal is the generated Go form of the `Principal` schema.

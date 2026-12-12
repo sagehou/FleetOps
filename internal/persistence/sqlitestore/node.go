@@ -230,7 +230,8 @@ var _ persistence.NodeRepository = (*nodeRepo)(nil)
 
 const nodeColumns = `id, display_name, hostname, node_group_id, status, agent_registered, tags,
 	platform_os, platform_os_version, platform_kernel, platform_arch, platform_machine_id_hash,
-	clock_synchronized, clock_offset_seconds, clock_confidence, created_at, updated_at, retired_at`
+	platform_virtualization, clock_synchronized, clock_offset_seconds, clock_confidence,
+	created_at, updated_at, last_heartbeat_at, retired_at`
 
 // CreateNode inserts a node.
 func (n *nodeRepo) CreateNode(ctx context.Context, node domain.Node) error {
@@ -256,13 +257,15 @@ func (n *nodeRepo) CreateNode(ctx context.Context, node domain.Node) error {
 		statement := `INSERT INTO nodes
 			(id, display_name, hostname, node_group_id, status, agent_registered, tags,
 			 platform_os, platform_os_version, platform_kernel, platform_arch, platform_machine_id_hash,
-			 clock_synchronized, clock_offset_seconds, clock_confidence, created_at, updated_at, retired_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			 platform_virtualization, clock_synchronized, clock_offset_seconds, clock_confidence,
+			 created_at, updated_at, retired_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		_, err := tx.ExecContext(ctx, statement, node.ID, node.DisplayName, node.Hostname,
 			nullableStringPtr(node.NodeGroupID), string(node.Status()), agentRegistered, tags,
 			node.Platform.OS, node.Platform.OSVersion, node.Platform.Kernel, node.Platform.Architecture,
-			node.Platform.MachineIDHash, clockSynchronized, node.ClockSync.OffsetSeconds,
-			node.ClockSync.Confidence, formatTime(node.CreatedAt), formatTime(node.UpdatedAt),
+			node.Platform.MachineIDHash, node.Platform.Virtualization, clockSynchronized,
+			node.ClockSync.OffsetSeconds, node.ClockSync.Confidence,
+			formatTime(node.CreatedAt), formatTime(node.UpdatedAt),
 			formatTimePtr(node.RetiredAt))
 		return err
 	})
@@ -296,11 +299,13 @@ type nodeRow struct {
 	platformKernel  string
 	platformArch    string
 	platformHash    string
+	platformVirtual string
 	clockSynced     int64
 	clockOffset     float64
 	clockConfidence string
 	createdAt       string
 	updatedAt       string
+	lastHeartbeat   sql.NullString
 	retiredAt       sql.NullString
 }
 
@@ -310,8 +315,9 @@ func scanNode(row *sql.Row) (domain.Node, error) {
 	if err := row.Scan(&scanned.id, &scanned.displayName, &scanned.hostname, &scanned.nodeGroupID,
 		&scanned.status, &scanned.agentRegistered, &scanned.tags, &scanned.platformOS,
 		&scanned.platformOSVer, &scanned.platformKernel, &scanned.platformArch, &scanned.platformHash,
-		&scanned.clockSynced, &scanned.clockOffset, &scanned.clockConfidence, &scanned.createdAt,
-		&scanned.updatedAt, &scanned.retiredAt); err != nil {
+		&scanned.platformVirtual, &scanned.clockSynced, &scanned.clockOffset,
+		&scanned.clockConfidence, &scanned.createdAt, &scanned.updatedAt,
+		&scanned.lastHeartbeat, &scanned.retiredAt); err != nil {
 		return domain.Node{}, err
 	}
 	return hydrateNode(scanned)
@@ -333,11 +339,12 @@ func hydrateNode(scanned nodeRow) (domain.Node, error) {
 		return domain.Node{}, err
 	}
 	node.Platform = domain.PlatformInfo{
-		OS:            scanned.platformOS,
-		OSVersion:     scanned.platformOSVer,
-		Kernel:        scanned.platformKernel,
-		Architecture:  scanned.platformArch,
-		MachineIDHash: scanned.platformHash,
+		OS:             scanned.platformOS,
+		OSVersion:      scanned.platformOSVer,
+		Kernel:         scanned.platformKernel,
+		Architecture:   scanned.platformArch,
+		MachineIDHash:  scanned.platformHash,
+		Virtualization: scanned.platformVirtual,
 	}
 	node.ClockSync = domain.ClockSyncState{
 		Synchronized:  scanned.clockSynced != 0,
@@ -352,12 +359,17 @@ func hydrateNode(scanned nodeRow) (domain.Node, error) {
 	if err != nil {
 		return domain.Node{}, err
 	}
+	lastHeartbeat, err := parseTimePtr(scanned.lastHeartbeat)
+	if err != nil {
+		return domain.Node{}, err
+	}
 	retired, err := parseTimePtr(scanned.retiredAt)
 	if err != nil {
 		return domain.Node{}, err
 	}
 	node.CreatedAt = created
 	node.UpdatedAt = updated
+	node.LastHeartbeatAt = lastHeartbeat
 	node.RetiredAt = retired
 	return *node, nil
 }
@@ -380,13 +392,14 @@ func (n *nodeRepo) UpdateNode(ctx context.Context, node domain.Node) error {
 		statement := `UPDATE nodes SET display_name = ?, hostname = ?, node_group_id = ?,
 			agent_registered = ?, tags = ?, platform_os = ?, platform_os_version = ?,
 			platform_kernel = ?, platform_arch = ?, platform_machine_id_hash = ?,
-			clock_synchronized = ?, clock_offset_seconds = ?, clock_confidence = ?, updated_at = ?
+			platform_virtualization = ?, clock_synchronized = ?, clock_offset_seconds = ?,
+			clock_confidence = ?, updated_at = ?
 			WHERE id = ?`
 		result, execErr := tx.ExecContext(ctx, statement, node.DisplayName, node.Hostname,
 			nullableStringPtr(node.NodeGroupID), agentRegistered, tags, node.Platform.OS,
 			node.Platform.OSVersion, node.Platform.Kernel, node.Platform.Architecture,
-			node.Platform.MachineIDHash, clockSynchronized, node.ClockSync.OffsetSeconds,
-			node.ClockSync.Confidence, formatTime(node.UpdatedAt), node.ID)
+			node.Platform.MachineIDHash, node.Platform.Virtualization, clockSynchronized,
+			node.ClockSync.OffsetSeconds, node.ClockSync.Confidence, formatTime(node.UpdatedAt), node.ID)
 		if execErr != nil {
 			return execErr
 		}
@@ -465,8 +478,9 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 		if err := rows.Scan(&scanned.id, &scanned.displayName, &scanned.hostname, &scanned.nodeGroupID,
 			&scanned.status, &scanned.agentRegistered, &scanned.tags, &scanned.platformOS,
 			&scanned.platformOSVer, &scanned.platformKernel, &scanned.platformArch, &scanned.platformHash,
-			&scanned.clockSynced, &scanned.clockOffset, &scanned.clockConfidence, &scanned.createdAt,
-			&scanned.updatedAt, &scanned.retiredAt); err != nil {
+			&scanned.platformVirtual, &scanned.clockSynced, &scanned.clockOffset,
+			&scanned.clockConfidence, &scanned.createdAt, &scanned.updatedAt,
+			&scanned.lastHeartbeat, &scanned.retiredAt); err != nil {
 			return persistence.NodePage{}, mapError(err)
 		}
 		node, err := hydrateNode(scanned)

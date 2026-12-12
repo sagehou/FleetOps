@@ -38,6 +38,13 @@ layer. Generated Go types, TypeScript types and the state-machine manifest are c
 verified in CI; read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value
 or a lifecycle transition. `make contracts-neat` reproduces every contract check locally.
 
+## Telemetry
+
+`internal/agent/telemetry` batches metric samples into the durable outbox and delivers heartbeat,
+event and inventory reports; `internal/controlplane/telemetry` applies the server-side rules and
+deduplicates replays. Read [docs/TELEMETRY.md](docs/TELEMETRY.md) for the defaults, the idempotency
+keys, the liveness thresholds and what another Issue owns.
+
 ## Persistence
 
 `internal/persistence` is the storage contract and `internal/persistence/sqlitestore` is the SQLite

@@ -86,6 +86,7 @@ type Repositories interface {
 	Nodes() NodeRepository
 	Agents() AgentRepository
 	Enrollments() EnrollmentRepository
+	Telemetry() TelemetryRepository
 }
 
 // Repositories this package deliberately does not declare yet.

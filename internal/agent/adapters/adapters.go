@@ -240,6 +240,52 @@ type Filesystem interface {
 	Roots(ctx context.Context) ([]string, error)
 }
 
+// DiskUsage is one mounted filesystem observation.
+//
+// Used and Total are raw counters, not percentages: the Control Plane can alert on either,
+// and a percentage alone loses the absolute capacity an operator needs. Inode capacity is
+// separate because a filesystem can be full of inodes while it still has free bytes.
+type DiskUsage struct {
+	MountPoint  string
+	TotalBytes  uint64
+	UsedBytes   uint64
+	TotalInodes uint64
+	UsedInodes  uint64
+}
+
+// NetworkCounters is one network interface's cumulative counters.
+//
+// The values are counters, not rates. The contract's counter aggregation derives deltas and
+// rates at the Control Plane, which keeps an Agent restart from looking like a traffic spike.
+type NetworkCounters struct {
+	Interface string
+	RxBytes   uint64
+	TxBytes   uint64
+}
+
+// HostMetrics is one sample of the resource metrics Issue #10 collects.
+type HostMetrics struct {
+	Provenance       Provenance
+	CPUPercent       float64
+	MemoryUsedBytes  uint64
+	MemoryTotalBytes uint64
+	Load1            float64
+	Load5            float64
+	Load15           float64
+	UptimeSeconds    int64
+	Disks            []DiskUsage
+	Networks         []NetworkCounters
+}
+
+// MetricsSource samples host resource metrics.
+//
+// It is read-only by construction: there is no method that changes host state. Issue #10
+// implements it against /proc; tests and #53 use a fake so a green test never depends on
+// the runner's CPU or disk.
+type MetricsSource interface {
+	Sample(ctx context.Context) (HostMetrics, error)
+}
+
 // Clock is the Agent's view of time.
 //
 // It is injectable so scheduler tests advance time deterministically instead of
@@ -263,6 +309,7 @@ type Host struct {
 	Systemd  SystemdUnits
 	Packages PackageManager
 	Files    Filesystem
+	Metrics  MetricsSource
 }
 
 // Available reports which capabilities are present.
@@ -273,6 +320,7 @@ func (h Host) Available() map[string]bool {
 		CapabilitySystemd:  h.Systemd != nil,
 		CapabilityPackages: h.Packages != nil,
 		CapabilityFiles:    h.Files != nil,
+		CapabilityMetrics:  h.Metrics != nil,
 	}
 }
 
@@ -288,4 +336,6 @@ const (
 	CapabilityPackages = "packages"
 	// CapabilityFiles is registered-path metadata inspection.
 	CapabilityFiles = "files"
+	// CapabilityMetrics is host resource-metric sampling.
+	CapabilityMetrics = "metrics"
 )

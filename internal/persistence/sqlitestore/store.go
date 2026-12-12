@@ -157,6 +157,11 @@ func (s *Store) Enrollments() persistence.EnrollmentRepository {
 	return &enrollmentRepo{r: &repos{store: s}}
 }
 
+// Telemetry returns the liveness and ingestion repository.
+func (s *Store) Telemetry() persistence.TelemetryRepository {
+	return &telemetryRepo{r: &repos{store: s}}
+}
+
 // WriteTx runs fn inside one write transaction.
 func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error {
 	if s == nil || s.db == nil {
@@ -448,6 +453,7 @@ func (r *repos) NodeGroups() persistence.NodeGroupRepository   { return &nodeGro
 func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRepo{r: r} }
 func (r *repos) Agents() persistence.AgentRepository           { return &agentRepo{r: r} }
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
+func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {
@@ -499,6 +505,10 @@ func mapError(err error) error {
 	switch {
 	case errors.Is(err, sqliteconn.ErrClosed):
 		return persistence.ErrClosed
+	case sqliteconn.IsBusy(err):
+		// The migration runner and Inspect return driver errors directly, bypassing the
+		// sentinel wrapping, so classify a raw SQLITE_BUSY here as well.
+		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrBusy):
 		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrDiskFull):

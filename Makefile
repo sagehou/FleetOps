@@ -41,7 +41,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify ## Run every Go, Web, i18n, contract and persistence gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify ## Run every Go, Web, i18n, persistence, telemetry and contract gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -82,14 +82,6 @@ go-lint: ## Run golangci-lint with .golangci.yml
 go-test: ## Run Go unit tests with the race detector and coverage
 	mkdir -p $(DIST_DIR)/go
 	$(GO) test -race -covermode=atomic -coverprofile=$(DIST_DIR)/go/coverage.out $(GO_PACKAGES)
-
-.PHONY: go-mcp-conformance
-go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
-	# Named separately so the PR for #14 can link a step that states exactly what it proves.
-	# It runs the same tests `go-test` already covers; this only makes the evidence legible.
-	# The whole package, not a `-run` filter: a renamed test must not silently drop out of
-	# the evidence, and this suite is small enough that verbosity costs nothing.
-	$(GO) test -race -count=1 -v ./internal/mcp/
 
 ## --- persistence (Issue #4) ------------------------------------------------
 #
@@ -134,6 +126,51 @@ persistence-coverage: ## Report persistence package coverage from the last run
 
 .PHONY: persistence-verify
 persistence-verify: persistence-test persistence-coverage ## Run the persistence gate
+
+## --- telemetry (Issue #10) ------------------------------------------------
+#
+# The telemetry gate runs the Agent collectors and batching, the Control Plane ingestion
+# service and its SQLite repository, and the transport. Its evidence is runtime behaviour:
+# duplicate delivery, a restart between sampling and upload, a network fault, the 7-day
+# offline window and the configured liveness thresholds. The SQLite tests use t.TempDir(),
+# and the transport tests use httptest, so the gate needs no service or real host.
+
+TELEMETRY_DIR ?= $(DIST_DIR)/telemetry
+TELEMETRY_PACKAGES := ./internal/agent/... ./internal/controlplane/... ./internal/persistence/... ./internal/idgen/...
+
+.PHONY: telemetry-test
+telemetry-test: ## Run telemetry unit, idempotency and fault-injection tests
+	mkdir -p $(TELEMETRY_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(TELEMETRY_DIR)/coverage.out \
+		$(TELEMETRY_PACKAGES) 2>&1 | tee $(TELEMETRY_DIR)/test.log
+
+.PHONY: telemetry-test-repeat
+telemetry-test-repeat: ## Re-run the duplicate-delivery and network-fault tests
+	mkdir -p $(TELEMETRY_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestCollectBatches|TestRetryReuses|TestMetricBatchReplay|TestRecordHeartbeatIsIdempotent|TestEventReportDeduplicates|TestConnectivitySweep|TestCriticalEvent|TestHTTPClientClassifiesFailures|TestOfflineBufferRetentionBoundary' \
+		$(TELEMETRY_PACKAGES) 2>&1 | tee $(TELEMETRY_DIR)/repeat.log
+
+.PHONY: telemetry-coverage
+telemetry-coverage: ## Report telemetry coverage from the last run
+	@if [ -s $(TELEMETRY_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(TELEMETRY_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make telemetry-test first"; exit 1; \
+	fi
+
+.PHONY: telemetry-verify
+telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
+
+.PHONY: go-mcp-conformance
+go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
+	# Named separately so the PR for #14 can link a step that states exactly what it proves.
+	# It runs the same tests `go-test` already covers; this only makes the evidence legible.
+	# The whole package, not a `-run` filter: a renamed test must not silently drop out of
+	# the evidence, and this suite is small enough that verbosity costs nothing.
+	$(GO) test -race -count=1 -v ./internal/mcp/
 
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)
