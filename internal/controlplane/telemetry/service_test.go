@@ -468,7 +468,7 @@ func TestInventoryVirtualizationPersistsAndReadsBack(t *testing.T) {
 			Virtualization: "kvm",
 		},
 		Resources: []domain.Resource{{
-			ID:          domain.ResourceID(nodeID),
+			ID:          nodeID,
 			Kind:        contract.ResourceKindNode,
 			NodeID:      &nodeID,
 			DisplayName: "telemetry-host",
