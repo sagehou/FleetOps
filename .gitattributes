@@ -1,0 +1,11 @@
+# Normalize line endings so cross-platform checkouts stay gofmt/Prettier clean.
+* text=auto eol=lf
+
+# Binary artifacts stay untouched.
+*.png binary
+*.jpg binary
+*.webp binary
+*.zip binary
+
+# Generated or vendored content is excluded from diff review.
+web/package-lock.json linguist-generated=true
