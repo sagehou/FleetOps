@@ -44,7 +44,13 @@ describe('PolicyEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save revision' }))
 
     expect(onSubmit).toHaveBeenCalledTimes(1)
-    expect(onSubmit.mock.calls[0]?.[0]?.categories).toEqual(['basic', 'memory', 'disk', 'network'])
+    expect(onSubmit.mock.calls[0]?.[0]?.categories).toEqual([
+      'basic',
+      'memory',
+      'disk',
+      'network',
+      'process',
+    ])
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onCancel).toHaveBeenCalledTimes(1)
   })

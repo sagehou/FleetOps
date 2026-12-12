@@ -43,6 +43,7 @@ function routes() {
     'GET /setup/status': () => ({ status: 200, body: { setup_required: false } }),
     'GET /profile': () => ({ status: 200, body: profile }),
     'GET /nodes': () => ({ status: 200, body: { items: [makeNode()], page_info: {} } }),
+    'GET /nodes/node-1': () => ({ status: 200, body: makeNode() }),
     'GET /node-groups': () => ({ status: 200, body: { items: [makeGroup()], page_info: {} } }),
     'GET /agents': () => ({
       status: 200,

@@ -40,7 +40,7 @@ function detailRoutes(node: Node = makeNode({ node_group_id: 'group-1' })) {
   }
 }
 
-function renderDetail(node: Node = makeNode()) {
+function renderDetail(node: Node = makeNode({ node_group_id: 'group-1' })) {
   const client = createMockApiClient(detailRoutes(node))
   const view = renderWithProviders(<NodeDetailPage params={{ nodeId: 'node-1' }} />, {
     client,
