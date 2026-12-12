@@ -142,27 +142,43 @@ func NewStore(ctx context.Context, persister Persister, now time.Time) (*Store, 
 		lastRejectedRevision: -1,
 	}
 
-	stored, err := persister.LoadRevision(ctx)
-	if errors.Is(err, ErrNoRevision) {
-		// No revision has ever been accepted: the documented defaults apply and the
-		// Agent can start offline. This is a normal first start, not a failure.
+	revision, loadErr := loadAcceptedRevision(ctx, persister)
+	if loadErr == nil {
+		store.active = revision
 		return store, nil
 	}
-	if err != nil {
-		// A load failure is recorded in LastError and the defaults stay active.
-		// Returning the error would refuse to start over a problem the Agent cannot
-		// repair locally, turning one bad row into an outage it cannot recover from.
-		store.lastError = fmt.Errorf("load accepted configuration revision: %w", err)
+
+	if errors.Is(loadErr, ErrNoRevision) {
+		// Nothing has ever been accepted: the documented defaults apply and the Agent
+		// can start offline. This is a normal first start, not a failure.
 		return store, nil
+	}
+
+	// The problem is reported through LastError and the documented defaults stay
+	// active. Refusing to start would turn one unusable row into an outage the Agent
+	// cannot repair from the server, while the defaults are a working state.
+	store.lastError = loadErr
+	return store, nil
+}
+
+// loadAcceptedRevision reads and validates the stored revision.
+//
+// It returns ErrNoRevision when nothing has been accepted yet, which the caller treats
+// as a normal first start rather than a failure.
+func loadAcceptedRevision(ctx context.Context, persister Persister) (Revision, error) {
+	stored, err := persister.LoadRevision(ctx)
+	if err != nil {
+		if errors.Is(err, ErrNoRevision) {
+			return Revision{}, ErrNoRevision
+		}
+		return Revision{}, fmt.Errorf("load accepted configuration revision: %w", err)
 	}
 
 	revision := stored.ToRevision()
 	if validateErr := revision.Validate(); validateErr != nil {
-		store.lastError = validateErr
-		return store, nil
+		return Revision{}, validateErr
 	}
-	store.active = revision
-	return store, nil
+	return revision, nil
 }
 
 // Active returns the revision currently in force.
