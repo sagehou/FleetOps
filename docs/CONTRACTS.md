@@ -29,7 +29,7 @@ make contracts-generate   # emit Go + TypeScript + manifest from the bundle
 make contracts-verify     # fail if committed generated files are stale
 make contracts-lint       # Redocly lint of the OpenAPI document
 make contracts-test-go    # domain and contract tests
-make contracts-test-ts    # TypeScript/JS contract tests
+make contracts-test-ts    # TypeScript contract tests (Vitest)
 ```
 
 `contracts-verify` is the check that fails a PR which edited the YAML but forgot to regenerate.
