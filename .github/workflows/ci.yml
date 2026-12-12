@@ -132,7 +132,7 @@ jobs:
 
       - name: Verify host binaries run
         run: |
-          for b in bin/fleetops-*; do
+          for b in bin/fleetops*; do
             echo "running $b"
             "$b" -version
           done
@@ -542,9 +542,11 @@ jobs:
           failures = []
 
           for arch, machine in EXPECTED.items():
-              binaries = sorted(pathlib.Path("dist/linux-" + arch).glob("fleetops-*"))
-              if len(binaries) != 2:
-                  failures.append(f"linux/{arch}: expected 2 binaries, found {len(binaries)}")
+              # `fleetopsctl` has no hyphen, so the glob must not assume one.
+              binaries = sorted(pathlib.Path("dist/linux-" + arch).glob("fleetops*"))
+              # One binary per cmd/ entry: controlplane, agent and the CLI.
+              if len(binaries) != 3:
+                  failures.append(f"linux/{arch}: expected 3 binaries, found {len(binaries)}")
               for path in binaries:
                   header = path.read_bytes()[:20]
                   if header[:4] != b"\x7fELF":
@@ -562,7 +564,7 @@ jobs:
 
       - name: Execute the linux/amd64 binaries natively
         run: |
-          for b in dist/linux-amd64/fleetops-*; do
+          for b in dist/linux-amd64/fleetops*; do
             echo "running $b"
             "$b" -version
           done
@@ -577,7 +579,7 @@ jobs:
           # No physical ARM device is required: each static binary runs inside an
           # emulated arm64 container.
           mkdir -p dist/arm64-runs
-          for b in dist/linux-arm64/fleetops-*; do
+          for b in dist/linux-arm64/fleetops*; do
             name=$(basename "$b")
             echo "running $name under emulated arm64"
             docker run --rm --platform linux/arm64 \
@@ -590,7 +592,7 @@ jobs:
       - name: Record artifact checksums
         run: |
           cd dist
-          find linux-amd64 linux-arm64 -type f -name 'fleetops-*' -print0 \
+          find linux-amd64 linux-arm64 -type f -name 'fleetops*' -print0 \
             | sort -z \
             | xargs -0 sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
