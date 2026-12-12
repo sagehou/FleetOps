@@ -352,6 +352,61 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Integration harness: the disposable topology, mock services, fault injection
+  # and threat-model regression owned by Issue #53.
+  # ---------------------------------------------------------------------------
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Build the binaries the topology starts
+        run: make go-build
+
+      - name: Harness unit tests
+        run: make harness-verify
+
+      - name: Integration harness
+        env:
+          # Artifacts go to the runner's temporary directory, never the checkout.
+          FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+        run: make integration
+
+      - name: Summarize the harness result
+        if: always()
+        env:
+          FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+        run: |
+          summary="${FLEETOPS_HARNESS_ARTIFACTS}/report.md"
+          if [ -f "$summary" ]; then
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No harness report was produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload harness artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-harness
+          path: ${{ runner.temp }}/harness-artifacts
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Security: secret scanning and dependency auditing.
   # ---------------------------------------------------------------------------
   security:
@@ -404,12 +459,21 @@ jobs:
         run: make secret-scan
 
       - name: Secret scan (git history)
+        env:
+          # Scan the history of the commit under test, not every ref in the
+          # repository. `gitleaks git` defaults to every ref, so on a shared
+          # repository one in-progress branch would fail every other pull
+          # request for a finding that is not part of it. HEAD still covers the
+          # whole branch history plus `main`, which is exactly what this check
+          # is asserting.
+          GITLEAKS_LOG_OPTS: HEAD
         run: |
           gitleaks git . \
             --config .gitleaks.toml \
             --redact \
             --no-banner \
             --exit-code 1 \
+            --log-opts "$GITLEAKS_LOG_OPTS" \
             --report-format sarif \
             --report-path "$RUNNER_TEMP/gitleaks-history.sarif"
 
@@ -543,6 +607,7 @@ jobs:
       - go
       - web
       - cross-build
+      - integration
       - security
       - workflow-lint
       - contracts
@@ -554,10 +619,15 @@ jobs:
         go=${{ needs.go.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
+        integration=${{ needs.integration.result }}
         security=${{ needs.security.result }}
         workflow-lint=${{ needs.workflow-lint.result }}
         contracts=${{ needs.contracts.result }}
         i18n=${{ needs.i18n.result }}
+      # The declared dependency set, so the gate can prove that every dependency
+      # it waits on is actually reported. Adding a job to `needs` without adding
+      # it to RESULTS is caught here instead of silently weakening the gate.
+      DECLARED_NEEDS: ${{ toJSON(needs) }}
     steps:
       - name: Verify every required job succeeded
         run: |
@@ -590,8 +660,12 @@ jobs:
             fi
           done
 
-          if [ "$count" -ne 7 ]; then
-            echo "::error title=Required check results missing::expected 7 job results, got ${count}"
+          # Compare the reported results against the declared needs. A hardcoded
+          # expected count silently rots the moment another job joins the gate;
+          # deriving it from `needs` keeps the two definitions in sync.
+          expected=$(printf '%s' "$DECLARED_NEEDS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          if [ "$count" -ne "$expected" ]; then
+            echo "::error title=Required check results missing::reported ${count} results for ${expected} declared needs"
             failed=1
           fi
 
