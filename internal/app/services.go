@@ -243,6 +243,22 @@ type EventFilter struct {
 	To         *domain.Timestamp
 }
 
+// NotificationService owns durable event notification delivery.
+//
+// Process is a system action: it observes committed events, aggregates repeats into one alert
+// episode, renders a localized message and delivers it through the configured adapter. It never
+// runs inside ingestion, so a notifier outage cannot delay or fail an Agent report.
+//
+// The query methods are the operator surface for failure inspection. They are deny-by-default
+// until #9/#30 mount a route and #31 resolves group/resource scopes; the service never widens the
+// caller's scope on its own.
+type NotificationService interface {
+	Process(ctx context.Context, now domain.Timestamp) (domain.NotificationProcessResult, error)
+	ListNotifications(ctx context.Context, actor Actor, filter domain.NotificationFilter, page PageRequest) (ListResult[domain.Notification], error)
+	Status(ctx context.Context, actor Actor) (domain.NotificationStatus, error)
+	DeliveryAttempts(ctx context.Context, actor Actor, notificationID string) ([]domain.NotificationAttempt, error)
+}
+
 // PolicyService owns collection policy and its revision history.
 type PolicyService interface {
 	ListCollectionPolicies(ctx context.Context, actor Actor, scope FilterScope, page PageRequest) (ListResult[domain.CollectionPolicy], error)
@@ -490,6 +506,7 @@ type Services struct {
 	Agents     AgentService
 	Telemetry  TelemetryService
 	Heartbeat  HeartbeatService
+	Notify     NotificationService
 	Policies   PolicyService
 	Tasks      TaskService
 	Plans      PlanService

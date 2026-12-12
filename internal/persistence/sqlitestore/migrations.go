@@ -14,6 +14,7 @@
 //	migrations/profile/   0002_profile_preferences.sql           (Issue #4, contract from #3)
 //	migrations/telemetry/ 0003_telemetry_ingestion.sql           (Issue #10)
 //	migrations/telemetry/ 0004_platform_virtualization.sql       (Issue #10)
+//	migrations/notifications/ 0005_notification_delivery.sql     (Issue #15)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -30,7 +31,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -40,6 +41,7 @@ var migrationRoots = []string{
 	"migrations/base",
 	"migrations/profile",
 	"migrations/telemetry",
+	"migrations/notifications",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.
