@@ -9,6 +9,8 @@
 
 import { useCallback } from 'react'
 
+import { useNow } from '../hooks/useNow'
+
 import { useApiClient } from '../api/context'
 import { listEvents, listNodes, listTasks } from '../api/resources'
 import { useApiQuery } from '../api/useApiQuery'
@@ -22,7 +24,8 @@ import {
   TASK_STATUS_KEYS,
   TASK_STATUS_TONES,
 } from '../components/status'
-import { EmptyState, LoadingState, useFormat, useTranslation } from '../i18n'
+import { EmptyState, useFormat, useTranslation } from '../i18n'
+import { LoadingState } from '../components/LoadingState'
 import { Link } from '../router/Link'
 import { useRouter } from '../router/context'
 import { summarizeNodes } from './nodes/nodeHealth'
@@ -33,7 +36,7 @@ export function DashboardPage() {
   const format = useFormat()
   const client = useApiClient()
   const { navigate } = useRouter()
-  const now = Date.now()
+  const now = useNow()
 
   const loadNodes = useCallback(
     (signal: AbortSignal) => listNodes(client, { limit: 200 }, signal),

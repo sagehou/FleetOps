@@ -7,6 +7,7 @@
  */
 
 import { useFormat } from '../i18n'
+import { useNow } from '../hooks/useNow'
 import { heartbeatAgeSeconds, parseTimestamp, relativeAge } from '../pages/nodes/nodeHealth'
 
 /** Props for {@link RelativeTime}. */
@@ -19,10 +20,12 @@ export interface RelativeTimeProps {
 }
 
 /** Renders `<time>` with a relative label and an absolute tooltip. */
-export function RelativeTime({ value, now = Date.now(), className }: RelativeTimeProps) {
+export function RelativeTime({ value, now, className }: RelativeTimeProps) {
   const format = useFormat()
+  const current = useNow()
+  const reference = now ?? current
   const date = parseTimestamp(value)
-  const age = heartbeatAgeSeconds(value, now)
+  const age = heartbeatAgeSeconds(value, reference)
 
   if (date === null || age === null) {
     return (

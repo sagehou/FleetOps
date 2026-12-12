@@ -30,7 +30,7 @@ function Probe({ load }: { readonly load: (signal: AbortSignal) => Promise<strin
 
 describe('useApiQuery', () => {
   it('starts loading and renders the resolved value', async () => {
-    const load = vi.fn(async () => 'ready')
+    const load = vi.fn(() => Promise.resolve('ready'))
     render(<Probe load={load} />)
 
     expect(screen.getByText('loading')).toBeInTheDocument()
@@ -41,7 +41,15 @@ describe('useApiQuery', () => {
   it('renders the normalized API error and retries', async () => {
     const load = vi
       .fn<(signal: AbortSignal) => Promise<string>>()
-      .mockRejectedValueOnce(new ApiError(403, null))
+      .mockRejectedValueOnce(
+        new ApiError(403, {
+          type: '/problems/permission_denied',
+          title: 'Permission denied',
+          status: 403,
+          code: 'permission_denied',
+          request_id: 'req-test',
+        }),
+      )
       .mockRejectedValueOnce(new Error('transport'))
       .mockResolvedValue('recovered')
 
@@ -56,7 +64,7 @@ describe('useApiQuery', () => {
     expect(load).toHaveBeenCalledTimes(3)
   })
 
-  it('aborts the request when the component unmounts', async () => {
+  it('aborts the request when the component unmounts', () => {
     let signal: AbortSignal | undefined
     const load = vi.fn((next: AbortSignal) => {
       signal = next

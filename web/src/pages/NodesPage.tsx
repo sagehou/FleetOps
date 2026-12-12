@@ -10,6 +10,8 @@
 
 import { useCallback, useState } from 'react'
 
+import { useNow } from '../hooks/useNow'
+
 import type { ApiError } from '../api/client'
 import { useApiClient } from '../api/context'
 import { newIdempotencyKey } from '../api/idempotency'
@@ -28,7 +30,8 @@ import {
   NODE_STATUS_KEYS,
   NODE_STATUS_TONES,
 } from '../components/status'
-import { EmptyState, LoadingState, useFormat, useTranslation } from '../i18n'
+import { EmptyState, useFormat, useTranslation } from '../i18n'
+import { LoadingState } from '../components/LoadingState'
 import { Link } from '../router/Link'
 import { useRouter } from '../router/context'
 import type { Node, NodeStatus } from '../api/schema.gen.js'
@@ -59,7 +62,7 @@ export function NodesPage() {
   const format = useFormat()
   const client = useApiClient()
   const { navigate } = useRouter()
-  const now = Date.now()
+  const now = useNow()
 
   const [searchDraft, setSearchDraft] = useState('')
   const [search, setSearch] = useState('')

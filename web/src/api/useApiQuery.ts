@@ -61,7 +61,6 @@ export function useApiQuery<T>(load: (signal: AbortSignal) => Promise<T>): Query
 
   useEffect(() => {
     const controller = new AbortController()
-    setState(LOADING)
 
     const run = async (): Promise<void> => {
       try {
@@ -82,6 +81,7 @@ export function useApiQuery<T>(load: (signal: AbortSignal) => Promise<T>): Query
   }, [attempt, load])
 
   const reload = useCallback(() => {
+    setState(LOADING)
     setAttempt((current) => current + 1)
   }, [])
 

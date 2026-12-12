@@ -29,7 +29,8 @@ import type {
   NodeGroup,
 } from '../../api/schema.gen.js'
 import { QueryError } from '../../components/QueryError'
-import { EmptyState, LoadingState, useTranslation } from '../../i18n'
+import { EmptyState, useTranslation } from '../../i18n'
+import { LoadingState } from '../../components/LoadingState'
 import { useRouter } from '../../router/context'
 import { PolicyEditorDialog } from '../policies/PolicyEditorDialog'
 import { PolicySummary } from '../policies/PolicySummary'

@@ -201,7 +201,7 @@ export interface ApiMockClient extends ApiClient {
   readonly calls: readonly ApiMockCall[]
 }
 
-type RouteHandler = (call: ApiMockCall) => unknown | Promise<unknown>
+type RouteHandler = (call: ApiMockCall) => unknown
 type MethodRoutes = Readonly<Record<string, RouteHandler>>
 type ApiRoutes = Partial<Record<ApiMockCall['method'], MethodRoutes>>
 

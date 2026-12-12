@@ -10,6 +10,8 @@
 
 import { useCallback, useState } from 'react'
 
+import { useNow } from '../hooks/useNow'
+
 import { useApiClient } from '../api/context'
 import { getNode, listAgentsForNode, listEvents, listNodeGroups, listTasks } from '../api/resources'
 import { useApiQuery } from '../api/useApiQuery'
@@ -33,7 +35,8 @@ import {
   TASK_STATUS_KEYS,
   TASK_STATUS_TONES,
 } from '../components/status'
-import { EmptyState, LoadingState, useFormat, useTranslation, type AppMessageKey } from '../i18n'
+import { EmptyState, useFormat, useTranslation, type AppMessageKey } from '../i18n'
+import { LoadingState } from '../components/LoadingState'
 import { Link } from '../router/Link'
 import type { NodeGroup } from '../api/schema.gen.js'
 import { connectivityOf, heartbeatAgeSeconds } from './nodes/nodeHealth'
@@ -129,7 +132,7 @@ export function NodeDetailPage({ params }: NodeDetailPageProps) {
   const format = useFormat()
   const client = useApiClient()
   const nodeId = params.nodeId ?? ''
-  const now = Date.now()
+  const now = useNow()
 
   const [tab, setTab] = useState<DetailTab>('overview')
   const [bootstrapOpen, setBootstrapOpen] = useState(false)
