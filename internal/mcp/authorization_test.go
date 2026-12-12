@@ -127,7 +127,7 @@ func matrixNodeService(t *testing.T) *fakeNodeService {
 	t.Helper()
 	nodes := make([]domain.Node, 0, len(matrixNodes))
 	for _, node := range matrixNodes {
-		hydrated := testNode(t, node.ID, string(node.ID))
+		hydrated := testNode(t, node.ID, node.ID)
 		group := node.Group
 		hydrated.NodeGroupID = &group
 		nodes = append(nodes, hydrated)
