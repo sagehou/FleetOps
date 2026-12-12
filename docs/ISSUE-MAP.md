@@ -59,6 +59,6 @@ Project progress tracker: [Issue #56](https://github.com/sagehou/FleetOps/issues
 | #53 | Integration harness, fault injection and threat-model regression |
 | #54 | Full systemd management and protected Drop-in workflow |
 | #55 | Compose configuration snapshots, Diff, restore and local-secret boundary |
-| #55 | Project progress tracker and dependency overview |
+| #56 | Project progress tracker and dependency overview |
 
 All required validation is GitHub Actions-only. Real VPS, physical ARM, production credentials and manual deployment are never merge/release blockers.
