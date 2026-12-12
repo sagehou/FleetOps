@@ -22,12 +22,12 @@ import (
 // inputs. Adapters must never pre-filter by permission and pass the result down: list
 // filtering is not authorization.
 type Actor struct {
-	Principal       domain.Principal
+	Principal domain.Principal
 	// OwningUserID is set for Agent principals. An Agent's effective permissions can never
 	// exceed the owning user's, so every agent call is capped by this principal.
-	OwningUserID    *domain.UserID
+	OwningUserID *domain.UserID
 	// Scopes are the caller's effective authorization scopes.
-	Scopes          []domain.ResourceScope
+	Scopes []domain.ResourceScope
 	// StepUpMethod records fresh MFA evidence for the current request, required for
 	// approval and other sensitive decisions.
 	StepUpMethod    domain.StepUpMethod
@@ -174,7 +174,7 @@ type EnrollmentInput struct {
 
 // EnrollmentIssued carries the one-time bootstrap token exactly once.
 type EnrollmentIssued struct {
-	Enrollment     domain.Enrollment
+	Enrollment domain.Enrollment
 	// BootstrapToken is secret material. It must be returned to the caller and never logged,
 	// audited, cached or persisted.
 	BootstrapToken string

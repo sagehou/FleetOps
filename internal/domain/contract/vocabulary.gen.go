@@ -997,8 +997,7 @@ var AgentCapabilityLifecycleTerminal = []AgentCapabilityStatus{
 }
 
 // AgentCapabilityLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var AgentCapabilityLifecycleUnknown = []AgentCapabilityStatus{
-}
+var AgentCapabilityLifecycleUnknown = []AgentCapabilityStatus{}
 
 // AgentCapabilityLifecycleTriggers lists every declared trigger name once.
 var AgentCapabilityLifecycleTriggers = []string{
@@ -1087,8 +1086,7 @@ var AgentIdentityLifecycleTerminal = []AgentIdentityStatus{
 }
 
 // AgentIdentityLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var AgentIdentityLifecycleUnknown = []AgentIdentityStatus{
-}
+var AgentIdentityLifecycleUnknown = []AgentIdentityStatus{}
 
 // AgentIdentityLifecycleTriggers lists every declared trigger name once.
 var AgentIdentityLifecycleTriggers = []string{
@@ -1189,8 +1187,7 @@ var ApprovalLifecycleTerminal = []ApprovalStatus{
 }
 
 // ApprovalLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var ApprovalLifecycleUnknown = []ApprovalStatus{
-}
+var ApprovalLifecycleUnknown = []ApprovalStatus{}
 
 // ApprovalLifecycleTriggers lists every declared trigger name once.
 var ApprovalLifecycleTriggers = []string{
@@ -1285,8 +1282,7 @@ var EnrollmentLifecycleTerminal = []EnrollmentStatus{
 }
 
 // EnrollmentLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var EnrollmentLifecycleUnknown = []EnrollmentStatus{
-}
+var EnrollmentLifecycleUnknown = []EnrollmentStatus{}
 
 // EnrollmentLifecycleTriggers lists every declared trigger name once.
 var EnrollmentLifecycleTriggers = []string{
@@ -1369,12 +1365,10 @@ type HealthLifecycleTransition struct {
 const HealthLifecycleInitial HealthState = "ok"
 
 // HealthLifecycleTerminal lists states with no outgoing transitions.
-var HealthLifecycleTerminal = []HealthState{
-}
+var HealthLifecycleTerminal = []HealthState{}
 
 // HealthLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var HealthLifecycleUnknown = []HealthState{
-}
+var HealthLifecycleUnknown = []HealthState{}
 
 // HealthLifecycleTriggers lists every declared trigger name once.
 var HealthLifecycleTriggers = []string{
@@ -1461,12 +1455,10 @@ type NodeGroupLifecycleTransition struct {
 const NodeGroupLifecycleInitial NodeGroupStatus = "active"
 
 // NodeGroupLifecycleTerminal lists states with no outgoing transitions.
-var NodeGroupLifecycleTerminal = []NodeGroupStatus{
-}
+var NodeGroupLifecycleTerminal = []NodeGroupStatus{}
 
 // NodeGroupLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var NodeGroupLifecycleUnknown = []NodeGroupStatus{
-}
+var NodeGroupLifecycleUnknown = []NodeGroupStatus{}
 
 // NodeGroupLifecycleTriggers lists every declared trigger name once.
 var NodeGroupLifecycleTriggers = []string{
@@ -1552,8 +1544,7 @@ var NodeLifecycleTerminal = []NodeStatus{
 }
 
 // NodeLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var NodeLifecycleUnknown = []NodeStatus{
-}
+var NodeLifecycleUnknown = []NodeStatus{}
 
 // NodeLifecycleTriggers lists every declared trigger name once.
 var NodeLifecycleTriggers = []string{
@@ -1665,8 +1656,7 @@ var PlanLifecycleTerminal = []PlanStatus{
 }
 
 // PlanLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var PlanLifecycleUnknown = []PlanStatus{
-}
+var PlanLifecycleUnknown = []PlanStatus{}
 
 // PlanLifecycleTriggers lists every declared trigger name once.
 var PlanLifecycleTriggers = []string{
@@ -1766,8 +1756,7 @@ var ResourceVisibilityLifecycleTerminal = []ResourceVisibility{
 }
 
 // ResourceVisibilityLifecycleUnknown lists states whose real-world outcome is unconfirmed.
-var ResourceVisibilityLifecycleUnknown = []ResourceVisibility{
-}
+var ResourceVisibilityLifecycleUnknown = []ResourceVisibility{}
 
 // ResourceVisibilityLifecycleTriggers lists every declared trigger name once.
 var ResourceVisibilityLifecycleTriggers = []string{

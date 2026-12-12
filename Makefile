@@ -11,7 +11,7 @@ SHELL := /bin/bash
 
 CONTRACT_SOURCE := api/openapi/fleetops.v1.yaml
 BUNDLE := contracts/generated/fleetops.v1.bundle.json
-REDOCLY := npx --yes @redocly/cli
+REDOCLY := npx --yes @redocly/cli@2.91.0
 TSCHECK_DIR := .tmp/contracts-tscheck
 
 .PHONY: help
@@ -57,7 +57,7 @@ contracts-typecheck-ts:
 	mkdir -p $(TSCHECK_DIR)
 	cp web/src/api/schema.gen.ts web/src/api/locale.ts $(TSCHECK_DIR)/
 	printf '%s\n' '{"compilerOptions":{"strict":true,"noEmit":true,"target":"ES2022","module":"ESNext","moduleResolution":"bundler","skipLibCheck":false},"include":["*.ts"]}' > $(TSCHECK_DIR)/tsconfig.json
-	npx --yes typescript@5.9.3 --noEmit -p $(TSCHECK_DIR)
+	npx --yes -p typescript@5.9.3 tsc --noEmit -p $(TSCHECK_DIR)
 
 .PHONY: contracts-neat
 contracts-neat: contracts-bundle contracts-lint contracts-generate contracts-verify contracts-test-go contracts-test-ts contracts-typecheck-ts

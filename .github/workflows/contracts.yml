@@ -139,7 +139,7 @@ jobs:
             "include": ["*.ts"]
           }
           JSON
-          npx --yes typescript@${TYPESCRIPT_VERSION} --noEmit -p .tmp/contracts-tscheck
+          npx --yes -p typescript@${TYPESCRIPT_VERSION} tsc --noEmit -p .tmp/contracts-tscheck
 
   # Stable aggregate gate. Branch protection requires this name, so the required check does not
   # change when individual jobs are added or split.

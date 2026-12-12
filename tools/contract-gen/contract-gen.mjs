@@ -272,15 +272,27 @@ function renderGoStruct(bundle, schemaName, node) {
     });
   }
 
-  const nameWidth = Math.max(0, ...entries.map((entry) => entry.name.length));
-  const typeWidth = Math.max(0, ...entries.map((entry) => entry.goType.length));
+  // gofmt aligns each run of consecutive field lines independently and treats a comment
+  // line as part of the run; a blank line or a closing brace ends it. Computing the widths
+  // per run (instead of once per struct) is what makes the output byte-identical.
   const body = [];
+  let run = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    const nameWidth = Math.max(...run.map((entry) => entry.name.length));
+    const typeWidth = Math.max(...run.map((entry) => entry.goType.length));
+    for (const entry of run) {
+      const name = entry.name.padEnd(nameWidth, ' ');
+      const type = entry.goType.padEnd(typeWidth, ' ');
+      body.push(`\t${name} ${type} ${entry.tag}`.replace(/\s+$/, ''));
+    }
+    run = [];
+  };
   for (const entry of entries) {
     for (const line of entry.docLines) body.push(`\t// ${line}`);
-    const name = entry.name.padEnd(nameWidth, ' ');
-    const type = entry.goType.padEnd(typeWidth, ' ');
-    body.push(`\t${name} ${type} ${entry.tag}`.replace(/\s+$/, ''));
+    run.push(entry);
   }
+  flush();
   return [...header, ...body, '}'].join('\n');
 }
 
@@ -628,15 +640,21 @@ function renderGoContractFile(manifest) {
     out.push(`// ${machine.machine}Initial is the only state a new ${machine.schema} may start in.`);
     out.push(`const ${machine.machine}Initial ${goType} = ${JSON.stringify(machine.initial)}`);
     out.push('');
-    out.push(`// ${machine.machine}Terminal lists states with no outgoing transitions.`);
-    out.push(`var ${machine.machine}Terminal = []${goType}{`);
-    for (const state of machine.terminal) out.push(`\t${JSON.stringify(state)},`);
-    out.push('}');
+    // gofmt collapses an empty composite literal onto one line, so emit it that way rather
+    // than relying on a formatter pass that CI would otherwise report as drift.
+    const emitStringSlice = (varName, doc, values) => {
+      out.push(doc);
+      if (values.length === 0) {
+        out.push(`var ${varName} = []${goType}{}`);
+        return;
+      }
+      out.push(`var ${varName} = []${goType}{`);
+      for (const value of values) out.push(`\t${JSON.stringify(value)},`);
+      out.push('}');
+    };
+    emitStringSlice(`${machine.machine}Terminal`, `// ${machine.machine}Terminal lists states with no outgoing transitions.`, machine.terminal);
     out.push('');
-    out.push(`// ${machine.machine}Unknown lists states whose real-world outcome is unconfirmed.`);
-    out.push(`var ${machine.machine}Unknown = []${goType}{`);
-    for (const state of machine.unknown_states) out.push(`\t${JSON.stringify(state)},`);
-    out.push('}');
+    emitStringSlice(`${machine.machine}Unknown`, `// ${machine.machine}Unknown lists states whose real-world outcome is unconfirmed.`, machine.unknown_states);
     out.push('');
     out.push(`// ${machine.machine}Triggers lists every declared trigger name once.`);
     out.push(`var ${machine.machine}Triggers = []string{`);

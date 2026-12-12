@@ -74,7 +74,9 @@ func TestTimeZonePreferenceAcceptsIANAAndAuto(t *testing.T) {
 			t.Fatalf("NewTimeZonePreference(%q): %v", input, err)
 		}
 	}
-	for _, input := range []string{"", "  ", "Mars/Olympus", "...", "Asia/"} {
+	// Structural rejection only: whether `Mars/Olympus` exists is a tz-database question
+	// answered by the caller that owns the database, not by the domain's pattern.
+	for _, input := range []string{"", "  ", "...", "Asia/", "/UTC", "Asia//Shanghai"} {
 		if _, err := domain.NewTimeZonePreference(input); !errors.Is(err, domain.ErrInvalidTimeZone) {
 			t.Fatalf("NewTimeZonePreference(%q) should fail, got %v", input, err)
 		}

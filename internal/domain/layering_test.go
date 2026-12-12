@@ -18,8 +18,8 @@ import (
 // keeps the "adapters call services" boundary from eroding over time.
 func TestBusinessLayerHasNoInfrastructureImports(t *testing.T) {
 	forbiddenPrefixes := []string{
-		"net/http",  // HTTP handlers belong to adapters
-		"net/url",   // request parsing belongs to adapters
+		"net/http", // HTTP handlers belong to adapters
+		"net/url",  // request parsing belongs to adapters
 		"database/sql",
 		"modernc.org/sqlite",
 		"github.com/mattn/go-sqlite3",

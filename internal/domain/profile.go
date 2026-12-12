@@ -27,9 +27,10 @@ const LocaleAuto = "auto"
 const FallbackLocale = "en-US"
 
 // bcp47Pattern matches the subset of BCP-47 the contract accepts: language, optional script,
-// optional region. A full BCP-47 library is deliberately avoided (no dependency, no mutation
-// of user input); the tag is validated structurally and then checked against the supported set.
-var bcp47Pattern = regexp.MustCompile(`^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$`)
+// optional region. Matching is case-insensitive because spelling is normalized to the catalog's
+// canonical form, not rejected: `zh-cn` and `zh-CN` are the same preference. A full BCP-47
+// library is deliberately avoided; the tag is validated structurally, then checked for support.
+var bcp47Pattern = regexp.MustCompile(`(?i)^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$`)
 
 // timeZonePattern matches an IANA identifier or the literal "auto".
 //

@@ -18,11 +18,16 @@ function main() {
   }
   fs.mkdirSync(path.dirname(TARGET), { recursive: true });
   // --ext json keeps the output stable and language-neutral; the CLI writes no timestamps.
-  execFileSync(
-    'npx',
-    ['--yes', '--no-install', '@redocly/cli', 'bundle', SOURCE, '-o', TARGET, '--ext', 'json'],
-    { stdio: 'inherit', cwd: REPO_ROOT },
-  );
+  // `npx` resolves a local install when one exists and otherwise fetches the pinned CLI.
+  // Passing --no-install here would break a clean CI checkout, so the version is pinned
+  // through the environment instead.
+  const cliVersion = process.env.REDOCLY_CLI_VERSION;
+  const cliSpec = cliVersion ? `@redocly/cli@${cliVersion}` : '@redocly/cli';
+  execFileSync('npx', ['--yes', cliSpec, 'bundle', SOURCE, '-o', TARGET, '--ext', 'json'], {
+    stdio: 'inherit',
+    cwd: REPO_ROOT,
+    env: process.env,
+  });
   const bundle = JSON.parse(fs.readFileSync(TARGET, 'utf8'));
   if (bundle.openapi !== '3.1.0') {
     process.stderr.write(`bundle: expected OpenAPI 3.1.0, found ${bundle.openapi}\n`);

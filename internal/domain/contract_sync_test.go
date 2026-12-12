@@ -11,6 +11,36 @@ import (
 	"github.com/sagehou/fleetops/internal/domain/contract"
 )
 
+// bundleProperty and bundleSchema describe the minimal component-schema shape the contract
+// tests read. Keeping them at package scope lets helper functions resolve $refs.
+type bundleProperty struct {
+	Ref       string   `json:"$ref"`
+	Type      any      `json:"type"`
+	Pattern   string   `json:"pattern"`
+	Examples  []string `json:"examples"`
+	Default   string   `json:"x-fleetops-default"`
+	Supported []string `json:"x-fleetops-supported-values"`
+}
+
+type bundleSchema struct {
+	Type                 string                    `json:"type"`
+	Pattern              string                    `json:"pattern"`
+	Examples             []string                  `json:"examples"`
+	Default              string                    `json:"x-fleetops-default"`
+	Supported            any                       `json:"x-fleetops-supported-values"`
+	Required             []string                  `json:"required"`
+	AdditionalProperties *bool                     `json:"additionalProperties"`
+	Properties           map[string]bundleProperty `json:"properties"`
+}
+
+type bundleDocumentComponents struct {
+	Schemas map[string]bundleSchema `json:"schemas"`
+}
+
+type bundleDocument struct {
+	Components bundleDocumentComponents `json:"components"`
+}
+
 // contractManifest mirrors the parts of contracts/generated/contract.manifest.json that the
 // tests compare against. The manifest is generated from the OpenAPI document by
 // tools/contract-gen, so agreement here means "code matches the published contract".
@@ -39,9 +69,9 @@ type manifestStateMachine struct {
 	UnknownStates []string `json:"unknown_states"`
 	States        []string `json:"states"`
 	Transitions   []struct {
-		From          string   `json:"from"`
-		To            string   `json:"to"`
-		Trigger       string   `json:"trigger"`
+		From    string `json:"from"`
+		To      string `json:"to"`
+		Trigger string `json:"trigger"`
 	} `json:"transitions"`
 }
 
@@ -227,51 +257,44 @@ func TestOperationsHaveStableErrorModel(t *testing.T) {
 // TestProfileContractDeclaresIndependentFields pins the Profile preference contract: both fields
 // exist separately, time zone is IANA-shaped, and locale supports auto.
 func TestProfileContractDeclaresIndependentFields(t *testing.T) {
-	type property struct {
-		Type     any      `json:"type"`
-		Pattern  string   `json:"pattern"`
-		Examples []string `json:"examples"`
-		Default  string   `json:"x-fleetops-default"`
-	}
-	type schema struct {
-		Type                 string              `json:"type"`
-		Required             []string            `json:"required"`
-		AdditionalProperties *bool               `json:"additionalProperties"`
-		Properties           map[string]property `json:"properties"`
-	}
-	type document struct {
-		Components documentComponents `json:"components"`
-	}
-	type documentComponents struct {
-		Schemas map[string]schema `json:"schemas"`
-	}
-
+	// Examples and defaults live in x-fleetops-* extensions, so they are read by their
+	// extension names: the contract is the source of truth, not a normalized copy.
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "contracts", "generated", "fleetops.v1.bundle.json"))
 	if err != nil {
 		t.Fatalf("read bundle: %v", err)
 	}
-	var bundle document
+	var bundle bundleDocument
 	if err := json.Unmarshal(raw, &bundle); err != nil {
 		t.Fatalf("parse bundle: %v", err)
 	}
 
 	preferences := bundle.Components.Schemas["ProfilePreferences"]
-	locale, hasLocale := preferences.Properties["preferred_locale"]
-	zone, hasZone := preferences.Properties["timezone"]
+	localeRef, hasLocale := preferences.Properties["preferred_locale"]
+	zoneRef, hasZone := preferences.Properties["timezone"]
 	if !hasLocale || !hasZone {
 		t.Fatalf("ProfilePreferences must declare preferred_locale and timezone separately")
 	}
 	if !contains(preferences.Required, "preferred_locale") || !contains(preferences.Required, "timezone") {
 		t.Fatalf("both preferences must be required, got %v", preferences.Required)
 	}
+	// The bundle keeps property-level $refs, so resolve the named preference schemas before
+	// asserting on their patterns, examples and documented defaults.
+	locale := resolveSchemaRef(t, bundle.Components.Schemas, localeRef.Ref)
+	zone := resolveSchemaRef(t, bundle.Components.Schemas, zoneRef.Ref)
 	if !slices.Contains(locale.Examples, "auto") {
 		t.Errorf("preferred_locale must document auto, got %v", locale.Examples)
+	}
+	if locale.Default != "auto" {
+		t.Errorf("preferred_locale default = %q, want auto", locale.Default)
 	}
 	if !strings.Contains(zone.Pattern, "auto") {
 		t.Errorf("timezone pattern must allow auto, got %q", zone.Pattern)
 	}
 	if !slices.Contains(zone.Examples, "Asia/Shanghai") {
 		t.Errorf("timezone must document IANA identifiers, got %v", zone.Examples)
+	}
+	if zone.Default != "auto" {
+		t.Errorf("timezone default = %q, want auto", zone.Default)
 	}
 
 	// The patch schema must accept both fields and forbid unknown ones, so an adapter cannot
@@ -341,6 +364,21 @@ func enrollmentTransitions() []contractTransitionInput {
 		out = append(out, contractTransitionInput{From: string(entry.From), To: string(entry.To), Trigger: entry.Trigger})
 	}
 	return out
+}
+
+// resolveSchemaRef follows one component $ref so tests can assert on the named schema.
+func resolveSchemaRef(t *testing.T, schemas map[string]bundleSchema, ref string) bundleSchema {
+	t.Helper()
+	const prefix = "#/components/schemas/"
+	if !strings.HasPrefix(ref, prefix) {
+		t.Fatalf("unsupported $ref %q", ref)
+	}
+	name := strings.TrimPrefix(ref, prefix)
+	resolved, ok := schemas[name]
+	if !ok {
+		t.Fatalf("unresolvable $ref %q", ref)
+	}
+	return resolved
 }
 
 func toStrings[T ~string](values []T) []string {
