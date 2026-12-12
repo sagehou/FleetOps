@@ -182,7 +182,7 @@ describe('NodesPage', () => {
     const { container } = renderWithProviders(<NodesPage />, { client })
     expect(await screen.findByRole('link', { name: 'edge-1' })).toBeInTheDocument()
 
-    const table = screen.getByRole('table', { name: 'Nodes' })
+    const table = screen.getByRole('table', { name: 'Node list' })
     expect(within(table).getByText('No Agent')).toBeInTheDocument()
     expect(container.querySelector('.badge-stack')).not.toBeNull()
   })

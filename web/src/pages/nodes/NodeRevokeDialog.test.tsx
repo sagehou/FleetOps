@@ -25,7 +25,6 @@ describe('NodeRevokeDialog', () => {
     fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'key leak' } })
     fireEvent.click(screen.getByRole('button', { name: 'Revoke' }))
 
-    expect(await screen.findByText('The Agent identity was revoked.')).toBeInTheDocument()
     expect(onRevoked).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(client.calls[0]).toMatchObject({

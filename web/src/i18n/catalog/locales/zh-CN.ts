@@ -188,7 +188,7 @@ export const messages = {
     count: {
       other: '共 {count, number} 个节点',
     },
-    listTitle: '节点',
+    listTitle: '节点列表',
     createAction: '创建节点',
     empty: '还没有添加节点。',
     emptyFiltered: '没有符合筛选条件的节点。',

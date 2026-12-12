@@ -191,7 +191,7 @@ export const messages = {
       one: '{count, number} node',
       other: '{count, number} nodes',
     },
-    listTitle: 'Nodes',
+    listTitle: 'Node list',
     createAction: 'Create node',
     empty: 'No nodes have been added yet.',
     emptyFiltered: 'No nodes match these filters.',

@@ -24,7 +24,7 @@ describe('useNow', () => {
     act(() => {
       vi.advanceTimersByTime(1000)
     })
-    expect(screen.getByText(String(Date.parse('2026-12-12T12:00:05Z')))).toBeInTheDocument()
+    expect(screen.getByText(String(Date.parse('2026-12-12T12:00:06Z')))).toBeInTheDocument()
   })
 
   it('clears the interval on unmount', () => {

@@ -40,7 +40,7 @@ describe('PolicyEditor', () => {
     expect(screen.getByRole('checkbox', { name: 'Basic' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Basic' })).toBeDisabled()
     fireEvent.click(screen.getByRole('checkbox', { name: 'CPU' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Disk' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Process' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save revision' }))
 
     expect(onSubmit).toHaveBeenCalledTimes(1)

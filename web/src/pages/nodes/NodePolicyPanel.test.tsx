@@ -14,7 +14,7 @@ import {
 import { renderWithProviders } from '../../test/render'
 import { NodePolicyPanel } from './NodePolicyPanel'
 
-const node = makeNode()
+const node = makeNode({ node_group_id: 'group-1' })
 const group = makeGroup()
 
 function policyRoutes(options: {
@@ -83,7 +83,9 @@ describe('NodePolicyPanel', () => {
     renderWithProviders(<NodePolicyPanel node={node} groups={[]} />, { client })
     expect(await screen.findByText('Effective policy')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Override for this node' }))
+    const override = screen.getAllByRole('button', { name: 'Override for this node' })[0]
+    if (override === undefined) throw new Error('override button missing')
+    fireEvent.click(override)
     expect(screen.getByRole('dialog', { name: 'Create node policy' })).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Edge override' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create policy' }))
@@ -135,7 +137,9 @@ describe('NodePolicyPanel', () => {
       await screen.findByText('No collection policy is defined for this node yet.'),
     ).toBeInTheDocument()
     expect(screen.getAllByText('Not set').length).toBeGreaterThanOrEqual(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Override for this node' }))
+    const override = screen.getAllByRole('button', { name: 'Override for this node' })[0]
+    if (override === undefined) throw new Error('override button missing')
+    fireEvent.click(override)
     expect(screen.getByRole('dialog', { name: 'Create node policy' })).toBeInTheDocument()
   })
 

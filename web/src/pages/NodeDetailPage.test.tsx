@@ -19,7 +19,7 @@ import {
 import { renderWithProviders } from '../test/render'
 import { NodeDetailPage } from './NodeDetailPage'
 
-function detailRoutes(node: Node = makeNode()) {
+function detailRoutes(node: Node = makeNode({ node_group_id: 'group-1' })) {
   return {
     GET: {
       '/nodes/node-1': () => node,
