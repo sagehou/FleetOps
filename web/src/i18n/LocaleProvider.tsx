@@ -47,13 +47,13 @@ export interface LocaleProviderProps {
   /** Saved account preference, or `null` when signed out. */
   readonly profileLocale?: string | null
   /** Browser languages; defaults to `navigator`. Tests pass a fixed list. */
-  readonly acceptedLanguages?: readonly string[]
+  readonly acceptedLanguages?: readonly string[] | undefined
   /** Device storage for the pre-login choice; `null` disables persistence. */
-  readonly storage?: LocaleStorage | null
+  readonly storage?: LocaleStorage | null | undefined
   /** IANA zone or `auto`; formatting only, never persisted here. */
-  readonly timeZone?: string
+  readonly timeZone?: string | undefined
   /** 12/24-hour override; formatting only. */
-  readonly timeFormat?: TimeFormatPreference
+  readonly timeFormat?: TimeFormatPreference | undefined
   /** Called after a language switch so the shell can persist the choice to the Profile. */
   readonly onPreferenceChange?: (preference: string) => void
   /** Receives translator diagnostics; defaults to the dev/test console reporter. */
