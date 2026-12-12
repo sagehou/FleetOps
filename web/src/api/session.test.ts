@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { createApiClient, type FetchLike } from './client'
+import { clearCsrfToken, getCsrfToken } from './csrf'
 import type { AuthSession, Profile } from './schema.gen.js'
 import { createHttpSessionGateway } from './session'
 
@@ -98,6 +99,8 @@ describe('createHttpSessionGateway', () => {
       expect(state.profile.roles).toEqual(['owner'])
       expect(state.profile.locale_settings.timezone).toBe('auto')
     }
+    expect(getCsrfToken()).toBe('csrf-token')
+    clearCsrfToken()
   })
 
   it('maps a 401 session response to the anonymous state', async () => {
@@ -107,6 +110,7 @@ describe('createHttpSessionGateway', () => {
     })
 
     await expect(gatewayWith(fetchImpl).load()).resolves.toEqual({ kind: 'anonymous' })
+    expect(getCsrfToken()).toBe('')
   })
 
   it('does not swallow a setup probe failure', async () => {

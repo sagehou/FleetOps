@@ -20,9 +20,19 @@ cryptographic key lifecycle. Normative sources remain Issue #1, `docs/ARCHITECTU
   owning user; the identity row reserves an mTLS certificate fingerprint for #30.
 - Re-running enrollment keeps the existing identity and key and does not consume another token.
 
-Not delivered here: stable signed-operation authorization, hybrid TLS policy and automatic key
-rotation. Those belong to #30. `RotateCredential` therefore returns `dependency_unavailable`
-rather than implementing a second identity scheme.
+Not delivered here: stable signed-operation authorization for mutating operations, hybrid TLS
+policy and automatic key rotation. Those belong to #30. `RotateCredential` therefore returns
+`dependency_unavailable` rather than implementing a second identity scheme.
+
+Issue #16 adds the first consumer of the enrolled key: the Agent signs its telemetry,
+inventory and configuration requests. The OpenAPI `agentSignature` scheme fixes the covered
+fields (method, path, body digest, timestamp and nonce) but not their header names. The
+current transport uses `X-FleetOps-Agent-Id`, `X-FleetOps-Agent-Timestamp`,
+`X-FleetOps-Agent-Nonce` and `X-FleetOps-Agent-Signature`; the Control Plane verifies the
+signature against the stored public key, requires an active identity and rejects a replayed
+nonce inside a five-minute window. This transport is deliberately narrow: it grants only the
+Agent's own node-scoped telemetry and configuration reads. #30 may rename the headers or
+replace the nonce window without changing enrollment or the key format.
 
 ## Token handling invariants
 
@@ -97,7 +107,9 @@ install-directory, TLS and clock checks. It does not read a token or create a ke
 
 The preflight checks Linux, amd64/arm64, hostname, systemd presence, the state directory mode,
 a maximum five-minute clock difference from the Control Plane's `Date`, and TLS verification.
-Clock skew is fatal because a bootstrap token can expire before the request arrives.
+Clock skew is fatal because a bootstrap token can expire before the request arrives. The
+clock check calls the public `/api/v1/health/live` probe, which the Control Plane mounts
+before setup; the probe never exposes storage paths or secrets.
 
 ## Failure recovery
 

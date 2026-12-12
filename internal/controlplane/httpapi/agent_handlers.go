@@ -71,7 +71,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request, actx a
 		IdempotencyKey: r.Header.Get(idempotencyKeyHeader),
 	})
 	if err != nil {
-		problem(w, r, err)
+		problem(w, r, serviceError(err))
 		return
 	}
 	if result.Replayed {

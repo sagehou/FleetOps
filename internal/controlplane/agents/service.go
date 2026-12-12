@@ -106,6 +106,9 @@ type Service struct {
 
 	replayMu sync.Mutex
 	replays  map[string]replayEntry
+
+	nonceMu sync.Mutex
+	nonces  map[string]time.Time
 }
 
 var _ app.AgentService = (*Service)(nil)
@@ -136,6 +139,7 @@ func New(config Config) (*Service, error) {
 		newID:   config.NewID,
 		random:  config.Random,
 		replays: make(map[string]replayEntry),
+		nonces:  make(map[string]time.Time),
 	}, nil
 }
 
@@ -392,6 +396,22 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.EnrollmentCo
 		node.UpdatedAt = now
 		if updateErr := repos.Nodes().UpdateNode(ctx, node); updateErr != nil {
 			return updateErr
+		}
+		eventID, eventErr := s.newID()
+		if eventErr != nil {
+			return eventErr
+		}
+		event := domain.Event{
+			ID:         eventID,
+			Type:       contract.EventTypeNodeEnrolled,
+			Severity:   contract.SeverityInfo,
+			OccurredAt: now,
+			NodeID:     &node.ID,
+			Source:     "controlplane.enrollment",
+			Payload:    map[string]any{"agent_id": agent.ID},
+		}
+		if _, recordErr := repos.Telemetry().RecordEvent(ctx, event, now); recordErr != nil {
+			return recordErr
 		}
 		if node.Status() == contract.NodeStatusPending {
 			if triggerErr := node.ApplyTrigger("enrollment_completed", now); triggerErr != nil {

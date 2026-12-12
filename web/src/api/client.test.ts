@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
 import { ApiError, createApiClient, type FetchLike } from './client'
+import { clearCsrfToken, setCsrfToken } from './csrf'
 
 function fakeResponse(status: number, body?: string): Response {
   return {
@@ -60,6 +61,23 @@ describe('createApiClient', () => {
       'Idempotency-Key': 'key-1',
     })
     expect(headersOf(init).Accept).toBeUndefined()
+  })
+
+  it('echoes the shared CSRF token on mutations but never on reads', async () => {
+    const fetchImpl = vi.fn<FetchLike>()
+    fetchImpl.mockResolvedValue(fakeResponse(201, JSON.stringify({ id: 'node-1' })))
+
+    setCsrfToken('csrf-1')
+    try {
+      const client = createApiClient({ fetchImpl })
+      await client.post('/nodes', { display_name: 'edge-1' })
+      await client.get('/nodes')
+
+      expect(headersOf(fetchImpl.mock.calls[0]?.[1])['X-CSRF-Token']).toBe('csrf-1')
+      expect(headersOf(fetchImpl.mock.calls[1]?.[1])['X-CSRF-Token']).toBeUndefined()
+    } finally {
+      clearCsrfToken()
+    }
   })
 
   it('supports PATCH and DELETE, including a bodyless 204', async () => {

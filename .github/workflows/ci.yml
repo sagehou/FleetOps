@@ -772,6 +772,32 @@ jobs:
       - name: Production build
         run: make web-build
 
+      - name: Install Go for the real Control Plane acceptance
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Build the product binaries for the real Control Plane
+        run: make go-build
+
+      - name: Real Control Plane Web acceptance
+        # Loads web/dist into jsdom and drives setup, MFA and node creation against the
+        # real fleetops-controlplane binary. No mocked API responses are used.
+        run: make web-test-real-cp
+
+      - name: Upload Web production bundle
+        # The Control Plane serves this directory via -web-dir. Keeping it as its own
+        # artifact makes the release bundle independent of the coverage report.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-dist
+          path: web/dist/
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
       - name: Coverage summary
         if: always()
         working-directory: web
@@ -797,9 +823,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-reports
-          path: |
-            web/coverage/
-            web/dist/
+          path: web/coverage/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -961,6 +985,16 @@ jobs:
           cache: true
           cache-dependency-path: go.mod
 
+      - name: Install Node.js for the Web bundle
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the production Web bundle the Control Plane serves
+        run: make web-install web-build
+
       - name: Build the binaries the topology starts
         run: make go-build
 
@@ -971,6 +1005,8 @@ jobs:
         env:
           # Artifacts go to the runner's temporary directory, never the checkout.
           FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+          # The vertical acceptance asks the Control Plane to serve the production bundle.
+          FLEETOPS_HARNESS_WEB_DIST: ${{ github.workspace }}/web/dist
         run: make integration
 
       - name: Summarize the harness result
@@ -983,6 +1019,27 @@ jobs:
             cat "$summary" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No harness report was produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload acceptance report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-report
+          path: ${{ runner.temp }}/harness-artifacts/acceptance/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Add the acceptance report to the job summary
+        if: always()
+        env:
+          FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+        run: |
+          report="${FLEETOPS_HARNESS_ARTIFACTS}/acceptance/report.md"
+          if [ -f "$report" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No acceptance report was produced." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload harness artifacts

@@ -211,19 +211,27 @@ func (s *Store) Active() Revision {
 // The hint is clamped to the same bounds a configured revision must satisfy, so a faulty
 // or hostile response cannot schedule a loop outside the documented range. A zero hint
 // clears the override and restores the accepted revision's cadence.
-func (s *Store) SetHeartbeatHint(hint time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+//
+// It reports whether the effective cadence changed. Every acknowledgement carries a hint,
+// and a caller must not wake every loop when the value is unchanged: a 15-second heartbeat
+// hint would otherwise reset a 60-second upload wait before it could ever elapse.
+func (s *Store) SetHeartbeatHint(hint time.Duration) bool {
+	clamped := hint
 	switch {
 	case hint <= 0:
-		s.heartbeatHint = 0
+		clamped = 0
 	case hint < MinHeartbeatInterval:
-		s.heartbeatHint = MinHeartbeatInterval
+		clamped = MinHeartbeatInterval
 	case hint > MaxHeartbeatInterval:
-		s.heartbeatHint = MaxHeartbeatInterval
-	default:
-		s.heartbeatHint = hint
+		clamped = MaxHeartbeatInterval
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.heartbeatHint == clamped {
+		return false
+	}
+	s.heartbeatHint = clamped
+	return true
 }
 
 // LastError reports why the most recent load or apply failed, or nil.

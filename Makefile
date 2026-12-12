@@ -336,6 +336,10 @@ web-test: ## Run Web unit tests with coverage
 web-test-e2e: ## Run the mocked-API end-to-end Web flows
 	cd $(WEB_DIR) && $(NPM) run test:e2e
 
+.PHONY: web-test-real-cp
+web-test-real-cp: ## Run the jsdom setup/login/node flow against a real Control Plane
+	cd $(WEB_DIR) && FLEETOPS_WEB_ACCEPTANCE=1 FLEETOPS_WEB_BINARIES=$(CURDIR)/bin $(NPM) run test:real-cp
+
 .PHONY: web-build
 web-build: ## Produce the Web production build into web/dist
 	cd $(WEB_DIR) && $(NPM) run build
