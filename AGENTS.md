@@ -76,3 +76,14 @@ A real VPS, production credential, physical ARM device, manual deployment or hum
 - No unrelated refactor or unapproved architecture expansion.
 - Security implications and operational limits are documented.
 - PR is independently reviewable.
+
+
+## Internationalization rules
+
+- Read Issue #57 before implementing or modifying user-facing text.
+- Web components must use the shared i18n provider/catalog. Do not hard-code user-visible strings or create local translation helpers.
+- Initial locales are zh-CN and en-US; en-US is the fallback. New locales are catalog-only additions wherever possible.
+- Locale resolution is explicit user preference > saved Profile preference > supported browser preference > en-US. Do not infer language from IP.
+- Keep locale separate from IANA timezone. Use Intl/ICU formatting for dates, numbers and plurals.
+- Keep API fields, JSON schema, enum/status/error codes, IDs, MCP identifiers and structured Agent logs language-neutral. Localize client-facing human-readable rendering only.
+- Every new UI string must have all required locale entries; GitHub Actions catalog validation is mandatory.
