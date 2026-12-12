@@ -19,6 +19,8 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/auth"
+	"github.com/sagehou/FleetOps/internal/harness/process"
+	"github.com/sagehou/FleetOps/internal/harness/topology"
 )
 
 // acceptanceBrowser drives the same JSON endpoints the Web wizard and console call.
@@ -346,4 +348,64 @@ func (r *acceptanceReport) write(path string) error {
 
 func markdownValue(value string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(value, "|", "\\|"), "\n", " ")
+}
+
+// componentTails returns the last lines of the supervised binaries' own output.
+//
+// The process supervisor captures stdout and stderr under the topology's scratch
+// directory. The test report otherwise only names the assertion that failed, which is not
+// enough to see why a background loop made no progress.
+func componentTails(topo *topology.Topology) string {
+	var builder strings.Builder
+	for _, component := range []struct {
+		name     string
+		instance func() process.Instance
+	}{
+		{name: "agent", instance: func() process.Instance {
+			if topo.Agent == nil {
+				return process.Instance{}
+			}
+			return topo.Agent.Instance()
+		}},
+		{name: "controlplane", instance: func() process.Instance {
+			if topo.ControlPlane == nil {
+				return process.Instance{}
+			}
+			return topo.ControlPlane.Instance()
+		}},
+	} {
+		instance := component.instance()
+		for label, path := range map[string]string{"stdout": instance.StdoutLog, "stderr": instance.StderrLog} {
+			if path == "" {
+				continue
+			}
+			tail := tailLines(path, 40)
+			if tail == "" {
+				continue
+			}
+			builder.WriteString("\n--- ")
+			builder.WriteString(component.name)
+			builder.WriteString(" ")
+			builder.WriteString(label)
+			builder.WriteString(" ---\n")
+			builder.WriteString(tail)
+		}
+	}
+	if builder.Len() > 12000 {
+		return builder.String()[:12000] + "\n... truncated"
+	}
+	return builder.String()
+}
+
+// tailLines reads the last max lines of a file.
+func tailLines(path string, max int) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(lines) > max {
+		lines = lines[len(lines)-max:]
+	}
+	return strings.Join(lines, "\n")
 }

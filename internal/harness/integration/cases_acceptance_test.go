@@ -38,8 +38,12 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	defer cancel()
 
 	report := newAcceptanceReport()
+	var topo *topology.Topology
 	fail := func(format string, args ...any) {
 		message := fmt.Sprintf(format, args...)
+		if topo != nil {
+			message += componentTails(topo)
+		}
 		report.Status = "failed"
 		report.Failure = message
 		c.Fail("%s", message)
@@ -74,7 +78,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 
 	// --- topology and Control Plane ------------------------------------------
 	topologyStart := time.Now()
-	topo := startTopology(ctx, t, topology.Options{BinariesDir: binaries})
+	topo = startTopology(ctx, t, topology.Options{BinariesDir: binaries})
 	gotifyTokenFile, err := topo.GotifyTokenFile()
 	if err != nil {
 		fail("prepare the Gotify token file: %v", err)
