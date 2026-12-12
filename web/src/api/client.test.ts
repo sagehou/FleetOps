@@ -10,7 +10,7 @@ function fakeResponse(status: number, body?: string): Response {
   } as unknown as Response
 }
 
-function firstCall(mock: Mock<FetchLike>): [string, RequestInit?] {
+function firstCall(mock: Mock<FetchLike>): [string, RequestInit | undefined] {
   const call = mock.mock.calls[0]
   if (call === undefined) throw new Error('fetch was not called')
   return call
