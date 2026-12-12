@@ -67,6 +67,8 @@ func run(args []string, stdout io.Writer) error {
 	lang := fs.String("lang", "auto", "language for human-readable output: auto, en-US or zh-CN")
 	versionFormat := fs.String("version-format", i18n.FormatJSON, "version report format: json or human")
 	dataDir := fs.String("data-dir", defaultDataDir, "directory holding the Agent's local SQLite state")
+	server := fs.String("server", "", "Control Plane origin for telemetry and configuration delivery (default: the URL stored by enroll)")
+	allowInsecureHTTP := fs.Bool("allow-insecure-http", false, "allow a loopback plain-HTTP Control Plane URL (integration harness only)")
 	check := fs.Bool("check", false, "open local state, print a health report as JSON and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -115,9 +117,11 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	runtime, err := agent.New(ctx, agent.Options{
-		DataDir: *dataDir,
-		Logger:  logger,
-		Host:    host,
+		DataDir:           *dataDir,
+		Logger:            logger,
+		Host:              host,
+		ServerURL:         *server,
+		AllowInsecureHTTP: *allowInsecureHTTP,
 	})
 	if err != nil {
 		return err

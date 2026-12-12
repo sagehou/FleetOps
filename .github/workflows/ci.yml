@@ -772,6 +772,16 @@ jobs:
       - name: Production build
         run: make web-build
 
+      - name: Upload Web production bundle
+        # The Control Plane serves this directory via -web-dir. Keeping it as its own
+        # artifact makes the release bundle independent of the coverage report.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-dist
+          path: web/dist/
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
       - name: Coverage summary
         if: always()
         working-directory: web
@@ -797,9 +807,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-reports
-          path: |
-            web/coverage/
-            web/dist/
+          path: web/coverage/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -983,6 +991,27 @@ jobs:
             cat "$summary" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No harness report was produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload acceptance report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-report
+          path: ${{ runner.temp }}/harness-artifacts/acceptance/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Add the acceptance report to the job summary
+        if: always()
+        env:
+          FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
+        run: |
+          report="${FLEETOPS_HARNESS_ARTIFACTS}/acceptance/report.md"
+          if [ -f "$report" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No acceptance report was produced." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload harness artifacts

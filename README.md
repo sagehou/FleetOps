@@ -148,6 +148,47 @@ make clean                 # remove bin/, dist/, web/dist/ and web/coverage/
 
 Local runs are a convenience only. **Acceptance of any Issue requires the GitHub Actions run**, linked in the pull request. See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch, commit and pull request protocol, and [docs/CI-REQUIRED-CHECKS.md](docs/CI-REQUIRED-CHECKS.md) for the required checks and the repository ruleset they must be pinned to.
 
+## Run a local instance
+
+Build the binaries and the Web bundle, then start the Control Plane:
+
+```sh
+make go-build web-install web-build
+./bin/fleetops-controlplane -data-dir ./data -web-dir ./web/dist
+```
+
+Open `http://127.0.0.1:8080/setup`, create the first owner with the one-time token in
+`./data/bootstrap/setup-token`, and create a node plus an enrollment token in the console.
+The token is shown once.
+
+Enroll an Agent from the same host:
+
+```sh
+umask 077
+printf '%s\n' '<bootstrap-token>' > ./bootstrap-token
+./bin/fleetops-agent enroll --server http://127.0.0.1:8080 \
+  --token-file ./bootstrap-token --data-dir ./agent-data
+./bin/fleetops-agent -data-dir ./agent-data -server http://127.0.0.1:8080 \
+  -allow-insecure-http
+```
+
+`-allow-insecure-http` is only for a loopback test endpoint; a production Agent uses HTTPS.
+
+Read the node with the CLI after providing a credential:
+
+```sh
+./bin/fleetopsctl --server http://127.0.0.1:8080 node get <node-id>
+```
+
+`fleetopsctl login` currently verifies and stores a bearer token, but the Control Plane
+issues browser session cookies rather than CLI tokens. A CLI token exchange is still owned
+by #8/#13; until it lands, use the Web console or the REST API for reads. The limitation is
+also recorded in the acceptance report.
+
+The `web` job publishes the production bundle as the `web-dist` artifact
+(`web/dist/`, same retention as the other artifacts), so a release package can ship the
+static files without rebuilding them.
+
 Nothing in this repository may require a real VPS, physical ARM hardware, production credentials, manual deployment or an environment maintained by hand in order to merge.
 
 ## Languages

@@ -784,3 +784,30 @@ func boolToInt(value bool) int {
 	}
 	return 0
 }
+
+// RecordEvent stores one Control Plane-generated event outside an Agent batch.
+//
+// It is the producer path for events that describe server state rather than an Agent
+// report, such as node.enrolled. A duplicate event id is reported as not inserted, so the
+// caller can treat a retry as idempotent without rewriting history.
+func (t *telemetryRepo) RecordEvent(ctx context.Context, event domain.Event, receivedAt domain.Timestamp) (bool, error) {
+	if err := event.Validate(); err != nil {
+		return false, fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
+	}
+	if receivedAt.IsZero() {
+		return false, fmt.Errorf("%w: received_at is required", persistence.ErrInvalidRecord)
+	}
+	var inserted bool
+	err := t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		stored, err := insertEvent(ctx, tx, event, receivedAt, "")
+		if err != nil {
+			return err
+		}
+		inserted = stored
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return inserted, nil
+}

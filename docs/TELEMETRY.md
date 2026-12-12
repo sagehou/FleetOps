@@ -22,20 +22,22 @@ Delivered:
   repository and its liveness tables.
 - `HeartbeatService` in `internal/app` — the application surface adapters call.
 
-Both binaries enable what exists. `fleetops-agent` always builds the procfs collector and
-passes it as the runtime host, so metric and inventory collection have a real source; an
-authenticated transport is still required before the telemetry manager starts, so the Agent
-logs `telemetry disabled` until #9/#30 inject one. `fleetops-controlplane` opens its SQLite
-store, migrates it, constructs the telemetry service and runs `Sweeper` at
-`--liveness-interval` (default one minute); `Sweeper` owns exactly one goroutine and the
-process stops it before closing the store.
+Both binaries enable what exists. `fleetops-agent` builds the procfs collector, and after
+`fleetops-agent enroll` it constructs the signed telemetry and configuration transport from
+the local identity and 0600 key file. It signs every request with ML-DSA-65 and starts the
+telemetry manager; an Agent that has not enrolled stays local and logs `telemetry disabled`.
+`fleetops-controlplane` opens its SQLite store, migrates it, mounts the frozen Agent routes,
+constructs the telemetry service and runs `Sweeper` at `--liveness-interval` (default one
+minute). When a Gotify endpoint is configured it also runs the notification pass at
+`--notification-interval`; `Sweeper` owns exactly one goroutine and the process stops it
+before closing the store.
 
 Deliberately **not** delivered:
 
 | Concern | Owner |
 |---|---|
-| Agent authentication and signed requests used by the client | #9, #30 |
-| Mounting the frozen HTTP routes and their authentication adapter | #9 (the transport client and the application service are tested here) |
+| Full key rotation, attestation and hybrid mTLS | #30 (the transport uses the identity #9 enrolled; the nonce window is in-process, not a shared revocation store) |
+| Metrics read endpoint | #3/#32 (the contract has no node-metrics read route yet) |
 | Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
 | Adaptive sampling tiers, aggregation and Median/MAD detection | #32 |
 | Long-term retention and pruning of metric history | #28 |
@@ -168,10 +170,11 @@ method existed for it. It is additive and does not redefine any enum or DTO; the
 the generated `HeartbeatRequest`/`HeartbeatResponse` to the domain types added here. The
 internal connectivity states are intentionally not wire enums.
 
-The acknowledgement's `config_revision` describes revision state the Control Plane holds. No
-Agent configuration revision is stored yet (policy distribution is #11), so the service
-returns `0` instead of echoing the Agent's claimed `config_revision`; echoing it would turn a
-client input into a server-held fact.
+The acknowledgement's `config_revision` describes revision state the Control Plane holds.
+The Control Plane passes the policy service as the revision source, so a policy edit changes
+the token and the heartbeat response sets `config_changed`. Without a policy service the
+service returns `0` instead of echoing the Agent's claimed `config_revision`; echoing it
+would turn a client input into a server-held fact.
 
 `PlatformInfo.virtualization` is an additive contract field (optional, unbounded value set).
 The Agent fills it from the procfs hypervisor detection: the CPU `hypervisor` flag plus the

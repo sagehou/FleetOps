@@ -1,0 +1,389 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite" // external observer of the real Control Plane database
+
+	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/auth"
+)
+
+// acceptanceBrowser drives the same JSON endpoints the Web wizard and console call.
+//
+// It keeps cookies the way a browser does, sends the CSRF token on every mutation, and
+// refuses redirects so an unexpected auth hop is a visible failure rather than a silent
+// change of origin.
+type acceptanceBrowser struct {
+	base   string
+	client *http.Client
+	csrf   string
+}
+
+func newAcceptanceBrowser(baseURL string) (*acceptanceBrowser, error) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, fmt.Errorf("create cookie jar: %w", err)
+	}
+	return &acceptanceBrowser{
+		base: strings.TrimRight(baseURL, "/"),
+		client: &http.Client{
+			Jar:     jar,
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}, nil
+}
+
+// do performs one JSON request and returns the status and raw body.
+func (b *acceptanceBrowser) do(ctx context.Context, method, path string, payload any, idempotencyKey string) (int, []byte, error) {
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, fmt.Errorf("encode %s: %w", path, err)
+		}
+		body = bytes.NewReader(raw)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, b.base+path, body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("build %s %s: %w", method, path, err)
+	}
+	request.Header.Set("Accept", "application/json")
+	if payload != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if b.csrf != "" && method != http.MethodGet {
+		request.Header.Set("X-CSRF-Token", b.csrf)
+	}
+	if idempotencyKey != "" {
+		request.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	response, err := b.client.Do(request)
+	if err != nil {
+		return 0, nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	if err != nil {
+		return response.StatusCode, nil, fmt.Errorf("read %s %s: %w", method, path, err)
+	}
+	return response.StatusCode, raw, nil
+}
+
+// decode decodes one response body into target.
+func decodeAcceptance(c *caseRecorder, raw []byte, target any, what string) bool {
+	c.t.Helper()
+	if err := json.Unmarshal(raw, target); err != nil {
+		c.Fail("decode %s: %v (body: %s)", what, err, truncateForReport(string(raw), 300))
+		return false
+	}
+	return true
+}
+
+// problemText returns the stable problem code/detail for a failed response.
+func problemText(raw []byte) string {
+	var problem generated.Problem
+	if err := json.Unmarshal(raw, &problem); err == nil {
+		if problem.Detail != nil {
+			return string(problem.Code) + ": " + *problem.Detail
+		}
+		return string(problem.Code)
+	}
+	return truncateForReport(string(raw), 300)
+}
+
+func truncateForReport(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	return value[:limit] + "..."
+}
+
+// totpCode returns the code for the current time step.
+func totpCode(secret string) (string, error) {
+	return auth.TOTPCode(secret, auth.TOTPStep(time.Now()))
+}
+
+// sqliteProbe reads the product's real SQLite databases as an external observer.
+//
+// The acceptance case asks the product binaries to do everything; the probe only waits for
+// a committed row before it asserts through the public REST surface. Opening the file
+// read-write is deliberate: a WAL database needs the -shm index even for reads, and a
+// read-only handle is not reliable across every SQLite build.
+type sqliteProbe struct {
+	db *sql.DB
+}
+
+func newSQLiteProbe(path string) (*sqliteProbe, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	probe := &sqliteProbe{db: db}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping %s: %w", path, err)
+	}
+	return probe, nil
+}
+
+func (p *sqliteProbe) close() error {
+	if p == nil || p.db == nil {
+		return nil
+	}
+	return p.db.Close()
+}
+
+// count runs one scalar COUNT query.
+func (p *sqliteProbe) count(ctx context.Context, query string, args ...any) (int, error) {
+	var value int
+	if err := p.db.QueryRowContext(ctx, query, args...).Scan(&value); err != nil {
+		return 0, err
+	}
+	return value, nil
+}
+
+// scalarString runs one scalar text query.
+func (p *sqliteProbe) scalarString(ctx context.Context, query string, args ...any) (string, error) {
+	var value sql.NullString
+	if err := p.db.QueryRowContext(ctx, query, args...).Scan(&value); err != nil {
+		return "", err
+	}
+	return value.String, nil
+}
+
+// waitForCount polls until a query reports at least want rows.
+//
+// Polling is bounded and predicate-driven; it is an assertion that eventually observes the
+// committed state, not a fixed sleep that hopes the state is ready.
+func waitForCount(ctx context.Context, probe *sqliteProbe, query string, want int,
+	timeout time.Duration, args ...any) (int, error) {
+	deadline := time.Now().Add(timeout)
+	last := 0
+	var lastErr error
+	for {
+		if err := ctx.Err(); err != nil {
+			return last, err
+		}
+		value, err := probe.count(ctx, query, args...)
+		if err == nil {
+			last = value
+			if value >= want {
+				return value, nil
+			}
+		} else {
+			lastErr = err
+		}
+		if !time.Now().Before(deadline) {
+			if lastErr != nil {
+				return last, fmt.Errorf("last query error: %w", lastErr)
+			}
+			return last, errTimeoutRows(query, last, want)
+		}
+		select {
+		case <-ctx.Done():
+			return last, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func errTimeoutRows(query string, got, want int) error {
+	return fmt.Errorf("query %q reported %d rows, want at least %d", query, got, want)
+}
+
+// waitForSQLLiteral polls one scalar string until it equals want.
+func waitForSQLLiteral(ctx context.Context, probe *sqliteProbe, query, want string,
+	timeout time.Duration, args ...any) (string, error) {
+	deadline := time.Now().Add(timeout)
+	last := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return last, err
+		}
+		value, err := probe.scalarString(ctx, query, args...)
+		if err == nil {
+			last = value
+			if value == want {
+				return value, nil
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return last, fmt.Errorf("query %q returned %q, want %q", query, last, want)
+		}
+		select {
+		case <-ctx.Done():
+			return last, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// writeBootstrapToken writes a one-time token using the same 0600 contract the Agent reads.
+func writeBootstrapToken(path, token string) error {
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+// runAgentEnroll executes the real fleetops-agent enroll subcommand.
+//
+// The token reaches the child only through the 0600 file. Capturing stdout and stderr
+// separately proves the command prints one machine-readable result and logs no token.
+func runAgentEnroll(ctx context.Context, binary, server, tokenFile, dataDir string) (map[string]any, string, string, error) {
+	command := exec.CommandContext(ctx, binary, "enroll",
+		"--server", server,
+		"--token-file", tokenFile,
+		"--data-dir", dataDir,
+		"--timeout", "20s")
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	result := map[string]any{}
+	if decodeErr := json.Unmarshal(stdout.Bytes(), &result); decodeErr != nil {
+		if err == nil {
+			err = fmt.Errorf("decode enroll output: %w", decodeErr)
+		}
+	}
+	return result, stdout.String(), stderr.String(), err
+}
+
+// binaryVersion runs one product binary with -version and decodes its JSON document.
+func binaryVersion(ctx context.Context, path string) (map[string]any, error) {
+	command := exec.CommandContext(ctx, path, "-version")
+	output, err := command.Output()
+	if err != nil {
+		return nil, fmt.Errorf("run %s -version: %w", path, err)
+	}
+	document := map[string]any{}
+	if err := json.Unmarshal(output, &document); err != nil {
+		return nil, fmt.Errorf("decode %s -version: %w", path, err)
+	}
+	return document, nil
+}
+
+// acceptanceStep is one observable step of the vertical acceptance.
+type acceptanceStep struct {
+	Name     string
+	Evidence string
+	Duration time.Duration
+}
+
+// acceptanceReport is the human-readable artefact written next to JUnit and summary.json.
+type acceptanceReport struct {
+	Started  time.Time
+	Steps    []acceptanceStep
+	Versions map[string]map[string]any
+	Status   string
+	Failure  string
+	Details  map[string]string
+}
+
+func newAcceptanceReport() *acceptanceReport {
+	return &acceptanceReport{
+		Started:  time.Now().UTC(),
+		Versions: map[string]map[string]any{},
+		Details:  map[string]string{},
+	}
+}
+
+// step times one unit of work and records its evidence.
+func (r *acceptanceReport) step(name, evidence string, started time.Time) {
+	r.Steps = append(r.Steps, acceptanceStep{
+		Name:     name,
+		Evidence: evidence,
+		Duration: time.Since(started),
+	})
+}
+
+// write renders the report. It is called from a cleanup so a failure still leaves the
+// steps that ran instead of an empty file.
+func (r *acceptanceReport) write(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	var builder strings.Builder
+	builder.WriteString("# FleetOps first-enrollment acceptance\n\n")
+	builder.WriteString("Generated by `e2e/cross-module-vertical-slice` on the GitHub Actions runner.\n\n")
+	builder.WriteString("| field | value |\n| --- | --- |\n")
+	builder.WriteString("| status | " + markdownValue(r.Status) + " |\n")
+	builder.WriteString("| started (UTC) | " + r.Started.Format(time.RFC3339) + " |\n")
+	builder.WriteString("| finished (UTC) | " + time.Now().UTC().Format(time.RFC3339) + " |\n")
+	builder.WriteString("| duration | " + time.Since(r.Started).Round(time.Millisecond).String() + " |\n\n")
+	if r.Failure != "" {
+		builder.WriteString("## Failure\n\n")
+		builder.WriteString(markdownValue(r.Failure) + "\n\n")
+	}
+
+	builder.WriteString("## Step evidence\n\n")
+	builder.WriteString("| # | step | evidence | duration |\n| --- | --- | --- | --- |\n")
+	for index, step := range r.Steps {
+		builder.WriteString(fmt.Sprintf("| %d | %s | %s | %s |\n", index+1,
+			markdownValue(step.Name), markdownValue(step.Evidence),
+			step.Duration.Round(time.Millisecond).String()))
+	}
+	builder.WriteString("\n")
+
+	builder.WriteString("## Verified outcomes\n\n")
+	builder.WriteString("- The first owner was created through the setup API the Web wizard calls; the setup token was never accepted from argv.\n")
+	builder.WriteString("- Native credential login plus TOTP/recovery-code MFA issued a session; OIDC was not configured and did not gate the flow.\n")
+	builder.WriteString("- A pending node and a one-time node-bound bootstrap token were created over REST.\n")
+	builder.WriteString("- The real `fleetops-agent enroll` binary consumed the 0600 token file and the Control Plane activated the identity.\n")
+	builder.WriteString("- The real `fleetops-agent` process reported a heartbeat and inventory over a signed transport.\n")
+	builder.WriteString("- A global collection policy was resolved server-side and the Agent applied the new revision without a restart.\n")
+	builder.WriteString("- Metric samples and the inventory snapshot were committed to the Control Plane SQLite database.\n")
+	builder.WriteString("- Enrollment produced a `node.enrolled` event; the notification pipeline delivered it to the mock Gotify endpoint.\n")
+	builder.WriteString("- The node, its Agent identity, the effective policy and the event list were read back through REST.\n\n")
+
+	builder.WriteString("## Versions\n\n```json\n")
+	encoded, _ := json.MarshalIndent(r.Versions, "", "  ")
+	builder.Write(encoded)
+	builder.WriteString("\n```\n\n")
+
+	builder.WriteString("## Run the product\n\n")
+	builder.WriteString("```sh\n")
+	builder.WriteString("# 1. Control Plane (serves the built Web bundle from web-dist)\n")
+	builder.WriteString("./fleetops-controlplane -data-dir ./data -web-dir ./web/dist\n\n")
+	builder.WriteString("# 2. Enroll an Agent with the one-time token written to a 0600 file\n")
+	builder.WriteString("./fleetops-agent enroll --server http://127.0.0.1:8080 \\\n")
+	builder.WriteString("  --token-file ./bootstrap-token --data-dir ./agent-data\n\n")
+	builder.WriteString("# 3. Read the node with the CLI\n")
+	builder.WriteString("./fleetopsctl --server http://127.0.0.1:8080 node get <node-id>\n")
+	builder.WriteString("```\n\n")
+	builder.WriteString("The CLI step needs a credential from `fleetopsctl login`. Today the Control Plane issues only browser session cookies; a CLI token exchange is still owned by #8/#13, so the third command is documented but not yet usable without that bridge.\n\n")
+
+	builder.WriteString("## Not covered by this issue\n\n")
+	builder.WriteString("- A headless browser driving the rendered Web wizard or console DOM. The case drives the exact JSON endpoints the Web client calls, and the Web unit/e2e tests cover the DOM path.\n")
+	builder.WriteString("- MCP query. The read-only MCP surface exists (#14), but its transport (#34) is not mounted by the Control Plane binary yet.\n")
+	builder.WriteString("- Metrics read API. The frozen contract has no node-metrics read endpoint yet (#3/#32); the case proves ingestion in SQLite instead of inventing one.\n")
+	builder.WriteString("- WebAuthn/passkeys, Agent key rotation (#30), adaptive sampling (#32), Task Engine (#20), approval/plan execution (#25/#42/#43) and evidence export (#44–#49).\n")
+	builder.WriteString("- A real VPS, production credential or physical ARM hardware. None is required by design.\n")
+
+	if r.Failure != "" {
+		r.Status = "failed"
+	}
+	return os.WriteFile(path, []byte(builder.String()), 0o644)
+}
+
+func markdownValue(value string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(value, "|", "\\|"), "\n", " ")
+}

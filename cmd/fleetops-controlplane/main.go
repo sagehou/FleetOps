@@ -26,6 +26,8 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
+	"github.com/sagehou/FleetOps/internal/controlplane/notify"
+	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
@@ -61,6 +63,11 @@ func run(args []string, stdout io.Writer) error {
 	sessionIdle := fs.Duration("session-idle", 0, "global idle session lifetime (default 30m)")
 	sessionAbsolute := fs.Duration("session-absolute", 0, "global absolute session lifetime (default 12h)")
 	livenessInterval := fs.Duration("liveness-interval", time.Minute, "cadence of the missing-heartbeat sweep")
+	heartbeatHint := fs.Duration("heartbeat-hint", 5*time.Minute, "heartbeat cadence returned to every Agent (15s-1h)")
+	gotifyURL := fs.String("gotify-url", "", "optional Gotify base URL for event notifications")
+	gotifyTokenFile := fs.String("gotify-token-file", "", "file holding the Gotify application token (mode 0600)")
+	allowInsecureGotify := fs.Bool("allow-insecure-gotify", false, "allow a loopback plain-HTTP Gotify URL (integration harness only)")
+	notificationInterval := fs.Duration("notification-interval", 30*time.Second, "cadence of the notification delivery pass")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -109,6 +116,12 @@ func run(args []string, stdout io.Writer) error {
 	if *livenessInterval <= 0 {
 		return fmt.Errorf("liveness interval must be positive, got %s", *livenessInterval)
 	}
+	if *heartbeatHint < 15*time.Second || *heartbeatHint > time.Hour {
+		return fmt.Errorf("heartbeat hint is outside [15s, 1h]: %s", *heartbeatHint)
+	}
+	if *notificationInterval <= 0 {
+		return fmt.Errorf("notification interval must be positive, got %s", *notificationInterval)
+	}
 	if *dataDir == "" {
 		return errors.New("data directory is required")
 	}
@@ -142,9 +155,27 @@ func run(args []string, stdout io.Writer) error {
 		slog.String("schema_to", fmt.Sprintf("%d", migration.To)),
 		slog.Duration("liveness_interval", *livenessInterval))
 
+	// Policy resolution runs before telemetry construction because heartbeat acknowledgements
+	// carry the current configuration revision. The Agent uses that token to fetch an updated
+	// policy immediately instead of waiting for the periodic sync.
+	policyService, err := policy.New(policy.Config{
+		Repository: store.Policies(),
+		Nodes:      store.Nodes(),
+		Groups:     store.NodeGroups(),
+		Agents:     store.Agents(),
+		Logger:     logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build collection policy service: %w", err)
+	}
+
 	// The missing-heartbeat sweep owns one goroutine. It is stopped before the store closes: the
 	// deferred Stop below runs first because the close was deferred earlier.
-	heartbeats, err := telemetry.New(telemetry.Config{Repository: store.Telemetry()})
+	heartbeats, err := telemetry.New(telemetry.Config{
+		Repository:           store.Telemetry(),
+		HeartbeatHintSeconds: domain.Seconds(*heartbeatHint / time.Second),
+		ConfigRevisions:      policyService,
+	})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)
 	}
@@ -195,13 +226,47 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
+	var notificationService *notify.Service
+	if *gotifyURL != "" {
+		if *gotifyTokenFile == "" {
+			return errors.New("gotify token file is required when gotify is configured")
+		}
+		sender, senderErr := notify.NewGotifySender(notify.GotifyConfig{
+			BaseURL:           *gotifyURL,
+			TokenFile:         *gotifyTokenFile,
+			AllowInsecureHTTP: *allowInsecureGotify,
+		})
+		if senderErr != nil {
+			return fmt.Errorf("build Gotify sender: %w", senderErr)
+		}
+		notificationService, err = notify.New(notify.Config{
+			Repository: store.Notifications(),
+			Sender:     sender,
+		})
+		if err != nil {
+			return fmt.Errorf("build notification service: %w", err)
+		}
+		go runNotificationLoop(ctx, notificationService, *notificationInterval, logger)
+		logger.Info("notification delivery enabled", slog.Duration("interval", *notificationInterval))
+	} else {
+		logger.Info("notification delivery disabled: no Gotify URL configured")
+	}
+
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
 		PublicOrigin:  *publicOrigin,
 		SecureCookies: *secureCookies,
 		WebDir:        *webDir,
-		Logger:        logger,
-		Nodes:         nodeService,
-		Agents:        agentService,
+		// The frozen telemetry contract bounds one report at 1 MiB. A smaller generic
+		// body cap would reject a valid metric batch before the service sees it.
+		MaxBodyBytes: 1 << 20,
+		Logger:       logger,
+		Nodes:        nodeService,
+		Agents:       agentService,
+		AgentAuth:    agentService,
+		Telemetry:    heartbeats,
+		Heartbeat:    heartbeats,
+		Policies:     policyService,
+		AgentConfig:  policyService,
 	})
 	if err != nil {
 		return fmt.Errorf("build HTTP adapter: %w", err)
@@ -233,4 +298,32 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
 	return nil
+}
+
+// runNotificationLoop delivers queued event notifications until the process stops.
+//
+// A delivery failure is recorded on the queue row by the service and is deliberately not
+// fatal: a notifier outage must not stop the Control Plane from accepting Agent reports.
+func runNotificationLoop(ctx context.Context, service *notify.Service, interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			result, err := service.Process(ctx, now.UTC())
+			if err != nil {
+				logger.Warn("notification pass failed", slog.String("error", err.Error()))
+				continue
+			}
+			if result.Observed > 0 || result.Queued > 0 || result.Delivered > 0 {
+				logger.Info("notification pass",
+					slog.Int("scanned", result.Scanned),
+					slog.Int("observed", result.Observed),
+					slog.Int("queued", result.Queued),
+					slog.Int("delivered", result.Delivered))
+			}
+		}
+	}
 }

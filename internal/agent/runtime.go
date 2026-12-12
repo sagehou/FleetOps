@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/identity"
 )
 
 // DefaultShutdownTimeout bounds how long shutdown waits for loops and a flush.
@@ -53,6 +55,14 @@ type Options struct {
 	// keeps the documented defaults. It is separate from Uploader so a test can exercise
 	// policy sync without enabling telemetry delivery.
 	Fetcher config.Fetcher
+	// ServerURL is the Control Plane origin. When empty, the URL stored by `enroll` is used.
+	// It exists so a service unit can point an already-enrolled Agent at a renamed endpoint
+	// without rewriting local state.
+	ServerURL string
+	// AllowInsecureHTTP permits the loopback plain-HTTP transport used by the integration
+	// harness. Production Agents stay on HTTPS; the client still refuses a non-loopback
+	// plain-HTTP URL.
+	AllowInsecureHTTP bool
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// ShutdownTimeout bounds the ordered shutdown. Zero uses DefaultShutdownTimeout.
@@ -101,6 +111,12 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	db, err := state.Open(ctx, options.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("open agent local state: %w", err)
+	}
+
+	options, err = withStoredTransport(ctx, options, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 
 	tracker := health.NewTracker(buildinfo.Current().Version, options.Now())
@@ -310,6 +326,58 @@ func (r *Runtime) ApplyRevision(ctx context.Context, revision config.Revision, n
 	r.health.SetConfig(contract.HealthStateOk, "revision="+strconv.FormatInt(active.Revision, 10))
 	r.runner.NotifyConfigChanged()
 	return nil
+}
+
+// withStoredTransport builds the signed telemetry and configuration transport from the
+// identity and key that `fleetops-agent enroll` stored locally.
+//
+// A missing identity is normal before enrollment: the Agent still starts, reports local
+// health and keeps the documented defaults. An enrolled identity without a usable key or
+// server URL is a broken install, so it fails at startup instead of silently running with
+// telemetry disabled while an operator believes the Agent is reporting.
+func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Options, error) {
+	if options.Uploader != nil && options.Fetcher != nil {
+		return options, nil
+	}
+	stored, err := state.NewIdentityStore(db).Load(ctx)
+	if err != nil {
+		if errors.Is(err, state.ErrNoIdentity) {
+			return options, nil
+		}
+		return options, fmt.Errorf("load agent identity for transport: %w", err)
+	}
+	server := strings.TrimSpace(options.ServerURL)
+	if server == "" {
+		server = strings.TrimSpace(stored.ServerURL)
+	}
+	if server == "" {
+		// A test or an embedding caller may inject one transport without a server URL. A
+		// fully synthetic enrolled identity is not proof that a real install is broken, so
+		// only the no-transport case fails closed.
+		if options.Uploader == nil && options.Fetcher == nil {
+			return options, errors.New("agent is enrolled but no control plane URL is configured; pass -server")
+		}
+		return options, nil
+	}
+	key, err := identity.NewFileStore(options.DataDir).Load()
+	if err != nil {
+		return options, fmt.Errorf("load agent identity key for transport: %w", err)
+	}
+	client, err := telemetry.NewHTTPClient(telemetry.HTTPConfig{
+		BaseURL:           server,
+		Signer:            telemetry.KeySigner{AgentID: stored.AgentIdentityID, Key: key, Now: options.Now},
+		AllowInsecureHTTP: options.AllowInsecureHTTP,
+	})
+	if err != nil {
+		return options, fmt.Errorf("build agent telemetry transport: %w", err)
+	}
+	if options.Uploader == nil {
+		options.Uploader = client
+	}
+	if options.Fetcher == nil {
+		options.Fetcher = client
+	}
+	return options, nil
 }
 
 // newTelemetryManager enables telemetry only when both a transport and an enrolled

@@ -49,10 +49,10 @@ internal/harness/
 | Field | Status | What it is |
 |---|---|---|
 | `OIDC`, `Gotify`, `Healthchecks`, `MCP` | present | loopback mock services on ephemeral ports |
-| `ControlPlaneDB`, `AgentDB` | **pending #4** | the topology starts with two *separate* datastore files, but they are the `store` test double (see below), not a real driver. The product's own Control Plane persistence (#4) does not exist yet |
+| `ControlPlaneDB`, `AgentDB` | test double | the topology still opens two separate `store` handles for fault-injection cases. The vertical acceptance observes the **product's** real SQLite files under the supervised components' data directories instead |
 | `Disk` | present | a simulated filesystem with reservable capacity |
-| `ControlPlane`, `Agent` | present | supervised real binaries, when `StartBinaries` is set |
-| Web console | **pending #6** | the topology has no Web component yet: #6 owns the shell and nothing in the harness serves or drives it |
+| `ControlPlane`, `Agent` | present | supervised real binaries, started together with `StartBinaries` or staged with `StartControlPlane`/`StartAgent` |
+| Web console | product built, not DOM-driven | the binary serves `web/dist` via `-web-dir`; the acceptance drives the same JSON endpoints the Web wizard and console call |
 
 Everything lives under one temporary root that is removed on `Close`. Nothing
 writes into the repository and nothing binds a fixed port, so parallel Agents
@@ -78,6 +78,50 @@ The Agent side is different: #5 landed a genuine local SQLite database and a
 `fleetops-agent -check` diagnostic, so `topology/agent-restart-preserves-local-state`
 restarts the supervised binary and then asks the product to reopen the same state
 directory and report its health. That is real evidence, not a double.
+
+## First-enrollment vertical acceptance (Issue #16)
+
+`e2e/cross-module-vertical-slice` is the executable form of the Issue #16 acceptance. It
+uses the real `fleetops-controlplane`, `fleetops-agent` and `fleetopsctl` binaries, two real
+SQLite databases, the mock Gotify endpoint and a temporary data root:
+
+1. Start the Control Plane on a reserved loopback port with an empty data directory.
+2. Read the one-time setup token from the data volume and drive the same setup endpoints the
+   Web wizard calls: `setup/status`, `setup/begin`, TOTP setup and `setup/complete`.
+3. Log in with native credentials, complete the mandatory MFA challenge, and keep the
+   session cookie and CSRF token like a browser.
+4. Create a pending node, issue a node-bound one-time bootstrap token, and create a global
+   collection policy.
+5. Run the real `fleetops-agent enroll` subcommand with the token in a 0600 file. The
+   private ML-DSA-65 key never leaves the Agent data directory.
+6. Start the real Agent. It signs heartbeat, metric, inventory and configuration requests
+   with the enrolled key.
+7. Assert the committed result: heartbeat, metric samples, inventory snapshot,
+   `node.enrolled` event, the Agent's accepted configuration revision, the Gotify delivery,
+   and the node/Agent/effective-policy/event REST readbacks.
+
+The case writes `acceptance/report.md` (human-readable steps, durations, binary versions and
+the runnable commands) and `acceptance/report.json` next to the harness JUnit and summary.
+GitHub Actions uploads them as the `acceptance-report` artifact and appends the Markdown to
+the job summary. The `integration-harness` artifact still contains the same files, so a
+failed run is diagnosable even if the dedicated upload step is skipped.
+
+There is deliberately no fixed sleep in the case. Every asynchronous effect is a bounded
+poll for a predicate: a committed row, a mock delivery or an HTTP response. A timeout names
+the predicate that never became true.
+
+### Known gaps the acceptance records instead of hiding
+
+| Gap | Owner | Evidence in the report |
+|---|---|---|
+| Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |
+| MCP query over the product binary | #34 | the read-only MCP service (#14) exists, but its transport is not mounted by the Control Plane entrypoint |
+| Headless browser drive of the Web DOM | #6/#16 follow-up | the JSON workflow is proven; the Web client's DOM path is covered by the Web unit/e2e tests |
+| WebAuthn/passkeys | #8 follow-up | TOTP and recovery codes are the shipped second factors |
+| Agent key rotation, hybrid mTLS | #30 | enrollment signs requests with the enrolled key; rotation returns `dependency_unavailable` |
+
+The acceptance report also states these gaps so a green run cannot be read as "the whole
+product is finished".
 
 ## Adding a case
 
@@ -173,6 +217,8 @@ Every run uploads `integration-harness` with:
 | `summary.json` | machine-readable result, durations, details and redaction count |
 | `report.md` | a table of cases plus a failure section, mirrored to the job summary |
 | `threat-model.json` | the registry and coverage |
+| `acceptance/report.md` | the Issue #16 vertical acceptance, with steps, durations and versions |
+| `acceptance/report.json` | the machine-readable companion of the acceptance report |
 | `logs/*.log` | redacted component logs |
 
 Artifacts are uploaded with `if: always()`, so a failing run still has the diagnosis.
@@ -182,16 +228,17 @@ registered secret and fails if one is found.
 
 ## What this Issue deliberately does not do
 
-Hard gaps, registered rather than hidden. Each is a `pending` row in the topology
-table above and its invariants are reported as `skipped`, never as covered.
+Hard gaps, registered rather than hidden. The vertical acceptance now runs the composed
+first-enrollment path; the remaining gaps are owned by later Issues and are stated in its
+report as well.
 
 | Gap | Owner | Effect on the report |
 |---|---|---|
-| Web console component in the topology | #6 | no case drives the Web shell; a future `web/*` case turns green without a harness edit |
-| Real Control Plane persistence behind `ControlPlaneDB` | #4 | `persistence.1` (accepted work survives a restart) is skipped; the supervision half is still proven by `topology/real-binaries-restart` |
+| Web console DOM driven by a headless browser | #6/#16 follow-up | the setup and console JSON workflow is proven; DOM behaviour stays with the Web tests |
+| Metrics read endpoint | #3/#32 | the case proves ingestion in SQLite rather than inventing an unapproved route |
+| MCP transport mounted in the product binary | #34 | the MCP surface and mock remain separately tested |
+| Task/approval/evidence chain after enrollment | #20/#25/#42–#49 | not part of the first-enrollment vertical slice |
 
-- It does not implement the cross-module vertical slice. That is `e2e/cross-module-vertical-slice`,
-  skipped until #8, #9, #10 and #16 land.
 - It does not define a competing authorization model. The matrix is a fixture that
   #31 executes.
 - It does not own the MCP transport (#34), the Task Engine (#20) or evidence export

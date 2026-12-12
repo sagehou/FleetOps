@@ -58,8 +58,11 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
-			Name: config.LoopCollection,
-			Job:  runtime.collectionJob(),
+			// The first sample runs at start so an Agent that just enrolled produces
+			// liveness evidence without waiting a full normal-sampling interval.
+			Name:       config.LoopCollection,
+			Job:        runtime.collectionJob(),
+			RunOnStart: true,
 		},
 		{
 			// The first sync runs at start so a restarted Agent picks up the newest policy
@@ -70,12 +73,18 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
-			Name: config.LoopUpload,
-			Job:  runtime.uploadJob(),
+			// An immediate pass drains anything a previous process left in the durable
+			// outbox before the first normal upload interval elapses.
+			Name:       config.LoopUpload,
+			Job:        runtime.uploadJob(),
+			RunOnStart: true,
 		},
 		{
-			Name: config.LoopInventory,
-			Job:  runtime.inventoryJob(),
+			// Inventory is a full snapshot, but the first one belongs to startup: an
+			// operator expects a freshly enrolled node to appear with its platform.
+			Name:       config.LoopInventory,
+			Job:        runtime.inventoryJob(),
+			RunOnStart: true,
 		},
 		{
 			Name: config.LoopEvent,
