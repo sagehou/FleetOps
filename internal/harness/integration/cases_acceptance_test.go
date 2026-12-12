@@ -26,6 +26,14 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	c := newCase(t, "cross-module-vertical-slice", "e2e", "#16", "",
 		"empty SQLite -> setup/owner -> login+MFA -> node -> bootstrap -> real Agent enroll -> heartbeat/inventory/metrics -> policy -> event -> Gotify -> REST readback")
 
+	binaries := binariesDir()
+	if binaries == "" {
+		// `go test ./...` also reaches this package. The vertical acceptance needs the
+		// three real binaries, so it is skipped there and runs under `make integration`,
+		// which builds them and sets the environment variable.
+		c.Skip("the vertical acceptance needs FLEETOPS_HARNESS_BINARIES; run make integration")
+	}
+
 	ctx, cancel := timeoutContext(t, 4*time.Minute)
 	defer cancel()
 
@@ -51,11 +59,6 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 			t.Logf("write acceptance JSON: %v", err)
 		}
 	}()
-
-	binaries := binariesDir()
-	if binaries == "" {
-		fail("FLEETOPS_HARNESS_BINARIES is not set; the vertical acceptance needs the real binaries")
-	}
 
 	// --- versions -------------------------------------------------------------
 	versionStart := time.Now()
