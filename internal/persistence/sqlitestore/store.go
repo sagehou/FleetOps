@@ -242,10 +242,14 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 	if plan.CurrentVersion > 0 {
 		// A database that already holds a schema is snapshotted first. A brand-new empty file has
 		// nothing worth preserving, and refusing to migrate it would block first-run setup.
+		// The name carries nanoseconds: a preempted migration can be retried within the same
+		// second, and a second-resolution name would make that retry fail on the existing backup
+		// instead of completing the upgrade.
+		backupName := fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion,
+			s.clock.Now().UTC().Format("20060102T150405.000000000Z"))
 		snapshot, backupErr := s.Backup(ctx, persistence.BackupRequest{
-			Destination: filepath.Join(s.config.BackupDirectory,
-				fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion, s.clock.Now().UTC().Format("20060102T150405.000000000Z"))),
-			Reason: fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
+			Destination: filepath.Join(s.config.BackupDirectory, backupName),
+			Reason:      fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
 		})
 		if backupErr != nil {
 			return result, fmt.Errorf("%w: refusing to migrate without a verified backup: %w", persistence.ErrMigrationFailed, backupErr)
