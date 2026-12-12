@@ -127,11 +127,10 @@ func isLocalCommand(args []string) bool {
 			return false
 		}
 		if strings.HasPrefix(arg, "-") {
-			name := arg
-			if equals := strings.Index(arg, "="); equals >= 0 {
-				name = arg[:equals]
-			} else if _, takesValue := localValueFlags[name]; takesValue {
-				index++
+			if !strings.Contains(arg, "=") {
+				if _, takesValue := localValueFlags[arg]; takesValue {
+					index++
+				}
 			}
 			continue
 		}

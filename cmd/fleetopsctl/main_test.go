@@ -72,7 +72,7 @@ func TestUsageDoesNotAdvertiseCredentialFlag(t *testing.T) {
 	if strings.Contains(err.Error(), "--"+("pass"+"word")) {
 		t.Errorf("usage advertises a credential flag: %q", err)
 	}
-	if !strings.Contains(err.Error(), "fleetopsctl auth") {
+	if !strings.Contains(err.Error(), "auth reset-") {
 		t.Errorf("usage = %q", err)
 	}
 }
