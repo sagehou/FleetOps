@@ -1,0 +1,6 @@
+# Disposable local build and tool output. Committed generated contracts are NOT ignored:
+# api/, contracts/generated/, internal/**/*.gen.go and web/src/api/*.gen.ts are reviewed files.
+.tmp/
+node_modules/
+*.log
+.DS_Store

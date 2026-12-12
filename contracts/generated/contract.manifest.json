@@ -1,0 +1,2122 @@
+{
+  "openapi": "3.1.0",
+  "api_version": "1.0.0",
+  "source": "api/openapi/fleetops.v1.yaml",
+  "enums": [
+    {
+      "schema": "AgentCapabilityKind",
+      "go_type": "AgentCapabilityKind",
+      "ts_type": "AgentCapabilityKind",
+      "values": [
+        "inventory",
+        "metrics",
+        "events",
+        "docker_discovery",
+        "docker_lifecycle",
+        "compose_discovery",
+        "systemd_discovery",
+        "systemd_lifecycle",
+        "package_discovery",
+        "package_upgrade",
+        "log_query",
+        "log_stream",
+        "config_snapshot",
+        "backup_orchestration"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "AgentCapabilityStatus",
+      "go_type": "AgentCapabilityStatus",
+      "ts_type": "AgentCapabilityStatus",
+      "values": [
+        "granted",
+        "suspended",
+        "revoked"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "AgentIdentityStatus",
+      "go_type": "AgentIdentityStatus",
+      "ts_type": "AgentIdentityStatus",
+      "values": [
+        "pending_enrollment",
+        "active",
+        "rotation_required",
+        "suspended",
+        "revoked"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "AgentKeyAlgorithm",
+      "go_type": "AgentKeyAlgorithm",
+      "ts_type": "AgentKeyAlgorithm",
+      "values": [
+        "ml-dsa-65"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "ApprovalStatus",
+      "go_type": "ApprovalStatus",
+      "ts_type": "ApprovalStatus",
+      "values": [
+        "pending",
+        "granted",
+        "rejected",
+        "expired",
+        "revoked"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "AuditOutcome",
+      "go_type": "AuditOutcome",
+      "ts_type": "AuditOutcome",
+      "values": [
+        "success",
+        "failure",
+        "denied",
+        "unknown"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "CollectionPolicyScope",
+      "go_type": "CollectionPolicyScope",
+      "ts_type": "CollectionPolicyScope",
+      "values": [
+        "global",
+        "node_group",
+        "node"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "EnrollmentStatus",
+      "go_type": "EnrollmentStatus",
+      "ts_type": "EnrollmentStatus",
+      "values": [
+        "issued",
+        "consumed",
+        "expired",
+        "revoked"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "ErrorCode",
+      "go_type": "ErrorCode",
+      "ts_type": "ErrorCode",
+      "values": [
+        "validation_failed",
+        "unauthenticated",
+        "permission_denied",
+        "not_found",
+        "conflict",
+        "idempotency_conflict",
+        "idempotency_key_required",
+        "rate_limited",
+        "payload_too_large",
+        "unsupported_media_type",
+        "version_unsupported",
+        "state_transition_rejected",
+        "approval_required",
+        "approval_expired",
+        "plan_fingerprint_mismatch",
+        "plan_not_executable",
+        "task_not_cancellable",
+        "task_unknown_outcome",
+        "precondition_failed",
+        "dependency_unavailable",
+        "internal_error"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "EventType",
+      "go_type": "EventType",
+      "ts_type": "EventType",
+      "values": [
+        "node.enrolled",
+        "node.retired",
+        "node.disabled",
+        "node.enabled",
+        "node.unreachable",
+        "node.recovered",
+        "agent.rotation_due",
+        "agent.suspended",
+        "agent.revoked",
+        "metric.anomaly.detected",
+        "metric.anomaly.recovered",
+        "task.created",
+        "task.awaiting_approval",
+        "task.approved",
+        "task.claimed",
+        "task.cancelled",
+        "task.unknown",
+        "task.succeeded",
+        "task.failed",
+        "approval.granted",
+        "approval.rejected",
+        "approval.expired",
+        "policy.revision_changed",
+        "config.drift_detected",
+        "config.drift_cleared",
+        "export.requested",
+        "export.completed",
+        "export.failed",
+        "backup.completed",
+        "backup.failed"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "HealthState",
+      "go_type": "HealthState",
+      "ts_type": "HealthState",
+      "values": [
+        "ok",
+        "degraded",
+        "unavailable"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "ImpactConfidence",
+      "go_type": "ImpactConfidence",
+      "ts_type": "ImpactConfidence",
+      "values": [
+        "active",
+        "unverified",
+        "stale"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "MetricCategory",
+      "go_type": "MetricCategory",
+      "ts_type": "MetricCategory",
+      "values": [
+        "basic",
+        "cpu",
+        "memory",
+        "disk",
+        "network",
+        "process",
+        "docker",
+        "systemd",
+        "temperature",
+        "power"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "MetricKind",
+      "go_type": "MetricKind",
+      "ts_type": "MetricKind",
+      "values": [
+        "gauge",
+        "counter",
+        "state"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "MetricUnit",
+      "go_type": "MetricUnit",
+      "ts_type": "MetricUnit",
+      "values": [
+        "percent",
+        "bytes",
+        "bytes_per_second",
+        "count",
+        "seconds",
+        "milliseconds",
+        "celsius",
+        "watts",
+        "bool",
+        "ratio"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "NodeGroupStatus",
+      "go_type": "NodeGroupStatus",
+      "ts_type": "NodeGroupStatus",
+      "values": [
+        "active",
+        "archived"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "NodeStatus",
+      "go_type": "NodeStatus",
+      "ts_type": "NodeStatus",
+      "values": [
+        "pending",
+        "active",
+        "degraded",
+        "unreachable",
+        "disabled",
+        "retired"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "PlanStatus",
+      "go_type": "PlanStatus",
+      "ts_type": "PlanStatus",
+      "values": [
+        "proposed",
+        "approved",
+        "rejected",
+        "expired",
+        "invalidated",
+        "executing",
+        "executed"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "PrincipalKind",
+      "go_type": "PrincipalKind",
+      "ts_type": "PrincipalKind",
+      "values": [
+        "user",
+        "agent",
+        "service"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "RedactionProfile",
+      "go_type": "RedactionProfile",
+      "ts_type": "RedactionProfile",
+      "values": [
+        "standard",
+        "privacy",
+        "strict"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "RedactionRule",
+      "go_type": "RedactionRule",
+      "ts_type": "RedactionRule",
+      "values": [
+        "credential_key_name",
+        "bearer_token",
+        "basic_auth",
+        "private_key_block",
+        "cookie_header",
+        "connection_string",
+        "env_secret_value",
+        "session_token",
+        "api_key_pattern",
+        "secret_value_field"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "RelationshipSource",
+      "go_type": "RelationshipSource",
+      "ts_type": "RelationshipSource",
+      "values": [
+        "admin",
+        "operation_executor",
+        "agent_discovery"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "RelationshipType",
+      "go_type": "RelationshipType",
+      "ts_type": "RelationshipType",
+      "values": [
+        "contains",
+        "runs_on",
+        "depends_on",
+        "mounts",
+        "exposes",
+        "managed_by"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "ResourceKind",
+      "go_type": "ResourceKind",
+      "ts_type": "ResourceKind",
+      "values": [
+        "node",
+        "node_group",
+        "container",
+        "compose_project",
+        "compose_service",
+        "systemd_unit",
+        "package",
+        "volume",
+        "task",
+        "export"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "ResourceVisibility",
+      "go_type": "ResourceVisibility",
+      "ts_type": "ResourceVisibility",
+      "values": [
+        "active",
+        "unverified",
+        "stale",
+        "removed"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "RiskLevel",
+      "go_type": "RiskLevel",
+      "ts_type": "RiskLevel",
+      "values": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "SamplingTier",
+      "go_type": "SamplingTier",
+      "ts_type": "SamplingTier",
+      "values": [
+        "normal",
+        "anomaly",
+        "severe_anomaly"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "ScopeType",
+      "go_type": "ScopeType",
+      "ts_type": "ScopeType",
+      "values": [
+        "instance",
+        "node_group",
+        "node",
+        "resource"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "Sensitivity",
+      "go_type": "Sensitivity",
+      "ts_type": "Sensitivity",
+      "values": [
+        "public",
+        "internal",
+        "sensitive",
+        "secret"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "Severity",
+      "go_type": "Severity",
+      "ts_type": "Severity",
+      "values": [
+        "info",
+        "warning",
+        "error",
+        "critical"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "SortOrder",
+      "go_type": "SortOrder",
+      "ts_type": "SortOrder",
+      "values": [
+        "asc",
+        "desc"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "StepStatus",
+      "go_type": "StepStatus",
+      "ts_type": "StepStatus",
+      "values": [
+        "pending",
+        "running",
+        "succeeded",
+        "failed",
+        "skipped",
+        "blocked",
+        "unknown"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "StepUpMethod",
+      "go_type": "StepUpMethod",
+      "ts_type": "StepUpMethod",
+      "values": [
+        "webauthn",
+        "totp",
+        "recovery_code"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "TaskStatus",
+      "go_type": "TaskStatus",
+      "ts_type": "TaskStatus",
+      "values": [
+        "queued",
+        "awaiting_approval",
+        "approved",
+        "claimed",
+        "running",
+        "cancelling",
+        "unknown",
+        "partially_succeeded",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "expired"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "TaskStepFailurePolicy",
+      "go_type": "TaskStepFailurePolicy",
+      "ts_type": "TaskStepFailurePolicy",
+      "values": [
+        "stop_dependents",
+        "stop_task",
+        "continue_independent"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "TimeFormatPreference",
+      "go_type": "TimeFormatPreference",
+      "ts_type": "TimeFormatPreference",
+      "values": [
+        "auto",
+        "h12",
+        "h24"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "UploadTier",
+      "go_type": "UploadTier",
+      "ts_type": "UploadTier",
+      "values": [
+        "normal",
+        "anomaly",
+        "severe_anomaly"
+      ],
+      "extensible": false
+    }
+  ],
+  "state_machines": [
+    {
+      "schema": "AgentCapabilityStatus",
+      "machine": "AgentCapabilityLifecycle",
+      "go_type": "AgentCapabilityStatus",
+      "initial": "granted",
+      "terminal": [
+        "revoked"
+      ],
+      "unknown_states": [],
+      "states": [
+        "granted",
+        "suspended",
+        "revoked"
+      ],
+      "triggers": [
+        "ceiling_reduced",
+        "ceiling_restored",
+        "revoked"
+      ],
+      "transitions": [
+        {
+          "from": "granted",
+          "to": "suspended",
+          "trigger": "ceiling_reduced",
+          "description": ""
+        },
+        {
+          "from": "granted",
+          "to": "revoked",
+          "trigger": "revoked",
+          "description": ""
+        },
+        {
+          "from": "suspended",
+          "to": "granted",
+          "trigger": "ceiling_restored",
+          "description": ""
+        },
+        {
+          "from": "suspended",
+          "to": "revoked",
+          "trigger": "revoked",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "AgentIdentityStatus",
+      "machine": "AgentIdentityLifecycle",
+      "go_type": "AgentIdentityStatus",
+      "initial": "pending_enrollment",
+      "terminal": [
+        "revoked"
+      ],
+      "unknown_states": [],
+      "states": [
+        "pending_enrollment",
+        "active",
+        "rotation_required",
+        "suspended",
+        "revoked"
+      ],
+      "triggers": [
+        "enrollment_consumed",
+        "enrollment_revoked",
+        "permission_reduced",
+        "reauthorized",
+        "revoked",
+        "rotation_completed",
+        "rotation_due"
+      ],
+      "transitions": [
+        {
+          "from": "pending_enrollment",
+          "to": "active",
+          "trigger": "enrollment_consumed",
+          "description": ""
+        },
+        {
+          "from": "pending_enrollment",
+          "to": "revoked",
+          "trigger": "enrollment_revoked",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "rotation_required",
+          "trigger": "rotation_due",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "suspended",
+          "trigger": "permission_reduced",
+          "description": "Effective permissions no longer satisfy the granted capability set."
+        },
+        {
+          "from": "rotation_required",
+          "to": "active",
+          "trigger": "rotation_completed",
+          "description": ""
+        },
+        {
+          "from": "rotation_required",
+          "to": "suspended",
+          "trigger": "permission_reduced",
+          "description": ""
+        },
+        {
+          "from": "rotation_required",
+          "to": "revoked",
+          "trigger": "revoked",
+          "description": ""
+        },
+        {
+          "from": "suspended",
+          "to": "active",
+          "trigger": "reauthorized",
+          "description": ""
+        },
+        {
+          "from": "suspended",
+          "to": "revoked",
+          "trigger": "revoked",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "revoked",
+          "trigger": "revoked",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "ApprovalStatus",
+      "machine": "ApprovalLifecycle",
+      "go_type": "ApprovalStatus",
+      "initial": "pending",
+      "terminal": [
+        "rejected",
+        "expired",
+        "revoked"
+      ],
+      "unknown_states": [],
+      "states": [
+        "pending",
+        "granted",
+        "rejected",
+        "expired",
+        "revoked"
+      ],
+      "triggers": [
+        "approval_expired",
+        "approved",
+        "material_plan_change",
+        "permission_revoked",
+        "rejected"
+      ],
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "granted",
+          "trigger": "approved",
+          "description": ""
+        },
+        {
+          "from": "pending",
+          "to": "rejected",
+          "trigger": "rejected",
+          "description": ""
+        },
+        {
+          "from": "pending",
+          "to": "expired",
+          "trigger": "approval_expired",
+          "description": ""
+        },
+        {
+          "from": "granted",
+          "to": "revoked",
+          "trigger": "material_plan_change",
+          "description": ""
+        },
+        {
+          "from": "granted",
+          "to": "revoked",
+          "trigger": "permission_revoked",
+          "description": ""
+        },
+        {
+          "from": "granted",
+          "to": "expired",
+          "trigger": "approval_expired",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "EnrollmentStatus",
+      "machine": "EnrollmentLifecycle",
+      "go_type": "EnrollmentStatus",
+      "initial": "issued",
+      "terminal": [
+        "consumed",
+        "expired",
+        "revoked"
+      ],
+      "unknown_states": [],
+      "states": [
+        "issued",
+        "consumed",
+        "expired",
+        "revoked"
+      ],
+      "triggers": [
+        "bootstrap_consumed",
+        "revoked",
+        "ttl_elapsed"
+      ],
+      "transitions": [
+        {
+          "from": "issued",
+          "to": "consumed",
+          "trigger": "bootstrap_consumed",
+          "description": ""
+        },
+        {
+          "from": "issued",
+          "to": "expired",
+          "trigger": "ttl_elapsed",
+          "description": ""
+        },
+        {
+          "from": "issued",
+          "to": "revoked",
+          "trigger": "revoked",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "HealthState",
+      "machine": "HealthLifecycle",
+      "go_type": "HealthState",
+      "initial": "ok",
+      "terminal": [],
+      "unknown_states": [],
+      "states": [
+        "ok",
+        "degraded",
+        "unavailable"
+      ],
+      "triggers": [
+        "critical_dependency_failure",
+        "dependency_recovered",
+        "partial_dependency_failure",
+        "partial_recovery"
+      ],
+      "transitions": [
+        {
+          "from": "ok",
+          "to": "degraded",
+          "trigger": "partial_dependency_failure",
+          "description": ""
+        },
+        {
+          "from": "ok",
+          "to": "unavailable",
+          "trigger": "critical_dependency_failure",
+          "description": ""
+        },
+        {
+          "from": "degraded",
+          "to": "ok",
+          "trigger": "dependency_recovered",
+          "description": ""
+        },
+        {
+          "from": "degraded",
+          "to": "unavailable",
+          "trigger": "critical_dependency_failure",
+          "description": ""
+        },
+        {
+          "from": "unavailable",
+          "to": "degraded",
+          "trigger": "partial_recovery",
+          "description": ""
+        },
+        {
+          "from": "unavailable",
+          "to": "ok",
+          "trigger": "dependency_recovered",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "NodeGroupStatus",
+      "machine": "NodeGroupLifecycle",
+      "go_type": "NodeGroupStatus",
+      "initial": "active",
+      "terminal": [],
+      "unknown_states": [],
+      "states": [
+        "active",
+        "archived"
+      ],
+      "triggers": [
+        "archived",
+        "restored"
+      ],
+      "transitions": [
+        {
+          "from": "active",
+          "to": "archived",
+          "trigger": "archived",
+          "description": ""
+        },
+        {
+          "from": "archived",
+          "to": "active",
+          "trigger": "restored",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "NodeStatus",
+      "machine": "NodeLifecycle",
+      "go_type": "NodeStatus",
+      "initial": "pending",
+      "terminal": [
+        "retired"
+      ],
+      "unknown_states": [],
+      "states": [
+        "pending",
+        "active",
+        "degraded",
+        "unreachable",
+        "disabled",
+        "retired"
+      ],
+      "triggers": [
+        "enrollment_completed",
+        "health_degraded",
+        "health_recovered",
+        "heartbeat_missed",
+        "heartbeat_received",
+        "heartbeat_received_degraded",
+        "operator_disabled",
+        "operator_enabled",
+        "registration_cancelled",
+        "retired"
+      ],
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "active",
+          "trigger": "enrollment_completed",
+          "description": "The first Agent enrollment for this Node succeeded."
+        },
+        {
+          "from": "pending",
+          "to": "retired",
+          "trigger": "registration_cancelled",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "degraded",
+          "trigger": "health_degraded",
+          "description": "Healthy but one or more capability or check reports are failing."
+        },
+        {
+          "from": "active",
+          "to": "unreachable",
+          "trigger": "heartbeat_missed",
+          "description": ""
+        },
+        {
+          "from": "degraded",
+          "to": "active",
+          "trigger": "health_recovered",
+          "description": ""
+        },
+        {
+          "from": "degraded",
+          "to": "unreachable",
+          "trigger": "heartbeat_missed",
+          "description": ""
+        },
+        {
+          "from": "unreachable",
+          "to": "active",
+          "trigger": "heartbeat_received",
+          "description": ""
+        },
+        {
+          "from": "unreachable",
+          "to": "degraded",
+          "trigger": "heartbeat_received_degraded",
+          "description": "Recovered but still reporting a degraded capability."
+        },
+        {
+          "from": "active",
+          "to": "disabled",
+          "trigger": "operator_disabled",
+          "description": ""
+        },
+        {
+          "from": "degraded",
+          "to": "disabled",
+          "trigger": "operator_disabled",
+          "description": ""
+        },
+        {
+          "from": "unreachable",
+          "to": "disabled",
+          "trigger": "operator_disabled",
+          "description": ""
+        },
+        {
+          "from": "disabled",
+          "to": "active",
+          "trigger": "operator_enabled",
+          "description": ""
+        },
+        {
+          "from": "pending",
+          "to": "disabled",
+          "trigger": "operator_disabled",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "retired",
+          "trigger": "retired",
+          "description": ""
+        },
+        {
+          "from": "degraded",
+          "to": "retired",
+          "trigger": "retired",
+          "description": ""
+        },
+        {
+          "from": "unreachable",
+          "to": "retired",
+          "trigger": "retired",
+          "description": ""
+        },
+        {
+          "from": "disabled",
+          "to": "retired",
+          "trigger": "retired",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "PlanStatus",
+      "machine": "PlanLifecycle",
+      "go_type": "PlanStatus",
+      "initial": "proposed",
+      "terminal": [
+        "rejected",
+        "expired",
+        "invalidated",
+        "executed"
+      ],
+      "unknown_states": [],
+      "states": [
+        "proposed",
+        "approved",
+        "rejected",
+        "expired",
+        "invalidated",
+        "executing",
+        "executed"
+      ],
+      "triggers": [
+        "approval_expired",
+        "approval_granted",
+        "approval_not_required",
+        "approval_rejected",
+        "execution_bound",
+        "material_change_detected",
+        "permission_revoked",
+        "task_terminal"
+      ],
+      "transitions": [
+        {
+          "from": "proposed",
+          "to": "approved",
+          "trigger": "approval_granted",
+          "description": ""
+        },
+        {
+          "from": "proposed",
+          "to": "rejected",
+          "trigger": "approval_rejected",
+          "description": ""
+        },
+        {
+          "from": "proposed",
+          "to": "expired",
+          "trigger": "approval_expired",
+          "description": ""
+        },
+        {
+          "from": "proposed",
+          "to": "invalidated",
+          "trigger": "material_change_detected",
+          "description": ""
+        },
+        {
+          "from": "proposed",
+          "to": "approved",
+          "trigger": "approval_not_required",
+          "description": ""
+        },
+        {
+          "from": "approved",
+          "to": "executing",
+          "trigger": "execution_bound",
+          "description": ""
+        },
+        {
+          "from": "approved",
+          "to": "expired",
+          "trigger": "approval_expired",
+          "description": ""
+        },
+        {
+          "from": "approved",
+          "to": "invalidated",
+          "trigger": "permission_revoked",
+          "description": ""
+        },
+        {
+          "from": "approved",
+          "to": "invalidated",
+          "trigger": "material_change_detected",
+          "description": ""
+        },
+        {
+          "from": "executing",
+          "to": "executed",
+          "trigger": "task_terminal",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "ResourceVisibility",
+      "machine": "ResourceVisibilityLifecycle",
+      "go_type": "ResourceVisibility",
+      "initial": "unverified",
+      "terminal": [
+        "removed"
+      ],
+      "unknown_states": [],
+      "states": [
+        "active",
+        "unverified",
+        "stale",
+        "removed"
+      ],
+      "triggers": [
+        "admin_override",
+        "confirmed",
+        "grace_period_elapsed",
+        "missed",
+        "rediscovered",
+        "removed",
+        "repeated_miss"
+      ],
+      "transitions": [
+        {
+          "from": "unverified",
+          "to": "active",
+          "trigger": "confirmed",
+          "description": ""
+        },
+        {
+          "from": "unverified",
+          "to": "stale",
+          "trigger": "repeated_miss",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "unverified",
+          "trigger": "missed",
+          "description": ""
+        },
+        {
+          "from": "active",
+          "to": "removed",
+          "trigger": "removed",
+          "description": ""
+        },
+        {
+          "from": "unverified",
+          "to": "removed",
+          "trigger": "removed",
+          "description": ""
+        },
+        {
+          "from": "stale",
+          "to": "active",
+          "trigger": "rediscovered",
+          "description": ""
+        },
+        {
+          "from": "stale",
+          "to": "removed",
+          "trigger": "grace_period_elapsed",
+          "description": ""
+        },
+        {
+          "from": "stale",
+          "to": "unverified",
+          "trigger": "admin_override",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "StepStatus",
+      "machine": "TaskStepLifecycle",
+      "go_type": "StepStatus",
+      "initial": "pending",
+      "terminal": [
+        "succeeded",
+        "failed",
+        "skipped",
+        "blocked"
+      ],
+      "unknown_states": [
+        "unknown"
+      ],
+      "states": [
+        "pending",
+        "running",
+        "succeeded",
+        "failed",
+        "skipped",
+        "blocked",
+        "unknown"
+      ],
+      "triggers": [
+        "dependency_failed",
+        "preflight_failed",
+        "reconciled_absent",
+        "reconciled_present",
+        "step_completed",
+        "step_failed",
+        "step_outcome_uncertain",
+        "step_started"
+      ],
+      "transitions": [
+        {
+          "from": "pending",
+          "to": "running",
+          "trigger": "step_started",
+          "description": ""
+        },
+        {
+          "from": "pending",
+          "to": "skipped",
+          "trigger": "dependency_failed",
+          "description": ""
+        },
+        {
+          "from": "pending",
+          "to": "blocked",
+          "trigger": "preflight_failed",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "succeeded",
+          "trigger": "step_completed",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "failed",
+          "trigger": "step_failed",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "unknown",
+          "trigger": "step_outcome_uncertain",
+          "description": ""
+        },
+        {
+          "from": "unknown",
+          "to": "succeeded",
+          "trigger": "reconciled_present",
+          "description": ""
+        },
+        {
+          "from": "unknown",
+          "to": "failed",
+          "trigger": "reconciled_absent",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "schema": "TaskStatus",
+      "machine": "TaskLifecycle",
+      "go_type": "TaskStatus",
+      "initial": "queued",
+      "terminal": [
+        "succeeded",
+        "failed",
+        "cancelled",
+        "expired",
+        "partially_succeeded"
+      ],
+      "unknown_states": [
+        "unknown"
+      ],
+      "states": [
+        "queued",
+        "awaiting_approval",
+        "approved",
+        "claimed",
+        "running",
+        "cancelling",
+        "unknown",
+        "partially_succeeded",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "expired"
+      ],
+      "triggers": [
+        "agent_claimed",
+        "approval_expired",
+        "approval_granted",
+        "approval_not_required",
+        "approval_rejected",
+        "approval_required",
+        "cancel_requested",
+        "cancelled_before_start",
+        "completed",
+        "completed_before_stop",
+        "completed_with_partial_application",
+        "execution_started",
+        "failed",
+        "lease_expired",
+        "outcome_uncertain",
+        "permission_revoked",
+        "reconciled_absent",
+        "reconciled_and_cancelled",
+        "reconciled_partial",
+        "reconciled_present",
+        "stop_unconfirmed",
+        "stopped_at_checkpoint",
+        "stopped_at_checkpoint_with_partial_application",
+        "ttl_elapsed"
+      ],
+      "transitions": [
+        {
+          "from": "queued",
+          "to": "awaiting_approval",
+          "trigger": "approval_required",
+          "description": "Risk policy requires an independent approval before execution."
+        },
+        {
+          "from": "queued",
+          "to": "approved",
+          "trigger": "approval_not_required",
+          "description": ""
+        },
+        {
+          "from": "queued",
+          "to": "cancelled",
+          "trigger": "cancelled_before_start",
+          "description": ""
+        },
+        {
+          "from": "queued",
+          "to": "expired",
+          "trigger": "ttl_elapsed",
+          "description": ""
+        },
+        {
+          "from": "awaiting_approval",
+          "to": "approved",
+          "trigger": "approval_granted",
+          "description": ""
+        },
+        {
+          "from": "awaiting_approval",
+          "to": "cancelled",
+          "trigger": "approval_rejected",
+          "description": ""
+        },
+        {
+          "from": "awaiting_approval",
+          "to": "expired",
+          "trigger": "approval_expired",
+          "description": ""
+        },
+        {
+          "from": "awaiting_approval",
+          "to": "cancelled",
+          "trigger": "permission_revoked",
+          "description": "Permission revocation cancels pending tasks immediately."
+        },
+        {
+          "from": "approved",
+          "to": "claimed",
+          "trigger": "agent_claimed",
+          "description": ""
+        },
+        {
+          "from": "approved",
+          "to": "cancelled",
+          "trigger": "permission_revoked",
+          "description": ""
+        },
+        {
+          "from": "approved",
+          "to": "expired",
+          "trigger": "ttl_elapsed",
+          "description": ""
+        },
+        {
+          "from": "claimed",
+          "to": "running",
+          "trigger": "execution_started",
+          "description": ""
+        },
+        {
+          "from": "claimed",
+          "to": "approved",
+          "trigger": "lease_expired",
+          "description": "An expired lease makes the task claimable again; it is not a failure."
+        },
+        {
+          "from": "claimed",
+          "to": "cancelled",
+          "trigger": "permission_revoked",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "succeeded",
+          "trigger": "completed",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "partially_succeeded",
+          "trigger": "completed_with_partial_application",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "failed",
+          "trigger": "failed",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "unknown",
+          "trigger": "outcome_uncertain",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "cancelling",
+          "trigger": "cancel_requested",
+          "description": ""
+        },
+        {
+          "from": "running",
+          "to": "cancelling",
+          "trigger": "permission_revoked",
+          "description": ""
+        },
+        {
+          "from": "cancelling",
+          "to": "cancelled",
+          "trigger": "stopped_at_checkpoint",
+          "description": ""
+        },
+        {
+          "from": "cancelling",
+          "to": "succeeded",
+          "trigger": "completed_before_stop",
+          "description": ""
+        },
+        {
+          "from": "cancelling",
+          "to": "partially_succeeded",
+          "trigger": "stopped_at_checkpoint_with_partial_application",
+          "description": ""
+        },
+        {
+          "from": "cancelling",
+          "to": "unknown",
+          "trigger": "stop_unconfirmed",
+          "description": ""
+        },
+        {
+          "from": "unknown",
+          "to": "succeeded",
+          "trigger": "reconciled_present",
+          "description": ""
+        },
+        {
+          "from": "unknown",
+          "to": "failed",
+          "trigger": "reconciled_absent",
+          "description": ""
+        },
+        {
+          "from": "unknown",
+          "to": "partially_succeeded",
+          "trigger": "reconciled_partial",
+          "description": ""
+        },
+        {
+          "from": "unknown",
+          "to": "cancelled",
+          "trigger": "reconciled_and_cancelled",
+          "description": ""
+        }
+      ]
+    }
+  ],
+  "approval_expiry": [
+    {
+      "schema": "RiskLevel",
+      "seconds_by_level": {
+        "low": 86400,
+        "medium": 7200,
+        "high": 1800,
+        "critical": 900
+      }
+    }
+  ],
+  "operations": [
+    {
+      "operation_id": "archiveNodeGroup",
+      "method": "DELETE",
+      "path": "/api/v1/node-groups/{groupId}",
+      "tag": "node-groups",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "cancelTask",
+      "method": "POST",
+      "path": "/api/v1/tasks/{taskId}/cancel",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "claimAgentTask",
+      "method": "POST",
+      "path": "/api/v1/agent/tasks/claim",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "createCollectionPolicy",
+      "method": "POST",
+      "path": "/api/v1/collection-policies",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "createEnrollment",
+      "method": "POST",
+      "path": "/api/v1/agents/enrollments",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "createNode",
+      "method": "POST",
+      "path": "/api/v1/nodes",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "createNodeGroup",
+      "method": "POST",
+      "path": "/api/v1/node-groups",
+      "tag": "node-groups",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "createPlan",
+      "method": "POST",
+      "path": "/api/v1/plans",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "decidePlanApproval",
+      "method": "POST",
+      "path": "/api/v1/plans/{planId}/approval",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getAgent",
+      "method": "GET",
+      "path": "/api/v1/agents/{agentId}",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getAgentConfig",
+      "method": "GET",
+      "path": "/api/v1/agent/config",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getCapabilities",
+      "method": "GET",
+      "path": "/api/v1/capabilities",
+      "tag": "meta",
+      "deprecated": false,
+      "problem_statuses": [
+        "429",
+        "500",
+        "503"
+      ]
+    },
+    {
+      "operation_id": "getCollectionPolicy",
+      "method": "GET",
+      "path": "/api/v1/collection-policies/{policyId}",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getEffectiveCollectionPolicy",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/collection-policy",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getLiveness",
+      "method": "GET",
+      "path": "/api/v1/health/live",
+      "tag": "meta",
+      "deprecated": false,
+      "problem_statuses": [
+        "503"
+      ]
+    },
+    {
+      "operation_id": "getNode",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getNodeGroup",
+      "method": "GET",
+      "path": "/api/v1/node-groups/{groupId}",
+      "tag": "node-groups",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getPlan",
+      "method": "GET",
+      "path": "/api/v1/plans/{planId}",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getProfile",
+      "method": "GET",
+      "path": "/api/v1/profile",
+      "tag": "profile",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getReadiness",
+      "method": "GET",
+      "path": "/api/v1/health/ready",
+      "tag": "meta",
+      "deprecated": false,
+      "problem_statuses": [
+        "503"
+      ]
+    },
+    {
+      "operation_id": "getTask",
+      "method": "GET",
+      "path": "/api/v1/tasks/{taskId}",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getVersion",
+      "method": "GET",
+      "path": "/api/v1/version",
+      "tag": "meta",
+      "deprecated": false,
+      "problem_statuses": [
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listAgentCapabilities",
+      "method": "GET",
+      "path": "/api/v1/agents/{agentId}/capabilities",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listAgents",
+      "method": "GET",
+      "path": "/api/v1/agents",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listAuditEvents",
+      "method": "GET",
+      "path": "/api/v1/audit-events",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listCollectionPolicies",
+      "method": "GET",
+      "path": "/api/v1/collection-policies",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listEvents",
+      "method": "GET",
+      "path": "/api/v1/events",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listNodeGroups",
+      "method": "GET",
+      "path": "/api/v1/node-groups",
+      "tag": "node-groups",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listNodes",
+      "method": "GET",
+      "path": "/api/v1/nodes",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listTasks",
+      "method": "GET",
+      "path": "/api/v1/tasks",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "reportTaskProgress",
+      "method": "POST",
+      "path": "/api/v1/agent/tasks/{taskId}/progress",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "reportTaskResult",
+      "method": "POST",
+      "path": "/api/v1/agent/tasks/{taskId}/result",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "retireNode",
+      "method": "DELETE",
+      "path": "/api/v1/nodes/{nodeId}",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "reviseCollectionPolicy",
+      "method": "PUT",
+      "path": "/api/v1/collection-policies/{policyId}",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "revokeAgent",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/revoke",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "rotateAgentCredential",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/rotate-credential",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "submitEnrollment",
+      "method": "POST",
+      "path": "/api/v1/agent/enroll",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "submitEvents",
+      "method": "POST",
+      "path": "/api/v1/agent/events",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "413",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "submitHeartbeat",
+      "method": "POST",
+      "path": "/api/v1/agent/heartbeat",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "submitInventory",
+      "method": "POST",
+      "path": "/api/v1/agent/inventory",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "413",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "submitMetricBatch",
+      "method": "POST",
+      "path": "/api/v1/agent/metrics/batches",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "413",
+        "422",
+        "429",
+        "500",
+        "503"
+      ]
+    },
+    {
+      "operation_id": "submitTask",
+      "method": "POST",
+      "path": "/api/v1/tasks",
+      "tag": "operations",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "transitionNode",
+      "method": "POST",
+      "path": "/api/v1/nodes/{nodeId}/transitions",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "updateNode",
+      "method": "PATCH",
+      "path": "/api/v1/nodes/{nodeId}",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "updateProfilePreferences",
+      "method": "PATCH",
+      "path": "/api/v1/profile",
+      "tag": "profile",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "409",
+        "415",
+        "422",
+        "429",
+        "500"
+      ]
+    }
+  ]
+}

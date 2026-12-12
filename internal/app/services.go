@@ -1,0 +1,415 @@
+// Package app defines the FleetOps application services.
+//
+// REST, Web, CLI and MCP are adapters. Each of them translates a protocol into a call on one
+// of the interfaces in this package and nothing else: adapters do not validate business
+// rules, do not touch storage and do not decide authorization outcomes. That is what makes
+// "the same capability is reachable from every surface" a structural property rather than a
+// convention.
+//
+// The layering is enforced twice: this package imports only the domain and the standard
+// library, and a table test in layering_test.go fails if a forbidden import ever appears.
+package app
+
+import (
+	"context"
+
+	"github.com/sagehou/fleetops/internal/domain"
+)
+
+// Actor is the authenticated caller.
+//
+// Authorization is a service-side decision, so the actor carries only identity and scope
+// inputs. Adapters must never pre-filter by permission and pass the result down: list
+// filtering is not authorization.
+type Actor struct {
+	Principal domain.Principal
+	// OwningUserID is set for Agent principals. An Agent's effective permissions can never
+	// exceed the owning user's, so every agent call is capped by this principal.
+	OwningUserID *domain.UserID
+	// Scopes are the caller's effective authorization scopes.
+	Scopes []domain.ResourceScope
+	// StepUpMethod records fresh MFA evidence for the current request, required for
+	// approval and other sensitive decisions.
+	StepUpMethod domain.StepUpMethod
+	Transport    domain.TransportKind
+	RequestID    domain.RequestID
+	AcceptedLocales []string
+}
+
+// PageRequest is the shared cursor pagination input.
+type PageRequest struct {
+	Cursor string
+	Limit  int
+	Order  string
+}
+
+// Page is the shared cursor pagination output.
+//
+// NextCursor is opaque to clients. A caller that wants a stable page across concurrent writes
+// passes the returned cursor back unchanged.
+type Page struct {
+	NextCursor string
+	HasMore    bool
+	Limit      int
+}
+
+// ListResult combines items with their page metadata for every list operation.
+type ListResult[T any] struct {
+	Items []T
+	Page  Page
+}
+
+// IdempotentResult marks a mutation that may have been replayed.
+//
+// Replayed is true when the stored response for the same idempotency key and body was
+// returned instead of performing the mutation again. Adapters surface it as the
+// Idempotency-Replayed header; the service never silently performs the work twice.
+type IdempotentResult[T any] struct {
+	Value    T
+	Replayed bool
+}
+
+// ProfileService owns account profile and rendering preferences.
+//
+// Every method authorizes server-side. A user may always read and update their own profile;
+// an Owner/Admin may manage accounts only within their existing scope.
+type ProfileService interface {
+	// GetProfile returns the caller's profile.
+	GetProfile(ctx context.Context, actor Actor) (domain.Profile, error)
+	// GetProfileFor returns another account's profile when the caller is authorized.
+	GetProfileFor(ctx context.Context, actor Actor, userID domain.UserID) (domain.Profile, error)
+	// UpdatePreferences applies a partial preference patch to the caller's profile.
+	// Omitted fields are unchanged; locale and time zone are updated independently.
+	UpdatePreferences(ctx context.Context, actor Actor, patch domain.PreferencePatch) (domain.Profile, error)
+	// ResolveLocale returns the locale used for rendering this session, applying the
+	// documented priority: explicit preference, saved preference, accepted tags, fallback.
+	ResolveLocale(ctx context.Context, actor Actor) (string, error)
+}
+
+// NodeService owns node inventory and lifecycle.
+type NodeService interface {
+	ListNodes(ctx context.Context, actor Actor, filter NodeFilter, page PageRequest) (ListResult[domain.Node], error)
+	GetNode(ctx context.Context, actor Actor, id domain.NodeID) (domain.Node, error)
+	CreateNode(ctx context.Context, actor Actor, input NodeCreateInput) (IdempotentResult[domain.Node], error)
+	UpdateNodeMetadata(ctx context.Context, actor Actor, id domain.NodeID, patch NodeMetadataPatch) (domain.Node, error)
+	// TransitionNode applies one documented lifecycle trigger. It rejects an undocumented
+	// transition with ErrStateTransition; there is no method that accepts a target state.
+	TransitionNode(ctx context.Context, actor Actor, id domain.NodeID, trigger string, reason string) (domain.Node, error)
+	RetireNode(ctx context.Context, actor Actor, id domain.NodeID, idempotencyKey string) error
+}
+
+// NodeFilter is the declared node list filter. Free-form query languages are intentionally
+// absent so filtering cannot become an injection surface.
+type NodeFilter struct {
+	Statuses    []domain.NodeStatus
+	NodeGroupID *domain.NodeGroupID
+	Query       string
+	From        *domain.Timestamp
+	To          *domain.Timestamp
+}
+
+// NodeCreateInput is the node creation payload after adapter validation.
+type NodeCreateInput struct {
+	DisplayName   string
+	Hostname      string
+	NodeGroupID   *domain.NodeGroupID
+	Tags          []string
+	IdempotencyKey string
+}
+
+// NodeMetadataPatch is a metadata-only patch. It has no status field by construction.
+type NodeMetadataPatch struct {
+	DisplayName *string
+	NodeGroupID **domain.NodeGroupID
+	Tags        *[]string
+}
+
+// NodeGroupService owns node grouping.
+type NodeGroupService interface {
+	ListNodeGroups(ctx context.Context, actor Actor, page PageRequest) (ListResult[domain.NodeGroup], error)
+	GetNodeGroup(ctx context.Context, actor Actor, id domain.NodeGroupID) (domain.NodeGroup, error)
+	CreateNodeGroup(ctx context.Context, actor Actor, input NodeGroupCreateInput) (IdempotentResult[domain.NodeGroup], error)
+	ArchiveNodeGroup(ctx context.Context, actor Actor, id domain.NodeGroupID, idempotencyKey string) error
+}
+
+// NodeGroupCreateInput is the node group creation payload.
+type NodeGroupCreateInput struct {
+	Name           string
+	Description    string
+	ParentGroupID  *domain.NodeGroupID
+	IdempotencyKey string
+}
+
+// AgentService owns Agent identity, enrollment and capability lifecycle.
+type AgentService interface {
+	ListAgents(ctx context.Context, actor Actor, filter AgentFilter, page PageRequest) (ListResult[domain.AgentIdentity], error)
+	GetAgent(ctx context.Context, actor Actor, id domain.AgentIdentityID) (domain.AgentIdentity, error)
+	// CreateEnrollment issues a one-time bootstrap. The plaintext token is returned once and
+	// never stored, logged or audited.
+	CreateEnrollment(ctx context.Context, actor Actor, input EnrollmentInput) (IdempotentResult[EnrollmentIssued], error)
+	// CompleteEnrollment consumes a one-time bootstrap token. A consumed, expired or revoked
+	// token fails instead of re-enrolling.
+	CompleteEnrollment(ctx context.Context, input EnrollmentCompletion) (EnrollmentIssued2, error)
+	// RotateCredential replaces the Agent signing key after proof of possession.
+	RotateCredential(ctx context.Context, actor Actor, id domain.AgentIdentityID, input CredentialRotation) (IdempotentResult[domain.AgentIdentity], error)
+	// RevokeAgent is immediate and terminal. Pending tasks are cancelled and running tasks
+	// stop at safe checkpoints.
+	RevokeAgent(ctx context.Context, actor Actor, id domain.AgentIdentityID, reasonCode string, reasonNote string) (IdempotentResult[domain.AgentIdentity], error)
+	ListCapabilities(ctx context.Context, actor Actor, id domain.AgentIdentityID) (CapabilityView, error)
+}
+
+// AgentFilter is the declared agent list filter.
+type AgentFilter struct {
+	Statuses []domain.AgentIdentityStatus
+	NodeID   *domain.NodeID
+}
+
+// EnrollmentInput is a one-time enrollment issuance request.
+type EnrollmentInput struct {
+	NodeID          domain.NodeID
+	ExpiresInSeconds domain.Seconds
+	Note            string
+	IdempotencyKey  string
+}
+
+// EnrollmentIssued carries the one-time bootstrap token exactly once.
+type EnrollmentIssued struct {
+	Enrollment domain.Enrollment
+	// BootstrapToken is secret material. It must be returned to the caller and never logged,
+	// audited, cached or persisted.
+	BootstrapToken string
+}
+
+// EnrollmentCompletion is the Agent-side enrollment submission.
+type EnrollmentCompletion struct {
+	BootstrapToken   string
+	PublicKey        string
+	KeyAlgorithm     domain.AgentKeyAlgorithm
+	AgentVersion     string
+	ReportedHostname string
+}
+
+// EnrollmentIssued2 is the enrollment result: the activated identity and its node.
+type EnrollmentIssued2 struct {
+	Agent domain.AgentIdentity
+	Node  domain.Node
+}
+
+// CredentialRotation is a key rotation request with proof of possession.
+type CredentialRotation struct {
+	CurrentKeySignature string
+	NewPublicKey        string
+	NewKeyAlgorithm     domain.AgentKeyAlgorithm
+	IdempotencyKey      string
+}
+
+// CapabilityView is an Agent's granted capabilities plus the effective scope after the
+// owning user's ceiling applies.
+type CapabilityView struct {
+	AgentID       domain.AgentIdentityID
+	Capabilities  []domain.AgentCapability
+	EffectiveScope []domain.ResourceScope
+}
+
+// TelemetryService owns metric and event ingestion.
+//
+// Ingestion is at-least-once: a replayed batch is acknowledged idempotently and acknowledged
+// data may be deleted locally by the Agent, which is the only safe deletion signal.
+type TelemetryService interface {
+	SubmitMetricBatch(ctx context.Context, actor Actor, batch domain.MetricBatch) (domain.MetricBatchAck, error)
+	SubmitEvents(ctx context.Context, actor Actor, report domain.EventReport) (domain.EventReportAck, error)
+	SubmitInventory(ctx context.Context, actor Actor, report domain.InventoryReport) (domain.InventoryAck, error)
+	ListEvents(ctx context.Context, actor Actor, filter EventFilter, page PageRequest) (ListResult[domain.Event], error)
+}
+
+// EventFilter is the declared event list filter.
+type EventFilter struct {
+	Severities []domain.Severity
+	NodeID     *domain.NodeID
+	From       *domain.Timestamp
+	To         *domain.Timestamp
+}
+
+// PolicyService owns collection policy and its revision history.
+type PolicyService interface {
+	ListCollectionPolicies(ctx context.Context, actor Actor, scope FilterScope, page PageRequest) (ListResult[domain.CollectionPolicy], error)
+	GetCollectionPolicy(ctx context.Context, actor Actor, id string) (domain.CollectionPolicy, error)
+	CreateCollectionPolicy(ctx context.Context, actor Actor, input CollectionPolicyInput) (IdempotentResult[domain.CollectionPolicy], error)
+	// ReviseCollectionPolicy creates a new immutable revision. Existing revisions are never
+	// rewritten, which is what keeps evidence and audit references meaningful.
+	ReviseCollectionPolicy(ctx context.Context, actor Actor, id string, input CollectionPolicyInput) (domain.CollectionPolicy, error)
+	// EffectivePolicyForNode resolves node > group > global precedence server-side so an
+	// Agent never merges policy locally.
+	EffectivePolicyForNode(ctx context.Context, actor Actor, nodeID domain.NodeID) (domain.EffectiveCollectionPolicy, error)
+}
+
+// FilterScope narrows a policy list by scope kind.
+type FilterScope struct {
+	Scope   *domain.CollectionPolicyScope
+	ScopeID *string
+}
+
+// CollectionPolicyInput is the policy content of one revision.
+type CollectionPolicyInput struct {
+	Name             string
+	Scope            domain.CollectionPolicyScope
+	ScopeID          *string
+	Categories       []domain.MetricCategory
+	Sampling         domain.SamplingPolicy
+	Upload           domain.UploadPolicy
+	AnomalyDetection *domain.AnomalyPolicy
+	IdempotencyKey   string
+}
+
+// TaskService is the read and control surface of the durable task engine.
+//
+// Task creation happens through PlanService: every write path is plan-first, so no operation
+// can skip Dry Run, impact analysis or approval.
+type TaskService interface {
+	ListTasks(ctx context.Context, actor Actor, filter TaskFilter, page PageRequest) (ListResult[domain.Task], error)
+	GetTask(ctx context.Context, actor Actor, id domain.TaskID) (domain.Task, error)
+	// CancelTask stops a task at a safe checkpoint. A terminal task fails with
+	// ErrTaskNotCancellable instead of being silently ignored.
+	CancelTask(ctx context.Context, actor Actor, id domain.TaskID, reason domain.CancellationReason) (domain.Task, error)
+	// ClaimTask is the Agent long poll. An expired lease returns the task to a claimable
+	// state; it never marks a task failed.
+	ClaimTask(ctx context.Context, actor Actor, input ClaimInput) (ListResult[domain.Task], error)
+	// ReportTaskProgress persists best-effort progress so polling stays authoritative.
+	ReportTaskProgress(ctx context.Context, actor Actor, report TaskProgress) (domain.Task, error)
+	// ReportTaskResult records an idempotent result. A late or duplicate report never
+	// overwrites a terminal state, and an uncertain outcome is stored as unknown.
+	ReportTaskResult(ctx context.Context, actor Actor, report TaskResultReport) (domain.Task, error)
+}
+
+// TaskFilter is the declared task list filter.
+type TaskFilter struct {
+	Statuses []domain.TaskStatus
+	NodeID   *domain.NodeID
+	From     *domain.Timestamp
+	To       *domain.Timestamp
+}
+
+// CancellationReason is a stable code plus an optional operator note.
+type CancellationReason struct {
+	Code string
+	Note string
+}
+
+// ClaimInput is an Agent task claim request.
+type ClaimInput struct {
+	AgentID            domain.AgentIdentityID
+	WaitSeconds        domain.Seconds
+	SupportedCapabilities []domain.AgentCapabilityKind
+	ConfigRevision     int64
+}
+
+// TaskProgress is an Agent progress report.
+type TaskProgress struct {
+	TaskID     domain.TaskID
+	AgentID    domain.AgentIdentityID
+	Attempt    int
+	Progress   float64
+	CurrentStepID string
+	Steps      []domain.TaskStep
+	ReportedAt domain.Timestamp
+}
+
+// TaskResultReport is an Agent result report.
+type TaskResultReport struct {
+	TaskID     domain.TaskID
+	AgentID    domain.AgentIdentityID
+	Attempt    int
+	Result     domain.TaskResult
+	Steps      []domain.TaskStep
+	ReportedAt domain.Timestamp
+}
+
+// PlanService owns Dry Run plans and approvals.
+//
+// All four write-path concerns live together on purpose: generating a plan, approving it,
+// binding it to exactly one execution and reconciling an unknown outcome are one workflow,
+// and splitting them across adapters is how approval bindings get bypassed.
+type PlanService interface {
+	// CreatePlan runs a side-effect-free Dry Run and returns an immutable, fingerprinted plan.
+	CreatePlan(ctx context.Context, actor Actor, input PlanInput) (IdempotentResult[domain.Plan], error)
+	GetPlan(ctx context.Context, actor Actor, id domain.PlanID) (domain.Plan, error)
+	// DecideApproval records a decision with fresh MFA step-up and fingerprint binding.
+	DecideApproval(ctx context.Context, actor Actor, planID domain.PlanID, decision domain.DecisionRequest) (domain.Approval, error)
+	// SubmitTask binds an approved plan to its single execution task. A duplicate submission
+	// returns the original task instead of creating a second one.
+	SubmitTask(ctx context.Context, actor Actor, planID domain.PlanID, expectedFingerprint string, idempotencyKey string) (IdempotentResult[domain.Task], error)
+	// ReconcileUnknown resolves an unknown outcome against observed state. Reconciling is the
+	// only way out of unknown: the service never retries a non-idempotent operation blindly.
+	ReconcileUnknown(ctx context.Context, actor Actor, taskID domain.TaskID, resolution ReconciliationResolution) (domain.Task, error)
+	// GrantEmergencyOverride applies the one-time Owner override to a Critical plan blocked by
+	// uncertain relationships, bound to the exact plan and fingerprint.
+	GrantEmergencyOverride(ctx context.Context, actor Actor, planID domain.PlanID, override domain.EmergencyOverride) (domain.Approval, error)
+}
+
+// PlanInput is a Dry Run request with fixed typed operations.
+type PlanInput struct {
+	TaskType       string
+	Targets        []domain.ResourceScope
+	Steps          []PlanStepInput
+	Parameters     map[string]any
+	IdempotencyKey string
+}
+
+// PlanStepInput is one declarative step request.
+type PlanStepInput struct {
+	StepID        string
+	Operation     string
+	DependsOn     []string
+	FailurePolicy domain.TaskStepFailurePolicy
+	Parameters    map[string]any
+}
+
+// ReconciliationResolution is an evidence-backed resolution of an unknown outcome.
+type ReconciliationResolution struct {
+	// Outcome must be one of the declared task outcomes; unknown is not a valid resolution.
+	Outcome  domain.TaskOutcome
+	Evidence string
+	Note     string
+}
+
+// AuditService is the append-only audit interface. Every other service calls it; no module
+// writes audit records directly to storage.
+type AuditService interface {
+	// Record appends an audit event. Redaction runs before persistence, so a secret can never
+	// reach the audit store.
+	Record(ctx context.Context, event domain.AuditEvent) (domain.AuditEvent, error)
+	ListAuditEvents(ctx context.Context, actor Actor, filter AuditFilter, page PageRequest) (ListResult[domain.AuditEvent], error)
+}
+
+// AuditFilter is the declared audit list filter.
+type AuditFilter struct {
+	Action  *string
+	Outcome *domain.AuditOutcome
+	TaskID  *domain.TaskID
+	From    *domain.Timestamp
+	To      *domain.Timestamp
+}
+
+// HealthService reports instance readiness without leaking internals.
+type HealthService interface {
+	Liveness(ctx context.Context) (domain.HealthReport, error)
+	Readiness(ctx context.Context) (domain.HealthReport, error)
+	Capabilities(ctx context.Context) (domain.Capabilities, error)
+}
+
+// Services is the complete application surface an adapter may depend on.
+//
+// An adapter receives this value and nothing else. Handing an adapter the storage handle or
+// the router would let it reimplement rules, which is exactly what this boundary prevents.
+type Services struct {
+	Profile   ProfileService
+	Nodes     NodeService
+	NodeGroups NodeGroupService
+	Agents    AgentService
+	Telemetry TelemetryService
+	Policies  PolicyService
+	Tasks     TaskService
+	Plans     PlanService
+	Audit     AuditService
+	Health    HealthService
+}

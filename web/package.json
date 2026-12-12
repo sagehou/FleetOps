@@ -1,0 +1,10 @@
+{
+  "name": "@fleetops/web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "FleetOps Web Console contract layer (API client types and locale negotiation).",
+  "scripts": {
+    "test": "node --test \"src/**/*.test.mjs\""
+  }
+}
