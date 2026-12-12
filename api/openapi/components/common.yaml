@@ -165,6 +165,13 @@ schemas:
       - state_transition_rejected
       - approval_required
       - approval_expired
+      - mfa_required
+      - mfa_invalid
+      - session_expired
+      - step_up_required
+      - setup_required
+      - setup_closed
+      - oidc_failed
       - plan_fingerprint_mismatch
       - plan_not_executable
       - task_not_cancellable
