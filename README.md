@@ -28,7 +28,7 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 6. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work.
 7. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.
 8. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
-9. Track execution in [Issue #55](https://github.com/sagehou/FleetOps/issues/55).
+9. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
 
 ## Product boundaries
 
