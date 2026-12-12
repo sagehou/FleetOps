@@ -38,6 +38,12 @@ func (c *fakeClock) Now() domain.Timestamp {
 	return c.now
 }
 
+func (c *fakeClock) Advance(duration time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(duration)
+}
+
 func newTestServer(t *testing.T) (*httpapi.Server, *authsvc.Service, *fakeClock) {
 	t.Helper()
 	dir := t.TempDir()
