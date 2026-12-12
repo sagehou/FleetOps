@@ -475,10 +475,15 @@ func TestHeartbeatHintIsAuthoritativeAndClamped(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 
-	store.SetHeartbeatHint(90 * time.Second)
+	if !store.SetHeartbeatHint(90 * time.Second) {
+		t.Error("the first hint did not report a cadence change")
+	}
 	if active := store.Active(); active.HeartbeatInterval != 90*time.Second {
 		t.Errorf("heartbeat interval = %s, want the server hint %s",
 			active.HeartbeatInterval, 90*time.Second)
+	}
+	if store.SetHeartbeatHint(90 * time.Second) {
+		t.Error("repeating the same hint reported a cadence change")
 	}
 
 	store.SetHeartbeatHint(time.Nanosecond)

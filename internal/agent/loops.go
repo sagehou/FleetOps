@@ -135,8 +135,11 @@ func (r *Runtime) heartbeatJob() scheduler.Job {
 			return fmt.Errorf("deliver heartbeat: %w", err)
 		}
 		if ack.NextHeartbeatAfterSeconds > 0 {
-			r.store.SetHeartbeatHint(time.Duration(ack.NextHeartbeatAfterSeconds) * time.Second)
-			r.runner.NotifyConfigChanged()
+			if r.store.SetHeartbeatHint(time.Duration(ack.NextHeartbeatAfterSeconds) * time.Second) {
+				// Only a real cadence change may interrupt other loops. Every ack carries the
+				// hint, so waking on an unchanged value would starve long-interval loops.
+				r.runner.NotifyConfigChanged()
+			}
 		}
 		if ack.ConfigChanged != nil && *ack.ConfigChanged {
 			// The heartbeat response is the control channel's change hint. Fetch now instead
