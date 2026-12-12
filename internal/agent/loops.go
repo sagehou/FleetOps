@@ -129,7 +129,7 @@ func (r *Runtime) heartbeatJob() scheduler.Job {
 			r.store.SetHeartbeatHint(time.Duration(ack.NextHeartbeatAfterSeconds) * time.Second)
 			r.runner.NotifyConfigChanged()
 		}
-		if ack.ConfigChanged {
+		if ack.ConfigChanged != nil && *ack.ConfigChanged {
 			// The heartbeat response is the control channel's change hint. Fetch now instead
 			// of waiting for the periodic loop, so a policy edit takes effect on the next
 			// scheduling decision rather than up to one sync interval later.

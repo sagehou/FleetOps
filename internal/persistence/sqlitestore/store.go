@@ -494,6 +494,12 @@ func mapError(err error) error {
 	if err == nil {
 		return nil
 	}
+	// Repository statements go through sqliteconn, which classifies driver errors already.
+	// Migration statements receive the raw *sql.DB writer, so a legitimate SQLITE_BUSY during
+	// concurrent migration would otherwise escape as an unclassified driver error instead of
+	// the persistence vocabulary. Classify is idempotent: it returns an already-classified
+	// error unchanged.
+	err = sqliteconn.Classify(err)
 	switch {
 	case errors.Is(err, persistence.ErrNotFound),
 		errors.Is(err, persistence.ErrConflict),
