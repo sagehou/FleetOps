@@ -3,7 +3,14 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../api/client'
 import type { Node } from '../api/schema.gen.js'
-import { createMockApiClient, makeAgent, makeGroup, makeNode, problem } from '../test/fixtures'
+import {
+  createMockApiClient,
+  makeAgent,
+  makeGroup,
+  makeNode,
+  problem,
+  type ApiMockCall,
+} from '../test/fixtures'
 import { renderWithProviders } from '../test/render'
 import { NodesPage } from './NodesPage'
 
