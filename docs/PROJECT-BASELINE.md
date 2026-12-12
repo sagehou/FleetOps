@@ -205,3 +205,20 @@ FleetOps is independent from:
 - Production deployments should use host/volume encryption. FleetOps does not add a second application-level encryption layer or KMS.
 - Strict-redacted ordinary ZIP is not application-encrypted at rest. Redaction and filesystem permissions are not encryption; deployment checks must state disk-encryption status as Enabled/Disabled/Unknown without false claims.
 - AES-256 ZIP remains archive-encrypted with a unique per-export password shown once in Web only. The server does not retain plaintext.
+
+
+## Internationalization and localization
+
+- Internationalization is a product foundation, not a later UI polish task.
+- Initial supported locales are Simplified Chinese (`zh-CN`) and English (United States, `en-US`). The architecture must allow additional locale catalogs without changing business logic.
+- On first visit, detect the browser/OS language preference. Do not infer language from IP geolocation. Unsupported locales fall back to `en-US`.
+- Resolution priority: explicit user selection > saved account profile preference > supported browser preference > `en-US` fallback. Users may choose automatic detection again.
+- Before login, persist the selection locally. After login, sync the preference to the user's Profile so it follows the account across devices.
+- Locale and timezone are independent preferences. Store timezone as an IANA TZ identifier; use browser detection as the initial default and allow user override.
+- All Web user-facing strings must use locale catalogs: navigation, setup/auth/MFA, forms/validation, errors, loading/empty states, dialogs, notifications and evidence-export UI.
+- Use standard Intl/ICU formatting for plural rules, dates, times, numbers, percentages and currencies. Never concatenate locale-dependent fragments.
+- CLI human-readable output follows explicit language option, then `LANG/LC_ALL`, then `en-US`. JSON output remains language-neutral and schema-stable.
+- API fields, database values, enums, status codes, error codes, IDs, MCP identifiers, structured Agent logs, user content, hostnames, tags, filenames and external logs are not translated.
+- Backend returns stable error codes and parameters; clients render localized messages. MCP tool names and machine results remain stable; first release does not require localized MCP protocol descriptions.
+- Translation keys are stable and grouped by feature. CI validates key parity, placeholders, invalid/missing/unused keys and locale fallback. Missing runtime keys fall back to English and are reported in development/test.
+- Implementation and acceptance are tracked in Issue #57; Profile API/persistence are owned by #3/#4.
