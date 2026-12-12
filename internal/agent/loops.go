@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/config"
@@ -110,6 +111,13 @@ func (r *Runtime) heartbeatJob() scheduler.Job {
 	}
 }
 
+// revisionDetail renders the accepted revision as a stable machine-readable detail.
+//
+// It is a code, not a localized sentence: the health report is a machine interface.
+func revisionDetail(revision config.Revision) string {
+	return "revision=" + strconv.FormatInt(revision.Revision, 10)
+}
+
 // uploadJob evicts expired rows and reports buffer occupancy.
 //
 // Uploading itself belongs to #10. What this loop proves is that the bounded buffer
@@ -140,8 +148,22 @@ func (r *Runtime) uploadJob() scheduler.Job {
 }
 
 // healthJob refreshes the loop snapshot the readiness report exposes.
+//
+// It also records which host capabilities are present, so a health report makes it
+// visible when an adapter the server expects is missing on this host, instead of
+// failing silently inside a collector that #17/#18 will add.
 func (r *Runtime) healthJob() scheduler.Job {
 	return func(context.Context) error {
+		available := r.host.Available()
+		present := 0
+		for _, ok := range available {
+			if ok {
+				present++
+			}
+		}
+		r.logger.Debug("host capabilities evaluated",
+			slog.Int("present", present),
+			slog.Int("total", len(available)))
 		snapshot := make([]health.LoopHealth, 0, len(r.runner.Loops()))
 		for _, loop := range r.runner.Health() {
 			snapshot = append(snapshot, health.LoopHealth{

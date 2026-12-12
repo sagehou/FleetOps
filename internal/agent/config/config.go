@@ -264,6 +264,45 @@ func (r Revision) Validate() error {
 	return nil
 }
 
+// WithDefaults fills every unset cadence and limit from the documented defaults.
+//
+// A zero duration means "not supplied", so a partial payload still produces a usable
+// revision. An explicit zero is never meaningful for a cadence: a loop with a zero
+// interval would park forever, which is why the default is applied instead.
+func (r Revision) WithDefaults() Revision {
+	if r.HeartbeatInterval == 0 {
+		r.HeartbeatInterval = DefaultHeartbeatInterval
+	}
+	if r.TaskPollInterval == 0 {
+		r.TaskPollInterval = DefaultTaskPollInterval
+	}
+	if r.CollectionInterval == 0 {
+		r.CollectionInterval = DefaultCollectionInterval
+	}
+	if r.UploadInterval == 0 {
+		r.UploadInterval = DefaultUploadInterval
+	}
+	if r.InventoryInterval == 0 {
+		r.InventoryInterval = DefaultInventoryInterval
+	}
+	if r.EventInterval == 0 {
+		r.EventInterval = DefaultEventInterval
+	}
+	if r.HealthInterval == 0 {
+		r.HealthInterval = DefaultHealthInterval
+	}
+	if r.Limits.OfflineBufferRetention == 0 {
+		r.Limits.OfflineBufferRetention = DefaultOfflineBufferRetention
+	}
+	if r.Limits.OfflineBufferMaxBytes == 0 {
+		r.Limits.OfflineBufferMaxBytes = DefaultOfflineBufferBytes
+	}
+	if r.Limits.MaxLogLinesPerRequest == 0 {
+		r.Limits.MaxLogLinesPerRequest = DefaultMaxLogLines
+	}
+	return r
+}
+
 // Interval returns the configured cadence for one scheduler loop.
 //
 // A loop name the revision does not know yields the zero duration, which the
@@ -327,7 +366,7 @@ func (r Revision) HasCapability(kind generated.AgentCapabilityKind) bool {
 func FromSnapshot(snapshot generated.AgentConfigSnapshot, now time.Time) (Revision, error) {
 	revision := DefaultRevision(now)
 	revision.Revision = snapshot.Revision
-	revision.ETag = snapshot.ETag
+	revision.ETag = snapshot.ETAG
 	revision.AcceptedAt = now.UTC()
 
 	if !snapshot.GeneratedAt.IsZero() {
