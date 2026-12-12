@@ -117,8 +117,7 @@ func ThreatModel() []ThreatModelEntry {
 			Issue:   "#20",
 			// The only case that could prove this reads the datastore test double,
 			// which cannot show that the product persisted a task before
-			// acknowledging it. #4 landed the repository, but the Control Plane does
-			// not open it until #20 wires the Task Engine, so this stays skipped.
+			// acknowledging it. It is skipped until the real repository exists.
 			Cases: []string{"fault/control-plane-restart-preserves-accepted-work"},
 		},
 		{
@@ -133,18 +132,18 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Persistence and delivery",
 			Summary: "Agent and Control Plane databases are separate.",
 			Issue:   "#4",
-			// Pending until a product component owns a real database. The topology
-			// case of the same name proves the harness wires two separate stores,
-			// which is a wiring self-check rather than evidence about the product's
-			// drivers. Registering it here would report the invariant as covered on
-			// the strength of the test double.
+			// Pending until the real repository exists. The topology case of the
+			// same name proves the harness wires two separate stores, which is a
+			// wiring self-check rather than evidence about the product's driver.
+			// Registering it here would report the invariant as covered on the
+			// strength of the test double.
 			Cases: []string{},
 		},
 		{
 			ID:      "mcp.1",
 			Section: "MCP",
 			Summary: "Every call is authorized again server-side; list filtering is not authorization.",
-			Issue:   "#35",
+			Issue:   "#34",
 			Cases:   []string{"mcp/recheck-on-call"},
 		},
 		{

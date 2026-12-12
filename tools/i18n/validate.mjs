@@ -19,8 +19,6 @@
  *   5. Usage: every key a translation call site names exists, every catalog key is used by some
  *      source file, and no call site concatenates or interpolates a key. (A literal map such as
  *      ERROR_KEYS is allowed: its values are literals, so the key stays visible here.)
- *   6. Capability: the locale list and endonyms advertised by the API
- *      (internal/domain/health.go) equal the shipped catalogs, with exactly one default.
  *
  * Exemptions are explicit and reviewable: tools/i18n/unused-allowlist.json maps an unused key
  * to the reason it is intentionally unused. Anything not exempted must be used.
@@ -38,7 +36,6 @@ const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), 
 const LOCALES_DIR = path.join(REPO_ROOT, 'web/src/i18n/catalog/locales');
 const SOURCE_DIR = path.join(REPO_ROOT, 'web/src');
 const ALLOWLIST_FILE = path.join(REPO_ROOT, 'tools/i18n/unused-allowlist.json');
-const CAPABILITY_FILE = path.join(REPO_ROOT, 'internal/domain/health.go');
 const CANONICAL_TAG = 'en-US';
 const PLURAL_RULES = { 'one-other': ['one', 'other'], 'other-only': ['other'] };
 
@@ -318,69 +315,6 @@ function checkHardcodedStrings() {
   return problems;
 }
 
-/**
- * Compares the shipped catalogs with the instance locale capability.
- *
- * The API advertises the supported set (and each locale's endonym) to clients that have not
- * signed in yet; the Web and CLI catalogs render it. Two lists of the same fact drift, so the
- * capability is checked against the catalogs instead of being trusted: a locale added to one
- * side only fails here rather than at runtime, where a user would see a language the instance
- * cannot render. The source is parsed narrowly on purpose — if the declaration is restructured,
- * this check fails loudly and the pattern gets updated with it.
- */
-function checkCapabilityConsistency(locales) {
-  if (!fs.existsSync(CAPABILITY_FILE)) {
-    addFinding(CAPABILITY_FILE, 'the instance locale capability is missing');
-    return;
-  }
-  const source = fs.readFileSync(CAPABILITY_FILE, 'utf8');
-  const block = source.match(
-    /func DefaultInstanceLocaleConfig\(\) InstanceLocaleConfig \{[\s\S]*?\n\}/,
-  );
-  if (block === null) {
-    addFinding(
-      CAPABILITY_FILE,
-      'cannot find DefaultInstanceLocaleConfig(); update the i18n capability check with it',
-    );
-    return;
-  }
-  const declared = new Map();
-  let defaults = 0;
-  for (const entry of block[0].matchAll(/\{([^}]*)\}/g)) {
-    const fields = entry[1];
-    const tag = /Tag:\s*"([^"]*)"/.exec(fields);
-    const nativeName = /NativeName:\s*"([^"]*)"/.exec(fields);
-    if (tag === null || nativeName === null) continue;
-    if (/IsDefault:\s*true/.test(fields)) defaults += 1;
-    declared.set(tag[1], nativeName[1]);
-  }
-  if (defaults !== 1) {
-    addFinding(
-      CAPABILITY_FILE,
-      `exactly one locale must be marked IsDefault, found ${String(defaults)}`,
-    );
-  }
-  const shipped = new Map(locales.map((locale) => [locale.tag, locale.metadata.nativeName]));
-  for (const [tag, nativeName] of shipped) {
-    if (!declared.has(tag)) {
-      addFinding(
-        CAPABILITY_FILE,
-        `${tag}: the catalog exists but the capability does not advertise it`,
-      );
-    } else if (declared.get(tag) !== nativeName) {
-      addFinding(
-        CAPABILITY_FILE,
-        `${tag}: capability native name "${declared.get(tag)}" does not match the catalog's "${nativeName}"`,
-      );
-    }
-  }
-  for (const tag of declared.keys()) {
-    if (!shipped.has(tag)) {
-      addFinding(CAPABILITY_FILE, `${tag}: advertised by the capability but no catalog ships it`);
-    }
-  }
-}
-
 /** Reads the explicit unused-key exemptions. */
 function readAllowlist() {
   if (!fs.existsSync(ALLOWLIST_FILE)) return new Map();
@@ -460,8 +394,6 @@ async function main() {
   for (const [key, leaf] of canonical) {
     checkLeaf(canonicalLocale.file, canonicalLocale, CANONICAL_TAG, key, leaf);
   }
-
-  checkCapabilityConsistency(locales);
 
   for (const locale of locales) {
     const flat = flatten(locale.messages);

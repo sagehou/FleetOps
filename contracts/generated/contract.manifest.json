@@ -125,6 +125,13 @@
         "state_transition_rejected",
         "approval_required",
         "approval_expired",
+        "mfa_required",
+        "mfa_invalid",
+        "session_expired",
+        "step_up_required",
+        "setup_required",
+        "setup_closed",
+        "oidc_failed",
         "plan_fingerprint_mismatch",
         "plan_not_executable",
         "task_not_cancellable",
@@ -315,6 +322,26 @@
         "ratio"
       ],
       "extensible": true
+    },
+    {
+      "schema": "MfaMethod",
+      "go_type": "MFAMethod",
+      "ts_type": "MfaMethod",
+      "values": [
+        "totp",
+        "recovery_code"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "MfaNextStep",
+      "go_type": "MFANextStep",
+      "ts_type": "MfaNextStep",
+      "values": [
+        "mfa_verify",
+        "mfa_enroll"
+      ],
+      "extensible": false
     },
     {
       "schema": "NodeGroupStatus",
@@ -607,6 +634,28 @@
         "normal",
         "anomaly",
         "severe_anomaly"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "UserRole",
+      "go_type": "UserRole",
+      "ts_type": "UserRole",
+      "values": [
+        "owner",
+        "admin",
+        "operator",
+        "viewer"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "UserStatus",
+      "go_type": "UserStatus",
+      "ts_type": "UserStatus",
+      "values": [
+        "active",
+        "disabled"
       ],
       "extensible": false
     }
@@ -1806,6 +1855,61 @@
       ]
     },
     {
+      "operation_id": "beginAuthSetup",
+      "method": "POST",
+      "path": "/api/v1/auth/setup/begin",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "beginNativeLogin",
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "beginOidcAuthorization",
+      "method": "POST",
+      "path": "/api/v1/auth/oidc/providers/{providerId}/authorize",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "404",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "beginTotpEnrollment",
+      "method": "POST",
+      "path": "/api/v1/auth/mfa/totp/enroll",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "cancelTask",
       "method": "POST",
       "path": "/api/v1/tasks/{taskId}/cancel",
@@ -1822,6 +1926,20 @@
       ]
     },
     {
+      "operation_id": "changeAuthPassword",
+      "method": "POST",
+      "path": "/api/v1/auth/credential",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
       "operation_id": "claimAgentTask",
       "method": "POST",
       "path": "/api/v1/agent/tasks/claim",
@@ -1833,6 +1951,75 @@
         "403",
         "422",
         "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "completeAuthSetup",
+      "method": "POST",
+      "path": "/api/v1/auth/setup/complete",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "completeFirstMfaEnrollment",
+      "method": "POST",
+      "path": "/api/v1/auth/mfa/enroll/complete",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "completeMfaChallenge",
+      "method": "POST",
+      "path": "/api/v1/auth/mfa/verify",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "completeOidcAuthorization",
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/callback",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "confirmTotpEnrollment",
+      "method": "POST",
+      "path": "/api/v1/auth/mfa/totp/confirm",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
         "500"
       ]
     },
@@ -1899,6 +2086,20 @@
       ]
     },
     {
+      "operation_id": "createOidcProvider",
+      "method": "POST",
+      "path": "/api/v1/oidc-providers",
+      "tag": "oidc-providers",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "createPlan",
       "method": "POST",
       "path": "/api/v1/plans",
@@ -1915,6 +2116,21 @@
       ]
     },
     {
+      "operation_id": "createUser",
+      "method": "POST",
+      "path": "/api/v1/users",
+      "tag": "users",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "409",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
       "operation_id": "decidePlanApproval",
       "method": "POST",
       "path": "/api/v1/plans/{planId}/approval",
@@ -1922,6 +2138,21 @@
       "deprecated": false,
       "problem_statuses": [
         "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "deleteOidcProvider",
+      "method": "DELETE",
+      "path": "/api/v1/oidc-providers/{providerId}",
+      "tag": "oidc-providers",
+      "deprecated": false,
+      "problem_statuses": [
         "401",
         "403",
         "404",
@@ -1967,6 +2198,28 @@
       "problem_statuses": [
         "401",
         "403",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getAuthSession",
+      "method": "GET",
+      "path": "/api/v1/auth/session",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getAuthSetupStatus",
+      "method": "GET",
+      "path": "/api/v1/auth/setup/status",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "429",
         "500"
       ]
     },
@@ -2155,6 +2408,17 @@
       ]
     },
     {
+      "operation_id": "listAuthSessions",
+      "method": "GET",
+      "path": "/api/v1/auth/sessions",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listCollectionPolicies",
       "method": "GET",
       "path": "/api/v1/collection-policies",
@@ -2164,6 +2428,17 @@
         "401",
         "403",
         "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listEnabledOidcProviders",
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/providers",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "429",
         "500"
       ]
     },
@@ -2190,6 +2465,17 @@
         "401",
         "403",
         "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listLinkedOidcIdentities",
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/links",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
         "500"
       ]
     },
@@ -2221,6 +2507,18 @@
       ]
     },
     {
+      "operation_id": "listOidcProviders",
+      "method": "GET",
+      "path": "/api/v1/oidc-providers",
+      "tag": "oidc-providers",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listSubscriptionLeases",
       "method": "GET",
       "path": "/api/v1/mcp/subscription-leases",
@@ -2243,6 +2541,45 @@
         "401",
         "403",
         "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listUsers",
+      "method": "GET",
+      "path": "/api/v1/users",
+      "tag": "users",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "logoutAuthSession",
+      "method": "POST",
+      "path": "/api/v1/auth/logout",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "regenerateRecoveryCodes",
+      "method": "POST",
+      "path": "/api/v1/auth/recovery-codes",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "429",
         "500"
       ]
     },
@@ -2275,6 +2612,21 @@
         "404",
         "409",
         "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "resetUserCredentials",
+      "method": "POST",
+      "path": "/api/v1/users/{userId}/reset-credentials",
+      "tag": "users",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "429",
         "500"
       ]
     },
@@ -2313,6 +2665,35 @@
       "operation_id": "revokeAgent",
       "method": "POST",
       "path": "/api/v1/agents/{agentId}/revoke",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "revokeAuthSession",
+      "method": "DELETE",
+      "path": "/api/v1/auth/sessions/{sessionId}",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "revokeEnrollment",
+      "method": "POST",
+      "path": "/api/v1/agents/enrollments/{enrollmentId}/revoke",
       "tag": "agents",
       "deprecated": false,
       "problem_statuses": [
@@ -2435,6 +2816,21 @@
       ]
     },
     {
+      "operation_id": "testOidcProvider",
+      "method": "POST",
+      "path": "/api/v1/oidc-providers/{providerId}/test",
+      "tag": "oidc-providers",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
       "operation_id": "transitionNode",
       "method": "POST",
       "path": "/api/v1/nodes/{nodeId}/transitions",
@@ -2450,6 +2846,20 @@
       ]
     },
     {
+      "operation_id": "unlinkOidcIdentity",
+      "method": "DELETE",
+      "path": "/api/v1/auth/oidc/links/{identityId}",
+      "tag": "auth",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "updateNode",
       "method": "PATCH",
       "path": "/api/v1/nodes/{nodeId}",
@@ -2457,6 +2867,21 @@
       "deprecated": false,
       "problem_statuses": [
         "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "updateOidcProvider",
+      "method": "PATCH",
+      "path": "/api/v1/oidc-providers/{providerId}",
+      "tag": "oidc-providers",
+      "deprecated": false,
+      "problem_statuses": [
         "401",
         "403",
         "404",
@@ -2479,6 +2904,21 @@
         "415",
         "422",
         "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "updateUser",
+      "method": "PATCH",
+      "path": "/api/v1/users/{userId}",
+      "tag": "users",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
         "500"
       ]
     }

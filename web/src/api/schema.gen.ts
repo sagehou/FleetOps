@@ -311,6 +311,16 @@ export interface AuditIntegrity {
 export type AuditOutcome = "success" | "failure" | "denied" | "unknown";
 
 /**
+ * Current authenticated session. `csrf_token` must be sent in X-CSRF-Token for every
+ * cookie-authenticated mutation; it is not a credential on its own.
+ */
+export interface AuthSession {
+  user: User;
+  session: SessionInfo;
+  csrf_token: string;
+}
+
+/**
  * Client-generated batch UUID used for at-least-once deduplication.
  */
 export type BatchId = string;
@@ -543,7 +553,7 @@ export type EnrollmentStatus = "issued" | "consumed" | "expired" | "revoked";
  * API v1. Clients localize from this code; `Problem.detail` is a safe English
  * message and must not be shown verbatim when a localized catalog entry exists.
  */
-export type ErrorCode = "validation_failed" | "unauthenticated" | "permission_denied" | "not_found" | "conflict" | "idempotency_conflict" | "idempotency_key_required" | "rate_limited" | "payload_too_large" | "unsupported_media_type" | "version_unsupported" | "state_transition_rejected" | "approval_required" | "approval_expired" | "plan_fingerprint_mismatch" | "plan_not_executable" | "task_not_cancellable" | "task_unknown_outcome" | "precondition_failed" | "dependency_unavailable" | "internal_error";
+export type ErrorCode = "validation_failed" | "unauthenticated" | "permission_denied" | "not_found" | "conflict" | "idempotency_conflict" | "idempotency_key_required" | "rate_limited" | "payload_too_large" | "unsupported_media_type" | "version_unsupported" | "state_transition_rejected" | "approval_required" | "approval_expired" | "mfa_required" | "mfa_invalid" | "session_expired" | "step_up_required" | "setup_required" | "setup_closed" | "oidc_failed" | "plan_fingerprint_mismatch" | "plan_not_executable" | "task_not_cancellable" | "task_unknown_outcome" | "precondition_failed" | "dependency_unavailable" | "internal_error";
 
 /**
  * Durable event. Event bodies carry structured, language-neutral payloads and point at
@@ -977,6 +987,23 @@ export interface InventoryReport {
 export type Limit = number;
 
 /**
+ */
+export interface LinkedIdentity {
+  id: string;
+  provider_id: string;
+  provider_display_name?: string | undefined;
+  issuer: string;
+  subject: string;
+  linked_at: Timestamp;
+}
+
+/**
+ */
+export interface LinkedIdentityList {
+  items: LinkedIdentity[];
+}
+
+/**
  * Preferred UI language. Either `auto` (re-resolve on each session) or a supported
  * BCP-47 language tag. Unsupported tags are rejected with `validation_failed` and
  * `unsupported_value`; they are never silently replaced or stored.
@@ -987,6 +1014,41 @@ export type Limit = number;
  * require a contract or client release.
  */
 export type LocalePreference = string;
+
+/**
+ * Native credential login. Exactly one of `username` or `email` identifies the account;
+ * supplying both or neither is rejected with `validation_failed`. Email is compared
+ * trimmed and case-insensitively; if legacy data contains more than one account with that
+ * email, the login is refused rather than choosing one. Unknown email, unknown username and
+ * a wrong password all return the same 401 shape and run the same password-hash work.
+ */
+export interface LoginRequest {
+  username?: string | undefined;
+  email?: string | undefined;
+  password: string;
+}
+
+/**
+ * Password verification result. MFA is mandatory for every human account, so a successful
+ * password check returns a challenge rather than a session. The response is identical for
+ * an unknown user and a wrong password. An account without a confirmed factor (newly
+ * created or reset by an administrator) is told to enroll instead of verify.
+ */
+export interface LoginResult {
+  mfa_required: boolean;
+  next_step: MfaNextStep;
+  challenge_id: string;
+  methods: MfaMethod[];
+  /**
+   * Present only when next_step is mfa_enroll. Shown once.
+   */
+  totp_secret?: string | undefined;
+  /**
+   * Present only when next_step is mfa_enroll. Shown once.
+   */
+  otpauth_uri?: string | undefined;
+  expires_at: Timestamp;
+}
 
 /**
  * The mandatory core of an evidence package. Packaging must not proceed unless every
@@ -1339,6 +1401,45 @@ export interface MetricSample {
 export type MetricUnit = "percent" | "bytes" | "bytes_per_second" | "count" | "seconds" | "milliseconds" | "celsius" | "watts" | "bool" | "ratio";
 
 /**
+ * Confirm the TOTP secret from the mfa_enroll challenge and, on success, start the session.
+ */
+export interface MfaEnrollCompleteRequest {
+  challenge_id: string;
+  code: string;
+}
+
+/**
+ * First-factor enrollment completed. Recovery codes are returned exactly once and the
+ * session is created in the same transaction, so a lost response requires an administrator
+ * reset rather than leaving a half-enrolled account.
+ */
+export interface MfaEnrollCompleteResult {
+  session: AuthSession;
+  recovery_codes: string[];
+  recovery_codes_remaining: number;
+}
+
+/**
+ * Second factor a user can present. At least one method is always enrolled. WebAuthn is
+ * reserved for the Passkey follow-up; it is not advertised until implemented.
+ */
+export type MfaMethod = "totp" | "recovery_code";
+
+/**
+ * What the client must do after a correct password. `mfa_verify` presents an existing
+ * factor; `mfa_enroll` confirms a newly generated TOTP secret and receives recovery codes.
+ */
+export type MfaNextStep = "mfa_verify" | "mfa_enroll";
+
+/**
+ */
+export interface MfaVerifyRequest {
+  challenge_id: string;
+  method: MfaMethod;
+  code: string;
+}
+
+/**
  * A managed host. The Node UUID is the stable identity; display values are metadata.
  */
 export interface Node {
@@ -1473,6 +1574,122 @@ export interface NodeUpdate {
 }
 
 /**
+ * Start an Authorization Code + PKCE flow. The transaction state is stored server-side and
+ * bound to this browser; the returned URL carries state and nonce but never a secret.
+ */
+export interface OidcAuthorizeRequest {
+  /**
+   * Same-origin path to return to after login. Absolute URLs are rejected.
+   */
+  redirect_after?: string | undefined;
+  /**
+   * Required when the caller already holds a session: linking an external identity is an
+   * explicit action confirmed with the account password immediately beforehand. It is
+   * ignored for a login flow.
+   */
+  password?: string | undefined;
+}
+
+/**
+ */
+export interface OidcAuthorizeResult {
+  authorization_url: string;
+  expires_at: Timestamp;
+}
+
+/**
+ * Configured provider (administrator view). The client secret itself is never part of this
+ * shape: only the name of the file or secret-store entry that supplies it.
+ */
+export interface OidcProvider {
+  id: string;
+  slug: string;
+  display_name: string;
+  /**
+   * Exact issuer URL; the ID Token `iss` must match byte-for-byte.
+   */
+  issuer: string;
+  client_id: string;
+  /**
+   * Secret file path or secret-store key. The secret value is never stored in SQLite.
+   */
+  client_secret_ref: string;
+  scopes?: string[] | undefined;
+  /**
+   * Exact registered redirect URI. A prefix or wildcard match is refused.
+   */
+  redirect_uri: string;
+  enabled: boolean;
+  /**
+   * When explicitly enabled, a verified MFA claim from this trusted issuer satisfies the
+   * local second factor. The claim never grants a role or links an account by email.
+   */
+  trust_idp_mfa: boolean;
+  /**
+   * When enabled together with an allowlist, an unknown issuer+subject may create a local
+   * account with the lowest role. Disabled by default; email is never used as the key.
+   */
+  auto_provision: boolean;
+  /**
+   * Explicit issuer+subject values permitted for automatic provisioning.
+   */
+  allowlist?: string[] | undefined;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+/**
+ * Add or update a provider. The issuer is immutable after creation because changing it
+ * would silently re-interpret existing issuer+subject bindings.
+ */
+export interface OidcProviderInput {
+  slug: string;
+  display_name: string;
+  issuer: string;
+  client_id: string;
+  client_secret_ref: string;
+  scopes?: string[] | undefined;
+  redirect_uri: string;
+  enabled?: boolean | undefined;
+  trust_idp_mfa?: boolean | undefined;
+  auto_provision?: boolean | undefined;
+  allowlist?: string[] | undefined;
+}
+
+/**
+ */
+export interface OidcProviderList {
+  items: OidcProvider[];
+}
+
+/**
+ * Public provider entry for the login page. It exposes no issuer, client id or secret.
+ */
+export interface OidcProviderSummary {
+  id: string;
+  display_name: string;
+}
+
+/**
+ */
+export interface OidcProviderSummaryList {
+  items: OidcProviderSummary[];
+}
+
+/**
+ * Discovery test result. `detail` is a safe English summary: it never contains a client
+ * secret, an access token or a raw provider response body.
+ */
+export interface OidcProviderTestResult {
+  ok: boolean;
+  issuer: string;
+  authorization_endpoint_valid?: boolean | undefined;
+  token_endpoint_valid?: boolean | undefined;
+  jwks_uri_valid?: boolean | undefined;
+  detail?: string | undefined;
+}
+
+/**
  * Cursor pagination metadata shared by every list response.
  */
 export interface PageInfo {
@@ -1482,6 +1699,13 @@ export interface PageInfo {
    */
   has_more: boolean;
   limit: Limit;
+}
+
+/**
+ */
+export interface PasswordChangeRequest {
+  current_password: string;
+  new_password: string;
 }
 
 /**
@@ -1713,6 +1937,15 @@ export interface ProtocolRevisions {
 }
 
 /**
+ * One-time recovery codes. Plaintext is returned only here; persistence keeps only hashes.
+ * Generating a new set invalidates every previous code.
+ */
+export interface RecoveryCodesResult {
+  recovery_codes: string[];
+  remaining: number;
+}
+
+/**
  * Evidence redaction profile. `standard` hides credentials only; `privacy`
  * additionally hides IPs, domains and usernames; `strict` additionally hides
  * hostnames, business identifiers and sensitive paths. Known passwords, tokens
@@ -1859,6 +2092,79 @@ export type ScopeType = "instance" | "node_group" | "node" | "resource";
  * are never persisted, logged or exported in plaintext.
  */
 export type Sensitivity = "public" | "internal" | "sensitive" | "secret";
+
+/**
+ * Server-side session metadata. Source IPs are intentionally absent: the owner can see the
+ * device description without turning the session list into a location log.
+ */
+export interface SessionInfo {
+  id: string;
+  created_at: Timestamp;
+  last_seen_at: Timestamp;
+  mfa_at?: Timestamp | undefined;
+  idle_expires_at: Timestamp;
+  absolute_expires_at: Timestamp;
+  current: boolean;
+  user_agent?: string | undefined;
+}
+
+/**
+ */
+export interface SessionList {
+  items: SessionInfo[];
+}
+
+/**
+ * First setup step: prove possession of the local setup token, then choose the initial owner
+ * credentials. No user is created until the TOTP challenge is completed, so an abandoned
+ * browser tab cannot leave a half-initialized instance.
+ */
+export interface SetupBeginRequest {
+  setup_token: string;
+  username: string;
+  display_name: string;
+  email?: string | undefined;
+  password: string;
+}
+
+/**
+ * TOTP enrollment material for the initial owner. The secret is shown once.
+ */
+export interface SetupBeginResult {
+  /**
+   * Single-use setup challenge identifier. Not a session and not a login token.
+   */
+  setup_id: string;
+  totp_secret: string;
+  otpauth_uri: string;
+  expires_at: Timestamp;
+}
+
+/**
+ */
+export interface SetupCompleteRequest {
+  setup_id: string;
+  totp_code: string;
+}
+
+/**
+ * Completed initialization. The setup token is consumed in the same transaction as the
+ * owner row, role, MFA factor and completion marker.
+ */
+export interface SetupCompleteResult {
+  user: User;
+  recovery_codes: string[];
+  recovery_codes_remaining: number;
+}
+
+/**
+ * Unauthenticated-safe first-run state. It exposes only whether the instance is still waiting
+ * for its owner; it never exposes the token, its hash or the token file path.
+ */
+export interface SetupStatus {
+  setup_required: boolean;
+  initialized: boolean;
+}
 
 /**
  * Event and anomaly severity. Critical events are delivered immediately and never batched.
@@ -2190,6 +2496,23 @@ export type TimeZonePreference = string;
 export type Timestamp = string;
 
 /**
+ */
+export interface TotpConfirmRequest {
+  enrollment_id: string;
+  code: string;
+}
+
+/**
+ * Pending TOTP enrollment. It becomes active only after a code is confirmed.
+ */
+export interface TotpEnrollment {
+  enrollment_id: string;
+  secret: string;
+  otpauth_uri: string;
+  expires_at: Timestamp;
+}
+
+/**
  * Per-tier upload intervals in seconds, with critical events exempt from batching.
  */
 export interface UploadPolicy {
@@ -2209,9 +2532,107 @@ export interface UploadPolicy {
 export type UploadTier = "normal" | "anomaly" | "severe_anomaly";
 
 /**
+ * One human account. Roles are additive but at least one is required. Resource scopes are
+ * enforced on every read and write by the service, not by the adapter.
+ */
+export interface User {
+  id: UserId;
+  /**
+   * Login name. Compared case-insensitively and never used as an email address.
+   */
+  username: string;
+  display_name?: string | undefined;
+  /**
+   * Optional contact address. It is never an identity and never links accounts.
+   */
+  email?: string | undefined;
+  role: UserRole;
+  scopes?: ResourceScope[] | undefined;
+  status: UserStatus;
+  /**
+   * True once at least one second factor is confirmed.
+   */
+  mfa_enrolled: boolean;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  last_login_at?: Timestamp | undefined;
+}
+
+/**
+ * Administrator-created account. Self-registration does not exist. When the temporary
+ * password is omitted the server generates one and returns it exactly once.
+ */
+export interface UserCreate {
+  username: string;
+  display_name: string;
+  email?: string | undefined;
+  role: UserRole;
+  /**
+   * Optional one-time password chosen by the administrator.
+   */
+  temporary_password?: string | undefined;
+}
+
+/**
+ * Created account plus the one-time temporary password when the server generated it.
+ */
+export interface UserCreated {
+  user: User;
+  /**
+   * Returned exactly once; never readable again and never logged.
+   */
+  temporary_password?: string | undefined;
+}
+
+/**
  * Human user UUID.
  */
 export type UserId = string;
+
+/**
+ */
+export interface UserList {
+  items: User[];
+  page_info: PageInfo;
+}
+
+/**
+ * Account lifecycle and role update. A user cannot change their own role or status, and the
+ * last active owner cannot be demoted or disabled.
+ */
+export interface UserPatch {
+  status?: UserStatus | undefined;
+  role?: UserRole | undefined;
+}
+
+/**
+ * Administrator recovery of an ordinary account. The administrator must present fresh MFA.
+ * Existing sessions are revoked; the account must enroll MFA again at next login.
+ */
+export interface UserResetRequest {
+  temporary_password: string;
+  reason: string;
+}
+
+/**
+ */
+export interface UserResetResult {
+  user: User;
+  revoked_sessions: number;
+}
+
+/**
+ * Baseline preset role granted by Issue #8. Permission and resource-scope separation is
+ * completed by Issue #31, which may add custom roles; these four names stay stable because
+ * they are persisted and audited values.
+ */
+export type UserRole = "owner" | "admin" | "operator" | "viewer";
+
+/**
+ * Account lifecycle. Only `active` accounts may authenticate. `disabled` keeps the row so
+ * ownership, audit attribution and Agent ceilings survive; it is not deletion.
+ */
+export type UserStatus = "active" | "disabled";
 
 /**
  * API v1 compatibility policy. Breaking changes ship as a new path version; within v1
@@ -2469,17 +2890,32 @@ export const stateMachines = {
  */
 export type ApiOperationId =
   | "archiveNodeGroup"
+  | "beginAuthSetup"
+  | "beginNativeLogin"
+  | "beginOidcAuthorization"
+  | "beginTotpEnrollment"
   | "cancelTask"
+  | "changeAuthPassword"
   | "claimAgentTask"
+  | "completeAuthSetup"
+  | "completeFirstMfaEnrollment"
+  | "completeMfaChallenge"
+  | "completeOidcAuthorization"
+  | "confirmTotpEnrollment"
   | "createCollectionPolicy"
   | "createEnrollment"
   | "createNode"
   | "createNodeGroup"
+  | "createOidcProvider"
   | "createPlan"
+  | "createUser"
   | "decidePlanApproval"
+  | "deleteOidcProvider"
   | "discoverMcpServer"
   | "getAgent"
   | "getAgentConfig"
+  | "getAuthSession"
+  | "getAuthSetupStatus"
   | "getCapabilities"
   | "getCollectionPolicy"
   | "getEffectiveCollectionPolicy"
@@ -2495,18 +2931,28 @@ export type ApiOperationId =
   | "listAgentCapabilities"
   | "listAgents"
   | "listAuditEvents"
+  | "listAuthSessions"
   | "listCollectionPolicies"
+  | "listEnabledOidcProviders"
   | "listEvents"
   | "listExports"
+  | "listLinkedOidcIdentities"
   | "listNodeGroups"
   | "listNodes"
+  | "listOidcProviders"
   | "listSubscriptionLeases"
   | "listTasks"
+  | "listUsers"
+  | "logoutAuthSession"
+  | "regenerateRecoveryCodes"
   | "reportTaskProgress"
   | "reportTaskResult"
+  | "resetUserCredentials"
   | "retireNode"
   | "reviseCollectionPolicy"
   | "revokeAgent"
+  | "revokeAuthSession"
+  | "revokeEnrollment"
   | "rotateAgentCredential"
   | "submitEnrollment"
   | "submitEvents"
@@ -2514,9 +2960,13 @@ export type ApiOperationId =
   | "submitInventory"
   | "submitMetricBatch"
   | "submitTask"
+  | "testOidcProvider"
   | "transitionNode"
+  | "unlinkOidcIdentity"
   | "updateNode"
+  | "updateOidcProvider"
   | "updateProfilePreferences"
+  | "updateUser"
   ;
 
 export const apiOperations: ReadonlyArray<{
@@ -2527,17 +2977,32 @@ export const apiOperations: ReadonlyArray<{
   deprecated: boolean;
 }> = [
   { operationId: "archiveNodeGroup", method: "DELETE", path: "/api/v1/node-groups/{groupId}", tag: "node-groups", deprecated: false },
+  { operationId: "beginAuthSetup", method: "POST", path: "/api/v1/auth/setup/begin", tag: "auth", deprecated: false },
+  { operationId: "beginNativeLogin", method: "POST", path: "/api/v1/auth/login", tag: "auth", deprecated: false },
+  { operationId: "beginOidcAuthorization", method: "POST", path: "/api/v1/auth/oidc/providers/{providerId}/authorize", tag: "auth", deprecated: false },
+  { operationId: "beginTotpEnrollment", method: "POST", path: "/api/v1/auth/mfa/totp/enroll", tag: "auth", deprecated: false },
   { operationId: "cancelTask", method: "POST", path: "/api/v1/tasks/{taskId}/cancel", tag: "operations", deprecated: false },
+  { operationId: "changeAuthPassword", method: "POST", path: "/api/v1/auth/credential", tag: "auth", deprecated: false },
   { operationId: "claimAgentTask", method: "POST", path: "/api/v1/agent/tasks/claim", tag: "operations", deprecated: false },
+  { operationId: "completeAuthSetup", method: "POST", path: "/api/v1/auth/setup/complete", tag: "auth", deprecated: false },
+  { operationId: "completeFirstMfaEnrollment", method: "POST", path: "/api/v1/auth/mfa/enroll/complete", tag: "auth", deprecated: false },
+  { operationId: "completeMfaChallenge", method: "POST", path: "/api/v1/auth/mfa/verify", tag: "auth", deprecated: false },
+  { operationId: "completeOidcAuthorization", method: "GET", path: "/api/v1/auth/oidc/callback", tag: "auth", deprecated: false },
+  { operationId: "confirmTotpEnrollment", method: "POST", path: "/api/v1/auth/mfa/totp/confirm", tag: "auth", deprecated: false },
   { operationId: "createCollectionPolicy", method: "POST", path: "/api/v1/collection-policies", tag: "telemetry", deprecated: false },
   { operationId: "createEnrollment", method: "POST", path: "/api/v1/agents/enrollments", tag: "agents", deprecated: false },
   { operationId: "createNode", method: "POST", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "createNodeGroup", method: "POST", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
+  { operationId: "createOidcProvider", method: "POST", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
   { operationId: "createPlan", method: "POST", path: "/api/v1/plans", tag: "operations", deprecated: false },
+  { operationId: "createUser", method: "POST", path: "/api/v1/users", tag: "users", deprecated: false },
   { operationId: "decidePlanApproval", method: "POST", path: "/api/v1/plans/{planId}/approval", tag: "operations", deprecated: false },
+  { operationId: "deleteOidcProvider", method: "DELETE", path: "/api/v1/oidc-providers/{providerId}", tag: "oidc-providers", deprecated: false },
   { operationId: "discoverMcpServer", method: "POST", path: "/api/v1/mcp/discover", tag: "mcp", deprecated: false },
   { operationId: "getAgent", method: "GET", path: "/api/v1/agents/{agentId}", tag: "agents", deprecated: false },
   { operationId: "getAgentConfig", method: "GET", path: "/api/v1/agent/config", tag: "agents", deprecated: false },
+  { operationId: "getAuthSession", method: "GET", path: "/api/v1/auth/session", tag: "auth", deprecated: false },
+  { operationId: "getAuthSetupStatus", method: "GET", path: "/api/v1/auth/setup/status", tag: "auth", deprecated: false },
   { operationId: "getCapabilities", method: "GET", path: "/api/v1/capabilities", tag: "meta", deprecated: false },
   { operationId: "getCollectionPolicy", method: "GET", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
   { operationId: "getEffectiveCollectionPolicy", method: "GET", path: "/api/v1/nodes/{nodeId}/collection-policy", tag: "telemetry", deprecated: false },
@@ -2553,18 +3018,28 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listAgentCapabilities", method: "GET", path: "/api/v1/agents/{agentId}/capabilities", tag: "agents", deprecated: false },
   { operationId: "listAgents", method: "GET", path: "/api/v1/agents", tag: "agents", deprecated: false },
   { operationId: "listAuditEvents", method: "GET", path: "/api/v1/audit-events", tag: "operations", deprecated: false },
+  { operationId: "listAuthSessions", method: "GET", path: "/api/v1/auth/sessions", tag: "auth", deprecated: false },
   { operationId: "listCollectionPolicies", method: "GET", path: "/api/v1/collection-policies", tag: "telemetry", deprecated: false },
+  { operationId: "listEnabledOidcProviders", method: "GET", path: "/api/v1/auth/oidc/providers", tag: "auth", deprecated: false },
   { operationId: "listEvents", method: "GET", path: "/api/v1/events", tag: "telemetry", deprecated: false },
   { operationId: "listExports", method: "GET", path: "/api/v1/exports", tag: "evidence", deprecated: false },
+  { operationId: "listLinkedOidcIdentities", method: "GET", path: "/api/v1/auth/oidc/links", tag: "auth", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
+  { operationId: "listOidcProviders", method: "GET", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
   { operationId: "listSubscriptionLeases", method: "GET", path: "/api/v1/mcp/subscription-leases", tag: "mcp", deprecated: false },
   { operationId: "listTasks", method: "GET", path: "/api/v1/tasks", tag: "operations", deprecated: false },
+  { operationId: "listUsers", method: "GET", path: "/api/v1/users", tag: "users", deprecated: false },
+  { operationId: "logoutAuthSession", method: "POST", path: "/api/v1/auth/logout", tag: "auth", deprecated: false },
+  { operationId: "regenerateRecoveryCodes", method: "POST", path: "/api/v1/auth/recovery-codes", tag: "auth", deprecated: false },
   { operationId: "reportTaskProgress", method: "POST", path: "/api/v1/agent/tasks/{taskId}/progress", tag: "operations", deprecated: false },
   { operationId: "reportTaskResult", method: "POST", path: "/api/v1/agent/tasks/{taskId}/result", tag: "operations", deprecated: false },
+  { operationId: "resetUserCredentials", method: "POST", path: "/api/v1/users/{userId}/reset-credentials", tag: "users", deprecated: false },
   { operationId: "retireNode", method: "DELETE", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "reviseCollectionPolicy", method: "PUT", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
   { operationId: "revokeAgent", method: "POST", path: "/api/v1/agents/{agentId}/revoke", tag: "agents", deprecated: false },
+  { operationId: "revokeAuthSession", method: "DELETE", path: "/api/v1/auth/sessions/{sessionId}", tag: "auth", deprecated: false },
+  { operationId: "revokeEnrollment", method: "POST", path: "/api/v1/agents/enrollments/{enrollmentId}/revoke", tag: "agents", deprecated: false },
   { operationId: "rotateAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/rotate-credential", tag: "agents", deprecated: false },
   { operationId: "submitEnrollment", method: "POST", path: "/api/v1/agent/enroll", tag: "agents", deprecated: false },
   { operationId: "submitEvents", method: "POST", path: "/api/v1/agent/events", tag: "telemetry", deprecated: false },
@@ -2572,7 +3047,11 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "submitInventory", method: "POST", path: "/api/v1/agent/inventory", tag: "agents", deprecated: false },
   { operationId: "submitMetricBatch", method: "POST", path: "/api/v1/agent/metrics/batches", tag: "telemetry", deprecated: false },
   { operationId: "submitTask", method: "POST", path: "/api/v1/tasks", tag: "operations", deprecated: false },
+  { operationId: "testOidcProvider", method: "POST", path: "/api/v1/oidc-providers/{providerId}/test", tag: "oidc-providers", deprecated: false },
   { operationId: "transitionNode", method: "POST", path: "/api/v1/nodes/{nodeId}/transitions", tag: "nodes", deprecated: false },
+  { operationId: "unlinkOidcIdentity", method: "DELETE", path: "/api/v1/auth/oidc/links/{identityId}", tag: "auth", deprecated: false },
   { operationId: "updateNode", method: "PATCH", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
+  { operationId: "updateOidcProvider", method: "PATCH", path: "/api/v1/oidc-providers/{providerId}", tag: "oidc-providers", deprecated: false },
   { operationId: "updateProfilePreferences", method: "PATCH", path: "/api/v1/profile", tag: "profile", deprecated: false },
+  { operationId: "updateUser", method: "PATCH", path: "/api/v1/users/{userId}", tag: "users", deprecated: false },
 ];

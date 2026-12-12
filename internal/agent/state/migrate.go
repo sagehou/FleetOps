@@ -118,6 +118,14 @@ UPDATE agent_config_revision
    SET enabled_categories = '["basic","cpu","memory","disk","network","process","docker","systemd","temperature","power"]'
  WHERE singleton = 1;
 `,
+
+	// Level 4 (Issue #9): enrollment metadata. The private key is deliberately not stored
+	// here; it lives in a 0600 file so #30 can replace key storage without a DB migration.
+	`
+ALTER TABLE agent_identity ADD COLUMN server_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_identity ADD COLUMN public_key_fingerprint TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_identity ADD COLUMN machine_id_hash TEXT NOT NULL DEFAULT '';
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

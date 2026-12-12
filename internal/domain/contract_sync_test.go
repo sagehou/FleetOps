@@ -157,6 +157,11 @@ func TestEnumUnionsMatchContract(t *testing.T) {
 		"HealthState":           toStrings(contract.HealthStateValues),
 		"TimeFormatPreference":  toStrings(contract.TimeFormatPreferenceValues),
 		"SortOrder":             toStrings(contract.SortOrderValues),
+		// Issue #8 authentication vocabularies.
+		"UserStatus":  toStrings(contract.UserStatusValues),
+		"MfaMethod":   toStrings(contract.MFAMethodValues),
+		"MfaNextStep": toStrings(contract.MFANextStepValues),
+		"UserRole":    toStrings(contract.UserRoleValues),
 		// Evidence export and MCP metadata vocabularies are contract-owned too, so a drift in
 		// either must fail here rather than surface as a runtime mismatch in an adapter.
 		"ExportStatus":            toStrings(contract.ExportStatusValues),

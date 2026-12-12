@@ -130,7 +130,6 @@ production build) and the `i18n` job (catalog validation and i18n tests). The un
 the router, guards, API transport, session gateway, theme and shared components; `App.test.tsx`
 smoke-tests every route, both locales, unsupported-locale fallback, setup/anonymous/redirect
 states, retry and theme persistence.
-
 ## Dashboard, nodes and collection policy (#12)
 
 Issue #12 replaces the placeholder routes with the first operational pages. They consume the

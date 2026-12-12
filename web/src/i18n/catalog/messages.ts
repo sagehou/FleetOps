@@ -59,6 +59,7 @@ export interface Messages {
     readonly tasks: string
     readonly collectionPolicies: string
     readonly settings: string
+    readonly account: string
   }
   readonly pages: {
     /** Shared copy for routes whose feature page ships in a later Issue. */
@@ -67,11 +68,9 @@ export interface Messages {
     }
     readonly login: {
       readonly title: string
-      readonly body: string
     }
     readonly setup: {
       readonly title: string
-      readonly body: string
     }
     readonly settings: {
       readonly appearance: string
@@ -116,6 +115,79 @@ export interface Messages {
   }
   readonly emptyState: {
     readonly default: string
+  }
+  /** Setup wizard, native login, MFA and the signed-in account page (Issue #8). */
+  readonly auth: {
+    readonly common: {
+      readonly loading: string
+      readonly back: string
+    }
+    readonly setup: {
+      readonly title: string
+      readonly intro: string
+      readonly token: string
+      readonly tokenHint: string
+      readonly username: string
+      readonly displayName: string
+      readonly email: string
+      readonly password: string
+      readonly passwordHint: string
+      readonly begin: string
+      readonly totpTitle: string
+      readonly totpHint: string
+      readonly secret: string
+      readonly uri: string
+      readonly code: string
+      readonly verify: string
+      readonly recoveryTitle: string
+      readonly recoveryHint: string
+      readonly finish: string
+    }
+    readonly login: {
+      readonly title: string
+      readonly username: string
+      readonly password: string
+      readonly submit: string
+      readonly oidc: string
+      readonly providerError: string
+    }
+    readonly mfa: {
+      readonly title: string
+      readonly verifyHint: string
+      readonly enrollHint: string
+      readonly secret: string
+      readonly uri: string
+      readonly code: string
+      readonly recoveryCode: string
+      readonly verify: string
+      readonly useRecovery: string
+      readonly useTotp: string
+      readonly recoveryTitle: string
+      readonly recoveryHint: string
+      readonly continue: string
+    }
+    readonly home: {
+      readonly title: string
+      readonly signedInAs: string
+      readonly role: string
+      readonly logout: string
+      readonly sessions: string
+      readonly current: string
+      readonly revoke: string
+      readonly noSessions: string
+      readonly changePassword: string
+      readonly currentPassword: string
+      readonly newPassword: string
+      readonly updatePassword: string
+      readonly passwordChanged: string
+      readonly recovery: string
+      readonly regenerate: string
+      readonly links: string
+      readonly noLinks: string
+      readonly unlink: string
+      readonly link: string
+      readonly linkPassword: string
+    }
   }
   /** Read failure states shared by every feature page. */
   readonly state: {
@@ -303,6 +375,8 @@ export interface Messages {
       readonly tokenWarning: string
       readonly expiresAt: string
       readonly revokeHint: string
+      readonly revoke: string
+      readonly revokeDone: string
     }
     readonly revoke: {
       readonly action: string

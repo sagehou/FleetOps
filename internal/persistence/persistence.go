@@ -45,6 +45,9 @@ import (
 var (
 	// ErrNotFound reports that the addressed row does not exist.
 	ErrNotFound = errors.New("record not found")
+	// ErrAmbiguousIdentity reports more than one account matching a login identity. Email is not
+	// guaranteed unique in legacy data, so login refuses to guess instead of taking the first row.
+	ErrAmbiguousIdentity = errors.New("login identity is ambiguous")
 	// ErrConflict reports a uniqueness or foreign-key rule violation, or an append-only
 	// invariant violation.
 	ErrConflict = errors.New("record conflicts with existing state")
@@ -87,8 +90,12 @@ type Repositories interface {
 	Agents() AgentRepository
 	Enrollments() EnrollmentRepository
 	Telemetry() TelemetryRepository
-	Notifications() NotificationRepository
 	Policies() PolicyRepository
+	Notifications() NotificationRepository
+	// Auth is the additive authentication surface owned by Issue #8. It is separate from
+	// Users(): that repository is a plain account directory and deliberately has no credential
+	// column, while this one holds credentials, factors, sessions and OIDC bindings.
+	Auth() AuthRepository
 }
 
 // Repositories this package deliberately does not declare yet.
@@ -277,6 +284,9 @@ type UserRepository interface {
 	GetUser(ctx context.Context, id domain.UserID) (UserAccount, error)
 	// GetUserByUsername resolves a login name case-insensitively.
 	GetUserByUsername(ctx context.Context, username string) (UserAccount, error)
+	// GetUserByEmail resolves an email case-insensitively. More than one match returns
+	// ErrAmbiguousIdentity; login must not pick one.
+	GetUserByEmail(ctx context.Context, email string) (UserAccount, error)
 	// ListUsers returns every account, ordered by username.
 	ListUsers(ctx context.Context) ([]UserAccount, error)
 	// UpdateUserStatus changes only the lifecycle state of an account.
@@ -376,6 +386,20 @@ type NodeRepository interface {
 	UpdateNodeStatus(ctx context.Context, node domain.Node) error
 	// CountNodesByStatus reports the number of nodes in each state.
 	CountNodesByStatus(ctx context.Context) (map[domain.NodeStatus]int, error)
+	// FindNodeCreateIdempotency returns the original node id and request hash for a
+	// create replay. A missing row returns ErrNotFound.
+	FindNodeCreateIdempotency(ctx context.Context, userID domain.UserID, key string) (NodeCreateIdempotency, error)
+	// RecordNodeCreateIdempotency stores the create key in the same transaction as the node.
+	RecordNodeCreateIdempotency(ctx context.Context, record NodeCreateIdempotency) error
+}
+
+// NodeCreateIdempotency is one recorded node-create request.
+type NodeCreateIdempotency struct {
+	UserID      domain.UserID
+	Key         string
+	RequestHash string
+	NodeID      domain.NodeID
+	CreatedAt   domain.Timestamp
 }
 
 // NodeFilter is the declared node list filter.
@@ -404,6 +428,12 @@ type AgentRepository interface {
 	UpdateAgentIdentity(ctx context.Context, identity domain.AgentIdentity) error
 	// CountAgentIdentitiesByStatus reports identity counts per lifecycle state.
 	CountAgentIdentitiesByStatus(ctx context.Context) (map[domain.AgentIdentityStatus]int, error)
+	// HasActiveAgentForNode reports whether a node already has an identity that is not
+	// revoked. Re-enrollment creates a new identity only after the previous one is revoked.
+	HasActiveAgentForNode(ctx context.Context, nodeID domain.NodeID) (bool, error)
+	// RevokeAgentKeys marks every active key of an identity revoked. It is called in the
+	// same transaction as the identity revocation so a stale key cannot remain active.
+	RevokeAgentKeys(ctx context.Context, id domain.AgentIdentityID, now domain.Timestamp) error
 }
 
 // AgentFilter is the declared Agent list filter.
@@ -429,6 +459,16 @@ type EnrollmentRepository interface {
 	ConsumeEnrollment(ctx context.Context, id domain.EnrollmentID, agentID domain.AgentIdentityID, now domain.Timestamp) (domain.Enrollment, error)
 	// FindEnrollmentByTokenHash resolves the hash presented by an Agent.
 	FindEnrollmentByTokenHash(ctx context.Context, tokenHash string) (domain.Enrollment, error)
+	// RevokeIssuedForNode revokes every still-issued enrollment for a node. Issuing a new
+	// token calls it in the same transaction, so at most one token is usable per node.
+	RevokeIssuedForNode(ctx context.Context, nodeID domain.NodeID) (int, error)
+	// RevokeEnrollment atomically revokes one issued enrollment. A consumed, expired or
+	// already-revoked record fails with ErrConflict.
+	RevokeEnrollment(ctx context.Context, id domain.EnrollmentID) (domain.Enrollment, error)
+	// ExpireEnrollment records that an issued record passed its expiry without being used.
+	ExpireEnrollment(ctx context.Context, id domain.EnrollmentID, now domain.Timestamp) (domain.Enrollment, error)
+	// FindEnrollmentByIdempotencyKey returns the record created with a caller's key.
+	FindEnrollmentByIdempotencyKey(ctx context.Context, userID domain.UserID, key string) (domain.Enrollment, error)
 }
 
 // Page is the storage-level pagination input.

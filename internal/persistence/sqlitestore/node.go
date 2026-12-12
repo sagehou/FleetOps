@@ -502,6 +502,43 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 	return pageResult, nil
 }
 
+// FindNodeCreateIdempotency returns the node and request hash stored for a create key.
+func (n *nodeRepo) FindNodeCreateIdempotency(ctx context.Context, userID domain.UserID, key string) (persistence.NodeCreateIdempotency, error) {
+	if userID == "" || key == "" {
+		return persistence.NodeCreateIdempotency{}, fmt.Errorf("%w: user id and idempotency key are required", persistence.ErrInvalidRecord)
+	}
+	query := `SELECT user_id, idempotency_key, request_hash, node_id, created_at
+		FROM node_create_idempotency WHERE user_id = ? AND idempotency_key = ?`
+	var record persistence.NodeCreateIdempotency
+	var createdAt string
+	err := n.r.read().QueryRowContext(ctx, query, userID, key).Scan(&record.UserID,
+		&record.Key, &record.RequestHash, &record.NodeID, &createdAt)
+	if err != nil {
+		return persistence.NodeCreateIdempotency{}, mapError(err)
+	}
+	record.CreatedAt, err = parseTime(createdAt)
+	if err != nil {
+		return persistence.NodeCreateIdempotency{}, err
+	}
+	return record, nil
+}
+
+// RecordNodeCreateIdempotency stores a create key.
+func (n *nodeRepo) RecordNodeCreateIdempotency(ctx context.Context, record persistence.NodeCreateIdempotency) error {
+	if record.UserID == "" || record.Key == "" || record.NodeID == "" {
+		return fmt.Errorf("%w: user id, idempotency key and node id are required", persistence.ErrInvalidRecord)
+	}
+	if !isSHA256Hex(record.RequestHash) {
+		return fmt.Errorf("%w: idempotency request hash must be a lowercase hex SHA-256", persistence.ErrInvalidRecord)
+	}
+	return n.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO node_create_idempotency
+			(user_id, idempotency_key, request_hash, node_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+			record.UserID, record.Key, record.RequestHash, record.NodeID, formatTime(record.CreatedAt))
+		return err
+	})
+}
+
 // CountNodesByStatus reports node counts per state, for the dashboard and for health.
 func (n *nodeRepo) CountNodesByStatus(ctx context.Context) (map[domain.NodeStatus]int, error) {
 	rows, err := n.r.read().QueryContext(ctx, "SELECT status, count(*) FROM nodes GROUP BY status")

@@ -319,6 +319,15 @@ const (
 	AuditOutcomeUnknown AuditOutcome = "unknown"
 )
 
+// AuthSession is the generated Go form of the `AuthSession` schema.
+// Current authenticated session. `csrf_token` must be sent in X-CSRF-Token for every
+// cookie-authenticated mutation; it is not a credential on its own.
+type AuthSession struct {
+	User      User        `json:"user"`
+	Session   SessionInfo `json:"session"`
+	CsrfToken string      `json:"csrf_token"`
+}
+
 // BatchID is the generated Go form of the `BatchId` schema.
 // Client-generated batch UUID used for at-least-once deduplication.
 type BatchID string
@@ -546,6 +555,13 @@ const (
 	ErrorCodeStateTransitionRejected ErrorCode = "state_transition_rejected"
 	ErrorCodeApprovalRequired        ErrorCode = "approval_required"
 	ErrorCodeApprovalExpired         ErrorCode = "approval_expired"
+	ErrorCodeMFARequired             ErrorCode = "mfa_required"
+	ErrorCodeMFAInvalid              ErrorCode = "mfa_invalid"
+	ErrorCodeSessionExpired          ErrorCode = "session_expired"
+	ErrorCodeStepUpRequired          ErrorCode = "step_up_required"
+	ErrorCodeSetupRequired           ErrorCode = "setup_required"
+	ErrorCodeSetupClosed             ErrorCode = "setup_closed"
+	ErrorCodeOidcFailed              ErrorCode = "oidc_failed"
 	ErrorCodePlanFingerprintMismatch ErrorCode = "plan_fingerprint_mismatch"
 	ErrorCodePlanNotExecutable       ErrorCode = "plan_not_executable"
 	ErrorCodeTaskNotCancellable      ErrorCode = "task_not_cancellable"
@@ -968,6 +984,21 @@ type InventoryReport struct {
 // Maximum number of items to return in one page.
 type Limit int64
 
+// LinkedIdentity is the generated Go form of the `LinkedIdentity` schema.
+type LinkedIdentity struct {
+	ID                  string    `json:"id"`
+	ProviderID          string    `json:"provider_id"`
+	ProviderDisplayName *string   `json:"provider_display_name,omitempty"`
+	Issuer              string    `json:"issuer"`
+	Subject             string    `json:"subject"`
+	LinkedAt            Timestamp `json:"linked_at"`
+}
+
+// LinkedIdentityList is the generated Go form of the `LinkedIdentityList` schema.
+type LinkedIdentityList struct {
+	Items []LinkedIdentity `json:"items"`
+}
+
 // LocalePreference is the generated Go form of the `LocalePreference` schema.
 // Preferred UI language. Either `auto` (re-resolve on each session) or a supported
 // BCP-47 language tag. Unsupported tags are rejected with `validation_failed` and
@@ -978,6 +1009,35 @@ type Limit int64
 // enum here: adding a locale is a catalog-only change (owned by #57) that must not
 // require a contract or client release.
 type LocalePreference string
+
+// LoginRequest is the generated Go form of the `LoginRequest` schema.
+// Native credential login. Exactly one of `username` or `email` identifies the account;
+// supplying both or neither is rejected with `validation_failed`. Email is compared
+// trimmed and case-insensitively; if legacy data contains more than one account with that
+// email, the login is refused rather than choosing one. Unknown email, unknown username and
+// a wrong password all return the same 401 shape and run the same password-hash work.
+type LoginRequest struct {
+	Username *string `json:"username,omitempty"`
+	Email    *string `json:"email,omitempty"`
+	Password string  `json:"password"`
+}
+
+// LoginResult is the generated Go form of the `LoginResult` schema.
+// Password verification result. MFA is mandatory for every human account, so a successful
+// password check returns a challenge rather than a session. The response is identical for
+// an unknown user and a wrong password. An account without a confirmed factor (newly
+// created or reset by an administrator) is told to enroll instead of verify.
+type LoginResult struct {
+	// Present only when next_step is mfa_enroll. Shown once.
+	// Present only when next_step is mfa_enroll. Shown once.
+	MFARequired bool        `json:"mfa_required"`
+	NextStep    MFANextStep `json:"next_step"`
+	ChallengeID string      `json:"challenge_id"`
+	Methods     []MFAMethod `json:"methods"`
+	TOTPSecret  *string     `json:"totp_secret,omitempty"`
+	OtpauthURI  *string     `json:"otpauth_uri,omitempty"`
+	ExpiresAt   Timestamp   `json:"expires_at"`
+}
 
 // ManifestCoreEvidence is the generated Go form of the `ManifestCoreEvidence` schema.
 // The mandatory core of an evidence package. Packaging must not proceed unless every
@@ -1321,6 +1381,52 @@ const (
 	MetricUnitRatio          MetricUnit = "ratio"
 )
 
+// MFAEnrollCompleteRequest is the generated Go form of the `MfaEnrollCompleteRequest` schema.
+// Confirm the TOTP secret from the mfa_enroll challenge and, on success, start the session.
+type MFAEnrollCompleteRequest struct {
+	ChallengeID string `json:"challenge_id"`
+	Code        string `json:"code"`
+}
+
+// MFAEnrollCompleteResult is the generated Go form of the `MfaEnrollCompleteResult` schema.
+// First-factor enrollment completed. Recovery codes are returned exactly once and the
+// session is created in the same transaction, so a lost response requires an administrator
+// reset rather than leaving a half-enrolled account.
+type MFAEnrollCompleteResult struct {
+	Session                AuthSession `json:"session"`
+	RecoveryCodes          []string    `json:"recovery_codes"`
+	RecoveryCodesRemaining int64       `json:"recovery_codes_remaining"`
+}
+
+// MFAMethod is the generated Go form of the `MfaMethod` enum.
+// Second factor a user can present. At least one method is always enrolled. WebAuthn is
+// reserved for the Passkey follow-up; it is not advertised until implemented.
+type MFAMethod string
+
+// Allowed values for the generated enum.
+const (
+	MFAMethodTOTP         MFAMethod = "totp"
+	MFAMethodRecoveryCode MFAMethod = "recovery_code"
+)
+
+// MFANextStep is the generated Go form of the `MfaNextStep` enum.
+// What the client must do after a correct password. `mfa_verify` presents an existing
+// factor; `mfa_enroll` confirms a newly generated TOTP secret and receives recovery codes.
+type MFANextStep string
+
+// Allowed values for the generated enum.
+const (
+	MFANextStepMFAVerify MFANextStep = "mfa_verify"
+	MFANextStepMFAEnroll MFANextStep = "mfa_enroll"
+)
+
+// MFAVerifyRequest is the generated Go form of the `MfaVerifyRequest` schema.
+type MFAVerifyRequest struct {
+	ChallengeID string    `json:"challenge_id"`
+	Method      MFAMethod `json:"method"`
+	Code        string    `json:"code"`
+}
+
 // Node is the generated Go form of the `Node` schema.
 // A managed host. The Node UUID is the stable identity; display values are metadata.
 type Node struct {
@@ -1445,6 +1551,98 @@ type NodeUpdate struct {
 	CollectionPolicyID string   `json:"collection_policy_id,omitempty"`
 }
 
+// OidcAuthorizeRequest is the generated Go form of the `OidcAuthorizeRequest` schema.
+// Start an Authorization Code + PKCE flow. The transaction state is stored server-side and
+// bound to this browser; the returned URL carries state and nonce but never a secret.
+type OidcAuthorizeRequest struct {
+	// Same-origin path to return to after login. Absolute URLs are rejected.
+	// Required when the caller already holds a session: linking an external identity is an
+	// explicit action confirmed with the account password immediately beforehand. It is
+	// ignored for a login flow.
+	RedirectAfter *string `json:"redirect_after,omitempty"`
+	Password      *string `json:"password,omitempty"`
+}
+
+// OidcAuthorizeResult is the generated Go form of the `OidcAuthorizeResult` schema.
+type OidcAuthorizeResult struct {
+	AuthorizationURL string    `json:"authorization_url"`
+	ExpiresAt        Timestamp `json:"expires_at"`
+}
+
+// OidcProvider is the generated Go form of the `OidcProvider` schema.
+// Configured provider (administrator view). The client secret itself is never part of this
+// shape: only the name of the file or secret-store entry that supplies it.
+type OidcProvider struct {
+	// Exact issuer URL; the ID Token `iss` must match byte-for-byte.
+	// Secret file path or secret-store key. The secret value is never stored in SQLite.
+	// Exact registered redirect URI. A prefix or wildcard match is refused.
+	// When explicitly enabled, a verified MFA claim from this trusted issuer satisfies the
+	// local second factor. The claim never grants a role or links an account by email.
+	// When enabled together with an allowlist, an unknown issuer+subject may create a local
+	// account with the lowest role. Disabled by default; email is never used as the key.
+	// Explicit issuer+subject values permitted for automatic provisioning.
+	ID              string    `json:"id"`
+	Slug            string    `json:"slug"`
+	DisplayName     string    `json:"display_name"`
+	Issuer          string    `json:"issuer"`
+	ClientID        string    `json:"client_id"`
+	ClientSecretRef string    `json:"client_secret_ref"`
+	Scopes          []string  `json:"scopes,omitempty"`
+	RedirectURI     string    `json:"redirect_uri"`
+	Enabled         bool      `json:"enabled"`
+	TrustIdpMFA     bool      `json:"trust_idp_mfa"`
+	AutoProvision   bool      `json:"auto_provision"`
+	Allowlist       []string  `json:"allowlist,omitempty"`
+	CreatedAt       Timestamp `json:"created_at"`
+	UpdatedAt       Timestamp `json:"updated_at"`
+}
+
+// OidcProviderInput is the generated Go form of the `OidcProviderInput` schema.
+// Add or update a provider. The issuer is immutable after creation because changing it
+// would silently re-interpret existing issuer+subject bindings.
+type OidcProviderInput struct {
+	Slug            string   `json:"slug"`
+	DisplayName     string   `json:"display_name"`
+	Issuer          string   `json:"issuer"`
+	ClientID        string   `json:"client_id"`
+	ClientSecretRef string   `json:"client_secret_ref"`
+	Scopes          []string `json:"scopes,omitempty"`
+	RedirectURI     string   `json:"redirect_uri"`
+	Enabled         *bool    `json:"enabled,omitempty"`
+	TrustIdpMFA     *bool    `json:"trust_idp_mfa,omitempty"`
+	AutoProvision   *bool    `json:"auto_provision,omitempty"`
+	Allowlist       []string `json:"allowlist,omitempty"`
+}
+
+// OidcProviderList is the generated Go form of the `OidcProviderList` schema.
+type OidcProviderList struct {
+	Items []OidcProvider `json:"items"`
+}
+
+// OidcProviderSummary is the generated Go form of the `OidcProviderSummary` schema.
+// Public provider entry for the login page. It exposes no issuer, client id or secret.
+type OidcProviderSummary struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+}
+
+// OidcProviderSummaryList is the generated Go form of the `OidcProviderSummaryList` schema.
+type OidcProviderSummaryList struct {
+	Items []OidcProviderSummary `json:"items"`
+}
+
+// OidcProviderTestResult is the generated Go form of the `OidcProviderTestResult` schema.
+// Discovery test result. `detail` is a safe English summary: it never contains a client
+// secret, an access token or a raw provider response body.
+type OidcProviderTestResult struct {
+	Ok                         bool    `json:"ok"`
+	Issuer                     string  `json:"issuer"`
+	AuthorizationEndpointValid *bool   `json:"authorization_endpoint_valid,omitempty"`
+	TokenEndpointValid         *bool   `json:"token_endpoint_valid,omitempty"`
+	JwksURIValid               *bool   `json:"jwks_uri_valid,omitempty"`
+	Detail                     *string `json:"detail,omitempty"`
+}
+
 // PageInfo is the generated Go form of the `PageInfo` schema.
 // Cursor pagination metadata shared by every list response.
 type PageInfo struct {
@@ -1452,6 +1650,12 @@ type PageInfo struct {
 	NextCursor *Cursor `json:"next_cursor,omitempty"`
 	HasMore    bool    `json:"has_more"`
 	Limit      Limit   `json:"limit"`
+}
+
+// PasswordChangeRequest is the generated Go form of the `PasswordChangeRequest` schema.
+type PasswordChangeRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
 }
 
 // Plan is the generated Go form of the `Plan` schema.
@@ -1644,6 +1848,14 @@ type ProtocolRevisions struct {
 	MCPPrimary    string   `json:"mcp_primary"`
 	MCPCompatible []string `json:"mcp_compatible"`
 	MCPTransports []string `json:"mcp_transports,omitempty"`
+}
+
+// RecoveryCodesResult is the generated Go form of the `RecoveryCodesResult` schema.
+// One-time recovery codes. Plaintext is returned only here; persistence keeps only hashes.
+// Generating a new set invalidates every previous code.
+type RecoveryCodesResult struct {
+	RecoveryCodes []string `json:"recovery_codes"`
+	Remaining     int64    `json:"remaining"`
 }
 
 // RedactionProfile is the generated Go form of the `RedactionProfile` enum.
@@ -1860,6 +2072,70 @@ const (
 	SensitivitySensitive Sensitivity = "sensitive"
 	SensitivitySecret    Sensitivity = "secret"
 )
+
+// SessionInfo is the generated Go form of the `SessionInfo` schema.
+// Server-side session metadata. Source IPs are intentionally absent: the owner can see the
+// device description without turning the session list into a location log.
+type SessionInfo struct {
+	ID                string     `json:"id"`
+	CreatedAt         Timestamp  `json:"created_at"`
+	LastSeenAt        Timestamp  `json:"last_seen_at"`
+	MFAAt             *Timestamp `json:"mfa_at,omitempty"`
+	IdleExpiresAt     Timestamp  `json:"idle_expires_at"`
+	AbsoluteExpiresAt Timestamp  `json:"absolute_expires_at"`
+	Current           bool       `json:"current"`
+	UserAgent         *string    `json:"user_agent,omitempty"`
+}
+
+// SessionList is the generated Go form of the `SessionList` schema.
+type SessionList struct {
+	Items []SessionInfo `json:"items"`
+}
+
+// SetupBeginRequest is the generated Go form of the `SetupBeginRequest` schema.
+// First setup step: prove possession of the local setup token, then choose the initial owner
+// credentials. No user is created until the TOTP challenge is completed, so an abandoned
+// browser tab cannot leave a half-initialized instance.
+type SetupBeginRequest struct {
+	SetupToken  string  `json:"setup_token"`
+	Username    string  `json:"username"`
+	DisplayName string  `json:"display_name"`
+	Email       *string `json:"email,omitempty"`
+	Password    string  `json:"password"`
+}
+
+// SetupBeginResult is the generated Go form of the `SetupBeginResult` schema.
+// TOTP enrollment material for the initial owner. The secret is shown once.
+type SetupBeginResult struct {
+	// Single-use setup challenge identifier. Not a session and not a login token.
+	SetupID    string    `json:"setup_id"`
+	TOTPSecret string    `json:"totp_secret"`
+	OtpauthURI string    `json:"otpauth_uri"`
+	ExpiresAt  Timestamp `json:"expires_at"`
+}
+
+// SetupCompleteRequest is the generated Go form of the `SetupCompleteRequest` schema.
+type SetupCompleteRequest struct {
+	SetupID  string `json:"setup_id"`
+	TOTPCode string `json:"totp_code"`
+}
+
+// SetupCompleteResult is the generated Go form of the `SetupCompleteResult` schema.
+// Completed initialization. The setup token is consumed in the same transaction as the
+// owner row, role, MFA factor and completion marker.
+type SetupCompleteResult struct {
+	User                   User     `json:"user"`
+	RecoveryCodes          []string `json:"recovery_codes"`
+	RecoveryCodesRemaining int64    `json:"recovery_codes_remaining"`
+}
+
+// SetupStatus is the generated Go form of the `SetupStatus` schema.
+// Unauthenticated-safe first-run state. It exposes only whether the instance is still waiting
+// for its owner; it never exposes the token, its hash or the token file path.
+type SetupStatus struct {
+	SetupRequired bool `json:"setup_required"`
+	Initialized   bool `json:"initialized"`
+}
 
 // Severity is the generated Go form of the `Severity` enum.
 // Event and anomaly severity. Critical events are delivered immediately and never batched.
@@ -2190,6 +2466,21 @@ type TimeZonePreference string
 // in separate provenance fields, never by changing the stored instant.
 type Timestamp = time.Time
 
+// TOTPConfirmRequest is the generated Go form of the `TotpConfirmRequest` schema.
+type TOTPConfirmRequest struct {
+	EnrollmentID string `json:"enrollment_id"`
+	Code         string `json:"code"`
+}
+
+// TOTPEnrollment is the generated Go form of the `TotpEnrollment` schema.
+// Pending TOTP enrollment. It becomes active only after a code is confirmed.
+type TOTPEnrollment struct {
+	EnrollmentID string    `json:"enrollment_id"`
+	Secret       string    `json:"secret"`
+	OtpauthURI   string    `json:"otpauth_uri"`
+	ExpiresAt    Timestamp `json:"expires_at"`
+}
+
 // UploadPolicy is the generated Go form of the `UploadPolicy` schema.
 // Per-tier upload intervals in seconds, with critical events exempt from batching.
 type UploadPolicy struct {
@@ -2212,9 +2503,102 @@ const (
 	UploadTierSevereAnomaly UploadTier = "severe_anomaly"
 )
 
+// User is the generated Go form of the `User` schema.
+// One human account. Roles are additive but at least one is required. Resource scopes are
+// enforced on every read and write by the service, not by the adapter.
+type User struct {
+	// Login name. Compared case-insensitively and never used as an email address.
+	// Optional contact address. It is never an identity and never links accounts.
+	// True once at least one second factor is confirmed.
+	ID          UserID          `json:"id"`
+	Username    string          `json:"username"`
+	DisplayName *string         `json:"display_name,omitempty"`
+	Email       *string         `json:"email,omitempty"`
+	Role        UserRole        `json:"role"`
+	Scopes      []ResourceScope `json:"scopes,omitempty"`
+	Status      UserStatus      `json:"status"`
+	MFAEnrolled bool            `json:"mfa_enrolled"`
+	CreatedAt   Timestamp       `json:"created_at"`
+	UpdatedAt   Timestamp       `json:"updated_at"`
+	LastLoginAt *Timestamp      `json:"last_login_at,omitempty"`
+}
+
+// UserCreate is the generated Go form of the `UserCreate` schema.
+// Administrator-created account. Self-registration does not exist. When the temporary
+// password is omitted the server generates one and returns it exactly once.
+type UserCreate struct {
+	// Optional one-time password chosen by the administrator.
+	Username          string   `json:"username"`
+	DisplayName       string   `json:"display_name"`
+	Email             *string  `json:"email,omitempty"`
+	Role              UserRole `json:"role"`
+	TemporaryPassword *string  `json:"temporary_password,omitempty"`
+}
+
+// UserCreated is the generated Go form of the `UserCreated` schema.
+// Created account plus the one-time temporary password when the server generated it.
+type UserCreated struct {
+	// Returned exactly once; never readable again and never logged.
+	User              User    `json:"user"`
+	TemporaryPassword *string `json:"temporary_password,omitempty"`
+}
+
 // UserID is the generated Go form of the `UserId` schema.
 // Human user UUID.
 type UserID string
+
+// UserList is the generated Go form of the `UserList` schema.
+type UserList struct {
+	Items    []User   `json:"items"`
+	PageInfo PageInfo `json:"page_info"`
+}
+
+// UserPatch is the generated Go form of the `UserPatch` schema.
+// Account lifecycle and role update. A user cannot change their own role or status, and the
+// last active owner cannot be demoted or disabled.
+type UserPatch struct {
+	Status *UserStatus `json:"status,omitempty"`
+	Role   *UserRole   `json:"role,omitempty"`
+}
+
+// UserResetRequest is the generated Go form of the `UserResetRequest` schema.
+// Administrator recovery of an ordinary account. The administrator must present fresh MFA.
+// Existing sessions are revoked; the account must enroll MFA again at next login.
+type UserResetRequest struct {
+	TemporaryPassword string `json:"temporary_password"`
+	Reason            string `json:"reason"`
+}
+
+// UserResetResult is the generated Go form of the `UserResetResult` schema.
+type UserResetResult struct {
+	User            User  `json:"user"`
+	RevokedSessions int64 `json:"revoked_sessions"`
+}
+
+// UserRole is the generated Go form of the `UserRole` enum.
+// Baseline preset role granted by Issue #8. Permission and resource-scope separation is
+// completed by Issue #31, which may add custom roles; these four names stay stable because
+// they are persisted and audited values.
+type UserRole string
+
+// Allowed values for the generated enum.
+const (
+	UserRoleOwner    UserRole = "owner"
+	UserRoleAdmin    UserRole = "admin"
+	UserRoleOperator UserRole = "operator"
+	UserRoleViewer   UserRole = "viewer"
+)
+
+// UserStatus is the generated Go form of the `UserStatus` enum.
+// Account lifecycle. Only `active` accounts may authenticate. `disabled` keeps the row so
+// ownership, audit attribution and Agent ceilings survive; it is not deletion.
+type UserStatus string
+
+// Allowed values for the generated enum.
+const (
+	UserStatusActive   UserStatus = "active"
+	UserStatusDisabled UserStatus = "disabled"
+)
 
 // VersionNegotiation is the generated Go form of the `VersionNegotiation` schema.
 // API v1 compatibility policy. Breaking changes ship as a new path version; within v1

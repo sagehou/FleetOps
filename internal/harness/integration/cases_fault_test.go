@@ -303,9 +303,8 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 	c := newCase(t, "control-plane-restart-preserves-accepted-work", "fault", "#4", "persistence.1",
 		"accepted work survives a Control Plane restart, asserted against the real repository")
 
-	c.Skip("pending #20: the Control Plane does not open a database until the Task Engine is wired, " +
-		"so the topology datastore is still a test double and cannot prove that the product persisted " +
-		"accepted work before acknowledging it; the supervision half is covered by " +
+	c.Skip("pending #4/#20: the topology datastore is a test double, so it cannot prove that the " +
+		"product persisted accepted work before acknowledging it; the supervision half is covered by " +
 		"topology/real-binaries-restart")
 }
 

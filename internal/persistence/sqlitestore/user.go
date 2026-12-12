@@ -67,7 +67,7 @@ func isKnownUserStatus(status persistence.UserStatus) bool {
 }
 
 // scanUser reads one row.
-func scanUser(row *sql.Row) (persistence.UserAccount, error) {
+func scanUser(row interface{ Scan(dest ...any) error }) (persistence.UserAccount, error) {
 	var (
 		id          string
 		username    string
@@ -135,6 +135,39 @@ func (u *userRepo) GetUserByUsername(ctx context.Context, username string) (pers
 		return persistence.UserAccount{}, mapError(err)
 	}
 	return account, nil
+}
+
+// GetUserByEmail resolves an email case-insensitively and refuses to guess on ambiguity.
+func (u *userRepo) GetUserByEmail(ctx context.Context, email string) (persistence.UserAccount, error) {
+	trimmed := strings.TrimSpace(email)
+	if trimmed == "" {
+		return persistence.UserAccount{}, fmt.Errorf("%w: email is required", persistence.ErrInvalidRecord)
+	}
+	rows, err := u.r.read().QueryContext(ctx,
+		"SELECT "+userColumns+" FROM users WHERE email IS NOT NULL AND lower(email) = lower(?) ORDER BY id LIMIT 2", trimmed)
+	if err != nil {
+		return persistence.UserAccount{}, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var matches []persistence.UserAccount
+	for rows.Next() {
+		account, scanErr := scanUser(rows)
+		if scanErr != nil {
+			return persistence.UserAccount{}, mapError(scanErr)
+		}
+		matches = append(matches, account)
+	}
+	if err := rows.Err(); err != nil {
+		return persistence.UserAccount{}, mapError(err)
+	}
+	switch len(matches) {
+	case 0:
+		return persistence.UserAccount{}, persistence.ErrNotFound
+	case 1:
+		return matches[0], nil
+	default:
+		return persistence.UserAccount{}, persistence.ErrAmbiguousIdentity
+	}
 }
 
 // ListUsers returns every account, ordered by username.

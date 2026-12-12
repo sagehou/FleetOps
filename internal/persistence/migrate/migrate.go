@@ -168,17 +168,12 @@ func LoadAll(fsys fs.FS, roots ...string) (*Set, error) {
 			combined = set
 			continue
 		}
-		if err := combined.merge(set); err != nil {
+		if err := combined.Merge(set); err != nil {
 			return nil, err
 		}
 	}
 	if combined == nil {
 		return nil, fmt.Errorf("%w: no migration roots given", ErrInvalidMigration)
-	}
-	// Validate once the whole history is assembled: feature directories are not required to
-	// contribute contiguous runs in the order they are merged.
-	if err := combined.Validate(); err != nil {
-		return nil, err
 	}
 	return combined, nil
 }
@@ -203,19 +198,9 @@ func normalizeSQL(body string) string {
 	return trimmed + "\n"
 }
 
-// Merge appends the migrations of another set and validates the result. It is how a feature
-// package contributes its own directory without editing the base list.
+// Merge appends the migrations of another set. It is how a feature package contributes its own
+// directory without editing the base list.
 func (s *Set) Merge(other *Set) error {
-	if err := s.merge(other); err != nil {
-		return err
-	}
-	return s.Validate()
-}
-
-// merge appends another set without requiring the intermediate set to be contiguous. A feature
-// directory can own a later version than a directory that is merged after it (0003 and 0005 in
-// telemetry, 0004 in notifications), so only the fully merged set must be contiguous.
-func (s *Set) merge(other *Set) error {
 	if other == nil {
 		return nil
 	}
@@ -231,7 +216,7 @@ func (s *Set) merge(other *Set) error {
 	}
 	s.migrations = sortedMigrations(merged)
 	s.byVersion = merged
-	return nil
+	return s.Validate()
 }
 
 // Validate reports whether the merged set is a usable history: versions start at 1 and are

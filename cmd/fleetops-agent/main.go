@@ -57,6 +57,9 @@ func main() {
 // machine-readable report and the structured log stream, which is what a systemd unit
 // captures anyway.
 func run(args []string, stdout io.Writer) error {
+	if len(args) > 0 && args[0] == "enroll" {
+		return runEnroll(args[1:], stdout)
+	}
 	fs := flag.NewFlagSet(serviceName, flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	showVersion := fs.Bool("version", false, "print build information as JSON and exit")

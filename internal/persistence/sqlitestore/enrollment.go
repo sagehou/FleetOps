@@ -22,7 +22,7 @@ type enrollmentRepo struct {
 var _ persistence.EnrollmentRepository = (*enrollmentRepo)(nil)
 
 const enrollmentColumns = `id, node_id, status, token_hash, expires_at, consumed_at,
-	consumed_by_agent_id, created_by_user_id, created_at`
+	consumed_by_agent_id, created_by_user_id, created_at, note, idempotency_key, request_hash`
 
 // enrollmentRow is the scanned enrollment tuple.
 type enrollmentRow struct {
@@ -35,6 +35,9 @@ type enrollmentRow struct {
 	consumedByAgent sql.NullString
 	createdByUser   string
 	createdAt       string
+	note            string
+	idempotencyKey  string
+	requestHash     string
 }
 
 // scanEnrollment reads one row.
@@ -42,7 +45,7 @@ func scanEnrollment(row *sql.Row) (domain.Enrollment, error) {
 	var scanned enrollmentRow
 	if err := row.Scan(&scanned.id, &scanned.nodeID, &scanned.status, &scanned.tokenHash,
 		&scanned.expiresAt, &scanned.consumedAt, &scanned.consumedByAgent, &scanned.createdByUser,
-		&scanned.createdAt); err != nil {
+		&scanned.createdAt, &scanned.note, &scanned.idempotencyKey, &scanned.requestHash); err != nil {
 		return domain.Enrollment{}, err
 	}
 	return hydrateEnrollment(scanned)
@@ -74,6 +77,9 @@ func hydrateEnrollment(scanned enrollmentRow) (domain.Enrollment, error) {
 		enrollment.ConsumedByAgentID = &agentID
 	}
 	enrollment.CreatedBy = domain.Principal{Kind: contract.PrincipalKindUser, ID: scanned.createdByUser}
+	enrollment.Note = scanned.note
+	enrollment.IdempotencyKey = scanned.idempotencyKey
+	enrollment.RequestHash = scanned.requestHash
 	return *enrollment, nil
 }
 
@@ -92,11 +98,15 @@ func (e *enrollmentRepo) CreateEnrollment(ctx context.Context, enrollment domain
 		return fmt.Errorf("%w: an enrollment must record the human user that issued it", persistence.ErrInvalidRecord)
 	}
 	return e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
-		statement := `INSERT INTO enrollments ` + enrollmentInsertColumns() + ` VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		if enrollment.IdempotencyKey != "" && !isSHA256Hex(enrollment.RequestHash) {
+			return fmt.Errorf("%w: an idempotent enrollment requires a lowercase hex SHA-256 request hash", persistence.ErrInvalidRecord)
+		}
+		statement := `INSERT INTO enrollments ` + enrollmentInsertColumns() + ` VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		_, err := tx.ExecContext(ctx, statement, enrollment.ID, enrollment.NodeID, string(enrollment.Status()),
 			tokenHash, formatTime(enrollment.ExpiresAt), formatTimePtr(enrollment.ConsumedAt),
 			nullableStringPtr(enrollment.ConsumedByAgentID), enrollment.CreatedBy.ID,
-			formatTime(enrollment.CreatedAt))
+			formatTime(enrollment.CreatedAt), enrollment.Note, enrollment.IdempotencyKey,
+			enrollment.RequestHash)
 		return err
 	})
 }
@@ -104,7 +114,7 @@ func (e *enrollmentRepo) CreateEnrollment(ctx context.Context, enrollment domain
 // enrollmentInsertColumns lists the insert target columns for enrollments.
 func enrollmentInsertColumns() string {
 	return `(id, node_id, status, token_hash, expires_at, consumed_at, consumed_by_agent_id,
-		created_by_user_id, created_at)`
+		created_by_user_id, created_at, note, idempotency_key, request_hash)`
 }
 
 // isSHA256Hex reports whether a value is the lowercase hex form of a SHA-256 digest.
@@ -197,7 +207,7 @@ func (e *enrollmentRepo) ConsumeEnrollment(ctx context.Context, id domain.Enroll
 		var scanned enrollmentRow
 		if err := row.Scan(&scanned.id, &scanned.nodeID, &scanned.status, &scanned.tokenHash,
 			&scanned.expiresAt, &scanned.consumedAt, &scanned.consumedByAgent, &scanned.createdByUser,
-			&scanned.createdAt); err != nil {
+			&scanned.createdAt, &scanned.note, &scanned.idempotencyKey, &scanned.requestHash); err != nil {
 			return err
 		}
 		hydrated, hydrateErr := hydrateEnrollment(scanned)
@@ -211,4 +221,133 @@ func (e *enrollmentRepo) ConsumeEnrollment(ctx context.Context, id domain.Enroll
 		return domain.Enrollment{}, mapError(err)
 	}
 	return consumed, nil
+}
+
+// FindEnrollmentByIdempotencyKey returns the record created with a key.
+func (e *enrollmentRepo) FindEnrollmentByIdempotencyKey(ctx context.Context, userID domain.UserID, key string) (domain.Enrollment, error) {
+	if userID == "" || key == "" {
+		return domain.Enrollment{}, fmt.Errorf("%w: user id and idempotency key are required", persistence.ErrInvalidRecord)
+	}
+	query := "SELECT " + enrollmentColumns + ` FROM enrollments
+		WHERE created_by_user_id = ? AND idempotency_key = ?`
+	var scanned enrollmentRow
+	err := e.r.read().QueryRowContext(ctx, query, userID, key).Scan(&scanned.id, &scanned.nodeID,
+		&scanned.status, &scanned.tokenHash, &scanned.expiresAt, &scanned.consumedAt,
+		&scanned.consumedByAgent, &scanned.createdByUser, &scanned.createdAt, &scanned.note,
+		&scanned.idempotencyKey, &scanned.requestHash)
+	if err != nil {
+		return domain.Enrollment{}, mapError(err)
+	}
+	return hydrateEnrollment(scanned)
+}
+
+// RevokeIssuedForNode revokes every still-issued token for a node.
+//
+// It runs inside the caller's transaction, so a reissue is one atomic operation: the old
+// token cannot remain usable for a window while the new row is being inserted.
+func (e *enrollmentRepo) RevokeIssuedForNode(ctx context.Context, nodeID domain.NodeID) (int, error) {
+	if nodeID == "" {
+		return 0, fmt.Errorf("%w: node id is required", persistence.ErrInvalidRecord)
+	}
+	var affected int64
+	err := e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx, `UPDATE enrollments SET status = 'revoked'
+			WHERE node_id = ? AND status = 'issued'`, nodeID)
+		if err != nil {
+			return err
+		}
+		affected, err = result.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return int(affected), nil
+}
+
+// RevokeEnrollment revokes one issued token and returns the resulting record.
+func (e *enrollmentRepo) RevokeEnrollment(ctx context.Context, id domain.EnrollmentID) (domain.Enrollment, error) {
+	return e.transitionIssued(ctx, id, "revoked")
+}
+
+// ExpireEnrollment records that an issued token passed its expiry unused.
+//
+// The UPDATE only matches a record that is still issued and already expired, so a caller
+// cannot use this method to expire a live token early.
+func (e *enrollmentRepo) ExpireEnrollment(ctx context.Context, id domain.EnrollmentID, now domain.Timestamp) (domain.Enrollment, error) {
+	if id == "" {
+		return domain.Enrollment{}, fmt.Errorf("%w: enrollment id is required", persistence.ErrInvalidRecord)
+	}
+	if now.IsZero() {
+		now = e.r.store.clock.Now()
+	}
+	var expired domain.Enrollment
+	err := e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx, `UPDATE enrollments SET status = 'expired'
+			WHERE id = ? AND status = 'issued' AND expires_at <= ?`, id, formatTime(now))
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return fmt.Errorf("%w: enrollment %s is not an expired issued record", persistence.ErrConflict, id)
+		}
+		row, err := readEnrollment(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		expired = row
+		return nil
+	})
+	if err != nil {
+		return domain.Enrollment{}, mapError(err)
+	}
+	return expired, nil
+}
+
+// transitionIssued updates one issued record to a terminal state.
+func (e *enrollmentRepo) transitionIssued(ctx context.Context, id domain.EnrollmentID, status string) (domain.Enrollment, error) {
+	if id == "" {
+		return domain.Enrollment{}, fmt.Errorf("%w: enrollment id is required", persistence.ErrInvalidRecord)
+	}
+	var updated domain.Enrollment
+	err := e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx, `UPDATE enrollments SET status = ? WHERE id = ? AND status = 'issued'`, status, id)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return fmt.Errorf("%w: enrollment %s cannot transition from its current state", persistence.ErrConflict, id)
+		}
+		row, err := readEnrollment(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		updated = row
+		return nil
+	})
+	if err != nil {
+		return domain.Enrollment{}, mapError(err)
+	}
+	return updated, nil
+}
+
+// readEnrollment reads one record through an active statement handle.
+func readEnrollment(ctx context.Context, handle dbTX, id domain.EnrollmentID) (domain.Enrollment, error) {
+	query := "SELECT " + enrollmentColumns + " FROM enrollments WHERE id = ?"
+	var scanned enrollmentRow
+	if err := handle.QueryRowContext(ctx, query, id).Scan(&scanned.id, &scanned.nodeID,
+		&scanned.status, &scanned.tokenHash, &scanned.expiresAt, &scanned.consumedAt,
+		&scanned.consumedByAgent, &scanned.createdByUser, &scanned.createdAt, &scanned.note,
+		&scanned.idempotencyKey, &scanned.requestHash); err != nil {
+		return domain.Enrollment{}, mapError(err)
+	}
+	return hydrateEnrollment(scanned)
 }

@@ -9,7 +9,7 @@
 # Issue #3 owns the contract targets (contracts-*); Issue #53 owns the integration harness
 # targets (integration, harness-verify); Issue #57 owns the i18n targets (i18n-*); Issue #15
 # owns the notification targets (notifications-*). Everything else is repository-wide.
-# Issue #4 owns the persistence targets (persistence-*).
+# Issue #4 owns the persistence targets (persistence-*); Issue #8 owns go-auth-conformance.
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -43,7 +43,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify policy-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification and policy gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify ## Run every Go, Web, i18n, contract, persistence, telemetry and notification gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -84,6 +84,31 @@ go-lint: ## Run golangci-lint with .golangci.yml
 go-test: ## Run Go unit tests with the race detector and coverage
 	mkdir -p $(DIST_DIR)/go
 	$(GO) test -race -covermode=atomic -coverprofile=$(DIST_DIR)/go/coverage.out $(GO_PACKAGES)
+
+## --- bootstrap and enrollment (Issue #9) -----------------------------------
+#
+# The evidence is runtime behaviour: one-time token consumption, expiry, replay,
+# concurrent redemption and revocation, the public-key validation, and the Agent-side
+# key store. All SQLite and HTTP tests use temporary directories and httptest, so the
+# gate needs no service, privilege or real VPS.
+
+BOOTSTRAP_DIR ?= $(DIST_DIR)/bootstrap
+BOOTSTRAP_PACKAGES := ./internal/controlplane/agents/... ./internal/controlplane/nodes/... ./internal/identity/... ./internal/agent/enroll/...
+
+.PHONY: go-bootstrap-conformance
+go-bootstrap-conformance: ## Run Bootstrap, enrollment and identity lifecycle tests
+	mkdir -p $(BOOTSTRAP_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(BOOTSTRAP_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/agents/...,./internal/controlplane/nodes/...,./internal/identity/... \
+		$(BOOTSTRAP_PACKAGES) 2>&1 | tee $(BOOTSTRAP_DIR)/test.log
+
+.PHONY: bootstrap-verify
+bootstrap-verify: go-bootstrap-conformance ## Run the Bootstrap gate
+	# Named evidence: a test that silently stopped running must not look green.
+	@for test in TestEnrollmentIsOneTimeAndActivatesTheNode TestEnrollmentExpiresAndRevokes TestConcurrentConsumptionHasExactlyOneWinner TestRevocationIsImmediateAndAllowsReenrollment TestRotateCredentialFailsClosedUntilThirty; do \
+		grep -q -- "--- PASS: $$test" $(BOOTSTRAP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+	done
 
 ## --- persistence (Issue #4) ------------------------------------------------
 #
@@ -166,42 +191,6 @@ telemetry-coverage: ## Report telemetry coverage from the last run
 .PHONY: telemetry-verify
 telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 
-## --- notifications (Issue #15) ---------------------------------------------
-#
-# The notification gate proves runtime behaviour, not a compile result: episode aggregation,
-# recovery, the bounded retry budget, queue expiry, locale completeness, redaction and the
-# Gotify adapter against the shared harness mock. Everything runs in a temporary directory
-# and on loopback, so no real notifier, secret or VPS is involved.
-
-NOTIFY_DIR ?= $(DIST_DIR)/notifications
-NOTIFY_PACKAGES := ./internal/controlplane/notify/...
-
-.PHONY: notifications-test
-notifications-test: ## Run notification routing, deduplication, retry, expiry and Gotify tests
-	mkdir -p $(NOTIFY_DIR)
-	# -v is part of the contract with the CI step that asserts every named test ran.
-	$(GO) test -race -count=1 -v -covermode=atomic \
-		-coverprofile=$(NOTIFY_DIR)/coverage.out \
-		$(NOTIFY_PACKAGES) 2>&1 | tee $(NOTIFY_DIR)/test.log
-
-.PHONY: notifications-test-repeat
-notifications-test-repeat: ## Re-run duplicate-delivery, retry, expiry and mock-Gotify tests
-	mkdir -p $(NOTIFY_DIR)
-	$(GO) test -race -v -count=5 -timeout 15m \
-		-run 'TestNotificationPipelineAggregates|TestNotificationRecovery|TestNotificationRetryIsBounded|TestNotificationExpiryAndQueueBound|TestNotificationIntakeIsExactlyOnce|TestGotifyMockTreatsDuplicate|TestGotifyOutageDoesNotBlock' \
-		$(NOTIFY_PACKAGES) 2>&1 | tee $(NOTIFY_DIR)/repeat.log
-
-.PHONY: notifications-coverage
-notifications-coverage: ## Report notification coverage from the last run
-	@if [ -s $(NOTIFY_DIR)/coverage.out ]; then \
-		$(GO) tool cover -func=$(NOTIFY_DIR)/coverage.out | tail -n 1; \
-	else \
-		echo "no coverage profile; run make notifications-test first"; exit 1; \
-	fi
-
-.PHONY: notifications-verify
-notifications-verify: notifications-test notifications-coverage ## Run the notification gate
-
 ## --- collection policy (Issue #11) ---------------------------------------
 #
 # The policy gate exercises runtime behaviour, not just types: three-tier resolution with
@@ -244,6 +233,42 @@ policy-coverage: ## Report policy and Agent-sync coverage from the last run
 .PHONY: policy-verify
 policy-verify: policy-test policy-coverage ## Run the collection policy gate
 
+## --- notifications (Issue #15) ---------------------------------------------
+#
+# The notification gate proves runtime behaviour, not a compile result: episode aggregation,
+# recovery, the bounded retry budget, queue expiry, locale completeness, redaction and the
+# Gotify adapter against the shared harness mock. Everything runs in a temporary directory
+# and on loopback, so no real notifier, secret or VPS is involved.
+
+NOTIFY_DIR ?= $(DIST_DIR)/notifications
+NOTIFY_PACKAGES := ./internal/controlplane/notify/...
+
+.PHONY: notifications-test
+notifications-test: ## Run notification routing, deduplication, retry, expiry and Gotify tests
+	mkdir -p $(NOTIFY_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(NOTIFY_DIR)/coverage.out \
+		$(NOTIFY_PACKAGES) 2>&1 | tee $(NOTIFY_DIR)/test.log
+
+.PHONY: notifications-test-repeat
+notifications-test-repeat: ## Re-run duplicate-delivery, retry, expiry and mock-Gotify tests
+	mkdir -p $(NOTIFY_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestNotificationPipelineAggregates|TestNotificationRecovery|TestNotificationRetryIsBounded|TestNotificationExpiryAndQueueBound|TestNotificationIntakeIsExactlyOnce|TestGotifyMockTreatsDuplicate|TestGotifyOutageDoesNotBlock' \
+		$(NOTIFY_PACKAGES) 2>&1 | tee $(NOTIFY_DIR)/repeat.log
+
+.PHONY: notifications-coverage
+notifications-coverage: ## Report notification coverage from the last run
+	@if [ -s $(NOTIFY_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(NOTIFY_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make notifications-test first"; exit 1; \
+	fi
+
+.PHONY: notifications-verify
+notifications-verify: notifications-test notifications-coverage ## Run the notification gate
+
 .PHONY: go-mcp-conformance
 go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
 	# Named separately so the PR for #14 can link a step that states exactly what it proves.
@@ -251,6 +276,17 @@ go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
 	# The whole package, not a `-run` filter: a renamed test must not silently drop out of
 	# the evidence, and this suite is small enough that verbosity costs nothing.
 	$(GO) test -race -count=1 -v ./internal/mcp/
+
+.PHONY: go-auth-conformance
+go-auth-conformance: ## Run authentication, replay/revocation and authorization-negative tests
+	mkdir -p $(DIST_DIR)/auth
+	# Named evidence for Issue #8: the same tests `go-test` runs, kept verbose so the
+	# setup, MFA, session-revocation, token-replay, OIDC-negative and authorization cases
+	# are individually visible in the Actions log.
+	$(GO) test -race -count=1 -v \
+		./internal/auth/... ./internal/domain/... \
+		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
+		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
 
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)

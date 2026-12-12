@@ -8,6 +8,7 @@
 
 import type { ComponentType } from 'react'
 
+import { AccountPage } from './pages/AccountPage'
 import { CollectionPoliciesPage } from './pages/CollectionPoliciesPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { LoginPage } from './pages/LoginPage'
@@ -39,6 +40,7 @@ export type RouteLabelKey =
   | 'nav.tasks'
   | 'nav.collectionPolicies'
   | 'nav.settings'
+  | 'nav.account'
   | 'pages.login.title'
   | 'pages.setup.title'
 
@@ -94,6 +96,13 @@ export const ROUTES: readonly RouteDefinition[] = [
     path: '/settings',
     labelKey: 'nav.settings',
     element: SettingsPage,
+    layout: 'shell',
+    nav: true,
+  },
+  {
+    path: '/account',
+    labelKey: 'nav.account',
+    element: AccountPage,
     layout: 'shell',
     nav: true,
   },

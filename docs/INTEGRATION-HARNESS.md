@@ -49,7 +49,7 @@ internal/harness/
 | Field | Status | What it is |
 |---|---|---|
 | `OIDC`, `Gotify`, `Healthchecks`, `MCP` | present | loopback mock services on ephemeral ports |
-| `ControlPlaneDB`, `AgentDB` | **pending wiring (#20)** | two *separate* datastore files, but they are the `store` test double (see below). #4 landed the real SQLite repository, yet the Control Plane does not open a database or expose a task API until #20 wires the Task Engine, so the harness has nothing product-side to point these fields at |
+| `ControlPlaneDB`, `AgentDB` | **pending #4** | the topology starts with two *separate* datastore files, but they are the `store` test double (see below), not a real driver. The product's own Control Plane persistence (#4) does not exist yet |
 | `Disk` | present | a simulated filesystem with reservable capacity |
 | `ControlPlane`, `Agent` | present | supervised real binaries, when `StartBinaries` is set |
 | Web console | **pending #6** | the topology has no Web component yet: #6 owns the shell and nothing in the harness serves or drives it |
@@ -68,11 +68,11 @@ pinned by the harness before it exists.
 
 Because of that, a case that only reads or writes `store` cannot prove that the
 *product* persisted a task before acknowledging it. Such a case is registered but
-**skipped**. Coverage counts it as skipped, never as covered.
-`fault/control-plane-restart-preserves-accepted-work` is the clearest example: the
-supervision and restart path are proven by `topology/real-binaries-restart`, but
-"the accepted work survived" needs a Control Plane that actually persists, which
-arrives with the Task Engine (#20) on top of #4's repository.
+**skipped**, with #4 named as the owner. Coverage counts it as skipped, never as
+covered. `fault/control-plane-restart-preserves-accepted-work` is the clearest
+example: the supervision and restart path are proven by
+`topology/real-binaries-restart`, but "the accepted work survived" needs the real
+repository and is reported as skipped until #4 lands.
 
 The Agent side is different: #5 landed a genuine local SQLite database and a
 `fleetops-agent -check` diagnostic, so `topology/agent-restart-preserves-local-state`
@@ -188,14 +188,14 @@ table above and its invariants are reported as `skipped`, never as covered.
 | Gap | Owner | Effect on the report |
 |---|---|---|
 | Web console component in the topology | #6 | no case drives the Web shell; a future `web/*` case turns green without a harness edit |
-| Control Plane that persists accepted work | #4 + #20 | #4 landed the repository, but the Control Plane opens no database until #20 wires the Task Engine. `persistence.1` stays skipped; the supervision half is proven by `topology/real-binaries-restart` |
+| Real Control Plane persistence behind `ControlPlaneDB` | #4 | `persistence.1` (accepted work survives a restart) is skipped; the supervision half is still proven by `topology/real-binaries-restart` |
 
 - It does not implement the cross-module vertical slice. That is `e2e/cross-module-vertical-slice`,
   skipped until #8, #9, #10 and #16 land.
 - It does not define a competing authorization model. The matrix is a fixture that
   #31 executes.
-- It does not own the MCP transport (#34) or the MCP tool surface (#35), the Task
-  Engine (#20) or evidence export (#44–#49). It owns the seams they plug into.
+- It does not own the MCP transport (#34), the Task Engine (#20) or evidence export
+  (#44–#49). It owns the seams they plug into.
 
 No required check here needs a real VPS, a production credential, physical ARM
 hardware or a manual step. The `cross-build` job already proves both architectures

@@ -25,11 +25,13 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 3. Read [Project baseline](docs/PROJECT-BASELINE.md).
 4. Read [Architecture](docs/ARCHITECTURE.md).
 5. Read [Security invariants](docs/SECURITY-INVARIANTS.md).
-6. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work, then the
+6. Read [Human authentication](docs/AUTH.md) before touching the setup wizard, login, MFA, sessions or OIDC.
+7. Read [Bootstrap and Agent enrollment](docs/BOOTSTRAP.md) before touching node registration, identity keys or the `enroll` command.
+8. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work, then the
    [read-only MCP surface](docs/MCP-READONLY.md) for what is implemented.
-7. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.
-8. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
-9. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
+9. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.
+10. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
+11. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
 
 ## Shared contracts
 
@@ -44,13 +46,6 @@ or a lifecycle transition. `make contracts-neat` reproduces every contract check
 event and inventory reports; `internal/controlplane/telemetry` applies the server-side rules and
 deduplicates replays. Read [docs/TELEMETRY.md](docs/TELEMETRY.md) for the defaults, the idempotency
 keys, the liveness thresholds and what another Issue owns.
-
-## Command line
-
-`cmd/fleetopsctl` is a thin adapter over the REST contract: it consumes the generated Go types,
-never re-declares an error code and never bypasses server-side authorization. Read
-[docs/CLI.md](docs/CLI.md) for the command list, the JSON and exit-code contract, credential
-storage and the `node metrics` contract gap.
 
 ## Persistence
 
@@ -89,11 +84,9 @@ This repository is the clean implementation repository. The previous repository 
 cmd/fleetops-controlplane/   Control Plane entrypoint (Go)
 cmd/fleetops-agent/          Linux Agent entrypoint (Go)
 cmd/fleetopsctl/             fleetopsctl CLI entrypoint (Go)
-internal/cli/                CLI: API client, credentials, output, commands
+internal/cli/                CLI: API client, credentials, locale, output, commands
 internal/                    Shared and module packages (Go modular monolith)
 internal/harness/            Integration harness, mocks, fault injection and fixtures (#53)
-internal/persistence/        Storage contract and SQLite implementation (#4)
-internal/i18n/               CLI locale resolver, catalogs and human-readable renderers (#57)
 internal/app/                Application services: the only business-rule layer
 internal/domain/             Domain model, invariants and generated contract vocabulary
 api/openapi/                 Canonical OpenAPI 3.1 contract (owned by Issue #3)
@@ -102,14 +95,13 @@ tools/contract-gen/          Deterministic contract generator
 web/                         React + TypeScript Web Console workspace
 web/src/api/                 Generated API client types and locale negotiation
 docs/                        Normative specifications and ADR index
-docs/CLI.md                  fleetopsctl commands, output contract and exit codes (#13)
 docs/INTEGRATION-HARNESS.md  Integration harness contract (#53)
 .github/workflows/ci.yml     Required checks (the only merge gate)
 .github/pull_request_template.md
 Makefile                     Unified task entry point
 ```
 
-Later Issues add modules under `internal/`, the Agent runtime under `internal/agent` and Web features under `web/src/**`. The shared contract under `api/openapi/` and `internal/app/` is owned by Issue #3: adapters call application services, and DTOs come from the generated types rather than being redeclared. Read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value or a lifecycle transition.
+Later Issues add modules under `internal/`, the Agent runtime under `internal/agent` and Web features under `web/src/**`. The CLI is documented in [docs/CLI.md](docs/CLI.md): commands, exit codes, credential handling and the `node metrics` contract gap. The shared contract under `api/openapi/` and `internal/app/` is owned by Issue #3: adapters call application services, and DTOs come from the generated types rather than being redeclared. Read [docs/CONTRACTS.md](docs/CONTRACTS.md) before adding a field, an enum value or a lifecycle transition.
 
 ## Local development setup
 

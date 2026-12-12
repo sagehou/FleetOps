@@ -1,8 +1,9 @@
 // Command fleetops-controlplane is the FleetOps Control Plane entrypoint.
 //
-// Issue #2 only establishes the process skeleton: argument parsing, structured
-// startup logging and a machine-readable version report. Business modules are
-// added by later issues under internal/controlplane and must be wired in here.
+// It parses flags, opens the SQLite store, starts the missing-heartbeat sweep, mints the first-run
+// setup token when the instance is empty, and serves the REST adapter plus the built Web
+// application. Authentication decisions live in internal/app and internal/controlplane/authsvc;
+// this file is wiring only.
 package main
 
 import (
@@ -12,24 +13,27 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/bootstrap"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/controlplane/agents"
+	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
+	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/logging"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
 const serviceName = "fleetops-controlplane"
-
-// defaultDataDir is the state directory created by the install layout. It is owned by the
-// service account and is the only writable path the Control Plane needs.
-const defaultDataDir = "/var/lib/fleetops-controlplane"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -48,7 +52,14 @@ func run(args []string, stdout io.Writer) error {
 	logFormat := fs.String("log-format", logging.FormatJSON, "structured log format: json or text")
 	lang := fs.String("lang", "auto", "language for human-readable output: auto, en-US or zh-CN")
 	versionFormat := fs.String("version-format", i18n.FormatJSON, "version report format: json or human")
-	dataDir := fs.String("data-dir", defaultDataDir, "directory holding the Control Plane's local SQLite state")
+	listen := fs.String("listen", ":8080", "HTTP listen address")
+	dataDir := fs.String("data-dir", "/var/lib/fleetops", "data directory for the database, backups and setup token")
+	webDir := fs.String("web-dir", "", "built Web application directory (default: ./web/dist when present)")
+	publicOrigin := fs.String("public-origin", "", "browser-visible origin; set it behind a reverse proxy so session binding is stable")
+	secureCookies := fs.Bool("secure-cookies", true, "set Secure on cookies; disable only for plain-HTTP development")
+	regenerateToken := fs.Bool("regenerate-setup-token", false, "issue a fresh local setup token and exit")
+	sessionIdle := fs.Duration("session-idle", 0, "global idle session lifetime (default 30m)")
+	sessionAbsolute := fs.Duration("session-absolute", 0, "global absolute session lifetime (default 12h)")
 	livenessInterval := fs.Duration("liveness-interval", time.Minute, "cadence of the missing-heartbeat sweep")
 
 	if err := fs.Parse(args); err != nil {
@@ -76,7 +87,6 @@ func run(args []string, stdout io.Writer) error {
 		if err := i18n.WriteJSON(stdout, buildinfo.Current()); err != nil {
 			return fmt.Errorf("write build information: %w", err)
 		}
-
 		return nil
 	}
 
@@ -86,48 +96,61 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger := slog.New(handler).With(slog.String("service", serviceName))
 
-	// No inbound HTTP listener exists yet, but the telemetry ingestion service and its
-	// missing-heartbeat sweep are real: the process opens its local store, migrates it and
-	// runs the sweep on a fixed cadence. The sweep owns its goroutine and is stopped before
-	// the store closes.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
+	policy := domain.DefaultSessionPolicy()
+	if *sessionIdle > 0 {
+		policy.Idle = *sessionIdle
+	}
+	if *sessionAbsolute > 0 {
+		policy.Absolute = *sessionAbsolute
+	}
+	if err := policy.Validate(); err != nil {
+		return fmt.Errorf("session policy: %w", err)
+	}
 	if *livenessInterval <= 0 {
 		return fmt.Errorf("liveness interval must be positive, got %s", *livenessInterval)
 	}
-	return runService(ctx, logger, *dataDir, *livenessInterval)
-}
+	if *dataDir == "" {
+		return errors.New("data directory is required")
+	}
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+		return fmt.Errorf("create data directory: %w", err)
+	}
 
-// runService opens the Control Plane store, starts the liveness sweep and blocks until the
-// context is cancelled.
-//
-// Shutdown order matters: the sweep stops first so no evaluation can race the store, then
-// the database closes. Both are explicit; there is no detached goroutine left behind.
-func runService(ctx context.Context, logger *slog.Logger, dataDir string, livenessInterval time.Duration) (err error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
-		Path:            filepath.Join(dataDir, "controlplane.sqlite"),
-		BackupDirectory: filepath.Join(dataDir, "backups"),
+		Path:             filepath.Join(*dataDir, "fleetops.db"),
+		BackupDirectory:  filepath.Join(*dataDir, "backups"),
+		RestoreWorkspace: filepath.Join(*dataDir, "restore"),
 	})
 	if err != nil {
-		return fmt.Errorf("open control plane store: %w", err)
+		return fmt.Errorf("open control plane database: %w", err)
 	}
 	defer func() {
 		if closeErr := store.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("close control plane store: %w", closeErr))
+			logger.Error("database close failed", "error", closeErr)
 		}
 	}()
-	if _, err := store.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate control plane store: %w", err)
+	migration, err := store.Migrate(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate control plane database: %w", err)
 	}
+	logger.Info("controlplane starting",
+		slog.Any("build", buildinfo.Current()),
+		slog.String("schema_from", fmt.Sprintf("%d", migration.From)),
+		slog.String("schema_to", fmt.Sprintf("%d", migration.To)),
+		slog.Duration("liveness_interval", *livenessInterval))
 
-	service, err := telemetry.New(telemetry.Config{Repository: store.Telemetry()})
+	// The missing-heartbeat sweep owns one goroutine. It is stopped before the store closes: the
+	// deferred Stop below runs first because the close was deferred earlier.
+	heartbeats, err := telemetry.New(telemetry.Config{Repository: store.Telemetry()})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)
 	}
 	sweeper, err := telemetry.NewSweeper(telemetry.SweeperConfig{
-		Service:  service,
-		Interval: livenessInterval,
+		Service:  heartbeats,
+		Interval: *livenessInterval,
 		Logger:   logger,
 	})
 	if err != nil {
@@ -138,11 +161,76 @@ func runService(ctx context.Context, logger *slog.Logger, dataDir string, livene
 	}
 	defer sweeper.Stop()
 
-	logger.Info("controlplane starting",
-		slog.Any("build", buildinfo.Current()),
-		slog.String("data_dir", dataDir),
-		slog.Duration("liveness_interval", livenessInterval))
-	<-ctx.Done()
+	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: policy, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("initialise authentication: %w", err)
+	}
+	state, err := service.SetupState(ctx)
+	if err != nil {
+		return fmt.Errorf("read instance state: %w", err)
+	}
+	if state.SetupRequired() {
+		tokenPath, err := bootstrap.EnsureSetupToken(ctx, service, *dataDir, *regenerateToken)
+		if err != nil {
+			return fmt.Errorf("prepare setup token: %w", err)
+		}
+		logger.Info("setup required", "setup_token_file", tokenPath)
+		if *regenerateToken {
+			return nil
+		}
+	} else if *regenerateToken {
+		return errors.New("setup is already complete; a setup token cannot be regenerated")
+	}
+
+	if *webDir == "" {
+		if info, statErr := os.Stat("web/dist"); statErr == nil && info.IsDir() {
+			*webDir = "web/dist"
+		}
+	}
+	nodeService, err := nodes.New(nodes.Config{Store: store, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("build node service: %w", err)
+	}
+	agentService, err := agents.New(agents.Config{Store: store, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("build agent enrollment service: %w", err)
+	}
+	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
+		PublicOrigin:  *publicOrigin,
+		SecureCookies: *secureCookies,
+		WebDir:        *webDir,
+		Logger:        logger,
+		Nodes:         nodeService,
+		Agents:        agentService,
+	})
+	if err != nil {
+		return fmt.Errorf("build HTTP adapter: %w", err)
+	}
+
+	server := &http.Server{
+		Addr:              *listen,
+		Handler:           apiHandler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.ListenAndServe() }()
+	logger.Info("controlplane listening", "address", *listen)
+
+	select {
+	case <-ctx.Done():
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("serve HTTP: %w", err)
+		}
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown HTTP server: %w", err)
+	}
 	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
 	return nil
 }

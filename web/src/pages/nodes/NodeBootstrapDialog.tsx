@@ -14,7 +14,7 @@ import { useState } from 'react'
 import type { ApiError } from '../../api/client'
 import { useApiClient } from '../../api/context'
 import { newIdempotencyKey } from '../../api/idempotency'
-import { createEnrollment } from '../../api/resources'
+import { createEnrollment, revokeEnrollment } from '../../api/resources'
 import { toApiError } from '../../api/useApiQuery'
 import type { EnrollmentCreate, EnrollmentCreated } from '../../api/schema.gen.js'
 import { Dialog } from '../../components/Dialog'
@@ -44,6 +44,8 @@ export function NodeBootstrapDialog({ nodeId, onClose }: NodeBootstrapDialogProp
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | undefined>(undefined)
   const [issued, setIssued] = useState<EnrollmentCreated | null>(null)
+  const [revoked, setRevoked] = useState(false)
+  const [revoking, setRevoking] = useState(false)
   const [copyState, setCopyState] = useState<CopyState>('idle')
   const [idempotencyKey] = useState(newIdempotencyKey)
 
@@ -60,6 +62,22 @@ export function NodeBootstrapDialog({ nodeId, onClose }: NodeBootstrapDialogProp
       })
       .catch(() => {
         setCopyState('failed')
+      })
+  }
+
+  const revoke = (): void => {
+    if (issued === null) return
+    setRevoking(true)
+    setError(undefined)
+    void revokeEnrollment(client, issued.enrollment.id)
+      .then(() => {
+        setRevoked(true)
+      })
+      .catch((reason: unknown) => {
+        setError(toApiError(reason))
+      })
+      .finally(() => {
+        setRevoking(false)
       })
   }
 
@@ -89,39 +107,60 @@ export function NodeBootstrapDialog({ nodeId, onClose }: NodeBootstrapDialogProp
   if (issued !== null) {
     return (
       <Dialog title={t('nodes.bootstrap.tokenTitle')} onClose={onClose}>
-        <p className="dialog__description">{t('nodes.bootstrap.tokenDescription')}</p>
-        <div className="token">
-          <code className="token__value" data-testid="bootstrap-token">
-            {issued.bootstrap_token}
-          </code>
-        </div>
-        <div className="cluster">
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              copyToken(issued.bootstrap_token)
-            }}
-          >
-            {t('common.copy')}
-          </button>
-          {copyState === 'copied' ? (
-            <span role="status" className="text-muted">
-              {t('common.copied')}
-            </span>
-          ) : null}
-          {copyState === 'failed' ? (
-            <span role="status" className="text-danger">
-              {t('common.copyFailed')}
-            </span>
-          ) : null}
-        </div>
-        <p className="notice notice--warning">{t('nodes.bootstrap.tokenWarning')}</p>
-        <p className="text-muted">
-          {t('nodes.bootstrap.expiresAt')} <Timestamp value={issued.enrollment.expires_at} />
-        </p>
-        <p className="text-muted">{t('nodes.bootstrap.revokeHint')}</p>
+        {revoked ? (
+          <p className="notice notice--success" role="status" data-testid="bootstrap-revoked">
+            {t('nodes.bootstrap.revokeDone')}
+          </p>
+        ) : (
+          <>
+            <p className="dialog__description">{t('nodes.bootstrap.tokenDescription')}</p>
+            <div className="token">
+              <code className="token__value" data-testid="bootstrap-token">
+                {issued.bootstrap_token}
+              </code>
+            </div>
+            <div className="cluster">
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  copyToken(issued.bootstrap_token)
+                }}
+              >
+                {t('common.copy')}
+              </button>
+              {copyState === 'copied' ? (
+                <span role="status" className="text-muted">
+                  {t('common.copied')}
+                </span>
+              ) : null}
+              {copyState === 'failed' ? (
+                <span role="status" className="text-danger">
+                  {t('common.copyFailed')}
+                </span>
+              ) : null}
+            </div>
+            <p className="notice notice--warning">{t('nodes.bootstrap.tokenWarning')}</p>
+            <p className="text-muted">
+              {t('nodes.bootstrap.expiresAt')} <Timestamp value={issued.enrollment.expires_at} />
+            </p>
+            <p className="text-muted">{t('nodes.bootstrap.revokeHint')}</p>
+          </>
+        )}
+        {error === undefined ? null : (
+          <ErrorMessage code={error.code} requestId={error.requestId} />
+        )}
         <div className="dialog__actions">
+          {revoked ? null : (
+            <button
+              type="button"
+              className="button button--secondary"
+              disabled={revoking}
+              onClick={revoke}
+            >
+              {revoking ? t('common.saving') : t('nodes.bootstrap.revoke')}
+            </button>
+          )}
           <button type="button" className="button" onClick={onClose}>
             {t('common.close')}
           </button>
