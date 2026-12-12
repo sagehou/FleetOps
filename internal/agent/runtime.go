@@ -30,6 +30,9 @@ import (
 // DefaultShutdownTimeout bounds how long shutdown waits for loops and a flush.
 const DefaultShutdownTimeout = 30 * time.Second
 
+// initialConfigSyncTimeout bounds the one fetch before the scheduler starts.
+const initialConfigSyncTimeout = 10 * time.Second
+
 // defaultMaxOutboxItems bounds the buffer row count in addition to its byte budget.
 //
 // Many tiny rows cost more than their payloads, so a byte budget alone is not a
@@ -207,6 +210,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 // work while the buffer is being flushed, and the database closes last, after the
 // flush has finished.
 func (r *Runtime) Run(ctx context.Context) error {
+	r.syncInitialConfig(ctx)
 	if err := r.runner.Start(ctx); err != nil {
 		return fmt.Errorf("start scheduler: %w", err)
 	}
@@ -219,6 +223,25 @@ func (r *Runtime) Run(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), r.timeout)
 	defer cancel()
 	return r.Shutdown(shutdownCtx)
+}
+
+// syncInitialConfig loads the current server policy before the loops start.
+//
+// Starting the loops first makes each cadence depend on a race: an upload loop that reads
+// the local defaults before the first fetch waits the fallback interval, even though the
+// server already has a policy. Fetching once, bounded, makes startup deterministic. A
+// failure is logged and startup continues on the last accepted revision, because an Agent
+// must still work while the Control Plane is unreachable.
+func (r *Runtime) syncInitialConfig(ctx context.Context) {
+	if r.configSyncer == nil {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, initialConfigSyncTimeout)
+	defer cancel()
+	if err := r.SyncConfig(syncCtx); err != nil {
+		r.logger.Warn("initial configuration sync failed; starting with the last accepted revision",
+			slog.String("error", err.Error()))
+	}
 }
 
 // Shutdown stops the loops, flushes the buffer and closes local state.

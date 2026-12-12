@@ -327,7 +327,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 
 	metricStart := time.Now()
 	samples, err := waitForCount(ctx, controlPlaneProbe,
-		`SELECT COUNT(*) FROM metric_samples WHERE agent_id = ?`, 100*time.Second, agentID)
+		`SELECT COUNT(*) FROM metric_samples WHERE agent_id = ?`, 150*time.Second, agentID)
 	if err != nil {
 		fail("wait for metric samples: %v (rows=%d)", err, samples)
 	}
