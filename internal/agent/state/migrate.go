@@ -93,6 +93,19 @@ CREATE TABLE IF NOT EXISTS agent_ack (
     PRIMARY KEY (kind, item_id)
 );
 `,
+	// Level 2 (Issue #11): the category gate carried by an accepted collection policy.
+	//
+	// Existing rows are backfilled with every declared category, which is exactly the
+	// pre-#11 collection behaviour: an upgrade must not silently stop detailed sampling
+	// before the server has sent a policy.
+	`
+ALTER TABLE agent_config_revision
+	ADD COLUMN enabled_categories TEXT NOT NULL DEFAULT '[]';
+
+UPDATE agent_config_revision
+   SET enabled_categories = '["basic","cpu","memory","disk","network","process","docker","systemd","temperature","power"]'
+ WHERE singleton = 1;
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

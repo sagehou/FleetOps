@@ -95,6 +95,8 @@ writers, and the failure mode is silent data loss.
 internal/persistence/sqlitestore/migrations/
   base/     0001_base_schema.sql
   profile/  0002_profile_preferences.sql
+  telemetry/ 0003_telemetry_ingestion.sql
+  policy/    0004_collection_policy_sync.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -111,7 +113,8 @@ internal/persistence/sqlitestore/migrations/
 | 0001 | #4 base schema | shipped |
 | 0002 | #4 Profile locale/timezone persistence | shipped |
 | 0003 | #10 heartbeat ledger and liveness state | shipped |
-| 0004+ | next feature Issue | append in a new directory |
+| 0004 | #11 policy revision audit, configuration token and create idempotency | shipped |
+| 0005+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -184,7 +187,7 @@ Issue adds only its repository:
 | Tables | Owning Issue |
 |---|---|
 | `metric_batches`, `metric_samples`, `event_batches`, `events`, `inventory_snapshots`, `resources` | #10, #40/#41 |
-| `collection_policies`, `collection_policy_revisions` | #11 |
+| `collection_policies`, `collection_policy_revisions` (repository in `0004`) | #11 |
 | `tasks`, `task_steps` | #20 |
 | `plans`, `approvals` | #25/#42/#43 |
 | `audit_events` (append-only triggers live in 0001) | #33 |

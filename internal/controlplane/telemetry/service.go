@@ -59,6 +59,15 @@ const (
 	maxFutureSkew = 5 * time.Minute
 )
 
+// ConfigRevisionSource reports the effective configuration token for a node.
+//
+// It is a narrow interface rather than a policy-service dependency so telemetry stays usable
+// with the feature disabled (nil source). Issue #11 implements it; a heartbeat acknowledgement
+// then carries the current token and the config-changed hint.
+type ConfigRevisionSource interface {
+	CurrentConfigRevision(ctx context.Context, nodeID domain.NodeID) (int64, error)
+}
+
 // Config configures the ingestion service.
 type Config struct {
 	// Repository is required.
@@ -75,17 +84,22 @@ type Config struct {
 	MaxSamples   int
 	MaxEvents    int
 	MaxResources int
+	// ConfigRevisions is optional. When set, a heartbeat acknowledgement reports the current
+	// effective configuration revision and sets config_changed when it differs from the
+	// revision the Agent durably applied.
+	ConfigRevisions ConfigRevisionSource
 }
 
 // Service implements the telemetry and heartbeat application surfaces.
 type Service struct {
-	repository persistence.TelemetryRepository
-	policy     domain.ConnectivityPolicy
-	clock      domain.Clock
-	hint       domain.Seconds
-	maxSamples int
-	maxEvents  int
-	maxRes     int
+	repository      persistence.TelemetryRepository
+	policy          domain.ConnectivityPolicy
+	clock           domain.Clock
+	hint            domain.Seconds
+	maxSamples      int
+	maxEvents       int
+	maxRes          int
+	configRevisions ConfigRevisionSource
 }
 
 var (
@@ -119,13 +133,14 @@ func New(config Config) (*Service, error) {
 		return nil, fmt.Errorf("heartbeat hint %d is outside [15, 3600] seconds", hint)
 	}
 	service := &Service{
-		repository: config.Repository,
-		policy:     policy,
-		clock:      clock,
-		hint:       hint,
-		maxSamples: config.MaxSamples,
-		maxEvents:  config.MaxEvents,
-		maxRes:     config.MaxResources,
+		repository:      config.Repository,
+		policy:          policy,
+		clock:           clock,
+		hint:            hint,
+		maxSamples:      config.MaxSamples,
+		maxEvents:       config.MaxEvents,
+		maxRes:          config.MaxResources,
+		configRevisions: config.ConfigRevisions,
 	}
 	if service.maxSamples <= 0 || service.maxSamples > MaxSamplesPerBatch {
 		service.maxSamples = MaxSamplesPerBatch
@@ -154,6 +169,20 @@ func (s *Service) SubmitHeartbeat(ctx context.Context, actor app.Actor, heartbea
 			ErrInvalidReport, maxFutureSkew)
 	}
 
+	// Resolve the current configuration token before the heartbeat is recorded. A failure
+	// here means the request is retried without a partial success; the reported token is
+	// never substituted for a server truth we could not read.
+	configRevision := heartbeat.ConfigRevision
+	configChanged := false
+	if s.configRevisions != nil {
+		current, err := s.configRevisions.CurrentConfigRevision(ctx, binding.NodeID)
+		if err != nil {
+			return domain.HeartbeatAck{}, fmt.Errorf("read current configuration revision: %w", err)
+		}
+		configRevision = current
+		configChanged = current != heartbeat.ConfigRevision
+	}
+
 	// The recovery event is prepared up front because only the repository, inside the same
 	// transaction as the heartbeat, knows the previous state. It is discarded when the
 	// heartbeat is a duplicate or the Agent was already online.
@@ -170,7 +199,8 @@ func (s *Service) SubmitHeartbeat(ctx context.Context, actor app.Actor, heartbea
 	return domain.HeartbeatAck{
 		Duplicate:                 record.Duplicate,
 		ServerTime:                now,
-		ConfigRevision:            heartbeat.ConfigRevision,
+		ConfigRevision:            configRevision,
+		ConfigChanged:             configChanged,
 		NextHeartbeatAfterSeconds: s.hint,
 	}, nil
 }

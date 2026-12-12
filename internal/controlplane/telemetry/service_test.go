@@ -36,7 +36,7 @@ type fixture struct {
 }
 
 // newFixture opens a migrated SQLite store and seeds one active Agent.
-func newFixture(t *testing.T, policy *domain.ConnectivityPolicy) *fixture {
+func newFixture(t *testing.T, policy *domain.ConnectivityPolicy, options ...func(*controltelemetry.Config)) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
@@ -91,6 +91,9 @@ func newFixture(t *testing.T, policy *domain.ConnectivityPolicy) *fixture {
 	}
 	if policy != nil {
 		config.Connectivity = *policy
+	}
+	for _, apply := range options {
+		apply(&config)
 	}
 	service, err := controltelemetry.New(config)
 	if err != nil {
