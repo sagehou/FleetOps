@@ -41,7 +41,7 @@ SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
        inventory_interval_seconds, event_interval_seconds,
        health_interval_seconds, jitter_fraction,
        offline_retention_seconds, offline_buffer_max_bytes,
-       max_log_lines_per_request, enabled_capabilities
+       max_log_lines_per_request, enabled_capabilities, enabled_categories
   FROM agent_config_revision
  WHERE singleton = 1`
 
@@ -50,6 +50,7 @@ SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
 		generatedAt         string
 		acceptedAt          string
 		enabledCapabilities string
+		enabledCategories   string
 	)
 
 	err := s.db.sql.QueryRowContext(ctx, query).Scan(
@@ -69,6 +70,7 @@ SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
 		&stored.OfflineBufferMaxBytes,
 		&stored.MaxLogLinesPerRequest,
 		&enabledCapabilities,
+		&enabledCategories,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return config.StoredRevision{}, config.ErrNoRevision
@@ -90,6 +92,9 @@ SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
 	if err := json.Unmarshal([]byte(enabledCapabilities), &stored.EnabledCapabilities); err != nil {
 		return config.StoredRevision{}, fmt.Errorf("decode enabled capabilities: %w", err)
 	}
+	if err := json.Unmarshal([]byte(enabledCategories), &stored.EnabledCategories); err != nil {
+		return config.StoredRevision{}, fmt.Errorf("decode enabled categories: %w", err)
+	}
 	return stored, nil
 }
 
@@ -103,6 +108,10 @@ func (s *RevisionStore) SaveRevision(ctx context.Context, revision config.Stored
 	encodedCapabilities, err := json.Marshal(revision.EnabledCapabilities)
 	if err != nil {
 		return fmt.Errorf("encode enabled capabilities: %w", err)
+	}
+	encodedCategories, err := json.Marshal(revision.EnabledCategories)
+	if err != nil {
+		return fmt.Errorf("encode enabled categories: %w", err)
 	}
 
 	generatedAt := ""
@@ -118,8 +127,8 @@ INSERT INTO agent_config_revision (
     inventory_interval_seconds, event_interval_seconds,
     health_interval_seconds, jitter_fraction,
     offline_retention_seconds, offline_buffer_max_bytes,
-    max_log_lines_per_request, enabled_capabilities
-) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    max_log_lines_per_request, enabled_capabilities, enabled_categories
+) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (singleton) DO UPDATE SET
     revision = excluded.revision,
     etag = excluded.etag,
@@ -136,7 +145,8 @@ ON CONFLICT (singleton) DO UPDATE SET
     offline_retention_seconds = excluded.offline_retention_seconds,
     offline_buffer_max_bytes = excluded.offline_buffer_max_bytes,
     max_log_lines_per_request = excluded.max_log_lines_per_request,
-    enabled_capabilities = excluded.enabled_capabilities`
+    enabled_capabilities = excluded.enabled_capabilities,
+    enabled_categories = excluded.enabled_categories`
 
 	tx, err := s.db.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -161,6 +171,7 @@ ON CONFLICT (singleton) DO UPDATE SET
 		revision.OfflineBufferMaxBytes,
 		revision.MaxLogLinesPerRequest,
 		string(encodedCapabilities),
+		string(encodedCategories),
 	); err != nil {
 		return fmt.Errorf("write accepted configuration revision: %w", err)
 	}

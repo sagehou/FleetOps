@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // Local cadences: the fields the contract does not carry.
@@ -55,6 +56,10 @@ const (
 	DefaultEventInterval = 30 * time.Second
 	// DefaultHealthInterval is the fallback local health evaluation cadence.
 	DefaultHealthInterval = 60 * time.Second
+	// DefaultConfigSyncInterval is the fallback cadence of the configuration sync loop.
+	// A heartbeat acknowledgement that reports config_changed triggers an immediate sync;
+	// this timer is the safety net for a missed hint or a long reconnect.
+	DefaultConfigSyncInterval = 15 * time.Minute
 )
 
 // Bounds the Agent enforces locally. A revision outside these bounds is rejected
@@ -174,6 +179,10 @@ type Revision struct {
 	JitterFraction      float64
 	Limits              RuntimeLimits
 	EnabledCapabilities []generated.AgentCapabilityKind
+	// EnabledCategories gates detailed metric categories. It is empty for a revision stored
+	// before Issue #11 or before the first server policy arrives; an empty list means "no
+	// local gating", which preserves the pre-policy collection behaviour.
+	EnabledCategories []contract.MetricCategory
 }
 
 // DefaultRevision is the revision in force before any server revision is
@@ -261,7 +270,49 @@ func (r Revision) Validate() error {
 		return fmt.Errorf("%w: max_log_lines_per_request %d must be positive",
 			ErrInvalidRevision, r.Limits.MaxLogLinesPerRequest)
 	}
+	if err := validateCategories(r.EnabledCategories); err != nil {
+		return err
+	}
 	return nil
+}
+
+// validateCategories checks the local category gate.
+//
+// An empty list is deliberately accepted: it is the pre-policy state and must not turn an
+// existing Agent database into a startup failure. A non-empty list must be a coherent contract
+// policy, so a future server that drops `basic` is rejected instead of silently reducing
+// observability.
+func validateCategories(categories []contract.MetricCategory) error {
+	if len(categories) == 0 {
+		return nil
+	}
+	if len(categories) > 32 {
+		return fmt.Errorf("%w: %d enabled categories exceed the limit of 32", ErrInvalidRevision, len(categories))
+	}
+	seen := make(map[contract.MetricCategory]struct{}, len(categories))
+	for _, category := range categories {
+		if !isKnownCategory(category) {
+			return fmt.Errorf("%w: undeclared metric category %q", ErrInvalidRevision, category)
+		}
+		if _, duplicate := seen[category]; duplicate {
+			return fmt.Errorf("%w: duplicate metric category %q", ErrInvalidRevision, category)
+		}
+		seen[category] = struct{}{}
+	}
+	if _, basic := seen[contract.MetricCategoryBasic]; !basic {
+		return fmt.Errorf("%w: the basic metric category is always required", ErrInvalidRevision)
+	}
+	return nil
+}
+
+// isKnownCategory reports whether the category is one the contract declares.
+func isKnownCategory(category contract.MetricCategory) bool {
+	for _, candidate := range contract.MetricCategoryValues {
+		if candidate == category {
+			return true
+		}
+	}
+	return false
 }
 
 // WithDefaults fills every unset cadence and limit from the documented defaults.
@@ -324,6 +375,8 @@ func (r Revision) Interval(loop string) time.Duration {
 		return r.TaskPollInterval
 	case LoopHealth:
 		return r.HealthInterval
+	case LoopConfig:
+		return DefaultConfigSyncInterval
 	default:
 		return 0
 	}
@@ -383,6 +436,12 @@ func FromSnapshot(snapshot generated.AgentConfigSnapshot, now time.Time) (Revisi
 	policy := snapshot.CollectionPolicy
 	revision.CollectionInterval = seconds(policy.Sampling.NormalSeconds)
 	revision.UploadInterval = seconds(policy.Upload.NormalSeconds)
+	if len(policy.Categories) > 0 {
+		revision.EnabledCategories = make([]contract.MetricCategory, 0, len(policy.Categories))
+		for _, category := range policy.Categories {
+			revision.EnabledCategories = append(revision.EnabledCategories, contract.MetricCategory(category))
+		}
+	}
 
 	if snapshot.Limits != nil {
 		revision.Limits = RuntimeLimits{
@@ -434,6 +493,9 @@ const LoopTaskPoll = "task_poll"
 // LoopHealth is the independent local health evaluation loop.
 const LoopHealth = "health"
 
+// LoopConfig is the configuration sync loop.
+const LoopConfig = "config"
+
 // AllLoops lists every loop the runtime schedules, in a stable order.
 func AllLoops() []string {
 	return []string{
@@ -444,5 +506,6 @@ func AllLoops() []string {
 		LoopEvent,
 		LoopTaskPoll,
 		LoopHealth,
+		LoopConfig,
 	}
 }

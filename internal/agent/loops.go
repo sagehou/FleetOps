@@ -62,6 +62,14 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			Job:  runtime.collectionJob(),
 		},
 		{
+			// The first sync runs at start so a restarted Agent picks up the newest policy
+			// before its first collection cycle. The timer is the safety net for a missed
+			// heartbeat hint.
+			Name:       config.LoopConfig,
+			Job:        runtime.configJob(),
+			RunOnStart: true,
+		},
+		{
 			Name: config.LoopUpload,
 			Job:  runtime.uploadJob(),
 		},
@@ -121,7 +129,27 @@ func (r *Runtime) heartbeatJob() scheduler.Job {
 			r.store.SetHeartbeatHint(time.Duration(ack.NextHeartbeatAfterSeconds) * time.Second)
 			r.runner.NotifyConfigChanged()
 		}
+		if ack.ConfigChanged != nil && *ack.ConfigChanged {
+			// The heartbeat response is the control channel's change hint. Fetch now instead
+			// of waiting for the periodic loop, so a policy edit takes effect on the next
+			// scheduling decision rather than up to one sync interval later.
+			if syncErr := r.SyncConfig(ctx); syncErr != nil {
+				r.logger.Warn("configuration sync after heartbeat hint failed",
+					slog.String("error", syncErr.Error()))
+			}
+		}
 		return nil
+	}
+}
+
+// configJob fetches and applies the effective configuration revision.
+func (r *Runtime) configJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.configSyncer == nil {
+			r.logger.Debug("configuration sync skipped: no control-plane transport configured")
+			return nil
+		}
+		return r.SyncConfig(ctx)
 	}
 }
 

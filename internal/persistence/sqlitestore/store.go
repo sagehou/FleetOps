@@ -157,6 +157,11 @@ func (s *Store) Enrollments() persistence.EnrollmentRepository {
 	return &enrollmentRepo{r: &repos{store: s}}
 }
 
+// Policies returns the collection policy repository.
+func (s *Store) Policies() persistence.PolicyRepository {
+	return &policyRepo{r: &repos{store: s}}
+}
+
 // Telemetry returns the liveness and ingestion repository.
 func (s *Store) Telemetry() persistence.TelemetryRepository {
 	return &telemetryRepo{r: &repos{store: s}}
@@ -459,6 +464,7 @@ func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRep
 func (r *repos) Agents() persistence.AgentRepository           { return &agentRepo{r: r} }
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
 func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
+func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
 }

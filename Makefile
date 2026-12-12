@@ -166,6 +166,48 @@ telemetry-coverage: ## Report telemetry coverage from the last run
 .PHONY: telemetry-verify
 telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 
+## --- collection policy (Issue #11) ---------------------------------------
+#
+# The policy gate exercises runtime behaviour, not just types: three-tier resolution with
+# nested groups, immutable revisions, idempotent creation, the Agent configuration ETag and
+# conditional GET, durable dynamic apply, and every failure path that must keep the last
+# accepted configuration. It reuses the SQLite and httptest doubles from the telemetry gate,
+# so it needs no service, real VPS or privileged runner.
+
+POLICY_DIR ?= $(DIST_DIR)/policy
+POLICY_PACKAGES := ./internal/controlplane/policy/... ./internal/controlplane/telemetry ./internal/agent ./internal/agent/config/... ./internal/agent/telemetry/... ./internal/persistence/...
+# The policy gate runs the policy-specific tests, not a second copy of the whole persistence
+# suite. The full suite has its own `persistence` job; duplicating it here made the
+# lock-contention tests contend with two concurrent jobs on the same runner.
+POLICY_TEST_RUN ?= TestCollectionPolicy|TestEffectivePolicyForNode|TestAgentConfig|TestSyncer|TestHeartbeatCarriesConfigRevisionHint|TestHeartbeatConfigRevisionFailure|TestHTTPClientFetchesConfig|TestMetricSamplesHonourEnabledCategories|TestPolicy|TestRuntimeAppliesFetchedConfiguration|TestFromSnapshotCopiesCategoryGate|TestValidateRejectsAnIncoherentCategoryGate
+
+.PHONY: policy-test
+policy-test: ## Run collection-policy inheritance, sync and conflict tests
+	mkdir -p $(POLICY_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(POLICY_DIR)/coverage.out \
+		-run '$(POLICY_TEST_RUN)' \
+		$(POLICY_PACKAGES) 2>&1 | tee $(POLICY_DIR)/test.log
+
+.PHONY: policy-test-repeat
+policy-test-repeat: ## Re-run the revision, sync and conflict tests to catch flakiness
+	mkdir -p $(POLICY_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestCollectionPolicy|TestEffectivePolicyForNode|TestAgentConfig|TestSyncer|TestHeartbeatCarriesConfigRevisionHint|TestHeartbeatConfigRevisionFailure|TestHTTPClientFetchesConfig|TestMetricSamplesHonourEnabledCategories|TestPolicyRepository|TestPolicyIdempotent|TestRuntimeAppliesFetchedConfiguration' \
+		$(POLICY_PACKAGES) 2>&1 | tee $(POLICY_DIR)/repeat.log
+
+.PHONY: policy-coverage
+policy-coverage: ## Report policy and Agent-sync coverage from the last run
+	@if [ -s $(POLICY_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(POLICY_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make policy-test first"; exit 1; \
+	fi
+
+.PHONY: policy-verify
+policy-verify: policy-test policy-coverage ## Run the collection policy gate
+
 ## --- notifications (Issue #15) ---------------------------------------------
 #
 # The notification gate proves runtime behaviour, not a compile result: episode aggregation,
