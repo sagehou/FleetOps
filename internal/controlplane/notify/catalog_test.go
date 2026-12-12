@@ -30,7 +30,7 @@ func TestNotificationTextIsLocalizedAndRedacted(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Severity: Error",
-		"Node: " + string(testNodeID),
+		"Node: " + testNodeID,
 		"Occurred (UTC): 2026-01-02T12:00:00Z",
 	} {
 		if !strings.Contains(englishMessage, want) {
@@ -45,7 +45,7 @@ func TestNotificationTextIsLocalizedAndRedacted(t *testing.T) {
 	}
 	for _, want := range []string{
 		"严重级别：错误",
-		"节点：" + string(testNodeID),
+		"节点：" + testNodeID,
 		"发生时间（UTC）：2026-01-02T12:00:00Z",
 	} {
 		if !strings.Contains(chineseMessage, want) {

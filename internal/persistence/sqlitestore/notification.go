@@ -92,10 +92,10 @@ SELECT e.event_id, e.node_id, e.resource_id, e.type, e.severity, e.occurred_at, 
 			Severity:   parsedSeverity,
 			OccurredAt: occurred,
 		}
-		owner := domain.NodeID(nodeID)
+		owner := nodeID
 		event.NodeID = &owner
 		if resourceID.Valid && resourceID.String != "" {
-			resource := domain.ResourceID(resourceID.String)
+			resource := resourceID.String
 			event.ResourceID = &resource
 		}
 		unseenEvent.Event = event

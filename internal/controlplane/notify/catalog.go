@@ -213,7 +213,7 @@ func Render(model RenderModel) (title string, message string) {
 
 	lines := []string{
 		selected.text(msgLineSeverity, map[string]string{"severity": severityLabel}),
-		selected.text(msgLineNode, map[string]string{"node": sanitizeIdentifier(string(model.NodeID))}),
+		selected.text(msgLineNode, map[string]string{"node": sanitizeIdentifier(model.NodeID)}),
 	}
 	lines = append(lines, selected.text(msgLineOccurred, map[string]string{
 		"time": model.OccurredAt.UTC().Format(time.RFC3339),

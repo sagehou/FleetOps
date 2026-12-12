@@ -481,7 +481,7 @@ func DefaultNotificationRoutes() []NotificationRoute {
 // are external identifiers: a delimiter that can appear inside a value would let two different
 // episodes collide.
 func NotificationDedupKey(nodeID NodeID, alertType contract.EventType, resourceID string) string {
-	return string(nodeID) + "\x1f" + string(alertType) + "\x1f" + resourceID
+	return nodeID + "\x1f" + string(alertType) + "\x1f" + resourceID
 }
 
 // NotificationCandidate is one routed event, ready to be stored.

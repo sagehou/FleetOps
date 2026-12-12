@@ -292,7 +292,7 @@ func TestGotifyMockTreatsDuplicateDeliveryAsSafe(t *testing.T) {
 	}
 	message := controlnotify.OutboundMessage{
 		Title:    "FleetOps alert: Node unreachable",
-		Message:  "Severity: Error\nNode: " + string(testNodeID),
+		Message:  "Severity: Error\nNode: " + testNodeID,
 		Severity: contract.SeverityError,
 	}
 	first := sender.Send(context.Background(), message)
@@ -367,11 +367,11 @@ func TestGotifyOutageDoesNotBlockTelemetryIngestion(t *testing.T) {
 	submit := func(eventID, batchID string, eventType contract.EventType, severity contract.Severity) {
 		t.Helper()
 		_, err := telemetryService.SubmitEvents(context.Background(), actor, domain.EventReport{
-			BatchID: domain.BatchID(batchID),
+			BatchID: batchID,
 			NodeID:  testNodeID,
 			AgentID: testAgentID,
 			Events: []domain.Event{{
-				ID:         domain.EventID(eventID),
+				ID:         eventID,
 				Type:       eventType,
 				Severity:   severity,
 				OccurredAt: now.Add(-time.Minute),

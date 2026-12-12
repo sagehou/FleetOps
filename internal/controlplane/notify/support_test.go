@@ -155,7 +155,7 @@ func insertEventInto(t *testing.T, store *sqlitestore.Store, nodeID domain.NodeI
 	t.Helper()
 	owner := nodeID
 	event := domain.Event{
-		ID:         domain.EventID(eventID),
+		ID:         eventID,
 		Type:       eventType,
 		Severity:   severity,
 		OccurredAt: occurredAt,
@@ -170,7 +170,7 @@ func insertEventInto(t *testing.T, store *sqlitestore.Store, nodeID domain.NodeI
 		},
 	}
 	report := domain.EventReport{
-		BatchID: domain.BatchID("batch-" + eventID),
+		BatchID: "batch-" + eventID,
 		NodeID:  nodeID,
 		AgentID: agentID,
 		Events:  []domain.Event{event},
