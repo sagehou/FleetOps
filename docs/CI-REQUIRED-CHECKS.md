@@ -15,6 +15,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `security` | gitleaks on the working tree and full history, `govulncheck`, `npm audit --audit-level=high`, `go mod verify` | a secret is found, a high/critical advisory affects the module or Web dependencies, or module checksums fail |
 | `workflow-lint` | actionlint over `.github/workflows/**` | a workflow has a syntax, expression or shell error |
 | `contracts` | OpenAPI 3.1 lint, reproducible bundle, generated Go/TypeScript/JSON drift, Go contract tests with `-race`, TypeScript contract tests, isolated type-check of the generated client | the document is invalid, a committed generated artefact is stale, or any contract test or type check fails |
+| `i18n` | locale catalog schema validation (tags, metadata, plural categories), key and placeholder parity across locales, unused/missing/dynamic keys, inline user-visible text, i18n unit and component tests | a catalog is incomplete or inconsistent, a key is unused without an exemption, a component hard-codes user-visible text, or an i18n test fails |
 | `ci-required` | aggregate gate | any check above is not `success` |
 
 `persistence` runs its own job rather than being folded into `go` because its evidence is runtime

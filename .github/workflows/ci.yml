@@ -361,6 +361,39 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # i18n: locale catalog validation and the i18n test subset.
+  #
+  # The catalog validator is deliberately dependency-free (`node tools/i18n/validate.mjs`), so
+  # catalog drift fails on its own even if the Web build never starts. The locale-aware tests
+  # run here as well so a missing translation reports as `i18n`, not as a generic `web` failure.
+  # ---------------------------------------------------------------------------
+  i18n:
+    name: i18n
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Validate locale catalogs
+        run: make i18n-validate
+
+      - name: Install Web dependencies from the lockfile
+        run: make web-install
+
+      - name: i18n unit and component tests
+        run: make i18n-test
+
+  # ---------------------------------------------------------------------------
   # Cross-build: linux/amd64 and linux/arm64, plus real execution of both.
   # ---------------------------------------------------------------------------
   cross-build:
@@ -657,6 +690,7 @@ jobs:
       - security
       - workflow-lint
       - contracts
+      - i18n
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -668,6 +702,7 @@ jobs:
         security=${{ needs.security.result }}
         workflow-lint=${{ needs.workflow-lint.result }}
         contracts=${{ needs.contracts.result }}
+        i18n=${{ needs.i18n.result }}
     steps:
       - name: Verify every required job succeeded
         run: |
@@ -700,8 +735,8 @@ jobs:
             fi
           done
 
-          if [ "$count" -ne 7 ]; then
-            echo "::error title=Required check results missing::expected 7 job results, got ${count}"
+          if [ "$count" -ne 8 ]; then
+            echo "::error title=Required check results missing::expected 8 job results, got ${count}"
             failed=1
           fi
 
