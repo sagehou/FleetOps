@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sagehou/fleetops/internal/domain"
-	"github.com/sagehou/fleetops/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // parseRFC3339 keeps the test helpers dependency-free and explicit about the wire format.

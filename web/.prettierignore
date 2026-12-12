@@ -1,0 +1,11 @@
+node_modules
+dist
+coverage
+*.tsbuildinfo
+package-lock.json
+
+# Generated contract artefacts (source: tools/contract-gen + api/openapi/**). The generator owns
+# their formatting, exactly as it owns the Go files; reformatting here would cause drift.
+src/api/schema.gen.ts
+src/api/contract.manifest.json
+src/api/contract.bundle.json

@@ -1,0 +1,117 @@
+# Required CI checks and repository ruleset
+
+This document records what the `CI` workflow guarantees and the exact repository settings that make those guarantees a merge gate. It is owned by Issue #2.
+
+## Required check names
+
+These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. They contain no branch name, matrix value or timestamp, so they stay valid across every branch and pull request.
+
+| Check name | Purpose | Fails when |
+|---|---|---|
+| `go` | module tidiness, `gofmt`, `go vet`, `golangci-lint`, unit tests with `-race`, coverage, host build and run | any formatting, lint, vet or test problem; `go.mod` not tidy |
+| `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, production build | any lint, format, type or test failure, or coverage below 80% |
+| `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
+| `security` | gitleaks on the working tree and full history, `govulncheck`, `npm audit --audit-level=high`, `go mod verify` | a secret is found, a high/critical advisory affects the module or Web dependencies, or module checksums fail |
+| `workflow-lint` | actionlint over `.github/workflows/**` | a workflow has a syntax, expression or shell error |
+| `contracts` | OpenAPI 3.1 lint, reproducible bundle, generated Go/TypeScript/JSON drift, Go contract tests with `-race`, TypeScript contract tests, isolated type-check of the generated client | the document is invalid, a committed generated artefact is stale, or any contract test or type check fails |
+| `ci-required` | aggregate gate | any check above is not `success` |
+
+`ci-required` is the only check that needs to be required. It runs with `if: always()` and expands its `needs` results, so a skipped, cancelled or missing dependency produces a failure rather than a silently absent check.
+
+### Why there are no path filters
+
+Issue #2 forbids required checks that can be skipped. Every job therefore runs on every pull request and every push to `main`. Cheap jobs buy determinism: a documentation-only pull request still proves that the workflow definition, the toolchain pins and the aggregate gate work.
+
+### Cancellation policy
+
+`concurrency.cancel-in-progress` is enabled for `pull_request` events only, grouped by `github.ref`. A newer commit on the same branch cancels the superseded run, which is never the run for the current commit. Push events to `main` are never cancelled.
+
+### Secrets
+
+The workflow declares `permissions: contents: read` and needs no secrets. Future release signing credentials belong in tag or release workflows, never in pull request validation.
+
+## Configuring the ruleset
+
+A repository administrator must apply this once. Until it is applied, checks run but cannot block a merge.
+
+### Option A — GitHub UI
+
+1. Repository **Settings → Rules → Rulesets → New branch ruleset**.
+2. Name: `main-protection`. Enforcement status: **Active**.
+3. Target branches: **Add target → Include default branch**.
+4. Enable **Require a pull request before merging**.
+   - Required approvals: `1`.
+   - Dismiss stale pull request approvals when new commits are pushed.
+   - Do not enable "Allow specified actors to bypass" unless an explicit, documented emergency path exists.
+5. Enable **Require status checks to pass**.
+   - Add required checks: `ci-required`.
+   - Enable **Require branches to be up to date before merging**.
+6. Enable **Block force pushes** and **Restrict deletions**.
+7. Save.
+
+### Option B — `gh` CLI
+
+`gh` cannot create a ruleset directly, so apply the equivalent JSON through the REST API. Save as `ruleset.json` outside the repository and run the command below.
+
+```json
+{
+  "name": "main-protection",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["~DEFAULT_BRANCH"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "required_status_checks": [{ "context": "ci-required" }]
+      }
+    }
+  ]
+}
+```
+
+```sh
+gh api --method POST \
+  -H "Accept: application/vnd.github+json" \
+  repos/sagehou/FleetOps/rulesets \
+  --input ruleset.json
+```
+
+Verify with `gh api repos/sagehou/FleetOps/rulesets` and confirm `main-protection` is `active` and lists `ci-required`.
+
+### Option C — classic branch protection
+
+If rulesets are unavailable on the plan, configure **Settings → Branches → Branch protection rule** for `main`: require a pull request with one approval, require the `ci-required` status check, require branches to be up to date, and disallow force pushes and deletions.
+
+## Adding a new required check
+
+1. Add the job to `.github/workflows/ci.yml` with a stable id and no path filter.
+2. Add the job id to `ci-required.needs` and to the `RESULTS` environment mapping.
+3. Update the table above and the aggregate documentation.
+4. If the check must block merges on its own, also add it to the ruleset. Prefer keeping `ci-required` as the single required check so branch protection does not need editing for every new job.
+
+## Verifying the gate locally
+
+```sh
+make ci        # the same targets the workflow runs
+```
+
+A green local run is useful feedback, not acceptance. Link the Actions run in the pull request.

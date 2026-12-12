@@ -1,0 +1,22 @@
+# FleetOps secret-scanning configuration.
+#
+# Extends the upstream gitleaks ruleset and adds only narrow, provably-safe
+# allowlists. Do not silence a real finding here: rotate the credential and
+# purge it from history instead.
+#
+# Note: this file intentionally does NOT exclude workflow files, action
+# definitions or lockfiles from scanning by path. Whole-file exclusions would
+# hide a real credential committed there. Upstream already excludes
+# package-lock.json, go.sum and gitleaks.toml itself, so those need no entry.
+
+[extend]
+useDefault = true
+
+# Deployment placeholders are template markers expanded outside the repository,
+# for example password. The regex targets the matched secret, so it
+# only ever suppresses a value that is literally a placeholder.
+[[allowlists]]
+description = "FleetOps deployment placeholders"
+regexes = [
+    '''^\{\{[A-Z][A-Z0-9_]*_[a-z0-9]{8}\}\}$''',
+]

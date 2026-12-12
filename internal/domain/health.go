@@ -1,6 +1,6 @@
 package domain
 
-import "github.com/sagehou/fleetops/internal/domain/contract"
+import "github.com/sagehou/FleetOps/internal/domain/contract"
 
 // HealthState is the health of the instance or one internal dependency.
 type HealthState = contract.HealthState

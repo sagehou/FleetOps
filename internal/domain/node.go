@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sagehou/fleetops/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // ErrStateTransition is returned for every rejected lifecycle change. Callers map it to

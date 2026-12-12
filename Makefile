@@ -1,63 +1,204 @@
-# FleetOps contract workflow targets.
+# FleetOps unified task entry point.
 #
-# Issue #3 owns this file. Issue #2 owns the repository-wide build entrypoint and will call
-# these targets rather than duplicating the logic.
+# GitHub Actions calls these targets (see .github/workflows/ci.yml) so a local
+# run and a required check execute the same commands. Nothing here installs
+# dependencies: every target assumes the toolchain named in README.md exists.
 #
-# Everything here is also run by .github/workflows/contracts.yml. The targets exist so a
-# developer can reproduce one step locally; CI remains the authority for required checks.
+# Override the Go toolchain with GO=... and the npm executable with NPM=... .
+#
+# Issue #3 owns the contract targets (contracts-*); everything else is repository-wide.
 
 SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
+.ONESHELL:
 
-CONTRACT_SOURCE := api/openapi/fleetops.v1.yaml
-BUNDLE := contracts/generated/fleetops.v1.bundle.json
-REDOCLY := npx --yes @redocly/cli@2.91.0
-TSCHECK_DIR := .tmp/contracts-tscheck
+GO ?= go
+NPM ?= npm
+GOBIN_DIR ?= $(CURDIR)/bin
+DIST_DIR ?= $(CURDIR)/dist
+WEB_DIR := web
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+
+GO_PACKAGES := ./...
+GO_BINARIES := fleetops-controlplane fleetops-agent
+TARGET_OS := linux
+TARGET_ARCHES := amd64 arm64
+
+LDFLAGS := -s -w \
+	-X github.com/sagehou/FleetOps/internal/buildinfo.Version=$(VERSION) \
+	-X github.com/sagehou/FleetOps/internal/buildinfo.Commit=$(COMMIT) \
+	-X github.com/sagehou/FleetOps/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
 .PHONY: help
-help:
-	@echo "Contract targets:"
-	@echo "  make contracts-bundle     Resolve external refs into $(BUNDLE)"
-	@echo "  make contracts-lint       Lint the OpenAPI document with Redocly"
-	@echo "  make contracts-generate   Regenerate Go/TypeScript/JSON outputs"
-	@echo "  make contracts-verify     Fail if generated outputs are stale"
-	@echo "  make contracts-test-go    Run domain contract tests"
-	@echo "  make contracts-test-ts    Run TypeScript/JS contract tests"
-	@echo "  make contracts-neat       Bundle + lint + generate + all tests"
+help: ## Show available targets
+	@awk 'BEGIN {FS = ":.*##"; print "FleetOps targets:"} /^[a-zA-Z0-9_.-]+:.*##/ {printf "  %-24s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+## --- aggregate gates -------------------------------------------------------
+
+.PHONY: verify
+verify: go-verify web-verify contracts-verify contracts-test contracts-typecheck-ts ## Run every Go, Web and contract gate
+
+.PHONY: ci
+ci: verify cross-build contracts-lint ## Run everything the pull request workflow runs
+
+## --- Go --------------------------------------------------------------------
+
+.PHONY: go-verify
+go-verify: go-tidy-check go-format go-vet go-lint go-test ## Run every Go gate
+
+.PHONY: go-tidy-check
+go-tidy-check: ## Fail if go.mod/go.sum are not tidy
+	$(GO) mod tidy
+	if [ -f go.sum ]; then
+		git diff --exit-code -- go.mod go.sum || { echo "go.mod/go.sum are not tidy"; exit 1; }
+	else
+		git diff --exit-code -- go.mod || { echo "go.mod is not tidy"; exit 1; }
+	fi
+
+.PHONY: go-format
+go-format: ## Fail if any Go file is not gofmt-clean
+	unformatted="$$(gofmt -l -s .)"
+	if [ -n "$$unformatted" ]; then
+		echo "gofmt found unformatted files:"
+		echo "$$unformatted"
+		exit 1
+	fi
+	echo "gofmt: clean"
+
+.PHONY: go-vet
+go-vet: ## Run go vet
+	$(GO) vet $(GO_PACKAGES)
+
+.PHONY: go-lint
+go-lint: ## Run golangci-lint with .golangci.yml
+	golangci-lint run --config .golangci.yml $(GO_PACKAGES)
+
+.PHONY: go-test
+go-test: ## Run Go unit tests with the race detector and coverage
+	mkdir -p $(DIST_DIR)/go
+	$(GO) test -race -covermode=atomic -coverprofile=$(DIST_DIR)/go/coverage.out $(GO_PACKAGES)
+
+.PHONY: go-build
+go-build: ## Build the host binaries into $(GOBIN_DIR)
+	mkdir -p $(GOBIN_DIR)
+	for b in $(GO_BINARIES); do
+		$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(GOBIN_DIR)/$$b ./cmd/$$b
+	done
+
+.PHONY: cross-build
+cross-build: ## Cross-build every Go binary for linux/amd64 and linux/arm64 into $(DIST_DIR)
+	for arch in $(TARGET_ARCHES); do
+		for b in $(GO_BINARIES); do
+			out=$(DIST_DIR)/$(TARGET_OS)-$$arch/$$b
+			mkdir -p "$$(dirname $$out)"
+			echo "building $$out"
+			CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$$arch \
+				$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $$out ./cmd/$$b
+		done
+	done
+
+## --- Web -------------------------------------------------------------------
+
+.PHONY: web-install
+web-install: ## Install Web dependencies exactly as locked
+	cd $(WEB_DIR) && $(NPM) ci --no-audit --no-fund
+
+.PHONY: web-verify
+web-verify: web-lint web-format-check web-typecheck web-test web-build ## Run every Web gate
+
+.PHONY: web-lint
+web-lint: ## Run ESLint over the Web workspace
+	cd $(WEB_DIR) && $(NPM) run lint
+
+.PHONY: web-format-check
+web-format-check: ## Fail if any Web file is not Prettier-clean
+	cd $(WEB_DIR) && $(NPM) run format:check
+
+.PHONY: web-typecheck
+web-typecheck: ## Type-check the Web workspace without emitting
+	cd $(WEB_DIR) && $(NPM) run typecheck
+
+.PHONY: web-test
+web-test: ## Run Web unit tests with coverage
+	cd $(WEB_DIR) && $(NPM) run test:coverage
+
+.PHONY: web-build
+web-build: ## Produce the Web production build into web/dist
+	cd $(WEB_DIR) && $(NPM) run build
+
+## --- contracts (Issue #3) --------------------------------------------------
+#
+# The OpenAPI document is the single source for enums, state machines, error codes and
+# DTOs. Generated Go/TypeScript/JSON artefacts are committed, so drift is a diff, not a
+# convention. `contracts-verify` fails when a committed artefact is stale.
+
+CONTRACT_SOURCE := api/openapi/fleetops.v1.yaml
+CONTRACT_BUNDLE := contracts/generated/fleetops.v1.bundle.json
+REDOCLY_CLI_VERSION ?= 2.91.0
+REDOCLY ?= npx --yes @redocly/cli@$(REDOCLY_CLI_VERSION)
+TSCHECK_DIR ?= $(DIST_DIR)/contracts-tscheck
 
 .PHONY: contracts-bundle
-contracts-bundle:
+contracts-bundle: ## Resolve every external $ref into the committed bundle
 	node tools/contract-gen/bundle.mjs
 
 .PHONY: contracts-lint
-contracts-lint:
+contracts-lint: ## Lint the OpenAPI 3.1 document
 	$(REDOCLY) lint $(CONTRACT_SOURCE)
 
 .PHONY: contracts-generate
-contracts-generate:
+contracts-generate: ## Regenerate Go/TypeScript/JSON contract outputs
 	node tools/contract-gen/contract-gen.mjs --write
 
 .PHONY: contracts-verify
-contracts-verify:
+contracts-verify: ## Fail if a committed generated contract artefact is stale
 	node tools/contract-gen/contract-gen.mjs --check
 
+.PHONY: contracts-test
+contracts-test: contracts-test-go contracts-test-ts ## Run every contract test
+
 .PHONY: contracts-test-go
-contracts-test-go:
-	go test ./internal/...
+contracts-test-go: ## Run domain and contract tests (race detector)
+	$(GO) test -race ./internal/domain/...
 
 .PHONY: contracts-test-ts
-contracts-test-ts:
+contracts-test-ts: ## Run the TypeScript/JavaScript contract tests
 	node --test "web/src/api/*.test.mjs"
 
-# Type-check the generated client types. The directory is disposable and lives outside the
-# package sources so no build output is ever committed.
 .PHONY: contracts-typecheck-ts
-contracts-typecheck-ts:
+contracts-typecheck-ts: ## Type-check the generated client types in isolation
 	rm -rf $(TSCHECK_DIR)
 	mkdir -p $(TSCHECK_DIR)
 	cp web/src/api/schema.gen.ts web/src/api/locale.ts $(TSCHECK_DIR)/
-	printf '%s\n' '{"compilerOptions":{"strict":true,"noEmit":true,"target":"ES2022","module":"ESNext","moduleResolution":"bundler","skipLibCheck":false},"include":["*.ts"]}' > $(TSCHECK_DIR)/tsconfig.json
-	npx --yes -p typescript@5.9.3 tsc --noEmit -p $(TSCHECK_DIR)
+	printf '%s\n' '{"compilerOptions":{"strict":true,"noEmit":true,"target":"ES2023","module":"ESNext","moduleResolution":"bundler","skipLibCheck":false},"include":["*.ts"]}' > $(TSCHECK_DIR)/tsconfig.json
+	npx --yes -p typescript@6.0.3 tsc --noEmit -p $(TSCHECK_DIR)
 
 .PHONY: contracts-neat
-contracts-neat: contracts-bundle contracts-lint contracts-generate contracts-verify contracts-test-go contracts-test-ts contracts-typecheck-ts
+contracts-neat: contracts-bundle contracts-lint contracts-generate contracts-verify contracts-test contracts-typecheck-ts ## Bundle, lint, regenerate and test everything
+
+## --- security --------------------------------------------------------------
+
+.PHONY: secret-scan
+secret-scan: ## Scan the working tree for committed secrets (needs gitleaks)
+	gitleaks dir . --config .gitleaks.toml --redact --no-banner --exit-code 1
+
+.PHONY: go-vulncheck
+go-vulncheck: ## Run govulncheck against the Go module (needs govulncheck)
+	govulncheck $(GO_PACKAGES)
+
+.PHONY: web-audit
+web-audit: ## Audit Web dependencies at high severity and above
+	cd $(WEB_DIR) && $(NPM) audit --audit-level=high
+
+.PHONY: audit
+audit: go-vulncheck web-audit secret-scan ## Run every security gate
+
+## --- housekeeping ----------------------------------------------------------
+
+.PHONY: clean
+clean: ## Remove output produced by these targets
+	rm -rf $(GOBIN_DIR) $(DIST_DIR) $(WEB_DIR)/dist $(WEB_DIR)/coverage

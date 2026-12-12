@@ -446,8 +446,15 @@ function renderTsInterface(bundle, schemaName, node) {
       for (const line of docLines) lines.push(`   * ${escapeTsDoc(line)}`);
       lines.push('   */');
     }
-    const optional = required.has(propName) ? '' : '?';
-    lines.push(`  ${propName}${optional}: ${tsTypeFor(bundle, rawProp, `${schemaName}.${propName}`)};`);
+    // `exactOptionalPropertyTypes` (enabled by the Web workspace) distinguishes "absent" from
+    // "present but undefined", so an optional property must also admit `undefined`. Without it
+    // a client could not build a partial patch from a value it only conditionally has.
+    const propertyType = tsTypeFor(bundle, rawProp, `${schemaName}.${propName}`);
+    if (required.has(propName)) {
+      lines.push(`  ${propName}: ${propertyType};`);
+    } else {
+      lines.push(`  ${propName}?: ${propertyType} | undefined;`);
+    }
   }
   lines.push('}');
   return lines.join('\n');
@@ -901,8 +908,9 @@ function renderTsFile(bundle, manifest) {
   out.push(' * adapters must import them instead of redeclaring DTOs.');
   out.push(' */');
   out.push('');
-  out.push('/* eslint-disable */');
-  out.push('');
+  // No blanket eslint-disable here: the Web workspace lints with --max-warnings 0, and an
+  // unnecessary directive is itself reported. If a rule ever needs suppression, scope it to the
+  // specific construct rather than the whole generated file.
   const schemaNames = Object.keys(bundle.components.schemas).sort();
   for (const schemaName of schemaNames) {
     const node = bundle.components.schemas[schemaName];
@@ -985,6 +993,12 @@ function main() {
 
   const outputs = new Map();
   outputs.set('contracts/generated/contract.manifest.json', renderManifestJson(manifest));
+  // The Web workspace is its own TypeScript root and may not import from outside `web/`,
+  // so the manifest the contract tests assert against is mirrored beside the generated types.
+  outputs.set('web/src/api/contract.manifest.json', renderManifestJson(manifest));
+  // Same reason: the contract tests assert on schema detail, so the resolved document is
+  // mirrored too. Both mirrors are generated artefacts, never hand-edited.
+  outputs.set('web/src/api/contract.bundle.json', `${JSON.stringify(bundle, null, 2)}\n`);
   outputs.set('internal/domain/contract/vocabulary.gen.go', renderGoContractFile(manifest));
   outputs.set('internal/api/generated/models.gen.go', renderGoApiFile(bundle, schemaNames));
   outputs.set('web/src/api/schema.gen.ts', renderTsFile(bundle, manifest));

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sagehou/fleetops/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // bundleProperty and bundleSchema describe the minimal component-schema shape the contract

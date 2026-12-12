@@ -5,8 +5,6 @@
  * adapters must import them instead of redeclaring DTOs.
  */
 
-/* eslint-disable */
-
 /**
  * One granted capability with its parameter ceiling. A capability is only effective
  * when it is also allowed by the owning user, the Agent role and the resource scope.
@@ -14,14 +12,14 @@
 export interface AgentCapability {
   kind: AgentCapabilityKind;
   status: AgentCapabilityStatus;
-  scope?: ResourceScope[];
+  scope?: ResourceScope[] | undefined;
   /**
    * Declarative limits for this capability, such as allowed unit prefixes or
    * allowed package operations. Unknown keys are rejected by the service.
    */
-  constraints?: Record<string, string>;
+  constraints?: Record<string, string> | undefined;
   granted_at: Timestamp;
-  revoked_at?: Timestamp;
+  revoked_at?: Timestamp | undefined;
 }
 
 /**
@@ -53,10 +51,10 @@ export interface AgentConfigSnapshot {
   etag: string;
   generated_at: Timestamp;
   heartbeat_interval_seconds: number;
-  task_poll_interval_seconds?: number;
+  task_poll_interval_seconds?: number | undefined;
   collection_policy: EffectiveCollectionPolicy;
-  enabled_capabilities?: AgentCapabilityKind[];
-  limits?: AgentRuntimeLimits;
+  enabled_capabilities?: AgentCapabilityKind[] | undefined;
+  limits?: AgentRuntimeLimits | undefined;
 }
 
 /**
@@ -67,27 +65,27 @@ export interface AgentConfigSnapshot {
 export interface AgentIdentity {
   id: AgentIdentityId;
   node_id: NodeId;
-  display_name?: string;
+  display_name?: string | undefined;
   status: AgentIdentityStatus;
   key_algorithm: AgentKeyAlgorithm;
   /**
    * Stable fingerprint of the active public key. Not a secret.
    */
   public_key_fingerprint: string;
-  key_created_at?: Timestamp;
-  rotation_due_at?: Timestamp;
+  key_created_at?: Timestamp | undefined;
+  rotation_due_at?: Timestamp | undefined;
   /**
    * Reported Agent build version. Reported data, display only.
    */
   agent_version: string;
-  capabilities?: AgentCapability[];
+  capabilities?: AgentCapability[] | undefined;
   /**
    * Effective resource scopes after intersecting the Agent grant with the owning user.
    */
-  effective_scope?: ResourceScope[];
-  last_seen_at?: Timestamp;
-  revoked_at?: Timestamp;
-  revocation_reason?: string;
+  effective_scope?: ResourceScope[] | undefined;
+  last_seen_at?: Timestamp | undefined;
+  revoked_at?: Timestamp | undefined;
+  revocation_reason?: string | undefined;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
@@ -123,7 +121,7 @@ export type AgentKeyAlgorithm = "ml-dsa-65";
  */
 export interface AgentRevocationRequest {
   reason_code: string;
-  reason_note?: string;
+  reason_note?: string | undefined;
 }
 
 /**
@@ -143,7 +141,7 @@ export interface AgentTaskClaimRequest {
   agent_id: AgentIdentityId;
   wait_seconds: number;
   supported_capabilities: AgentCapabilityKind[];
-  config_revision?: number;
+  config_revision?: number | undefined;
 }
 
 /**
@@ -152,7 +150,7 @@ export interface AgentTaskClaimRequest {
 export interface AgentTaskClaimResponse {
   tasks: Task[];
   server_time: Timestamp;
-  retry_after_seconds?: number;
+  retry_after_seconds?: number | undefined;
 }
 
 /**
@@ -160,13 +158,13 @@ export interface AgentTaskClaimResponse {
  * may reset a baseline. Detection thresholds are per direction and per confirmation mode.
  */
 export interface AnomalyPolicy {
-  enabled?: boolean;
-  window_samples?: number;
-  learning_paused_during_anomaly?: boolean;
-  mad_multiplier_warning?: number;
-  mad_multiplier_critical?: number;
-  consecutive_confirmation_samples?: number;
-  recovery_threshold_ratio?: number;
+  enabled?: boolean | undefined;
+  window_samples?: number | undefined;
+  learning_paused_during_anomaly?: boolean | undefined;
+  mad_multiplier_warning?: number | undefined;
+  mad_multiplier_critical?: number | undefined;
+  consecutive_confirmation_samples?: number | undefined;
+  recovery_threshold_ratio?: number | undefined;
 }
 
 /**
@@ -180,15 +178,15 @@ export interface Approval {
   plan_fingerprint: string;
   status: ApprovalStatus;
   risk: RiskLevel;
-  requested_by?: Principal;
+  requested_by?: Principal | undefined;
   requested_at: Timestamp;
   expires_at: Timestamp;
-  decided_by?: Principal;
-  decided_at?: Timestamp;
-  decision_reason?: string;
-  step_up?: StepUpEvidence;
-  self_approved?: boolean;
-  emergency_override?: EmergencyOverride;
+  decided_by?: Principal | undefined;
+  decided_at?: Timestamp | undefined;
+  decision_reason?: string | undefined;
+  step_up?: StepUpEvidence | undefined;
+  self_approved?: boolean | undefined;
+  emergency_override?: EmergencyOverride | undefined;
 }
 
 /**
@@ -197,11 +195,11 @@ export interface Approval {
 export interface ApprovalDecision {
   decision: "approve" | "reject";
   step_up_method: StepUpMethod;
-  reason?: string;
+  reason?: string | undefined;
   /**
    * Client's view of the fingerprint; a mismatch fails with plan_fingerprint_mismatch.
    */
-  expected_fingerprint?: string;
+  expected_fingerprint?: string | undefined;
 }
 
 /**
@@ -222,12 +220,12 @@ export type ApprovalStatus = "pending" | "granted" | "rejected" | "expired" | "r
 export interface AuditActor {
   principal: Principal;
   principal_kind: PrincipalKind;
-  owning_user_id?: UserId;
-  agent_id?: AgentIdentityId;
+  owning_user_id?: UserId | undefined;
+  agent_id?: AgentIdentityId | undefined;
   /**
    * Fingerprint of the credential used, never the credential itself.
    */
-  credential_fingerprint?: string;
+  credential_fingerprint?: string | undefined;
 }
 
 /**
@@ -256,17 +254,17 @@ export interface AuditEvent {
   /**
    * Resources addressed by this action.
    */
-  target?: ResourceScope[];
-  task_id?: TaskId;
-  plan_id?: PlanId;
-  export_id?: ExportId;
-  request_id?: RequestId;
+  target?: ResourceScope[] | undefined;
+  task_id?: TaskId | undefined;
+  plan_id?: PlanId | undefined;
+  export_id?: ExportId | undefined;
+  request_id?: RequestId | undefined;
   /**
    * Interface that produced the event. Business rules are identical for all of them.
    */
-  transport?: "web" | "rest" | "cli" | "mcp" | "agent" | "scheduler" | "internal";
-  source_ip?: string;
-  user_agent?: string;
+  transport?: "web" | "rest" | "cli" | "mcp" | "agent" | "scheduler" | "internal" | undefined;
+  source_ip?: string | undefined;
+  user_agent?: string | undefined;
   sensitivity: Sensitivity;
   redaction: RedactionRecord;
   /**
@@ -274,7 +272,7 @@ export interface AuditEvent {
    * tokens, private keys or raw environment secret values; those are redacted
    * before persistence and recorded in `redaction`.
    */
-  detail?: Record<string, unknown>;
+  detail?: Record<string, unknown> | undefined;
   integrity: AuditIntegrity;
 }
 
@@ -304,7 +302,7 @@ export interface AuditIntegrity {
   /**
    * Signed checkpoint covering this event, when one exists.
    */
-  checkpoint_id?: string;
+  checkpoint_id?: string | undefined;
 }
 
 /**
@@ -336,7 +334,7 @@ export interface CapabilitiesResponse {
  */
 export interface ClockSyncState {
   synchronized: boolean;
-  offset_seconds?: number;
+  offset_seconds?: number | undefined;
   confidence: "high" | "medium" | "low" | "unknown";
 }
 
@@ -351,7 +349,7 @@ export interface CollectionPolicy {
   /**
    * Node or Node Group UUID for non-global scopes; omitted for global.
    */
-  scope_id?: string;
+  scope_id?: string | undefined;
   /**
    * Monotonic revision number. Never reused after deletion.
    */
@@ -366,7 +364,7 @@ export interface CollectionPolicy {
   categories: MetricCategory[];
   sampling: SamplingPolicy;
   upload: UploadPolicy;
-  anomaly_detection?: AnomalyPolicy;
+  anomaly_detection?: AnomalyPolicy | undefined;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
@@ -377,11 +375,11 @@ export interface CollectionPolicy {
 export interface CollectionPolicyCreate {
   name: string;
   scope: CollectionPolicyScope;
-  scope_id?: string;
+  scope_id?: string | undefined;
   categories: MetricCategory[];
   sampling: SamplingPolicy;
   upload: UploadPolicy;
-  anomaly_detection?: AnomalyPolicy;
+  anomaly_detection?: AnomalyPolicy | undefined;
 }
 
 /**
@@ -405,8 +403,8 @@ export interface ComponentHealth {
   /**
    * Stable machine error code, never a raw error string.
    */
-  last_error_code?: string;
-  checked_at?: Timestamp;
+  last_error_code?: string | undefined;
+  checked_at?: Timestamp | undefined;
 }
 
 /**
@@ -420,7 +418,7 @@ export interface CredentialRotationRequest {
   current_key_signature: string;
   new_public_key: string;
   new_key_algorithm: AgentKeyAlgorithm;
-  requested_rotation_at?: Timestamp;
+  requested_rotation_at?: Timestamp | undefined;
 }
 
 /**
@@ -444,14 +442,14 @@ export type Cursor = string;
  */
 export interface EffectiveCollectionPolicy {
   resolved_from: CollectionPolicyScope;
-  policy_id?: string;
+  policy_id?: string | undefined;
   revision: number;
   revision_id: string;
   categories: MetricCategory[];
   sampling: SamplingPolicy;
   upload: UploadPolicy;
-  anomaly_detection?: AnomalyPolicy;
-  current_tier?: SamplingTier;
+  anomaly_detection?: AnomalyPolicy | undefined;
+  current_tier?: SamplingTier | undefined;
 }
 
 /**
@@ -477,10 +475,10 @@ export interface Enrollment {
   node_id: NodeId;
   status: EnrollmentStatus;
   expires_at: Timestamp;
-  consumed_at?: Timestamp;
-  consumed_by_agent_id?: AgentIdentityId;
+  consumed_at?: Timestamp | undefined;
+  consumed_by_agent_id?: AgentIdentityId | undefined;
   created_at: Timestamp;
-  created_by?: Principal;
+  created_by?: Principal | undefined;
 }
 
 /**
@@ -489,7 +487,7 @@ export interface Enrollment {
 export interface EnrollmentCreate {
   node_id: NodeId;
   expires_in_seconds: number;
-  note?: string;
+  note?: string | undefined;
 }
 
 /**
@@ -522,8 +520,8 @@ export interface EnrollmentRequest {
   /**
    * Untrusted reported value used for operator confirmation only.
    */
-  reported_hostname?: string;
-  reported_platform?: PlatformInfo;
+  reported_hostname?: string | undefined;
+  reported_platform?: PlatformInfo | undefined;
 }
 
 /**
@@ -556,18 +554,18 @@ export interface Event {
   type: EventType;
   severity: Severity;
   occurred_at: Timestamp;
-  node_id?: NodeId;
-  resource_id?: ResourceId;
-  task_id?: TaskId;
+  node_id?: NodeId | undefined;
+  resource_id?: ResourceId | undefined;
+  task_id?: TaskId | undefined;
   /**
    * Component that produced the event, for example `agent` or `task_engine`.
    */
   source: string;
-  source_time?: SourceTime;
+  source_time?: SourceTime | undefined;
   /**
    * Ties related events across components.
    */
-  correlation_id?: string;
+  correlation_id?: string | undefined;
   /**
    * Structured event payload. Keys are stable identifiers; values are never localized
    * prose. Secret-classified values are rejected.
@@ -637,17 +635,17 @@ export interface EvidenceManifest {
    */
   scope: ResourceScope[];
   cutoff_at: Timestamp;
-  related_log_window?: ExportLogWindow;
+  related_log_window?: ExportLogWindow | undefined;
   core_evidence: ManifestCoreEvidence;
   /**
    * Explicit absent optional evidence, each with source, reason and time.
    */
-  missing_evidence?: ExportMissingEvidence[];
+  missing_evidence?: ExportMissingEvidence[] | undefined;
   redaction: ExportRedactionSummary;
   files: ManifestFileEntry[];
   package: ExportPackageIntegrity;
   legal_hold: ExportLegalHold;
-  readme?: ExportReadmeMetadata;
+  readme?: ExportReadmeMetadata | undefined;
 }
 
 /**
@@ -659,23 +657,23 @@ export interface Export {
   id: ExportId;
   status: ExportStatus;
   format: ExportFormat;
-  task_id?: TaskId;
-  plan_id?: PlanId;
+  task_id?: TaskId | undefined;
+  plan_id?: PlanId | undefined;
   scope: ResourceScope[];
-  cutoff_at?: Timestamp;
-  redaction?: ExportRedactionSummary;
+  cutoff_at?: Timestamp | undefined;
+  redaction?: ExportRedactionSummary | undefined;
   created_at: Timestamp;
   created_by: Principal;
-  created_by_agent_id?: AgentIdentityId;
+  created_by_agent_id?: AgentIdentityId | undefined;
   expires_at: Timestamp;
-  ready_at?: Timestamp;
-  deleted_at?: Timestamp;
-  integrity?: ExportPackageIntegrity;
-  legal_hold?: ExportLegalHold;
-  manifest?: EvidenceManifest;
-  download_count?: number;
-  last_downloaded_at?: Timestamp;
-  policy_valid_until?: Timestamp;
+  ready_at?: Timestamp | undefined;
+  deleted_at?: Timestamp | undefined;
+  integrity?: ExportPackageIntegrity | undefined;
+  legal_hold?: ExportLegalHold | undefined;
+  manifest?: EvidenceManifest | undefined;
+  download_count?: number | undefined;
+  last_downloaded_at?: Timestamp | undefined;
+  policy_valid_until?: Timestamp | undefined;
 }
 
 /**
@@ -701,10 +699,10 @@ export type ExportId = string;
  */
 export interface ExportLegalHold {
   active: boolean;
-  held_at?: Timestamp;
-  held_by?: Principal;
-  reason?: string;
-  next_review_at?: Timestamp;
+  held_at?: Timestamp | undefined;
+  held_by?: Principal | undefined;
+  reason?: string | undefined;
+  next_review_at?: Timestamp | undefined;
 }
 
 /**
@@ -725,7 +723,7 @@ export interface ExportLogWindow {
   /**
    * True when source retention, not policy, limited the window.
    */
-  bounded_by_retention?: boolean;
+  bounded_by_retention?: boolean | undefined;
 }
 
 /**
@@ -745,7 +743,7 @@ export interface ExportMissingEvidence {
   /**
    * Safe English operator detail. Never contains secret values.
    */
-  detail?: string;
+  detail?: string | undefined;
 }
 
 /**
@@ -766,8 +764,8 @@ export interface ExportPackageIntegrity {
   /**
    * HTTPS delivery supports Range and If-Range for resumable transfers.
    */
-  range_requests_supported?: boolean;
-  integrity_verified_at?: Timestamp;
+  range_requests_supported?: boolean | undefined;
+  integrity_verified_at?: Timestamp | undefined;
 }
 
 /**
@@ -778,8 +776,8 @@ export interface ExportPackageIntegrity {
 export interface ExportReadmeMetadata {
   contains_objective_facts_only: true;
   encoding: "utf-8";
-  newline_preserved?: boolean;
-  unfinished_items?: string[];
+  newline_preserved?: boolean | undefined;
+  unfinished_items?: string[] | undefined;
 }
 
 /**
@@ -799,11 +797,11 @@ export interface ExportRedactionSummary {
   /**
    * Count of items per sensitive category that survived redaction by design.
    */
-  unredacted_category_counts?: Record<string, number>;
+  unredacted_category_counts?: Record<string, number> | undefined;
   /**
    * Files whose scan failed. Such files are Unscanned, never silently included.
    */
-  scan_failures?: number;
+  scan_failures?: number | undefined;
 }
 
 /**
@@ -819,13 +817,13 @@ export type ExportStatus = "requested" | "queued" | "preparing" | "packaging" | 
  * remains authoritative for every call.
  */
 export interface FeatureFlags {
-  agent_enrollment?: boolean;
-  metrics_ingest?: boolean;
-  task_engine?: boolean;
-  approvals?: boolean;
-  resource_graph?: boolean;
-  evidence_export?: boolean;
-  mcp?: boolean;
+  agent_enrollment?: boolean | undefined;
+  metrics_ingest?: boolean | undefined;
+  task_engine?: boolean | undefined;
+  approvals?: boolean | undefined;
+  resource_graph?: boolean | undefined;
+  evidence_export?: boolean | undefined;
+  mcp?: boolean | undefined;
 }
 
 /**
@@ -839,11 +837,11 @@ export interface HealthReport {
    * Control Plane build version. Machine value, not localized.
    */
   version: string;
-  api_version?: "v1";
-  database?: ComponentHealth;
-  task_engine?: ComponentHealth;
-  audit_chain?: ComponentHealth;
-  mcp?: ComponentHealth;
+  api_version?: "v1" | undefined;
+  database?: ComponentHealth | undefined;
+  task_engine?: ComponentHealth | undefined;
+  audit_chain?: ComponentHealth | undefined;
+  mcp?: ComponentHealth | undefined;
 }
 
 /**
@@ -863,11 +861,11 @@ export interface HeartbeatRequest {
    * Highest configuration revision the Agent has durably applied.
    */
   config_revision: number;
-  clock_sync?: ClockSyncState;
+  clock_sync?: ClockSyncState | undefined;
   /**
    * Recently completed Task IDs so the Control Plane can reconcile lost results.
    */
-  applied_task_ids?: TaskId[];
+  applied_task_ids?: TaskId[] | undefined;
 }
 
 /**
@@ -876,9 +874,9 @@ export interface HeartbeatRequest {
 export interface HeartbeatResponse {
   server_time: Timestamp;
   config_revision: number;
-  config_changed?: boolean;
+  config_changed?: boolean | undefined;
   next_heartbeat_after_seconds: number;
-  outstanding_task_ids?: TaskId[];
+  outstanding_task_ids?: TaskId[] | undefined;
 }
 
 /**
@@ -897,11 +895,11 @@ export interface ImpactSnapshot {
   /**
    * True when traversal hit the depth bound, so the snapshot is explicitly partial.
    */
-  depth_limit_reached?: boolean;
+  depth_limit_reached?: boolean | undefined;
   /**
    * Unverified or stale relationships that block a Critical plan by policy.
    */
-  blocked_relationships?: ResourceRelationship[];
+  blocked_relationships?: ResourceRelationship[] | undefined;
 }
 
 /**
@@ -914,7 +912,7 @@ export interface ImpactedResource {
   /**
    * Bounded relationship path from the directly changed resource.
    */
-  path?: ResourceId[];
+  path?: ResourceId[] | undefined;
 }
 
 /**
@@ -941,7 +939,7 @@ export interface InvalidParam {
   /**
    * Machine-stable expectation hint such as `auto|BCP-47` or `IANA timezone`.
    */
-  expected?: string;
+  expected?: string | undefined;
 }
 
 /**
@@ -950,7 +948,7 @@ export interface InvalidParam {
 export interface InventoryAck {
   batch_id: BatchId;
   accepted: boolean;
-  duplicate?: boolean;
+  duplicate?: boolean | undefined;
   server_time: Timestamp;
 }
 
@@ -963,14 +961,14 @@ export interface InventoryReport {
   node_id: NodeId;
   agent_identity_id: AgentIdentityId;
   collected_at: Timestamp;
-  platform?: PlatformInfo;
-  clock_sync?: ClockSyncState;
+  platform?: PlatformInfo | undefined;
+  clock_sync?: ClockSyncState | undefined;
   resources: Resource[];
-  relationships?: ResourceRelationship[];
+  relationships?: ResourceRelationship[] | undefined;
   /**
    * True when a collector failed. Partial reports never delete previously known resources.
    */
-  incomplete?: boolean;
+  incomplete?: boolean | undefined;
 }
 
 /**
@@ -996,9 +994,9 @@ export type LocalePreference = string;
  */
 export interface ManifestCoreEvidence {
   task_id: TaskId;
-  plan_id?: PlanId;
-  plan_fingerprint?: string;
-  approval_ids?: ApprovalId[];
+  plan_id?: PlanId | undefined;
+  plan_fingerprint?: string | undefined;
+  approval_ids?: ApprovalId[] | undefined;
   /**
    * Security audit records that must be included and verified.
    */
@@ -1036,18 +1034,18 @@ export interface ManifestFileEntry {
    */
   detected_type: string;
   status: ManifestEntryStatus;
-  source_resource_id?: ResourceId;
-  source_node_id?: NodeId;
-  source_modified_at?: Timestamp;
-  collected_at?: Timestamp;
-  source_time?: SourceTime;
-  clock_sync?: ClockSyncState;
+  source_resource_id?: ResourceId | undefined;
+  source_node_id?: NodeId | undefined;
+  source_modified_at?: Timestamp | undefined;
+  collected_at?: Timestamp | undefined;
+  source_time?: SourceTime | undefined;
+  clock_sync?: ClockSyncState | undefined;
   /**
    * Preserved raw encoding such as `utf-8` or `binary`. Line endings are preserved.
    */
-  encoding?: string;
-  redaction_profile?: RedactionProfile;
-  redacted_field_count?: number;
+  encoding?: string | undefined;
+  redaction_profile?: RedactionProfile | undefined;
+  redacted_field_count?: number | undefined;
 }
 
 /**
@@ -1056,22 +1054,22 @@ export interface ManifestFileEntry {
  * in v1. Absent flags mean the client does not support the capability.
  */
 export interface McpClientCapabilities {
-  tools?: boolean;
-  resources?: boolean;
-  prompts?: boolean;
-  completions?: boolean;
+  tools?: boolean | undefined;
+  resources?: boolean | undefined;
+  prompts?: boolean | undefined;
+  completions?: boolean | undefined;
   /**
    * Support for the `io.modelcontextprotocol/tasks` extension.
    */
-  tasks_extension?: boolean;
+  tasks_extension?: boolean | undefined;
   /**
    * Support for multi round-trip requests (input-required results).
    */
-  mrtr?: boolean;
+  mrtr?: boolean | undefined;
   /**
    * Support for `subscriptions/listen` streams.
    */
-  subscriptions?: boolean;
+  subscriptions?: boolean | undefined;
 }
 
 /**
@@ -1112,13 +1110,13 @@ export type McpProtocolRevision = "2026-07-28" | "2025-11-25";
  * Retry-After. Owner/Admin bypass ordinary quotas but never system overload protection.
  */
 export interface McpRateLimitHint {
-  read_limit_per_minute?: number;
-  write_limit_per_minute?: number;
-  burst?: number;
+  read_limit_per_minute?: number | undefined;
+  write_limit_per_minute?: number | undefined;
+  burst?: number | undefined;
   /**
    * Present when the caller is currently limited.
    */
-  retry_after_seconds?: number;
+  retry_after_seconds?: number | undefined;
 }
 
 /**
@@ -1129,21 +1127,21 @@ export interface McpRateLimitHint {
 export interface McpRequestMetadata {
   protocol_revision: McpProtocolRevision;
   method: McpMethod;
-  name?: McpName;
+  name?: McpName | undefined;
   /**
    * Stable codes this request may be rejected with when its metadata is malformed. A
    * client can pre-validate against them instead of parsing prose.
    */
   rejection_codes: McpRequestRejectionCode[];
-  request_id?: RequestId;
-  client_info?: McpClientInfo;
-  capabilities?: McpClientCapabilities;
+  request_id?: RequestId | undefined;
+  client_info?: McpClientInfo | undefined;
+  capabilities?: McpClientCapabilities | undefined;
   /**
    * Present only on requests belonging to a `subscriptions/listen` stream. It identifies
    * an application lease, not a protocol session.
    */
-  subscription_lease_id?: string;
-  task_id?: TaskId;
+  subscription_lease_id?: string | undefined;
+  task_id?: TaskId | undefined;
 }
 
 /**
@@ -1157,16 +1155,16 @@ export type McpRequestRejectionCode = "mcp_method_missing" | "mcp_method_unsuppo
  * Agent; the advertisement never widens access.
  */
 export interface McpServerCapabilities {
-  tools?: boolean;
-  resources?: boolean;
-  resource_templates?: boolean;
-  prompts?: boolean;
-  completions?: boolean;
-  tasks_extension?: McpTasksExtensionSupport;
+  tools?: boolean | undefined;
+  resources?: boolean | undefined;
+  resource_templates?: boolean | undefined;
+  prompts?: boolean | undefined;
+  completions?: boolean | undefined;
+  tasks_extension?: McpTasksExtensionSupport | undefined;
   /**
    * Input-required results; the client retries with input responses.
    */
-  mrtr?: boolean;
+  mrtr?: boolean | undefined;
 }
 
 /**
@@ -1177,7 +1175,7 @@ export interface McpServerCapabilities {
 export interface McpServerDiscoverRequest {
   client_info: McpClientInfo;
   client_capabilities: McpClientCapabilities;
-  preferred_protocol_revision?: McpProtocolRevision;
+  preferred_protocol_revision?: McpProtocolRevision | undefined;
 }
 
 /**
@@ -1196,7 +1194,7 @@ export interface McpServerDiscoverResult {
    * This flag says so without implying a protocol session exists.
    */
   subscription_leases_supported: true;
-  rate_limit?: McpRateLimitHint;
+  rate_limit?: McpRateLimitHint | undefined;
   request_metadata: McpRequestMetadata;
 }
 
@@ -1215,13 +1213,13 @@ export interface McpServerInfo {
  */
 export interface McpTasksExtensionSupport {
   supported: boolean;
-  extension_id?: "io.modelcontextprotocol/tasks";
+  extension_id?: "io.modelcontextprotocol/tasks" | undefined;
   methods: "tasks/get" | "tasks/cancel" | "tasks/update"[];
   /**
    * Custom tools exposed over the same task engine when a client lacks the extension, so
    * progress and cancellation stay available.
    */
-  fallback_tools?: string[];
+  fallback_tools?: string[] | undefined;
 }
 
 /**
@@ -1240,12 +1238,12 @@ export interface MetricBatch {
   node_id: NodeId;
   agent_id: AgentIdentityId;
   tier: UploadTier;
-  config_revision?: number;
+  config_revision?: number | undefined;
   samples: MetricSample[];
   /**
    * Aggregated rollups used in normal mode; anomaly windows upload raw samples.
    */
-  aggregates?: MetricBatchItem[];
+  aggregates?: MetricBatchItem[] | undefined;
 }
 
 /**
@@ -1258,7 +1256,7 @@ export interface MetricBatchAck {
    */
   accepted: boolean;
   accepted_samples: number;
-  rejected_samples?: number;
+  rejected_samples?: number | undefined;
   server_time: Timestamp;
 }
 
@@ -1272,23 +1270,23 @@ export interface MetricBatchItem {
   window_start: Timestamp;
   window_end: Timestamp;
   sample_count: number;
-  min?: number;
-  max?: number;
-  avg?: number;
-  last?: number;
+  min?: number | undefined;
+  max?: number | undefined;
+  avg?: number | undefined;
+  last?: number | undefined;
   /**
    * Counter delta over the window.
    */
-  delta?: number;
+  delta?: number | undefined;
   /**
    * Counter rate over the window.
    */
-  rate_per_second?: number;
-  state_value?: string;
+  rate_per_second?: number | undefined;
+  state_value?: string | undefined;
   /**
    * Number of state transitions observed in the window.
    */
-  transitions?: number;
+  transitions?: number | undefined;
 }
 
 /**
@@ -1317,7 +1315,7 @@ export interface MetricSample {
    */
   series_key: string;
   kind: MetricKind;
-  category?: MetricCategory;
+  category?: MetricCategory | undefined;
   unit: MetricUnit;
   /**
    * Numeric sample. For `state` metrics the numeric discriminator of the state.
@@ -1326,13 +1324,13 @@ export interface MetricSample {
   /**
    * Required for `state` metrics; the observed state label.
    */
-  state_value?: string;
+  state_value?: string | undefined;
   /**
    * Low-cardinality dimensions. High-cardinality or sensitive values are rejected.
    */
-  labels?: Record<string, string>;
+  labels?: Record<string, string> | undefined;
   sampled_at: Timestamp;
-  source_time?: SourceTime;
+  source_time?: SourceTime | undefined;
 }
 
 /**
@@ -1352,9 +1350,9 @@ export interface Node {
   /**
    * Last reported hostname. Untrusted reported data, display only.
    */
-  hostname?: string;
+  hostname?: string | undefined;
   status: NodeStatus;
-  node_group_id?: NodeGroupId;
+  node_group_id?: NodeGroupId | undefined;
   /**
    * True once an Agent identity has completed enrollment for this Node.
    */
@@ -1362,17 +1360,17 @@ export interface Node {
   /**
    * Directly assigned collection policy. Group and global policy still apply by precedence.
    */
-  collection_policy_id?: string;
+  collection_policy_id?: string | undefined;
   /**
    * Operator-defined labels. Not translated and never interpreted as permissions.
    */
   tags: string[];
-  platform?: PlatformInfo;
-  last_heartbeat_at?: Timestamp;
-  clock_sync?: ClockSyncState;
+  platform?: PlatformInfo | undefined;
+  last_heartbeat_at?: Timestamp | undefined;
+  clock_sync?: ClockSyncState | undefined;
   created_at: Timestamp;
   updated_at: Timestamp;
-  retired_at?: Timestamp;
+  retired_at?: Timestamp | undefined;
 }
 
 /**
@@ -1380,9 +1378,9 @@ export interface Node {
  */
 export interface NodeCreate {
   display_name: string;
-  hostname?: string;
-  node_group_id?: NodeGroupId;
-  tags?: string[];
+  hostname?: string | undefined;
+  node_group_id?: NodeGroupId | undefined;
+  tags?: string[] | undefined;
 }
 
 /**
@@ -1391,10 +1389,10 @@ export interface NodeCreate {
 export interface NodeGroup {
   id: NodeGroupId;
   name: string;
-  description?: string;
+  description?: string | undefined;
   status: NodeGroupStatus;
-  parent_group_id?: NodeGroupId;
-  member_count?: number;
+  parent_group_id?: NodeGroupId | undefined;
+  member_count?: number | undefined;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
@@ -1404,8 +1402,8 @@ export interface NodeGroup {
  */
 export interface NodeGroupCreate {
   name: string;
-  description?: string;
-  parent_group_id?: NodeGroupId;
+  description?: string | undefined;
+  parent_group_id?: NodeGroupId | undefined;
 }
 
 /**
@@ -1457,7 +1455,7 @@ export interface NodeTransitionRequest {
    * current state, so callers never choose a target state directly.
    */
   trigger: "enrollment_completed" | "registration_cancelled" | "health_degraded" | "health_recovered" | "heartbeat_missed" | "heartbeat_received" | "heartbeat_received_degraded" | "operator_disabled" | "operator_enabled" | "retired";
-  reason?: string;
+  reason?: string | undefined;
 }
 
 /**
@@ -1465,20 +1463,20 @@ export interface NodeTransitionRequest {
  * can never be written through a PATCH.
  */
 export interface NodeUpdate {
-  display_name?: string;
+  display_name?: string | undefined;
   /**
    * Explicit `null` removes the group assignment.
    */
-  node_group_id?: string | null;
-  tags?: string[];
-  collection_policy_id?: string | null;
+  node_group_id?: string | null | undefined;
+  tags?: string[] | undefined;
+  collection_policy_id?: string | null | undefined;
 }
 
 /**
  * Cursor pagination metadata shared by every list response.
  */
 export interface PageInfo {
-  next_cursor?: Cursor;
+  next_cursor?: Cursor | undefined;
   /**
    * True when another page is available.
    */
@@ -1493,7 +1491,7 @@ export interface PageInfo {
 export interface Plan {
   id: PlanId;
   status: PlanStatus;
-  task_type?: string;
+  task_type?: string | undefined;
   risk: RiskLevel;
   fingerprint: string;
   targets: ResourceScope[];
@@ -1502,13 +1500,13 @@ export interface Plan {
   /**
    * True when risk policy demands an independent human approval.
    */
-  requires_approval?: boolean;
-  dry_run_only?: boolean;
+  requires_approval?: boolean | undefined;
+  dry_run_only?: boolean | undefined;
   created_by: Principal;
   created_at: Timestamp;
   expires_at: Timestamp;
-  approval_id?: ApprovalId;
-  task_id?: TaskId;
+  approval_id?: ApprovalId | undefined;
+  task_id?: TaskId | undefined;
 }
 
 /**
@@ -1524,7 +1522,7 @@ export interface PlanCreate {
    * Structured operation parameters validated against the operation schema. Values
    * are hashed into the plan; secret values are never persisted in the plan.
    */
-  parameters?: Record<string, unknown>;
+  parameters?: Record<string, unknown> | undefined;
 }
 
 /**
@@ -1545,7 +1543,7 @@ export type PlanStatus = "proposed" | "approved" | "rejected" | "expired" | "inv
 export interface PlanStep {
   step_id: string;
   operation: string;
-  depends_on?: string[];
+  depends_on?: string[] | undefined;
   failure_policy: TaskStepFailurePolicy;
   /**
    * Hash of the canonicalized parameters. Raw secrets are never stored in a plan.
@@ -1554,7 +1552,7 @@ export interface PlanStep {
   /**
    * Whether this step declares an explicit approved rollback step.
    */
-  reversible?: boolean;
+  reversible?: boolean | undefined;
 }
 
 /**
@@ -1563,9 +1561,9 @@ export interface PlanStep {
 export interface PlanStepRequest {
   step_id: string;
   operation: string;
-  depends_on?: string[];
-  failure_policy?: TaskStepFailurePolicy;
-  parameters?: Record<string, unknown>;
+  depends_on?: string[] | undefined;
+  failure_policy?: TaskStepFailurePolicy | undefined;
+  parameters?: Record<string, unknown> | undefined;
 }
 
 /**
@@ -1575,14 +1573,14 @@ export interface PlatformInfo {
   /**
    * Reported operating system identifier, for example `linux`.
    */
-  os?: string;
-  os_version?: string;
-  kernel?: string;
-  architecture?: "amd64" | "arm64" | "unknown";
+  os?: string | undefined;
+  os_version?: string | undefined;
+  kernel?: string | undefined;
+  architecture?: "amd64" | "arm64" | "unknown" | undefined;
   /**
    * Salted hash of the host machine identifier. Never the raw value.
    */
-  machine_id_hash?: string;
+  machine_id_hash?: string | undefined;
 }
 
 /**
@@ -1594,7 +1592,7 @@ export interface Principal {
   /**
    * Human-readable label for UI rendering only. Never used for authorization.
    */
-  display_name?: string;
+  display_name?: string | undefined;
 }
 
 /**
@@ -1619,30 +1617,30 @@ export interface Problem {
   /**
    * Safe English message for operators. Not localized and never contains secrets.
    */
-  detail?: string;
+  detail?: string | undefined;
   /**
    * Request path that produced the problem.
    */
-  instance?: string;
+  instance?: string | undefined;
   code: ErrorCode;
   request_id: RequestId;
   /**
    * True only when a plain retry of the same request is safe.
    */
-  retryable?: boolean;
+  retryable?: boolean | undefined;
   /**
    * Recommended delay before retry when `retryable` is true.
    */
-  retry_after_seconds?: number;
-  task_id?: TaskId;
+  retry_after_seconds?: number | undefined;
+  task_id?: TaskId | undefined;
   /**
    * Field-level validation failures for `validation_failed` responses.
    */
-  invalid_params?: InvalidParam[];
+  invalid_params?: InvalidParam[] | undefined;
   /**
    * Stable machine-readable recovery hint, never a localized sentence.
    */
-  recovery?: "retry_later" | "reauthenticate" | "request_permission" | "fix_request" | "refresh_cursor" | "wait_for_approval" | "resolve_unknown_task" | "contact_owner" | "none";
+  recovery?: "retry_later" | "reauthenticate" | "request_permission" | "fix_request" | "refresh_cursor" | "wait_for_approval" | "resolve_unknown_task" | "contact_owner" | "none" | undefined;
 }
 
 /**
@@ -1652,20 +1650,20 @@ export interface Problem {
 export interface Profile {
   user_id: UserId;
   username: string;
-  display_name?: string;
-  email?: string;
+  display_name?: string | undefined;
+  email?: string | undefined;
   /**
    * Role identifiers. Machine values, never localized.
    */
-  roles?: string[];
+  roles?: string[] | undefined;
   locale_settings: ProfilePreferences;
   /**
    * Every human account must hold at least one MFA method before normal use.
    */
-  mfa_enrolled?: boolean;
+  mfa_enrolled?: boolean | undefined;
   created_at: Timestamp;
   updated_at: Timestamp;
-  last_login_at?: Timestamp;
+  last_login_at?: Timestamp | undefined;
 }
 
 /**
@@ -1675,13 +1673,13 @@ export interface Profile {
 export interface ProfilePreferences {
   preferred_locale: LocalePreference;
   timezone: TimeZonePreference;
-  time_format?: TimeFormatPreference;
+  time_format?: TimeFormatPreference | undefined;
   /**
    * False when locale is still `auto` because nothing was chosen explicitly.
    * Server-derived, read-only; a PATCH attempt is rejected with `immutable`.
    */
-  locale_explicitly_set?: boolean;
-  preferences_updated_at?: Timestamp;
+  locale_explicitly_set?: boolean | undefined;
+  preferences_updated_at?: Timestamp | undefined;
 }
 
 /**
@@ -1689,9 +1687,9 @@ export interface ProfilePreferences {
  * so a preference is never silently cleared. An empty object is a valid no-op.
  */
 export interface ProfilePreferencesUpdate {
-  preferred_locale?: LocalePreference;
-  timezone?: TimeZonePreference;
-  time_format?: TimeFormatPreference;
+  preferred_locale?: LocalePreference | undefined;
+  timezone?: TimeZonePreference | undefined;
+  time_format?: TimeFormatPreference | undefined;
 }
 
 /**
@@ -1704,7 +1702,7 @@ export interface ProtocolRevisions {
   /**
    * HTTP+SSE is intentionally absent and must not be added in v1.
    */
-  mcp_transports?: "streamable_http"[];
+  mcp_transports?: "streamable_http"[] | undefined;
 }
 
 /**
@@ -1725,7 +1723,7 @@ export interface RedactionRecord {
   /**
    * Field paths that were replaced. Only paths, never the removed values.
    */
-  redacted_fields?: string[];
+  redacted_fields?: string[] | undefined;
   redacted_field_count: number;
 }
 
@@ -1759,10 +1757,10 @@ export type RequestId = string;
 export interface Resource {
   id: ResourceId;
   kind: ResourceKind;
-  node_id?: NodeId;
+  node_id?: NodeId | undefined;
   display_name: string;
   visibility: ResourceVisibility;
-  provenance?: ResourceProvenance;
+  provenance?: ResourceProvenance | undefined;
 }
 
 /**
@@ -1781,11 +1779,11 @@ export type ResourceKind = "node" | "node_group" | "container" | "compose_projec
 export interface ResourceProvenance {
   source: RelationshipSource;
   observed_at: Timestamp;
-  source_time?: SourceTime;
+  source_time?: SourceTime | undefined;
   /**
    * Discovery confidence. Source provenance does not imply source truth.
    */
-  confidence?: number;
+  confidence?: number | undefined;
 }
 
 /**
@@ -1798,9 +1796,9 @@ export interface ResourceRelationship {
   relationship_type: RelationshipType;
   visibility: ResourceVisibility;
   source: RelationshipSource;
-  confidence?: number;
-  observed_at?: Timestamp;
-  confirmed_at?: Timestamp;
+  confidence?: number | undefined;
+  observed_at?: Timestamp | undefined;
+  confirmed_at?: Timestamp | undefined;
 }
 
 /**
@@ -1812,7 +1810,7 @@ export interface ResourceScope {
   /**
    * Required for node_group, node and resource scopes; omitted for instance.
    */
-  scope_id?: string;
+  scope_id?: string | undefined;
 }
 
 /**
@@ -1873,12 +1871,12 @@ export interface SourceTime {
   /**
    * Source-local rendering such as `2026-12-12 09:30:00 +08:00`.
    */
-  local?: string;
+  local?: string | undefined;
   /**
    * IANA identifier reported by the source, when it reported one.
    */
-  timezone?: string;
-  offset_seconds?: number;
+  timezone?: string | undefined;
+  offset_seconds?: number | undefined;
 }
 
 /**
@@ -1892,7 +1890,7 @@ export type StepStatus = "pending" | "running" | "succeeded" | "failed" | "skipp
 export interface StepUpEvidence {
   method: StepUpMethod;
   satisfied_at: Timestamp;
-  valid_until?: Timestamp;
+  valid_until?: Timestamp | undefined;
 }
 
 /**
@@ -1919,29 +1917,29 @@ export interface SubscriptionLease {
    */
   id: string;
   agent_id: AgentIdentityId;
-  owning_user_id?: UserId;
+  owning_user_id?: UserId | undefined;
   status: SubscriptionLeaseStatus;
   opened_at: Timestamp;
-  last_activity_at?: Timestamp;
+  last_activity_at?: Timestamp | undefined;
   idle_timeout_seconds: number;
   max_lifetime_seconds: number;
-  expires_at?: Timestamp;
-  closed_at?: Timestamp;
+  expires_at?: Timestamp | undefined;
+  closed_at?: Timestamp | undefined;
   /**
    * Resources this stream observes. Every update is filtered per Agent at emission time,
    * so a subscription never widens visibility.
    */
-  subscriptions?: SubscriptionTarget[];
+  subscriptions?: SubscriptionTarget[] | undefined;
   /**
    * Ordinary Resource changes are coalesced to the latest state rather than replayed as a
    * sequence of deltas.
    */
-  coalescing?: "latest_state";
+  coalescing?: "latest_state" | undefined;
   /**
    * Explicit: the server does not promise replay for missed ordinary updates. Clients
    * re-read current state and rely on critical events for anything that must not be lost.
    */
-  missed_updates_on_reconnect?: "not_replayed";
+  missed_updates_on_reconnect?: "not_replayed" | undefined;
 }
 
 /**
@@ -1967,14 +1965,14 @@ export interface SubscriptionTarget {
    * What is being observed. `event` covers critical event notifications.
    */
   kind: "resource" | "node" | "task" | "event";
-  resource_id?: ResourceId;
-  node_id?: NodeId;
-  task_id?: TaskId;
+  resource_id?: ResourceId | undefined;
+  node_id?: NodeId | undefined;
+  task_id?: TaskId | undefined;
   /**
    * Default is cache. `require_live` bypasses a completed cache but may join an in-flight
    * identical query, so coalescing never weakens authorization filtering.
    */
-  freshness_mode?: "cache" | "prefer_live" | "require_live";
+  freshness_mode?: "cache" | "prefer_live" | "require_live" | undefined;
 }
 
 /**
@@ -1992,7 +1990,7 @@ export interface SupportedLocale {
   /**
    * Endonym supplied by the catalog for the language picker.
    */
-  native_name?: string;
+  native_name?: string | undefined;
 }
 
 /**
@@ -2007,32 +2005,32 @@ export interface Task {
   type: string;
   status: TaskStatus;
   risk: RiskLevel;
-  plan_id?: PlanId;
+  plan_id?: PlanId | undefined;
   /**
    * Fingerprint binding targets, steps, parameters and impact snapshot.
    */
-  plan_fingerprint?: string;
-  approval_id?: ApprovalId;
+  plan_fingerprint?: string | undefined;
+  approval_id?: ApprovalId | undefined;
   /**
    * Caller-supplied key that made task creation replay-safe.
    */
-  idempotency_key?: string;
+  idempotency_key?: string | undefined;
   created_by: Principal;
   targets: ResourceScope[];
   steps: TaskStep[];
-  progress_percent?: number;
+  progress_percent?: number | undefined;
   created_at: Timestamp;
   updated_at: Timestamp;
-  claimed_by_agent_id?: AgentIdentityId;
-  lease_expires_at?: Timestamp;
-  expires_at?: Timestamp;
-  finished_at?: Timestamp;
-  cancellation_requested_at?: Timestamp;
+  claimed_by_agent_id?: AgentIdentityId | undefined;
+  lease_expires_at?: Timestamp | undefined;
+  expires_at?: Timestamp | undefined;
+  finished_at?: Timestamp | undefined;
+  cancellation_requested_at?: Timestamp | undefined;
   /**
    * Stable machine reason recorded when the outcome became unknown.
    */
-  unknown_reason?: string;
-  result?: TaskResult;
+  unknown_reason?: string | undefined;
+  result?: TaskResult | undefined;
 }
 
 /**
@@ -2044,7 +2042,7 @@ export interface TaskCancellation {
    * Stable machine reason code, never localized prose.
    */
   reason_code: string;
-  reason_note?: string;
+  reason_note?: string | undefined;
 }
 
 /**
@@ -2052,7 +2050,7 @@ export interface TaskCancellation {
  */
 export interface TaskCancellationResult {
   task: Task;
-  stop_requested_at?: Timestamp;
+  stop_requested_at?: Timestamp | undefined;
 }
 
 /**
@@ -2074,11 +2072,11 @@ export interface TaskList {
 export interface TaskProgressReport {
   task_id: TaskId;
   agent_id: AgentIdentityId;
-  attempt?: number;
+  attempt?: number | undefined;
   reported_at: Timestamp;
   progress_percent: number;
-  current_step_id?: string;
-  step_statuses?: TaskStep[];
+  current_step_id?: string | undefined;
+  step_statuses?: TaskStep[] | undefined;
 }
 
 /**
@@ -2092,11 +2090,11 @@ export interface TaskResult {
   /**
    * Structured operation output metadata. Untrusted text stays in evidence storage.
    */
-  exit_summary?: Record<string, unknown>;
+  exit_summary?: Record<string, unknown> | undefined;
   /**
    * Reference to bounded stored logs. Log content is never inlined in the result.
    */
-  log_reference?: string;
+  log_reference?: string | undefined;
 }
 
 /**
@@ -2109,7 +2107,7 @@ export interface TaskResultReport {
   attempt: number;
   reported_at: Timestamp;
   result: TaskResult;
-  step_outcomes?: TaskStep[];
+  step_outcomes?: TaskStep[] | undefined;
 }
 
 /**
@@ -2132,20 +2130,20 @@ export interface TaskStep {
    * Fixed typed operation name. Arbitrary commands are impossible by contract.
    */
   operation: string;
-  depends_on?: string[];
+  depends_on?: string[] | undefined;
   failure_policy: TaskStepFailurePolicy;
   status: StepStatus;
-  started_at?: Timestamp;
-  finished_at?: Timestamp;
+  started_at?: Timestamp | undefined;
+  finished_at?: Timestamp | undefined;
   /**
    * Opaque resumable checkpoint, persisted for resume after restart.
    */
-  checkpoint?: Record<string, unknown>;
+  checkpoint?: Record<string, unknown> | undefined;
   /**
    * Structured, language-neutral step result metadata.
    */
-  result_summary?: Record<string, unknown>;
-  progress_percent?: number;
+  result_summary?: Record<string, unknown> | undefined;
+  progress_percent?: number | undefined;
 }
 
 /**
@@ -2194,7 +2192,7 @@ export interface UploadPolicy {
   /**
    * Critical events bypass batching. Server policy remains authoritative.
    */
-  critical_events_immediate?: boolean;
+  critical_events_immediate?: boolean | undefined;
 }
 
 /**
@@ -2220,8 +2218,8 @@ export interface VersionNegotiation {
    * Stable policy identifier clients can reference in bug reports.
    */
   deprecation_policy: "additive-within-version";
-  additive_guarantees?: "new_optional_fields" | "new_response_headers" | "new_enum_values_with_unknown_tolerance" | "new_operations" | "new_error_codes"[];
-  breaking_change_rules?: "requires_new_path_version" | "requires_client_migration_guide" | "requires_dual_serving_window" | "never_renames_stable_error_codes"[];
+  additive_guarantees?: "new_optional_fields" | "new_response_headers" | "new_enum_values_with_unknown_tolerance" | "new_operations" | "new_error_codes"[] | undefined;
+  breaking_change_rules?: "requires_new_path_version" | "requires_client_migration_guide" | "requires_dual_serving_window" | "never_renames_stable_error_codes"[] | undefined;
 }
 
 /**

@@ -1,3 +1,3 @@
-module github.com/sagehou/fleetops
+module github.com/sagehou/FleetOps
 
-go 1.26.0
+go 1.27.5

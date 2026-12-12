@@ -1,0 +1,34 @@
+:root {
+  color-scheme: light dark;
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  line-height: 1.5;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+.app-shell {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding: 1.5rem;
+}
+
+.app-shell__frame {
+  width: min(100%, 60rem);
+  height: 20rem;
+  border: 1px dashed currentColor;
+  border-radius: 0.5rem;
+  opacity: 0.35;
+}

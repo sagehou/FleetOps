@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/sagehou/fleetops/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 var (

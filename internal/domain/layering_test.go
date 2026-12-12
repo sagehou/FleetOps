@@ -71,7 +71,7 @@ func TestBusinessLayerHasNoInfrastructureImports(t *testing.T) {
 // TestDomainImportsOnlyStandardLibraryAndContract narrows the allowlist: the domain may depend
 // on the generated contract vocabulary and the standard library, nothing else.
 func TestDomainImportsOnlyStandardLibraryAndContract(t *testing.T) {
-	allowedOwn := "github.com/sagehou/fleetops/internal/domain/contract"
+	allowedOwn := "github.com/sagehou/FleetOps/internal/domain/contract"
 	root := filepath.Join(repoRoot(t), "internal/domain")
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

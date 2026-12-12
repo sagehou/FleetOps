@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/sagehou/fleetops/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // This file holds the evidence export lifecycle and the application subscription lease.
@@ -392,7 +392,7 @@ type MissingEvidence struct {
 	Detail     string
 }
 
-// ValidateManifest checks the manifest invariants the exporter and its readers rely on.
+// Validate checks the manifest invariants the exporter and its readers rely on.
 //
 // In particular it refuses an incomplete core, a manifest whose package digest is malformed and
 // a manifest that claims a hold was applied without hold metadata.

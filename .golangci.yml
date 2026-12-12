@@ -1,0 +1,49 @@
+# FleetOps Go lint configuration (golangci-lint v2).
+#
+# Every check here runs in GitHub Actions; local runs are optional convenience.
+# See .github/workflows/go.yml for the required gate that consumes this file.
+version: "2"
+
+run:
+  timeout: 10m
+  tests: true
+  # Fail instead of silently updating go.mod/go.sum during a required check.
+  modules-download-mode: readonly
+
+linters:
+  default: standard
+  enable:
+    - copyloopvar
+    - dupword
+    - errorlint
+    - exhaustive
+    - gocritic
+    - misspell
+    - nilerr
+    - nolintlint
+    - revive
+    - unconvert
+    - unparam
+    - whitespace
+  settings:
+    exhaustive:
+      # Every switch over a named type must be total or carry default.
+      default-signifies-exhaustive: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+  exclusions:
+    generated: strict
+    presets:
+      - std-error-handling
+      - common-false-positives
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

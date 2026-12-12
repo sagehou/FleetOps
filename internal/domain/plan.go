@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/sagehou/fleetops/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // PlanStep is one immutable declarative step of a plan.
@@ -177,7 +177,7 @@ func (p *Plan) Status() PlanStatus {
 }
 
 // ApplyTrigger advances the plan through one documented transition.
-func (p *Plan) ApplyTrigger(trigger string, now Timestamp) error {
+func (p *Plan) ApplyTrigger(trigger string, _ Timestamp) error {
 	if p == nil {
 		return errors.New("plan is nil")
 	}
@@ -328,7 +328,7 @@ func (a *Approval) Status() ApprovalStatus {
 }
 
 // ApplyTrigger advances the approval through one documented transition.
-func (a *Approval) ApplyTrigger(trigger string, now Timestamp) error {
+func (a *Approval) ApplyTrigger(trigger string, _ Timestamp) error {
 	if a == nil {
 		return errors.New("approval is nil")
 	}

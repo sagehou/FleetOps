@@ -1,6 +1,22 @@
-# Disposable local build and tool output. Committed generated contracts are NOT ignored:
-# api/, contracts/generated/, internal/**/*.gen.go and web/src/api/*.gen.ts are reviewed files.
+# Build output produced by Makefile targets; never commit generated binaries.
+/bin/
+/dist/
+
+# Web build, test and dependency output.
+/web/node_modules/
+/web/dist/
+/web/coverage/
+*.tsbuildinfo
+
+# Disposable local contract tooling output. Committed generated contracts are NOT ignored:
+# api/openapi/**, contracts/generated/**, internal/**/*.gen.go and web/src/api/*.gen.ts are
+# reviewed files and must stay visible to `git status`.
 .tmp/
-node_modules/
 *.log
+
+# Local tooling and editor state.
+*.local
 .DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

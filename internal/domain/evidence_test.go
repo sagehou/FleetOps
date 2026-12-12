@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sagehou/fleetops/internal/domain"
-	"github.com/sagehou/fleetops/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // newReadyExport builds an export in `ready` so hold behaviour can be tested.

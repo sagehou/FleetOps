@@ -13,7 +13,7 @@ package app
 import (
 	"context"
 
-	"github.com/sagehou/fleetops/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain"
 )
 
 // Actor is the authenticated caller.

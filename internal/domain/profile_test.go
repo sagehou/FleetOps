@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sagehou/fleetops/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain"
 )
 
 // TestLocalePreferenceAcceptsAutoAndSupportedTags covers the accepted values from Issue #3.
