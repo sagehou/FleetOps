@@ -2952,6 +2952,7 @@ export type ApiOperationId =
   | "reviseCollectionPolicy"
   | "revokeAgent"
   | "revokeAuthSession"
+  | "revokeEnrollment"
   | "rotateAgentCredential"
   | "submitEnrollment"
   | "submitEvents"
@@ -3038,6 +3039,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "reviseCollectionPolicy", method: "PUT", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
   { operationId: "revokeAgent", method: "POST", path: "/api/v1/agents/{agentId}/revoke", tag: "agents", deprecated: false },
   { operationId: "revokeAuthSession", method: "DELETE", path: "/api/v1/auth/sessions/{sessionId}", tag: "auth", deprecated: false },
+  { operationId: "revokeEnrollment", method: "POST", path: "/api/v1/agents/enrollments/{enrollmentId}/revoke", tag: "agents", deprecated: false },
   { operationId: "rotateAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/rotate-credential", tag: "agents", deprecated: false },
   { operationId: "submitEnrollment", method: "POST", path: "/api/v1/agent/enroll", tag: "agents", deprecated: false },
   { operationId: "submitEvents", method: "POST", path: "/api/v1/agent/events", tag: "telemetry", deprecated: false },

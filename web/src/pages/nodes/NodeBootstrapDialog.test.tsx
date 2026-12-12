@@ -51,6 +51,33 @@ describe('NodeBootstrapDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('revokes the issued token before it is used', async () => {
+    const issued = makeEnrollment()
+    const client = createMockApiClient({
+      POST: {
+        '/agents/enrollments': () => issued,
+        '/agents/enrollments/enrollment-1/revoke': () => ({
+          ...issued.enrollment,
+          status: 'revoked',
+        }),
+      },
+    })
+
+    renderWithProviders(<NodeBootstrapDialog nodeId="node-1" onClose={() => undefined} />, {
+      client,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Issue token' }))
+    expect(await screen.findByTestId('bootstrap-token')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke token' }))
+    expect(await screen.findByTestId('bootstrap-revoked')).toHaveTextContent(
+      'The token was revoked and can no longer be used.',
+    )
+    expect(screen.queryByTestId('bootstrap-token')).not.toBeInTheDocument()
+    const revokeCall = client.calls.find((call) => call.path.endsWith('/revoke'))
+    expect(revokeCall?.method).toBe('POST')
+  })
+
   it('reports a clipboard failure and a denied issue', async () => {
     clipboard(vi.fn().mockRejectedValue(new Error('denied')))
     const client = createMockApiClient({

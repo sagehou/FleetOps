@@ -33,7 +33,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -46,6 +46,7 @@ var migrationRoots = []string{
 	"migrations/notifications",
 	"migrations/policy",
 	"migrations/auth",
+	"migrations/bootstrap",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

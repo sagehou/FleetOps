@@ -2705,6 +2705,66 @@
         }
       }
     },
+    "/api/v1/agents/enrollments/{enrollmentId}/revoke": {
+      "parameters": [
+        {
+          "name": "enrollmentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/EnrollmentId"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "revokeEnrollment",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Revoke an unused one-time enrollment",
+        "description": "Revokes a bootstrap token that has not been consumed. Revoking is idempotent for an\nalready-revoked record. A consumed or expired enrollment cannot be revoked: the\ncredential lifecycle then belongs to the Agent identity endpoint. The token\nplaintext is never returned or stored.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The revoked enrollment.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Enrollment"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/agent/enroll": {
       "post": {
         "operationId": "submitEnrollment",

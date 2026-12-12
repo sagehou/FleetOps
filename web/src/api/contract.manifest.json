@@ -2691,6 +2691,21 @@
       ]
     },
     {
+      "operation_id": "revokeEnrollment",
+      "method": "POST",
+      "path": "/api/v1/agents/enrollments/{enrollmentId}/revoke",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "rotateAgentCredential",
       "method": "POST",
       "path": "/api/v1/agents/{agentId}/rotate-credential",

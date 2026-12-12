@@ -375,6 +375,8 @@ export interface Messages {
       readonly tokenWarning: string
       readonly expiresAt: string
       readonly revokeHint: string
+      readonly revoke: string
+      readonly revokeDone: string
     }
     readonly revoke: {
       readonly action: string
