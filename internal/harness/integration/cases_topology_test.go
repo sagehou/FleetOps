@@ -23,7 +23,7 @@ func TestBaselineTopology(t *testing.T) {
 	ctx, cancel := timeoutContext(t, 60*time.Second)
 	defer cancel()
 
-	topo := startTopology(t, ctx, topology.Options{})
+	topo := startTopology(ctx, t, topology.Options{})
 
 	endpoints := topo.MockEndpoints()
 	c.Require(len(endpoints) == 4, "expected 4 mock endpoints, got %d", len(endpoints))
@@ -57,7 +57,7 @@ func TestSeparateDatabases(t *testing.T) {
 	ctx, cancel := timeoutContext(t, 60*time.Second)
 	defer cancel()
 
-	topo := startTopology(t, ctx, topology.Options{})
+	topo := startTopology(ctx, t, topology.Options{})
 
 	controlPlanePath := topo.ControlPlaneDB.Path()
 	agentPath := topo.AgentDB.Path()
@@ -90,7 +90,7 @@ func TestMCPCrossRevisionConformance(t *testing.T) {
 	ctx, cancel := timeoutContext(t, 90*time.Second)
 	defer cancel()
 
-	topo := startTopology(t, ctx, topology.Options{})
+	topo := startTopology(ctx, t, topology.Options{})
 
 	vectors := fixtures.MCPVectors()
 	c.Require(len(vectors) > 0, "the MCP conformance table must not be empty")
@@ -132,7 +132,7 @@ func TestMCPClientRefusesDeprecatedTransports(t *testing.T) {
 	ctx, cancel := timeoutContext(t, 60*time.Second)
 	defer cancel()
 
-	topo := startTopology(t, ctx, topology.Options{})
+	topo := startTopology(ctx, t, topology.Options{})
 
 	if _, err := mcpClientFor(mock.MCPLegacyHTTPSSE, topo.MCPEndpoint()); err == nil {
 		c.Fail("the client accepted the deprecated HTTP+SSE transport")
@@ -176,7 +176,7 @@ func TestMCP2025CompatibilitySession(t *testing.T) {
 	ctx, cancel := timeoutContext(t, 60*time.Second)
 	defer cancel()
 
-	topo := startTopology(t, ctx, topology.Options{})
+	topo := startTopology(ctx, t, topology.Options{})
 
 	client, err := mcpClientFor(mcpclient2025, topo.MCPEndpoint())
 	c.NoError(err, "create a 2025-11-25 client")
@@ -197,7 +197,7 @@ func TestMCP2025CompatibilitySession(t *testing.T) {
 	tools, err := client.ListTools(ctx)
 	c.NoError(err, "list tools with the session")
 	c.Require(len(tools) > 0, "the server advertised no tools")
-	c.Step("advertised %d tools over the compatibility session")
+	c.Step("advertised %d tools over the compatibility session", len(tools))
 	c.Pass()
 }
 
@@ -210,7 +210,7 @@ func TestOIDCIssuerAndSingleUseCode(t *testing.T) {
 	ctx, cancel := timeoutContext(t, 60*time.Second)
 	defer cancel()
 
-	topo := startTopology(t, ctx, topology.Options{})
+	topo := startTopology(ctx, t, topology.Options{})
 
 	c.Detail("issuer", topo.OIDC.Issuer())
 

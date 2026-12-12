@@ -386,11 +386,11 @@ func TestNormalizeRevision(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]string{
-		MCPRevision2026: MCPRevision2026,
-		MCPRevision2025: MCPRevision2025,
+		MCPRevision2026:        MCPRevision2026,
+		MCPRevision2025:        MCPRevision2025,
 		"  " + MCPRevision2026: MCPRevision2026,
-		"1999-01-01":          "",
-		"":                    "",
+		"1999-01-01":           "",
+		"":                     "",
 	}
 	for input, want := range cases {
 		if got := NormalizeRevision(input); got != want {

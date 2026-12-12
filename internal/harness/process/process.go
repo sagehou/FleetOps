@@ -27,32 +27,44 @@ import (
 // Spec describes one supervised process.
 type Spec struct {
 	// Name is the stable component name, used for logs and artifacts.
-	Name         string
+	Name string
 	// Binary is the executable path.
-	Binary       string
+	Binary string
 	// Args are the arguments passed to the executable.
-	Args         []string
+	Args []string
 	// Dir is the working directory.
-	Dir          string
+	Dir string
 	// Env is the extra environment, in "KEY=value" form. It is merged onto the
 	// parent environment so the child inherits PATH and similar basics.
-	Env          []string
+	Env []string
 	// ReadyTimeout bounds how long Start waits for the readiness probe.
 	ReadyTimeout time.Duration
 	// StopTimeout bounds how long Stop waits for a graceful exit before it
 	// sends SIGKILL. Zero uses 10s.
-	StopTimeout  time.Duration
+	StopTimeout time.Duration
 	// Ready decides whether a started process is usable. A nil probe means the
 	// process counts as ready as soon as it starts. The probe receives the
-	// captured stdout/stderr files so it can wait for a specific line.
-	Ready        func(ctx context.Context, state ReadyState) error
+	// captured stdout/stderr files and the start attempt, so a probe cannot be
+	// satisfied by output left over from a previous instance.
+	Ready func(ctx context.Context, state ReadyState) error
 }
 
 // ReadyState is the observable state handed to a readiness probe.
 type ReadyState struct {
-	Pid       int
+	Pid int
+	// Attempt is this start count, 1 for the first launch. A probe that reads a
+	// log file must look for the per-attempt marker, because the file is appended
+	// to across restarts.
+	Attempt   int
 	StdoutLog string
 	StderrLog string
+}
+
+// AttemptMarker is the line Start writes before launching the process. A
+// readiness probe can require it so stale output from an earlier instance can
+// never satisfy the probe.
+func AttemptMarker(attempt int) string {
+	return fmt.Sprintf("--- start attempt %d ", attempt)
 }
 
 // Instance is a running process plus the artifacts collected for it.
@@ -163,9 +175,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	s.rep.Log(s.spec.Name, "start attempt %d: %s %v", attempt, s.spec.Binary, s.spec.Args)
 
-	// A restart marker makes the fault cases legible in the collected log.
-	_, _ = fmt.Fprintf(stdoutFile, "--- start attempt %d at %s ---\n",
-		attempt, time.Now().UTC().Format(time.RFC3339Nano))
+	// A restart marker makes the fault cases legible in the collected log and
+	// gives the readiness probe a per-attempt anchor.
+	_, _ = fmt.Fprintf(stdoutFile, "%s at %s ---\n",
+		AttemptMarker(attempt), time.Now().UTC().Format(time.RFC3339Nano))
 
 	cmd := exec.CommandContext(ctx, s.spec.Binary, s.spec.Args...) // #nosec G204 // fixed harness binaries with literal arguments
 	cmd.Dir = s.spec.Dir
@@ -216,6 +229,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 		err := s.spec.Ready(probeCtx, ReadyState{
 			Pid:       instance.Pid,
+			Attempt:   attempt,
 			StdoutLog: stdoutPath,
 			StderrLog: stderrPath,
 		})

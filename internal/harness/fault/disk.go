@@ -248,8 +248,19 @@ func (d *Disk) Copy(dst string, src io.Reader) error {
 // SafeJoin joins a relative artifact name under the disk root, rejecting any
 // path that would escape it. A harness must not write outside its own sandbox.
 func (d *Disk) SafeJoin(name string) (string, error) {
-	clean := filepath.Clean("/" + name)
-	joined := filepath.Join(d.dir, strings.TrimPrefix(clean, "/"))
+	// An absolute name or a parent-directory segment is a caller error, not
+	// something to silently rewrite: silently containing it would hide a
+	// traversal bug in the code under test.
+	if filepath.IsAbs(name) {
+		return "", fmt.Errorf("fault: %q must be relative to the disk root", name)
+	}
+	for _, segment := range strings.Split(filepath.ToSlash(name), "/") {
+		if segment == ".." {
+			return "", fmt.Errorf("fault: %q escapes the disk root", name)
+		}
+	}
+
+	joined := filepath.Join(d.dir, name)
 	rel, err := filepath.Rel(d.dir, joined)
 	if err != nil {
 		return "", fmt.Errorf("fault: resolve %q under disk root: %w", name, err)

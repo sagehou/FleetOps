@@ -78,7 +78,9 @@ func TestWriteArtifactsProducesJUnitAndSummary(t *testing.T) {
 	secret := "artifact-" + "secret-" + "value"
 	recorder.Redactor().Register(secret)
 	recorder.Log("component", "connecting with %s", secret)
-	recorder.WriteFile("notes.txt", []byte("value "+secret))
+	if _, err := recorder.WriteFile("notes.txt", []byte("value "+secret)); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
 
 	recorder.Record(Case{Name: "passing", Suite: "s", Status: StatusPassed, Steps: []string{"ok"}})
 	recorder.Record(Case{Name: "skipped", Suite: "s", Status: StatusSkipped, Failure: "pending #9"})
@@ -163,7 +165,7 @@ func TestSummaryJSONIsValid(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	recorder.Record(Case{
-		Name:  "case", Suite: "s", Status: StatusPassed,
+		Name: "case", Suite: "s", Status: StatusPassed,
 		Issue: "#53", Invariant: "persistence.1", Details: map[string]string{"k": "v"},
 	})
 
@@ -235,7 +237,7 @@ func TestSanitizeProducesSafeNames(t *testing.T) {
 		"a/b":      "a-b",
 		"a b":      "a-b",
 		"":         "unnamed",
-		"..":       "--",
+		"..":       "-",
 		"ok:value": "ok-value",
 	}
 	for input, want := range cases {

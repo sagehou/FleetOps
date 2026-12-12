@@ -47,9 +47,9 @@ type rawClient struct {
 
 func newRawClient(endpoint string) *rawClient {
 	return &rawClient{
-		endpoint:      endpoint,
-		http:          &http.Client{
-			Timeout:       10 * time.Second,
+		endpoint: endpoint,
+		http: &http.Client{
+			Timeout: 10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -110,20 +110,24 @@ func (c *rawClient) send(ctx context.Context, vector fixtures.MCPVector) sendRes
 
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 
+	// A JSON-RPC error carries `error.code`; a metadata rejection carries the
+	// contract `Problem` shape whose stable field is also `code` but a string.
 	var envelope struct {
 		Error *struct {
 			Code int `json:"code"`
 		} `json:"error"`
-		// The contract reports a stable rejection code next to the prose, so a
-		// client can branch on it instead of parsing a message.
-		RejectionCode string `json:"rejectionCode"`
+		Code   json.RawMessage `json:"code"`
+		Detail string          `json:"detail"`
 	}
 	result := sendResult{Status: resp.StatusCode}
 	if err := json.Unmarshal(bytes.TrimSpace(payload), &envelope); err == nil {
 		if envelope.Error != nil {
 			result.RPCError = envelope.Error.Code
 		}
-		result.Rejection = envelope.RejectionCode
+		var rejection string
+		if err := json.Unmarshal(envelope.Code, &rejection); err == nil {
+			result.Rejection = rejection
+		}
 	}
 
 	return result
@@ -144,10 +148,12 @@ func methodFromBody(body string) string {
 
 // fetchAuthorizationCode drives the mock provider's authorize endpoint.
 func fetchAuthorizationCode(ctx context.Context, topo *topology.Topology) (string, error) {
+	// No redirect_uri: the provider then answers the code as JSON. A redirect
+	// would send the harness to a callback it does not run, which would test the
+	// HTTP client rather than the provider.
 	endpoint := topo.OIDC.Issuer() + "/authorize?" + url.Values{
-		"login_hint":  {"user-operator"},
-		"redirect_uri": {"http://127.0.0.1:1/callback"},
-		"state":       {"harness-state"},
+		"login_hint": {"user-operator"},
+		"state":      {"harness-state"},
 	}.Encode()
 
 	doc, err := fetchJSON(ctx, endpoint)

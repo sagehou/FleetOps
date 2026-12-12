@@ -39,6 +39,21 @@ func newHTTPProbe(base string) *httpProbe {
 	return &httpProbe{base: base}
 }
 
+// probeClient is the client the network-fault cases use.
+//
+// Keep-alive is disabled on purpose. When a proxy resets an already-pooled
+// connection, net/http silently retries the request on a fresh connection and
+// the caller sees success, which would hide the injected fault. With a new
+// connection per request, a reset is unambiguous.
+func probeClient() *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+	}
+}
+
 // get performs one GET and returns the status code.
 func (p *httpProbe) get(ctx context.Context, path string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.base+path, nil)
@@ -46,8 +61,7 @@ func (p *httpProbe) get(ctx context.Context, path string) (int, error) {
 		return 0, err
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := probeClient().Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -72,10 +86,10 @@ func binariesDir() string {
 
 // startProcessTopology starts a topology with the real binaries and registers
 // cleanup.
-func startProcessTopology(t *testing.T, ctx context.Context, binaries string) *topology.Topology {
+func startProcessTopology(ctx context.Context, t *testing.T, binaries string) *topology.Topology {
 	t.Helper()
 
-	return startTopology(t, ctx, topology.Options{
+	return startTopology(ctx, t, topology.Options{
 		BinariesDir:   binaries,
 		StartBinaries: true,
 	})

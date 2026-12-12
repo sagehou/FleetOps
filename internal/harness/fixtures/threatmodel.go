@@ -16,17 +16,17 @@ import (
 type ThreatModelEntry struct {
 	// ID is the invariant id from docs/SECURITY-INVARIANTS.md, for example
 	// "identity.7" or "persistence.2".
-	ID      string
+	ID string
 	// Section is the document section the invariant lives in.
 	Section string
 	// Summary restates the invariant in one line.
 	Summary string
 	// Issue is the GitHub Issue that implements the control.
-	Issue   string
+	Issue string
 	// Cases are the harness case ids that protect it. An empty list means the
 	// invariant is registered but not yet executable, which the harness reports
 	// as pending rather than passing.
-	Cases   []string
+	Cases []string
 }
 
 // ThreatModel returns the registry covering every reviewed invariant group.

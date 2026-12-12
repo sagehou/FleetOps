@@ -32,9 +32,9 @@ const (
 
 // Rejection codes mirror the generated McpRequestRejectionCode vocabulary.
 const (
-	RejectionMethodMissing     = string(contract.MCPRequestRejectionCodeMCPMethodMissing)
-	RejectionMethodUnsupported = string(contract.MCPRequestRejectionCodeMCPMethodUnsupported)
-	RejectionNameInvalid       = string(contract.MCPRequestRejectionCodeMCPNameInvalid)
+	RejectionMethodMissing      = string(contract.MCPRequestRejectionCodeMCPMethodMissing)
+	RejectionMethodUnsupported  = string(contract.MCPRequestRejectionCodeMCPMethodUnsupported)
+	RejectionNameInvalid        = string(contract.MCPRequestRejectionCodeMCPNameInvalid)
 	RejectionVersionUnsupported = string(contract.MCPRequestRejectionCodeVersionUnsupported)
 )
 
@@ -61,8 +61,8 @@ type MCPTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 	// Risk and approval mirror the FleetOps advisory metadata. They are hints
 	// only; a client must never treat them as authorization.
-	Risk        string `json:"x-fleetops-risk,omitempty"`
-	Approval    string `json:"x-fleetops-approval,omitempty"`
+	Risk     string `json:"x-fleetops-risk,omitempty"`
+	Approval string `json:"x-fleetops-approval,omitempty"`
 }
 
 // MCPRequest records one protocol request for conformance assertions.
@@ -80,7 +80,7 @@ type MCPRequest struct {
 func StartMCP(rep *report.Recorder) (*MCP, error) {
 	mcp := &MCP{
 		sessions: make(map[string]string),
-		tools:    map[string]MCPTool{
+		tools: map[string]MCPTool{
 			"fleetops.resources.list": {
 				Name:        "fleetops.resources.list",
 				Description: "List visible resources",
@@ -295,7 +295,10 @@ func (m *MCP) require2026Headers(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	if r.Header.Get(HeaderSessionID) != "" {
-		writeRejection(w, RejectionVersionUnsupported,
+		// The 2026 profile has no session. The contract's MCP rejection
+		// vocabulary has no "session not allowed" code, so this is reported as a
+		// malformed request rather than mislabelled as a version problem.
+		writeRejection(w, RejectionMethodUnsupported,
 			"2026-07-28 is stateless; "+HeaderSessionID+" must not be sent")
 
 		return true
@@ -315,19 +318,22 @@ func addressesNamedCapability(method string) bool {
 	}
 }
 
-// writeRejection writes a contract-shaped rejection: a stable code plus a safe,
-// non-localized description.
+// writeRejection writes a contract-shaped rejection.
+//
+// The stable field is `code`, the same name the REST Problem schema uses, because
+// the contract states the MCP rejection vocabulary mirrors it. `detail` carries a
+// safe, non-localized English message; no localized prose is ever produced here.
 func writeRejection(w http.ResponseWriter, code, description string) {
 	writeJSON(w, http.StatusBadRequest, map[string]string{
-		"error":            description,
-		"rejectionCode":    code,
-		"errorDescription": description,
+		"code":   code,
+		"title":  "MCP request rejected",
+		"detail": description,
 	})
 }
 
 // handle2025 implements the session handshake of the compatibility profile and
 // reports whether the request was already answered.
-func (m *MCP) handle2025(w http.ResponseWriter, r *http.Request, method, sessionID string) bool {
+func (m *MCP) handle2025(w http.ResponseWriter, _ *http.Request, method, sessionID string) bool {
 	if method != "initialize" {
 		return false
 	}

@@ -256,7 +256,7 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		c.Skip("no built binaries: FLEETOPS_HARNESS_BINARIES is unset (make go-build populates it)")
 	}
 
-	topo := startProcessTopology(t, ctx, binaries)
+	topo := startProcessTopology(ctx, t, binaries)
 	c.Detail("controlplaneStartCount", topo.ControlPlane.Starts())
 
 	// Persist work through the Control Plane datastore, which is what the binary
@@ -294,7 +294,7 @@ func TestAgentRestartKeepsLocalState(t *testing.T) {
 		c.Skip("no built binaries: FLEETOPS_HARNESS_BINARIES is unset (make go-build populates it)")
 	}
 
-	topo := startProcessTopology(t, ctx, binaries)
+	topo := startProcessTopology(ctx, t, binaries)
 	c.NoError(topo.AgentDB.Put("outbox", "sample-1", []byte("pending")), "queue a payload in the Agent datastore")
 	c.Step("queued a payload in the Agent datastore")
 

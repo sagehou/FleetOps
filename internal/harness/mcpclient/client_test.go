@@ -164,7 +164,9 @@ func TestTokenIsNotEchoedInErrors(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	// Point the client at an endpoint that fails so the error path renders.
+	// The 2026 profile is stateless, so a bare tools/list succeeds. The point of
+	// this case is the error path, so the second client targets a dead endpoint
+	// and the assertion is that its error never echoes the bearer token.
 	badClient, err := New(Options{Endpoint: "http://127.0.0.1:1/mcp", Revision: Revision2026, Token: token, Timeout: time.Second})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -173,8 +175,8 @@ func TestTokenIsNotEchoedInErrors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if _, err := client.ListTools(ctx); err == nil {
-		t.Fatal("expected the uninitialized request to fail")
+	if _, err := client.ListTools(ctx); err != nil {
+		t.Fatalf("stateless tools/list should succeed: %v", err)
 	}
 	if _, err := badClient.ListTools(ctx); err == nil {
 		t.Fatal("expected the unreachable request to fail")

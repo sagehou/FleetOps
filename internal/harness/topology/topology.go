@@ -39,44 +39,44 @@ import (
 type Options struct {
 	// BinariesDir holds the built fleetops-controlplane and fleetops-agent
 	// binaries. The workflow builds them with `make go-build`.
-	BinariesDir       string
+	BinariesDir string
 	// Report receives redacted logs and artifacts.
-	Report            *report.Recorder
+	Report *report.Recorder
 	// DataDir keeps the topology state at a known location instead of a
 	// temporary directory. Tests use it; the workflow leaves it empty so a run
 	// always starts clean.
-	DataDir           string
+	DataDir string
 	// StartBinaries runs the real Control Plane and Agent processes. A case that
 	// only needs the HTTP surface can leave it false.
-	StartBinaries     bool
+	StartBinaries bool
 	// StoreOptions configures both databases.
-	StoreOptions      store.Options
+	StoreOptions store.Options
 	// DiskCapacityBytes is the simulated disk size. Zero uses 256 MiB.
 	DiskCapacityBytes int64
 }
 
 // Topology is one running integration environment.
 type Topology struct {
-	opts           Options
-	rep            *report.Recorder
-	root           string
+	opts Options
+	rep  *report.Recorder
+	root string
 	// ControlPlane and Agent are nil when StartBinaries is false.
-	ControlPlane   *process.Supervisor
-	Agent          *process.Supervisor
+	ControlPlane *process.Supervisor
+	Agent        *process.Supervisor
 	// Mock external services.
-	OIDC           *mock.OIDC
-	Gotify         *mock.Gotify
-	Healthchecks   *mock.Healthchecks
-	MCP            *mock.MCP
+	OIDC         *mock.OIDC
+	Gotify       *mock.Gotify
+	Healthchecks *mock.Healthchecks
+	MCP          *mock.MCP
 	// Databases. They are separate files on purpose: the Control Plane and the
 	// Agent must never share a live WAL database.
 	ControlPlaneDB *store.DB
 	AgentDB        *store.DB
 	// Disk is the simulated filesystem the harness charges artifact and evidence
 	// writes against.
-	Disk           *fault.Disk
+	Disk *fault.Disk
 	// proxies keeps every fault proxy alive for the topology lifetime.
-	proxies        []*fault.Network
+	proxies []*fault.Network
 
 	scratch string
 

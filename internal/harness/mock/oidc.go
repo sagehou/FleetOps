@@ -43,11 +43,11 @@ type grant struct {
 	Subject string
 	Email   string
 	// AMR is the authentication methods reference, for example ["mfa","totp"].
-	AMR     []string
+	AMR []string
 	// ACR is the authentication context class reference.
-	ACR     string
+	ACR string
 	// Used is set after the first exchange, so the code is single-use.
-	Used    bool
+	Used bool
 	// Expires bounds the code lifetime.
 	Expires time.Time
 }
@@ -67,11 +67,11 @@ type OIDCOptions struct {
 	// IssuerPath is the path the provider advertises in `iss`. A provider whose
 	// issuer does not match the URL it is reached at is a common
 	// misconfiguration, so a case can set a mismatch on purpose.
-	IssuerPath     string
+	IssuerPath string
 	// AccessTokenTTL bounds issued access tokens. Zero uses 30 minutes.
 	AccessTokenTTL time.Duration
 	// CodeTTL bounds authorization codes. Zero uses 2 minutes.
-	CodeTTL        time.Duration
+	CodeTTL time.Duration
 }
 
 // StartOIDC starts a mock provider.
@@ -271,7 +271,7 @@ func (o *OIDC) tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	o.mu.Unlock()
 
 	if err := r.ParseForm(); err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "unparsable form body")
+		writeOAuthError(w, "invalid_request", "unparsable form body")
 
 		return
 	}
@@ -282,7 +282,7 @@ func (o *OIDC) tokenEndpoint(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		o.refresh(w, r)
 	default:
-		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "the mock provider supports authorization_code and refresh_token")
+		writeOAuthError(w, "unsupported_grant_type", "the mock provider supports authorization_code and refresh_token")
 	}
 }
 
@@ -295,7 +295,7 @@ func (o *OIDC) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		o.mu.Unlock()
 		// A used code is rejected: an authorization code is single-use, and
 		// replaying one must never mint a second session.
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "unknown, expired or already used authorization code")
+		writeOAuthError(w, "invalid_grant", "unknown, expired or already used authorization code")
 
 		return
 	}
@@ -313,7 +313,7 @@ func (o *OIDC) refresh(w http.ResponseWriter, r *http.Request) {
 	record, ok := o.tokens[refreshToken]
 	o.mu.Unlock()
 	if !ok || record.Revoked || time.Now().After(record.Expires) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "unknown, revoked or expired refresh token")
+		writeOAuthError(w, "invalid_grant", "unknown, revoked or expired refresh token")
 
 		return
 	}
@@ -399,7 +399,7 @@ func (o *OIDC) userinfo(w http.ResponseWriter, r *http.Request) {
 
 func (o *OIDC) revokeEndpoint(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "unparsable form body")
+		writeOAuthError(w, "invalid_request", "unparsable form body")
 
 		return
 	}
@@ -419,8 +419,11 @@ func bearerToken(r *http.Request) string {
 	return ""
 }
 
-func writeOAuthError(w http.ResponseWriter, status int, code, description string) {
-	writeJSON(w, status, map[string]string{"error": code, "error_description": description})
+// writeOAuthError answers a token-endpoint failure. The status is always 400
+// because OAuth token errors are request errors; authentication failures use the
+// same status with an invalid_client code, so a caller cannot vary it.
+func writeOAuthError(w http.ResponseWriter, code, description string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": code, "error_description": description})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

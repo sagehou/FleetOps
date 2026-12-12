@@ -127,7 +127,7 @@ func TestNetworkRemainingModes(t *testing.T) {
 		_ = proxy.Close()
 	})
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 
 	proxy.StatusNext(1, http.StatusTeapot)
 	if got := getStatus(t, client, proxy.URL()); got != http.StatusTeapot {
@@ -166,7 +166,7 @@ func (p *httpProbe) get(ctx context.Context, path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err

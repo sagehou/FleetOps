@@ -201,7 +201,7 @@ func timeoutContext(t *testing.T, d time.Duration) (context.Context, context.Can
 // startTopology starts a topology wired to the shared report and registers its
 // cleanup. Cases never construct a topology directly, so a report can never be
 // forgotten and every topology is guaranteed to be torn down.
-func startTopology(t *testing.T, ctx context.Context, opts topology.Options) *topology.Topology {
+func startTopology(ctx context.Context, t *testing.T, opts topology.Options) *topology.Topology {
 	t.Helper()
 
 	opts.Report = shared.report
@@ -219,4 +219,3 @@ func startTopology(t *testing.T, ctx context.Context, opts topology.Options) *to
 
 	return topo
 }
-

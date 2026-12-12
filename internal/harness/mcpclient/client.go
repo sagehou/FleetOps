@@ -36,16 +36,16 @@ var ErrUnsupportedTransport = errors.New("mcpclient: unsupported transport")
 // Options configures a client.
 type Options struct {
 	// Endpoint is the MCP endpoint URL.
-	Endpoint   string
+	Endpoint string
 	// Revision is the protocol revision to speak.
-	Revision   string
+	Revision string
 	// AgentID is the FleetOps MCP Agent identity.
-	AgentID    string
+	AgentID string
 	// Token is an opaque access token or static bearer token. The harness never
 	// logs it: it is registered with the redactor by the caller.
-	Token      string
+	Token string
 	// Timeout bounds one request.
-	Timeout    time.Duration
+	Timeout time.Duration
 	// HTTPClient overrides the transport, used to inject faults.
 	HTTPClient *http.Client
 }
