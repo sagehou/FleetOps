@@ -20,10 +20,62 @@ export const metadata = {
 } as const satisfies LocaleMetadataEntry
 
 export const messages = {
+  app: {
+    name: 'FleetOps',
+    documentTitle: '{page} · FleetOps',
+    skipToContent: 'Skip to main content',
+    primaryNavigation: 'Primary navigation',
+  },
   common: {
     retry: 'Retry',
     dismiss: 'Dismiss',
     requestId: 'Request ID: {requestId}',
+  },
+  nav: {
+    dashboard: 'Dashboard',
+    nodes: 'Nodes',
+    tasks: 'Tasks',
+    collectionPolicies: 'Collection Policies',
+    settings: 'Settings',
+  },
+  pages: {
+    placeholder: {
+      body: 'This area will be available in a later console update.',
+    },
+    login: {
+      title: 'Sign in',
+      body: 'Authentication is not enabled in this console build yet.',
+    },
+    setup: {
+      title: 'Initial setup',
+      body: 'The setup wizard is not enabled in this console build yet.',
+    },
+    settings: {
+      appearance: 'Appearance',
+      account: 'Account',
+      username: 'Username',
+      memberSince: 'Member since',
+      mfa: 'Multi-factor authentication',
+      mfaEnrolled: 'Enrolled',
+      mfaMissing: 'Not enrolled',
+    },
+    notFound: {
+      title: 'Page not found',
+      body: 'The page you requested does not exist.',
+      back: 'Back to dashboard',
+    },
+  },
+  shell: {
+    loading: 'Loading…',
+    loadFailed: 'The console could not start.',
+    errorTitle: 'Something went wrong',
+    errorBody: 'Reload this page or try again. If the problem continues, contact an administrator.',
+  },
+  theme: {
+    label: 'Theme',
+    system: 'Match system',
+    light: 'Light',
+    dark: 'Dark',
   },
   locale: {
     picker: {
