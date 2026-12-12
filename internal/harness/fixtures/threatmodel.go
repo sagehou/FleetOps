@@ -236,9 +236,6 @@ func (c Coverage) Describe() string {
 		len(c.Covered), len(c.Skipped), len(c.Pending), len(c.Failed))
 }
 
-// caseOutcomes maps a case id to what the run actually did with it.
-type caseOutcomes map[string]Outcome
-
 // SummarizeCoverage classifies every invariant from the runtime outcome of its
 // cases.
 //
