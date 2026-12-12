@@ -163,7 +163,10 @@ func run(args []string, stdout io.Writer) error {
 		Nodes:      store.Nodes(),
 		Groups:     store.NodeGroups(),
 		Agents:     store.Agents(),
-		Logger:     logger,
+		// The configuration snapshot and the heartbeat acknowledgement must speak the same
+		// cadence. Using one flag keeps them from disagreeing after a restart.
+		HeartbeatInterval: domain.Seconds(*heartbeatHint / time.Second),
+		Logger:            logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build collection policy service: %w", err)

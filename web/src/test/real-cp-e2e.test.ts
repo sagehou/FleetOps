@@ -183,7 +183,7 @@ describe.skipIf(!enabled)('real Control Plane web setup', () => {
         await screen.findByRole('heading', { name: 'Second factor' }, { timeout: 10_000 }),
       ).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }))
-      fireEvent.change(screen.getByLabelText('Recovery code'), {
+      fireEvent.change(await screen.findByLabelText('Recovery code'), {
         target: { value: recoveryCodes[0] ?? '' },
       })
       fireEvent.click(screen.getByRole('button', { name: 'Verify' }))
