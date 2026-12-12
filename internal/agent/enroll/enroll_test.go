@@ -106,11 +106,11 @@ func caFile(t *testing.T, server *httptest.Server) string {
 	return path
 }
 
-func options(t *testing.T, server *httptest.Server, token string) agentenroll.Options {
+func options(t *testing.T, server *httptest.Server) agentenroll.Options {
 	t.Helper()
 	return agentenroll.Options{
 		ServerURL:  server.URL,
-		Token:      token,
+		Token:      testToken,
 		DataDir:    filepath.Join(t.TempDir(), "agent"),
 		CACertFile: caFile(t, server),
 		Timeout:    10 * time.Second,
@@ -120,7 +120,7 @@ func options(t *testing.T, server *httptest.Server, token string) agentenroll.Op
 func TestEnrollUsesHeaderAndBodyButNeverTheURL(t *testing.T) {
 	t.Parallel()
 	fake := newEnrollmentServer(t)
-	opts := options(t, fake.server, testToken)
+	opts := options(t, fake.server)
 	result, err := agentenroll.Run(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("enroll: %v", err)
@@ -167,7 +167,7 @@ func TestEnrollUsesHeaderAndBodyButNeverTheURL(t *testing.T) {
 func TestRepeatedEnrollKeepsIdentityAndDoesNotConsumeAnotherToken(t *testing.T) {
 	t.Parallel()
 	fake := newEnrollmentServer(t)
-	opts := options(t, fake.server, testToken)
+	opts := options(t, fake.server)
 	first, err := agentenroll.Run(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("first enroll: %v", err)
@@ -187,7 +187,7 @@ func TestRepeatedEnrollKeepsIdentityAndDoesNotConsumeAnotherToken(t *testing.T) 
 func TestTLSVerificationCannotBeDisabled(t *testing.T) {
 	t.Parallel()
 	fake := newEnrollmentServer(t)
-	opts := options(t, fake.server, testToken)
+	opts := options(t, fake.server)
 	opts.CACertFile = ""
 	if _, err := agentenroll.Run(context.Background(), opts); err == nil {
 		t.Fatal("enrollment succeeded without trusting the test CA")
@@ -201,7 +201,7 @@ func TestClockSkewFailsBeforeUsingTheToken(t *testing.T) {
 	t.Parallel()
 	fake := newEnrollmentServer(t)
 	fake.clockSkew = 30 * time.Minute
-	opts := options(t, fake.server, testToken)
+	opts := options(t, fake.server)
 	if _, err := agentenroll.Run(context.Background(), opts); err == nil {
 		t.Fatal("enrollment succeeded with a large clock skew")
 	}
@@ -214,7 +214,7 @@ func TestServerRejectionIsReportedWithoutEchoingTheToken(t *testing.T) {
 	t.Parallel()
 	fake := newEnrollmentServer(t)
 	fake.rejectStatus = http.StatusConflict
-	opts := options(t, fake.server, testToken)
+	opts := options(t, fake.server)
 	_, err := agentenroll.Run(context.Background(), opts)
 	if err == nil {
 		t.Fatal("a rejected enrollment returned nil")

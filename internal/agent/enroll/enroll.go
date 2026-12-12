@@ -375,7 +375,7 @@ func checkServerClock(ctx context.Context, client *http.Client, server *url.URL,
 	request.Header.Set("User-Agent", "fleetops-agent/"+buildinfo.Current().Version)
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("Control Plane is unreachable: %w", err)
+		return fmt.Errorf("control plane is unreachable: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	date := response.Header.Get("Date")

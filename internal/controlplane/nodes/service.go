@@ -336,6 +336,11 @@ func canAccessNode(actor app.Actor, node domain.Node) bool {
 			if node.NodeGroupID != nil && scope.ID == *node.NodeGroupID {
 				return true
 			}
+		case contract.ScopeTypeInstance:
+			return true
+		default:
+			// Resource scopes do not identify a node; they are resolved by #31/#40.
+			return false
 		}
 	}
 	return false
@@ -393,7 +398,7 @@ func nodeRequestHash(displayName, hostname string, groupID *domain.NodeGroupID, 
 		Tags        []string `json:"tags"`
 	}{DisplayName: displayName, Hostname: hostname, Tags: append([]string(nil), tags...)}
 	if groupID != nil {
-		value := string(*groupID)
+		value := *groupID
 		payload.NodeGroupID = &value
 	}
 	raw, err := json.Marshal(payload)

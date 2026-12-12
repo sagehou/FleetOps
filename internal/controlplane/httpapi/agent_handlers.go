@@ -25,11 +25,11 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request, actx ap
 			problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "the status filter contains an undeclared value"))
 			return
 		}
-		statuses = append(statuses, domain.NodeStatus(raw))
+		statuses = append(statuses, raw)
 	}
 	var groupID *domain.NodeGroupID
 	if raw := strings.TrimSpace(query.Get("node_group_id")); raw != "" {
-		value := domain.NodeGroupID(raw)
+		value := raw
 		groupID = &value
 	}
 	result, err := s.cfg.Nodes.ListNodes(r.Context(), actx.Actor(domain.TransportREST), app.NodeFilter{
@@ -82,7 +82,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request, actx a
 
 // handleGetNode returns one node.
 func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	node, err := s.cfg.Nodes.GetNode(r.Context(), actx.Actor(domain.TransportREST), domain.NodeID(r.PathValue("nodeId")))
+	node, err := s.cfg.Nodes.GetNode(r.Context(), actx.Actor(domain.TransportREST), r.PathValue("nodeId"))
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -104,11 +104,11 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request, actx a
 			problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "the status filter contains an undeclared value"))
 			return
 		}
-		statuses = append(statuses, domain.AgentIdentityStatus(raw))
+		statuses = append(statuses, raw)
 	}
 	var nodeID *domain.NodeID
 	if raw := strings.TrimSpace(query.Get("node_id")); raw != "" {
-		value := domain.NodeID(raw)
+		value := raw
 		nodeID = &value
 	}
 	result, err := s.cfg.Agents.ListAgents(r.Context(), actx.Actor(domain.TransportREST), app.AgentFilter{
@@ -131,7 +131,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request, actx a
 
 // handleGetAgent returns one identity.
 func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	agent, err := s.cfg.Agents.GetAgent(r.Context(), actx.Actor(domain.TransportREST), domain.AgentIdentityID(r.PathValue("agentId")))
+	agent, err := s.cfg.Agents.GetAgent(r.Context(), actx.Actor(domain.TransportREST), r.PathValue("agentId"))
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -141,7 +141,7 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request, actx app
 
 // handleListAgentCapabilities returns grants plus the effective scope.
 func (s *Server) handleListAgentCapabilities(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	view, err := s.cfg.Agents.ListCapabilities(r.Context(), actx.Actor(domain.TransportREST), domain.AgentIdentityID(r.PathValue("agentId")))
+	view, err := s.cfg.Agents.ListCapabilities(r.Context(), actx.Actor(domain.TransportREST), r.PathValue("agentId"))
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -252,7 +252,7 @@ func (s *Server) handleRevokeAgent(w http.ResponseWriter, r *http.Request, actx 
 		return
 	}
 	result, err := s.cfg.Agents.RevokeAgent(r.Context(), actx.Actor(domain.TransportREST),
-		domain.AgentIdentityID(r.PathValue("agentId")), request.ReasonCode, optionalString(request.ReasonNote))
+		r.PathValue("agentId"), request.ReasonCode, optionalString(request.ReasonNote))
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -266,7 +266,7 @@ func (s *Server) handleRevokeAgent(w http.ResponseWriter, r *http.Request, actx 
 // handleRevokeEnrollment revokes an unused bootstrap token.
 func (s *Server) handleRevokeEnrollment(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	enrollment, err := s.cfg.Agents.RevokeEnrollment(r.Context(), actx.Actor(domain.TransportREST),
-		domain.EnrollmentID(r.PathValue("enrollmentId")))
+		r.PathValue("enrollmentId"))
 	if err != nil {
 		problem(w, r, err)
 		return

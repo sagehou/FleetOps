@@ -71,10 +71,10 @@ func prepareDataDir(dataDir string) error {
 	switch {
 	case err == nil:
 		if !info.IsDir() {
-			return fmt.Errorf("Agent data directory %s is not a directory", dataDir)
+			return fmt.Errorf("agent data directory %s is not a directory", dataDir)
 		}
 		if info.Mode().Perm()&0o077 != 0 {
-			return fmt.Errorf("Agent data directory %s is accessible by group or others; expected 0700", dataDir)
+			return fmt.Errorf("agent data directory %s is accessible by group or others; expected 0700", dataDir)
 		}
 		return nil
 	case !errors.Is(err, os.ErrNotExist):

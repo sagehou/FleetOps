@@ -65,7 +65,7 @@ func (s FileStore) Load() (KeyPair, error) {
 	if err != nil {
 		return KeyPair{}, fmt.Errorf("inspect agent identity key: %w", err)
 	}
-	if info.Mode().IsRegular() == false {
+	if !info.Mode().IsRegular() {
 		return KeyPair{}, fmt.Errorf("agent identity key %s is not a regular file", path)
 	}
 	if info.Mode().Perm()&0o077 != 0 {

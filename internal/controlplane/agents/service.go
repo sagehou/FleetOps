@@ -262,7 +262,7 @@ func (s *Service) CreateEnrollment(ctx context.Context, actor app.Actor, input a
 		return app.IdempotentResult[app.EnrollmentIssued]{}, fmt.Errorf("generate enrollment id: %w", err)
 	}
 	now := s.now()
-	enrollment, err := domain.NewEnrollment(enrollmentID, node.ID, now.Add(time.Duration(ttl/time.Second)*time.Second), domain.Principal{
+	enrollment, err := domain.NewEnrollment(enrollmentID, node.ID, now.Add(ttl), domain.Principal{
 		Kind:        contract.PrincipalKindUser,
 		ID:          actor.Principal.ID,
 		DisplayName: actor.Principal.DisplayName,
@@ -479,7 +479,7 @@ func (s *Service) ListCapabilities(ctx context.Context, actor app.Actor, id doma
 	// permission reduction is reflected on the next read instead of waiting for another
 	// enrollment. If the owner cannot be read, the safe answer is the empty set.
 	if agent.OwningUserID != "" {
-		if authorization, authErr := s.store.Auth().GetAuthorization(ctx, string(agent.OwningUserID)); authErr == nil {
+		if authorization, authErr := s.store.Auth().GetAuthorization(ctx, agent.OwningUserID); authErr == nil {
 			if len(agent.EffectiveScope) == 0 {
 				view.EffectiveScope = append([]domain.ResourceScope(nil), authorization.Scopes...)
 			} else {

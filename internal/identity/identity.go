@@ -87,7 +87,7 @@ func (MLDSA65Provider) FromSeed(seed []byte) (KeyPair, error) {
 	}
 	private, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
 	if err != nil {
-		return KeyPair{}, fmt.Errorf("%w: %v", ErrInvalidPrivateKey, err)
+		return KeyPair{}, fmt.Errorf("%w: %w", ErrInvalidPrivateKey, err)
 	}
 	return keyPairFromPrivate(private)
 }
@@ -96,7 +96,7 @@ func (MLDSA65Provider) FromSeed(seed []byte) (KeyPair, error) {
 func (MLDSA65Provider) ParsePublicKey(encoding []byte) ([]byte, error) {
 	public, err := mldsa.NewPublicKey(mldsa.MLDSA65(), encoding)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidPublicKey, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPublicKey, err)
 	}
 	return public.Bytes(), nil
 }
@@ -166,7 +166,7 @@ func ParsePublicKeyBase64(algorithm contract.AgentKeyAlgorithm, value string) ([
 	}
 	encoding, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: public key is not base64url: %v", ErrInvalidPublicKey, err)
+		return nil, "", fmt.Errorf("%w: public key is not base64url: %w", ErrInvalidPublicKey, err)
 	}
 	public, err := (MLDSA65Provider{}).ParsePublicKey(encoding)
 	if err != nil {
@@ -187,7 +187,7 @@ func Verify(publicKey, message, signature []byte) error {
 	}
 	parsed, err := mldsa.NewPublicKey(mldsa.MLDSA65(), public)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidPublicKey, err)
+		return fmt.Errorf("%w: %w", ErrInvalidPublicKey, err)
 	}
 	if err := mldsa.Verify(parsed, message, signature, &mldsa.Options{Context: signingContext}); err != nil {
 		return fmt.Errorf("verify ML-DSA-65 signature: %w", err)
