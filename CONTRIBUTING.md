@@ -20,6 +20,8 @@ Every pull request must pass the `CI` workflow. The single check to require in b
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage, production build |
 | `cross-build` | Linux `amd64` and `arm64` builds, ELF architecture verification, native `amd64` execution, emulated `arm64` execution under QEMU |
 | `security` | gitleaks over the working tree and full git history, `govulncheck`, `npm audit --audit-level=high`, `go mod verify` |
+| `contracts` | OpenAPI lint, reproducible bundle, generated-artefact drift, Go and TypeScript contract tests |
+| `i18n` | locale catalog validation (parity, placeholders, plurals, unused keys, inline text) and i18n tests |
 | `workflow-lint` | actionlint over all workflows |
 | `ci-required` | Aggregate gate; fails if any above is not `success` |
 

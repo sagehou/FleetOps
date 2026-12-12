@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
 func TestRunVersionPrintsBuildJSON(t *testing.T) {
@@ -61,6 +64,44 @@ func TestRunRejectsUnknownFlag(t *testing.T) {
 	var out bytes.Buffer
 	if err := run([]string{"-nope"}, &out); err == nil {
 		t.Fatal("expected an error for an unknown flag")
+	}
+}
+
+func TestRunVersionHumanFollowsEnvironmentLocale(t *testing.T) {
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	t.Setenv("LC_ALL", "")
+
+	var out bytes.Buffer
+	if err := run([]string{"-version", "-version-format", "human"}, &out); err != nil {
+		t.Fatalf("run(-version -version-format human): %v", err)
+	}
+	if !strings.Contains(out.String(), "FleetOps 构建信息") {
+		t.Errorf("human version output = %q, want the zh-CN header from LANG", out.String())
+	}
+}
+
+func TestRunVersionJSONIsLanguageNeutral(t *testing.T) {
+	t.Setenv("LANG", "zh_CN.UTF-8")
+
+	var out bytes.Buffer
+	if err := run([]string{"-version", "-lang", "zh-CN"}, &out); err != nil {
+		t.Fatalf("run(-version -lang zh-CN): %v", err)
+	}
+	if strings.Contains(out.String(), "构建") {
+		t.Errorf("JSON output = %q, want it to stay language-neutral", out.String())
+	}
+	if !strings.Contains(out.String(), `"version"`) {
+		t.Errorf("JSON output = %q, want the stable field names", out.String())
+	}
+}
+
+func TestRunVersionHumanRejectsUnsupportedLanguage(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	err := run([]string{"-version", "-version-format", "human", "-lang", "de-DE"}, &out)
+	if !errors.Is(err, i18n.ErrUnsupportedLocale) {
+		t.Fatalf("error = %v, want it to wrap i18n.ErrUnsupportedLocale", err)
 	}
 }
 

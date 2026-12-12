@@ -25,6 +25,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/agent"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/logging"
 )
 
@@ -58,6 +59,8 @@ func run(args []string, stdout io.Writer) error {
 	fs.SetOutput(stdout)
 	showVersion := fs.Bool("version", false, "print build information as JSON and exit")
 	logFormat := fs.String("log-format", logging.FormatJSON, "structured log format: json or text")
+	lang := fs.String("lang", "auto", "language for human-readable output: auto, en-US or zh-CN")
+	versionFormat := fs.String("version-format", i18n.FormatJSON, "version report format: json or human")
 	dataDir := fs.String("data-dir", defaultDataDir, "directory holding the Agent's local SQLite state")
 	check := fs.Bool("check", false, "open local state, print a health report as JSON and exit")
 
@@ -67,11 +70,23 @@ func run(args []string, stdout io.Writer) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
 	}
+	if err := i18n.ValidateVersionFormat(*versionFormat); err != nil {
+		return err
+	}
+	// Resolve once, before either output path: a mistyped `--lang` must fail even when the caller
+	// asked for the machine-readable report, so the typo is never silently ignored.
+	locale, err := i18n.ResolveLocale(*lang, os.Getenv, nil)
+	if err != nil {
+		return err
+	}
 
 	if *showVersion {
-		// Machine-readable output stays byte-stable regardless of log format so
-		// scripts and release tooling can parse it.
-		if err := json.NewEncoder(stdout).Encode(buildinfo.Current()); err != nil {
+		if *versionFormat == i18n.FormatHuman {
+			return i18n.WriteHumanVersion(stdout, locale)
+		}
+		// Machine-readable output stays byte-stable in every language: no locale reaches it, so
+		// deploy scripts and release tooling can keep parsing the same field names.
+		if err := i18n.WriteJSON(stdout, buildinfo.Current()); err != nil {
 			return fmt.Errorf("write build information: %w", err)
 		}
 		return nil
