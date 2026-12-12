@@ -506,12 +506,21 @@ func TestOutboxEvictsLowerPriorityToMakeRoom(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NextReady: %v", err)
 	}
+	// The task result was admitted, so exactly one ordinary batch had to give way: the
+	// budget holds two 1 KiB items and the buffer must stay inside it.
 	if len(ready) != 2 {
 		t.Fatalf("buffered deliveries = %d, want 2", len(ready))
 	}
 	// The task result is delivered first because it is the most important class.
 	if ready[0].ItemID != "task-important" {
 		t.Errorf("first delivery = %q, want the task result", ready[0].ItemID)
+	}
+	stats, err := outbox.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.Bytes > 2048 {
+		t.Errorf("buffer holds %d bytes, over the 2048 budget", stats.Bytes)
 	}
 }
 

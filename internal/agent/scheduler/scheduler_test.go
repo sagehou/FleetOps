@@ -168,7 +168,7 @@ func TestLoopsRunOnIndependentCadences(t *testing.T) {
 	// Advance ten minutes: the heartbeat must have run about five times and the
 	// collection exactly once. A shared ticker would force the collection cadence on
 	// the heartbeat or delay it behind a slow collection.
-	advance(t, clock, 2, 10*time.Minute)
+	runFor(t, clock, 10*time.Minute, time.Minute)
 	waitFor(t, func() bool {
 		return heartbeat.count() >= 5 && collection.count() >= 1
 	})
@@ -206,7 +206,7 @@ func TestCadenceChangeTakesEffectWithoutRestart(t *testing.T) {
 	t.Cleanup(func() { _ = runner.Stop() })
 
 	// At an hourly cadence nothing runs within a minute.
-	advance(t, clock, 1, time.Minute)
+	runFor(t, clock, time.Minute, 30*time.Second)
 	if got := heartbeat.count(); got != 0 {
 		t.Fatalf("heartbeat runs before its cadence = %d, want 0", got)
 	}
@@ -219,7 +219,7 @@ func TestCadenceChangeTakesEffectWithoutRestart(t *testing.T) {
 	cfg.set(revision)
 	runner.NotifyConfigChanged()
 
-	advance(t, clock, 1, 30*time.Second)
+	runFor(t, clock, 30*time.Second, 30*time.Second)
 	waitFor(t, func() bool { return heartbeat.count() >= 1 })
 }
 
@@ -270,7 +270,7 @@ func TestFailingLoopBacksOffWithoutBlockingOthers(t *testing.T) {
 	// A failing upload must not stop the heartbeat: that is the whole reason the loops
 	// are independent.
 	before := healthy.count()
-	advance(t, clock, 1, 20*time.Second)
+	runFor(t, clock, 60*time.Second, time.Second)
 	waitFor(t, func() bool { return healthy.count() > before })
 
 	failedMu.Lock()
@@ -310,10 +310,12 @@ func TestRunIsBoundedByTimeout(t *testing.T) {
 		return ctx.Err()
 	}
 
+	// The per-run deadline is a real context timer, not the fake clock, so it is kept
+	// short: the property under test is that the deadline cancels a hung job at all.
 	runner := newRunner(t, cfg, clock, []scheduler.Spec{{
 		Name:    config.LoopHeartbeat,
 		Job:     job,
-		Timeout: 5 * time.Second,
+		Timeout: 50 * time.Millisecond,
 	}})
 
 	if err := runner.Start(context.Background()); err != nil {
@@ -417,7 +419,7 @@ func TestLoopWithoutCadenceParks(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	advance(t, clock, 1, time.Hour)
+	runFor(t, clock, time.Minute, 10*time.Second)
 	if got := job.count(); got != 0 {
 		t.Errorf("parked loop ran %d times, want 0", got)
 	}
@@ -456,7 +458,7 @@ func TestHealthReportsPerLoopAccounting(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = runner.Stop() })
 
-	advance(t, clock, 2, 10*time.Second)
+	runFor(t, clock, 20*time.Second, 10*time.Second)
 	// Both loops must have recorded a run before the snapshot is taken: the upload loop
 	// fails, and a snapshot taken between the two runs would read as "never ran".
 	waitFor(t, func() bool {
@@ -553,15 +555,32 @@ func waitFor(t *testing.T, condition func() bool) {
 	t.Fatalf("condition was not satisfied within %s", waitBudget)
 }
 
-// advance moves the fake clock forward once the expected number of waits is parked.
+// advance moves the fake clock forward by one step once the expected waits are parked.
 //
-// A loop registers its next wait only after its previous run returns, and a
-// configuration change drops the parked wait and re-registers it. Advancing before the
-// registration would miss the tick entirely, so the wait is observed first: that is what
-// makes the sequence deterministic instead of timing-dependent.
+// A loop registers its next wait only after its previous run returns, and a configuration
+// change drops the parked wait and re-registers it. Advancing before the registration
+// would miss the tick entirely, so the wait is observed first: that is what makes the
+// sequence deterministic instead of timing-dependent.
 func advance(t *testing.T, clock *adapters.FakeClock, waiters int, d time.Duration) {
 	t.Helper()
 
 	waitFor(t, func() bool { return clock.Waiters() >= waiters })
 	clock.Advance(d)
+}
+
+// runFor advances the clock over a span in fixed steps.
+//
+// A single jump fires each registered wait at most once, because a loop re-registers its
+// next wait only after the previous run returns. Repeating the clock across a span is what
+// lets a loop with a short cadence run several times inside that span, which is how a
+// cadence assertion becomes meaningful.
+func runFor(t *testing.T, clock *adapters.FakeClock, total, step time.Duration) {
+	t.Helper()
+
+	if total%step != 0 {
+		t.Fatalf("span %s is not a multiple of step %s", total, step)
+	}
+	for elapsed := time.Duration(0); elapsed < total; elapsed += step {
+		advance(t, clock, 1, step)
+	}
 }

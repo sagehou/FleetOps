@@ -216,10 +216,12 @@ INSERT INTO agent_outbox (
 
 // evictionPlan returns the ids that must be removed so the incoming item fits.
 //
-// It evicts oldest-first within the least important class that can still make
-// room, and it refuses to evict anything more important than the incoming item.
-// That keeps a burst of ordinary metric batches from silently destroying a task
-// result, which is the failure mode a "delete oldest row" policy would produce.
+// Only strictly less important items may be evicted: a lower number means more
+// important, so candidates satisfy priority > incomingPriority. Equal priority is never
+// evicted, because discarding another task result to store a task result silently loses
+// the outcome of an operation that was already accepted. If the needed room cannot be
+// freed from less important classes, the insert fails with ErrBufferFull and the caller
+// decides what to do; the buffer never quietly drops data it promised to keep.
 func (o *Outbox) evictionPlan(ctx context.Context, tx *sql.Tx, incomingPriority int, incomingBytes int64) ([]int64, error) {
 	totalBytes, err := sumInt(ctx, tx, "SELECT COALESCE(SUM(payload_bytes), 0) FROM agent_outbox")
 	if err != nil {
@@ -236,10 +238,12 @@ func (o *Outbox) evictionPlan(ctx context.Context, tx *sql.Tx, incomingPriority 
 		return nil, nil
 	}
 
+	// Least important first, then oldest first within a class, so a burst of ordinary
+	// batches is consumed before anything that matters.
 	rows, err := tx.QueryContext(ctx, `
-SELECT id, payload_bytes, priority
+SELECT id, payload_bytes
   FROM agent_outbox
- WHERE priority >= ?
+ WHERE priority > ?
  ORDER BY priority DESC, created_at ASC, id ASC`,
 		incomingPriority)
 	if err != nil {
@@ -251,16 +255,11 @@ SELECT id, payload_bytes, priority
 	var freedBytes, freedItems int64
 	for rows.Next() {
 		var (
-			id     int64
-			bytes  int64
-			evictP int
+			id    int64
+			bytes int64
 		)
-		if err := rows.Scan(&id, &bytes, &evictP); err != nil {
+		if err := rows.Scan(&id, &bytes); err != nil {
 			return nil, fmt.Errorf("scan eviction candidate: %w", err)
-		}
-		if evictP > incomingPriority {
-			return nil, fmt.Errorf("%w: %d bytes of higher-priority data would have to be evicted",
-				ErrBufferFull, needBytes-freedBytes)
 		}
 		victims = append(victims, id)
 		freedBytes += bytes
@@ -271,6 +270,13 @@ SELECT id, payload_bytes, priority
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate eviction candidates: %w", err)
+	}
+
+	// Not enough room could be freed from less important classes. Report the shortfall
+	// instead of evicting something the buffer promised to preserve.
+	if freedBytes < needBytes || freedItems < needItems {
+		return nil, fmt.Errorf("%w: %d more bytes and %d more items are needed",
+			ErrBufferFull, needBytes-freedBytes, needItems-freedItems)
 	}
 	return victims, nil
 }

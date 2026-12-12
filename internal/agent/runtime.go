@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
@@ -58,6 +59,9 @@ type Runtime struct {
 	host    adapters.Host
 	timeout time.Duration
 	now     func() time.Time
+
+	shutdownOnce sync.Once
+	shutdownErr  error
 }
 
 // New prepares a runtime without starting any loop.
@@ -171,14 +175,21 @@ func (r *Runtime) Run(ctx context.Context) error {
 
 // Shutdown stops the loops, flushes the buffer and closes local state.
 //
-// The flush is bounded by ctx. A shutdown that cannot finish in time reports the
-// error instead of blocking a systemd stop indefinitely; buffered rows are durable,
-// so the next start resumes from them.
+// The flush is bounded by ctx. A shutdown that cannot finish in time reports the error
+// instead of blocking a systemd stop indefinitely; buffered rows are durable, so the next
+// start resumes from them.
+//
+// Shutdown is safe to call twice. A second call must not report a closed-database error:
+// systemd and a signal handler can both reach it, and a spurious failure would be recorded
+// as a crash that never happened. Only the first call performs the work.
 func (r *Runtime) Shutdown(ctx context.Context) error {
-	stopErr := r.runner.Stop()
-	flushErr := r.flush(ctx)
-	closeErr := r.db.Close()
-	return errors.Join(stopErr, flushErr, closeErr)
+	r.shutdownOnce.Do(func() {
+		stopErr := r.runner.Stop()
+		flushErr := r.flush(ctx)
+		closeErr := r.db.Close()
+		r.shutdownErr = errors.Join(stopErr, flushErr, closeErr)
+	})
+	return r.shutdownErr
 }
 
 // flush makes durable state consistent before exit.
