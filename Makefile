@@ -101,7 +101,9 @@ PERSISTENCE_TEST_PACKAGES := ./internal/storage/... ./internal/persistence/...
 .PHONY: persistence-test
 persistence-test: ## Run persistence, migration and backup tests with the race detector
 	mkdir -p $(PERSISTENCE_DIR)
-	$(GO) test -race -count=1 -covermode=atomic \
+	# -v is required, not cosmetic: the CI step after this one asserts that every named
+	# acceptance test actually ran, and go test only prints per-test results in verbose mode.
+	$(GO) test -race -count=1 -v -covermode=atomic \
 		-coverprofile=$(PERSISTENCE_DIR)/coverage.out \
 		-coverpkg=./internal/storage/...,./internal/persistence/... \
 		$(PERSISTENCE_TEST_PACKAGES) 2>&1 | tee $(PERSISTENCE_DIR)/test.log
@@ -109,7 +111,7 @@ persistence-test: ## Run persistence, migration and backup tests with the race d
 .PHONY: persistence-test-repeat
 persistence-test-repeat: ## Re-run the concurrency-sensitive tests to catch flakiness
 	mkdir -p $(PERSISTENCE_DIR)
-	$(GO) test -race -count=5 -timeout 15m \
+	$(GO) test -race -v -count=5 -timeout 15m \
 		-run 'TestBusy|TestConcurrent|TestMigrationConcurrency|TestRestart|TestCheckpoint|TestBackup|TestRestore|TestDiskFull' \
 		$(PERSISTENCE_TEST_PACKAGES) 2>&1 | tee $(PERSISTENCE_DIR)/repeat.log
 

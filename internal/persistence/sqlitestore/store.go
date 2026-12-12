@@ -128,13 +128,24 @@ func (s *Store) Repositories() persistence.Repositories {
 	return &repos{store: s}
 }
 
-func (s *Store) Users() persistence.UserRepository       { return &userRepo{r: &repos{store: s}} }
+// Users returns the account directory repository.
+func (s *Store) Users() persistence.UserRepository { return &userRepo{r: &repos{store: s}} }
+
+// Profiles returns the profile preference repository.
 func (s *Store) Profiles() persistence.ProfileRepository { return &profileRepo{r: &repos{store: s}} }
+
+// NodeGroups returns the node group repository.
 func (s *Store) NodeGroups() persistence.NodeGroupRepository {
 	return &nodeGroupRepo{r: &repos{store: s}}
 }
-func (s *Store) Nodes() persistence.NodeRepository   { return &nodeRepo{r: &repos{store: s}} }
+
+// Nodes returns the node repository.
+func (s *Store) Nodes() persistence.NodeRepository { return &nodeRepo{r: &repos{store: s}} }
+
+// Agents returns the Agent identity repository.
 func (s *Store) Agents() persistence.AgentRepository { return &agentRepo{r: &repos{store: s}} }
+
+// Enrollments returns the enrollment repository.
 func (s *Store) Enrollments() persistence.EnrollmentRepository {
 	return &enrollmentRepo{r: &repos{store: s}}
 }
