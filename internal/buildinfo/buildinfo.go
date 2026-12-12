@@ -11,7 +11,7 @@ import (
 )
 
 // Variable names in this file are part of the linker contract; see the
-// Makefile and .github/workflows/build.yml.
+// Makefile and .github/workflows/ci.yml.
 var (
 	// Version is the release version, for example v0.1.0 or "dev".
 	Version = "dev"

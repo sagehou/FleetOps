@@ -185,12 +185,14 @@ jobs:
               echo '### Web coverage'
               echo '| metric | percent |'
               echo '| --- | --- |'
-              node -e '
-                const total = require("./coverage/coverage-summary.json").total;
-                for (const key of ["statements", "branches", "functions", "lines"]) {
-                  console.log(`| ${key} | ${total[key].pct}% |`);
-                }
-              '
+              # Quoted heredoc: the script is JavaScript, not shell, so nothing
+              # inside it may be expanded by the shell.
+              node <<'JS'
+          const total = require('./coverage/coverage-summary.json').total;
+          for (const key of ['statements', 'branches', 'functions', 'lines']) {
+            console.log(`| ${key} | ${total[key].pct}% |`);
+          }
+          JS
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 

@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/logging"
 )
 
 const serviceName = "fleetops-controlplane"
@@ -35,7 +36,7 @@ func run(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet(serviceName, flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	showVersion := fs.Bool("version", false, "print build information as JSON and exit")
-	logFormat := fs.String("log-format", "json", "structured log format: json or text")
+	logFormat := fs.String("log-format", logging.FormatJSON, "structured log format: json or text")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -54,7 +55,7 @@ func run(args []string, stdout io.Writer) error {
 		return nil
 	}
 
-	handler, err := newLogHandler(*logFormat, stdout)
+	handler, err := logging.NewHandler(*logFormat, stdout)
 	if err != nil {
 		return err
 	}
@@ -71,15 +72,4 @@ func run(args []string, stdout io.Writer) error {
 	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
 
 	return nil
-}
-
-func newLogHandler(format string, w io.Writer) (slog.Handler, error) {
-	switch format {
-	case "json":
-		return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}), nil
-	case "text":
-		return slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}), nil
-	default:
-		return nil, fmt.Errorf("unsupported log format %q: want json or text", format)
-	}
 }
