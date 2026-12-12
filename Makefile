@@ -126,14 +126,6 @@ persistence-coverage: ## Report persistence package coverage from the last run
 .PHONY: persistence-verify
 persistence-verify: persistence-test persistence-coverage ## Run the persistence gate
 
-.PHONY: go-mcp-conformance
-go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
-	# Named separately so the PR for #14 can link a step that states exactly what it proves.
-	# It runs the same tests `go-test` already covers; this only makes the evidence legible.
-	# The whole package, not a `-run` filter: a renamed test must not silently drop out of
-	# the evidence, and this suite is small enough that verbosity costs nothing.
-	$(GO) test -race -count=1 -v ./internal/mcp/
-
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)
 	mkdir -p $(GOBIN_DIR)
