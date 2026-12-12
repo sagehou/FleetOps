@@ -34,7 +34,7 @@ const REASONS = [
 export function NodeRevokeDialog({ agent, onClose, onRevoked }: NodeRevokeDialogProps) {
   const t = useTranslation()
   const client = useApiClient()
-  const [reason, setReason] = useState(REASONS[0].code)
+  const [reason, setReason] = useState<string>(REASONS[0].code)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | undefined>(undefined)

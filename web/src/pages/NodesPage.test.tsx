@@ -40,7 +40,11 @@ describe('NodesPage', () => {
   })
 
   it('sends search, status and group filters to the API and clears them', async () => {
-    const list = vi.fn(() => nodeList())
+    let lastPath = ''
+    const list = vi.fn((call: ApiMockCall) => {
+      lastPath = call.path
+      return nodeList()
+    })
     const client = createMockApiClient({
       ...baseRoutes(),
       GET: {
@@ -54,22 +58,22 @@ describe('NodesPage', () => {
     fireEvent.change(screen.getByLabelText('Search'), { target: { value: ' edge ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => {
-      expect(list.mock.calls.at(-1)?.[0].path).toContain('q=edge')
+      expect(lastPath).toContain('q=edge')
     })
 
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'degraded' } })
     await waitFor(() => {
-      expect(list.mock.calls.at(-1)?.[0].path).toContain('status=degraded')
+      expect(lastPath).toContain('status=degraded')
     })
 
     fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'group-1' } })
     await waitFor(() => {
-      expect(list.mock.calls.at(-1)?.[0].path).toContain('node_group_id=group-1')
+      expect(lastPath).toContain('node_group_id=group-1')
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(() => {
-      expect(list.mock.calls.at(-1)?.[0].path).toBe('/nodes?limit=200')
+      expect(lastPath).toBe('/nodes?limit=200')
     })
   })
 

@@ -6,7 +6,11 @@
  * React, so the node panel, the fleet page and their tests share the same precedence facts.
  */
 
-import type { CollectionPolicy, EffectiveCollectionPolicy } from '../../api/schema.gen.js'
+import type {
+  CollectionPolicy,
+  CollectionPolicyScope,
+  EffectiveCollectionPolicy,
+} from '../../api/schema.gen.js'
 import type { AppMessageKey } from '../../i18n'
 
 /** The policy defined at one node scope. */
