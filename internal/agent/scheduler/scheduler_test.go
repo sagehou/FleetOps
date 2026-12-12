@@ -287,7 +287,9 @@ func TestRunIsBoundedByTimeout(t *testing.T) {
 		})
 		start(t, runner)
 
-		synctest.Sleep(10 * time.Second)
+		// The run starts at the 10s tick and its deadline expires 5s later, so the test
+		// has to cross 15s. Sleeping only to the tick would assert before the deadline.
+		synctest.Sleep(15 * time.Second)
 
 		mu.Lock()
 		defer mu.Unlock()
@@ -380,6 +382,7 @@ func TestHealthReportsPerLoopAccounting(t *testing.T) {
 		cfg := newStubConfig()
 		revision := cfg.Active()
 		revision.HeartbeatInterval = 10 * time.Second
+		revision.UploadInterval = 10 * time.Second
 		cfg.set(revision)
 
 		ok := &counter{}
