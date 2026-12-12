@@ -16,10 +16,19 @@ Delivered:
   at-least-once delivery loop, immediate critical events and the Agent HTTP client for the
   frozen routes.
 - `internal/controlplane/telemetry` — application-service ingestion for heartbeats, metric
-  batches, events and inventory, plus the missing-heartbeat sweep.
+  batches, events and inventory, plus the missing-heartbeat sweep and the `Sweeper` that runs
+  it on a fixed cadence.
 - `internal/persistence/sqlitestore/telemetry.go` and migration `0003` — the Control Plane
   repository and its liveness tables.
 - `HeartbeatService` in `internal/app` — the application surface adapters call.
+
+Both binaries enable what exists. `fleetops-agent` always builds the procfs collector and
+passes it as the runtime host, so metric and inventory collection have a real source; an
+authenticated transport is still required before the telemetry manager starts, so the Agent
+logs `telemetry disabled` until #9/#30 inject one. `fleetops-controlplane` opens its SQLite
+store, migrates it, constructs the telemetry service and runs `Sweeper` at
+`--liveness-interval` (default one minute); `Sweeper` owns exactly one goroutine and the
+process stops it before closing the store.
 
 Deliberately **not** delivered:
 
@@ -61,6 +70,11 @@ applies it to the accepted revision through an in-memory hint (clamped to the co
 clears the hint. The hint is not persisted: it is a scheduling instruction, not a policy
 revision.
 
+The accepted revision's jitter fraction applies to both loop cadences and telemetry delivery
+backoff. Without it, a fleet that lost the Control Plane together would retry together; the
+exponential backoff is therefore spread by ±10% by default and capped at the revision's
+`MaxJitterFraction` (50%).
+
 ## Idempotency
 
 Delivery is at-least-once, so every write path is keyed:
@@ -77,6 +91,12 @@ A metric or event batch is one transaction. An acknowledgement is returned only 
 commit, which is what makes it the Agent's licence to delete its local copy. The Agent never
 deletes a row on submission: `Outbox.DeleteAcknowledged` records the acknowledgement and
 removes the row in one transaction.
+
+A report the Control Plane rejects permanently (a 4xx other than 408/425/429, or a 413) is
+**not** acknowledged and **not** deleted. `Outbox.MarkRejected` marks the row rejected: it
+leaves the ready queue, stays inside the bounded buffer as evidence, is counted by
+`OutboxStats.Rejected` and is removed only by the retention window. Recording it as an
+acknowledgement would claim a server confirmation that never happened.
 
 An inventory snapshot is stored as history even when it arrives after a newer one. Current
 resource values are protected by a per-resource observation-time comparison, so a late
@@ -102,11 +122,14 @@ online --15m of silence--> unstable --30m of silence--> offline
 - The thresholds are configurable through `domain.ConnectivityPolicy` and validated so
   `offline` is strictly longer than `unstable`.
 - Entering `offline` records one `node.unreachable` event. Returning from `offline` records
-  one `node.recovered` event; entering or leaving `unstable` does not, because there is no
-  contract event type for an intermediate warning state.
-- The transition is a compare-and-set on the stored state, and the event is written in the
-  same transaction. Two overlapping sweeps therefore produce at most one event per real
-  transition, and a repeated sweep is a no-op.
+  one `node.recovered` event; leaving `unstable` is not a recovery and records nothing,
+  because there is no contract event type for an intermediate warning state. The heartbeat
+  path and the sweep share `domain.RecordsRecovery`, so they cannot disagree.
+- The transition is a compare-and-set on the stored state **and** the heartbeat instant it
+  was computed from, and the event is written in the same transaction. Two overlapping
+  sweeps therefore produce at most one event per real transition, a repeated sweep is a
+  no-op, and a heartbeat that arrives after the sweep read the evidence wins: the stale
+  transition matches zero rows instead of marking a reporting node unstable.
 - A node whose Agent has never reported is skipped: there is no baseline to classify.
 
 ## Authorization
@@ -145,6 +168,18 @@ method existed for it. It is additive and does not redefine any enum or DTO; the
 the generated `HeartbeatRequest`/`HeartbeatResponse` to the domain types added here. The
 internal connectivity states are intentionally not wire enums.
 
+The acknowledgement's `config_revision` describes revision state the Control Plane holds. No
+Agent configuration revision is stored yet (policy distribution is #11), so the service
+returns `0` instead of echoing the Agent's claimed `config_revision`; echoing it would turn a
+client input into a server-held fact.
+
+`PlatformInfo.virtualization` is an additive contract field (optional, unbounded value set).
+The Agent fills it from the procfs hypervisor detection: the CPU `hypervisor` flag plus the
+DMI product name, for example `kvm`. A host without a hypervisor reports the literal `none`.
+The Control Plane stores it in `nodes.platform_virtualization` (migration `0004`) and the node
+hydrator returns it as `domain.PlatformInfo.Virtualization`, so inventory, persistence and
+the node API expose the same reported value.
+
 ## Evidence
 
 The `telemetry` job in `.github/workflows/ci.yml` runs, with the race detector:
@@ -153,6 +188,9 @@ The `telemetry` job in `.github/workflows/ci.yml` runs, with the race detector:
 |---|---|
 | Heartbeat and metrics persist after registration | `TestHeartbeatPersistsAndDeduplicates`, `TestMetricBatchReplayIsAcknowledgedWithoutDoubleCounting` |
 | Repeated reports do not create duplicate events or batches | `TestRecordHeartbeatIsIdempotent`, `TestMetricBatchDeduplicatesBatchAndSampleIDs`, `TestEventReportDeduplicatesEventIDs` |
-| Offline, recovery, delayed, out-of-order and backfill paths | `TestConnectivitySweepTransitionsOnceAndEmitsRecovery`, `TestInventoryDeduplicatesAndRespectsCollectionOrder`, `TestOfflineBufferRetentionBoundary`, `TestRetryReusesTheSameBatchID` |
-| Defaults, jitter and payload limits are automatically verifiable | `TestHeartbeatHintIsAuthoritativeAndClamped`, `TestOversizedPayloadIsDroppedBeforeSending`, `TestProcCollectorSamplesMetrics`, `TestTelemetryHeartbeatUsesTheStoredIdentityAndHint` |
-| Network faults are handled without losing data | `TestHTTPClientClassifiesFailures`, `TestCriticalEventIsDeliveredImmediately`, `TestCollectBatchesAndDeletesAfterAcknowledgement` |
+| Offline, recovery, delayed, out-of-order and backfill paths | `TestConnectivitySweepTransitionsOnceAndEmitsRecovery`, `TestConnectivityTransitionRefusesStaleHeartbeatEvidence`, `TestHeartbeatFromUnstableDoesNotRecordRecovery`, `TestHeartbeatFromUnstableEmitsNoRecovery`, `TestInventoryDeduplicatesAndRespectsCollectionOrder`, `TestOfflineBufferRetentionBoundary`, `TestRetryReusesTheSameBatchID` |
+| Defaults, jitter and payload limits are automatically verifiable | `TestHeartbeatHintIsAuthoritativeAndClamped`, `TestOversizedPayloadIsDroppedBeforeSending`, `TestProcCollectorSamplesMetrics`, `TestTelemetryHeartbeatUsesTheStoredIdentityAndHint`, `TestRetryDelayUsesTheRevisionJitter` |
+| Virtualization is collected, reported, stored and read back | `TestProcCollectorReadsPlatformIdentity`, `TestProcCollectorReportsNoHypervisorAsNone`, `TestInventoryCarriesTheDetectedVirtualization`, `TestInventoryDeduplicatesAndRespectsCollectionOrder`, `TestInventoryVirtualizationPersistsAndReadsBack` |
+| Network faults are handled without losing data | `TestHTTPClientClassifiesFailures`, `TestHTTPClientNetworkFailureKeepsTheBatchAndRetries`, `TestCriticalEventIsDeliveredImmediately`, `TestCollectBatchesAndDeletesAfterAcknowledgement` |
+| A permanent rejection retains data instead of faking an acknowledgement | `TestPermanentRejectionIsRetainedWithoutAcknowledging` |
+| The liveness sweep has an owned, stoppable lifecycle | `TestSweeperRunsOnStartAndStopsCleanly`, `TestSweeperRejectsASecondStart`, `TestSweeperKeepsRunningAfterAFailedSweep` |

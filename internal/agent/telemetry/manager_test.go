@@ -2,7 +2,10 @@ package telemetry_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -144,6 +147,13 @@ func (f *fakeUploader) eventCalls() []generated.EventReport {
 	return append([]generated.EventReport(nil), f.eventReports...)
 }
 
+// inventoryCalls reports the inventory snapshots the transport accepted.
+func (f *fakeUploader) inventoryCalls() []generated.InventoryReport {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]generated.InventoryReport(nil), f.inventories...)
+}
+
 // agentFixture is one manager with a real Agent database and outbox.
 type agentFixture struct {
 	manager *agenttelemetry.Manager
@@ -154,8 +164,20 @@ type agentFixture struct {
 	up      *fakeUploader
 }
 
-// newAgentFixture builds the manager with a temporary local database.
+// newAgentFixture builds the manager with a temporary local database and a fake uploader.
 func newAgentFixture(t *testing.T, configure func(*agenttelemetry.Config)) *agentFixture {
+	t.Helper()
+	uploader := &fakeUploader{heartbeatAck: generated.HeartbeatResponse{
+		ServerTime:                instant(),
+		NextHeartbeatAfterSeconds: 120,
+	}}
+	fixture := newAgentFixtureWithUploader(t, uploader, configure)
+	fixture.up = uploader
+	return fixture
+}
+
+// newAgentFixtureWithUploader builds the manager with a caller-supplied transport.
+func newAgentFixtureWithUploader(t *testing.T, uploader agenttelemetry.Uploader, configure func(*agenttelemetry.Config)) *agentFixture {
 	t.Helper()
 	ctx := context.Background()
 	clock := &fakeNow{now: instant()}
@@ -190,10 +212,6 @@ func newAgentFixture(t *testing.T, configure func(*agenttelemetry.Config)) *agen
 		Virtualization: "kvm",
 		UptimeSeconds:  100,
 	}}
-	uploader := &fakeUploader{heartbeatAck: generated.HeartbeatResponse{
-		ServerTime:                instant(),
-		NextHeartbeatAfterSeconds: 120,
-	}}
 	managerConfig := agenttelemetry.Config{
 		AgentID:      domain.AgentIdentityID("93333333-3333-3333-3333-333333333333"),
 		NodeID:       domain.NodeID("94444444-4444-4444-4444-444444444444"),
@@ -218,7 +236,6 @@ func newAgentFixture(t *testing.T, configure func(*agenttelemetry.Config)) *agen
 		clock:   clock,
 		metrics: metrics,
 		osHost:  osHost,
-		up:      uploader,
 	}
 }
 
@@ -487,5 +504,273 @@ func TestInventoryIsQueuedDurably(t *testing.T) {
 		t.Fatalf("outbox stats after flush: %v", err)
 	} else if stats.Items != 0 {
 		t.Errorf("outbox items after acknowledgement = %d, want 0", stats.Items)
+	}
+}
+
+// TestPermanentRejectionIsRetainedWithoutAcknowledging proves a report the Control Plane
+// refuses is not deleted as if it had been accepted.
+func TestPermanentRejectionIsRetainedWithoutAcknowledging(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newAgentFixture(t, nil)
+	f.up.setMetricError(agenttelemetry.ErrPermanent)
+	if err := f.manager.Collect(ctx); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if err := f.manager.Upload(ctx); err != nil {
+		t.Fatalf("a permanent rejection must not fail the upload loop: %v", err)
+	}
+
+	tries := f.up.metricTries()
+	if len(tries) != 1 {
+		t.Fatalf("offered batches = %d, want 1", len(tries))
+	}
+	stats, err := f.outbox.Stats(ctx)
+	if err != nil {
+		t.Fatalf("outbox stats: %v", err)
+	}
+	if stats.Items != 1 || stats.Rejected != 1 {
+		t.Fatalf("outbox stats = %+v, want one retained rejected row", stats)
+	}
+	acknowledged, err := f.outbox.IsAcknowledged(ctx, state.KindMetricBatch, string(tries[0].BatchID))
+	if err != nil {
+		t.Fatalf("read acknowledgement: %v", err)
+	}
+	if acknowledged {
+		t.Fatal("a permanently rejected report was recorded as acknowledged")
+	}
+	ready, err := f.outbox.NextReady(ctx, f.clock.Now().Add(24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("read ready deliveries: %v", err)
+	}
+	if len(ready) != 0 {
+		t.Fatalf("rejected row is still offered for delivery: %+v", ready)
+	}
+
+	// A later loop must not retry the rejected report, and must not delete it.
+	if err := f.manager.Upload(ctx); err != nil {
+		t.Fatalf("second upload: %v", err)
+	}
+	if tries := f.up.metricTries(); len(tries) != 1 {
+		t.Fatalf("rejected report was retried: %d attempts", len(tries))
+	}
+	if stats, err = f.outbox.Stats(ctx); err != nil {
+		t.Fatalf("outbox stats after second upload: %v", err)
+	} else if stats.Items != 1 {
+		t.Fatalf("rejected row disappeared before retention: %+v", stats)
+	}
+
+	// Retention is the only path that removes a rejected row.
+	removed, err := f.outbox.EvictExpired(ctx, f.clock.Now().Add(7*24*time.Hour+time.Minute), 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("evict expired rejected row: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("evicted %d rows, want the rejected row after retention", removed)
+	}
+}
+
+// TestRetryDelayUsesTheRevisionJitter proves the accepted revision's jitter fraction is
+// applied to delivery backoff, not only to scheduler cadences.
+func TestRetryDelayUsesTheRevisionJitter(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newAgentFixture(t, func(config *agenttelemetry.Config) {
+		// The minimum draw gives the shortest permitted backoff: 5s - 10%.
+		config.Rand = func() float64 { return 0 }
+	})
+	f.up.setMetricError(agenttelemetry.ErrRetryable)
+	if err := f.manager.Collect(ctx); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if err := f.manager.Upload(ctx); !errors.Is(err, agenttelemetry.ErrRetryable) {
+		t.Fatalf("upload with a retryable failure returned %v", err)
+	}
+
+	// A fixed 5s backoff would still be waiting. The jittered delay is 4.5s, so after
+	// four seconds it is not ready and after five it is.
+	f.clock.Advance(4 * time.Second)
+	f.up.setMetricError(nil)
+	if err := f.manager.Upload(ctx); err != nil {
+		t.Fatalf("upload before the jittered deadline: %v", err)
+	}
+	if tries := f.up.metricTries(); len(tries) != 1 {
+		t.Fatalf("retry ran before the jittered deadline: %d attempts", len(tries))
+	}
+	f.clock.Advance(time.Second)
+	if err := f.manager.Upload(ctx); err != nil {
+		t.Fatalf("upload after the jittered deadline: %v", err)
+	}
+	if tries := f.up.metricTries(); len(tries) != 2 {
+		t.Fatalf("attempts after the jittered deadline = %d, want 2", len(tries))
+	}
+	stats, err := f.outbox.Stats(ctx)
+	if err != nil {
+		t.Fatalf("outbox stats: %v", err)
+	}
+	if stats.Items != 0 {
+		t.Fatalf("outbox items after a successful retry = %d, want 0", stats.Items)
+	}
+}
+
+// TestHTTPClientNetworkFailureKeepsTheBatchAndRetries proves a real transport failure (a
+// closed connection or a timeout) is treated as retryable, leaves the buffered batch in the
+// outbox, and a later attempt delivers it exactly once.
+func TestHTTPClientNetworkFailureKeepsTheBatchAndRetries(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		client      *http.Client
+		abortFirst  func(http.ResponseWriter)
+		description string
+	}{
+		{
+			name: "connection closed before the response",
+			abortFirst: func(writer http.ResponseWriter) {
+				hijacker, ok := writer.(http.Hijacker)
+				if !ok {
+					return
+				}
+				connection, _, err := hijacker.Hijack()
+				if err != nil {
+					return
+				}
+				_ = connection.Close()
+			},
+			description: "the server closes the TCP connection without a response",
+		},
+		{
+			name:   "response times out",
+			client: &http.Client{Timeout: 25 * time.Millisecond},
+			abortFirst: func(http.ResponseWriter) {
+				time.Sleep(200 * time.Millisecond)
+			},
+			description: "the client times out waiting for the server",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			var mu sync.Mutex
+			requests, accepted := 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				mu.Lock()
+				requests++
+				attempt := requests
+				mu.Unlock()
+				if attempt == 1 {
+					testCase.abortFirst(writer)
+					return
+				}
+				var batch generated.MetricBatch
+				if err := json.NewDecoder(request.Body).Decode(&batch); err != nil {
+					t.Errorf("decode retried batch: %v", err)
+					writer.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				accepted++
+				mu.Unlock()
+				writer.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(writer).Encode(generated.MetricBatchAck{
+					BatchID:         batch.BatchID,
+					Accepted:        true,
+					AcceptedSamples: int64(len(batch.Samples)),
+					ServerTime:      instant(),
+				})
+			}))
+			defer server.Close()
+
+			client, err := agenttelemetry.NewHTTPClient(agenttelemetry.HTTPConfig{
+				BaseURL:           server.URL,
+				Signer:            &testSigner{},
+				AllowInsecureHTTP: true,
+				Client:            testCase.client,
+			})
+			if err != nil {
+				t.Fatalf("build client: %v", err)
+			}
+			f := newAgentFixtureWithUploader(t, client, nil)
+			if err := f.manager.Collect(ctx); err != nil {
+				t.Fatalf("collect: %v", err)
+			}
+			if err := f.manager.Upload(ctx); !errors.Is(err, agenttelemetry.ErrRetryable) {
+				t.Fatalf("upload over %s returned %v, want ErrRetryable", testCase.description, err)
+			}
+			stats, err := f.outbox.Stats(ctx)
+			if err != nil {
+				t.Fatalf("outbox stats: %v", err)
+			}
+			if stats.Items != 1 {
+				t.Fatalf("outbox items after %s = %d, want the batch retained", testCase.description, stats.Items)
+			}
+
+			// Wait out the backoff and deliver against the now-working server.
+			f.clock.Advance(6 * time.Second)
+			if err := f.manager.Upload(ctx); err != nil {
+				t.Fatalf("retry after %s: %v", testCase.description, err)
+			}
+			stats, err = f.outbox.Stats(ctx)
+			if err != nil {
+				t.Fatalf("outbox stats after retry: %v", err)
+			}
+			if stats.Items != 0 {
+				t.Fatalf("outbox items after a successful retry = %d, want 0", stats.Items)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if accepted != 1 {
+				t.Fatalf("accepted batches = %d, want exactly one server-side copy", accepted)
+			}
+			if requests != 2 {
+				t.Fatalf("requests = %d, want the failed attempt and the retry", requests)
+			}
+		})
+	}
+}
+
+// TestInventoryCarriesTheDetectedVirtualization proves the collected hypervisor reaches the
+// inventory report instead of being dropped when PlatformInfo is assembled.
+func TestInventoryCarriesTheDetectedVirtualization(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "hypervisor detected", value: "kvm", want: "kvm"},
+		{name: "no hypervisor", value: "", want: "none"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			f := newAgentFixture(t, nil)
+			f.osHost.InfoValue.Virtualization = testCase.value
+			if err := f.manager.CollectInventory(ctx); err != nil {
+				t.Fatalf("collect inventory: %v", err)
+			}
+			if err := f.manager.FlushOutbox(ctx); err != nil {
+				t.Fatalf("flush inventory: %v", err)
+			}
+			reports := f.up.inventoryCalls()
+			if len(reports) != 1 {
+				t.Fatalf("inventory reports = %d, want 1", len(reports))
+			}
+			platform := reports[0].Platform
+			if platform == nil || platform.Virtualization == nil {
+				t.Fatalf("platform virtualization is missing from the report: %+v", platform)
+			}
+			if *platform.Virtualization != testCase.want {
+				t.Errorf("virtualization = %q, want %q", *platform.Virtualization, testCase.want)
+			}
+		})
 	}
 }

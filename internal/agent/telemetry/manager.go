@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -64,6 +65,9 @@ type Config struct {
 	OS adapters.OSHost
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
+	// Rand returns a value in [0,1) for retry jitter. A nil function uses the
+	// process-wide math/rand/v2 source; tests inject a fixed value.
+	Rand func() float64
 	// Logger receives operational warnings. A nil logger discards them.
 	Logger *slog.Logger
 
@@ -107,6 +111,9 @@ func NewManager(config Config) (*Manager, error) {
 	}
 	if config.Now == nil {
 		config.Now = time.Now
+	}
+	if config.Rand == nil {
+		config.Rand = rand.Float64
 	}
 	if config.Logger == nil {
 		config.Logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
@@ -200,12 +207,16 @@ func (m *Manager) FlushOutbox(ctx context.Context) error {
 				firstErr = deliveryErr
 			}
 		case errors.Is(deliveryErr, ErrPermanent), errors.Is(deliveryErr, ErrPayloadTooLarge):
-			// A permanently rejected report will never succeed. Dropping it is observable
-			// (the warning and the loop counters) and keeps it from blocking the queue.
+			// A permanently rejected report will never succeed. It is not deleted and no
+			// acknowledgement is recorded: the server never accepted it, so disappearing
+			// silently would lose the only evidence of the rejection. MarkRejected takes
+			// it out of the ready queue while it stays inside the bounded buffer; the
+			// count is visible as OutboxStats.Rejected and ages out with retention.
 			m.logger.Warn("telemetry report rejected permanently",
 				slog.String("kind", delivery.Kind),
+				slog.String("item_id", delivery.ItemID),
 				slog.String("error", deliveryErr.Error()))
-			if err := m.config.Outbox.DeleteAcknowledged(ctx, delivery.Kind, delivery.ItemID, now); err != nil {
+			if err := m.config.Outbox.MarkRejected(ctx, delivery.Kind, delivery.ItemID, now, deliveryErr.Error()); err != nil {
 				return fmt.Errorf("record rejected delivery: %w", err)
 			}
 		default:
@@ -258,16 +269,24 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 		displayName = "node " + m.config.NodeID
 	}
 	nodeID := generated.NodeID(m.config.NodeID)
+	// The contract uses the literal "none" for a host without a hypervisor. Normalise here
+	// so an OS adapter that does not report the field still produces a complete platform
+	// record instead of an omitted value.
+	virtualization := info.Virtualization
+	if virtualization == "" {
+		virtualization = "none"
+	}
 	report := generated.InventoryReport{
 		BatchID:         generated.BatchID(batchID),
 		NodeID:          nodeID,
 		AgentIdentityID: generated.AgentIdentityID(m.config.AgentID),
 		CollectedAt:     now,
 		Platform: &generated.PlatformInfo{
-			OS:           stringPointer(info.Name),
-			OSVersion:    stringPointer(info.Version),
-			Kernel:       stringPointer(info.Kernel),
-			Architecture: stringPointer(info.Arch),
+			OS:             stringPointer(info.Name),
+			OSVersion:      stringPointer(info.Version),
+			Kernel:         stringPointer(info.Kernel),
+			Architecture:   stringPointer(info.Arch),
+			Virtualization: stringPointer(virtualization),
 		},
 		Resources: []generated.Resource{{
 			ID:          generated.ResourceID(m.config.NodeID),
@@ -534,7 +553,12 @@ func (m *Manager) dropHeadLocked(count int) {
 	m.pendingBytes = total
 }
 
-// retryDelay doubles from the base, capped at the configured maximum.
+// retryDelay doubles from the base, caps at the configured maximum and applies the
+// accepted revision's symmetric jitter.
+//
+// The jitter is the same setting the scheduler uses for loop cadences. Without it a fleet
+// that lost the Control Plane at the same instant would retry in lockstep and hit the
+// recovering server with one synchronized burst.
 func (m *Manager) retryDelay(attempts int) time.Duration {
 	delay := m.config.RetryBase
 	for index := 0; index < attempts; index++ {
@@ -546,7 +570,23 @@ func (m *Manager) retryDelay(attempts int) time.Duration {
 	if delay > m.config.RetryMax {
 		delay = m.config.RetryMax
 	}
-	return delay
+	return jitterDelay(delay, m.config.Store.Active().JitterFraction, m.config.Rand)
+}
+
+// jitterDelay spreads d by ±fraction, clamped so the result stays positive.
+func jitterDelay(d time.Duration, fraction float64, randFloat func() float64) time.Duration {
+	if fraction <= 0 || randFloat == nil {
+		return d
+	}
+	if fraction > config.MaxJitterFraction {
+		fraction = config.MaxJitterFraction
+	}
+	offset := (randFloat()*2 - 1) * fraction
+	jittered := time.Duration(float64(d) * (1 + offset))
+	if jittered <= 0 {
+		return time.Millisecond
+	}
+	return jittered
 }
 
 // metricSamples maps one host sample onto contract samples.

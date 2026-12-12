@@ -148,6 +148,10 @@ type PlatformInfo struct {
 	Kernel        string
 	Architecture  string
 	MachineIDHash string
+	// Virtualization is the hypervisor the Agent detected from procfs, for example "kvm".
+	// The literal "none" means no hypervisor was reported. It is reported data, not a
+	// verified platform fact.
+	Virtualization string
 }
 
 // ClockSyncState is reported clock trust metadata.

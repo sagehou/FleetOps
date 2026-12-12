@@ -13,7 +13,7 @@ Delivered:
   node/group/global resolution, the Agent configuration snapshot and its ETag, and policy
   change audit through the `app.AuditService` seam.
 - `internal/persistence/policy.go`, `internal/persistence/sqlitestore/policy.go` and migration
-  `0004` — the policy head, append-only revisions, the monotonic configuration revision and
+  `0005` — the policy head, append-only revisions, the monotonic configuration revision and
   the create-idempotency table.
 - `internal/agent/config` — the validated, durable accepted revision and the fetch-and-apply
   syncer.

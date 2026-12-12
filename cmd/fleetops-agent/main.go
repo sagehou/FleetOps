@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent"
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/logging"
@@ -105,9 +107,14 @@ func run(args []string, stdout io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	host, err := systemHost()
+	if err != nil {
+		return err
+	}
 	runtime, err := agent.New(ctx, agent.Options{
 		DataDir: *dataDir,
 		Logger:  logger,
+		Host:    host,
 	})
 	if err != nil {
 		return err
@@ -121,6 +128,20 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger.Info("agent stopped", slog.String("reason", "signal received"))
 	return nil
+}
+
+// systemHost builds the read-only host adapters the runtime uses.
+//
+// The procfs collector is both the metrics source and the platform-identity source. It opens
+// no socket and writes nothing; collection itself starts only once an authenticated telemetry
+// transport is injected (#9/#30), but the capabilities are present from process start so a
+// missing adapter is visible in health and the first collection cycle has a real source.
+func systemHost() (adapters.Host, error) {
+	source, err := collector.NewProcCollector(collector.Config{})
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build procfs collector: %w", err)
+	}
+	return adapters.Host{OS: source, Metrics: source}, nil
 }
 
 // runCheck opens local state, prints a health report and exits.

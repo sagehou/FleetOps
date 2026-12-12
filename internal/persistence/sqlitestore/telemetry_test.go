@@ -145,10 +145,11 @@ func TestRecordHeartbeatIsIdempotent(t *testing.T) {
 	// Simulate the sweep classifying the Agent offline, then prove the next heartbeat emits
 	// exactly one recovery event with the prepared id.
 	offline := domain.ConnectivityTransition{
-		NodeID: nodeID,
-		From:   domain.ConnectivityOnline,
-		To:     domain.ConnectivityOffline,
-		At:     instant.Add(30 * time.Minute),
+		NodeID:          nodeID,
+		From:            domain.ConnectivityOnline,
+		To:              domain.ConnectivityOffline,
+		At:              instant.Add(30 * time.Minute),
+		LastHeartbeatAt: &instant,
 	}
 	applied, err := store.Telemetry().ApplyConnectivityTransition(ctx, offline, nil)
 	if err != nil || !applied {
@@ -179,6 +180,148 @@ func TestRecordHeartbeatIsIdempotent(t *testing.T) {
 	}
 	if events != 1 {
 		t.Errorf("events after one offline transition and one recovery = %d, want 1", events)
+	}
+}
+
+// TestConnectivityTransitionRefusesStaleHeartbeatEvidence covers the sweep/heartbeat race:
+// the sweep reads evidence, a heartbeat arrives, and the stale transition must not apply.
+func TestConnectivityTransitionRefusesStaleHeartbeatEvidence(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"12111111-1111-1111-1111-111111111111",
+		"12222222-2222-2222-2222-222222222222",
+		"12333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("12333333-3333-3333-3333-333333333333")
+	first := timeAt(t)
+	if _, err := store.Telemetry().RecordHeartbeat(ctx,
+		domain.Heartbeat{AgentID: agentID, SentAt: first, ConfigRevision: 1}, first, nil); err != nil {
+		t.Fatalf("record first heartbeat: %v", err)
+	}
+
+	// A sweep observes this evidence before the next heartbeat arrives.
+	states, err := store.Telemetry().HeartbeatStates(ctx)
+	if err != nil {
+		t.Fatalf("read heartbeat states: %v", err)
+	}
+	if len(states) != 1 || states[0].LastHeartbeatAt == nil {
+		t.Fatalf("heartbeat states = %+v, want one state with evidence", states)
+	}
+	observed := *states[0].LastHeartbeatAt
+
+	// The Agent reports again while the sweep is still deciding.
+	fresh := first.Add(time.Second)
+	if _, err := store.Telemetry().RecordHeartbeat(ctx,
+		domain.Heartbeat{AgentID: agentID, SentAt: fresh, ConfigRevision: 1}, fresh, nil); err != nil {
+		t.Fatalf("record fresh heartbeat: %v", err)
+	}
+
+	stale := domain.ConnectivityTransition{
+		NodeID:          nodeID,
+		From:            domain.ConnectivityOnline,
+		To:              domain.ConnectivityUnstable,
+		At:              first.Add(15 * time.Minute),
+		LastHeartbeatAt: &observed,
+	}
+	applied, err := store.Telemetry().ApplyConnectivityTransition(ctx, stale, nil)
+	if err != nil {
+		t.Fatalf("apply stale transition: %v", err)
+	}
+	if applied {
+		t.Fatal("a transition computed from replaced heartbeat evidence was applied")
+	}
+	states, err = store.Telemetry().HeartbeatStates(ctx)
+	if err != nil {
+		t.Fatalf("read heartbeat states after stale transition: %v", err)
+	}
+	if len(states) != 1 || states[0].State != domain.ConnectivityOnline ||
+		states[0].LastHeartbeatAt == nil || !states[0].LastHeartbeatAt.Equal(fresh) {
+		t.Fatalf("state after stale transition = %+v, want online with the fresh instant", states)
+	}
+	var events int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM events WHERE node_id = ?`, nodeID).Scan(&events); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if events != 0 {
+		t.Fatalf("stale transition recorded %d events, want 0", events)
+	}
+
+	// The same transition succeeds once it carries the current evidence.
+	stale.LastHeartbeatAt = &fresh
+	applied, err = store.Telemetry().ApplyConnectivityTransition(ctx, stale, nil)
+	if err != nil {
+		t.Fatalf("apply transition with current evidence: %v", err)
+	}
+	if !applied {
+		t.Fatal("a transition with current heartbeat evidence was refused")
+	}
+}
+
+// TestHeartbeatFromUnstableDoesNotRecordRecovery proves leaving the intermediate warning
+// state is not a recovery: only offline -> online records node.recovered.
+func TestHeartbeatFromUnstableDoesNotRecordRecovery(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"13111111-1111-1111-1111-111111111111",
+		"13222222-2222-2222-2222-222222222222",
+		"13333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("13333333-3333-3333-3333-333333333333")
+	start := timeAt(t)
+	if _, err := store.Telemetry().RecordHeartbeat(ctx,
+		domain.Heartbeat{AgentID: agentID, SentAt: start, ConfigRevision: 1}, start, nil); err != nil {
+		t.Fatalf("record heartbeat: %v", err)
+	}
+	unstable := domain.ConnectivityTransition{
+		NodeID:          nodeID,
+		From:            domain.ConnectivityOnline,
+		To:              domain.ConnectivityUnstable,
+		At:              start.Add(15 * time.Minute),
+		LastHeartbeatAt: &start,
+	}
+	if applied, err := store.Telemetry().ApplyConnectivityTransition(ctx, unstable, nil); err != nil || !applied {
+		t.Fatalf("apply unstable transition: applied=%v err=%v", applied, err)
+	}
+
+	recovery := &domain.Event{
+		ID:         "event-should-not-be-written",
+		Type:       contract.EventTypeNodeRecovered,
+		Severity:   contract.SeverityInfo,
+		OccurredAt: start.Add(16 * time.Minute),
+		NodeID:     &nodeID,
+		Source:     "test",
+		Payload:    map[string]any{"reason": "heartbeat_received"},
+	}
+	record, err := store.Telemetry().RecordHeartbeat(ctx,
+		domain.Heartbeat{AgentID: agentID, SentAt: start.Add(16 * time.Minute), ConfigRevision: 1},
+		start.Add(16*time.Minute), recovery)
+	if err != nil {
+		t.Fatalf("record heartbeat from unstable: %v", err)
+	}
+	if record.Recovered {
+		t.Fatal("a heartbeat from unstable was recorded as a recovery")
+	}
+	if record.Previous != domain.ConnectivityUnstable {
+		t.Fatalf("previous state = %s, want unstable", record.Previous)
+	}
+	var events int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM events WHERE node_id = ?`, nodeID).Scan(&events); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if events != 0 {
+		t.Fatalf("heartbeat from unstable wrote %d events, want 0", events)
 	}
 }
 
@@ -344,7 +487,7 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 		NodeID:      nodeID,
 		AgentID:     agentID,
 		CollectedAt: instant,
-		Platform:    domain.PlatformInfo{OS: "linux", OSVersion: "6.0", Kernel: "6.1", Architecture: "amd64"},
+		Platform:    domain.PlatformInfo{OS: "linux", OSVersion: "6.0", Kernel: "6.1", Architecture: "amd64", Virtualization: "kvm"},
 		Resources: []domain.Resource{{
 			ID:          "resource-1",
 			Kind:        contract.ResourceKindNode,
@@ -374,7 +517,7 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 	late := newer
 	late.BatchID = "inventory-0"
 	late.CollectedAt = instant.Add(-time.Minute)
-	late.Platform = domain.PlatformInfo{OS: "linux", OSVersion: "5.0", Kernel: "5.0", Architecture: "amd64"}
+	late.Platform = domain.PlatformInfo{OS: "linux", OSVersion: "5.0", Kernel: "5.0", Architecture: "amd64", Virtualization: "xen"}
 	late.Resources = []domain.Resource{{
 		ID:          "resource-1",
 		Kind:        contract.ResourceKindNode,
@@ -407,6 +550,10 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 	}
 	if node.Platform.OSVersion != "6.0" {
 		t.Errorf("node platform version = %q, want the newer snapshot", node.Platform.OSVersion)
+	}
+	if node.Platform.Virtualization != "kvm" {
+		t.Errorf("node platform virtualization = %q, want kvm from the newer snapshot",
+			node.Platform.Virtualization)
 	}
 }
 

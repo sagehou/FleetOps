@@ -1581,6 +1581,13 @@ export interface PlatformInfo {
    * Salted hash of the host machine identifier. Never the raw value.
    */
   machine_id_hash?: string | undefined;
+  /**
+   * Hypervisor detected by the Agent from procfs: the CPU `hypervisor` flag plus the
+   * DMI product name, for example `kvm`. The literal value `none` means the host
+   * reports no hypervisor. This is reported data, not a verified platform fact, and
+   * the set of values is deliberately open.
+   */
+  virtualization?: string | undefined;
 }
 
 /**

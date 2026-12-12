@@ -384,7 +384,8 @@ type HeartbeatAck struct {
 	// Duplicate reports that the same (agent, sent_at) pair was already recorded.
 	Duplicate  bool
 	ServerTime Timestamp
-	// ConfigRevision is the revision the Control Plane holds for this Agent.
+	// ConfigRevision is the revision the Control Plane holds for this Agent. It is
+	// zero when the server holds no revision yet; it is never the Agent's claimed value.
 	ConfigRevision int64
 	// ConfigChanged tells the Agent to fetch the current configuration.
 	ConfigChanged bool
@@ -425,6 +426,18 @@ type ConnectivityTransition struct {
 	From   ConnectivityState
 	To     ConnectivityState
 	At     Timestamp
+	// LastHeartbeatAt is the heartbeat evidence that produced this transition. The
+	// repository includes it in the compare-and-set, so a heartbeat that arrives after
+	// the sweep read the evidence wins instead of being classified from a stale
+	// observation.
+	LastHeartbeatAt *Timestamp
+}
+
+// RecordsRecovery reports whether a heartbeat from previous records the node.recovered
+// event. Only an offline Agent coming back is externally meaningful: unstable is an
+// intermediate warning state with no contract event type, so leaving it is not a recovery.
+func RecordsRecovery(previous ConnectivityState) bool {
+	return previous == ConnectivityOffline
 }
 
 // ConnectivityPolicy configures when a silent Agent becomes unstable and then offline.

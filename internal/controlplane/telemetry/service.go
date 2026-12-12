@@ -368,10 +368,11 @@ func (s *Service) EvaluateConnectivity(ctx context.Context, now domain.Timestamp
 			continue
 		}
 		transition := domain.ConnectivityTransition{
-			NodeID: state.NodeID,
-			From:   state.State,
-			To:     target,
-			At:     now,
+			NodeID:          state.NodeID,
+			From:            state.State,
+			To:              target,
+			At:              now,
+			LastHeartbeatAt: state.LastHeartbeatAt,
 		}
 		event, err := s.transitionEvent(transition, state.State)
 		if err != nil {
@@ -399,7 +400,7 @@ func (s *Service) transitionEvent(transition domain.ConnectivityTransition, prev
 				"reason":         "heartbeat_missed",
 			})
 	case domain.ConnectivityOnline:
-		if previous != domain.ConnectivityOffline {
+		if !domain.RecordsRecovery(previous) {
 			return nil, nil
 		}
 		return s.connectivityEvent(transition.NodeID, contract.EventTypeNodeRecovered,
@@ -585,7 +586,8 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 	}
 	platform := report.Platform
 	if len(platform.OS) > 64 || len(platform.OSVersion) > 128 ||
-		len(platform.Kernel) > 128 || len(platform.MachineIDHash) > 128 {
+		len(platform.Kernel) > 128 || len(platform.MachineIDHash) > 128 ||
+		len(platform.Virtualization) > 64 {
 		return errors.New("platform field exceeds its contract length")
 	}
 	switch platform.Architecture {

@@ -43,7 +43,7 @@ func (t *telemetryRepo) AgentBinding(ctx context.Context, agentID domain.AgentId
 	return binding, nil
 }
 
-// RecordHeartbeat stores one heartbeat and, when the previous state was not online, the
+// RecordHeartbeat stores one heartbeat and, when the previous state was offline, the
 // recovery event in the same transaction.
 //
 // The liveness instant is receivedAt, not heartbeat.SentAt. An Agent clock can be wrong, and
@@ -138,7 +138,7 @@ ON CONFLICT (node_id) DO UPDATE SET
 			Previous: previous,
 			Current:  domain.ConnectivityOnline,
 		}
-		if previous != domain.ConnectivityOnline && recovery != nil {
+		if domain.RecordsRecovery(previous) && recovery != nil {
 			event := *recovery
 			if event.NodeID == nil {
 				event.NodeID = &nodeID
@@ -199,7 +199,12 @@ SELECT node_id, last_heartbeat_at, state, since
 }
 
 // ApplyConnectivityTransition applies one transition with a compare-and-set on the stored
-// state, then records the event in the same transaction.
+// state and heartbeat evidence, then records the event in the same transaction.
+//
+// Comparing only the state would lose a race with a heartbeat: a sweep could read "online,
+// last seen 16 minutes ago", a fresh heartbeat could arrive, and the stale update would still
+// match state=online and mark a reporting node unstable. Including last_heartbeat_at makes
+// the stale write match zero rows, so the next sweep classifies from the new evidence.
 func (t *telemetryRepo) ApplyConnectivityTransition(ctx context.Context, transition domain.ConnectivityTransition, event *domain.Event) (bool, error) {
 	if transition.NodeID == "" {
 		return false, fmt.Errorf("%w: node id is required", persistence.ErrInvalidRecord)
@@ -213,15 +218,19 @@ func (t *telemetryRepo) ApplyConnectivityTransition(ctx context.Context, transit
 	if transition.At.IsZero() {
 		return false, fmt.Errorf("%w: transition instant is required", persistence.ErrInvalidRecord)
 	}
+	if transition.LastHeartbeatAt == nil || transition.LastHeartbeatAt.IsZero() {
+		return false, fmt.Errorf("%w: transition heartbeat evidence is required", persistence.ErrInvalidRecord)
+	}
 
 	var applied bool
 	err := t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		result, err := tx.ExecContext(ctx, `
 UPDATE node_connectivity
    SET state = ?, since = ?, updated_at = ?
- WHERE node_id = ? AND state = ?`,
+ WHERE node_id = ? AND state = ? AND last_heartbeat_at = ?`,
 			string(transition.To), formatTime(transition.At), formatTime(transition.At),
-			transition.NodeID, string(transition.From))
+			transition.NodeID, string(transition.From),
+			formatTime(*transition.LastHeartbeatAt))
 		if err != nil {
 			return fmt.Errorf("apply connectivity transition: %w", err)
 		}
@@ -513,15 +522,16 @@ ON CONFLICT (id) DO UPDATE SET
 		// late snapshot is kept as history, but it must not overwrite a newer observation.
 		if applied && (report.Platform.OS != "" || report.Platform.OSVersion != "" ||
 			report.Platform.Kernel != "" || report.Platform.Architecture != "" ||
-			report.Platform.MachineIDHash != "") {
+			report.Platform.MachineIDHash != "" || report.Platform.Virtualization != "") {
 			if _, err := tx.ExecContext(ctx, `
 UPDATE nodes
    SET platform_os = ?, platform_os_version = ?, platform_kernel = ?,
-       platform_arch = ?, platform_machine_id_hash = ?, updated_at = ?
+       platform_arch = ?, platform_machine_id_hash = ?, platform_virtualization = ?,
+       updated_at = ?
  WHERE id = ?`,
 				report.Platform.OS, report.Platform.OSVersion, report.Platform.Kernel,
 				report.Platform.Architecture, report.Platform.MachineIDHash,
-				formatTime(receivedAt), report.NodeID); err != nil {
+				report.Platform.Virtualization, formatTime(receivedAt), report.NodeID); err != nil {
 				return fmt.Errorf("update node platform: %w", err)
 			}
 		}
