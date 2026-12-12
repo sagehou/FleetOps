@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -26,6 +27,10 @@ import (
 // what makes lexical order chronological order, which the indexes and the cursor pagination rely
 // on; a variable-length format would sort "…:00Z" after "…:00.5Z" and silently break range queries.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+// preMigrationBackupSequence makes every attempt's snapshot path unique, including a retry in
+// the same clock tick after a preempted migration already wrote one.
+var preMigrationBackupSequence atomic.Uint64
 
 // Config configures a Control Plane store.
 type Config struct {
@@ -237,7 +242,8 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 		// nothing worth preserving, and refusing to migrate it would block first-run setup.
 		snapshot, backupErr := s.Backup(ctx, persistence.BackupRequest{
 			Destination: filepath.Join(s.config.BackupDirectory,
-				fmt.Sprintf("pre-migration-v%d-%s.sqlite", plan.CurrentVersion, s.clock.Now().UTC().Format("20060102T150405Z"))),
+				fmt.Sprintf("pre-migration-v%d-%s-%d.sqlite", plan.CurrentVersion,
+					s.clock.Now().UTC().Format("20060102T150405Z"), preMigrationBackupSequence.Add(1))),
 			Reason: fmt.Sprintf("pre-migration snapshot from v%d", plan.CurrentVersion),
 		})
 		if backupErr != nil {
