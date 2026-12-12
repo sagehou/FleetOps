@@ -49,7 +49,7 @@ const (
 )
 
 type modeState struct {
-	kind modeKind
+	kind      modeKind
 	// remaining bounds how many requests the mode applies to. Zero means the
 	// mode applies until it is changed again.
 	remaining int64
@@ -89,13 +89,13 @@ func NewNetwork(targetURL string) (*Network, error) {
 			req.SetURL(target)
 			req.SetXForwarded()
 		},
-		Transport: &http.Transport{
+		Transport:         &http.Transport{
 			// No keep-alive: a reset must reach the client, not be absorbed by a
 			// pooled connection that another request can reuse.
 			DisableKeepAlives: true,
-			DialContext: (&net.Dialer{
-				Timeout:   5 * time.Second,
-				KeepAlive: -1,
+			DialContext:       (&net.Dialer{
+				Timeout:           5 * time.Second,
+				KeepAlive:         -1,
 			}).DialContext,
 			TLSHandshakeTimeout:   5 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,

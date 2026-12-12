@@ -49,6 +49,22 @@ type Request struct {
 
 // Start binds the handler to an ephemeral loopback port and serves it.
 func Start(name string, handler http.Handler, rep *report.Recorder) (*Server, error) {
+	s, err := Listen(name, handler, rep)
+	if err != nil {
+		return nil, err
+	}
+	s.Serve()
+
+	return s, nil
+}
+
+// Listen binds the handler to an ephemeral loopback port without serving it.
+//
+// Two-phase startup exists so a mock can resolve values that depend on its own
+// address — an OIDC issuer is the base URL — before the first request can be
+// handled. Serving before those values are set would be a data race on every
+// request.
+func Listen(name string, handler http.Handler, rep *report.Recorder) (*Server, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("mock %s: listen: %w", name, err)
@@ -63,14 +79,17 @@ func Start(name string, handler http.Handler, rep *report.Recorder) (*Server, er
 		ErrorLog:          nil,
 	}
 
+	return s, nil
+}
+
+// Serve starts accepting requests on the bound listener.
+func (s *Server) Serve() {
 	go func() {
-		if err := s.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			rep.Log(name, "serve error: %v", err)
+		if err := s.server.Serve(s.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.rep.Log(s.name, "serve error: %v", err)
 		}
 	}()
-	rep.Log(name, "listening on %s", s.URL())
-
-	return s, nil
+	s.rep.Log(s.name, "listening on %s", s.URL())
 }
 
 // URL reports the base URL of the mock.
@@ -143,6 +162,7 @@ type recordingWriter struct {
 	status int
 }
 
+// WriteHeader records the first status the handler wrote.
 func (w *recordingWriter) WriteHeader(status int) {
 	if w.status == 0 {
 		w.status = status
@@ -150,6 +170,7 @@ func (w *recordingWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Write records an implicit 200 when the handler wrote a body without a status.
 func (w *recordingWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK

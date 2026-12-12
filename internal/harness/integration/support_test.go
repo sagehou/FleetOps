@@ -47,9 +47,9 @@ type rawClient struct {
 
 func newRawClient(endpoint string) *rawClient {
 	return &rawClient{
-		endpoint: endpoint,
-		http: &http.Client{
-			Timeout: 10 * time.Second,
+		endpoint:      endpoint,
+		http:          &http.Client{
+			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -57,8 +57,16 @@ func newRawClient(endpoint string) *rawClient {
 	}
 }
 
-// send replays one vector and reports the HTTP status and JSON-RPC error code.
-func (c *rawClient) send(ctx context.Context, vector fixtures.MCPVector) (status int, rpcErr int) {
+// sendResult is what one conformance replay observed.
+type sendResult struct {
+	Status    int
+	RPCError  int
+	Rejection string
+}
+
+// send replays one vector and reports the HTTP status, the JSON-RPC error code
+// and the contract rejection code.
+func (c *rawClient) send(ctx context.Context, vector fixtures.MCPVector) sendResult {
 	path := vector.Path
 	if path == "" {
 		path = "/mcp"
@@ -72,7 +80,7 @@ func (c *rawClient) send(ctx context.Context, vector fixtures.MCPVector) (status
 
 	req, err := http.NewRequestWithContext(ctx, vector.Method, endpoint, body)
 	if err != nil {
-		return 0, 0
+		return sendResult{}
 	}
 	if vector.Body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -82,7 +90,11 @@ func (c *rawClient) send(ctx context.Context, vector fixtures.MCPVector) (status
 	}
 	if vector.RoutingHeaders {
 		req.Header.Set(mock.HeaderMcpMethod, methodFromBody(vector.Body))
-		req.Header.Set(mock.HeaderMcpName, methodFromBody(vector.Body))
+		// Mcp-Name is optional per the contract; send it only when the vector
+		// says the method addresses one named capability.
+		if vector.McpName != "" {
+			req.Header.Set(mock.HeaderMcpName, vector.McpName)
+		}
 	}
 	if vector.SessionID != "" {
 		req.Header.Set(mock.HeaderSessionID, vector.SessionID)
@@ -90,7 +102,7 @@ func (c *rawClient) send(ctx context.Context, vector fixtures.MCPVector) (status
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, 0
+		return sendResult{}
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -102,12 +114,19 @@ func (c *rawClient) send(ctx context.Context, vector fixtures.MCPVector) (status
 		Error *struct {
 			Code int `json:"code"`
 		} `json:"error"`
+		// The contract reports a stable rejection code next to the prose, so a
+		// client can branch on it instead of parsing a message.
+		RejectionCode string `json:"rejectionCode"`
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(payload), &envelope); err == nil && envelope.Error != nil {
-		rpcErr = envelope.Error.Code
+	result := sendResult{Status: resp.StatusCode}
+	if err := json.Unmarshal(bytes.TrimSpace(payload), &envelope); err == nil {
+		if envelope.Error != nil {
+			result.RPCError = envelope.Error.Code
+		}
+		result.Rejection = envelope.RejectionCode
 	}
 
-	return resp.StatusCode, rpcErr
+	return result
 }
 
 // methodFromBody extracts the JSON-RPC method so the routing headers match the
@@ -125,7 +144,7 @@ func methodFromBody(body string) string {
 
 // fetchAuthorizationCode drives the mock provider's authorize endpoint.
 func fetchAuthorizationCode(ctx context.Context, topo *topology.Topology) (string, error) {
-	endpoint := topo.OIDC.URL() + "/authorize?" + url.Values{
+	endpoint := topo.OIDC.Issuer() + "/authorize?" + url.Values{
 		"login_hint":  {"user-operator"},
 		"redirect_uri": {"http://127.0.0.1:1/callback"},
 		"state":       {"harness-state"},
@@ -152,7 +171,7 @@ func exchangeCode(ctx context.Context, topo *topology.Topology, code string) (st
 		"client_id":  {"fleetops-harness"},
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, topo.OIDC.URL()+"/token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, topo.OIDC.Issuer()+"/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
 	}

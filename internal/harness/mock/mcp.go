@@ -9,20 +9,33 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/harness/report"
 )
 
-// MCP protocol revisions the harness exercises. Issue #34 owns the real
-// transport adapter with these two profiles; the mock owns only the wire
-// contract the client must speak.
+// MCP protocol revisions the harness exercises.
+//
+// Issue #34 owns the real transport adapter with these two profiles; the mock
+// owns only the wire contract the client must speak. The revision values come
+// from the generated contract in internal/domain/contract, so the fixture cannot
+// drift from the API it exercises.
 const (
-	MCPRevision2026   = "2026-07-28"
-	MCPRevision2025   = "2025-11-25"
-	MCPLegacyHTTPSSE  = "http+sse"
+	MCPRevision2026  = string(contract.MCPProtocolRevisionX2026X07X28)
+	MCPRevision2025  = string(contract.MCPProtocolRevisionX2025X11X25)
+	MCPLegacyHTTPSSE = "http+sse"
+
 	HeaderProtocolRev = "MCP-Protocol-Version"
 	HeaderMcpMethod   = "Mcp-Method"
 	HeaderMcpName     = "Mcp-Name"
 	HeaderSessionID   = "Mcp-Session-Id"
+)
+
+// Rejection codes mirror the generated McpRequestRejectionCode vocabulary.
+const (
+	RejectionMethodMissing     = string(contract.MCPRequestRejectionCodeMCPMethodMissing)
+	RejectionMethodUnsupported = string(contract.MCPRequestRejectionCodeMCPMethodUnsupported)
+	RejectionNameInvalid       = string(contract.MCPRequestRejectionCodeMCPNameInvalid)
+	RejectionVersionUnsupported = string(contract.MCPRequestRejectionCodeVersionUnsupported)
 )
 
 // MCP is a mock MCP server used to prove client-side protocol conformance.
@@ -48,8 +61,8 @@ type MCPTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 	// Risk and approval mirror the FleetOps advisory metadata. They are hints
 	// only; a client must never treat them as authorization.
-	Risk     string `json:"x-fleetops-risk,omitempty"`
-	Approval string `json:"x-fleetops-approval,omitempty"`
+	Risk        string `json:"x-fleetops-risk,omitempty"`
+	Approval    string `json:"x-fleetops-approval,omitempty"`
 }
 
 // MCPRequest records one protocol request for conformance assertions.
@@ -67,7 +80,7 @@ type MCPRequest struct {
 func StartMCP(rep *report.Recorder) (*MCP, error) {
 	mcp := &MCP{
 		sessions: make(map[string]string),
-		tools: map[string]MCPTool{
+		tools:    map[string]MCPTool{
 			"fleetops.resources.list": {
 				Name:        "fleetops.resources.list",
 				Description: "List visible resources",
@@ -221,25 +234,22 @@ func (m *MCP) handleStreamable(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if sessionID == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "2025-11-25 clients must send Mcp-Session-Id after initialize",
-			})
 			record.Status = http.StatusBadRequest
+			// The session is compatibility-adapter state, not a rejection code of
+			// its own; the adapter reports it as an unsupported method call for a
+			// request that is not initialized yet.
+			writeRejection(w, RejectionMethodUnsupported, "2025-11-25 clients must send Mcp-Session-Id after initialize")
 
 			return
 		}
 	case "":
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing " + HeaderProtocolRev,
-		})
 		record.Status = http.StatusBadRequest
+		writeRejection(w, RejectionVersionUnsupported, "missing "+HeaderProtocolRev)
 
 		return
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "unsupported protocol revision " + version,
-		})
 		record.Status = http.StatusBadRequest
+		writeRejection(w, RejectionVersionUnsupported, "unsupported protocol revision "+version)
 
 		return
 	}
@@ -265,24 +275,54 @@ func (m *MCP) handleStreamable(w http.ResponseWriter, r *http.Request) {
 }
 
 // require2026Headers enforces the stateless routing metadata of the 2026-07-28
-// profile. A 2026 request must not carry a protocol session.
+// profile.
+//
+// Mcp-Method is required on every request. Mcp-Name is required only for a
+// method that addresses one named capability: the contract makes it optional for
+// methods such as server/discover, and a mock that demanded it would reject a
+// conforming client. A 2026 request must never carry a protocol session.
 func (m *MCP) require2026Headers(w http.ResponseWriter, r *http.Request) bool {
-	if r.Header.Get(HeaderMcpMethod) == "" || r.Header.Get(HeaderMcpName) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "2026-07-28 requires the " + HeaderMcpMethod + " and " + HeaderMcpName + " routing headers",
-		})
+	if r.Header.Get(HeaderMcpMethod) == "" {
+		writeRejection(w, RejectionMethodMissing,
+			"2026-07-28 requires the "+HeaderMcpMethod+" routing header on every request")
+
+		return true
+	}
+	if addressesNamedCapability(r.Header.Get(HeaderMcpMethod)) && r.Header.Get(HeaderMcpName) == "" {
+		writeRejection(w, RejectionNameInvalid,
+			"method "+r.Header.Get(HeaderMcpMethod)+" requires the "+HeaderMcpName+" routing header")
 
 		return true
 	}
 	if r.Header.Get(HeaderSessionID) != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "2026-07-28 is stateless; " + HeaderSessionID + " must not be sent",
-		})
+		writeRejection(w, RejectionVersionUnsupported,
+			"2026-07-28 is stateless; "+HeaderSessionID+" must not be sent")
 
 		return true
 	}
 
 	return false
+}
+
+// addressesNamedCapability reports whether a method names one capability, per the
+// contract's Mcp-Name description.
+func addressesNamedCapability(method string) bool {
+	switch method {
+	case "server/discover", "tools/list", "prompts/list", "resources/list", "tasks/list":
+		return false
+	default:
+		return true
+	}
+}
+
+// writeRejection writes a contract-shaped rejection: a stable code plus a safe,
+// non-localized description.
+func writeRejection(w http.ResponseWriter, code, description string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{
+		"error":            description,
+		"rejectionCode":    code,
+		"errorDescription": description,
+	})
 }
 
 // handle2025 implements the session handshake of the compatibility profile and

@@ -41,7 +41,7 @@ func TestBaselineTopology(t *testing.T) {
 
 	// Every mock must answer, which proves the topology is usable rather than
 	// merely constructed.
-	if _, err := fetchJSON(ctx, topo.OIDC.URL()+"/.well-known/openid-configuration"); err != nil {
+	if _, err := fetchJSON(ctx, topo.OIDC.Issuer()+"/.well-known/openid-configuration"); err != nil {
 		c.Fail("mock OIDC is not reachable: %v", err)
 	}
 	c.Step("mock OIDC answers discovery")
@@ -98,15 +98,18 @@ func TestMCPCrossRevisionConformance(t *testing.T) {
 
 	client := newRawClient(topo.MCPEndpoint())
 	for _, vector := range vectors {
-		status, rpcErr := client.send(ctx, vector)
+		got := client.send(ctx, vector)
 
-		if status != vector.ExpectedStatus {
-			c.Fail("vector %s: status = %d, want %d", vector.Name, status, vector.ExpectedStatus)
+		if got.Status != vector.ExpectedStatus {
+			c.Fail("vector %s: status = %d, want %d", vector.Name, got.Status, vector.ExpectedStatus)
 		}
-		if rpcErr != vector.ExpectedRPCError {
-			c.Fail("vector %s: rpc error = %d, want %d", vector.Name, rpcErr, vector.ExpectedRPCError)
+		if got.RPCError != vector.ExpectedRPCError {
+			c.Fail("vector %s: rpc error = %d, want %d", vector.Name, got.RPCError, vector.ExpectedRPCError)
 		}
-		c.Step("vector %s: status %d as expected", vector.Name, status)
+		if got.Rejection != vector.ExpectedRejection {
+			c.Fail("vector %s: rejection = %q, want %q", vector.Name, got.Rejection, vector.ExpectedRejection)
+		}
+		c.Step("vector %s: status %d, rejection %q as expected", vector.Name, got.Status, got.Rejection)
 	}
 
 	served := make(map[string]int)
@@ -227,7 +230,7 @@ func TestOIDCIssuerAndSingleUseCode(t *testing.T) {
 	}
 	c.Step("replayed authorization code was rejected")
 
-	discovered, err := fetchJSON(ctx, topo.OIDC.URL()+"/.well-known/openid-configuration")
+	discovered, err := fetchJSON(ctx, topo.OIDC.Issuer()+"/.well-known/openid-configuration")
 	c.NoError(err, "read the discovery document")
 	c.Require(discovered["issuer"] == topo.OIDC.Issuer(), "discovery issuer = %v, want %s", discovered["issuer"], topo.OIDC.Issuer())
 	c.Step("discovery issuer matches the configured issuer")
@@ -325,21 +328,14 @@ func assertArtifactsClean(secret string) error {
 	})
 }
 
-// knownCaseIDs reports every case id the registry may reference. The set is
-// derived from the registry itself plus the cases this suite reports, so a typo
-// in a case id is caught while a not-yet-implemented case stays legitimate.
+// knownCaseIDs reports every case id the registry may reference.
+//
+// It is the suite catalog, not a second hand-maintained list: a registry entry
+// that names a case the suite does not report is a stale promise, and a case
+// that is dropped from the suite must fail the registry check rather than
+// silently reduce coverage.
 func knownCaseIDs() map[string]bool {
-	reported := map[string]bool{
-		"topology/baseline-services":                        true,
-		"topology/agent-and-controlplane-separate-databases": true,
-		"mcp/cross-revision-conformance":                    true,
-		"mcp/legacy-transport-is-refused":                   true,
-		"mock/oidc-issuer-and-code-binding":                 true,
-		"fixtures/threat-model-registry":                    true,
-		"redaction/artifacts-contain-no-registered-secret":  true,
-	}
-
-	return reported
+	return catalogueSet()
 }
 
 // repositoryRoot resolves the checkout root from this package's directory.

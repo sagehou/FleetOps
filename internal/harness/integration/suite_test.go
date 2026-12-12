@@ -11,12 +11,8 @@ package integration
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"sort"
-	"strings"
 	"testing"
 	"time"
 
@@ -56,7 +52,6 @@ func TestMain(m *testing.M) {
 	shared = &suite{report: rep, dir: dir}
 
 	code := m.Run()
-
 	// A case that was declared in the catalogue but never reported means a test
 	// was renamed or dropped without updating the catalogue; that is a harness
 	// defect, so it fails the run.
@@ -225,31 +220,3 @@ func startTopology(t *testing.T, ctx context.Context, opts topology.Options) *to
 	return topo
 }
 
-// isBusy reports whether err matches sentinel.
-func isBusy(err error, sentinel error) bool {
-	return errors.Is(err, sentinel)
-}
-
-// containsAll reports whether haystack contains every needle.
-func containsAll(haystack string, needles ...string) bool {
-	for _, needle := range needles {
-		if !strings.Contains(haystack, needle) {
-			return false
-		}
-	}
-
-	return true
-}
-
-// sortedStrings returns a sorted copy.
-func sortedStrings(values []string) []string {
-	out := append([]string(nil), values...)
-	sort.Strings(out)
-
-	return out
-}
-
-// artifactPath resolves a file under the artifact directory.
-func artifactPath(name string) string {
-	return filepath.Join(shared.dir, name)
-}

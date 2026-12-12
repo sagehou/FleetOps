@@ -163,7 +163,7 @@ func TestSummaryJSONIsValid(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	recorder.Record(Case{
-		Name: "case", Suite: "s", Status: StatusPassed,
+		Name:  "case", Suite: "s", Status: StatusPassed,
 		Issue: "#53", Invariant: "persistence.1", Details: map[string]string{"k": "v"},
 	})
 

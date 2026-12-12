@@ -27,25 +27,25 @@ import (
 // Spec describes one supervised process.
 type Spec struct {
 	// Name is the stable component name, used for logs and artifacts.
-	Name string
+	Name         string
 	// Binary is the executable path.
-	Binary string
+	Binary       string
 	// Args are the arguments passed to the executable.
-	Args []string
+	Args         []string
 	// Dir is the working directory.
-	Dir string
+	Dir          string
 	// Env is the extra environment, in "KEY=value" form. It is merged onto the
 	// parent environment so the child inherits PATH and similar basics.
-	Env []string
+	Env          []string
 	// ReadyTimeout bounds how long Start waits for the readiness probe.
 	ReadyTimeout time.Duration
 	// StopTimeout bounds how long Stop waits for a graceful exit before it
 	// sends SIGKILL. Zero uses 10s.
-	StopTimeout time.Duration
+	StopTimeout  time.Duration
 	// Ready decides whether a started process is usable. A nil probe means the
 	// process counts as ready as soon as it starts. The probe receives the
 	// captured stdout/stderr files so it can wait for a specific line.
-	Ready func(ctx context.Context, state ReadyState) error
+	Ready        func(ctx context.Context, state ReadyState) error
 }
 
 // ReadyState is the observable state handed to a readiness probe.

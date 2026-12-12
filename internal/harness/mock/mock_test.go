@@ -76,7 +76,7 @@ func TestOIDCDiscoveryAndIssuer(t *testing.T) {
 		_ = provider.Close()
 	})
 
-	doc := getJSON(t, provider.URL()+"/.well-known/openid-configuration")
+	doc := getJSON(t, provider.Issuer()+"/.well-known/openid-configuration")
 	if doc["issuer"] != provider.Issuer() {
 		t.Errorf("issuer = %v, want %s", doc["issuer"], provider.Issuer())
 	}
@@ -100,7 +100,7 @@ func TestOIDCCodeIsSingleUse(t *testing.T) {
 
 	code := provider.IssueCode("user-1", "user-1@example.test", []string{"mfa"}, "acr")
 
-	token := postForm(t, provider.URL()+"/token", url.Values{
+	token := postForm(t, provider.Issuer()+"/token", url.Values{
 		"grant_type": {"authorization_code"},
 		"code":       {code},
 	})
@@ -108,7 +108,7 @@ func TestOIDCCodeIsSingleUse(t *testing.T) {
 		t.Fatal("first exchange returned no access token")
 	}
 
-	replay := postFormExpectingFailure(t, provider.URL()+"/token", url.Values{
+	replay := postFormExpectingFailure(t, provider.Issuer()+"/token", url.Values{
 		"grant_type": {"authorization_code"},
 		"code":       {code},
 	})
@@ -131,7 +131,7 @@ func TestOIDCTokenEndpointOutage(t *testing.T) {
 	provider.FailTokenEndpoint(1)
 	code := provider.IssueCode("user-1", "user-1@example.test", nil, "")
 
-	if err := postFormStatus(t, provider.URL()+"/token", url.Values{
+	if err := postFormStatus(t, provider.Issuer()+"/token", url.Values{
 		"grant_type": {"authorization_code"},
 		"code":       {code},
 	}); err != http.StatusInternalServerError {
@@ -139,7 +139,7 @@ func TestOIDCTokenEndpointOutage(t *testing.T) {
 	}
 
 	// The outage was one request only; the same code must now be exchangeable.
-	token := postForm(t, provider.URL()+"/token", url.Values{
+	token := postForm(t, provider.Issuer()+"/token", url.Values{
 		"grant_type": {"authorization_code"},
 		"code":       {code},
 	})
@@ -160,7 +160,7 @@ func TestOIDCRevocation(t *testing.T) {
 	})
 
 	code := provider.IssueCode("user-1", "user-1@example.test", nil, "")
-	token := postForm(t, provider.URL()+"/token", url.Values{
+	token := postForm(t, provider.Issuer()+"/token", url.Values{
 		"grant_type": {"authorization_code"},
 		"code":       {code},
 	})
@@ -303,7 +303,6 @@ func TestMCP2026RequiresRoutingHeaders(t *testing.T) {
 	})
 
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
-
 	// Without the routing headers the 2026 profile must refuse the request.
 	req := newPost(t, server.URL(), body)
 	req.Header.Set(HeaderProtocolRev, MCPRevision2026)
@@ -387,8 +386,8 @@ func TestNormalizeRevision(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string]string{
-		MCPRevision2026:       MCPRevision2026,
-		MCPRevision2025:       MCPRevision2025,
+		MCPRevision2026: MCPRevision2026,
+		MCPRevision2025: MCPRevision2025,
 		"  " + MCPRevision2026: MCPRevision2026,
 		"1999-01-01":          "",
 		"":                    "",

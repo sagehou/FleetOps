@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,7 +36,7 @@ func TestBusyWriterIsRetriedAndBounded(t *testing.T) {
 	attempts, err := fault.Busy(
 		func() error { return db.Put("tasks", "task-1", []byte("accepted")) },
 		3,
-		func(err error) bool { return isBusy(err, store.ErrBusy) },
+		func(err error) bool { return errors.Is(err, store.ErrBusy) },
 		time.Millisecond,
 	)
 	c.Detail("attempts", len(attempts))
@@ -91,7 +92,7 @@ func TestDiskFullFailsClosed(t *testing.T) {
 	if err == nil {
 		c.Fail("the datastore accepted a write beyond its capacity")
 	}
-	c.Require(isBusy(err, store.ErrDiskFull), "error = %v, want a disk-full error", err)
+	c.Require(errors.Is(err, store.ErrDiskFull), "error = %v, want a disk-full error", err)
 	c.Step("write refused: %v", err)
 
 	after := db.Stats()
@@ -168,7 +169,6 @@ func TestDuplicateDeliveryIsDeduplicated(t *testing.T) {
 	duplication := fault.NewDuplication()
 	identity := "batch-2026-12-12T00:00:00Z-agent-1"
 	payload := []byte(`{"samples":3}`)
-
 	// The receiver is idempotent: it compares the stable batch identity before it
 	// appends, which is the contract the Agent upload path must honour.
 	deliver := func(id string, body []byte) (bool, error) {
@@ -210,7 +210,6 @@ func TestNetworkResetIsTreatedAsRetryable(t *testing.T) {
 
 	ctx, cancel := timeoutContext(t, 30*time.Second)
 	defer cancel()
-
 	// The proxy sits in front of a reachable service and then breaks the network.
 	target := startEchoServer(t)
 	proxy, err := fault.NewNetwork(target)

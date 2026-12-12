@@ -90,10 +90,10 @@ func TestRestartIncrementsStartCount(t *testing.T) {
 	dir := t.TempDir()
 
 	supervisor, err := New(Spec{
-		Name:   "component",
-		Binary: binary,
-		Dir:    dir,
-		Ready:  WaitForLogLine(filepath.Join(dir, "component.stdout.log"), "component starting"),
+		Name:        "component",
+		Binary:      binary,
+		Dir:         dir,
+		Ready:       WaitForLogLine(filepath.Join(dir, "component.stdout.log"), "component starting"),
 		StopTimeout: 5 * time.Second,
 	}, newRecorder(t), dir)
 	if err != nil {

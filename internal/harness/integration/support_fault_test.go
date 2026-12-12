@@ -87,12 +87,16 @@ type supervisorAdapter struct {
 	supervisor *process.Supervisor
 }
 
+// Name reports the supervised component name.
 func (a supervisorAdapter) Name() string { return a.supervisor.Name() }
 
+// Restart restarts the supervised component, gracefully or by crash.
 func (a supervisorAdapter) Restart(ctx context.Context, hard bool) error {
 	return a.supervisor.Restart(ctx, hard)
 }
 
+// Alive reports whether the supervised component is running.
 func (a supervisorAdapter) Alive() bool { return a.supervisor.Alive() }
 
+// Starts reports how many times the component has been started.
 func (a supervisorAdapter) Starts() int { return a.supervisor.Starts() }

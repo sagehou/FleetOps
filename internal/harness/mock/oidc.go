@@ -43,11 +43,11 @@ type grant struct {
 	Subject string
 	Email   string
 	// AMR is the authentication methods reference, for example ["mfa","totp"].
-	AMR []string
+	AMR     []string
 	// ACR is the authentication context class reference.
-	ACR string
+	ACR     string
 	// Used is set after the first exchange, so the code is single-use.
-	Used bool
+	Used    bool
 	// Expires bounds the code lifetime.
 	Expires time.Time
 }
@@ -67,11 +67,11 @@ type OIDCOptions struct {
 	// IssuerPath is the path the provider advertises in `iss`. A provider whose
 	// issuer does not match the URL it is reached at is a common
 	// misconfiguration, so a case can set a mismatch on purpose.
-	IssuerPath string
+	IssuerPath     string
 	// AccessTokenTTL bounds issued access tokens. Zero uses 30 minutes.
 	AccessTokenTTL time.Duration
 	// CodeTTL bounds authorization codes. Zero uses 2 minutes.
-	CodeTTL time.Duration
+	CodeTTL        time.Duration
 }
 
 // StartOIDC starts a mock provider.
@@ -89,22 +89,23 @@ func StartOIDC(opts OIDCOptions, rep *report.Recorder) (*OIDC, error) {
 	}
 
 	provider := &OIDC{
-		key:      key,
-		keyID:    "fleetops-mock-oidc",
-		codes:    make(map[string]grant),
-		tokens:   make(map[string]tokenRecord),
-		opts:     opts,
+		key:    key,
+		keyID:  "fleetops-mock-oidc",
+		codes:  make(map[string]grant),
+		tokens: make(map[string]tokenRecord),
+		opts:   opts,
 	}
 
-	server, err := Start("mock-oidc", provider.routes(), rep)
+	server, err := Listen("mock-oidc", provider.routes(), rep)
 	if err != nil {
 		return nil, err
 	}
 	provider.Server = server
-	// The advertised issuer is the base URL plus any configured path suffix. It
-	// is resolved only after the listener is bound, because the port is
-	// ephemeral and only known then.
+	// The advertised issuer is the base URL plus any configured path suffix. The
+	// listener is bound before serving, so the port is known here and the handler
+	// never observes a half-initialized provider.
 	provider.issuer = server.URL() + opts.IssuerPath
+	server.Serve()
 
 	return provider, nil
 }
@@ -182,12 +183,16 @@ func (o *OIDC) Introspect(token string) (subject, email string, amr []string, ok
 
 func (o *OIDC) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/openid-configuration", o.discovery)
-	mux.HandleFunc("GET /jwks", o.jwks)
-	mux.HandleFunc("GET /authorize", o.authorize)
-	mux.HandleFunc("POST /token", o.tokenEndpoint)
-	mux.HandleFunc("GET /userinfo", o.userinfo)
-	mux.HandleFunc("POST /revoke", o.revokeEndpoint)
+	// Endpoints are registered under the configured issuer path, so an issuer of
+	// http://host:port/tenant serves /tenant/token and the discovery document's
+	// absolute endpoint URLs actually resolve.
+	prefix := strings.TrimSuffix(o.opts.IssuerPath, "/")
+	mux.HandleFunc("GET "+prefix+"/.well-known/openid-configuration", o.discovery)
+	mux.HandleFunc("GET "+prefix+"/jwks", o.jwks)
+	mux.HandleFunc("GET "+prefix+"/authorize", o.authorize)
+	mux.HandleFunc("POST "+prefix+"/token", o.tokenEndpoint)
+	mux.HandleFunc("GET "+prefix+"/userinfo", o.userinfo)
+	mux.HandleFunc("POST "+prefix+"/revoke", o.revokeEndpoint)
 
 	return mux
 }
@@ -320,7 +325,6 @@ func (o *OIDC) issueTokens(w http.ResponseWriter, subject, email string, amr []s
 	accessToken := randomToken(32)
 	refreshToken := randomToken(32)
 	expires := time.Now().Add(o.opts.AccessTokenTTL)
-
 	// Register every issued credential with the shared redactor before it can
 	// appear in any log line. A token that is only registered by the case that
 	// requested it would leak the moment another component logs the response.

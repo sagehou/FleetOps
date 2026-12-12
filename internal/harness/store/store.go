@@ -45,9 +45,9 @@ type Options struct {
 	CapacityBytes int64
 	// BusyTimeout is how long a writer waits for another writer's lock before
 	// reporting ErrBusy. Zero fails immediately.
-	BusyTimeout time.Duration
+	BusyTimeout   time.Duration
 	// BusyRetry is the interval between lock attempts. Zero uses 5ms.
-	BusyRetry time.Duration
+	BusyRetry     time.Duration
 }
 
 // Record is one stored value together with its commit metadata.
@@ -91,12 +91,11 @@ type DB struct {
 	capacity  int64
 	recovered bool
 	closed    bool
-
 	// lockMu guards the lock-file handle. Only the transaction holding the
 	// exclusive lock may release it, but the handle itself is read from Commit
 	// and Close, which can run on different goroutines.
-	lockMu sync.Mutex
-	lock   *os.File
+	lockMu    sync.Mutex
+	lock      *os.File
 }
 
 // Open creates or recovers a datastore at path.

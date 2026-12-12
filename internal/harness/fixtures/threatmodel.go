@@ -16,17 +16,17 @@ import (
 type ThreatModelEntry struct {
 	// ID is the invariant id from docs/SECURITY-INVARIANTS.md, for example
 	// "identity.7" or "persistence.2".
-	ID string
+	ID      string
 	// Section is the document section the invariant lives in.
 	Section string
 	// Summary restates the invariant in one line.
 	Summary string
 	// Issue is the GitHub Issue that implements the control.
-	Issue string
+	Issue   string
 	// Cases are the harness case ids that protect it. An empty list means the
 	// invariant is registered but not yet executable, which the harness reports
 	// as pending rather than passing.
-	Cases []string
+	Cases   []string
 }
 
 // ThreatModel returns the registry covering every reviewed invariant group.
@@ -76,14 +76,14 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Identity and authorization",
 			Summary: "Permission reductions apply immediately; pending tasks are canceled.",
 			Issue:   "#31",
-			Cases:   []string{"fault/revocation-cancels-pending"},
+			Cases:   []string{"e2e/revocation-cancels-pending"},
 		},
 		{
 			ID:      "execution.5",
 			Section: "Execution",
 			Summary: "Plan ID and fingerprint bind targets, steps, parameters and impact snapshot.",
 			Issue:   "#42",
-			Cases:   []string{"fault/fingerprint-change-invalidates-approval"},
+			Cases:   []string{"e2e/fingerprint-change-invalidates-approval"},
 		},
 		{
 			ID:      "execution.7",
@@ -97,21 +97,21 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Execution",
 			Summary: "An uncertain operation result becomes Unknown; never blindly retried.",
 			Issue:   "#43",
-			Cases:   []string{"fault/unknown-result-reconciled"},
+			Cases:   []string{"e2e/unknown-result-reconciled"},
 		},
 		{
 			ID:      "data.3",
 			Section: "Data and trust",
 			Summary: "Secrets are never written to logs, prompts, Skills, evidence README or ordinary configuration.",
 			Issue:   "#2",
-			Cases:   []string{"redaction/no-secret-in-artifacts"},
+			Cases:   []string{"redaction/artifacts-contain-no-registered-secret"},
 		},
 		{
 			ID:      "persistence.1",
 			Section: "Persistence and delivery",
 			Summary: "Accepted tasks, outbox records and critical events are persisted before acknowledgement.",
 			Issue:   "#20",
-			Cases:   []string{"store/commit-before-ack"},
+			Cases:   []string{"store/restart-recovers-committed-records"},
 		},
 		{
 			ID:      "persistence.2",
@@ -125,7 +125,7 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Persistence and delivery",
 			Summary: "Agent and Control Plane databases are separate.",
 			Issue:   "#4",
-			Cases:   []string{"store/separate-databases"},
+			Cases:   []string{"topology/agent-and-controlplane-separate-databases"},
 		},
 		{
 			ID:      "mcp.1",

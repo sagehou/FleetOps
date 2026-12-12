@@ -58,7 +58,6 @@ func TestPatternsCoverCredentialShapes(t *testing.T) {
 	t.Parallel()
 
 	r := New()
-
 	// Built from fragments so the repository never stores a credential shape.
 	bearer := "eyJhbGciOi" + "JIUzI1NiJ9" + "." + "cGF5bG9hZA" + "." + "c2lnbmF0dXJl"
 	privateKey := "-----BEGIN " + "PRIVATE" + " KEY-----" + "MIIEow" + "-----END " + "PRIVATE" + " KEY-----"

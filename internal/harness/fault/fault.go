@@ -31,15 +31,15 @@ type Duplication struct {
 // DuplicateResult is one delivery attempt.
 type DuplicateResult struct {
 	// Identity is the stable batch/sample/task identity of the envelope.
-	Identity string
+	Identity  string
 	// Attempt is 1 for the first delivery.
-	Attempt int
+	Attempt   int
 	// Duplicate reports whether the receiver already knew the identity.
 	Duplicate bool
 	// Delivered reports whether the receiver accepted the envelope.
 	Delivered bool
 	// Err is the receiver's error, if any.
-	Err error
+	Err       error
 }
 
 // NewDuplication creates an injector with no recorded deliveries.
@@ -127,7 +127,7 @@ type Restarter interface {
 // After the restart the caller must confirm the process is serving again and
 // that the work accepted before the restart survived it.
 type Restart struct {
-	Restarter Restarter
+	Restarter   Restarter
 	// SettleDelay is how long to wait after the restart before probing the
 	// process. Zero uses 50ms.
 	SettleDelay time.Duration

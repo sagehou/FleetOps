@@ -11,12 +11,18 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `go` | module tidiness, `gofmt`, `go vet`, `golangci-lint`, unit tests with `-race`, coverage, host build and run | any formatting, lint, vet or test problem; `go.mod` not tidy |
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, production build | any lint, format, type or test failure, or coverage below 80% |
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
+| `integration` | harness unit tests, then the disposable topology: real binaries, mock OIDC/Gotify/Healthchecks/MCP, separate databases, fault injection, MCP cross-revision conformance and the threat-model registry | a harness case fails, the case catalogue and the reported cases disagree, or a registered secret reaches an artifact |
 | `security` | gitleaks on the working tree and full history, `govulncheck`, `npm audit --audit-level=high`, `go mod verify` | a secret is found, a high/critical advisory affects the module or Web dependencies, or module checksums fail |
 | `workflow-lint` | actionlint over `.github/workflows/**` | a workflow has a syntax, expression or shell error |
 | `contracts` | OpenAPI 3.1 lint, reproducible bundle, generated Go/TypeScript/JSON drift, Go contract tests with `-race`, TypeScript contract tests, isolated type-check of the generated client | the document is invalid, a committed generated artefact is stale, or any contract test or type check fails |
 | `ci-required` | aggregate gate | any check above is not `success` |
 
 `ci-required` is the only check that needs to be required. It runs with `if: always()` and expands its `needs` results, so a skipped, cancelled or missing dependency produces a failure rather than a silently absent check.
+
+`integration` is owned by Issue #53. It is part of this workflow on purpose: a
+second workflow with its own required check would split the merge gate in two. See
+[INTEGRATION-HARNESS.md](INTEGRATION-HARNESS.md) for the topology, the fault
+injectors and how a feature Issue adds a case.
 
 ### Why there are no path filters
 

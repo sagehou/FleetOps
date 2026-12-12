@@ -36,16 +36,16 @@ var ErrUnsupportedTransport = errors.New("mcpclient: unsupported transport")
 // Options configures a client.
 type Options struct {
 	// Endpoint is the MCP endpoint URL.
-	Endpoint string
+	Endpoint   string
 	// Revision is the protocol revision to speak.
-	Revision string
+	Revision   string
 	// AgentID is the FleetOps MCP Agent identity.
-	AgentID string
+	AgentID    string
 	// Token is an opaque access token or static bearer token. The harness never
 	// logs it: it is registered with the redactor by the caller.
-	Token string
+	Token      string
 	// Timeout bounds one request.
-	Timeout time.Duration
+	Timeout    time.Duration
 	// HTTPClient overrides the transport, used to inject faults.
 	HTTPClient *http.Client
 }
@@ -201,6 +201,7 @@ type ErrRPC struct {
 	Data    map[string]any `json:"data,omitempty"`
 }
 
+// Error renders the JSON-RPC error without any credential material.
 func (e *ErrRPC) Error() string {
 	return fmt.Sprintf("mcpclient: rpc error %d: %s", e.Code, e.Message)
 }
@@ -235,15 +236,12 @@ func (c *Client) do(ctx context.Context, method string, params any) (json.RawMes
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set(mock.HeaderProtocolRev, c.opts.Revision)
 	req.Header.Set(mock.HeaderMcpMethod, method)
-	// Tools/call carries the tool name; every other method is identified by its
-	// own name. The header is required routing metadata in the 2026 profile.
-	name := method
-	if call, ok := params.(map[string]any); ok && method == "tools/call" {
-		if tool, ok := call["name"].(string); ok && tool != "" {
-			name = tool
-		}
+	// Mcp-Name is optional per the contract: it is sent only for a method that
+	// addresses one named capability. Sending it for server/discover would
+	// contradict the contract the server validates against.
+	if name := routingName(method, params); name != "" {
+		req.Header.Set(mock.HeaderMcpName, name)
 	}
-	req.Header.Set(mock.HeaderMcpName, name)
 	if c.opts.AgentID != "" {
 		// The Agent identity is a separate principal from a human user; the
 		// header lets the server bind authorization to it.
@@ -303,6 +301,25 @@ func (c *Client) redact(body []byte) string {
 	}
 
 	return text
+}
+
+// routingName reports the Mcp-Name value for a method, or an empty string when
+// the method addresses no single named capability.
+func routingName(method string, params any) string {
+	switch method {
+	case "server/discover", "tools/list", "prompts/list", "resources/list", "tasks/list":
+		return ""
+	case "tools/call":
+		if call, ok := params.(map[string]any); ok {
+			if tool, ok := call["name"].(string); ok {
+				return tool
+			}
+		}
+
+		return ""
+	default:
+		return method
+	}
 }
 
 func truncate(text string) string {

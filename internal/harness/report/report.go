@@ -41,25 +41,25 @@ const (
 type Case struct {
 	// Name is the stable identifier shown in CI, for example
 	// "topology/restart-control-plane". It never contains a timestamp.
-	Name string
+	Name        string
 	// Suite groups cases in the report.
-	Suite string
+	Suite       string
 	// Description explains what invariant the case protects.
 	Description string
 	// Issue is the GitHub Issue that owns the covered behavior; feature issues
 	// use it to find the cases they must keep green.
-	Issue string
+	Issue       string
 	// Invariant is the reviewed security or behavior invariant under test.
-	Invariant string
-	Status    Status
-	Duration  time.Duration
+	Invariant   string
+	Status      Status
+	Duration    time.Duration
 	// Steps records what the case did, in order, for failure diagnosis.
-	Steps []string
+	Steps       []string
 	// Failure is the diagnostic message when Status is StatusFailed.
-	Failure string
+	Failure     string
 	// Details holds redacted structured evidence, such as the injected fault and
 	// the observed state.
-	Details map[string]string
+	Details     map[string]string
 }
 
 // Recorder accumulates cases and writes artifacts.
@@ -77,12 +77,12 @@ type Recorder struct {
 type Options struct {
 	// Dir is the artifact directory. It is created if missing and must be
 	// outside the repository.
-	Dir string
+	Dir       string
 	// SuiteName is the top-level name in the JUnit report.
 	SuiteName string
 	// Redactor sanitizes every artifact. A nil redactor is replaced by an empty
 	// one rather than skipping redaction.
-	Redactor *redact.Redactor
+	Redactor  *redact.Redactor
 }
 
 // NewRecorder creates a recorder writing into dir.

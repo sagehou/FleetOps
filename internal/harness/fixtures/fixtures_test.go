@@ -112,7 +112,7 @@ func TestAuthorizationMatrixCoversEveryPrincipalKind(t *testing.T) {
 		kinds[row.Principal.Kind]++
 	}
 
-	for _, kind := range []PrincipalKind{Human, Agent, Service} {
+	for _, kind := range []PrincipalKind{User, Agent, Service} {
 		if kinds[kind] == 0 {
 			t.Errorf("the matrix has no %s principal", kind)
 		}
