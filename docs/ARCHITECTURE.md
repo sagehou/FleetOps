@@ -95,3 +95,13 @@ MCP, REST, Web and CLI are adapters only. A tool description, prompt, Skill or c
 - Initial install uses Web Setup Wizard and one-time Setup Token file; no CLI-created default administrator.
 - Agent install uses one-time bootstrap and locally generated identity key.
 - No Kubernetes or HA in the initial release.
+
+
+## Internationalization boundary
+
+- A shared locale resolver and catalog layer is owned by Issue #57. Web feature modules consume its provider/hooks and must not implement independent locale state.
+- User Profile stores preferred locale (`auto` or BCP-47 locale tag) and IANA timezone independently. #3 owns the API contract; #4 owns persistence.
+- Browser locale detection is only the initial preference. Explicit account preference wins; unsupported locale falls back to en-US. Never use IP geolocation to choose language.
+- Backend services expose stable error codes/parameters, not prelocalized message strings. The Web/CLI client renders localized text.
+- CLI human output may localize; JSON and all machine interfaces remain invariant.
+- Locale catalogs are version-controlled and statically validated in GitHub Actions. No runtime translation service is required for the initial release.
