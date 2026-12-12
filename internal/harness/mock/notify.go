@@ -186,6 +186,12 @@ func (g *Gotify) pushMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gotify) authorized(r *http.Request) bool {
+	// The documented Gotify header is X-Gotify-Key. Accepting it here keeps the mock
+	// faithful to the adapter Issue #15 implements, and accepting Authorization/query
+	// as well lets a case exercise either convention without the mock deciding for it.
+	if token := strings.TrimSpace(r.Header.Get("X-Gotify-Key")); token != "" {
+		return token == g.token
+	}
 	token := bearerToken(r)
 	if token != "" {
 		return token == g.token
