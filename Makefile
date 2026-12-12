@@ -174,6 +174,10 @@ telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 
 POLICY_DIR ?= $(DIST_DIR)/policy
 POLICY_PACKAGES := ./internal/controlplane/policy/... ./internal/agent/config/... ./internal/agent/telemetry/... ./internal/persistence/...
+# The policy gate runs the policy-specific tests, not a second copy of the whole persistence
+# suite. The full suite has its own `persistence` job; duplicating it here made the
+# lock-contention tests contend with two concurrent jobs on the same runner.
+POLICY_TEST_RUN ?= TestCollectionPolicy|TestEffectivePolicyForNode|TestAgentConfig|TestSyncer|TestHeartbeatCarriesConfigRevisionHint|TestHeartbeatConfigRevisionFailure|TestHTTPClientFetchesConfig|TestMetricSamplesHonourEnabledCategories|TestPolicy|TestRuntimeAppliesFetchedConfiguration|TestFromSnapshotCopiesCategoryGate|TestValidateRejectsAnIncoherentCategoryGate
 
 .PHONY: policy-test
 policy-test: ## Run collection-policy inheritance, sync and conflict tests
@@ -181,6 +185,7 @@ policy-test: ## Run collection-policy inheritance, sync and conflict tests
 	# -v is part of the contract with the CI step that asserts every named test ran.
 	$(GO) test -race -count=1 -v -covermode=atomic \
 		-coverprofile=$(POLICY_DIR)/coverage.out \
+		-run '$(POLICY_TEST_RUN)' \
 		$(POLICY_PACKAGES) 2>&1 | tee $(POLICY_DIR)/test.log
 
 .PHONY: policy-test-repeat

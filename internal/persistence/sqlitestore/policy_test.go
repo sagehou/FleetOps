@@ -170,7 +170,7 @@ func TestPolicyRepositoryStoresImmutableRevisions(t *testing.T) {
 
 	// A stale head must conflict rather than overwrite the newer revision.
 	stale := global
-	stale.Revision = 3
+	stale.Revision = 2
 	stale.RevisionID = nodeID(13)
 	_, err = store.Policies().ReviseCollectionPolicy(ctx, persistence.PolicyReviseRequest{
 		Policy:           stale,
