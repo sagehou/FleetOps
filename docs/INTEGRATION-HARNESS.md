@@ -63,16 +63,17 @@ cannot collide.
 `internal/harness/store` is deliberately a test double, not a product API (see its
 package comment). It reproduces the *behaviour* the harness needs to inject —
 commit-then-fsync ordering, an exclusive writer lock, a capacity limit and
-torn-append recovery — using the standard library only, so #4's driver is not
-pinned by the harness before it exists.
+torn-append recovery — using the standard library only. It is not the product's
+driver: #4's real SQLite store lives under the supervised component data
+directories, and the vertical acceptance reads that file directly.
 
-Because of that, a case that only reads or writes `store` cannot prove that the
-*product* persisted a task before acknowledging it. Such a case is registered but
-**skipped**, with #4 named as the owner. Coverage counts it as skipped, never as
-covered. `fault/control-plane-restart-preserves-accepted-work` is the clearest
-example: the supervision and restart path are proven by
-`topology/real-binaries-restart`, but "the accepted work survived" needs the real
-repository and is reported as skipped until #4 lands.
+Because of that, a fault case that only reads or writes `store` cannot prove that
+the *product* persisted accepted work. Such a case stays **skipped** and coverage
+counts it as skipped, never as covered.
+`fault/control-plane-restart-preserves-accepted-work` is the clearest example:
+the supervision and restart path are proven by `topology/real-binaries-restart`,
+but "accepted work survived" needs the task engine (#20), so it remains skipped
+until that module lands.
 
 The Agent side is different: #5 landed a genuine local SQLite database and a
 `fleetops-agent -check` diagnostic, so `topology/agent-restart-preserves-local-state`
