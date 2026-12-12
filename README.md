@@ -52,5 +52,5 @@ Use GitHub-hosted runners, Linux containers, QEMU where needed, fake executables
 
 ## Repository status
 
-This repository is the clean implementation repository. The previous repository was renamed to `fleetops-old` and is retained as a historical reference. This repository starts with a fresh issue sequence and canonical documents. Do not copy old GitHub issue numbers into new dependencies.
+This repository is the clean implementation repository. The previous repository was renamed to `fleetops-old` and is retained as a historical reference. This repository starts with a fresh canonical issue sequence and normative documents. Issue #7 is a closed duplicate from the interrupted migration; do not assign it. Open task titles use matching [NNN] prefixes. Do not copy old repository issue numbers into new dependencies.
 
