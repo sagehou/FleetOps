@@ -11,6 +11,7 @@ Project progress tracker: [Issue #56](https://github.com/sagehou/FleetOps/issues
 | #4 | Control Plane SQLite persistence, migrations and online backup |
 | #5 | Go Agent runtime, local state and scheduler |
 | #6 | React/TypeScript Web Console shell |
+| #7 | Closed duplicate of #6 created during migration; do not reopen |
 | #8 | Native auth, mandatory MFA, sessions and optional OIDC |
 | #9 | Bootstrap, Agent enrollment and identity lifecycle |
 | #10 | Heartbeat, inventory, metrics and batch reporting |
