@@ -46,6 +46,11 @@ type Config struct {
 	MaxBodyBytes int64
 	// Logger receives operational lines.
 	Logger *slog.Logger
+	// Nodes and Agents are the Issue #9 application surfaces. They are optional so the
+	// authentication-only constructor used before #9 keeps working; when set, the node,
+	// agent and enrollment routes are registered.
+	Nodes  app.NodeService
+	Agents app.AgentService
 }
 
 // Server is the HTTP adapter.
@@ -125,6 +130,23 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/oidc-providers/{providerId}", s.mutating(s.handleDeleteProvider))
 	s.mux.HandleFunc("POST /api/v1/oidc-providers/{providerId}/test", s.mutating(s.handleTestProvider))
 
+	if s.cfg.Nodes != nil {
+		s.mux.HandleFunc("GET /api/v1/nodes", s.authenticated(s.handleListNodes))
+		s.mux.HandleFunc("POST /api/v1/nodes", s.mutating(s.handleCreateNode))
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}", s.authenticated(s.handleGetNode))
+	}
+	if s.cfg.Agents != nil {
+		s.mux.HandleFunc("GET /api/v1/agents", s.authenticated(s.handleListAgents))
+		s.mux.HandleFunc("GET /api/v1/agents/{agentId}", s.authenticated(s.handleGetAgent))
+		s.mux.HandleFunc("GET /api/v1/agents/{agentId}/capabilities", s.authenticated(s.handleListAgentCapabilities))
+		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/revoke", s.mutating(s.handleRevokeAgent))
+		s.mux.HandleFunc("POST /api/v1/agents/enrollments", s.mutating(s.handleCreateEnrollment))
+		s.mux.HandleFunc("POST /api/v1/agents/enrollments/{enrollmentId}/revoke", s.mutating(s.handleRevokeEnrollment))
+		// Agent-facing enrollment is authenticated by the bootstrap token, never by a
+		// browser session. It still passes the common origin check, which allows a
+		// non-browser client with no Origin header.
+		s.mux.HandleFunc("POST /api/v1/agent/enroll", s.public(s.handleSubmitEnrollment))
+	}
 	if s.cfg.WebDir != "" {
 		s.mux.Handle("/", s.webHandler())
 	} else {

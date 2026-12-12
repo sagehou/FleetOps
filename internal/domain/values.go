@@ -231,6 +231,13 @@ type Enrollment struct {
 	ConsumedByAgentID *AgentIdentityID
 	CreatedAt         Timestamp
 	CreatedBy         Principal
+	// Note is operator-supplied display metadata. It never affects authorization and is
+	// never included in a token or an audit payload.
+	Note string
+	// IdempotencyKey and RequestHash are creation metadata. The bootstrap token plaintext is
+	// deliberately absent: only its hash is stored, so a replay cannot reconstruct it.
+	IdempotencyKey string
+	RequestHash    string
 
 	status EnrollmentStatus
 }

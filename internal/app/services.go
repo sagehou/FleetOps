@@ -23,6 +23,11 @@ import (
 // filtering is not authorization.
 type Actor struct {
 	Principal domain.Principal
+	// Role is the human role behind the principal. It is empty for Agent and service
+	// principals, and every role-gated check fails closed on an empty value. Issue #31 may
+	// replace this with a resolved permission set; until then it carries the baseline role
+	// matrix from domain.RoleAllows.
+	Role domain.Role
 	// OwningUserID is set for Agent principals. An Agent's effective permissions can never
 	// exceed the owning user's, so every agent call is capped by this principal.
 	OwningUserID *domain.UserID
@@ -34,6 +39,18 @@ type Actor struct {
 	Transport       domain.TransportKind
 	RequestID       domain.RequestID
 	AcceptedLocales []string
+}
+
+// Can reports whether the actor holds a baseline role permission.
+//
+// It is deliberately role-based and fail-closed: a principal without a declared human
+// role, including an Agent, cannot satisfy a human permission merely by presenting
+// scopes. Resource-scope intersection is a separate check the owning service performs.
+func (a Actor) Can(permission domain.Permission) bool {
+	if a.Principal.Kind != domain.PrincipalKindUser || !domain.IsKnownRole(a.Role) {
+		return false
+	}
+	return domain.RoleAllows(a.Role, permission)
 }
 
 // PageRequest is the shared cursor pagination input.
@@ -155,6 +172,9 @@ type AgentService interface {
 	// RevokeAgent is immediate and terminal. Pending tasks are cancelled and running tasks
 	// stop at safe checkpoints.
 	RevokeAgent(ctx context.Context, actor Actor, id domain.AgentIdentityID, reasonCode string, reasonNote string) (IdempotentResult[domain.AgentIdentity], error)
+	// RevokeEnrollment revokes an unused bootstrap token. A consumed or expired record is
+	// rejected; an already-revoked record is returned idempotently.
+	RevokeEnrollment(ctx context.Context, actor Actor, id domain.EnrollmentID) (domain.Enrollment, error)
 	ListCapabilities(ctx context.Context, actor Actor, id domain.AgentIdentityID) (CapabilityView, error)
 }
 
@@ -187,6 +207,7 @@ type EnrollmentCompletion struct {
 	KeyAlgorithm     domain.AgentKeyAlgorithm
 	AgentVersion     string
 	ReportedHostname string
+	ReportedPlatform domain.PlatformInfo
 }
 
 // EnrollmentIssued2 is the enrollment result: the activated identity and its node.
@@ -209,6 +230,10 @@ type CapabilityView struct {
 	AgentID        domain.AgentIdentityID
 	Capabilities   []domain.AgentCapability
 	EffectiveScope []domain.ResourceScope
+	// GrantedAt is the identity's enrollment instant. The baseline capability rows do
+	// not carry a per-kind grant time yet (#31 owns that history), so the UI shows the
+	// identity creation time instead of a fabricated one.
+	GrantedAt domain.Timestamp
 }
 
 // TelemetryService owns metric and event ingestion.

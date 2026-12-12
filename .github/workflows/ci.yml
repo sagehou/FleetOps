@@ -189,6 +189,67 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Bootstrap and enrollment (Issue #9): one-time node-bound tokens, hash-only
+  # storage, atomic consumption, expiry/replay/cross-node/concurrent/revocation
+  # negatives, public-key validation and the Agent key store.
+  #
+  # The tests use temporary SQLite directories and httptest; the composed HTTP +
+  # service + persistence path also runs as the e2e/enrollment-bootstrap harness
+  # case in the integration job.
+  # ---------------------------------------------------------------------------
+  bootstrap:
+    name: bootstrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Bootstrap, replay/revocation and identity-key tests
+        shell: bash
+        run: make bootstrap-verify
+
+      - name: Verify the versioned artifact checksum path
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/bootstrap/fetch/v-test
+          go build -trimpath -o dist/bootstrap/fetch/v-test/fleetops-agent-linux-amd64 ./cmd/fleetops-agent
+          (
+            cd dist/bootstrap/fetch/v-test
+            sha256sum fleetops-agent-linux-amd64 > SHA256SUMS.txt
+          )
+          python3 -m http.server 18080 --bind 127.0.0.1 \
+            --directory dist/bootstrap/fetch >/dev/null 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          sleep 1
+          FLEETOPS_ALLOW_LOOPBACK_HTTP=1 deploy/fetch-agent.sh \
+            --base-url http://127.0.0.1:18080 \
+            --version v-test --arch amd64 \
+            --dest dist/bootstrap/fetch/installed-fleetops-agent
+          dist/bootstrap/fetch/installed-fleetops-agent -version >/dev/null
+
+      - name: Upload bootstrap reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bootstrap-reports
+          path: dist/bootstrap/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Persistence (Issue #4): migrations, concurrency, restart, WAL lifecycle and
   # backup/restore verification.
   #
@@ -1261,6 +1322,7 @@ jobs:
       - telemetry
       - policy
       - notifications
+      - bootstrap
       - web
       - cross-build
       - integration
@@ -1279,6 +1341,7 @@ jobs:
         telemetry=${{ needs.telemetry.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}
+        bootstrap=${{ needs.bootstrap.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}

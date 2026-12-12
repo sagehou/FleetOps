@@ -196,11 +196,14 @@ func nullIfEmpty(value string) any {
 // ownership belongs to #30, so this row points at the identity, it does not hold
 // key material.
 type AgentIdentity struct {
-	AgentIdentityID string
-	NodeID          string
-	KeyAlgorithm    generated.AgentKeyAlgorithm
-	EnrolledAt      string
-	UpdatedAt       string
+	AgentIdentityID      string
+	NodeID               string
+	KeyAlgorithm         generated.AgentKeyAlgorithm
+	ServerURL            string
+	PublicKeyFingerprint string
+	MachineIDHash        string
+	EnrolledAt           string
+	UpdatedAt            string
 }
 
 // IdentityStore remembers the Agent's own identity reference.
@@ -227,12 +230,16 @@ func (s *IdentityStore) Save(ctx context.Context, identity AgentIdentity) error 
 
 	const statement = `
 INSERT INTO agent_identity (
-    singleton, agent_identity_id, node_id, key_algorithm, enrolled_at, updated_at
-) VALUES (1, ?, ?, ?, ?, ?)
+    singleton, agent_identity_id, node_id, key_algorithm, server_url,
+    public_key_fingerprint, machine_id_hash, enrolled_at, updated_at
+) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (singleton) DO UPDATE SET
     agent_identity_id = excluded.agent_identity_id,
     node_id = excluded.node_id,
     key_algorithm = excluded.key_algorithm,
+    server_url = excluded.server_url,
+    public_key_fingerprint = excluded.public_key_fingerprint,
+    machine_id_hash = excluded.machine_id_hash,
     enrolled_at = excluded.enrolled_at,
     updated_at = excluded.updated_at`
 
@@ -240,6 +247,9 @@ ON CONFLICT (singleton) DO UPDATE SET
 		identity.AgentIdentityID,
 		identity.NodeID,
 		string(identity.KeyAlgorithm),
+		identity.ServerURL,
+		identity.PublicKeyFingerprint,
+		identity.MachineIDHash,
 		identity.EnrolledAt,
 		identity.UpdatedAt,
 	); err != nil {
@@ -252,7 +262,8 @@ ON CONFLICT (singleton) DO UPDATE SET
 // not enrolled yet.
 func (s *IdentityStore) Load(ctx context.Context) (AgentIdentity, error) {
 	const query = `
-SELECT agent_identity_id, node_id, key_algorithm, enrolled_at, updated_at
+SELECT agent_identity_id, node_id, key_algorithm, server_url,
+       public_key_fingerprint, machine_id_hash, enrolled_at, updated_at
   FROM agent_identity
  WHERE singleton = 1`
 
@@ -264,6 +275,9 @@ SELECT agent_identity_id, node_id, key_algorithm, enrolled_at, updated_at
 		&identity.AgentIdentityID,
 		&identity.NodeID,
 		&algorithm,
+		&identity.ServerURL,
+		&identity.PublicKeyFingerprint,
+		&identity.MachineIDHash,
 		&identity.EnrolledAt,
 		&identity.UpdatedAt,
 	)

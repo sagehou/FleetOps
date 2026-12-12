@@ -24,6 +24,7 @@ const (
 	AuthCodePermissionDenied       = "permission_denied"
 	AuthCodeNotFound               = "not_found"
 	AuthCodeConflict               = "conflict"
+	AuthCodeIdempotencyConflict    = "idempotency_conflict"
 	AuthCodeRateLimited            = "rate_limited"
 	AuthCodeMFAInvalid             = "mfa_invalid"
 	AuthCodeMFARequired            = "mfa_required"
@@ -32,6 +33,7 @@ const (
 	AuthCodeSetupRequired          = "setup_required"
 	AuthCodeSetupClosed            = "setup_closed"
 	AuthCodeOIDCFailed             = "oidc_failed"
+	AuthCodeDependencyUnavailable  = "dependency_unavailable"
 	AuthCodeInternal               = "internal_error"
 )
 
@@ -73,12 +75,14 @@ func authStatusFor(code string) int {
 		return 403
 	case AuthCodeNotFound:
 		return 404
-	case AuthCodeConflict, AuthCodeSetupRequired, AuthCodeSetupClosed:
+	case AuthCodeConflict, AuthCodeIdempotencyConflict, AuthCodeSetupRequired, AuthCodeSetupClosed:
 		return 409
 	case AuthCodeRateLimited:
 		return 429
 	case AuthCodeOIDCFailed:
 		return 401
+	case AuthCodeDependencyUnavailable:
+		return 503
 	default:
 		return 500
 	}
@@ -111,6 +115,7 @@ func (a AuthContext) Actor(transport domain.TransportKind) Actor {
 			ID:          a.User.ID,
 			DisplayName: a.User.Username,
 		},
+		Role:      a.User.Role,
 		Scopes:    a.User.Scopes,
 		Transport: transport,
 	}

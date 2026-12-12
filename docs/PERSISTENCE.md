@@ -100,6 +100,7 @@ internal/persistence/sqlitestore/migrations/
   notifications/ 0005_notification_delivery.sql
   policy/        0006_collection_policy_sync.sql
   auth/          0007_auth.sql
+  bootstrap/     0008_bootstrap_enrollment.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -120,7 +121,8 @@ internal/persistence/sqlitestore/migrations/
 | 0005 | #15 notification observation, queue and attempt ledger | shipped |
 | 0006 | #11 policy revision audit, configuration token and create idempotency | shipped |
 | 0007 | #8 credentials, MFA, sessions, setup state and OIDC bindings | shipped |
-| 0008+ | next feature Issue | append in a new directory |
+| 0008 | #9 bootstrap enrollment, public key metadata, key history and node-create idempotency | shipped |
+| 0009+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

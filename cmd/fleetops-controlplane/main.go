@@ -22,8 +22,10 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/bootstrap"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/controlplane/agents"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
@@ -185,11 +187,21 @@ func run(args []string, stdout io.Writer) error {
 			*webDir = "web/dist"
 		}
 	}
+	nodeService, err := nodes.New(nodes.Config{Store: store, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("build node service: %w", err)
+	}
+	agentService, err := agents.New(agents.Config{Store: store, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("build agent enrollment service: %w", err)
+	}
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
 		PublicOrigin:  *publicOrigin,
 		SecureCookies: *secureCookies,
 		WebDir:        *webDir,
 		Logger:        logger,
+		Nodes:         nodeService,
+		Agents:        agentService,
 	})
 	if err != nil {
 		return fmt.Errorf("build HTTP adapter: %w", err)

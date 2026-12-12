@@ -43,7 +43,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify ## Run every Go, Web, i18n, contract, persistence, telemetry and notification gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify ## Run every Go, Web, i18n, contract, persistence, telemetry and notification gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -84,6 +84,31 @@ go-lint: ## Run golangci-lint with .golangci.yml
 go-test: ## Run Go unit tests with the race detector and coverage
 	mkdir -p $(DIST_DIR)/go
 	$(GO) test -race -covermode=atomic -coverprofile=$(DIST_DIR)/go/coverage.out $(GO_PACKAGES)
+
+## --- bootstrap and enrollment (Issue #9) -----------------------------------
+#
+# The evidence is runtime behaviour: one-time token consumption, expiry, replay,
+# concurrent redemption and revocation, the public-key validation, and the Agent-side
+# key store. All SQLite and HTTP tests use temporary directories and httptest, so the
+# gate needs no service, privilege or real VPS.
+
+BOOTSTRAP_DIR ?= $(DIST_DIR)/bootstrap
+BOOTSTRAP_PACKAGES := ./internal/controlplane/agents/... ./internal/controlplane/nodes/... ./internal/identity/... ./internal/agent/enroll/...
+
+.PHONY: go-bootstrap-conformance
+go-bootstrap-conformance: ## Run Bootstrap, enrollment and identity lifecycle tests
+	mkdir -p $(BOOTSTRAP_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(BOOTSTRAP_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/agents/...,./internal/controlplane/nodes/...,./internal/identity/... \
+		$(BOOTSTRAP_PACKAGES) 2>&1 | tee $(BOOTSTRAP_DIR)/test.log
+
+.PHONY: bootstrap-verify
+bootstrap-verify: go-bootstrap-conformance ## Run the Bootstrap gate
+	# Named evidence: a test that silently stopped running must not look green.
+	@for test in TestEnrollmentIsOneTimeAndActivatesTheNode TestEnrollmentExpiresAndRevokes TestConcurrentConsumptionHasExactlyOneWinner TestRevocationIsImmediateAndAllowsReenrollment TestRotateCredentialFailsClosedUntilThirty; do \
+		grep -q -- "--- PASS: $$test" $(BOOTSTRAP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+	done
 
 ## --- persistence (Issue #4) ------------------------------------------------
 #

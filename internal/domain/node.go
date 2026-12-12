@@ -147,16 +147,23 @@ type AgentIdentity struct {
 	DisplayName          string
 	KeyAlgorithm         AgentKeyAlgorithm
 	PublicKeyFingerprint string
-	KeyCreatedAt         Timestamp
-	RotationDueAt        *Timestamp
-	AgentVersion         string
-	Capabilities         []AgentCapability
-	EffectiveScope       []ResourceScope
-	LastSeenAt           *Timestamp
-	RevokedAt            *Timestamp
-	RevocationReason     string
-	CreatedAt            Timestamp
-	UpdatedAt            Timestamp
+	// PublicKey is the algorithm's canonical public-key encoding. It is not a secret and
+	// is never returned by the REST contract; it exists so a future signed-authorization
+	// verifier (#30) can verify with the registered key.
+	PublicKey string
+	// OwningUserID is the human permission ceiling for this Agent. It is stored, never
+	// inferred from the node, so an Agent can never exceed the account that enrolled it.
+	OwningUserID     UserID
+	KeyCreatedAt     Timestamp
+	RotationDueAt    *Timestamp
+	AgentVersion     string
+	Capabilities     []AgentCapability
+	EffectiveScope   []ResourceScope
+	LastSeenAt       *Timestamp
+	RevokedAt        *Timestamp
+	RevocationReason string
+	CreatedAt        Timestamp
+	UpdatedAt        Timestamp
 
 	status AgentIdentityStatus
 }

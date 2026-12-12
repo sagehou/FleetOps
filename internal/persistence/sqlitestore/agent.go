@@ -23,8 +23,8 @@ type agentRepo struct {
 var _ persistence.AgentRepository = (*agentRepo)(nil)
 
 const agentColumns = `id, node_id, display_name, status, key_algorithm, public_key_fingerprint,
-	key_created_at, rotation_due_at, agent_version, last_seen_at, revoked_at, revocation_reason,
-	owning_user_id, created_at, updated_at`
+	public_key, key_created_at, rotation_due_at, agent_version, last_seen_at, revoked_at,
+	revocation_reason, owning_user_id, created_at, updated_at`
 
 // agentRow is the scanned identity tuple.
 type agentRow struct {
@@ -34,6 +34,7 @@ type agentRow struct {
 	status           string
 	keyAlgorithm     string
 	fingerprint      string
+	publicKey        string
 	keyCreatedAt     string
 	rotationDueAt    sql.NullString
 	agentVersion     string
@@ -49,9 +50,10 @@ type agentRow struct {
 func scanAgent(row *sql.Row) (domain.AgentIdentity, error) {
 	var scanned agentRow
 	if err := row.Scan(&scanned.id, &scanned.nodeID, &scanned.displayName, &scanned.status,
-		&scanned.keyAlgorithm, &scanned.fingerprint, &scanned.keyCreatedAt, &scanned.rotationDueAt,
-		&scanned.agentVersion, &scanned.lastSeenAt, &scanned.revokedAt, &scanned.revocationReason,
-		&scanned.owningUserID, &scanned.createdAt, &scanned.updatedAt); err != nil {
+		&scanned.keyAlgorithm, &scanned.fingerprint, &scanned.publicKey, &scanned.keyCreatedAt,
+		&scanned.rotationDueAt, &scanned.agentVersion, &scanned.lastSeenAt, &scanned.revokedAt,
+		&scanned.revocationReason, &scanned.owningUserID, &scanned.createdAt,
+		&scanned.updatedAt); err != nil {
 		return domain.AgentIdentity{}, err
 	}
 	return hydrateAgent(scanned)
@@ -65,8 +67,10 @@ func hydrateAgent(scanned agentRow) (domain.AgentIdentity, error) {
 		return domain.AgentIdentity{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
 	}
 	identity.DisplayName = scanned.displayName
+	identity.PublicKey = scanned.publicKey
 	identity.AgentVersion = scanned.agentVersion
 	identity.RevocationReason = scanned.revocationReason
+	identity.OwningUserID = scanned.owningUserID
 	keyCreated, err := parseTime(scanned.keyCreatedAt)
 	if err != nil {
 		return domain.AgentIdentity{}, err
@@ -116,10 +120,22 @@ func (a *agentRepo) CreateAgentIdentity(ctx context.Context, identity domain.Age
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		if _, err := tx.ExecContext(ctx, statement, identity.ID, identity.NodeID, identity.DisplayName,
 			string(identity.Status()), string(identity.KeyAlgorithm), identity.PublicKeyFingerprint,
-			formatTime(identity.KeyCreatedAt), formatTimePtr(identity.RotationDueAt), identity.AgentVersion,
-			formatTimePtr(identity.LastSeenAt), formatTimePtr(identity.RevokedAt), identity.RevocationReason,
-			owningUserID, formatTime(identity.CreatedAt), formatTime(identity.UpdatedAt)); err != nil {
+			identity.PublicKey, formatTime(identity.KeyCreatedAt), formatTimePtr(identity.RotationDueAt),
+			identity.AgentVersion, formatTimePtr(identity.LastSeenAt), formatTimePtr(identity.RevokedAt),
+			identity.RevocationReason, owningUserID, formatTime(identity.CreatedAt),
+			formatTime(identity.UpdatedAt)); err != nil {
 			return err
+		}
+		// Record the active public key in the append-only history table. A keyed identity
+		// without this row could not be verified by #30 after a rotation, so it is part of
+		// the same insert transaction rather than a best-effort follow-up.
+		if identity.PublicKey != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO agent_identity_keys
+				(agent_id, fingerprint, algorithm, public_key, status, created_at)
+				VALUES (?, ?, ?, ?, 'active', ?)`, identity.ID, identity.PublicKeyFingerprint,
+				string(identity.KeyAlgorithm), identity.PublicKey, formatTime(identity.CreatedAt)); err != nil {
+				return err
+			}
 		}
 		for _, capability := range identity.Capabilities {
 			if err := insertCapability(ctx, tx, identity.ID, capability, identity.CreatedAt); err != nil {
@@ -133,8 +149,8 @@ func (a *agentRepo) CreateAgentIdentity(ctx context.Context, identity domain.Age
 // agentInsertColumns lists the insert target columns for agent_identities.
 func agentInsertColumns() string {
 	return `(id, node_id, display_name, status, key_algorithm, public_key_fingerprint,
-		key_created_at, rotation_due_at, agent_version, last_seen_at, revoked_at, revocation_reason,
-		owning_user_id, created_at, updated_at)`
+		public_key, key_created_at, rotation_due_at, agent_version, last_seen_at, revoked_at,
+		revocation_reason, owning_user_id, created_at, updated_at)`
 }
 
 // insertCapability writes one granted capability, including its scope and constraints.
@@ -261,16 +277,47 @@ func (a *agentRepo) UpdateAgentIdentity(ctx context.Context, identity domain.Age
 	}
 	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		statement := `UPDATE agent_identities SET display_name = ?, status = ?, key_algorithm = ?,
-			public_key_fingerprint = ?, rotation_due_at = ?, agent_version = ?, last_seen_at = ?,
-			revoked_at = ?, revocation_reason = ?, updated_at = ? WHERE id = ?`
+			public_key_fingerprint = ?, public_key = ?, rotation_due_at = ?, agent_version = ?,
+			last_seen_at = ?, revoked_at = ?, revocation_reason = ?, updated_at = ? WHERE id = ?`
 		result, err := tx.ExecContext(ctx, statement, identity.DisplayName, string(identity.Status()),
-			string(identity.KeyAlgorithm), identity.PublicKeyFingerprint, formatTimePtr(identity.RotationDueAt),
-			identity.AgentVersion, formatTimePtr(identity.LastSeenAt), formatTimePtr(identity.RevokedAt),
+			string(identity.KeyAlgorithm), identity.PublicKeyFingerprint, identity.PublicKey,
+			formatTimePtr(identity.RotationDueAt), identity.AgentVersion,
+			formatTimePtr(identity.LastSeenAt), formatTimePtr(identity.RevokedAt),
 			identity.RevocationReason, formatTime(identity.UpdatedAt), identity.ID)
 		if err != nil {
 			return err
 		}
 		return requireAffected(result, "agent identity", identity.ID)
+	})
+}
+
+// HasActiveAgentForNode reports whether a node already has a non-revoked identity.
+func (a *agentRepo) HasActiveAgentForNode(ctx context.Context, nodeID domain.NodeID) (bool, error) {
+	if nodeID == "" {
+		return false, fmt.Errorf("%w: node id is required", persistence.ErrInvalidRecord)
+	}
+	var count int
+	err := a.r.read().QueryRowContext(ctx, `SELECT count(*) FROM agent_identities
+		WHERE node_id = ? AND status <> 'revoked'`, nodeID).Scan(&count)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return count > 0, nil
+}
+
+// RevokeAgentKeys marks every active key of an identity revoked.
+func (a *agentRepo) RevokeAgentKeys(ctx context.Context, id domain.AgentIdentityID, now domain.Timestamp) error {
+	if id == "" {
+		return fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
+	}
+	if now.IsZero() {
+		now = a.r.store.clock.Now()
+	}
+	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		_, err := tx.ExecContext(ctx, `UPDATE agent_identity_keys
+			SET status = 'revoked', revoked_at = ? WHERE agent_id = ? AND status = 'active'`,
+			formatTime(now), id)
+		return err
 	})
 }
 
@@ -314,9 +361,10 @@ func (a *agentRepo) ListAgentIdentities(ctx context.Context, filter persistence.
 	for rows.Next() {
 		var scanned agentRow
 		if err := rows.Scan(&scanned.id, &scanned.nodeID, &scanned.displayName, &scanned.status,
-			&scanned.keyAlgorithm, &scanned.fingerprint, &scanned.keyCreatedAt, &scanned.rotationDueAt,
-			&scanned.agentVersion, &scanned.lastSeenAt, &scanned.revokedAt, &scanned.revocationReason,
-			&scanned.owningUserID, &scanned.createdAt, &scanned.updatedAt); err != nil {
+			&scanned.keyAlgorithm, &scanned.fingerprint, &scanned.publicKey, &scanned.keyCreatedAt,
+			&scanned.rotationDueAt, &scanned.agentVersion, &scanned.lastSeenAt, &scanned.revokedAt,
+			&scanned.revocationReason, &scanned.owningUserID, &scanned.createdAt,
+			&scanned.updatedAt); err != nil {
 			return persistence.AgentIdentityPage{}, mapError(err)
 		}
 		identity, err := hydrateAgent(scanned)

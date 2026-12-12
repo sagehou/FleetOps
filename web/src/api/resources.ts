@@ -16,6 +16,7 @@ import type {
   CollectionPolicyList,
   CollectionPolicyScope,
   EffectiveCollectionPolicy,
+  Enrollment,
   EnrollmentCreate,
   EnrollmentCreated,
   EventList,
@@ -213,6 +214,17 @@ export function createEnrollment(
   idempotencyKey: string,
 ): Promise<EnrollmentCreated> {
   return client.post<EnrollmentCreated>('/agents/enrollments', input, { idempotencyKey })
+}
+
+/** Revokes an unused one-time bootstrap token. */
+export function revokeEnrollment(
+  client: ApiClient,
+  enrollmentId: string,
+): Promise<Enrollment> {
+  return client.post<Enrollment>(
+    `/agents/enrollments/${encodeURIComponent(enrollmentId)}/revoke`,
+    {},
+  )
 }
 
 /** Revokes an Agent identity. Revocation is immediate and terminal. */

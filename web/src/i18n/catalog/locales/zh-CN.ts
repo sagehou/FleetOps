@@ -360,7 +360,9 @@ export const messages = {
       tokenDescription: '请立即复制此令牌，之后无法再次查看。',
       tokenWarning: '请将此令牌视为机密，不要粘贴到日志或工单中。',
       expiresAt: '有效期至',
-      revokeHint: '未使用的令牌会自动过期；完成注册后，可在此页面撤销 Agent 身份。',
+      revoke: '撤销令牌',
+      revokeDone: '令牌已撤销，不能再用于注册。',
+      revokeHint: '未使用的令牌可在此撤销；完成注册后，可在此页面撤销 Agent 身份。',
     },
     revoke: {
       action: '撤销 Agent',

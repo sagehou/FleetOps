@@ -365,8 +365,10 @@ export const messages = {
       tokenDescription: 'Copy this token now. It cannot be shown again.',
       tokenWarning: 'Treat this token as a secret. Do not paste it into logs or tickets.',
       expiresAt: 'Expires',
+      revoke: 'Revoke token',
+      revokeDone: 'The token was revoked and can no longer be used.',
       revokeHint:
-        'Unused tokens expire automatically. After enrollment, revoke the Agent identity from this page.',
+        'Unused tokens can be revoked here. After enrollment, revoke the Agent identity from this page.',
     },
     revoke: {
       action: 'Revoke Agent',
