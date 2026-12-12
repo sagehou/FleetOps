@@ -46,13 +46,20 @@ type NodeView struct {
 	GroupID  *domain.NodeGroupID `json:"node_group_id,omitempty"`
 	Tags     []string            `json:"tags"`
 	// AgentRegistered tells a caller whether the node can be queried for live state at all.
-	AgentRegistered bool `json:"agent_registered"`
-	// LastHeartbeatAt is the UTC instant of the last accepted heartbeat.
-	LastHeartbeatAt *time.Time `json:"last_heartbeat_at,omitempty"`
+	AgentRegistered bool       `json:"agent_registered"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 	RetiredAt       *time.Time `json:"retired_at,omitempty"`
 }
+
+// Why `last_heartbeat_at` is absent.
+//
+// The contract's REST `Node` carries `last_heartbeat_at`, but `domain.Node` does not track a
+// heartbeat instant and nothing in `internal/app` exposes one: heartbeat acceptance belongs
+// to #10. Declaring the field here would ship a member that is always omitted, which a client
+// reads as "this node has never reported" — a wrong fact, and a worse failure than a missing
+// field. The field lands together with its data source; until then the gap is recorded in
+// docs/MCP-READONLY.md so a reviewer sees a decision rather than an oversight.
 
 // PageView is the pagination envelope returned with every list.
 type PageView struct {

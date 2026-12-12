@@ -67,7 +67,8 @@ func TestDiscoveryPublishesNoSession(t *testing.T) {
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
 	result := resultOf(t, server.Handle(context.Background(), request(actor, "server/discover", "", map[string]any{
-		"clientInfo": map[string]any{"name": "conformance-client", "version": "1.0.0"},
+		"client_info":         map[string]any{"name": "conformance-client", "version": "1.0.0"},
+		"client_capabilities": map[string]any{"tools": true},
 	})))
 
 	if _, present := result["session_id"]; present {
@@ -106,9 +107,88 @@ func TestDiscoveryPublishesNoSession(t *testing.T) {
 	if _, present := capabilities["resources"]; !present {
 		t.Error("capabilities does not advertise resources")
 	}
-	// Subscription leases belong to #36 and are not claimed before that adapter exists.
-	if result["subscription_leases_supported"] != false {
-		t.Errorf("subscription_leases_supported = %v, want false until #36 wires listen streams", result["subscription_leases_supported"])
+	// The contract pins this to `true` (`const: true` in mcp.yaml). The `subscriptions/listen`
+	// method is still #36's, and that gap is documented rather than contradicted here: an
+	// implementation PR may not overturn a frozen contract on its own.
+	if result["subscription_leases_supported"] != true {
+		t.Errorf("subscription_leases_supported = %v, want true as the contract pins it", result["subscription_leases_supported"])
+	}
+
+	// `request_metadata` is required by the contract, and its rejection codes are what a
+	// client pre-validates against.
+	metadata, ok := result["request_metadata"].(map[string]any)
+	if !ok {
+		t.Fatalf("request_metadata is missing or not an object: %v", result["request_metadata"])
+	}
+	if metadata["protocol_revision"] != "2026-07-28" {
+		t.Errorf("request_metadata.protocol_revision = %v", metadata["protocol_revision"])
+	}
+	if metadata["method"] != "server/discover" {
+		t.Errorf("request_metadata.method = %v", metadata["method"])
+	}
+	codes, ok := metadata["rejection_codes"].([]any)
+	if !ok || len(codes) == 0 {
+		t.Fatalf("request_metadata.rejection_codes = %v, want a non-empty list", metadata["rejection_codes"])
+	}
+	for _, code := range codes {
+		text, ok := code.(string)
+		if !ok {
+			t.Fatalf("rejection code is not a string: %v", code)
+		}
+		known := false
+		for _, candidate := range contract.MCPRequestRejectionCodeValues {
+			if string(candidate) == text {
+				known = true
+				break
+			}
+		}
+		if !known {
+			t.Errorf("rejection code %q is not in the contract vocabulary", text)
+		}
+	}
+
+	// The contract field and the pinned-schema spelling must never disagree.
+	versions, ok := result["supportedVersions"].([]any)
+	if !ok || len(versions) != len(revisions) || versions[0] != revisions[0] {
+		t.Errorf("supportedVersions = %v, supported_revisions = %v; they must agree", result["supportedVersions"], result["supported_revisions"])
+	}
+}
+
+// TestDiscoverRequiresContractMembers proves the required members of
+// `McpServerDiscoverRequest` are enforced rather than defaulted.
+func TestDiscoverRequiresContractMembers(t *testing.T) {
+	t.Parallel()
+
+	server := newServer(t, &fakeAuthorizer{allowed: map[mcp.Action][]string{}}, newFakeNodeService(t), nil)
+	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
+
+	cases := []struct {
+		name   string
+		params map[string]any
+	}{
+		{name: "no params", params: nil},
+		{name: "missing client_info", params: map[string]any{"client_capabilities": map[string]any{}}},
+		{name: "missing client_capabilities", params: map[string]any{"client_info": map[string]any{"name": "c", "version": "1"}}},
+		{name: "client_info without version", params: map[string]any{
+			"client_info":         map[string]any{"name": "c"},
+			"client_capabilities": map[string]any{},
+		}},
+		{name: "unknown field", params: map[string]any{
+			"client_info":         map[string]any{"name": "c", "version": "1"},
+			"client_capabilities": map[string]any{},
+			"preferences":         map[string]any{"protocolVersion": "2026-07-28"},
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			reply := server.Handle(context.Background(), request(actor, "server/discover", "", testCase.params))
+			if reply.Status != 400 {
+				t.Fatalf("status = %d, want 400", reply.Status)
+			}
+			if code := int(errorOf(t, reply)["code"].(float64)); code != -32602 {
+				t.Errorf("error code = %d, want -32602 (invalid params)", code)
+			}
+		})
 	}
 }
 
@@ -121,10 +201,9 @@ func TestDiscoveryRejectsPreferredCompatibilityRevision(t *testing.T) {
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
 	reply := server.Handle(context.Background(), request(actor, "server/discover", "", map[string]any{
-		"clientInfo": map[string]any{"name": "old-client", "version": "0.9.0"},
-		"preferences": map[string]any{
-			"protocolVersion": "2025-11-25",
-		},
+		"client_info":                 map[string]any{"name": "old-client", "version": "0.9.0"},
+		"client_capabilities":         map[string]any{},
+		"preferred_protocol_revision": "2025-11-25",
 	}))
 	if reply.Status != 400 {
 		t.Fatalf("status = %d, want 400", reply.Status)
@@ -495,7 +574,6 @@ func TestResourceURIRoundTripAndStrictParsing(t *testing.T) {
 		"fleetops://nodes/n1/extra",
 		"fleetops://nodes/n1?scope=all",
 		"fleetops://nodes/n1#frag",
-		"fleetops://nodes",
 		"fleetops://someone@nodes/n1",
 	}
 	for _, uri := range rejected {
@@ -542,9 +620,77 @@ func TestListResourcesAndTemplatesFollowPermissions(t *testing.T) {
 	}
 }
 
-// TestEveryResultCarriesResultTypeAndPrivateCacheScope enforces the two fields the
-// 2026-07-28 schema requires on every result.
-func TestEveryResultCarriesResultTypeAndPrivateCacheScope(t *testing.T) {
+// TestResultFieldSetsFollowThePinnedSchema pins exactly which 2026-07-28 result fields each
+// method returns.
+//
+// The check is two-sided on purpose. A missing `ttlMs` on a `CacheableResult` breaks the
+// schema contract; an extra `ttlMs` on a `CallToolResult` invents a caching contract the
+// schema does not define. Checking only "if present, it must be private" passes for both
+// bugs, which is how the documentation and the code drifted apart before.
+func TestResultFieldSetsFollowThePinnedSchema(t *testing.T) {
+	t.Parallel()
+
+	authorizer := &fakeAuthorizer{allowed: map[mcp.Action][]string{
+		mcp.ActionListNodes:       {"*"},
+		mcp.ActionReadNode:        {"*"},
+		mcp.ActionReadNodeMetrics: {"*"},
+	}}
+	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", "node one")), &fakeMetrics{})
+	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
+
+	// cacheable results extend CacheableResult in the pinned schema; CallToolResult does not.
+	cases := []struct {
+		method    string
+		call      mcp.Call
+		cacheable bool
+	}{
+		{
+			method: "server/discover",
+			call: request(actor, "server/discover", "", map[string]any{
+				"client_info":         map[string]any{"name": "c", "version": "1"},
+				"client_capabilities": map[string]any{},
+			}),
+			cacheable: true,
+		},
+		{method: "tools/list", call: request(actor, "tools/list", "", nil), cacheable: true},
+		{method: "resources/list", call: request(actor, "resources/list", "", nil), cacheable: true},
+		{method: "resources/templates/list", call: request(actor, "resources/templates/list", "", nil), cacheable: true},
+		{
+			method:    "resources/read",
+			call:      request(actor, "resources/read", "fleetops://nodes/n1", map[string]any{"uri": "fleetops://nodes/n1"}),
+			cacheable: true,
+		},
+		{method: "tools/call", call: callTool(actor, "fleetops_get_node_status", map[string]any{"node_id": "n1"})},
+	}
+
+	for _, testCase := range cases {
+		result := resultOf(t, server.Handle(context.Background(), testCase.call))
+		if result["resultType"] != "complete" {
+			t.Errorf("%s: resultType = %v, want complete", testCase.method, result["resultType"])
+		}
+		ttl, hasTTL := result["ttlMs"]
+		cacheScope, hasCacheScope := result["cacheScope"]
+		if !testCase.cacheable {
+			if hasTTL || hasCacheScope {
+				t.Errorf("%s: result carries ttlMs/cacheScope but CallToolResult is not a CacheableResult", testCase.method)
+			}
+			continue
+		}
+		if !hasTTL || ttl != float64(0) {
+			t.Errorf("%s: ttlMs = %v (present %t), want 0: a permission-filtered result must not be cached", testCase.method, ttl, hasTTL)
+		}
+		if !hasCacheScope || cacheScope != "private" {
+			t.Errorf("%s: cacheScope = %v (present %t), want private: a shared cache must not reuse it", testCase.method, cacheScope, hasCacheScope)
+		}
+	}
+}
+
+// TestAdvertisedResourcesAreReadable is the catalogue-integrity check: every URI
+// `resources/list` publishes must be readable by the same caller.
+//
+// A listed resource that answers "unknown resource" is a broken surface, and no amount of
+// correct error handling makes it usable by a client that only speaks resources.
+func TestAdvertisedResourcesAreReadable(t *testing.T) {
 	t.Parallel()
 
 	authorizer := &fakeAuthorizer{allowed: map[mcp.Action][]string{
@@ -554,22 +700,74 @@ func TestEveryResultCarriesResultTypeAndPrivateCacheScope(t *testing.T) {
 	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", "node one")), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	requests := []mcp.Call{
-		request(actor, "server/discover", "", map[string]any{"clientInfo": map[string]any{"name": "c", "version": "1"}}),
-		request(actor, "tools/list", "", nil),
-		request(actor, "resources/list", "", nil),
-		request(actor, "resources/templates/list", "", nil),
-		request(actor, "resources/read", "fleetops://nodes/n1", map[string]any{"uri": "fleetops://nodes/n1"}),
-		callTool(actor, "fleetops_list_nodes", nil),
+	list := resultOf(t, server.Handle(context.Background(), request(actor, "resources/list", "", nil)))
+	items, ok := list["resources"].([]any)
+	if !ok || len(items) == 0 {
+		t.Fatalf("resources/list published nothing to verify: %v", list["resources"])
 	}
-	for _, call := range requests {
-		result := resultOf(t, server.Handle(context.Background(), call))
-		if result["resultType"] != "complete" {
-			t.Errorf("%s: resultType = %v, want complete", call.Method, result["resultType"])
+	for _, entry := range items {
+		resource := entry.(map[string]any)
+		uri, ok := resource["uri"].(string)
+		if !ok {
+			t.Fatalf("advertised resource has no uri: %v", resource)
 		}
-		if cacheScope, present := result["cacheScope"]; present && cacheScope != "private" {
-			t.Errorf("%s: cacheScope = %v, want private; a shared cache must not reuse a permission-filtered result", call.Method, cacheScope)
+		reply := server.Handle(context.Background(), request(actor, "resources/read", uri, map[string]any{"uri": uri}))
+		if reply.Status != 200 {
+			t.Errorf("advertised resource %q is not readable: status %d (%+v)", uri, reply.Status, reply.Body)
+			continue
 		}
+		result := resultOf(t, reply)
+		contents, ok := result["contents"].([]any)
+		if !ok || len(contents) != 1 {
+			t.Errorf("%q: contents = %v, want exactly one block", uri, result["contents"])
+			continue
+		}
+		block := contents[0].(map[string]any)
+		if block["uri"] != uri {
+			t.Errorf("%q: contents echoed uri %v, want the canonical %q", uri, block["uri"], uri)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(block["text"].(string)), &payload); err != nil {
+			t.Errorf("%q: contents text is not JSON: %v", uri, err)
+		}
+	}
+}
+
+// TestCollectionResourceReturnsBoundedVisiblePage pins the collection read: a page of nodes,
+// filtered, bounded, and never the whole fleet in one response.
+func TestCollectionResourceReturnsBoundedVisiblePage(t *testing.T) {
+	t.Parallel()
+
+	authorizer := &fakeAuthorizer{allowed: map[mcp.Action][]string{
+		mcp.ActionListNodes: {"*"},
+		mcp.ActionReadNode:  {"n1"},
+	}}
+	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", "one"), testNode(t, "n2", "two")), nil)
+	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
+
+	result := resultOf(t, server.Handle(context.Background(), request(actor, "resources/read", "fleetops://nodes", map[string]any{"uri": "fleetops://nodes"})))
+	block := result["contents"].([]any)[0].(map[string]any)
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(block["text"].(string)), &payload); err != nil {
+		t.Fatalf("collection text is not JSON: %v", err)
+	}
+	items, ok := payload["items"].([]any)
+	if !ok {
+		t.Fatalf("collection payload has no items: %v", payload)
+	}
+	// n2 is listable but not readable, so it must not appear in the collection.
+	if len(items) != 1 {
+		t.Fatalf("collection returned %d node(s), want 1 after per-node filtering", len(items))
+	}
+	if items[0].(map[string]any)["id"] != "n1" {
+		t.Errorf("collection returned %v, want n1", items[0].(map[string]any)["id"])
+	}
+	page, ok := payload["page"].(map[string]any)
+	if !ok {
+		t.Fatalf("collection payload has no page envelope: %v", payload)
+	}
+	if page["limit"] != float64(20) {
+		t.Errorf("collection page limit = %v, want the default page size", page["limit"])
 	}
 }
 

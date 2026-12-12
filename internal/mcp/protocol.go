@@ -229,7 +229,7 @@ func unsupportedVersion(requested string) *protocolFailure {
 	problem.Detail = ptr(fmt.Sprintf("protocol revision %q is not served by the stateless core", requested))
 	problem.InvalidParams = []generated.InvalidParam{{
 		Name:     "MCP-Protocol-Version",
-		Code:     "unsupported_value",
+		Code:     invalidParamUnsupportedValue,
 		Expected: ptr(string(Revision20260728)),
 	}}
 	problem.Recovery = ptr("fix_request")
@@ -409,7 +409,7 @@ func methodNotFound(method generated.MCPMethod) *protocolFailure {
 	problem.Detail = ptr(fmt.Sprintf("method %q is not implemented by the read-only surface", method))
 	problem.InvalidParams = []generated.InvalidParam{{
 		Name: "Mcp-Method",
-		Code: "unsupported_value",
+		Code: invalidParamUnsupportedValue,
 	}}
 	problem.Recovery = ptr("fix_request")
 	return &protocolFailure{

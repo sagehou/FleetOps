@@ -22,16 +22,44 @@ package imports neither `net/http` nor `database/sql`, and a boundary test enfor
 
 | Method | Behaviour |
 | --- | --- |
-| `server/discover` | Advertises revision, capabilities, transport and instructions. No session is created. |
+| `server/discover` | Advertises revision, capabilities, transport, `request_metadata` and instructions. No session is created. |
 | `tools/list` | The caller's permission-filtered tool catalogue. |
 | `tools/call` | Dispatches one tool after authorizing it. |
 | `resources/list` | The caller's permission-filtered concrete resources. |
 | `resources/templates/list` | The node resource template. |
-| `resources/read` | Reads one node resource. |
+| `resources/read` | Reads the node collection or one node. |
 
 Anything else is rejected with `-32601` before a handler runs, so an unimplemented capability
 is never answered with an empty result. That includes `subscriptions/listen` and the Tasks
 methods (#36), prompts and completion (#35), and every deprecated method.
+
+### Discovery contract
+
+`server/discover` follows `McpServerDiscoverRequest` / `McpServerDiscoverResult` in
+`api/openapi/components/mcp.yaml`, which #3 froze:
+
+- The request takes `client_info` (`name`, `version`), `client_capabilities` and an optional
+  `preferred_protocol_revision`. `client_info` and `client_capabilities` are required, and
+  unknown fields are refused — a dropped preference must not look like an accepted one.
+- The result carries every required member: `protocol_revision`, `supported_revisions`,
+  `server_info`, `capabilities`, `transports`, `subscription_leases_supported` and
+  `request_metadata`, plus `ttlMs`, `cacheScope`, `resultType`, `supportedVersions` and
+  `instructions`.
+- `subscription_leases_supported` is `true`, because the contract pins it with `const: true`.
+  FleetOps does provide long-lived change notifications as application-level leases; the
+  `subscriptions/listen` method itself is #36's and is not implemented here. A conformance
+  test asserts the flag follows the contract, so it cannot be flipped back inside an
+  implementation PR.
+
+Two shape notes, recorded so downstream Issues copy the right one:
+
+- `supported_revisions` is the contract field; `supportedVersions` is the pinned MCP
+  schema's spelling of the same list. Both are emitted and a test asserts they agree.
+- `capabilities` is emitted in the MCP schema's object form (`tools: {listChanged: false}`),
+  because it is what an MCP client parses. The contract's `McpServerCapabilities` is a
+  boolean summary used by the REST discovery endpoint (`POST /api/v1/mcp/discover`); the
+  mapping is `tools` ⇄ `capabilities.tools` etc. This is the one place where the two
+  documents differ, and it is a presentation difference, not a capability difference.
 
 ## Tools
 
@@ -57,22 +85,40 @@ stable `code`, `recovery` and `invalid_params` fields REST returns, so one clien
 covers both interfaces. An unknown or invisible tool is a protocol error (`-32602`), which is
 what the protocol reserves for it.
 
-Every result carries `resultType: "complete"` and `cacheScope: "private"`. Cache scope is
-private because lists are permission-filtered per Agent; a shared cache must never reuse one
-across authorization contexts. `ttlMs` is 0 because a permission reduction must be visible on
-the next request (security invariant 8).
+Every result carries `resultType: "complete"`. The *cacheable* results — `server/discover`,
+`tools/list`, `resources/list`, `resources/templates/list` and `resources/read` — additionally
+carry `ttlMs: 0` and `cacheScope: "private"`, as the pinned schema requires of a
+`CacheableResult`. Cache scope is private because every list is permission-filtered per Agent;
+a shared cache must never reuse one across authorization contexts. `ttlMs` is 0 because a
+permission reduction must be visible on the next request (security invariant 8).
+
+`tools/call` results carry `resultType` but **not** `ttlMs`/`cacheScope`: `CallToolResult`
+extends `Result`, not `CacheableResult`, so adding those fields would advertise a caching
+contract the schema does not define. A conformance test pins the exact field set per method
+rather than checking "if present".
 
 ## Resources
 
 | URI | Content |
 | --- | --- |
-| `fleetops://nodes` | The node collection visible to the caller. |
+| `fleetops://nodes` | One bounded page of the node collection visible to the caller. |
 | `fleetops://nodes/{nodeId}` | One node as JSON. |
 
+Both URIs that `resources/list` advertises are readable. The collection is a real resource,
+not a label: it returns the same permission-filtered, size-bounded page the list tool returns,
+so a client that only speaks resources is not left with a URI it can list but never read. It
+is deliberately bounded rather than exhaustive — an unbounded collection read would be a way
+to page the whole fleet in one request and sidestep the pagination limits.
+
+`fleetops://nodes/{nodeId}` is also covered by the advertised template
+(`fleetops://nodes/{nodeId}`), so the concrete list stays one entry plus the template instead
+of enumerating the fleet a second time.
+
 URIs are identity, not display: a rename does not change a URI, and a retired node keeps its
-URI as a tombstone. Parsing is strict — a wrong scheme, authority, extra path segment, query
-or fragment is rejected rather than ignored, because a lenient parser is how one URI ends up
-addressing two objects.
+URI as a tombstone. Parsing is strict — a wrong scheme, authority, extra path segment, query,
+fragment or userinfo is rejected rather than ignored, because a lenient parser is how one URI
+ends up addressing two objects. Accepted spellings that differ only by empty path segments or
+scheme case normalize to the canonical URI, which is what a result echoes back.
 
 Resources are read-only. There is no subscribe or watch; live updates arrive through
 `subscriptions/listen`, which #36 owns.
@@ -120,9 +166,12 @@ before the data layer is touched, so a denied call cannot confirm existence by t
 | --- | --- | --- |
 | Default page size | 20 | Fits a model context. |
 | Maximum page size | 50 | Larger requests are clamped, and the applied size is reported. |
+| Minimum page size | 1 | Zero or negative is rejected, not defaulted: it is not a page size. |
 | Maximum tool result | 96 KiB | An oversized page becomes `payload_too_large`; a truncated document is never returned, because a short list is indistinguishable from a complete one. |
 | Metric window | 24 h | A metric read is a scan; an unbounded range would turn a read-only surface into a load generator. |
 | Metric points | 500 | Bounds one call. |
+| Default metric window | 1 h | The omitted endpoint is derived from the one the caller gave, so `{"to": T}` serves the hour before `T`, not the hour before *now*. |
+| Timestamp format | RFC 3339 with a mandatory `Z` | A local offset is refused rather than converted: once a reader assumes UTC, an offset is a different instant than it looks. |
 
 ## Integration points still open
 
@@ -133,6 +182,8 @@ competing contract.
 | --- | --- | --- |
 | #8 | Real credential resolution and the `Authorizer` implementation | `Authorizer` is injected; `DenyAll` is the shipped default. |
 | #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
+| #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
+| #36 | `subscriptions/listen` for the leases advertised by `subscription_leases_supported`. | The flag is `true`, as `mcp.yaml` pins with `const: true`; the method itself is still refused with `-32601` until #36 wires it. This is the one place where the advertisement is ahead of the implementation, and it is recorded here rather than contradicted in code. |
 | #34 | HTTP transport, response streams, 2025-11-25 compatibility | `Handle` returns a status plus the JSON-RPC body. No `net/http` in this package. |
 | #36 | `subscriptions/listen` and the Tasks extension | Rejected with `-32601`; `subscription_leases_supported` is advertised as `false`. |
 | #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |

@@ -48,46 +48,76 @@ func nodeURI(nodeID domain.NodeID) string {
 	return collectionURI() + "/" + url.PathEscape(nodeID)
 }
 
-// parseNodeURI extracts the node identifier from a node resource URI.
+// resourceRef is what a resource URI addresses.
 //
-// Parsing is strict: an unexpected scheme, authority, extra path segment or query is
-// rejected rather than ignored, because a lenient parser is how one URI ends up addressing
-// two objects.
-func parseNodeURI(raw string) (domain.NodeID, error) {
+// Exactly one of the two shapes is produced: the collection (NodeID empty) or one node. The
+// distinction exists because `resources/list` advertises the collection, and a listed URI
+// that cannot be read is a broken catalogue whatever the error message says.
+type resourceRef struct {
+	// NodeID is empty when the URI addresses the whole collection.
+	NodeID domain.NodeID
+}
+
+// isCollection reports whether the reference addresses the node collection.
+func (r resourceRef) isCollection() bool { return r.NodeID == "" }
+
+// canonicalURI renders the canonical URI of the reference.
+//
+// Every accepted spelling normalizes to this one, so a result always echoes the identity a
+// client can re-read rather than the string it happened to send.
+func (r resourceRef) canonicalURI() string {
+	if r.isCollection() {
+		return collectionURI()
+	}
+	return nodeURI(r.NodeID)
+}
+
+// parseResourceURI resolves a resource URI to its reference.
+//
+// Parsing is strict: an unexpected scheme, authority, extra path segment, query, fragment or
+// userinfo is rejected rather than ignored, because a lenient parser is how one URI ends up
+// addressing two objects.
+func parseResourceURI(raw string) (resourceRef, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("resource URI is not a valid URI: %w", err)
+		return resourceRef{}, fmt.Errorf("resource URI is not a valid URI: %w", err)
 	}
 	if parsed.Scheme != resourceScheme {
-		return "", fmt.Errorf("resource URI scheme must be %q", resourceScheme)
+		return resourceRef{}, fmt.Errorf("resource URI scheme must be %q", resourceScheme)
 	}
 	if parsed.Host != resourceAuthority {
-		return "", fmt.Errorf("resource URI authority must be %q", resourceAuthority)
+		return resourceRef{}, fmt.Errorf("resource URI authority must be %q", resourceAuthority)
 	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("resource URI must not carry a query or fragment")
+		return resourceRef{}, fmt.Errorf("resource URI must not carry a query or fragment")
 	}
 	// Userinfo is refused rather than ignored: `fleetops://someone@nodes/x` addresses the
 	// same node as `fleetops://nodes/x`, so accepting it would let one resource be rendered
 	// under two different-looking links.
 	if parsed.User != nil {
-		return "", fmt.Errorf("resource URI must not carry user information")
+		return resourceRef{}, fmt.Errorf("resource URI must not carry user information")
 	}
+
+	trimmed := strings.Trim(parsed.EscapedPath(), "/")
+	if trimmed == "" {
+		return resourceRef{}, nil
+	}
+
 	// Splitting the *escaped* path is what makes the round trip exact: decoded first, an
 	// identifier containing a percent-escaped slash would look like two path segments and
 	// one URI could address two different nodes.
-	segments := strings.Split(strings.Trim(parsed.EscapedPath(), "/"), "/")
-	if len(segments) != 1 || segments[0] == "" {
-		return "", fmt.Errorf("resource URI must address exactly one node")
+	segments := strings.Split(trimmed, "/")
+	if len(segments) != 1 {
+		return resourceRef{}, fmt.Errorf("resource URI must address the collection or exactly one node")
 	}
 	nodeID, err := url.PathUnescape(segments[0])
 	if err != nil {
-		return "", fmt.Errorf("resource URI node identifier is not valid: %w", err)
+		return resourceRef{}, fmt.Errorf("resource URI node identifier is not valid: %w", err)
 	}
 	if nodeID == "" {
-		return "", fmt.Errorf("resource URI node identifier must not be empty")
+		return resourceRef{}, fmt.Errorf("resource URI node identifier must not be empty")
 	}
-	return nodeID, nil
+	return resourceRef{NodeID: nodeID}, nil
 }
 
 // resourceWireItem is one advertised resource.
@@ -206,11 +236,15 @@ func (s *Server) listResourceTemplates(ctx context.Context, actor app.Actor, par
 // unknown resource. A URI that exists but is not permitted for this caller is reported with
 // the same code, so a caller cannot use the error to discover which node IDs exist.
 func (s *Server) readResource(ctx context.Context, actor app.Actor, uri string) (any, *protocolFailure) {
-	nodeID, err := parseNodeURI(uri)
+	ref, err := parseResourceURI(uri)
 	if err != nil {
 		failure := unknownResource(uri, err.Error())
 		return nil, failure
 	}
+	if ref.isCollection() {
+		return s.readNodeCollection(ctx, actor, ref)
+	}
+	nodeID := ref.NodeID
 
 	decision, err := s.authorizeNode(ctx, actor, nodeID, ActionReadNode)
 	if err != nil {
@@ -245,7 +279,55 @@ func (s *Server) readResource(ctx context.Context, actor app.Actor, uri string) 
 		TTLMillis:  listTTLMillis,
 		CacheScope: cacheScopePrivate,
 		Contents: []resourceContentsWire{{
-			URI:      nodeURI(node.ID),
+			URI:      ref.canonicalURI(),
+			MimeType: resourceMimeJSON,
+			Text:     string(body),
+		}},
+	}, nil
+}
+
+// readNodeCollection serves `fleetops://nodes`, the collection resource that `resources/list`
+// advertises.
+//
+// A catalogue entry that cannot be read is a broken surface, so the collection is a real
+// resource: it returns the same permission-filtered, size-bounded page the list tool returns.
+// It is deliberately bounded rather than exhaustive — an unbounded collection read would be a
+// way to page the whole fleet in one request and sidestep the pagination limits.
+func (s *Server) readNodeCollection(ctx context.Context, actor app.Actor, ref resourceRef) (any, *protocolFailure) {
+	decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: ActionListNodes})
+	if err != nil {
+		return nil, internalFailure()
+	}
+	if !decision.Allowed {
+		return nil, unknownResource(ref.canonicalURI(), "resource is not available to this caller")
+	}
+
+	result, err := s.nodeService().ListNodes(ctx, actor, app.NodeFilter{}, newPageRequest(defaultPageLimit, ""))
+	if err != nil {
+		return nil, unknownResource(ref.canonicalURI(), "resource is not available to this caller")
+	}
+	visible, err := s.authorizedNodes(ctx, actor, result.Items)
+	if err != nil {
+		return nil, internalFailure()
+	}
+
+	list := NodeListView{Items: make([]NodeView, 0, len(visible)), Page: toPageView(result.Page)}
+	for _, node := range visible {
+		list.Items = append(list.Items, toNodeView(node))
+	}
+	body, err := json.Marshal(list)
+	if err != nil {
+		return nil, internalFailure()
+	}
+	if len(body) > maxResultBytes {
+		return nil, resourceTooLarge(ref.canonicalURI())
+	}
+	return readResourceResult{
+		ResultType: resultTypeComplete,
+		TTLMillis:  listTTLMillis,
+		CacheScope: cacheScopePrivate,
+		Contents: []resourceContentsWire{{
+			URI:      ref.canonicalURI(),
 			MimeType: resourceMimeJSON,
 			Text:     string(body),
 		}},
@@ -257,7 +339,7 @@ func unknownResource(uri string, reason string) *protocolFailure {
 	failure := invalidParams(fmt.Sprintf("resource %q is not available", uri))
 	failure.err.Data.InvalidParams = []generated.InvalidParam{{
 		Name:     "uri",
-		Code:     "unsupported_value",
+		Code:     invalidParamUnsupportedValue,
 		Expected: ptr(reason),
 	}}
 	return failure

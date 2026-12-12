@@ -20,6 +20,17 @@ import (
 //  2. The result always carries the same `Problem` document REST returns, so one client
 //     error table covers both interfaces and no adapter parses English prose.
 
+// Field-level failure codes from the `InvalidParam` schema in
+// api/openapi/components/common.yaml.
+//
+// Only the codes this surface actually emits are declared: a constant nothing produces is a
+// claim about behaviour that does not exist. Each is a wire value, so it is named once here
+// rather than spelled inline at every rejection.
+const (
+	invalidParamMissing          = "missing"
+	invalidParamUnsupportedValue = "unsupported_value"
+)
+
 // toolResult is a `tools/call` result that reports a failure.
 type toolResult struct {
 	ResultType string             `json:"resultType"`

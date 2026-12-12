@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -208,72 +209,147 @@ func requireRequestID(request envelope) *protocolFailure {
 	return nil
 }
 
+// discoverParams is the `server/discover` request as `McpServerDiscoverRequest` freezes it.
+//
+// Field names are the contract's, not a house style: `client_info` and `client_capabilities`
+// are required, `preferred_protocol_revision` is optional, and unknown fields are refused so a
+// client cannot believe it sent a preference the server ignored.
+type discoverParams struct {
+	ClientInfo struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"client_info"`
+	ClientCapabilities json.RawMessage `json:"client_capabilities"`
+	PreferredRevision  string          `json:"preferred_protocol_revision"`
+}
+
 // discover answers `server/discover`, the stateless replacement for the removed initialize
 // handshake.
 //
 // It returns capability advertisement only. There is no session identifier, and none is
 // created: negotiation is per request, so a second discover changes nothing on the server.
 func (s *Server) discover(request envelope) (any, *protocolFailure) {
-	var params struct {
-		ClientInfo struct {
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		} `json:"clientInfo"`
-		Preferences struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		} `json:"preferences"`
-	}
-	if len(request.Params) > 0 {
-		if err := json.Unmarshal(request.Params, &params); err != nil {
-			failure := invalidParams("params are not a valid discover request: " + err.Error())
-			return nil, failure
-		}
-	}
-	// The client's preferred revision is informational. This core serves one revision and
-	// never negotiates down to the compatibility adapter, which is a separate component.
-	if params.Preferences.ProtocolVersion != "" && contract.MCPProtocolRevision(params.Preferences.ProtocolVersion) != Revision20260728 {
-		failure := unsupportedVersion(params.Preferences.ProtocolVersion)
+	params, failure := parseDiscoverParams(request.Params)
+	if failure != nil {
 		return nil, failure
 	}
+	// The client's preferred revision is informational: this core serves exactly one
+	// revision and never negotiates down to the compatibility adapter, which is a separate
+	// component. A client that asks for another revision is told so rather than silently
+	// served a different one.
+	if params.PreferredRevision != "" && contract.MCPProtocolRevision(params.PreferredRevision) != Revision20260728 {
+		return nil, unsupportedVersion(params.PreferredRevision)
+	}
 
+	revisions := []contract.MCPProtocolRevision{Revision20260728}
 	return discoverResult{
 		ResultType:         resultTypeComplete,
 		TTLMillis:          listTTLMillis,
 		CacheScope:         cacheScopePrivate,
 		ProtocolRevision:   Revision20260728,
-		SupportedRevisions: []contract.MCPProtocolRevision{Revision20260728},
-		ServerInfo:         generated.MCPServerInfo{Name: s.info.Name, Version: s.info.Version},
+		SupportedRevisions: revisions,
+		// `supportedVersions` is the MCP wire spelling of the same list. Both are emitted and
+		// a test asserts they agree: the contract's field is what FleetOps adapters read, the
+		// wire field is what an MCP client reads, and neither may drift.
+		SupportedVersions: []string{string(Revision20260728)},
+		ServerInfo:        generated.MCPServerInfo{Name: s.info.Name, Version: s.info.Version},
 		Capabilities: discoverCapabilities{
 			Tools:     capabilityEntry{ListChanged: false},
 			Resources: resourceCapability{Subscribe: false, ListChanged: false},
 		},
 		Transports: []contract.MCPTransport{contract.MCPTransportStreamableHTTP},
-		// Subscription leases are application state owned by #36. Advertising the flag
-		// here would promise a `subscriptions/listen` method this surface does not
-		// implement, so it is false until that adapter is wired.
-		SubscriptionLeasesSupported: false,
+		// The contract pins this to `true` (`const: true` in mcp.yaml): FleetOps does provide
+		// long-lived change notifications through application-level subscription leases, and
+		// the flag says that without implying a protocol session. This build does not yet
+		// serve `subscriptions/listen` — #36 owns that adapter — and the gap is recorded in
+		// docs/MCP-READONLY.md rather than papered over by returning `false` here, which would
+		// contradict a frozen contract from inside one implementation PR.
+		SubscriptionLeasesSupported: true,
+		RequestMetadata:             requestMetadata(request, params),
 		Instructions: "Read-only FleetOps surface. Every call is authorized server-side from " +
 			"the calling Agent's effective permissions; tool lists are filtered per caller and " +
 			"are not authorization.",
 	}, nil
 }
 
+// parseDiscoverParams validates the discover params against the frozen request shape.
+func parseDiscoverParams(raw json.RawMessage) (discoverParams, *protocolFailure) {
+	params := discoverParams{}
+	if len(raw) == 0 {
+		return params, invalidParams("client_info and client_capabilities are required")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&params); err != nil {
+		return discoverParams{}, invalidParams("params are not a valid discover request: " + err.Error())
+	}
+	var invalid []generated.InvalidParam
+	if params.ClientInfo.Name == "" {
+		invalid = append(invalid, generated.InvalidParam{Name: "client_info.name", Code: invalidParamMissing})
+	}
+	if params.ClientInfo.Version == "" {
+		invalid = append(invalid, generated.InvalidParam{Name: "client_info.version", Code: invalidParamMissing})
+	}
+	// `null` is a present JSON value but not an object, so it counts as missing rather than as
+	// an empty capability set: a client that sends null has said nothing about its support.
+	if len(params.ClientCapabilities) == 0 || string(params.ClientCapabilities) == "null" {
+		invalid = append(invalid, generated.InvalidParam{Name: "client_capabilities", Code: invalidParamMissing})
+	}
+	if len(invalid) > 0 {
+		failure := invalidParams("the discover request is missing required members")
+		failure.err.Data.InvalidParams = invalid
+		return discoverParams{}, failure
+	}
+	return params, nil
+}
+
+// requestMetadata renders the per-request protocol metadata the contract requires on every
+// discovery result.
+//
+// `rejection_codes` lists what this request could have been rejected with, so a client can
+// pre-validate instead of parsing prose. Origin rejection is included because the transport
+// in front of this core enforces it (#34); the rest are produced here.
+func requestMetadata(request envelope, params discoverParams) generated.MCPRequestMetadata {
+	metadata := generated.MCPRequestMetadata{
+		// The contract vocabulary and the generated DTOs are distinct named string types on
+		// purpose: one is the shared business vocabulary, the other is the wire document.
+		// The conversion is the adapter's job and happens only here.
+		ProtocolRevision: generated.MCPProtocolRevision(Revision20260728),
+		Method:           generated.MCPMethod(request.Method),
+		RejectionCodes: []generated.MCPRequestRejectionCode{
+			generated.MCPRequestRejectionCode(contract.MCPRequestRejectionCodeMCPMethodMissing),
+			generated.MCPRequestRejectionCode(contract.MCPRequestRejectionCodeMCPMethodUnsupported),
+			generated.MCPRequestRejectionCode(contract.MCPRequestRejectionCodeMCPNameInvalid),
+			generated.MCPRequestRejectionCode(contract.MCPRequestRejectionCodeVersionUnsupported),
+			generated.MCPRequestRejectionCode(contract.MCPRequestRejectionCodeOriginRejected),
+		},
+		ClientInfo: &generated.MCPClientInfo{Name: params.ClientInfo.Name, Version: params.ClientInfo.Version},
+	}
+	if len(request.ID) > 0 {
+		metadata.RequestID = ptr(generated.RequestID(request.ID))
+	}
+	return metadata
+}
+
 // discoverResult is the `server/discover` result.
 //
-// It mirrors McpServerDiscoverResult in api/openapi/components/mcp.yaml and carries the
-// extra 2026-07-28 result fields (`resultType`, `ttlMs`, `cacheScope`). A session identifier
-// is absent by design and must stay absent: the stateless core issues none, so a client that
-// expects one cannot silently fall back into session behaviour.
+// It carries every member `McpServerDiscoverResult` marks required — including
+// `request_metadata` — plus the 2026-07-28 result fields (`resultType`, `ttlMs`,
+// `cacheScope`, `supportedVersions`, `instructions`). A session identifier is absent by
+// design and must stay absent: the stateless core issues none, so a client that expects one
+// cannot silently fall back into session behaviour.
 type discoverResult struct {
 	ResultType                  string                         `json:"resultType"`
 	TTLMillis                   int                            `json:"ttlMs"`
 	CacheScope                  string                         `json:"cacheScope"`
 	ProtocolRevision            contract.MCPProtocolRevision   `json:"protocol_revision"`
 	SupportedRevisions          []contract.MCPProtocolRevision `json:"supported_revisions"`
+	SupportedVersions           []string                       `json:"supportedVersions"`
 	ServerInfo                  generated.MCPServerInfo        `json:"server_info"`
 	Capabilities                discoverCapabilities           `json:"capabilities"`
 	Transports                  []contract.MCPTransport        `json:"transports"`
 	SubscriptionLeasesSupported bool                           `json:"subscription_leases_supported"`
+	RequestMetadata             generated.MCPRequestMetadata   `json:"request_metadata"`
 	Instructions                string                         `json:"instructions,omitempty"`
 }
 

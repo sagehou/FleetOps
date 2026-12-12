@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
@@ -89,33 +90,36 @@ var allowedMetricCategories = contract.MetricCategoryValues
 
 // parseMetricQuery validates the metric tool arguments against `now`.
 //
-// The window is validated rather than silently corrected: a caller that asks for a range in
-// the future or a reversed range has a bug, and answering it with a default window would
-// hide that bug behind plausible data.
+// The window is validated rather than silently corrected: a reversed range or one wider than
+// the limit is a caller bug, and answering with a plausible default would hide it behind data
+// that looks right. The single derived value is the omitted endpoint, and it is derived from
+// the endpoint the caller did give — `{"to": T}` means the hour before T, not the hour before
+// *now*, which would serve a window nobody asked for.
 func parseMetricQuery(arguments map[string]any, now time.Time) (MetricQuery, error) {
-	query := MetricQuery{From: now.Add(-defaultMetricWindow), To: now.UTC(), Limit: maxMetricPoints}
-	if raw, ok := arguments["from"]; ok && raw != nil {
-		text, err := stringValue("from", raw)
-		if err != nil {
-			return MetricQuery{}, err
-		}
-		parsed, err := time.Parse(time.RFC3339, text)
-		if err != nil {
-			return MetricQuery{}, errors.New("from must be an RFC 3339 UTC instant")
-		}
-		query.From = parsed.UTC()
+	from, hasFrom, err := optionalInstant("from", arguments)
+	if err != nil {
+		return MetricQuery{}, err
 	}
-	if raw, ok := arguments["to"]; ok && raw != nil {
-		text, err := stringValue("to", raw)
-		if err != nil {
-			return MetricQuery{}, err
-		}
-		parsed, err := time.Parse(time.RFC3339, text)
-		if err != nil {
-			return MetricQuery{}, errors.New("to must be an RFC 3339 UTC instant")
-		}
-		query.To = parsed.UTC()
+	to, hasTo, err := optionalInstant("to", arguments)
+	if err != nil {
+		return MetricQuery{}, err
 	}
+
+	query := MetricQuery{Limit: maxMetricPoints}
+	switch {
+	case hasFrom && hasTo:
+		query.From, query.To = from, to
+	case hasTo:
+		query.To = to
+		query.From = to.Add(-defaultMetricWindow)
+	case hasFrom:
+		query.From = from
+		query.To = from.Add(defaultMetricWindow)
+	default:
+		query.To = now.UTC()
+		query.From = query.To.Add(-defaultMetricWindow)
+	}
+
 	if query.From.After(query.To) {
 		return MetricQuery{}, errors.New("from must not be after to")
 	}
@@ -155,4 +159,29 @@ func parseMetricQuery(arguments map[string]any, now time.Time) (MetricQuery, err
 		query.Categories = categories
 	}
 	return query, nil
+}
+
+// optionalInstant reads an optional RFC 3339 instant argument.
+//
+// The presence flag is returned separately from the value so "absent" and "present but
+// zero" stay distinguishable: the default window depends on which endpoint the caller gave.
+func optionalInstant(name string, arguments map[string]any) (time.Time, bool, error) {
+	raw, ok := arguments[name]
+	if !ok || raw == nil {
+		return time.Time{}, false, nil
+	}
+	text, err := stringValue(name, raw)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	parsed, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return time.Time{}, false, errors.New(name + " must be an RFC 3339 UTC instant")
+	}
+	// The contract requires a mandatory `Z`: an offset is a different instant than it looks
+	// once a reader assumes UTC, so a local-offset timestamp is refused rather than converted.
+	if !strings.HasSuffix(text, "Z") {
+		return time.Time{}, false, errors.New(name + " must be a UTC instant ending in Z")
+	}
+	return parsed.UTC(), true, nil
 }

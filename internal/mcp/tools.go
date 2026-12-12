@@ -354,7 +354,7 @@ func unknownTool(name string) *protocolFailure {
 	if failure.err.Data != nil {
 		failure.err.Data.InvalidParams = []generated.InvalidParam{{
 			Name: "name",
-			Code: "unsupported_value",
+			Code: invalidParamUnsupportedValue,
 		}}
 	}
 	return failure
@@ -487,12 +487,20 @@ func (s *Server) toolGetNodeMetrics(ctx context.Context, actor app.Actor, argume
 }
 
 // pageArguments reads the shared pagination arguments.
+//
+// A limit above the maximum is clamped, because asking for "as much as fits" is a legitimate
+// request that the surface can honour partially and report honestly. A limit below one is
+// rejected instead: zero or negative is not a page size, and silently serving a default would
+// answer a question the caller did not ask.
 func pageArguments(arguments map[string]any) (int, string, error) {
 	limit, cursor := 0, ""
 	if raw, ok := arguments["limit"]; ok && raw != nil {
 		value, err := numberValue("limit", raw)
 		if err != nil {
 			return 0, "", err
+		}
+		if value < 1 {
+			return 0, "", errors.New("limit must be at least 1")
 		}
 		limit = value
 	}

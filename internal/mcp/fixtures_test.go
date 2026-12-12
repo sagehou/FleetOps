@@ -84,6 +84,9 @@ type fakeNodeService struct {
 	// readCalls counts GetNode calls so a test can prove a denied call never read.
 	readCalls []domain.NodeID
 	listCalls int
+	// lastPage records the pagination the surface asked for, so a test can prove a caller's
+	// cursor reaches the application service instead of being dropped on the way.
+	lastPage app.PageRequest
 }
 
 func newFakeNodeService(t *testing.T, nodes ...domain.Node) *fakeNodeService {
@@ -94,6 +97,7 @@ func newFakeNodeService(t *testing.T, nodes ...domain.Node) *fakeNodeService {
 // ListNodes returns the stored nodes, applying only the documented filters.
 func (f *fakeNodeService) ListNodes(_ context.Context, _ app.Actor, filter app.NodeFilter, page app.PageRequest) (app.ListResult[domain.Node], error) {
 	f.listCalls++
+	f.lastPage = page
 	limit := page.Limit
 	if limit <= 0 {
 		limit = len(f.nodes)
