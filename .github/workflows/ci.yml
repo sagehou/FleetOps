@@ -110,6 +110,11 @@ jobs:
       - name: Unit tests with race detector and coverage
         run: make go-test
 
+      - name: MCP conformance and authorization-negative tests
+        # Additive evidence for #14: the same tests `go-test` already runs, named so the
+        # protocol-conformance and permission-matrix results are readable in the run log.
+        run: make go-mcp-conformance
+
       - name: Coverage summary
         if: always()
         run: |
