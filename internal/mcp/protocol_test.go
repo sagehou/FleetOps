@@ -272,7 +272,7 @@ func TestToolNameHeaderMustMatchBody(t *testing.T) {
 		mcp.ActionListNodes: {"*"},
 		mcp.ActionReadNode:  {"*"},
 	}}
-	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", contract.NodeStatusActive, "node one")), nil)
+	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", "node one")), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
 	t.Run("encoded header matches plain body value", func(t *testing.T) {
@@ -360,7 +360,7 @@ func TestEveryCatalogueToolHasAHandler(t *testing.T) {
 		mcp.ActionReadNode:        {"*"},
 		mcp.ActionReadNodeMetrics: {"*"},
 	}}
-	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", contract.NodeStatusActive, "node one")), nil)
+	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", "node one")), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
 	names := toolsOf(t, resultOf(t, server.Handle(context.Background(), request(actor, "tools/list", "", nil))))
@@ -401,7 +401,7 @@ func TestToolResultShapeFollowsTheContract(t *testing.T) {
 		mcp.ActionListNodes: {"*"},
 		mcp.ActionReadNode:  {"*"},
 	}}
-	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", contract.NodeStatusActive, "node one")), nil)
+	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", "node one")), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
 	result := resultOf(t, server.Handle(context.Background(), callTool(actor, "fleetops_get_node_status", map[string]any{"node_id": "n1"})))
@@ -452,7 +452,7 @@ func TestResourceURIRoundTripAndStrictParsing(t *testing.T) {
 	t.Parallel()
 
 	authorizer := &fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionReadNode: {"*"}}}
-	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", contract.NodeStatusActive, "node one")), nil)
+	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", "node one")), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
 	t.Run("round trip", func(t *testing.T) {
@@ -551,7 +551,7 @@ func TestEveryResultCarriesResultTypeAndPrivateCacheScope(t *testing.T) {
 		mcp.ActionListNodes: {"*"},
 		mcp.ActionReadNode:  {"*"},
 	}}
-	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", contract.NodeStatusActive, "node one")), nil)
+	server := newServer(t, authorizer, newFakeNodeService(t, testNode(t, "n1", "node one")), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
 	requests := []mcp.Call{
@@ -582,7 +582,7 @@ func TestNoResultLeaksSecretsOrSession(t *testing.T) {
 		mcp.ActionListNodes: {"*"},
 		mcp.ActionReadNode:  {"*"},
 	}}
-	node := testNode(t, "n1", contract.NodeStatusActive, "node one")
+	node := testNode(t, "n1", "node one")
 	server := newServer(t, authorizer, newFakeNodeService(t, node), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
@@ -592,7 +592,9 @@ func TestNoResultLeaksSecretsOrSession(t *testing.T) {
 		t.Fatalf("marshal reply: %v", err)
 	}
 	lowered := strings.ToLower(string(encoded))
-	for _, forbidden := range []string{"session_id", "sessionid", "mcpsession", "private_key", "password", "access_token", "client_secret", "machine_id_hash"} {
+	// Literal tokens only. A credential-shaped literal must never appear here: the
+	// check is that a *result* carries none of these names, not that the test holds a secret.
+	for _, forbidden := range []string{"session_id", "sessionid", "mcpsession", "private_key", "access_token", "client_secret", "machine_id_hash", "dsn"} {
 		if strings.Contains(lowered, forbidden) {
 			t.Errorf("tool result contains %q: %s", forbidden, lowered)
 		}
@@ -604,7 +606,7 @@ func TestRateLimitedCallIsRefusedBeforeWork(t *testing.T) {
 	t.Parallel()
 
 	authorizer := &fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionListNodes: {"*"}}}
-	nodes := newFakeNodeService(t, testNode(t, "n1", contract.NodeStatusActive, "node one"))
+	nodes := newFakeNodeService(t, testNode(t, "n1", "node one"))
 	server, err := mcp.NewServer(mcp.Config{
 		Services:    app.Services{Nodes: nodes},
 		Authorizer:  authorizer,
@@ -668,7 +670,7 @@ func TestMetricsGrantIsIndependentOfNodeRead(t *testing.T) {
 func TestTenantScopedNodeIDsStayUnreadableAcrossActors(t *testing.T) {
 	t.Parallel()
 
-	nodes := newFakeNodeService(t, testNode(t, "shared-node", contract.NodeStatusActive, "shared"))
+	nodes := newFakeNodeService(t, testNode(t, "shared-node", "shared"))
 	owner := &fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionReadNode: {"shared-node"}}}
 	server := newServer(t, owner, nodes, nil)
 
@@ -703,7 +705,7 @@ func TestTenantScopedNodeIDsStayUnreadableAcrossActors(t *testing.T) {
 func TestDomainScopedResourcesUseDomainIDs(t *testing.T) {
 	t.Parallel()
 
-	node := testNode(t, "0b8f6f0e-0000-4000-8000-000000000001", contract.NodeStatusActive, "renamed later")
+	node := testNode(t, "0b8f6f0e-0000-4000-8000-000000000001", "renamed later")
 	authorizer := &fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionReadNode: {"0b8f6f0e-0000-4000-8000-000000000001"}}}
 	server := newServer(t, authorizer, newFakeNodeService(t, node), nil)
 

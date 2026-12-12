@@ -263,7 +263,7 @@ func parseNodeFilters(arguments map[string]any) (nodeFilterSet, error) {
 		if err != nil {
 			return nodeFilterSet{}, err
 		}
-		set.Filter.NodeGroupID = ptr(domain.NodeGroupID(groupID))
+		set.Filter.NodeGroupID = ptr(groupID)
 	}
 	if raw, ok := arguments["query"]; ok && raw != nil {
 		query, err := stringValue("query", raw)

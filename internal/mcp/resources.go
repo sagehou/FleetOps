@@ -45,7 +45,7 @@ func collectionURI() string {
 // The identifier is percent-escaped so a Node ID containing a reserved character cannot
 // produce a URI that parses as a different resource.
 func nodeURI(nodeID domain.NodeID) string {
-	return collectionURI() + "/" + url.PathEscape(string(nodeID))
+	return collectionURI() + "/" + url.PathEscape(nodeID)
 }
 
 // parseNodeURI extracts the node identifier from a node resource URI.
@@ -87,16 +87,7 @@ func parseNodeURI(raw string) (domain.NodeID, error) {
 	if nodeID == "" {
 		return "", fmt.Errorf("resource URI node identifier must not be empty")
 	}
-	return domain.NodeID(nodeID), nil
-}
-
-// resourceDescriptor is one advertised resource before filtering.
-type resourceDescriptor struct {
-	URI         string
-	Name        string
-	Description string
-	MimeType    string
-	Action      Action
+	return nodeID, nil
 }
 
 // resourceWireItem is one advertised resource.

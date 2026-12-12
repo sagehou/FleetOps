@@ -519,7 +519,7 @@ func requiredNodeID(arguments map[string]any) (domain.NodeID, error) {
 	if strings.TrimSpace(value) == "" {
 		return "", errors.New("node_id must not be empty")
 	}
-	return domain.NodeID(value), nil
+	return value, nil
 }
 
 // nowUTC returns the current instant in UTC.

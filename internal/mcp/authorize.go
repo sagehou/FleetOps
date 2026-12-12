@@ -63,9 +63,6 @@ type Decision struct {
 	Reason  string
 }
 
-// allow is the decision for a granted action.
-func allow() Decision { return Decision{Allowed: true} }
-
 // deny is the decision for a refused action.
 func deny(reason string) Decision { return Decision{Allowed: false, Reason: reason} }
 

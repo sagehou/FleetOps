@@ -27,10 +27,10 @@ func actorFor(kind contract.PrincipalKind, id string) app.Actor {
 	actor := app.Actor{
 		Principal: domain.Principal{Kind: kind, ID: id},
 		Transport: domain.TransportMCP,
-		RequestID: domain.RequestID("req-" + id),
+		RequestID: "req-" + id,
 	}
 	if kind == contract.PrincipalKindAgent {
-		actor.OwningUserID = ptrTo(domain.UserID("user-owner-of-" + id))
+		actor.OwningUserID = ptrTo("user-owner-of-" + id)
 	}
 	return actor
 }
@@ -64,21 +64,11 @@ func (f *fakeAuthorizer) Authorize(_ context.Context, _ app.Actor, target mcp.Ta
 		return mcp.Decision{Allowed: true}, nil
 	}
 	for _, granted := range grants {
-		if granted == "*" || granted == string(*target.NodeID) {
+		if granted == "*" || granted == *target.NodeID {
 			return mcp.Decision{Allowed: true}, nil
 		}
 	}
 	return mcp.Decision{Allowed: false, Reason: "scope_not_granted"}, nil
-}
-
-// sawAction reports whether the authorizer was asked about an action.
-func (f *fakeAuthorizer) sawAction(action mcp.Action) bool {
-	for _, seen := range f.calls {
-		if seen == action {
-			return true
-		}
-	}
-	return false
 }
 
 // fakeNodeService is an app.NodeService stand-in for the read path.
@@ -198,9 +188,9 @@ func (f *fakeMetrics) ReadNodeMetrics(_ context.Context, _ app.Actor, query mcp.
 }
 
 // testNode builds a hydrated node in a declared lifecycle state.
-func testNode(t *testing.T, id string, status contract.NodeStatus, displayName string) domain.Node {
+func testNode(t *testing.T, id string, displayName string) domain.Node {
 	t.Helper()
-	node, err := domain.HydrateNode(domain.NodeID(id), status, displayName)
+	node, err := domain.HydrateNode(id, contract.NodeStatusActive, displayName)
 	if err != nil {
 		t.Fatalf("hydrate node %s: %v", id, err)
 	}

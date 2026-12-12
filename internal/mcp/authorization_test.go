@@ -97,10 +97,10 @@ func authorizerFor(role matrixRole) *fakeAuthorizer {
 	metricReadable := []string{}
 	for _, node := range matrixNodes {
 		if contains(effective.Name, node.VisibleTo) {
-			readable = append(readable, string(node.ID))
+			readable = append(readable, node.ID)
 		}
 		if contains(effective.Name, node.MetricsVisibleTo) {
-			metricReadable = append(metricReadable, string(node.ID))
+			metricReadable = append(metricReadable, node.ID)
 		}
 	}
 	if len(readable) > 0 {
@@ -127,7 +127,7 @@ func matrixNodeService(t *testing.T) *fakeNodeService {
 	t.Helper()
 	nodes := make([]domain.Node, 0, len(matrixNodes))
 	for _, node := range matrixNodes {
-		hydrated := testNode(t, string(node.ID), contract.NodeStatusActive, string(node.ID))
+		hydrated := testNode(t, node.ID, string(node.ID))
 		group := node.Group
 		hydrated.NodeGroupID = &group
 		nodes = append(nodes, hydrated)
@@ -279,7 +279,7 @@ func TestListOnlyReturnsGrantedNodes(t *testing.T) {
 				item := entry.(map[string]any)
 				id := item["id"].(string)
 				for _, node := range matrixNodes {
-					if string(node.ID) != id {
+					if node.ID != id {
 						continue
 					}
 					if !contains(effective.Name, node.VisibleTo) {
