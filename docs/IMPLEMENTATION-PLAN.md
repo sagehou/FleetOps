@@ -6,18 +6,19 @@ GitHub Issues are the execution source of truth. Issue numbers are sequential in
 
 - #1 is the canonical project overview and shared Coding Agent contract.
 - #2 establishes Go/Web repository structure, CI, PR conventions and cross-builds.
-- #3 freezes shared domain models, state machines, OpenAPI, error schema and Application Service interfaces.
+- #3 freezes shared domain models, state machines, OpenAPI, error schema, Profile locale/timezone API and Application Service interfaces.
+- #57 establishes the shared i18n resolver/catalog contract and initial zh-CN/en-US locale packs after #2/#3; it can proceed alongside #4/#5.
 - #53 creates the reusable integration-test harness after the initial CI skeleton exists.
 
-#2 and #3 are independent workstreams and may run in parallel. #53 may start its harness foundation after #2. Broad feature implementation waits for #3.
+#2 and #3 are independent workstreams and may run in parallel. #57 follows their stable contracts and can run alongside #4/#5. #53 may start its harness foundation after #2. #6 Web shell integrates #57; #8/#12/#13/#14 consume the shared localization contract. Broad feature implementation waits for #3.
 
 ## Gate 1 — first vertical slice
 
 After #3:
 - #4 Control Plane SQLite persistence and migrations.
 - #5 Go Agent runtime, local SQLite, scheduler and adapter interfaces.
-- #6 React/TypeScript Web shell.
-These three are independent worktrees and can proceed concurrently.
+- #6 React/TypeScript Web shell (integrates #57).
+These three are independent worktrees and can proceed concurrently once #57's locale interface is published.
 
 Then:
 - #8 native auth, mandatory MFA, sessions and optional OIDC.
