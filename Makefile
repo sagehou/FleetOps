@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify systemd-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, systemd, notification, identity, audit, RBAC and MCP gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify docker-verify systemd-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, Docker discovery, systemd, notification, identity, audit, RBAC and MCP gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -282,6 +282,91 @@ adaptive-test: ## Run the adaptive sampling, aggregation and anomaly tests
 
 .PHONY: adaptive-verify
 adaptive-verify: adaptive-test ## Run the adaptive telemetry gate
+## --- Docker and Compose discovery (Issue #17) -----------------------------
+#
+# The discovery gate covers parsing of recorded Engine documents, the six availability
+# states, the discovery lifecycle and its operator-only transitions, the decision delivery path
+# that makes a confirmation observable on the node, idempotent reporting on the existing
+# inventory path and the sensitive-field exclusions. Everything runs against
+# fixtures and an httptest transport, so the gate needs no Docker daemon, no socket and no
+# privileged runner.
+
+DOCKER_DIR ?= $(DIST_DIR)/docker
+# The store package is included for the discovery decision, but the whole SQLite suite has its
+# own `persistence` job. Here the repeat run is narrowed to the discovery and inventory tests so
+# this gate does not duplicate a five-minute concurrency suite under -race.
+# The domain package is included because the discovery lifecycle lives there: both the Agent
+# and the Control Plane resolve the same state machine, and the "managed only by confirmation"
+# guarantee is asserted on it directly.
+DOCKER_PACKAGES := ./internal/domain/... ./internal/agent/docker/... ./internal/agent/discovery/... ./internal/agent/telemetry/... ./internal/controlplane/discovery/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-agent/...
+
+.PHONY: docker-test
+docker-test: ## Run Docker discovery, lifecycle and sensitive-field tests
+	mkdir -p $(DOCKER_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(DOCKER_DIR)/coverage.out \
+		$(DOCKER_PACKAGES) 2>&1 | tee $(DOCKER_DIR)/test.log
+
+.PHONY: docker-test-repeat
+docker-test-repeat: ## Re-run the report-idempotency and stale-snapshot tests
+	mkdir -p $(DOCKER_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestDiscoveryIsIdempotentAcrossCollections|TestResourceIDsAreStableAcrossCollections' \
+		$(DOCKER_PACKAGES) 2>&1 | tee $(DOCKER_DIR)/repeat.log
+
+.PHONY: docker-coverage
+docker-coverage: ## Report discovery coverage from the last run
+	@if [ -s $(DOCKER_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(DOCKER_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make docker-test first"; exit 1; \
+	fi
+
+.PHONY: docker-verify
+docker-verify: docker-test docker-test-repeat docker-coverage ## Run the discovery gate
+	@count=0; for test in \
+		TestListContainersParsesRealInspectShape \
+		TestSensitiveFieldsAreNeverCollected \
+		TestUnavailableStatesAreDistinct \
+		TestNotInstalledIsDistinguishableFromPermissionDenied \
+		TestMalformedResponsesFailClosed \
+		TestRequestsAreReadOnly \
+		TestDeriveBuildsContainersProjectsAndServices \
+		TestResourceIDsAreStableAcrossCollections \
+		TestRenameKeepsIdentity \
+		TestDiscoveryStatesFollowTheStateMachine \
+		TestIllegalTransitionsAreRefused \
+		TestAgentCannotPromoteAProject \
+		TestDiscoveryLifecycleReachesManagedOnlyByConfirmation \
+		TestDiscoveryStateVocabularyMatchesContract \
+		TestInventoryIncludesDiscoveredResources \
+		TestInventoryCarriesNoSensitiveContainerData \
+		TestDiscoveryFailureMarksSnapshotIncomplete \
+		TestEveryUnavailableStateReachesTheSnapshot \
+		TestInventoryAckCarriesDecidedProjects \
+		TestDecisionSurvivesARestart \
+		TestUndeclaredDecisionIsNotStored \
+		TestSystemHostReportsDockerWhenNoSocketExists \
+		TestCollectorAvailabilityRoundTripsThroughTheControlPlane \
+		TestUnavailableCollectorStatesStayDistinct \
+		TestUndeclaredCollectorStateIsRefused \
+		TestCollectorVersionIsRefusedWhenUnavailable \
+		TestEveryDiscoveryStateIsReported \
+		TestUnmanagedProjectIsNotReportedAsManaged \
+		TestDiscoveryStateIsPersistedOnTheResource \
+		TestDecisionsReportTheAgentReportedState \
+		TestDiscoveryIsIdempotentAcrossCollections \
+		TestAgentCannotDecideADiscoveryState \
+		TestViewerCannotDecideButCanRead \
+		TestDecisionSurvivesARepeatedObservation \
+		TestMissingPermissionIsRefused; do \
+		grep -q -- "--- PASS: $$test" $(DOCKER_DIR)/test.log || \
+			{ echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "docker: $$count named acceptance tests ran and passed"
+
 
 ## --- systemd inventory (Issue #18) ----------------------------------------
 #
@@ -333,6 +418,8 @@ systemd-coverage: ## Report systemd coverage from the last run
 
 .PHONY: systemd-verify
 systemd-verify: systemd-test systemd-readback-test systemd-coverage ## Run the systemd gate
+
+
 
 ## --- collection policy (Issue #11) ---------------------------------------
 #

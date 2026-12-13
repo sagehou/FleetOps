@@ -199,6 +199,7 @@ jobs:
             TestCompatibilityInitializeAndSessionFlow
             TestSessionIsRequiredAndBoundToPrincipal
             TestPermissionAuthorizerIsWired
+            TestMCPPermissionAuthorizerEnforcesMatrix
             TestSubscriptionsListenBuildsAcknowledgedStream
             TestListenStreamAcknowledgesAndEmitsEvents
             TestListenStreamKeepaliveAndGracefulClose
@@ -789,6 +790,134 @@ jobs:
         with:
           name: telemetry-reports
           path: dist/telemetry/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Docker and Compose discovery (Issue #17): recorded Engine parsing, the three
+  # unavailable states, the operator-only discovery lifecycle, sensitive-field
+  # exclusion, and idempotent reporting on the existing inventory path. Every
+  # test uses a recorded fixture and an httptest transport, so this job needs no
+  # Docker daemon, no socket and no privileged runner. The read-only property is
+  # asserted both by reflection over the adapter interfaces and by checking that
+  # every request the adapter issued was a GET.
+  # ---------------------------------------------------------------------------
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/docker
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "docker_binary=$(command -v docker || echo none)"
+          } | tee dist/docker/build-metadata.txt
+
+      - name: Engine parsing, lifecycle and sensitive-field tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make docker-test
+
+      - name: Repeat identity and reporting idempotency tests
+        # A single green pass is not evidence that identity is stable or that a replayed
+        # snapshot stays idempotent. The repeat run collects the same host five times with
+        # the race detector and asserts the resource ids and the batch behaviour hold.
+        shell: bash
+        run: |
+          set -o pipefail
+          make docker-test-repeat
+
+      - name: Discovery coverage summary
+        if: always()
+        run: |
+          if [ -s dist/docker/coverage.out ]; then
+            {
+              echo '### Docker discovery coverage'
+              echo '```text'
+              go tool cover -func=dist/docker/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves each item.
+        # A skipped test is treated as missing, so "skipped = passed" cannot happen here.
+        run: |
+          set -euo pipefail
+          required=(
+            TestListContainersParsesRealInspectShape
+            TestSensitiveFieldsAreNeverCollected
+            TestUnavailableStatesAreDistinct
+            TestNotInstalledIsDistinguishableFromPermissionDenied
+            TestMalformedResponsesFailClosed
+            TestRequestsAreReadOnly
+            TestDeriveBuildsContainersProjectsAndServices
+            TestResourceIDsAreStableAcrossCollections
+            TestRenameKeepsIdentity
+            TestDiscoveryStatesFollowTheStateMachine
+            TestIllegalTransitionsAreRefused
+            TestAgentCannotPromoteAProject
+            TestDiscoveryLifecycleReachesManagedOnlyByConfirmation
+            TestDiscoveryStateVocabularyMatchesContract
+            TestInventoryIncludesDiscoveredResources
+            TestInventoryCarriesNoSensitiveContainerData
+            TestDiscoveryFailureMarksSnapshotIncomplete
+            TestEveryUnavailableStateReachesTheSnapshot
+            TestInventoryAckCarriesDecidedProjects
+            TestDecisionSurvivesARestart
+            TestUndeclaredDecisionIsNotStored
+            TestSystemHostReportsDockerWhenNoSocketExists
+            TestCollectorAvailabilityRoundTripsThroughTheControlPlane
+            TestUnavailableCollectorStatesStayDistinct
+            TestUndeclaredCollectorStateIsRefused
+            TestCollectorVersionIsRefusedWhenUnavailable
+            TestEveryDiscoveryStateIsReported
+            TestUnmanagedProjectIsNotReportedAsManaged
+            TestDiscoveryStateIsPersistedOnTheResource
+            TestDecisionsReportTheAgentReportedState
+            TestDiscoveryIsIdempotentAcrossCollections
+            TestAgentCannotDecideADiscoveryState
+            TestViewerCannotDecideButCanRead
+            TestDecisionSurvivesARepeatedObservation
+            TestMissingPermissionIsRefused
+          )
+          log=dist/docker/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload discovery reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-reports
+          path: dist/docker/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -1859,6 +1988,7 @@ jobs:
       - audit
       - persistence
       - telemetry
+      - docker
       - systemd
       - policy
       - notifications
@@ -1883,6 +2013,7 @@ jobs:
         audit=${{ needs.audit.result }}
         persistence=${{ needs.persistence.result }}
         telemetry=${{ needs.telemetry.result }}
+        docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}

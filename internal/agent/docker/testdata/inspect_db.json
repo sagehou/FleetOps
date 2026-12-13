@@ -1,0 +1,50 @@
+{
+  "ID": "bbb222:abcdef",
+  "Name": "/postgres",
+  "State": {
+    "Status": "exited",
+    "Running": false,
+    "Paused": false,
+    "Restarting": false,
+    "OOMKilled": false,
+    "Dead": false,
+    "Pid": 0,
+    "ExitCode": 1,
+    "Error": "",
+    "StartedAt": "2026-12-09T07:00:00.000000000Z",
+    "FinishedAt": "2026-12-12T22:14:00.000000000Z"
+  },
+  "Config": {
+    "Hostname": "bbb222",
+    "Image": "postgres:16-alpine",
+    "Labels": {},
+    "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "POSTGRES_PASSWORD=s3cr3t-database-password"
+    ]
+  },
+  "Image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "HostConfig": {
+    "Memory": 0,
+    "NanoCpus": 0,
+    "CpuShares": 0,
+    "PidsLimit": null
+  },
+  "Mounts": [
+    {
+      "Type": "volume",
+      "Name": "pgdata",
+      "Source": "/var/lib/docker/volumes/pgdata/_data",
+      "Destination": "/var/lib/postgresql/data",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+    }
+  ],
+  "NetworkSettings": {
+    "Ports": {
+      "5432/tcp": null
+    }
+  }
+}

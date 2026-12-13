@@ -406,6 +406,45 @@ export interface CollectionPolicyList {
 export type CollectionPolicyScope = "global" | "node_group" | "node";
 
 /**
+ * Availability of one host collector as the Agent observed it. The values are distinct
+ * because they call for different operator action: a host without Docker is normal, an
+ * unreadable socket is a service-account misconfiguration, and a restricted deployment is
+ * a deliberate restriction. Collapsing them into one "unavailable" would report a
+ * misconfiguration as a healthy host. Only `available` permits the conclusion "this host
+ * has no containers"; every other value means the container list is unknown.
+ */
+export type CollectorAvailability = "available" | "not_installed" | "permission_denied" | "restricted" | "unsupported_version" | "query_failed";
+
+/**
+ * One collector's availability and upstream identity, as reported by the Agent. This is
+ * reported data: it never grants a capability and never changes a lifecycle. It exists so
+ * an operator can see *why* a collector produced nothing instead of inferring it from an
+ * empty inventory.
+ */
+export interface CollectorStatus {
+  /**
+   * Stable collector name, for example `docker`. Never a localized label.
+   */
+  collector: string;
+  state: CollectorAvailability;
+  /**
+   * The upstream's own version, filled only when it was actually read.
+   */
+  server_version?: string | undefined;
+  api_version?: string | undefined;
+  os_type?: string | undefined;
+  architecture?: string | undefined;
+  observed_at?: Timestamp | undefined;
+}
+
+/**
+ * The reported availability of every collector on one node.
+ */
+export interface CollectorStatusList {
+  items: CollectorStatus[];
+}
+
+/**
  * Health of one internal dependency, without leaking secrets or internal paths.
  */
 export interface ComponentHealth {
@@ -445,6 +484,57 @@ export interface CredentialRotationResult {
  * An unknown, expired or tampered cursor is rejected with `validation_failed`.
  */
 export type Cursor = string;
+
+/**
+ * One recorded decision about a Compose project on one node. `decided` distinguishes "a
+ * human reviewed this and left it discovered" from "nobody has looked yet"; both report
+ * state `discovered`, and only the second is outstanding work.
+ */
+export interface DiscoveryDecision {
+  node_id: NodeId;
+  /**
+   * Compose project name as reported by the label. Reported data, display only, and
+   * never interpreted as a permission or a path.
+   */
+  project: string;
+  state: DiscoveryState;
+  /**
+   * False when no decision is stored and the state is the discovered default.
+   */
+  decided: boolean;
+  decided_by?: UserId | undefined;
+  decided_at?: Timestamp | undefined;
+  updated_at?: Timestamp | undefined;
+  reported_state?: DiscoveryState | undefined;
+}
+
+/**
+ * The decided projects for one node, ordered by project name.
+ */
+export interface DiscoveryDecisionList {
+  items: DiscoveryDecision[];
+}
+
+/**
+ * Lifecycle of a discovered Compose project. Every new project is `discovered`; only a
+ * human decision moves it, so an Agent report can never make a project managed. `ignored`
+ * and `system` projects are still reported, because "this project exists and was
+ * deliberately excluded" is a fact an operator needs.
+ */
+export type DiscoveryState = "discovered" | "managed" | "ignored" | "system";
+
+/**
+ * A discovery lifecycle trigger. The body carries no target state: the server resolves the
+ * single legal target from the current state, so a client cannot write an arbitrary state.
+ */
+export interface DiscoveryTransitionRequest {
+  /**
+   * One of `confirmed`, `ignored`, `classified_system` or `reopened`. An undeclared
+   * trigger, or one that is illegal from the current state, fails with
+   * `409 conflict` and leaves the decision untouched.
+   */
+  trigger: "confirmed" | "ignored" | "classified_system" | "reopened";
+}
 
 /**
  * Merged policy actually applied to one node, resolved with node > group > global
@@ -960,6 +1050,13 @@ export interface InventoryAck {
   accepted: boolean;
   duplicate?: boolean | undefined;
   server_time: Timestamp;
+  /**
+   * The discovery state FleetOps decided for this node's Compose projects. The Agent
+   * reports these on its next snapshot, so a project a human confirmed as `managed` is
+   * reported as managed rather than as discovered. Omitting the field means the caller
+   * should keep the state it already has.
+   */
+  discovery_projects?: ProjectDecision[] | undefined;
 }
 
 /**
@@ -975,6 +1072,13 @@ export interface InventoryReport {
   clock_sync?: ClockSyncState | undefined;
   resources: Resource[];
   relationships?: ResourceRelationship[] | undefined;
+  /**
+   * Availability of every host collector this Agent attempted, including the ones that
+   * read nothing. A reported state is what lets the Control Plane distinguish "no
+   * containers" from "could not read the host"; leaving it out would make an
+   * unreadable Docker socket look like an empty one.
+   */
+  collectors?: CollectorStatus[] | undefined;
   /**
    * True when a collector failed. Partial reports never delete previously known resources.
    */
@@ -1968,6 +2072,16 @@ export interface ProfilePreferencesUpdate {
 }
 
 /**
+ * One Compose project and the discovery state FleetOps decided for it. It travels in the
+ * inventory acknowledgement so the Agent reports the same state the Control Plane holds
+ * instead of guessing one.
+ */
+export interface ProjectDecision {
+  project: string;
+  state: DiscoveryState;
+}
+
+/**
  * Pinned MCP protocol revisions. The 2026-07-28 profile is stateless; there is no
  * protocol-level session and no HTTP+SSE transport.
  */
@@ -2044,6 +2158,7 @@ export interface Resource {
   node_id?: NodeId | undefined;
   display_name: string;
   visibility: ResourceVisibility;
+  discovery_state?: DiscoveryState | undefined;
   provenance?: ResourceProvenance | undefined;
 }
 
@@ -2963,6 +3078,7 @@ export type ApiOperationId =
   | "getAuthSetupStatus"
   | "getCapabilities"
   | "getCollectionPolicy"
+  | "getDiscoveryDecision"
   | "getEffectiveCollectionPolicy"
   | "getExport"
   | "getLiveness"
@@ -2978,10 +3094,12 @@ export type ApiOperationId =
   | "listAuditEvents"
   | "listAuthSessions"
   | "listCollectionPolicies"
+  | "listDiscoveryDecisions"
   | "listEnabledOidcProviders"
   | "listEvents"
   | "listExports"
   | "listLinkedOidcIdentities"
+  | "listNodeCollectors"
   | "listNodeGroups"
   | "listNodes"
   | "listOidcProviders"
@@ -3006,6 +3124,7 @@ export type ApiOperationId =
   | "submitMetricBatch"
   | "submitTask"
   | "testOidcProvider"
+  | "transitionDiscovery"
   | "transitionNode"
   | "unlinkOidcIdentity"
   | "updateNode"
@@ -3051,6 +3170,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "getAuthSetupStatus", method: "GET", path: "/api/v1/auth/setup/status", tag: "auth", deprecated: false },
   { operationId: "getCapabilities", method: "GET", path: "/api/v1/capabilities", tag: "meta", deprecated: false },
   { operationId: "getCollectionPolicy", method: "GET", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
+  { operationId: "getDiscoveryDecision", method: "GET", path: "/api/v1/nodes/{nodeId}/discovery/{project}", tag: "nodes", deprecated: false },
   { operationId: "getEffectiveCollectionPolicy", method: "GET", path: "/api/v1/nodes/{nodeId}/collection-policy", tag: "telemetry", deprecated: false },
   { operationId: "getExport", method: "GET", path: "/api/v1/exports/{exportId}", tag: "evidence", deprecated: false },
   { operationId: "getLiveness", method: "GET", path: "/api/v1/health/live", tag: "meta", deprecated: false },
@@ -3066,10 +3186,12 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listAuditEvents", method: "GET", path: "/api/v1/audit-events", tag: "operations", deprecated: false },
   { operationId: "listAuthSessions", method: "GET", path: "/api/v1/auth/sessions", tag: "auth", deprecated: false },
   { operationId: "listCollectionPolicies", method: "GET", path: "/api/v1/collection-policies", tag: "telemetry", deprecated: false },
+  { operationId: "listDiscoveryDecisions", method: "GET", path: "/api/v1/nodes/{nodeId}/discovery", tag: "nodes", deprecated: false },
   { operationId: "listEnabledOidcProviders", method: "GET", path: "/api/v1/auth/oidc/providers", tag: "auth", deprecated: false },
   { operationId: "listEvents", method: "GET", path: "/api/v1/events", tag: "telemetry", deprecated: false },
   { operationId: "listExports", method: "GET", path: "/api/v1/exports", tag: "evidence", deprecated: false },
   { operationId: "listLinkedOidcIdentities", method: "GET", path: "/api/v1/auth/oidc/links", tag: "auth", deprecated: false },
+  { operationId: "listNodeCollectors", method: "GET", path: "/api/v1/nodes/{nodeId}/collectors", tag: "nodes", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "listOidcProviders", method: "GET", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
@@ -3094,6 +3216,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "submitMetricBatch", method: "POST", path: "/api/v1/agent/metrics/batches", tag: "telemetry", deprecated: false },
   { operationId: "submitTask", method: "POST", path: "/api/v1/tasks", tag: "operations", deprecated: false },
   { operationId: "testOidcProvider", method: "POST", path: "/api/v1/oidc-providers/{providerId}/test", tag: "oidc-providers", deprecated: false },
+  { operationId: "transitionDiscovery", method: "POST", path: "/api/v1/nodes/{nodeId}/discovery/{project}/transitions", tag: "nodes", deprecated: false },
   { operationId: "transitionNode", method: "POST", path: "/api/v1/nodes/{nodeId}/transitions", tag: "nodes", deprecated: false },
   { operationId: "unlinkOidcIdentity", method: "DELETE", path: "/api/v1/auth/oidc/links/{identityId}", tag: "auth", deprecated: false },
   { operationId: "updateNode", method: "PATCH", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },

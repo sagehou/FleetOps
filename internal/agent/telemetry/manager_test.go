@@ -58,6 +58,9 @@ type fakeUploader struct {
 	eventError     error
 	inventoryError error
 	heartbeatAck   generated.HeartbeatResponse
+	// inventoryDecisions is returned with every inventory acknowledgement, standing in for the
+	// states the Control Plane decided.
+	inventoryDecisions []generated.ProjectDecision
 }
 
 // SubmitHeartbeat implements Uploader.
@@ -113,10 +116,18 @@ func (f *fakeUploader) SubmitInventory(_ context.Context, report generated.Inven
 	}
 	f.inventories = append(f.inventories, report)
 	return generated.InventoryAck{
-		BatchID:    report.BatchID,
-		Accepted:   true,
-		ServerTime: time.Now().UTC(),
+		BatchID:           report.BatchID,
+		Accepted:          true,
+		ServerTime:        time.Now().UTC(),
+		DiscoveryProjects: append([]generated.ProjectDecision(nil), f.inventoryDecisions...),
 	}, nil
+}
+
+// setInventoryDecisions changes the decisions returned with subsequent acknowledgements.
+func (f *fakeUploader) setInventoryDecisions(decisions ...generated.ProjectDecision) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inventoryDecisions = append([]generated.ProjectDecision(nil), decisions...)
 }
 
 // setMetricError changes the metric failure between phases of a test.
@@ -162,6 +173,11 @@ type agentFixture struct {
 	metrics *adapters.FakeMetrics
 	osHost  *adapters.FakeOS
 	up      *fakeUploader
+	// db is the real Agent database, so a test can reach the discovery decision store the
+	// production wiring uses.
+	db *state.DB
+	// projects is the durable discovery decision store, wired exactly as the runtime wires it.
+	projects *state.DiscoveryStates
 }
 
 // newAgentFixture builds the manager with a temporary local database and a fake uploader.
@@ -226,16 +242,30 @@ func newAgentFixtureWithUploader(t *testing.T, uploader agenttelemetry.Uploader,
 	if configure != nil {
 		configure(&managerConfig)
 	}
+	// Wire the durable discovery decision store the same way the runtime does, so a test can
+	// exercise the production assembly instead of hand-setting a cache.
+	projectStates, err := state.NewDiscoveryStates(ctx, db)
+	if err != nil {
+		t.Fatalf("load discovery project states: %v", err)
+	}
+	if managerConfig.Projects == nil {
+		managerConfig.Projects = projectStates
+	}
+	if managerConfig.ProjectDecisions == nil {
+		managerConfig.ProjectDecisions = projectStates
+	}
 	manager, err := agenttelemetry.NewManager(managerConfig)
 	if err != nil {
 		t.Fatalf("build manager: %v", err)
 	}
 	return &agentFixture{
-		manager: manager,
-		outbox:  outbox,
-		clock:   clock,
-		metrics: metrics,
-		osHost:  osHost,
+		manager:  manager,
+		outbox:   outbox,
+		clock:    clock,
+		metrics:  metrics,
+		osHost:   osHost,
+		db:       db,
+		projects: projectStates,
 	}
 }
 

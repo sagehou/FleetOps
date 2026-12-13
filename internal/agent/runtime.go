@@ -477,23 +477,61 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 		}
 		return nil, fmt.Errorf("load agent identity for telemetry: %w", err)
 	}
+	// The discovery decisions live in the Agent's own database. They are loaded here so the
+	// first snapshot after a restart reports the state a human already decided, and the same
+	// store receives the decisions delivered with each inventory acknowledgement.
+	projectStates, err := state.NewDiscoveryStates(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("load discovery project states: %w", err)
+	}
 	manager, err := telemetry.NewManager(telemetry.Config{
-		AgentID:      identity.AgentIdentityID,
-		NodeID:       identity.NodeID,
-		AgentVersion: buildinfo.Current().Version,
-		Store:        store,
-		Outbox:       outbox,
-		Uploader:     options.Uploader,
-		Metrics:      options.Host.Metrics,
-		OS:           options.Host.OS,
-		Systemd:      systemdCollector(options, identity.NodeID),
-		Now:          options.Now,
-		Logger:       options.Logger,
+		AgentID:          identity.AgentIdentityID,
+		NodeID:           identity.NodeID,
+		AgentVersion:     buildinfo.Current().Version,
+		Store:            store,
+		Outbox:           outbox,
+		Uploader:         options.Uploader,
+		Metrics:          options.Host.Metrics,
+		OS:               options.Host.OS,
+		Docker:           dockerDiscoveryFor(options.Host.Docker),
+		Systemd:          systemdCollector(options, identity.NodeID),
+		Projects:         projectStates,
+		ProjectDecisions: projectStates,
+		Now:              options.Now,
+		Logger:           options.Logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build telemetry manager: %w", err)
 	}
 	return manager, nil
+}
+
+// dockerDiscoveryFor adapts the typed Docker adapter into the inventory discovery input.
+//
+// A nil adapter stays nil: an Agent with no Docker capability at all is different from a
+// host where Docker is absent, and only the second one reports an availability state. The
+// adapter itself is already read-only, so wrapping it adds no operation the interface does
+// not have.
+func dockerDiscoveryFor(runtime adapters.DockerRuntime) telemetry.DockerDiscovery {
+	if runtime == nil {
+		return nil
+	}
+	return dockerRuntimeDiscovery{runtime: runtime}
+}
+
+// dockerRuntimeDiscovery is the adapter between the typed Docker interface and discovery.
+type dockerRuntimeDiscovery struct {
+	runtime adapters.DockerRuntime
+}
+
+// Discover implements telemetry.DockerDiscovery.
+func (d dockerRuntimeDiscovery) Discover(ctx context.Context) ([]adapters.ContainerState, error) {
+	return d.runtime.ListContainers(ctx)
+}
+
+// Capability implements telemetry.DockerDiscovery.
+func (d dockerRuntimeDiscovery) Capability(ctx context.Context) adapters.DockerCapability {
+	return d.runtime.Capability(ctx)
 }
 
 // systemdCollector builds the systemd inventory collector for the registered scope.
