@@ -202,9 +202,10 @@ list, so a renamed or removed acceptance test fails the gate instead of shrinkin
 - **Impact content.** Resource Graph traversal (#40/#41) is not implemented, so the impact snapshot
   is an explicit empty snapshot with its capture instant. It is still part of the canonical content,
   so #42 can populate it without changing the fingerprint rule or the approval binding.
-- **Resource-scope targets.** The current scope check covers node, node-group and instance targets.
-  A plan targeting a `resource` waits for the Resource Graph scope semantics (#40/#41); it is
-  refused rather than treated as covered.
+- **Resource-scope targets.** A plan may name a `resource` target; the service resolves it to its
+  node and checks the caller's node/group scope before accepting it (#21). A resource-scoped
+  *grant* still does not widen to a node in this release, so an operator with only a resource grant
+  cannot authorize the target. The Resource Graph scope semantics remain #40/#41.
 - **Task-first `awaiting_approval`.** A task-first request path belongs to #43. The approval service
   already advances a task in that state if one exists, but the plan-first route never creates one.
 - **Emergency override and Unknown reconciliation.** Still #43; the declared service methods refuse

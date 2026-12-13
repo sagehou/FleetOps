@@ -228,6 +228,7 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/agents", s.authenticated(s.handleListAgents))
 		s.mux.HandleFunc("GET /api/v1/agents/{agentId}", s.authenticated(s.handleGetAgent))
 		s.mux.HandleFunc("GET /api/v1/agents/{agentId}/capabilities", s.authenticated(s.handleListAgentCapabilities))
+		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/capabilities", s.mutating(s.handleSetAgentCapabilities))
 		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/revoke", s.mutating(s.handleRevokeAgent))
 		if s.cfg.AgentAuth != nil {
 			// Rotation is initiated by the Agent itself. The proof-of-possession signature is

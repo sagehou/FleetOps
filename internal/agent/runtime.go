@@ -115,6 +115,18 @@ type Options struct {
 	// TaskExecutor runs claimed work. Without an executor the loop claims nothing, because an
 	// Agent that takes a lease on work it cannot perform strands it until the lease expires.
 	TaskExecutor TaskExecutor
+	// DockerLifecycle is the fixed container mutation adapter. When it and Host.Docker are set,
+	// the runtime builds the controlled-operation executor.
+	DockerLifecycle adapters.ContainerLifecycle
+	// SystemdLifecycle is the fixed systemd mutation adapter. When it and Host.Systemd are set,
+	// the runtime builds the controlled-operation executor.
+	SystemdLifecycle adapters.UnitLifecycle
+	// DeniedOperationContainers and DeniedOperationUnits extend the default protected-target
+	// lists for lifecycle operations. The defaults cannot be removed.
+	DeniedOperationContainers []string
+	DeniedOperationUnits      []string
+	// OperationStepTimeout bounds one lifecycle host call. Zero uses the executor default.
+	OperationStepTimeout time.Duration
 	// TaskPollWaitSeconds is the long-poll hint sent with each claim (0..60). Zero uses 25, the
 	// contract default.
 	TaskPollWaitSeconds int64

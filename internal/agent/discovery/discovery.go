@@ -20,15 +20,13 @@
 package discovery
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
 // State is the discovery lifecycle state of a discovered resource.
@@ -410,49 +408,19 @@ func truncate(value string, limit int) string {
 // ID stays the same, so history and relationships follow the container instead of orphaning.
 // The node is part of the derivation because container IDs are only unique per daemon.
 func ContainerResourceID(nodeID domain.NodeID, containerID string) domain.ResourceID {
-	return derivedID("container", nodeID, containerID)
+	return resourceid.Container(nodeID, containerID)
 }
 
 // ProjectResourceID derives the stable Resource UUID for a Compose project.
 //
 // The project name is only unique per node, so the node participates in the identity.
 func ProjectResourceID(nodeID domain.NodeID, project string) domain.ResourceID {
-	return derivedID("compose_project", nodeID, project)
+	return resourceid.Project(nodeID, project)
 }
 
 // ServiceResourceID derives the stable Resource UUID for a Compose service.
 func ServiceResourceID(nodeID domain.NodeID, project, service string) domain.ResourceID {
-	return derivedID("compose_service", nodeID, project, service)
-}
-
-// derivedID builds a deterministic UUID in the name-based shape from the identity parts.
-//
-// A name-based UUID is used rather than a random one so the same observation always yields
-// the same resource: a restart, a second Agent or a re-collection produces the same ID
-// instead of a duplicate resource. The separator is a NUL byte, which cannot appear in a
-// node ID, a project name or a container ID, so two different tuples cannot collide by
-// concatenation.
-func derivedID(kind string, parts ...string) domain.ResourceID {
-	digest := sha256.New()
-	digest.Write([]byte("fleetops-discovery\x00"))
-	digest.Write([]byte(kind))
-	for _, part := range parts {
-		digest.Write([]byte{0})
-		digest.Write([]byte(part))
-	}
-	sum := digest.Sum(nil)
-
-	// Format as a version-5-style UUID so the value satisfies the contract's `format: uuid`
-	// while remaining a pure function of the identity parts.
-	var raw [16]byte
-	copy(raw[:], sum[:16])
-	raw[6] = (raw[6] & 0x0f) | 0x50
-	raw[8] = (raw[8] & 0x3f) | 0x80
-
-	hexed := make([]byte, 32)
-	hex.Encode(hexed, raw[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s",
-		hexed[0:8], hexed[8:12], hexed[12:16], hexed[16:20], hexed[20:32])
+	return resourceid.Service(nodeID, project, service)
 }
 
 // ProjectStates answers the discovery state of a project as last decided by a human.

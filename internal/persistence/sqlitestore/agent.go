@@ -267,6 +267,28 @@ func loadCapabilities(ctx context.Context, handle dbTX, id domain.AgentIdentityI
 	return capabilities, nil
 }
 
+// SetAgentCapabilities replaces the identity's capability grants atomically.
+//
+// The replacement is a delete followed by one insert per capability inside a single write
+// transaction, so a reader never observes an identity with a partially applied grant set. A
+// revoked capability is removed by the same write; there is no second source of truth.
+func (a *agentRepo) SetAgentCapabilities(ctx context.Context, id domain.AgentIdentityID, capabilities []domain.AgentCapability, _ domain.UserID, now domain.Timestamp) error {
+	if id == "" {
+		return fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
+	}
+	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_capabilities WHERE agent_id = ?`, id); err != nil {
+			return err
+		}
+		for _, capability := range capabilities {
+			if err := insertCapability(ctx, tx, id, capability, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // UpdateAgentIdentity persists an identity's mutable fields.
 func (a *agentRepo) UpdateAgentIdentity(ctx context.Context, identity domain.AgentIdentity) error {
 	if identity.ID == "" {
