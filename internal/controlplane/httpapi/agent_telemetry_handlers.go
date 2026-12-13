@@ -325,7 +325,7 @@ func domainInventoryReport(report generated.InventoryReport) domain.InventoryRep
 		}
 		visibility := domain.ResourceVisibility(relationship.Visibility)
 		if visibility == "" {
-			visibility = domain.ResourceVisibilityUnverified
+			visibility = domain.RelationshipVisibilityUnverified
 		}
 		observedAt := report.CollectedAt
 		if relationship.ObservedAt != nil {

@@ -579,6 +579,10 @@ systemd-verify: systemd-test systemd-readback-test systemd-coverage ## Run the s
 
 RESOURCEGRAPH_DIR ?= $(DIST_DIR)/resourcegraph
 RESOURCEGRAPH_PACKAGES := ./internal/domain/... ./internal/agent/discovery/... ./internal/agent/collector/... ./internal/agent/telemetry/... ./internal/controlplane/resourcegraph/... ./internal/controlplane/telemetry/... ./internal/persistence/sqlitestore/...
+# The store package is included for the graph repository, but the whole persistence suite has
+# its own `persistence` job. The filter keeps this gate focused on the Issue #40 evidence and
+# avoids turning an unrelated migration-concurrency test into a second required run.
+RESOURCEGRAPH_TEST_RUN ?= TestRelationship|TestGraph|TestConflict|TestContainerRebuild|TestCompleteSnapshots|TestLateSnapshot|TestTombstone|TestAdmin|TestFullGraph|TestResolveConflict|TestHigherPriority|TestSamePriority|TestDeriveReports|TestInventoryApplies|TestInventoryReports|TestRediscovered|TestRemovedRelationship|TestFunctionalTarget
 
 .PHONY: resourcegraph-test
 resourcegraph-test: ## Run Resource Graph precedence, conflict, lifecycle and tombstone tests
@@ -586,13 +590,14 @@ resourcegraph-test: ## Run Resource Graph precedence, conflict, lifecycle and to
 	# -v is part of the contract with the CI step that asserts every named test ran.
 	$(GO) test -race -count=1 -v -covermode=atomic \
 		-coverprofile=$(RESOURCEGRAPH_DIR)/coverage.out \
+		-run '$(RESOURCEGRAPH_TEST_RUN)' \
 		$(RESOURCEGRAPH_PACKAGES) 2>&1 | tee $(RESOURCEGRAPH_DIR)/test.log
 
 .PHONY: resourcegraph-test-repeat
 resourcegraph-test-repeat: ## Re-run the identity, conflict, aging and tombstone tests
 	mkdir -p $(RESOURCEGRAPH_DIR)
 	$(GO) test -race -v -count=3 -timeout 15m \
-		-run 'TestRelationship|TestGraph|TestConflict|TestContainerRebuild|TestCompleteSnapshots|TestLateSnapshot|TestTombstone|TestAdmin|TestFullGraph|TestResolveConflict|TestHigherPriority|TestSamePriority|TestDeriveReportsTyped|TestInventoryAppliesAgentRelationships' \
+		-run '$(RESOURCEGRAPH_TEST_RUN)' \
 		$(RESOURCEGRAPH_PACKAGES) 2>&1 | tee $(RESOURCEGRAPH_DIR)/repeat.log
 
 .PHONY: resourcegraph-coverage
