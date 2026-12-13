@@ -113,8 +113,9 @@ internal/persistence/sqlitestore/migrations/
   resourcegraph/ 0018_resource_graph.sql
   drift/         0019_config_drift.sql
   adaptive/      0020_metric_aggregates.sql
-  maintenance/   0021_notification_retention.sql
-  maintenance/   0022_retention_indexes.sql
+  packages/      0021_package_update_state.sql
+  maintenance/   0022_notification_retention.sql
+  maintenance/   0023_retention_indexes.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -148,11 +149,12 @@ internal/persistence/sqlitestore/migrations/
 | 0018 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
 | 0019 | #22 configuration-drift projection | shipped |
 | 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
-| 0021 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
-| 0022 | #28 indexes for the bounded retention queries | this PR |
-| 0023+ | next feature Issue | append in a new directory |
+| 0021 | #24 package-update current-state projection and additive event type | shipped |
+| 0022 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
+| 0023 | #28 indexes for the bounded retention queries | this PR |
+| 0024+ | next feature Issue | append in a new directory |
 
-`0022_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
+`0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,
 `event_batches.received_at`, `tasks.finished_at` (partial) and a partial
 `notifications.updated_at` index for terminal deliveries. The existing composite indexes lead with
@@ -242,7 +244,8 @@ Issue adds only its repository:
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
 | `log_sources` (migration 0016) | #19 |
 | `mcp_credentials`, `mcp_credential_secrets` (migration 0017) | #37 |
-| `notification_retention_segments` and the explained-delete trigger (migration 0021) | #28 |
+| `package_update_state` (migration 0021) | #24 |
+| `notification_retention_segments` and the explained-delete trigger (migration 0022) | #28 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,

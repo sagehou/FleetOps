@@ -210,7 +210,7 @@ an explainable retention segment already names the notification. A failure an op
 investigate cannot be edited by the code that produced it. The hash-chained audit record is #33's
 interface; this ledger is the evidence #33 can consume.
 
-Issue #28 adds `notification_retention_segments` (migration 0021). A maintenance sweep that removes
+Issue #28 adds `notification_retention_segments` (migration 0022). A maintenance sweep that removes
 a **terminal** delivery writes one segment naming the notification and its last attempt, then
 deletes the attempts and the queue row in the same transaction. Pending deliveries are never
 selected: a message still being retried cannot disappear under a retention rule. The segment is

@@ -28,6 +28,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/drift"
 	"github.com/sagehou/FleetOps/internal/idgen"
+	"github.com/sagehou/FleetOps/internal/packages"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
@@ -732,6 +733,18 @@ func validateEventReport(report domain.EventReport, maxEvents int, now domain.Ti
 		}
 		if _, err := contract.ParseSeverity(string(event.Severity)); err != nil {
 			return fmt.Errorf("event %d: %w", index, err)
+		}
+		if event.Type == contract.EventTypePackageUpdatesDetected {
+			payload, err := packages.ParsePayload(event.Payload)
+			if err != nil {
+				return fmt.Errorf("event %d: %w", index, err)
+			}
+			if payload.CollectedAt.After(now.Add(maxFutureSkew)) {
+				return fmt.Errorf("event %d: package collected_at is in the future", index)
+			}
+			if event.OccurredAt.Sub(payload.CollectedAt).Abs() > maxFutureSkew {
+				return fmt.Errorf("event %d: package occurred_at does not match collected_at", index)
+			}
 		}
 		if len(event.Source) > 128 {
 			return fmt.Errorf("event %d: source exceeds 128 characters", index)

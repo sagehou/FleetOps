@@ -132,6 +132,9 @@ type Repositories interface {
 	// rows and the approval lifecycle. It shares the tasks aggregate because a plan exists to be
 	// approved and bound to exactly one execution task.
 	Plans() PlanRepository
+	// Packages is the additive surface owned by Issue #24: the current package-update
+	// projection the Control Plane builds from the accepted event stream.
+	Packages() PackageRepository
 	// Maintenance is the bounded retention surface owned by Issue #28. It is separate from
 	// every aggregate repository because retention is the only path allowed to bulk-delete
 	// another module's history, and a single reviewable interface is easier to audit than a

@@ -77,6 +77,9 @@ type Options struct {
 	// defaults.
 	DriftMaxDiffLines int
 	DriftMaxDiffBytes int
+	// PackageLimit caps one package-update detection cycle (#24). Zero uses the collector
+	// default; the adapter applies its own registered bound as well.
+	PackageLimit int
 	// Uploader delivers telemetry to the Control Plane. It is optional: an Agent that is
 	// not enrolled (#9) or has no signed transport yet (#30) starts with telemetry
 	// disabled instead of inventing an unauthenticated channel. When it is set, telemetry
@@ -606,6 +609,7 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 		OS:               options.Host.OS,
 		Docker:           dockerDiscoveryFor(options.Host.Docker),
 		Systemd:          systemdCollector(options, identity.NodeID),
+		Packages:         packageCollector(options),
 		Projects:         projectStates,
 		ProjectDecisions: projectStates,
 		Drift: &telemetry.DriftSettings{
@@ -673,6 +677,27 @@ func systemdCollector(options Options, nodeID domain.NodeID) *collector.SystemdC
 		options.Logger.Warn("systemd inventory disabled: unusable unit scope",
 			slog.String("error", err.Error()),
 			slog.String("node_id", nodeID))
+		return nil
+	}
+	return built
+}
+
+// packageCollector builds the package-update collector.
+//
+// A nil host adapter disables the collector and the manager reports the capability as absent;
+// a construction failure is logged and also disables it, because one collector's unusable
+// configuration must not stop the heartbeat, metrics or inventory.
+func packageCollector(options Options) *collector.PackageCollector {
+	if options.Host.Packages == nil {
+		return nil
+	}
+	built, err := collector.NewPackageCollector(collector.PackageConfig{
+		Updates: options.Host.Packages,
+		Limit:   options.PackageLimit,
+		Now:     options.Now,
+	})
+	if err != nil {
+		options.Logger.Warn("package update detection disabled", slog.String("error", err.Error()))
 		return nil
 	}
 	return built

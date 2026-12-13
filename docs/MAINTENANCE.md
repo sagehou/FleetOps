@@ -59,9 +59,9 @@ validated against `EventLookback` at startup. There is no second delivery retent
 
 Two additive migrations belong to this work:
 
-- `0021_notification_retention.sql`: the attempt ledger was append-only, so a terminal delivery
+- `0022_notification_retention.sql`: the attempt ledger was append-only, so a terminal delivery
   can now be removed only after an explainable segment names it.
-- `0022_retention_indexes.sql`: the retention queries order by `metric_samples.sampled_at`,
+- `0023_retention_indexes.sql`: the retention queries order by `metric_samples.sampled_at`,
   `metric_aggregates.window_end`, `metric_batches.received_at`, `event_batches.received_at`,
   `tasks.finished_at` and `notifications.updated_at`. The existing indexes are composite indexes
   with a node/agent/series leading column, so none could serve a global oldest-first batch; the

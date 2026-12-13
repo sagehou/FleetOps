@@ -107,6 +107,13 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
+			// Package detection is a read-only cache simulation. It runs at start so a freshly
+			// enrolled node shows its update state without waiting six hours.
+			Name:       config.LoopPackages,
+			Job:        runtime.packagesJob(),
+			RunOnStart: true,
+		},
+		{
 			Name: config.LoopEvent,
 			Job:  runtime.eventJob(),
 		},
@@ -298,6 +305,46 @@ func (r *Runtime) driftJob() scheduler.Job {
 	}
 }
 
+// packagesJob detects available package upgrades and publishes the event.
+//
+// A host without a supported manager, a restricted container, a permission refusal and a
+// transient lock are reported through the capability state instead of failing the loop: they are
+// host conditions, and a loop that errors every cadence would make a healthy Agent look broken.
+func (r *Runtime) packagesJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("package detection skipped: telemetry is disabled")
+			return nil
+		}
+		err := r.telemetryManager.CollectPackages(ctx)
+		if errors.Is(err, telemetry.ErrPackagesUnavailable) {
+			r.logger.Debug("package detection skipped: no adapter configured")
+			r.health.SetCapability(adapters.CapabilityPackages,
+				contract.HealthStateUnavailable, "adapter_absent")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r.reportPackagesCapability()
+		return nil
+	}
+}
+
+// reportPackagesCapability publishes the last package detection to the health report.
+func (r *Runtime) reportPackagesCapability() {
+	if r.telemetryManager == nil {
+		return
+	}
+	state, ok := r.telemetryManager.PackageState()
+	if !ok {
+		r.health.SetCapability(adapters.CapabilityPackages,
+			contract.HealthStateDegraded, "not_collected")
+		return
+	}
+	r.health.SetCapability(adapters.CapabilityPackages, capabilityHealthState(state.State), state.Detail)
+}
+
 // reportSystemdCapability publishes the last systemd observation to the health report.
 //
 // The mapping is deliberately not "ok means active": a host with no systemd is healthy, and a
@@ -314,6 +361,24 @@ func (r *Runtime) reportSystemdCapability() {
 		return
 	}
 	r.health.SetCapability(adapters.CapabilitySystemd, systemdHealthState(state.State), state.Detail)
+}
+
+// capabilityHealthState maps a capability state onto the health vocabulary.
+//
+// A host without a capability and a restricted container are capability gaps rather than
+// faults, so neither is reported as an error. Only a failed query is degraded, because that is
+// the one state that may be transient.
+func capabilityHealthState(state adapters.CapabilityState) contract.HealthState {
+	switch state {
+	case adapters.CapabilityStateAvailable:
+		return contract.HealthStateOk
+	case adapters.CapabilityStateUnavailable, adapters.CapabilityStateRestricted:
+		return contract.HealthStateUnavailable
+	case adapters.CapabilityStatePermissionDenied, adapters.CapabilityStateFailed:
+		return contract.HealthStateDegraded
+	default:
+		return contract.HealthStateDegraded
+	}
 }
 
 // systemdHealthState maps a capability state onto the health vocabulary.
