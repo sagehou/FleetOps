@@ -40,6 +40,13 @@ inventory even if a future Engine API adds it:
 array, a Compose secrets mount and a bind-mounted `.env`, then asserts that none of those values
 appear in the collected state.
 
+That test was verified in the direction that matters. Adding an `Env` field to
+`adapters.ContainerState` and populating it from `Config.Env` makes it fail on every secret in the
+fixture; adding a `Source` field to `adapters.MountRef` and populating it from the mount source
+makes it fail on the host path. Neither field can be introduced without the test going red. The
+guard is the *collected* shape — `adapters.ContainerState` and `adapters.MountRef` — not the
+Engine decode structs, because the assertion serialises what the collector returns.
+
 ## Least privilege
 
 The Agent talks to the Engine over a unix socket with an HTTP client that:
@@ -87,6 +94,27 @@ the container list is unknown, and the inventory snapshot is sent with `incomple
 Control Plane never reads an unreadable host as an empty one. A failed discovery never fails the
 process: the node resource is still real and is still reported.
 
+### Where the state is reported
+
+The state is carried in the snapshot's `collectors` array, one entry per attempted collector,
+and persisted per `(node, collector)` in `collector_status`. It is readable through
+`GET /api/v1/nodes/{nodeId}/collectors`, so an operator sees the reason rather than inferring
+"no containers" from an empty inventory:
+
+```json
+{"items": [{"collector": "docker", "state": "permission_denied",
+            "observed_at": "2026-12-13T10:00:00Z"}]}
+```
+
+Identity fields (`server_version`, `api_version`, `os_type`, `architecture`) are present only
+when the Engine was actually read. Ingestion refuses a report that attaches a version to an
+unavailable collector, because nobody read one.
+
+The read-back is the evidence that the states are distinguishable end to end: a test ingests
+each of the six values through the real telemetry service and reads it back through the real
+discovery service, so a state that were collapsed on the way in or dropped on the way out
+would fail.
+
 ## Discovery lifecycle
 
 A Compose project discovered by an Agent is `discovered` and is not managed. The lifecycle is
@@ -111,6 +139,12 @@ excluded" is a fact an operator needs.
 Adoption is stored in `discovery_decisions`, keyed by `(node, project)`. It is a separate table
 from `resources` because an observed resource may be replaced by a newer snapshot while a human
 decision must survive every observation.
+
+The state an Agent reports travels on the resource itself (`discovery_state`) and is persisted
+in `resources.discovery_state`, so the Control Plane reads back what the node observed rather
+than recomputing it. That reported value is **not** the decision: the decision table stays
+authoritative, and `GET .../discovery` shows both. When they differ, the Agent has not picked
+the decision up yet, which is exactly the drift an operator needs to see.
 
 ## Identity
 

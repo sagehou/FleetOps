@@ -146,6 +146,80 @@ SELECT node_id, project_name, state, decided_by, decided_at, updated_at
 	return decisions, nil
 }
 
+// CollectorStatuses returns one node's reported collector availability.
+func (d *discoveryRepo) CollectorStatuses(ctx context.Context, nodeID domain.NodeID) ([]domain.CollectorStatus, error) {
+	if nodeID == "" {
+		return nil, fmt.Errorf("%w: node id is required", persistence.ErrInvalidRecord)
+	}
+	const query = `
+SELECT collector, state, server_version, api_version, os_type, architecture, observed_at
+  FROM collector_status
+ WHERE node_id = ?
+ ORDER BY collector ASC`
+	rows, err := d.r.read().QueryContext(ctx, query, nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("list collector status: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	statuses := make([]domain.CollectorStatus, 0, 8)
+	for rows.Next() {
+		var (
+			status     domain.CollectorStatus
+			observedAt string
+		)
+		if err := rows.Scan(&status.Collector, &status.State, &status.ServerVersion,
+			&status.APIVersion, &status.OSType, &status.Architecture, &observedAt); err != nil {
+			return nil, fmt.Errorf("scan collector status: %w", err)
+		}
+		observed, err := parseTime(observedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse collector observed_at: %w", err)
+		}
+		status.ObservedAt = observed
+		statuses = append(statuses, status)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate collector status: %w", err)
+	}
+	return statuses, nil
+}
+
+// ReportedResources returns the reported resources of one kind with their states.
+func (d *discoveryRepo) ReportedResources(ctx context.Context, nodeID domain.NodeID,
+	kind domain.ResourceKind) ([]persistence.ReportedResource, error) {
+	if nodeID == "" {
+		return nil, fmt.Errorf("%w: node id is required", persistence.ErrInvalidRecord)
+	}
+	const query = `
+SELECT id, display_name, discovery_state
+  FROM resources
+ WHERE node_id = ? AND kind = ?
+ ORDER BY id ASC`
+	rows, err := d.r.read().QueryContext(ctx, query, nodeID, string(kind))
+	if err != nil {
+		return nil, fmt.Errorf("read reported resources: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	resources := make([]persistence.ReportedResource, 0, 16)
+	for rows.Next() {
+		var (
+			resource persistence.ReportedResource
+			state    string
+		)
+		if err := rows.Scan(&resource.ID, &resource.DisplayName, &state); err != nil {
+			return nil, fmt.Errorf("scan reported resource: %w", err)
+		}
+		resource.DiscoveryState = domain.DiscoveryState(state)
+		resources = append(resources, resource)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate reported resources: %w", err)
+	}
+	return resources, nil
+}
+
 // discoveryStateDiscovered mirrors the discovery package's default state.
 //
 // It is duplicated as a constant rather than imported so persistence does not depend on an

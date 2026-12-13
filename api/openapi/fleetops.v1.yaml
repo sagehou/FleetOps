@@ -2381,6 +2381,45 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/nodes/{nodeId}/collectors:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    get:
+      operationId: listNodeCollectors
+      tags: [nodes]
+      summary: Read the reported availability of one node's collectors
+      description: |
+        Returns what each collector last reported, including `not_installed`,
+        `permission_denied`, `restricted`, `unsupported_version` and `query_failed`. The
+        distinct states exist because they call for different action: a host without Docker
+        needs nothing, an unreadable socket needs a service-account fix, and a restricted
+        deployment needs a deliberate decision. Only `available` means an empty inventory is
+        an empty host.
+
+        Reported data. A collector state grants nothing and changes no lifecycle.
+      responses:
+        '200':
+          description: Collector availability, ordered by collector name.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/discovery.yaml#/schemas/CollectorStatusList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/nodes/{nodeId}/discovery:
     parameters:
       - name: nodeId

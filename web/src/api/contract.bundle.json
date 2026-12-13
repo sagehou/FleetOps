@@ -3653,6 +3653,55 @@
         }
       }
     },
+    "/api/v1/nodes/{nodeId}/collectors": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listNodeCollectors",
+        "tags": [
+          "nodes"
+        ],
+        "summary": "Read the reported availability of one node's collectors",
+        "description": "Returns what each collector last reported, including `not_installed`,\n`permission_denied`, `restricted`, `unsupported_version` and `query_failed`. The\ndistinct states exist because they call for different action: a host without Docker\nneeds nothing, an unreadable socket needs a service-account fix, and a restricted\ndeployment needs a deliberate decision. Only `available` means an empty inventory is\nan empty host.\n\nReported data. A collector state grants nothing and changes no lifecycle.\n",
+        "responses": {
+          "200": {
+            "description": "Collector availability, ordered by collector name.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectorStatusList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/nodes/{nodeId}/discovery": {
       "parameters": [
         {
@@ -8392,6 +8441,16 @@
           ]
         }
       },
+      "DiscoveryState": {
+        "type": "string",
+        "description": "Lifecycle of a discovered Compose project. Every new project is `discovered`; only a\nhuman decision moves it, so an Agent report can never make a project managed. `ignored`\nand `system` projects are still reported, because \"this project exists and was\ndeliberately excluded\" is a fact an operator needs.\n",
+        "enum": [
+          "discovered",
+          "managed",
+          "ignored",
+          "system"
+        ]
+      },
       "RelationshipSource": {
         "type": "string",
         "description": "Relationship provenance. Source precedence is Admin > operation executor >\nAgent discovery. Same-priority conflicts keep the last valid relationship and\nrecord candidates for Admin resolution.\n",
@@ -8478,6 +8537,9 @@
           "visibility": {
             "$ref": "#/components/schemas/ResourceVisibility"
           },
+          "discovery_state": {
+            "$ref": "#/components/schemas/DiscoveryState"
+          },
           "provenance": {
             "$ref": "#/components/schemas/ResourceProvenance"
           }
@@ -8535,6 +8597,58 @@
           }
         }
       },
+      "CollectorAvailability": {
+        "type": "string",
+        "description": "Availability of one host collector as the Agent observed it. The values are distinct\nbecause they call for different operator action: a host without Docker is normal, an\nunreadable socket is a service-account misconfiguration, and a restricted deployment is\na deliberate restriction. Collapsing them into one \"unavailable\" would report a\nmisconfiguration as a healthy host. Only `available` permits the conclusion \"this host\nhas no containers\"; every other value means the container list is unknown.\n",
+        "enum": [
+          "available",
+          "not_installed",
+          "permission_denied",
+          "restricted",
+          "unsupported_version",
+          "query_failed"
+        ],
+        "x-fleetops-extensible": true
+      },
+      "CollectorStatus": {
+        "type": "object",
+        "description": "One collector's availability and upstream identity, as reported by the Agent. This is\nreported data: it never grants a capability and never changes a lifecycle. It exists so\nan operator can see *why* a collector produced nothing instead of inferring it from an\nempty inventory.\n",
+        "required": [
+          "collector",
+          "state"
+        ],
+        "properties": {
+          "collector": {
+            "type": "string",
+            "description": "Stable collector name, for example `docker`. Never a localized label.",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "state": {
+            "$ref": "#/components/schemas/CollectorAvailability"
+          },
+          "server_version": {
+            "type": "string",
+            "description": "The upstream's own version, filled only when it was actually read.",
+            "maxLength": 64
+          },
+          "api_version": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "os_type": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "architecture": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "observed_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
       "InventoryReport": {
         "type": "object",
         "description": "Agent-reported inventory snapshot. Reported content is untrusted data and cannot\nchange authorization, risk or approval state. The snapshot is replaced atomically.\n",
@@ -8576,6 +8690,14 @@
             "maxItems": 20000,
             "items": {
               "$ref": "#/components/schemas/ResourceRelationship"
+            }
+          },
+          "collectors": {
+            "type": "array",
+            "maxItems": 32,
+            "description": "Availability of every host collector this Agent attempted, including the ones that\nread nothing. A reported state is what lets the Control Plane distinguish \"no\ncontainers\" from \"could not read the host\"; leaving it out would make an\nunreadable Docker socket look like an empty one.\n",
+            "items": {
+              "$ref": "#/components/schemas/CollectorStatus"
             }
           },
           "incomplete": {
@@ -9687,15 +9809,21 @@
           }
         }
       },
-      "DiscoveryState": {
-        "type": "string",
-        "description": "Lifecycle of a discovered Compose project. Every new project is `discovered`; only a\nhuman decision moves it, so an Agent report can never make a project managed. `ignored`\nand `system` projects are still reported, because \"this project exists and was\ndeliberately excluded\" is a fact an operator needs.\n",
-        "enum": [
-          "discovered",
-          "managed",
-          "ignored",
-          "system"
-        ]
+      "CollectorStatusList": {
+        "type": "object",
+        "description": "The reported availability of every collector on one node.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/CollectorStatus"
+            }
+          }
+        }
       },
       "DiscoveryDecision": {
         "type": "object",
@@ -9731,6 +9859,9 @@
           },
           "updated_at": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "reported_state": {
+            "$ref": "#/components/schemas/DiscoveryState"
           }
         }
       },

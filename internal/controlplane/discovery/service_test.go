@@ -3,6 +3,7 @@ package discovery_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,8 +11,10 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/discovery"
 	"github.com/sagehou/FleetOps/internal/app"
 	controldiscovery "github.com/sagehou/FleetOps/internal/controlplane/discovery"
+	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
@@ -30,6 +33,7 @@ type fixture struct {
 	store   *sqlitestore.Store
 	owner   app.Actor
 	node    domain.Node
+	agentID domain.AgentIdentityID
 }
 
 // newFixture builds the service with a real SQLite store so the migration, the constraints and
@@ -77,16 +81,111 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("build service: %v", err)
 	}
 
-	return &fixture{
+	result := &fixture{
 		service: service,
 		store:   store,
 		node:    storedNode,
+		agentID: enrolledAgentID,
 		owner: app.Actor{
 			Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: ownerID, DisplayName: "owner"},
 			Role:      domain.RoleOwner,
 			Scopes:    []domain.ResourceScope{domain.InstanceScope()},
 		},
 	}
+	// Enroll once here so every test starts with an Agent that the inventory path can
+	// resolve; the report's authorization is then exercised rather than bypassed.
+	result.enrollAgent(t, ownerID)
+	return result
+}
+
+// enrolledAgentID is the Agent identity the inventory tests report as.
+const enrolledAgentID = domain.AgentIdentityID("55555555-5555-4555-8555-555555555555")
+
+// enrollAgent creates and activates one Agent identity bound to the fixture node.
+//
+// The inventory path refuses a report from an Agent it cannot resolve, so the test exercises
+// the real authorization path instead of bypassing it with a permissive fake.
+func (f *fixture) enrollAgent(t *testing.T, ownerID domain.UserID) {
+	t.Helper()
+
+	ctx := context.Background()
+	identity, err := domain.NewAgentIdentity(enrolledAgentID, f.node.ID, "fingerprint",
+		contract.AgentKeyAlgorithmMLDsaX65, fixedNow)
+	if err != nil {
+		t.Fatalf("construct identity: %v", err)
+	}
+	if err := f.store.Agents().CreateAgentIdentity(ctx, *identity, ownerID); err != nil {
+		t.Fatalf("create identity: %v", err)
+	}
+	if err := identity.ApplyTrigger("enrollment_consumed", fixedNow); err != nil {
+		t.Fatalf("activate identity: %v", err)
+	}
+	if err := f.store.Agents().UpdateAgentIdentity(ctx, *identity); err != nil {
+		t.Fatalf("store active identity: %v", err)
+	}
+}
+
+// submitInventory ingests one inventory snapshot through the real telemetry service.
+func (f *fixture) submitInventory(t *testing.T, collectors []domain.CollectorStatus) {
+	t.Helper()
+	if err := f.submitInventoryExpectError(t, collectors); err != nil {
+		t.Fatalf("submit inventory: %v", err)
+	}
+}
+
+// submitInventoryExpectError ingests a snapshot and returns the error it produced.
+func (f *fixture) submitInventoryExpectError(t *testing.T, collectors []domain.CollectorStatus) error {
+	t.Helper()
+	return f.submitInventoryWithResources(t, nil, collectors)
+}
+
+// submitInventoryWithResources ingests resources and collectors in one snapshot.
+func (f *fixture) submitInventoryWithResources(t *testing.T, resources []domain.Resource,
+	collectors []domain.CollectorStatus) error {
+	t.Helper()
+
+	service, err := telemetry.New(telemetry.Config{Repository: f.store.Telemetry(), Clock: fixedClock{}})
+	if err != nil {
+		t.Fatalf("build telemetry service: %v", err)
+	}
+	agentID := f.agentID
+	actor := app.Actor{
+		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
+		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindInventory},
+		GrantsResolved: true,
+		Scopes:         []domain.ResourceScope{domain.InstanceScope()},
+	}
+	batchID, err := idgen.UUID()
+	if err != nil {
+		t.Fatalf("generate batch id: %v", err)
+	}
+	_, submitErr := service.SubmitInventory(context.Background(), actor, domain.InventoryReport{
+		BatchID:     batchID,
+		NodeID:      f.node.ID,
+		AgentID:     agentID,
+		CollectedAt: fixedNow,
+		Resources:   resources,
+		Collectors:  collectors,
+		Incomplete:  false,
+	})
+	return submitErr
+}
+
+// resourceDiscoveryState reads the stored discovery state for one resource.
+//
+// It goes through the same repository method the operator surface uses, so the assertion
+// covers the real read path rather than a test-only query.
+func (f *fixture) resourceDiscoveryState(ctx context.Context, id domain.ResourceID, kind domain.ResourceKind) (string, error) {
+	reported, err := f.store.Discovery().ReportedResources(ctx, f.node.ID, kind)
+	if err != nil {
+		return "", err
+	}
+	for _, resource := range reported {
+		if resource.ID == id {
+			return string(resource.DiscoveryState), nil
+		}
+	}
+	return "", fmt.Errorf("resource %s is missing from the report", id)
 }
 
 // TestNewProjectDefaultsToDiscovered proves an unreviewed project is discovered rather than

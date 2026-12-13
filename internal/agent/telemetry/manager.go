@@ -323,6 +323,7 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 			Virtualization: stringPointer(virtualization),
 		},
 		Resources:  resources,
+		Collectors: discovered.Collectors,
 		Incomplete: boolPointer(discovered.Incomplete),
 	}
 

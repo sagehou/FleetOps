@@ -114,7 +114,10 @@ type InventoryReport struct {
 	Platform    PlatformInfo
 	ClockSync   ClockSyncState
 	Resources   []Resource
-	Incomplete  bool
+	// Collectors reports every attempted collector's availability, including the ones that
+	// read nothing. Without it an unreadable host and an empty host look identical.
+	Collectors []CollectorStatus
+	Incomplete bool
 }
 
 // Validate checks that the snapshot can be applied atomically.
@@ -159,7 +162,33 @@ type Resource struct {
 	NodeID      *NodeID
 	DisplayName string
 	Visibility  ResourceVisibility
-	Provenance  ResourceProvenance
+	// DiscoveryState is the discovery lifecycle the Agent reported for this resource.
+	//
+	// It is reported data and grants nothing: the authoritative human decision lives in
+	// DiscoveryDecision. Carrying it here is what lets the Control Plane read back the state
+	// the Agent observed instead of recomputing one.
+	DiscoveryState DiscoveryState
+	Provenance     ResourceProvenance
+}
+
+// CollectorStatus is one host collector's reported availability.
+//
+// The state is deliberately a typed value with distinct failure modes rather than a boolean:
+// "Docker is not installed", "this account cannot read the socket" and "a proxy restricted
+// the call" call for different operator action, and only `available` permits the conclusion
+// that an empty inventory means an empty host.
+type CollectorStatus struct {
+	// Collector is a stable machine name, for example "docker".
+	Collector string
+	// State is the reported availability.
+	State string
+	// ServerVersion and APIVersion are the upstream's identity, empty when not read.
+	ServerVersion string
+	APIVersion    string
+	OSType        string
+	Architecture  string
+	// ObservedAt is the Agent's collection instant.
+	ObservedAt Timestamp
 }
 
 // ResourceProvenance records where current values came from and when they were observed.

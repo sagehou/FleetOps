@@ -170,6 +170,53 @@ type MountRef struct {
 	ReadOnly bool
 }
 
+// DockerState is the availability of the Docker Engine on this host.
+//
+// The values are stable machine strings. They exist as distinct values because the three
+// failure modes call for different operator action, and reporting one generic "unavailable"
+// would hide a misconfiguration behind a normal state:
+//
+//   - not_installed: a host without Docker. Nothing is wrong.
+//   - permission_denied: Docker is present but this account may not read it. An operator
+//     must fix the service account, and "no containers" would be a wrong conclusion.
+//   - restricted: a deployment in front of the daemon refused the call, for example a
+//     read-only socket proxy. Deliberate, but still not readable.
+//
+// The remaining values report an incompatible daemon or a failed query.
+type DockerState string
+
+// Docker availability values reported to the Control Plane.
+const (
+	// DockerStateAvailable reports that the daemon answered a read.
+	DockerStateAvailable DockerState = "available"
+	// DockerStateNotInstalled reports that no Engine socket exists on this host.
+	DockerStateNotInstalled DockerState = "not_installed"
+	// DockerStatePermissionDenied reports that the socket is present but unreadable.
+	DockerStatePermissionDenied DockerState = "permission_denied"
+	// DockerStateRestricted reports that a restricted environment refused the call.
+	DockerStateRestricted DockerState = "restricted"
+	// DockerStateUnsupportedVersion reports an incompatible Engine API version.
+	DockerStateUnsupportedVersion DockerState = "unsupported_version"
+	// DockerStateQueryFailed reports a transient read failure.
+	DockerStateQueryFailed DockerState = "query_failed"
+)
+
+// DockerCapability is one Engine availability observation.
+//
+// It is the value the Agent reports so the Control Plane can state the availability itself
+// instead of inferring it from an empty container list. The identity fields are filled when
+// the daemon answered, and are empty otherwise, because a version nobody read is not a fact.
+type DockerCapability struct {
+	State DockerState
+	// ServerVersion is the Engine's own version, for example "27.3.1".
+	ServerVersion string
+	// APIVersion is the Engine API version the daemon reports.
+	APIVersion string
+	// OSType and Architecture describe the engine host, not the Agent's own platform.
+	OSType       string
+	Architecture string
+}
+
 // DockerRuntime observes Docker Engine state.
 //
 // The interface is read-only by construction: there is deliberately no Start,
@@ -181,6 +228,11 @@ type DockerRuntime interface {
 	Version(ctx context.Context) (string, error)
 	// ListContainers returns the observed containers.
 	ListContainers(ctx context.Context) ([]ContainerState, error)
+	// Capability reports the Engine's availability and identity.
+	//
+	// It never fails the caller: an unreachable Engine is reported as a state, because "the
+	// host has no containers" and "the Agent could not read the host" are different facts.
+	Capability(ctx context.Context) DockerCapability
 }
 
 // UnitState is one systemd unit as observed, never modified.

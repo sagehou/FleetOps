@@ -150,6 +150,7 @@ func TestEnumUnionsMatchContract(t *testing.T) {
 		// Issue #17 discovery lifecycle. The Agent reports observations and a human decides
 		// what they mean, so the state vocabulary is contract-owned like every other one.
 		"DiscoveryState":        toStrings(contract.DiscoveryStateValues),
+		"CollectorAvailability": toStrings(contract.CollectorAvailabilityValues),
 		"ResourceVisibility":    toStrings(contract.ResourceVisibilityValues),
 		"RelationshipType":      toStrings(contract.RelationshipTypeValues),
 		"RelationshipSource":    toStrings(contract.RelationshipSourceValues),

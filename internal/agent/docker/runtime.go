@@ -68,36 +68,24 @@ func (r *Runtime) Version(ctx context.Context) (string, error) {
 	return version.APIVersion, nil
 }
 
-// Info reports the observed Engine identity and its availability state.
+// Capability reports the Engine's availability and identity.
 //
-// It is additive to the adapter interface: a caller that only needs Version is unaffected,
-// while health and inventory can report *why* Docker is unavailable.
-func (r *Runtime) Info(ctx context.Context) (EngineInfo, error) {
+// The method never returns an error: an unreachable Engine is a state, not a failure. That
+// is what lets inventory state the availability itself instead of letting an empty container
+// list imply "a Docker host with nothing running".
+func (r *Runtime) Capability(ctx context.Context) adapters.DockerCapability {
 	version, err := r.probe(ctx)
 	if err != nil {
-		return EngineInfo{State: stateOf(err)}, err
+		// The state is reported, the identity is not: a version nobody read is not a fact.
+		return adapters.DockerCapability{State: capabilityState(err)}
 	}
-	info := EngineInfo{
-		State:         StateAvailable,
+	return adapters.DockerCapability{
+		State:         adapters.DockerStateAvailable,
 		ServerVersion: version.Version,
 		APIVersion:    version.APIVersion,
 		OSType:        version.OSType,
 		Architecture:  version.Architecture,
 	}
-	// /version does not report counts. A failed /info therefore leaves the counts at zero
-	// instead of failing the whole probe: the version answer is already enough to prove
-	// the daemon is reachable and readable.
-	var counts struct {
-		Containers int `json:"Containers"`
-		Running    int `json:"ContainersRunning"`
-		Images     int `json:"Images"`
-	}
-	if err := r.client.get(ctx, "/info", nil, &counts); err == nil {
-		info.Containers = counts.Containers
-		info.Running = counts.Running
-		info.Images = counts.Images
-	}
-	return info, nil
 }
 
 // probe reads /version and validates the reported API version.
@@ -130,19 +118,6 @@ func versionSupported(reported, pinned string) bool {
 	reportedMajor, _, _ := strings.Cut(reported, ".")
 	pinnedMajor, _, _ := strings.Cut(pinned, ".")
 	return reportedMajor == pinnedMajor && reportedMajor != ""
-}
-
-// EngineInfo is one Engine observation.
-type EngineInfo struct {
-	// State is the stable availability value, see StateAvailable and friends.
-	State         string
-	ServerVersion string
-	APIVersion    string
-	OSType        string
-	Architecture  string
-	Containers    int
-	Running       int
-	Images        int
 }
 
 // containerSummary is the subset of /containers/json the adapter reads.

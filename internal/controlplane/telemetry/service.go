@@ -602,6 +602,11 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 		if _, err := contract.ParseResourceKind(string(resource.Kind)); err != nil {
 			return fmt.Errorf("resource %d: %w", index, err)
 		}
+		if resource.DiscoveryState != "" {
+			if _, err := contract.ParseDiscoveryState(string(resource.DiscoveryState)); err != nil {
+				return fmt.Errorf("resource %d: %w", index, err)
+			}
+		}
 		if _, err := contract.ParseResourceVisibility(string(resource.Visibility)); err != nil {
 			return fmt.Errorf("resource %d: %w", index, err)
 		}
@@ -610,6 +615,33 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 		}
 		if resource.NodeID != nil && *resource.NodeID != report.NodeID {
 			return fmt.Errorf("resource %d: belongs to a different node", index)
+		}
+	}
+	// A collector report is the only way the Control Plane learns that an empty container list
+	// means "Docker is not installed" rather than "this host has no containers". An undeclared
+	// state would be stored as text and could never be rendered, so it is refused here.
+	seenCollectors := make(map[string]struct{}, len(report.Collectors))
+	for index, collector := range report.Collectors {
+		if strings.TrimSpace(collector.Collector) == "" || len(collector.Collector) > 64 {
+			return fmt.Errorf("collector %d: a name of 1-64 characters is required", index)
+		}
+		if _, duplicate := seenCollectors[collector.Collector]; duplicate {
+			return fmt.Errorf("collector %d: %q is reported twice", index, collector.Collector)
+		}
+		seenCollectors[collector.Collector] = struct{}{}
+		if _, err := contract.ParseCollectorAvailability(collector.State); err != nil {
+			return fmt.Errorf("collector %d: %w", index, err)
+		}
+		if len(collector.ServerVersion) > 64 || len(collector.APIVersion) > 32 ||
+			len(collector.OSType) > 32 || len(collector.Architecture) > 32 {
+			return fmt.Errorf("collector %d: an identity field exceeds its contract length", index)
+		}
+		// An identity field on a collector that read nothing would report a version nobody
+		// observed. The Agent already omits them; this keeps a malformed report from storing
+		// one.
+		if collector.State != string(contract.CollectorAvailabilityAvailable) &&
+			(collector.ServerVersion != "" || collector.APIVersion != "") {
+			return fmt.Errorf("collector %d: a version is reported for an unavailable collector", index)
 		}
 	}
 	return nil

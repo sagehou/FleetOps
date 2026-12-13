@@ -508,6 +508,11 @@ func (d dockerRuntimeDiscovery) Discover(ctx context.Context) ([]adapters.Contai
 	return d.runtime.ListContainers(ctx)
 }
 
+// Capability implements telemetry.DockerDiscovery.
+func (d dockerRuntimeDiscovery) Capability(ctx context.Context) adapters.DockerCapability {
+	return d.runtime.Capability(ctx)
+}
+
 // clockFunc adapts a Now function into the scheduler's Clock.
 type clockFunc struct {
 	now func() time.Time

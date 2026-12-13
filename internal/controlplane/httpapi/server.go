@@ -178,6 +178,7 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/events", s.authenticated(s.handleListEvents))
 	}
 	if s.cfg.Discovery != nil {
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/collectors", s.authenticated(s.handleListNodeCollectors))
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery", s.authenticated(s.handleListDiscoveryDecisions))
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery/{project}", s.authenticated(s.handleGetDiscoveryDecision))
 		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/discovery/{project}/transitions", s.mutating(s.handleTransitionDiscovery))

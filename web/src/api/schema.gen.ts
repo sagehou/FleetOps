@@ -406,6 +406,45 @@ export interface CollectionPolicyList {
 export type CollectionPolicyScope = "global" | "node_group" | "node";
 
 /**
+ * Availability of one host collector as the Agent observed it. The values are distinct
+ * because they call for different operator action: a host without Docker is normal, an
+ * unreadable socket is a service-account misconfiguration, and a restricted deployment is
+ * a deliberate restriction. Collapsing them into one "unavailable" would report a
+ * misconfiguration as a healthy host. Only `available` permits the conclusion "this host
+ * has no containers"; every other value means the container list is unknown.
+ */
+export type CollectorAvailability = "available" | "not_installed" | "permission_denied" | "restricted" | "unsupported_version" | "query_failed";
+
+/**
+ * One collector's availability and upstream identity, as reported by the Agent. This is
+ * reported data: it never grants a capability and never changes a lifecycle. It exists so
+ * an operator can see *why* a collector produced nothing instead of inferring it from an
+ * empty inventory.
+ */
+export interface CollectorStatus {
+  /**
+   * Stable collector name, for example `docker`. Never a localized label.
+   */
+  collector: string;
+  state: CollectorAvailability;
+  /**
+   * The upstream's own version, filled only when it was actually read.
+   */
+  server_version?: string | undefined;
+  api_version?: string | undefined;
+  os_type?: string | undefined;
+  architecture?: string | undefined;
+  observed_at?: Timestamp | undefined;
+}
+
+/**
+ * The reported availability of every collector on one node.
+ */
+export interface CollectorStatusList {
+  items: CollectorStatus[];
+}
+
+/**
  * Health of one internal dependency, without leaking secrets or internal paths.
  */
 export interface ComponentHealth {
@@ -466,6 +505,7 @@ export interface DiscoveryDecision {
   decided_by?: UserId | undefined;
   decided_at?: Timestamp | undefined;
   updated_at?: Timestamp | undefined;
+  reported_state?: DiscoveryState | undefined;
 }
 
 /**
@@ -1025,6 +1065,13 @@ export interface InventoryReport {
   clock_sync?: ClockSyncState | undefined;
   resources: Resource[];
   relationships?: ResourceRelationship[] | undefined;
+  /**
+   * Availability of every host collector this Agent attempted, including the ones that
+   * read nothing. A reported state is what lets the Control Plane distinguish "no
+   * containers" from "could not read the host"; leaving it out would make an
+   * unreadable Docker socket look like an empty one.
+   */
+  collectors?: CollectorStatus[] | undefined;
   /**
    * True when a collector failed. Partial reports never delete previously known resources.
    */
@@ -2094,6 +2141,7 @@ export interface Resource {
   node_id?: NodeId | undefined;
   display_name: string;
   visibility: ResourceVisibility;
+  discovery_state?: DiscoveryState | undefined;
   provenance?: ResourceProvenance | undefined;
 }
 
@@ -3034,6 +3082,7 @@ export type ApiOperationId =
   | "listEvents"
   | "listExports"
   | "listLinkedOidcIdentities"
+  | "listNodeCollectors"
   | "listNodeGroups"
   | "listNodes"
   | "listOidcProviders"
@@ -3125,6 +3174,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listEvents", method: "GET", path: "/api/v1/events", tag: "telemetry", deprecated: false },
   { operationId: "listExports", method: "GET", path: "/api/v1/exports", tag: "evidence", deprecated: false },
   { operationId: "listLinkedOidcIdentities", method: "GET", path: "/api/v1/auth/oidc/links", tag: "auth", deprecated: false },
+  { operationId: "listNodeCollectors", method: "GET", path: "/api/v1/nodes/{nodeId}/collectors", tag: "nodes", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "listOidcProviders", method: "GET", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },

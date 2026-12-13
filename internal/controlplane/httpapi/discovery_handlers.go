@@ -29,6 +29,43 @@ func (s *Server) handleListDiscoveryDecisions(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, generated.DiscoveryDecisionList{Items: items})
 }
 
+// handleListNodeCollectors returns one node's reported collector availability.
+func (s *Server) handleListNodeCollectors(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
+	statuses, err := s.cfg.Discovery.ListCollectors(r.Context(),
+		actx.Actor(domain.TransportREST), r.PathValue("nodeId"))
+	if err != nil {
+		problem(w, r, err)
+		return
+	}
+	items := make([]generated.CollectorStatus, 0, len(statuses))
+	for _, status := range statuses {
+		items = append(items, apiCollectorStatus(status))
+	}
+	writeJSON(w, http.StatusOK, generated.CollectorStatusList{Items: items})
+}
+
+// apiCollectorStatus maps the domain collector status onto the contract DTO.
+func apiCollectorStatus(status domain.CollectorStatus) generated.CollectorStatus {
+	out := generated.CollectorStatus{
+		Collector:  status.Collector,
+		State:      generated.CollectorAvailability(status.State),
+		ObservedAt: timestampPointer(status.ObservedAt, !status.ObservedAt.IsZero()),
+	}
+	if status.ServerVersion != "" {
+		out.ServerVersion = &status.ServerVersion
+	}
+	if status.APIVersion != "" {
+		out.APIVersion = &status.APIVersion
+	}
+	if status.OSType != "" {
+		out.OSType = &status.OSType
+	}
+	if status.Architecture != "" {
+		out.Architecture = &status.Architecture
+	}
+	return out
+}
+
 // handleGetDiscoveryDecision returns one project's decision.
 func (s *Server) handleGetDiscoveryDecision(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	decision, err := s.cfg.Discovery.GetDecision(r.Context(),
@@ -75,6 +112,10 @@ func apiDiscoveryDecision(decision domain.DiscoveryDecision) generated.Discovery
 	if decision.DecidedBy != "" {
 		decidedBy := generated.UserID(decision.DecidedBy)
 		out.DecidedBy = &decidedBy
+	}
+	if decision.ReportedState != "" {
+		reported := generated.DiscoveryState(decision.ReportedState)
+		out.ReportedState = &reported
 	}
 	return out
 }

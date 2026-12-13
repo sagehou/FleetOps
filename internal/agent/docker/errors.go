@@ -40,44 +40,26 @@ var (
 	ErrQuery = fmt.Errorf("%w: the Docker Engine query failed", adapters.ErrQueryFailed)
 )
 
-// stateOf classifies an error into the stable machine value reported to the Control Plane.
+// capabilityState classifies an error into the stable availability value the Control Plane
+// reports.
 //
-// The value is language-neutral and never contains the underlying message, so a report
-// stays free of any host-specific text while an operator-facing log can still carry the
-// detail.
-func stateOf(err error) string {
+// The mapping is the whole point of the separate error values: collapsing them into one
+// "unavailable" would hide a service-account misconfiguration behind a normal-looking host.
+// The returned value is language-neutral and never contains the underlying message, so a
+// report stays free of host-specific text.
+func capabilityState(err error) adapters.DockerState {
 	switch {
 	case err == nil:
-		return StateAvailable
+		return adapters.DockerStateAvailable
 	case errors.Is(err, ErrPermissionDenied):
-		return StatePermissionDenied
+		return adapters.DockerStatePermissionDenied
 	case errors.Is(err, ErrRestricted):
-		return StateRestricted
+		return adapters.DockerStateRestricted
 	case errors.Is(err, ErrUnsupportedAPI):
-		return StateUnsupported
+		return adapters.DockerStateUnsupportedVersion
 	case errors.Is(err, ErrNotInstalled):
-		return StateNotInstalled
+		return adapters.DockerStateNotInstalled
 	default:
-		return StateQueryFailed
+		return adapters.DockerStateQueryFailed
 	}
 }
-
-// Availability states reported to health, to inventory and to the Control Plane.
-//
-// They are stable machine values. "available" is the only one that permits a "no containers
-// running" conclusion; every other state means the container list is unknown, which is a
-// different fact and must not be read as an empty Docker host.
-const (
-	// StateAvailable reports that the daemon answered a read.
-	StateAvailable = "available"
-	// StateNotInstalled reports that no Engine socket exists on this host.
-	StateNotInstalled = "not_installed"
-	// StatePermissionDenied reports that the socket is present but unreadable.
-	StatePermissionDenied = "permission_denied"
-	// StateRestricted reports that a restricted environment refused the call.
-	StateRestricted = "restricted"
-	// StateUnsupported reports an incompatible Engine API version.
-	StateUnsupported = "unsupported_version"
-	// StateQueryFailed reports a transient read failure.
-	StateQueryFailed = "query_failed"
-)

@@ -177,6 +177,34 @@ var CollectionPolicyScopeValues = []CollectionPolicyScope{
 	"node",
 }
 
+// CollectorAvailability is the generated form of the CollectorAvailability schema.
+type CollectorAvailability string
+
+// CollectorAvailability values generated from the CollectorAvailability schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	CollectorAvailabilityAvailable          CollectorAvailability = "available"
+	CollectorAvailabilityNotInstalled       CollectorAvailability = "not_installed"
+	CollectorAvailabilityPermissionDenied   CollectorAvailability = "permission_denied"
+	CollectorAvailabilityRestricted         CollectorAvailability = "restricted"
+	CollectorAvailabilityUnsupportedVersion CollectorAvailability = "unsupported_version"
+	CollectorAvailabilityQueryFailed        CollectorAvailability = "query_failed"
+)
+
+// CollectorAvailabilityValues lists every legal CollectorAvailability value once.
+var CollectorAvailabilityValues = []CollectorAvailability{
+	"available",
+	"not_installed",
+	"permission_denied",
+	"restricted",
+	"unsupported_version",
+	"query_failed",
+}
+
+// CollectorAvailabilityExtensible reports whether unknown values must be tolerated by clients.
+const CollectorAvailabilityExtensible = true
+
 // DiscoveryState is the generated form of the DiscoveryState schema.
 type DiscoveryState string
 
@@ -2642,6 +2670,17 @@ func ParseCollectionPolicyScope(raw string) (CollectionPolicyScope, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown CollectionPolicyScope value %q", raw)
+}
+
+// ParseCollectorAvailability validates untrusted input against the declared CollectorAvailability values.
+func ParseCollectorAvailability(raw string) (CollectorAvailability, error) {
+	value := CollectorAvailability(strings.TrimSpace(raw))
+	for _, candidate := range CollectorAvailabilityValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown CollectorAvailability value %q", raw)
 }
 
 // ParseDiscoveryState validates untrusted input against the declared DiscoveryState values.

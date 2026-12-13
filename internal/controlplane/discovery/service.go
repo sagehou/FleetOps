@@ -18,6 +18,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
@@ -90,9 +91,27 @@ func (s *Service) ListDecisions(ctx context.Context, actor app.Actor, nodeID dom
 	if err != nil {
 		return nil, mapStoreError(err)
 	}
+	// The reported state comes from the resources the Agent last uploaded. Reading it here is
+	// what makes drift visible: a project confirmed as managed whose Agent still reports
+	// discovered has not received the decision yet.
+	reported, err := s.store.Discovery().ReportedResources(ctx, node.ID,
+		contract.ResourceKindComposeProject)
+	if err != nil {
+		return nil, mapStoreError(err)
+	}
+	// Compose project resources carry the project name as their display name, which is the
+	// same key the decision uses.
+	byProject := make(map[string]domain.DiscoveryState, len(reported))
+	for _, resource := range reported {
+		byProject[resource.DisplayName] = resource.DiscoveryState
+	}
 	out := make([]domain.DiscoveryDecision, 0, len(decisions))
 	for _, decision := range decisions {
-		out = append(out, toDomainDecision(decision))
+		mapped := toDomainDecision(decision)
+		if state, found := byProject[decision.Project]; found {
+			mapped.ReportedState = string(state)
+		}
+		out = append(out, mapped)
 	}
 	return out, nil
 }
@@ -115,6 +134,25 @@ func (s *Service) GetDecision(ctx context.Context, actor app.Actor, nodeID domai
 		return domain.DiscoveryDecision{}, mapStoreError(err)
 	}
 	return toDomainDecision(decision), nil
+}
+
+// ListCollectors returns the reported availability of one node's collectors.
+//
+// It reads reported data and changes nothing. The permission is the same as reading a
+// decision, because both answer "what does the fleet believe about this node".
+func (s *Service) ListCollectors(ctx context.Context, actor app.Actor, nodeID domain.NodeID) ([]domain.CollectorStatus, error) {
+	if err := requireRead(actor); err != nil {
+		return nil, err
+	}
+	node, err := s.loadNode(ctx, actor, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := s.store.Discovery().CollectorStatuses(ctx, node.ID)
+	if err != nil {
+		return nil, mapStoreError(err)
+	}
+	return statuses, nil
 }
 
 // ApplyTransition applies one discovery lifecycle trigger to a project.

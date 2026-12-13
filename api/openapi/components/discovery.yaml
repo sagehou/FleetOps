@@ -11,6 +11,61 @@ schemas:
       deliberately excluded" is a fact an operator needs.
     enum: [discovered, managed, ignored, system]
 
+  CollectorAvailability:
+    type: string
+    description: |
+      Availability of one host collector as the Agent observed it. The values are distinct
+      because they call for different operator action: a host without Docker is normal, an
+      unreadable socket is a service-account misconfiguration, and a restricted deployment is
+      a deliberate restriction. Collapsing them into one "unavailable" would report a
+      misconfiguration as a healthy host. Only `available` permits the conclusion "this host
+      has no containers"; every other value means the container list is unknown.
+    enum: [available, not_installed, permission_denied, restricted, unsupported_version, query_failed]
+    x-fleetops-extensible: true
+
+  CollectorStatus:
+    type: object
+    description: |
+      One collector's availability and upstream identity, as reported by the Agent. This is
+      reported data: it never grants a capability and never changes a lifecycle. It exists so
+      an operator can see *why* a collector produced nothing instead of inferring it from an
+      empty inventory.
+    required: [collector, state]
+    properties:
+      collector:
+        type: string
+        description: Stable collector name, for example `docker`. Never a localized label.
+        minLength: 1
+        maxLength: 64
+      state:
+        $ref: '#/schemas/CollectorAvailability'
+      server_version:
+        type: string
+        description: The upstream's own version, filled only when it was actually read.
+        maxLength: 64
+      api_version:
+        type: string
+        maxLength: 32
+      os_type:
+        type: string
+        maxLength: 32
+      architecture:
+        type: string
+        maxLength: 32
+      observed_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  CollectorStatusList:
+    type: object
+    description: The reported availability of every collector on one node.
+    required: [items]
+    properties:
+      items:
+        type: array
+        maxItems: 32
+        items:
+          $ref: '#/schemas/CollectorStatus'
+
   DiscoveryDecision:
     type: object
     description: |
@@ -39,6 +94,8 @@ schemas:
         $ref: './common.yaml#/schemas/Timestamp'
       updated_at:
         $ref: './common.yaml#/schemas/Timestamp'
+      reported_state:
+        $ref: '#/schemas/DiscoveryState'
 
   DiscoveryDecisionList:
     type: object

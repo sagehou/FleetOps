@@ -322,6 +322,15 @@ docker-verify: docker-test docker-test-repeat docker-coverage ## Run the discove
 		TestInventoryIncludesDiscoveredResources \
 		TestInventoryCarriesNoSensitiveContainerData \
 		TestDiscoveryFailureMarksSnapshotIncomplete \
+		TestEveryUnavailableStateReachesTheSnapshot \
+		TestCollectorAvailabilityRoundTripsThroughTheControlPlane \
+		TestUnavailableCollectorStatesStayDistinct \
+		TestUndeclaredCollectorStateIsRefused \
+		TestCollectorVersionIsRefusedWhenUnavailable \
+		TestEveryDiscoveryStateIsReported \
+		TestUnmanagedProjectIsNotReportedAsManaged \
+		TestDiscoveryStateIsPersistedOnTheResource \
+		TestDecisionsReportTheAgentReportedState \
 		TestDiscoveryIsIdempotentAcrossCollections \
 		TestAgentCannotDecideADiscoveryState \
 		TestViewerCannotDecideButCanRead \

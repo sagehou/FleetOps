@@ -34,6 +34,12 @@ type DiscoveryDecision struct {
 	// Both report StateDiscovered, and the difference is what an operator queue needs: an
 	// unreviewed project is work, while a project explicitly left as discovered is a decision.
 	DecidedYet bool
+	// ReportedState is the state the Agent last reported for this project's resource.
+	//
+	// It is empty when no report has been ingested. Comparing it with State is how an operator
+	// sees drift: a project confirmed as managed whose Agent still reports discovered has not
+	// picked up the decision yet.
+	ReportedState string
 }
 
 // DiscoveryState is the lifecycle state of a discovered Compose project.

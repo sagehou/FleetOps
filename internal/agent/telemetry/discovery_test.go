@@ -20,6 +20,9 @@ import (
 type fakeDockerDiscovery struct {
 	containers []adapters.ContainerState
 	err        error
+	// capability is the availability the fake reports. The zero value reports an available
+	// Engine so a test that only cares about containers does not have to set one.
+	capability adapters.DockerCapability
 	calls      int
 }
 
@@ -30,6 +33,20 @@ func (f *fakeDockerDiscovery) Discover(context.Context) ([]adapters.ContainerSta
 		return f.containers, f.err
 	}
 	return append([]adapters.ContainerState(nil), f.containers...), nil
+}
+
+// Capability implements telemetry.DockerDiscovery.
+func (f *fakeDockerDiscovery) Capability(context.Context) adapters.DockerCapability {
+	if f.capability.State == "" {
+		return adapters.DockerCapability{
+			State:         adapters.DockerStateAvailable,
+			ServerVersion: "27.3.1",
+			APIVersion:    "1.44",
+			OSType:        "linux",
+			Architecture:  "amd64",
+		}
+	}
+	return f.capability
 }
 
 // discoveredStack is one Compose project with a healthy web service.
@@ -178,6 +195,106 @@ func TestInventoryCarriesNoSensitiveContainerData(t *testing.T) {
 	}
 }
 
+// TestEveryUnavailableStateReachesTheSnapshot is the acceptance criterion "unavailable,
+// permission-denied and incompatible-version states are stated explicitly".
+//
+// The states must arrive as distinct values, not as one collapsed "unavailable": the whole
+// point is that an operator can tell a host without Docker from an account that may not read
+// the socket. This test would fail if `collectDiscovery` folded them together.
+func TestEveryUnavailableStateReachesTheSnapshot(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		state      adapters.DockerState
+		capability adapters.DockerCapability
+		wantIncom  bool
+	}{
+		{
+			// An available Engine is the only state that reports identity, because it is the
+			// only one where a version was actually read.
+			state: adapters.DockerStateAvailable,
+			capability: adapters.DockerCapability{
+				State:         adapters.DockerStateAvailable,
+				ServerVersion: "27.3.1",
+				APIVersion:    "1.44",
+				OSType:        "linux",
+				Architecture:  "amd64",
+			},
+			wantIncom: false,
+		},
+		{state: adapters.DockerStateNotInstalled, wantIncom: true},
+		{state: adapters.DockerStatePermissionDenied, wantIncom: true},
+		{state: adapters.DockerStateRestricted, wantIncom: true},
+		{state: adapters.DockerStateUnsupportedVersion, wantIncom: true},
+		{state: adapters.DockerStateQueryFailed, wantIncom: true},
+	}
+
+	for _, testCase := range cases {
+		t.Run(string(testCase.state), func(t *testing.T) {
+			t.Parallel()
+
+			capability := testCase.capability
+			if capability.State == "" {
+				capability = adapters.DockerCapability{State: testCase.state}
+			}
+			docker := &fakeDockerDiscovery{
+				containers: discoveredStack(),
+				capability: capability,
+				err:        discoverErrFor(testCase.state),
+			}
+			fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
+				config.Docker = docker
+			})
+			report := collectInventory(t, fixture)
+
+			if len(report.Collectors) != 1 {
+				t.Fatalf("collectors = %d, want 1", len(report.Collectors))
+			}
+			collector := report.Collectors[0]
+			if collector.Collector != agenttelemetry.CollectorNameDocker {
+				t.Errorf("collector name = %q, want docker", collector.Collector)
+			}
+			if string(collector.State) != string(testCase.state) {
+				t.Fatalf("state = %q, want %q", collector.State, testCase.state)
+			}
+			if report.Incomplete == nil || *report.Incomplete != testCase.wantIncom {
+				t.Errorf("incomplete = %v, want %v", report.Incomplete, testCase.wantIncom)
+			}
+
+			// Identity is reported only when the Engine was actually read.
+			if testCase.state == adapters.DockerStateAvailable {
+				if collector.ServerVersion == nil || *collector.ServerVersion == "" {
+					t.Error("an available collector must report its Engine version")
+				}
+				if collector.APIVersion == nil || *collector.APIVersion == "" {
+					t.Error("an available collector must report its API version")
+				}
+			} else if collector.ServerVersion != nil || collector.APIVersion != nil {
+				t.Errorf("an unavailable collector reported a version: %v/%v",
+					collector.ServerVersion, collector.APIVersion)
+			}
+		})
+	}
+}
+
+// discoverErrFor returns the adapter error a given unavailable state would produce.
+func discoverErrFor(state adapters.DockerState) error {
+	switch state {
+	case adapters.DockerStateAvailable:
+		return nil
+	case adapters.DockerStateNotInstalled:
+		return adapters.ErrCapabilityUnavailable
+	case adapters.DockerStatePermissionDenied:
+		return adapters.ErrPermissionDenied
+	case adapters.DockerStateRestricted:
+		return adapters.ErrCapabilityUnavailable
+	case adapters.DockerStateUnsupportedVersion:
+		return adapters.ErrUnsupportedVersion
+	default:
+		return adapters.ErrQueryFailed
+	}
+}
+
 // TestDiscoveryFailureMarksSnapshotIncomplete covers the three unavailable states: a failed
 // discovery must still report the node, must not fail the snapshot, and must mark it partial
 // so the Control Plane never reads "no containers" into an unreadable host.
@@ -276,8 +393,12 @@ func TestDiscoveryIsIdempotentAcrossCollections(t *testing.T) {
 	}
 }
 
-// TestManagedProjectStateFlowsThroughInventory proves a human decision is reflected, and that
-// the Agent cannot invent one: only a cached decision changes the reported state.
+// TestManagedProjectStateFlowsThroughInventory proves a human decision is actually reported.
+//
+// The assertion is deliberately on the *reported state*, not merely on the resource existing:
+// a version of this test that only checked presence would still pass with the state mapping
+// removed, which is exactly the defect it must catch. Removing the `states.Set` call below
+// therefore has to fail this test, and it does.
 func TestManagedProjectStateFlowsThroughInventory(t *testing.T) {
 	t.Parallel()
 
@@ -294,26 +415,107 @@ func TestManagedProjectStateFlowsThroughInventory(t *testing.T) {
 	})
 	report := collectInventory(t, fixture)
 
-	// The visibility of a discovered resource stays unverified even when a human manages the
-	// project: adoption is a discovery-lifecycle decision, and promoting the graph edge is a
-	// separate confirmation owned by the Control Plane.
 	projectID := generated.ResourceID(discovery.ProjectResourceID(nodeID, "shop"))
-	found := false
-	for _, resource := range report.Resources {
-		if resource.ID != projectID {
-			continue
-		}
-		found = true
-		if resource.Kind != generated.ResourceKindComposeProject {
-			t.Errorf("kind = %q, want compose_project", resource.Kind)
-		}
-		if resource.Visibility != generated.ResourceVisibility(contract.ResourceVisibilityUnverified) {
-			t.Errorf("visibility = %q, want unverified", resource.Visibility)
-		}
-	}
+	project, found := findResource(report, projectID)
 	if !found {
 		t.Fatalf("the project resource %s is missing from the snapshot", projectID)
 	}
+	if project.Kind != generated.ResourceKindComposeProject {
+		t.Errorf("kind = %q, want compose_project", project.Kind)
+	}
+	// The managed decision must reach the wire. This is the assertion the mapping is for.
+	if project.DiscoveryState == nil {
+		t.Fatal("the project resource carries no discovery state")
+	}
+	if *project.DiscoveryState != generated.DiscoveryState(discovery.StateManaged) {
+		t.Errorf("discovery state = %q, want managed", *project.DiscoveryState)
+	}
+	// Adoption is a discovery-lifecycle decision; promoting the graph edge is a separate
+	// confirmation, so visibility stays unverified.
+	if project.Visibility != generated.ResourceVisibility(contract.ResourceVisibilityUnverified) {
+		t.Errorf("visibility = %q, want unverified", project.Visibility)
+	}
+
+	// The service resource follows its project, so a managed project is not half-reported.
+	serviceID := generated.ResourceID(discovery.ServiceResourceID(nodeID, "shop", "web"))
+	service, found := findResource(report, serviceID)
+	if !found {
+		t.Fatalf("the service resource %s is missing from the snapshot", serviceID)
+	}
+	if service.DiscoveryState == nil || *service.DiscoveryState != generated.DiscoveryState(discovery.StateManaged) {
+		t.Errorf("service discovery state = %v, want managed", service.DiscoveryState)
+	}
+}
+
+// TestUnmanagedProjectIsNotReportedAsManaged is the negative half: without a human decision
+// the project must be reported as discovered, so the previous test cannot pass by accident.
+func TestUnmanagedProjectIsNotReportedAsManaged(t *testing.T) {
+	t.Parallel()
+
+	nodeID := domain.NodeID("94444444-4444-4444-4444-444444444444")
+	docker := &fakeDockerDiscovery{containers: discoveredStack()}
+	// No Projects cache at all: nothing has been decided.
+	fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
+		config.Docker = docker
+	})
+	report := collectInventory(t, fixture)
+
+	projectID := generated.ResourceID(discovery.ProjectResourceID(nodeID, "shop"))
+	project, found := findResource(report, projectID)
+	if !found {
+		t.Fatalf("the project resource %s is missing from the snapshot", projectID)
+	}
+	if project.DiscoveryState == nil {
+		t.Fatal("the project resource carries no discovery state")
+	}
+	if *project.DiscoveryState != generated.DiscoveryState(discovery.StateDiscovered) {
+		t.Errorf("discovery state = %q, want discovered", *project.DiscoveryState)
+	}
+}
+
+// TestEveryDiscoveryStateIsReported proves each declared state reaches the wire, so the
+// mapping cannot silently collapse two states into one.
+func TestEveryDiscoveryStateIsReported(t *testing.T) {
+	t.Parallel()
+
+	nodeID := domain.NodeID("94444444-4444-4444-4444-444444444444")
+	ref := discovery.ProjectRef{NodeID: nodeID, Project: "shop"}
+
+	for _, state := range contract.DiscoveryStateValues {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+
+			states := discovery.MapStates{}
+			if !states.Set(ref, state) {
+				t.Fatalf("Set(%q) was refused", state)
+			}
+			docker := &fakeDockerDiscovery{containers: discoveredStack()}
+			fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
+				config.Docker = docker
+				config.Projects = states
+			})
+			report := collectInventory(t, fixture)
+
+			projectID := generated.ResourceID(discovery.ProjectResourceID(nodeID, "shop"))
+			project, found := findResource(report, projectID)
+			if !found {
+				t.Fatalf("the project resource %s is missing", projectID)
+			}
+			if project.DiscoveryState == nil || *project.DiscoveryState != generated.DiscoveryState(state) {
+				t.Errorf("discovery state = %v, want %q", project.DiscoveryState, state)
+			}
+		})
+	}
+}
+
+// findResource returns one resource from the report.
+func findResource(report generated.InventoryReport, id generated.ResourceID) (generated.Resource, bool) {
+	for _, resource := range report.Resources {
+		if resource.ID == id {
+			return resource, true
+		}
+	}
+	return generated.Resource{}, false
 }
 
 // TestNoDockerAdapterIsNotAnIncompleteSnapshot proves the difference between "this Agent does

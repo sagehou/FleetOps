@@ -362,6 +362,12 @@ type DiscoveryService interface {
 	// ApplyTransition applies one declared discovery trigger to a project. An Agent principal
 	// is refused: only a user can decide what an observation means.
 	ApplyTransition(ctx context.Context, actor Actor, node domain.NodeID, project string, trigger string) (domain.DiscoveryDecision, error)
+	// ListCollectors returns the reported availability of one node's collectors.
+	//
+	// The distinct states are the point: an operator must be able to see that Docker is not
+	// installed, that the account may not read the socket, or that a deployment restricted
+	// it, instead of inferring "no containers" from an empty inventory.
+	ListCollectors(ctx context.Context, actor Actor, node domain.NodeID) ([]domain.CollectorStatus, error)
 }
 
 // EventFilter is the declared event list filter.

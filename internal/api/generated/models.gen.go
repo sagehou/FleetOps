@@ -405,6 +405,48 @@ const (
 	CollectionPolicyScopeNode      CollectionPolicyScope = "node"
 )
 
+// CollectorAvailability is the generated Go form of the `CollectorAvailability` enum.
+// Availability of one host collector as the Agent observed it. The values are distinct
+// because they call for different operator action: a host without Docker is normal, an
+// unreadable socket is a service-account misconfiguration, and a restricted deployment is
+// a deliberate restriction. Collapsing them into one "unavailable" would report a
+// misconfiguration as a healthy host. Only `available` permits the conclusion "this host
+// has no containers"; every other value means the container list is unknown.
+type CollectorAvailability string
+
+// Allowed values for the generated enum.
+const (
+	CollectorAvailabilityAvailable          CollectorAvailability = "available"
+	CollectorAvailabilityNotInstalled       CollectorAvailability = "not_installed"
+	CollectorAvailabilityPermissionDenied   CollectorAvailability = "permission_denied"
+	CollectorAvailabilityRestricted         CollectorAvailability = "restricted"
+	CollectorAvailabilityUnsupportedVersion CollectorAvailability = "unsupported_version"
+	CollectorAvailabilityQueryFailed        CollectorAvailability = "query_failed"
+)
+
+// CollectorStatus is the generated Go form of the `CollectorStatus` schema.
+// One collector's availability and upstream identity, as reported by the Agent. This is
+// reported data: it never grants a capability and never changes a lifecycle. It exists so
+// an operator can see *why* a collector produced nothing instead of inferring it from an
+// empty inventory.
+type CollectorStatus struct {
+	// Stable collector name, for example `docker`. Never a localized label.
+	// The upstream's own version, filled only when it was actually read.
+	Collector     string                `json:"collector"`
+	State         CollectorAvailability `json:"state"`
+	ServerVersion *string               `json:"server_version,omitempty"`
+	APIVersion    *string               `json:"api_version,omitempty"`
+	OSType        *string               `json:"os_type,omitempty"`
+	Architecture  *string               `json:"architecture,omitempty"`
+	ObservedAt    *Timestamp            `json:"observed_at,omitempty"`
+}
+
+// CollectorStatusList is the generated Go form of the `CollectorStatusList` schema.
+// The reported availability of every collector on one node.
+type CollectorStatusList struct {
+	Items []CollectorStatus `json:"items"`
+}
+
 // ComponentHealth is the generated Go form of the `ComponentHealth` schema.
 // Health of one internal dependency, without leaking secrets or internal paths.
 type ComponentHealth struct {
@@ -446,13 +488,14 @@ type DiscoveryDecision struct {
 	// Compose project name as reported by the label. Reported data, display only, and
 	// never interpreted as a permission or a path.
 	// False when no decision is stored and the state is the discovered default.
-	NodeID    NodeID         `json:"node_id"`
-	Project   string         `json:"project"`
-	State     DiscoveryState `json:"state"`
-	Decided   bool           `json:"decided"`
-	DecidedBy *UserID        `json:"decided_by,omitempty"`
-	DecidedAt *Timestamp     `json:"decided_at,omitempty"`
-	UpdatedAt *Timestamp     `json:"updated_at,omitempty"`
+	NodeID        NodeID          `json:"node_id"`
+	Project       string          `json:"project"`
+	State         DiscoveryState  `json:"state"`
+	Decided       bool            `json:"decided"`
+	DecidedBy     *UserID         `json:"decided_by,omitempty"`
+	DecidedAt     *Timestamp      `json:"decided_at,omitempty"`
+	UpdatedAt     *Timestamp      `json:"updated_at,omitempty"`
+	ReportedState *DiscoveryState `json:"reported_state,omitempty"`
 }
 
 // DiscoveryDecisionList is the generated Go form of the `DiscoveryDecisionList` schema.
@@ -1016,6 +1059,10 @@ type InventoryAck struct {
 // Agent-reported inventory snapshot. Reported content is untrusted data and cannot
 // change authorization, risk or approval state. The snapshot is replaced atomically.
 type InventoryReport struct {
+	// Availability of every host collector this Agent attempted, including the ones that
+	// read nothing. A reported state is what lets the Control Plane distinguish "no
+	// containers" from "could not read the host"; leaving it out would make an
+	// unreadable Docker socket look like an empty one.
 	// True when a collector failed. Partial reports never delete previously known resources.
 	BatchID         BatchID                `json:"batch_id"`
 	NodeID          NodeID                 `json:"node_id"`
@@ -1025,6 +1072,7 @@ type InventoryReport struct {
 	ClockSync       *ClockSyncState        `json:"clock_sync,omitempty"`
 	Resources       []Resource             `json:"resources"`
 	Relationships   []ResourceRelationship `json:"relationships,omitempty"`
+	Collectors      []CollectorStatus      `json:"collectors,omitempty"`
 	Incomplete      *bool                  `json:"incomplete,omitempty"`
 }
 
@@ -2014,12 +2062,13 @@ type RequestID string
 // Resource is the generated Go form of the `Resource` schema.
 // A stable Resource identity. Display names belong in metadata and may change.
 type Resource struct {
-	ID          ResourceID          `json:"id"`
-	Kind        ResourceKind        `json:"kind"`
-	NodeID      *NodeID             `json:"node_id,omitempty"`
-	DisplayName string              `json:"display_name"`
-	Visibility  ResourceVisibility  `json:"visibility"`
-	Provenance  *ResourceProvenance `json:"provenance,omitempty"`
+	ID             ResourceID          `json:"id"`
+	Kind           ResourceKind        `json:"kind"`
+	NodeID         *NodeID             `json:"node_id,omitempty"`
+	DisplayName    string              `json:"display_name"`
+	Visibility     ResourceVisibility  `json:"visibility"`
+	DiscoveryState *DiscoveryState     `json:"discovery_state,omitempty"`
+	Provenance     *ResourceProvenance `json:"provenance,omitempty"`
 }
 
 // ResourceID is the generated Go form of the `ResourceId` schema.

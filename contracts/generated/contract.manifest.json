@@ -95,6 +95,20 @@
       "extensible": false
     },
     {
+      "schema": "CollectorAvailability",
+      "go_type": "CollectorAvailability",
+      "ts_type": "CollectorAvailability",
+      "values": [
+        "available",
+        "not_installed",
+        "permission_denied",
+        "restricted",
+        "unsupported_version",
+        "query_failed"
+      ],
+      "extensible": true
+    },
+    {
       "schema": "DiscoveryState",
       "go_type": "DiscoveryState",
       "ts_type": "DiscoveryState",
@@ -2533,6 +2547,19 @@
       "deprecated": false,
       "problem_statuses": [
         "401",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listNodeCollectors",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/collectors",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
         "500"
       ]
     },

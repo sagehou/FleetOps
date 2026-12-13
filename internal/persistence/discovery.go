@@ -33,6 +33,30 @@ type DiscoveryRepository interface {
 	// a cross-product with the resource table; the caller combines this list with the
 	// observed resources instead.
 	ListDecisions(ctx context.Context, nodeID domain.NodeID) ([]ProjectDecision, error)
+
+	// CollectorStatuses returns one node's reported collector availability, ordered by
+	// collector name.
+	//
+	// A node with no report returns an empty slice rather than the discovered default: "this
+	// Agent has never reported" is different from "the collector is available".
+	CollectorStatuses(ctx context.Context, nodeID domain.NodeID) ([]domain.CollectorStatus, error)
+
+	// ReportedResources returns every resource of one kind a node reported, with the discovery
+	// state it was reported with.
+	//
+	// It is the read path for the state an Agent reported, which is distinct from the human
+	// decision: the decision says what FleetOps believes, this says what the node last said.
+	// Exposing both is what lets an operator see drift, for example a project confirmed as
+	// managed while its Agent still reports discovered.
+	ReportedResources(ctx context.Context, nodeID domain.NodeID,
+		kind domain.ResourceKind) ([]ReportedResource, error)
+}
+
+// ReportedResource is one reported resource and the discovery state it carried.
+type ReportedResource struct {
+	ID             domain.ResourceID
+	DisplayName    string
+	DiscoveryState domain.DiscoveryState
 }
 
 // ProjectDecision is one recorded discovery decision.

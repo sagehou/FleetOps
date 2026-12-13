@@ -856,6 +856,15 @@ jobs:
             TestInventoryIncludesDiscoveredResources
             TestInventoryCarriesNoSensitiveContainerData
             TestDiscoveryFailureMarksSnapshotIncomplete
+            TestEveryUnavailableStateReachesTheSnapshot
+            TestCollectorAvailabilityRoundTripsThroughTheControlPlane
+            TestUnavailableCollectorStatesStayDistinct
+            TestUndeclaredCollectorStateIsRefused
+            TestCollectorVersionIsRefusedWhenUnavailable
+            TestEveryDiscoveryStateIsReported
+            TestUnmanagedProjectIsNotReportedAsManaged
+            TestDiscoveryStateIsPersistedOnTheResource
+            TestDecisionsReportTheAgentReportedState
             TestDiscoveryIsIdempotentAcrossCollections
             TestAgentCannotDecideADiscoveryState
             TestViewerCannotDecideButCanRead

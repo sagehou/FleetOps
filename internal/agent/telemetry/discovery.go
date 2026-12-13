@@ -21,11 +21,21 @@ type DockerDiscovery interface {
 	// An error reports an unavailable capability and never fails the process: a host without
 	// Docker is normal. Any containers returned alongside an error are still used.
 	Discover(ctx context.Context) ([]adapters.ContainerState, error)
+	// Capability reports the Engine availability and identity.
+	//
+	// It is separate from Discover because the availability must be reported even when the
+	// container list is empty or the read failed: "no containers" and "could not read the
+	// host" are different facts, and only the first is an empty Docker host.
+	Capability(ctx context.Context) adapters.DockerCapability
 }
 
 // discoveredResources is the discovery contribution to one inventory snapshot.
 type discoveredResources struct {
 	Resources []generated.Resource
+	// Collectors reports every attempted collector's availability, including the ones that
+	// read nothing. It is the field that makes the unavailable states distinguishable to the
+	// Control Plane instead of being collapsed into an empty resource list.
+	Collectors []generated.CollectorStatus
 	// Incomplete reports that discovery could not read the host fully, so the snapshot is
 	// partial and the Control Plane must not infer removals from it.
 	Incomplete bool
@@ -43,21 +53,60 @@ func (m *Manager) collectDiscovery(ctx context.Context, now time.Time) (discover
 		return discoveredResources{}, nil
 	}
 
-	containers, err := m.config.Docker.Discover(ctx)
-	if err != nil {
-		// A failed discovery is partial evidence, not an empty host.
-		partial := discovery.Derive(m.config.NodeID, containers, m.projectStates(), now.UTC())
-		return discoveredResources{
-			Resources:  discoveryResources(partial),
-			Incomplete: true,
-		}, err
-	}
+	// The capability is read even when discovery fails, so the Control Plane learns *why*
+	// the container list is what it is rather than only that it was partial.
+	capability := m.config.Docker.Capability(ctx)
+	collector := collectorStatus(capability, now)
+	readable := capability.State == adapters.DockerStateAvailable
 
+	containers, discoverErr := m.config.Docker.Discover(ctx)
 	result := discovery.Derive(m.config.NodeID, containers, m.projectStates(), now.UTC())
-	return discoveredResources{
+
+	contribution := discoveredResources{
 		Resources:  discoveryResources(result),
-		Incomplete: result.Incomplete,
-	}, nil
+		Collectors: []generated.CollectorStatus{collector},
+		// A successful derivation over a host the Agent could not read is still partial
+		// evidence, so the flag follows the capability, not only the error.
+		Incomplete: result.Incomplete || !readable,
+	}
+	if discoverErr != nil {
+		contribution.Incomplete = true
+		return contribution, discoverErr
+	}
+	return contribution, nil
+}
+
+// collectorStatus renders one capability observation as a contract value.
+//
+// Identity fields are omitted, not zeroed, when the Engine was not read: a version nobody
+// read is not a fact, and omitting it keeps a report from claiming one.
+func collectorStatus(capability adapters.DockerCapability, now time.Time) generated.CollectorStatus {
+	status := generated.CollectorStatus{
+		Collector:  CollectorNameDocker,
+		State:      generated.CollectorAvailability(capability.State),
+		ObservedAt: timestampPointer(now.UTC()),
+	}
+	if capability.State != adapters.DockerStateAvailable {
+		return status
+	}
+	status.ServerVersion = stringPointer(capability.ServerVersion)
+	status.APIVersion = stringPointer(capability.APIVersion)
+	status.OSType = stringPointer(capability.OSType)
+	status.Architecture = stringPointer(capability.Architecture)
+	return status
+}
+
+// CollectorNameDocker is the stable collector name for Docker discovery.
+//
+// It is a machine identifier on the wire, never a localized label.
+const CollectorNameDocker = "docker"
+
+// timestampPointer returns a pointer to a copy of value.
+//
+// generated.Timestamp is an alias for time.Time, so the address of the copy is already the
+// pointer the contract wants.
+func timestampPointer(value time.Time) *generated.Timestamp {
+	return &value
 }
 
 // projectStates returns the human decisions this Agent has cached.
@@ -77,6 +126,10 @@ func discoveryResources(result discovery.Result) []generated.Resource {
 		len(result.Containers)+len(result.Projects)+len(result.Services))
 	appendResource := func(resource discovery.Resource) {
 		nodeID := generated.NodeID(resource.NodeID)
+		// The discovery state is carried on the resource so the Control Plane can read back
+		// the state the Agent observed. It is a *report*: only a human decision recorded by
+		// the Control Plane makes a project managed, and the value here grants nothing.
+		state := generated.DiscoveryState(resource.State)
 		resources = append(resources, generated.Resource{
 			ID:          generated.ResourceID(resource.ID),
 			Kind:        generated.ResourceKind(resource.Kind),
@@ -84,7 +137,8 @@ func discoveryResources(result discovery.Result) []generated.Resource {
 			DisplayName: resource.DisplayName,
 			// Discovery reports `unverified`, never `active`: an Agent observation is not a
 			// confirmed relationship, and promotion is the Control Plane's decision.
-			Visibility: generated.ResourceVisibility(resource.Visibility),
+			Visibility:     generated.ResourceVisibility(resource.Visibility),
+			DiscoveryState: &state,
 			Provenance: &generated.ResourceProvenance{
 				Source:     generated.RelationshipSource(resource.Provenance.Source),
 				ObservedAt: resource.Provenance.ObservedAt,

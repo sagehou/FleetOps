@@ -292,21 +292,21 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 		handler   func(w http.ResponseWriter, r *http.Request)
 		transport http.RoundTripper
 		wantErr   error
-		wantState string
+		wantState adapters.DockerState
 	}{
 		{
 			name: "docker not installed",
 			// A host without Docker has no socket, so the dial itself fails.
 			transport: dialFailure{"dial unix /var/run/docker.sock: connect: no such file or directory"},
 			wantErr:   docker.ErrNotInstalled,
-			wantState: docker.StateNotInstalled,
+			wantState: adapters.DockerStateNotInstalled,
 		},
 		{
 			name: "socket present but unreadable",
 			// The socket exists and the kernel refuses the open: the service-account case.
 			transport: dialFailure{"dial unix /var/run/docker.sock: connect: permission denied"},
 			wantErr:   docker.ErrPermissionDenied,
-			wantState: docker.StatePermissionDenied,
+			wantState: adapters.DockerStatePermissionDenied,
 		},
 		{
 			name: "permission denied by the engine",
@@ -314,7 +314,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 			},
 			wantErr:   docker.ErrPermissionDenied,
-			wantState: docker.StatePermissionDenied,
+			wantState: adapters.DockerStatePermissionDenied,
 		},
 		{
 			name: "restricted by a socket proxy",
@@ -322,7 +322,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 			},
 			wantErr:   docker.ErrRestricted,
-			wantState: docker.StateRestricted,
+			wantState: adapters.DockerStateRestricted,
 		},
 		{
 			name: "proxy answers without an API version",
@@ -330,7 +330,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				writeJSON(w, []byte(`{"message":"read-only proxy"}`))
 			},
 			wantErr:   docker.ErrRestricted,
-			wantState: docker.StateRestricted,
+			wantState: adapters.DockerStateRestricted,
 		},
 		{
 			name: "unsupported engine api version",
@@ -338,7 +338,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				writeJSON(w, []byte(`{"Version":"19.03.0","ApiVersion":"2.0","Os":"linux"}`))
 			},
 			wantErr:   docker.ErrUnsupportedAPI,
-			wantState: docker.StateUnsupported,
+			wantState: adapters.DockerStateUnsupportedVersion,
 		},
 		{
 			name: "daemon error",
@@ -346,14 +346,14 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 			},
 			wantErr:   docker.ErrQuery,
-			wantState: docker.StateQueryFailed,
+			wantState: adapters.DockerStateQueryFailed,
 		},
 		{
 			name: "available",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, readFixture(t, "version.json"))
 			},
-			wantState: docker.StateAvailable,
+			wantState: adapters.DockerStateAvailable,
 		},
 	}
 
@@ -376,22 +376,21 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 			if err != nil {
 				t.Fatalf("build runtime: %v", err)
 			}
-			info, infoErr := runtime.Info(context.Background())
-			if testCase.wantErr == nil {
-				if infoErr != nil {
-					t.Fatalf("unexpected error: %v", infoErr)
-				}
-			} else {
-				if !errors.Is(infoErr, testCase.wantErr) {
-					t.Fatalf("error = %v, want %v", infoErr, testCase.wantErr)
-				}
-				// A failed probe still reports its state, so health can name the reason.
-				if info.State != testCase.wantState {
-					t.Errorf("state = %q, want %q", info.State, testCase.wantState)
-				}
+			capability := runtime.Capability(context.Background())
+			if capability.State != testCase.wantState {
+				t.Fatalf("state = %q, want %q", capability.State, testCase.wantState)
 			}
-			if testCase.wantState == docker.StateAvailable && info.State != docker.StateAvailable {
-				t.Errorf("state = %q, want %q", info.State, docker.StateAvailable)
+			if testCase.wantState != adapters.DockerStateAvailable {
+				// An unavailable collector must not carry a version: nobody read one.
+				if capability.ServerVersion != "" || capability.APIVersion != "" {
+					t.Errorf("%s reported a version %q/%q",
+						capability.State, capability.ServerVersion, capability.APIVersion)
+				}
+				// Version must also surface the classified error, so a caller that needs the
+				// reason is not forced to re-probe.
+				if _, versionErr := runtime.Version(context.Background()); !errors.Is(versionErr, testCase.wantErr) {
+					t.Errorf("Version error = %v, want %v", versionErr, testCase.wantErr)
+				}
 			}
 		})
 	}
