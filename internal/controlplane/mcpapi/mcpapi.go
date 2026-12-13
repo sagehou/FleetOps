@@ -26,6 +26,11 @@ type Config struct {
 	Sessions mcphttp.SessionAuthenticator
 	// AgentAuth authenticates a signed Agent request.
 	AgentAuth mcphttp.AgentAuthenticator
+	// BearerAuth authenticates a static token or OAuth access token.
+	BearerAuth mcphttp.BearerAuthenticator
+	// RateLimiter enforces the instance and per-principal quotas. Nil leaves the server on
+	// the documented unlimited placeholder; the production binary always supplies one.
+	RateLimiter mcp.RateLimiter
 	// Denials records a redacted audit event when the MCP authorizer refuses a call.
 	Denials app.DenialRecorder
 	// Info is the server identity build version reported by discovery.
@@ -59,9 +64,10 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 		info.Version = "dev"
 	}
 	core, err := mcp.NewServer(mcp.Config{
-		Services:   app.Services{Nodes: cfg.Nodes},
-		Authorizer: &mcp.PermissionAuthorizer{Denials: cfg.Denials},
-		Info:       info,
+		Services:    app.Services{Nodes: cfg.Nodes},
+		Authorizer:  &mcp.PermissionAuthorizer{Denials: cfg.Denials},
+		RateLimiter: cfg.RateLimiter,
+		Info:        info,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("mcpapi: build MCP core: %w", err)
@@ -75,6 +81,7 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 		Compatibility:  compatibility,
 		Sessions:       cfg.Sessions,
 		AgentAuth:      cfg.AgentAuth,
+		BearerAuth:     cfg.BearerAuth,
 		PublicOrigin:   cfg.PublicOrigin,
 		AllowedOrigins: cfg.AllowedOrigins,
 		AllowedHosts:   cfg.AllowedHosts,

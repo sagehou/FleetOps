@@ -101,6 +101,9 @@ type Repositories interface {
 	// account role bindings and the explicit Agent permission/scope snapshots without changing
 	// the Issue #8 role and scope tables.
 	RBAC() RBACRepository
+	// Credentials stores MCP Agent credentials, static tokens and OAuth client records. It
+	// never stores a plaintext value: every secret row is a SHA-256 digest.
+	Credentials() CredentialRepository
 	// Audit is the append-only audit chain and its signed checkpoints. Every module
 	// records through this repository or the AuditService; there is no second writer.
 	Audit() AuditRepository

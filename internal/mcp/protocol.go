@@ -157,7 +157,7 @@ const (
 	codeMethodNotFound             = -32601
 	codeInvalidParams              = -32602
 	codeInternalError              = -32603
-	codeRateLimited                = -32000 // implementation-defined; #37 owns the policy
+	codeRateLimited                = -32000 // implementation-defined; #37 installs the policy
 	codeHeaderMismatch             = -32020
 	codeUnsupportedProtocolVersion = -32022
 )

@@ -105,6 +105,49 @@ func (s *Service) AuthenticateAgentRequest(ctx context.Context, request *http.Re
 	}, nil
 }
 
+// ResolveAgentActor returns the authorization input for an active Agent identity.
+//
+// It is the bearer-token path (Issue #37): a static token or OAuth access token names an Agent,
+// and this method re-reads the identity, the owning account and every grant on each call. A
+// revoked identity, a disabled owner or a narrowed grant therefore takes effect on the next
+// request; nothing is cached. Only an active identity is accepted: rotation_required is a
+// signed-request state, not a general MCP credential state.
+func (s *Service) ResolveAgentActor(ctx context.Context, id domain.AgentIdentityID) (app.Actor, error) {
+	if strings.TrimSpace(id) == "" {
+		return app.Actor{}, ErrInvalidToken
+	}
+	agent, err := s.store.Agents().GetAgentIdentity(ctx, id)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return app.Actor{}, ErrInvalidToken
+		}
+		return app.Actor{}, fmt.Errorf("read Agent identity: %w", err)
+	}
+	if !agent.IsActive() {
+		return app.Actor{}, ErrInvalidToken
+	}
+	effective, err := s.agentAuthorization(ctx, agent)
+	if err != nil {
+		if errors.Is(err, ErrInvalidToken) {
+			return app.Actor{}, ErrInvalidToken
+		}
+		return app.Actor{}, err
+	}
+	owning := agent.OwningUserID
+	return app.Actor{
+		Principal: domain.Principal{
+			Kind:        contract.PrincipalKindAgent,
+			ID:          agent.ID,
+			DisplayName: agent.DisplayName,
+		},
+		OwningUserID:   &owning,
+		Permissions:    effective.permissions,
+		Capabilities:   effective.capabilities,
+		GrantsResolved: true,
+		Scopes:         effective.scopes,
+	}, nil
+}
+
 // agentAuthorization resolves the Agent's effective grants from current storage.
 //
 // The result is the Agent's own permission snapshot intersected with the owning account's

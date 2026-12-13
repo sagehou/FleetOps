@@ -755,3 +755,95 @@ func TestNewValidatesConfiguration(t *testing.T) {
 		t.Error("New accepted an invalid public origin")
 	}
 }
+
+// stubBearer authenticates one opaque token and records the value it was given.
+type stubBearer struct {
+	token string
+	actor app.Actor
+	err   error
+}
+
+// AuthenticateBearer implements BearerAuthenticator.
+func (s *stubBearer) AuthenticateBearer(_ context.Context, token string) (app.Actor, error) {
+	if s.err != nil {
+		return app.Actor{}, s.err
+	}
+	if token != s.token {
+		return app.Actor{}, errors.New("invalid token")
+	}
+	return s.actor, nil
+}
+
+// TestBearerAuthenticationResolvesTheAgentPrincipal proves the transport accepts an opaque token
+// and hands the resolved Agent actor to the core with MCP attribution.
+func TestBearerAuthenticationResolvesTheAgentPrincipal(t *testing.T) {
+	t.Parallel()
+
+	bearer := &stubBearer{token: "fms_opaque-value", actor: agentActor()}
+	handler, core := newTestHandler(t, Config{BearerAuth: bearer})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	recorder := perform(t, handler, jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+		headerProtocolVersion: "2026-07-28",
+		headerMethod:          "tools/list",
+		"Authorization":       "Bearer fms_opaque-value",
+	}))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if len(core.calls) != 1 {
+		t.Fatalf("core received %d calls, want 1", len(core.calls))
+	}
+	call := core.calls[0]
+	if call.Actor.Principal.ID != "agent-1" || call.Actor.Transport != domain.TransportMCP {
+		t.Fatalf("actor = %+v, want agent principal over MCP", call.Actor)
+	}
+	if call.Actor.RequestID == "" {
+		t.Fatal("the bearer actor carries no request id")
+	}
+}
+
+// TestBearerAuthenticationFailureIsRejectedWithoutEcho proves a failed bearer value is a 401 and
+// never appears in the response.
+func TestBearerAuthenticationFailureIsRejectedWithoutEcho(t *testing.T) {
+	t.Parallel()
+
+	token := "fms_presented-secret-value"
+	bearer := &stubBearer{token: "fms_something-else"}
+	handler, core := newTestHandler(t, Config{BearerAuth: bearer})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	recorder := perform(t, handler, jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+		headerProtocolVersion: "2026-07-28",
+		headerMethod:          "tools/list",
+		"Authorization":       "Bearer " + token,
+	}))
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", recorder.Code)
+	}
+	if strings.Contains(recorder.Body.String(), token) {
+		t.Fatal("the response echoed the presented bearer value")
+	}
+	if len(core.calls) != 0 {
+		t.Fatalf("the core received %d calls after an authentication failure", len(core.calls))
+	}
+}
+
+// TestNonBearerAuthorizationIsRejected proves an unrecognized scheme is refused rather than
+// falling through to the session cookie.
+func TestNonBearerAuthorizationIsRejected(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := newTestHandler(t, Config{})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	request := withSession(jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+		headerProtocolVersion: "2026-07-28",
+		headerMethod:          "tools/list",
+		"Authorization":       "Basic dXNlcjpwYXNz",
+	}))
+	recorder := perform(t, handler, request)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", recorder.Code)
+	}
+	if problem := decodeProblem(t, recorder); string(problem.Code) != codeUnauthenticated {
+		t.Fatalf("problem code = %q, want %q", problem.Code, codeUnauthenticated)
+	}
+}

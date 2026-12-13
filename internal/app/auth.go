@@ -33,6 +33,11 @@ const (
 	AuthCodeSetupRequired          = "setup_required"
 	AuthCodeSetupClosed            = "setup_closed"
 	AuthCodeOIDCFailed             = "oidc_failed"
+	AuthCodeInvalidClient          = "invalid_client"
+	AuthCodeInvalidGrant           = "invalid_grant"
+	AuthCodeUnsupportedGrantType   = "unsupported_grant_type"
+	AuthCodeUnsupportedMediaType   = "unsupported_media_type"
+	AuthCodePayloadTooLarge        = "payload_too_large"
 	AuthCodeDependencyUnavailable  = "dependency_unavailable"
 	AuthCodeInternal               = "internal_error"
 )
@@ -79,8 +84,14 @@ func authStatusFor(code string) int {
 		return 409
 	case AuthCodeRateLimited:
 		return 429
-	case AuthCodeOIDCFailed:
+	case AuthCodeOIDCFailed, AuthCodeInvalidClient:
 		return 401
+	case AuthCodeInvalidGrant, AuthCodeUnsupportedGrantType:
+		return 400
+	case AuthCodeUnsupportedMediaType:
+		return 415
+	case AuthCodePayloadTooLarge:
+		return 413
 	case AuthCodeDependencyUnavailable:
 		return 503
 	default:

@@ -37,6 +37,26 @@
       "extensible": false
     },
     {
+      "schema": "AgentCredentialKind",
+      "go_type": "AgentCredentialKind",
+      "ts_type": "AgentCredentialKind",
+      "values": [
+        "static_token",
+        "oauth_client"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "AgentCredentialStatus",
+      "go_type": "AgentCredentialStatus",
+      "ts_type": "AgentCredentialStatus",
+      "values": [
+        "active",
+        "revoked"
+      ],
+      "extensible": false
+    },
+    {
       "schema": "AgentIdentityStatus",
       "go_type": "AgentIdentityStatus",
       "ts_type": "AgentIdentityStatus",
@@ -132,6 +152,9 @@
         "setup_required",
         "setup_closed",
         "oidc_failed",
+        "invalid_client",
+        "invalid_grant",
+        "unsupported_grant_type",
         "plan_fingerprint_mismatch",
         "plan_not_executable",
         "task_not_cancellable",
@@ -2042,6 +2065,22 @@
       ]
     },
     {
+      "operation_id": "createAgentCredential",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/credentials",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "createCollectionPolicy",
       "method": "POST",
       "path": "/api/v1/collection-policies",
@@ -2387,9 +2426,36 @@
       ]
     },
     {
+      "operation_id": "issueOAuthAccessToken",
+      "method": "POST",
+      "path": "/api/v1/oauth/token",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listAgentCapabilities",
       "method": "GET",
       "path": "/api/v1/agents/{agentId}/capabilities",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listAgentCredentials",
+      "method": "GET",
+      "path": "/api/v1/agents/{agentId}/credentials",
       "tag": "agents",
       "deprecated": false,
       "problem_statuses": [
@@ -2695,6 +2761,21 @@
       ]
     },
     {
+      "operation_id": "revokeAgentCredential",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/credentials/{credentialId}/revoke",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "revokeAuthSession",
       "method": "DELETE",
       "path": "/api/v1/auth/sessions/{sessionId}",
@@ -2727,6 +2808,21 @@
       "operation_id": "rotateAgentCredential",
       "method": "POST",
       "path": "/api/v1/agents/{agentId}/rotate-credential",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "rotateAgentCredentialSecret",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/credentials/{credentialId}/rotate",
       "tag": "agents",
       "deprecated": false,
       "problem_statuses": [

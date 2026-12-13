@@ -172,6 +172,9 @@ schemas:
       - setup_required
       - setup_closed
       - oidc_failed
+      - invalid_client
+      - invalid_grant
+      - unsupported_grant_type
       - plan_fingerprint_mismatch
       - plan_not_executable
       - task_not_cancellable

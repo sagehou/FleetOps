@@ -128,7 +128,8 @@ internal/persistence/sqlitestore/migrations/
 | 0009 | #30 key rotation overlap deadline, idempotency records and durable signed-authorization nonces | shipped |
 | 0010 | #33 audit chain state, signed checkpoints, anchor receipts and retention segments | shipped |
 | 0011 | #31 custom roles, account role bindings, Agent permission and scope snapshots | shipped |
-| 0012+ | next feature Issue | append in a new directory |
+| 0012 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped in Issue #37 branch; renumbered if another feature owns 0012 first |
+| 0013+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -209,6 +210,7 @@ Issue adds only its repository:
 | `audit_events` (append-only triggers live in 0001), `audit_chain_state`, `audit_checkpoints`, `audit_checkpoint_anchors`, `audit_retention_segments` (migration 0010) | #33 |
 | `exports`, `export_manifests` | #44–#49 |
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
+| `mcp_credentials`, `mcp_credential_secrets` (migration 0012) | #37 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,

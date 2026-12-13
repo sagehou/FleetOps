@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify systemd-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, systemd, notification, identity, audit, RBAC and MCP gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify systemd-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, systemd, notification, identity, audit, RBAC, MCP and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -499,6 +499,42 @@ cross-build: ## Cross-build every Go binary for linux/amd64 and linux/arm64 into
 				$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $$out ./cmd/$$b
 		done
 	done
+
+## --- MCP Agent credentials and rate limits (Issue #37) ----------------------
+#
+# The evidence is runtime behaviour: static-token and OAuth lifecycle, hash-only storage,
+# rotation overlap, immediate revocation, permission reduction, expiry reminders, the
+# bounded global/per-principal limiter, the client-side refresh/backoff path and the MCP
+# transport's bearer branch. Every test uses temporary SQLite directories or httptest, so
+# the gate needs no service, container, real issuer or production credential.
+
+CREDENTIALS_DIR ?= $(DIST_DIR)/credentials
+CREDENTIALS_PACKAGES := ./internal/controlplane/credentials/... ./internal/controlplane/ratelimit/... ./internal/credclient/... ./internal/credential/... ./internal/controlplane/mcphttp/...
+CREDENTIALS_TESTS := TestStaticTokenLifecycleAndHashOnlyStorage TestOAuthClientCredentialsIssuesShortLivedOpaqueTokens TestOAuthSecretRotationKeepsBoundedDualSecretOverlap TestRevocationAndPermissionReductionApplyOnTheNextRequest TestPermissionIncreaseDoesNotWidenAnAgentCredential TestStaticTokenExpiryAndReminder TestCredentialOperationsRequireManagementPermissionAndScope TestBearerFailureAndAuditDoNotContainThePresentedValue TestPermanentCredentialNeverExpires TestCustomExpiryIsHonored TestCredentialAuditDetailIsStructured TestReadAndWriteBudgetsAreSeparate TestBurstThenRetryAfter TestPerPrincipalIsolation TestOwnerBypassesOrdinaryQuotaButNotSystemOverload TestGlobalQuotaAppliesAcrossPrincipals TestBucketMapIsBounded TestUnknownRateClassIsRejected TestClientCredentialsObtainsAndRefreshesAutomatically TestClientCredentialsRetriesRetryableFailureAndHonoursRetryAfter TestClientCredentialsDoesNotRetryInvalidClient TestClientCredentialsKeepsTheSecretOutOfTheURL TestClientCredentialsRequiresHTTPSByDefault TestStaticToken TestTokenEndpointErrorBodyIsNotEchoed TestFileStoreProtectsSecrets TestFileStoreRejectsTraversalAndSymlinks TestEnvStoreIsReadOnly TestMemoryStore TestBearerAuthenticationResolvesTheAgentPrincipal TestBearerAuthenticationFailureIsRejectedWithoutEcho TestNonBearerAuthorizationIsRejected
+
+.PHONY: credentials-test
+credentials-test: ## Run credential, limiter, client and bearer-transport tests
+	mkdir -p $(CREDENTIALS_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(CREDENTIALS_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/credentials/...,./internal/controlplane/ratelimit/...,./internal/credclient/...,./internal/credential/...,./internal/controlplane/mcphttp/... \
+		$(CREDENTIALS_PACKAGES) 2>&1 | tee $(CREDENTIALS_DIR)/test.log
+
+.PHONY: credentials-coverage
+credentials-coverage: ## Report credential package coverage from the last run
+	@if [ -s $(CREDENTIALS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(CREDENTIALS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make credentials-test first"; exit 1; \
+	fi
+
+.PHONY: credentials-verify
+credentials-verify: credentials-test credentials-coverage ## Run the credential gate and assert named evidence
+	@count=0; for test in $(CREDENTIALS_TESTS); do \
+		grep -q -- "--- PASS: $$test" $(CREDENTIALS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "credentials: $$count named acceptance tests ran and passed"
 
 ## --- Web -------------------------------------------------------------------
 
