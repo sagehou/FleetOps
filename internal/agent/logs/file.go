@@ -64,7 +64,7 @@ func (f *FileSource) Read(ctx context.Context, request adapters.LogReadRequest, 
 		return fmt.Errorf("%w: the file source only reads registered files", adapters.ErrDenied)
 	}
 	if err := domain.ValidateLogTarget(contract.LogSourceKindFile, request.Target); err != nil {
-		return fmt.Errorf("%w: %v", adapters.ErrDenied, err)
+		return fmt.Errorf("%w: %w", adapters.ErrDenied, err)
 	}
 	full, err := f.resolve(request.Target)
 	if err != nil {
@@ -105,14 +105,14 @@ func (f *FileSource) Read(ctx context.Context, request adapters.LogReadRequest, 
 			offset = 0
 		}
 		if _, err := file.Seek(offset, io.SeekStart); err != nil {
-			return fmt.Errorf("%w: seek log file: %v", adapters.ErrQueryFailed, err)
+			return fmt.Errorf("%w: seek log file: %w", adapters.ErrQueryFailed, err)
 		}
 		reader := bufio.NewReaderSize(io.LimitReader(file, int64(maxBytes)), 16<<10)
 		if offset > 0 {
 			// The first line starts before the window; drop the partial line instead of
 			// returning a fragment as if it were a complete entry.
 			if _, err := reader.ReadString('\n'); err != nil && !errors.Is(err, io.EOF) {
-				return fmt.Errorf("%w: read log file: %v", adapters.ErrQueryFailed, err)
+				return fmt.Errorf("%w: read log file: %w", adapters.ErrQueryFailed, err)
 			}
 		}
 		ring := make([]string, 0, lines)
@@ -138,7 +138,7 @@ func (f *FileSource) Read(ctx context.Context, request adapters.LogReadRequest, 
 			}
 			if readErr != nil {
 				if !errors.Is(readErr, io.EOF) {
-					return fmt.Errorf("%w: read log file: %v", adapters.ErrQueryFailed, readErr)
+					return fmt.Errorf("%w: read log file: %w", adapters.ErrQueryFailed, readErr)
 				}
 				break
 			}
@@ -158,7 +158,7 @@ func (f *FileSource) Read(ctx context.Context, request adapters.LogReadRequest, 
 	// would duplicate content the operator already read and could exceed the byte budget
 	// before any new line appears.
 	if _, err := file.Seek(info.Size(), io.SeekStart); err != nil {
-		return fmt.Errorf("%w: seek log file: %v", adapters.ErrQueryFailed, err)
+		return fmt.Errorf("%w: seek log file: %w", adapters.ErrQueryFailed, err)
 	}
 	identity := info
 	reader := bufio.NewReaderSize(file, 16<<10)
@@ -172,14 +172,14 @@ func (f *FileSource) Read(ctx context.Context, request adapters.LogReadRequest, 
 			}
 			if readErr != nil {
 				if !errors.Is(readErr, io.EOF) {
-					return fmt.Errorf("%w: read log file: %v", adapters.ErrQueryFailed, readErr)
+					return fmt.Errorf("%w: read log file: %w", adapters.ErrQueryFailed, readErr)
 				}
 				break
 			}
 		}
 		position, positionErr := file.Seek(0, io.SeekCurrent)
 		if positionErr != nil {
-			return fmt.Errorf("%w: read log file: %v", adapters.ErrQueryFailed, positionErr)
+			return fmt.Errorf("%w: read log file: %w", adapters.ErrQueryFailed, positionErr)
 		}
 		select {
 		case <-ctx.Done():
@@ -195,7 +195,7 @@ func (f *FileSource) Read(ctx context.Context, request adapters.LogReadRequest, 
 		}
 		stat, statErr := os.Stat(full)
 		if statErr != nil {
-			return fmt.Errorf("%w: stat log file: %v", adapters.ErrQueryFailed, statErr)
+			return fmt.Errorf("%w: stat log file: %w", adapters.ErrQueryFailed, statErr)
 		}
 		if !os.SameFile(identity, stat) || stat.Size() < position {
 			// Rotate or truncate: reopen from the beginning. The new file must still pass
@@ -213,7 +213,7 @@ func (f *FileSource) Read(ctx context.Context, request adapters.LogReadRequest, 
 			continue
 		}
 		if _, err := file.Seek(position, io.SeekStart); err != nil {
-			return fmt.Errorf("%w: seek log file: %v", adapters.ErrQueryFailed, err)
+			return fmt.Errorf("%w: seek log file: %w", adapters.ErrQueryFailed, err)
 		}
 		reader = bufio.NewReaderSize(file, 16<<10)
 	}
@@ -242,7 +242,7 @@ func (f *FileSource) resolve(target string) (string, error) {
 		current = filepath.Join(current, segment)
 		info, err := os.Lstat(current)
 		if err != nil {
-			return "", fmt.Errorf("%w: stat log path: %v", adapters.ErrQueryFailed, err)
+			return "", fmt.Errorf("%w: stat log path: %w", adapters.ErrQueryFailed, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return "", fmt.Errorf("%w: a symlink is not a registered log file", adapters.ErrDenied)
@@ -268,7 +268,7 @@ func openRegular(full string) (*os.File, os.FileInfo, error) {
 		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
 			return nil, nil, fmt.Errorf("%w: the Agent may not read the log file", adapters.ErrPermissionDenied)
 		}
-		return nil, nil, fmt.Errorf("%w: open log file: %v", adapters.ErrQueryFailed, err)
+		return nil, nil, fmt.Errorf("%w: open log file: %w", adapters.ErrQueryFailed, err)
 	}
 	file := os.NewFile(uintptr(fd), full)
 	info, err := file.Stat()

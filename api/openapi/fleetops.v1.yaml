@@ -3425,6 +3425,8 @@ paths:
           $ref: './components/common.yaml#/responses/NotFound'
         '409':
           $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
@@ -3456,6 +3458,8 @@ paths:
           $ref: './components/common.yaml#/responses/Unauthorized'
         '403':
           $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
         '429':
           $ref: './components/common.yaml#/responses/TooManyRequests'
         '503':
