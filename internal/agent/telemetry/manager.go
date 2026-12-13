@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"sort"
 	"sync"
 	"time"
 
@@ -324,6 +325,7 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 			slog.String("reason", discoveryReason(discoveryErr)))
 	}
 	resources = append(resources, discovered.Resources...)
+	relationships := append([]domain.RelationshipObservation(nil), discovered.Relationships...)
 
 	report := generated.InventoryReport{
 		BatchID:         generated.BatchID(batchID),
@@ -337,22 +339,45 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 			Architecture:   stringPointer(info.Arch),
 			Virtualization: stringPointer(virtualization),
 		},
-		Resources:  resources,
-		Collectors: discovered.Collectors,
-		Incomplete: boolPointer(discovered.Incomplete),
+		Resources:     resources,
+		Relationships: generatedRelationships(relationships),
+		Collectors:    discovered.Collectors,
+		Incomplete:    boolPointer(discovered.Incomplete),
 	}
 
 	// The systemd units are collected after the node identity so an unavailable collector
 	// yields an incomplete snapshot rather than no snapshot: losing the platform record
 	// because a container cannot read the host's service manager would be a worse outcome
 	// than reporting the host without its units.
-	if units, incomplete := m.systemdResources(ctx, now); incomplete {
+	units, unitRelationships, systemdCollectors, incomplete := m.systemdResources(ctx, now)
+	report.Collectors = append(report.Collectors, systemdCollectors...)
+	if incomplete {
 		// Either collector being unreadable makes the snapshot partial. This must not clear a
 		// flag Docker already set: the two collectors are independent, and overwriting the
 		// value would turn "could not read Docker" into "complete" as soon as systemd succeeded.
 		report.Incomplete = boolPointer(true)
 	} else if len(units) > 0 {
 		report.Resources = append(report.Resources, generatedResources(units)...)
+		report.Relationships = append(report.Relationships,
+			generatedRelationships(unitRelationships)...)
+	}
+
+	// The contract bounds one snapshot at 20000 relationships. Truncation is safe only if the
+	// Control Plane knows the snapshot is partial: otherwise the omitted edges would be aged as
+	// missing. Sorting first makes the retained subset deterministic across collection order.
+	sort.Slice(report.Relationships, func(i, j int) bool {
+		left, right := report.Relationships[i], report.Relationships[j]
+		if left.FromResourceID != right.FromResourceID {
+			return left.FromResourceID < right.FromResourceID
+		}
+		if left.RelationshipType != right.RelationshipType {
+			return left.RelationshipType < right.RelationshipType
+		}
+		return left.ToResourceID < right.ToResourceID
+	})
+	if len(report.Relationships) > domain.MaxInventoryRelationships {
+		report.Relationships = report.Relationships[:domain.MaxInventoryRelationships]
+		report.Incomplete = boolPointer(true)
 	}
 
 	payload, err := json.Marshal(report)

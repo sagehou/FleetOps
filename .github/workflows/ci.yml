@@ -1367,6 +1367,134 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Resource Graph (Issue #40): typed directed edges, source precedence,
+  # same-priority conflict candidates, the Unverified/Stale/Removed presence
+  # lifecycle and stable-identity tombstones. The suite uses a temporary SQLite
+  # directory, recorded Docker/systemd fixtures and in-process actors, so it
+  # needs no daemon, VPS or privileged runner. The named-test assertion treats a
+  # skipped test as missing.
+  # ---------------------------------------------------------------------------
+  resourcegraph:
+    name: resourcegraph
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/resourcegraph
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "docker_binary=$(command -v docker || echo none)"
+            echo "systemd_runtime_dir=$([ -d /run/systemd/system ] && echo present || echo absent)"
+          } | tee dist/resourcegraph/build-metadata.txt
+
+      - name: Domain, discovery, ingestion and tombstone tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make resourcegraph-test
+
+      - name: Repeat identity, conflict and aging tests
+        # A single pass is not evidence that precedence is stable or that an older
+        # snapshot cannot age the graph. The repeat run exercises the same cases
+        # with the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make resourcegraph-test-repeat
+
+      - name: Resource Graph coverage summary
+        if: always()
+        run: |
+          if [ -s dist/resourcegraph/coverage.out ]; then
+            {
+              echo '### Resource Graph coverage'
+              echo '```text'
+              go tool cover -func=dist/resourcegraph/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves every item.
+        # A skipped test is treated as missing, so "skipped = passed" cannot happen here.
+        run: |
+          set -euo pipefail
+          required=(
+            TestRelationshipTypesDirectionsAndSourcePriorityAreDeclared
+            TestHigherPrioritySourceReplacesALowerPriorityRelationship
+            TestSamePriorityConflictKeepsTheEffectiveEdgeAndRecordsTheCandidate
+            TestSamePriorityOlderObservationIsIgnored
+            TestRelationshipMissLifecycleFollowsTheDeclaredStateMachine
+            TestAdminConfirmedAndExplicitRelationshipsAreNotAutoCleaned
+            TestRediscoveredStaleRelationshipReturnsToTheActiveGraph
+            TestRemovedRelationshipIsTerminal
+            TestRelationshipObservationRejectsUndeclaredOrImpossibleValues
+            TestTombstoneStatesAreDeclaredAndValidated
+            TestDeriveReportsTypedDirectedRelationships
+            TestRelationshipIdentitySurvivesRenameAndRebuild
+            TestRelationshipSetIsSortedAndDeduplicated
+            TestInventoryAppliesAgentRelationshipsAndRefusesAuthority
+            TestRelationshipPriorityKeepsHigherSourceAndRecordsHistory
+            TestSamePriorityConflictKeepsEffectiveEdgeAndCreatesCandidate
+            TestCompleteSnapshotsAgeRelationshipsAndIncompleteDoNot
+            TestAdminConfirmedRelationshipSurvivesMissingSnapshots
+            TestContainerRebuildTombstonesTheOldIdentity
+            TestLateSnapshotDoesNotChangeRelationships
+            TestRelationshipReadRequiresBothEndpointsInScope
+            TestTombstoneStatesCoverArchivedAndTerminated
+            TestRelationshipEndpointMustBeObserved
+            TestFullGraphReturnsEveryEdgeButTheAuthorizedViewFiltersBothEndpoints
+            TestGraphReadIsDenyByDefault
+            TestConflictResolutionIsAuditedAndUpdatesTheEffectiveEdge
+            TestAdminCorrectionWinsOverDiscoveryAndOperation
+            TestResolveConflictRejectsAnOutOfScopeEndpoint
+            TestCollectorCompletenessRequiresARunAndAvailableRead
+            TestCollectorOwnershipMapsResourceKinds
+            TestCollectorOwnershipMapsRelationshipEndpoints
+            TestUnavailableCollectorKeepsItsResources
+            TestCollectorUnconfiguredKeepsSystemdResources
+            TestOfflineAgentDoesNotDeleteAndAgesByGrace
+          )
+          log=dist/resourcegraph/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload Resource Graph reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resourcegraph-reports
+          path: dist/resourcegraph/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+
+  # ---------------------------------------------------------------------------
   # Bounded logs (Issue #19): three sources, path/symlink refusals, line/byte/window
   # ceilings, redaction, the in-memory lease, WebSocket frames and the audit record.
   # Engine and journald are fakes/httptest doubles, so the job needs no Docker socket,
@@ -2381,6 +2509,7 @@ jobs:
       - telemetry
       - docker
       - systemd
+      - resourcegraph
       - logs
       - policy
       - notifications
@@ -2411,6 +2540,7 @@ jobs:
         telemetry=${{ needs.telemetry.result }}
         docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}
+        resourcegraph=${{ needs.resourcegraph.result }}
         logs=${{ needs.logs.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}
