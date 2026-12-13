@@ -955,7 +955,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	viewerToolStart := time.Now()
 	viewerOtherCall := viewerMCP.do(ctx, http.MethodPost, "/mcp",
 		mcpRequestBody(t, 122, "tools/call", map[string]any{
-			"name": "fleetops_get_node_status",
+			"name":      "fleetops_get_node_status",
 			"arguments": map[string]any{"node_id": string(outsiderNode.ID)},
 		}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_get_node_status"))
 	if viewerOtherCall.status != http.StatusOK {
@@ -1065,7 +1065,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	nodeCallStart := time.Now()
 	nodeCall := ownerMCP.do(ctx, http.MethodPost, "/mcp",
 		mcpRequestBody(t, 142, "tools/call", map[string]any{
-			"name": "fleetops_get_node_status",
+			"name":      "fleetops_get_node_status",
 			"arguments": map[string]any{"node_id": string(node.ID)},
 		}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_get_node_status"))
 	if nodeCall.status != http.StatusOK {
@@ -1100,7 +1100,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	}
 	mcpSection.step("resources/list", "the node collection resource was advertised", resourcesStart)
 
-	resourceStart := time.Now()
+	resourceReadStart := time.Now()
 	nodeURI := "fleetops://nodes/" + string(node.ID)
 	nodeRead := ownerMCP.do(ctx, http.MethodPost, "/mcp",
 		mcpRequestBody(t, 144, "resources/read", map[string]any{"uri": nodeURI}),
@@ -1123,7 +1123,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	if resourceNode["id"] != string(node.ID) {
 		fail("MCP resources/read returned node %v, want %s", resourceNode["id"], node.ID)
 	}
-	mcpSection.step("resources/read read the enrolled node", "the resource document identified "+string(node.ID), resourceStart)
+	mcpSection.step("resources/read read the enrolled node", "the resource document identified "+string(node.ID), resourceReadStart)
 
 	listenStart := time.Now()
 	ownerStream, streamErr := ownerMCP.listen(ctx,
@@ -1225,10 +1225,10 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		fail("the same signed nonce was accepted twice: status=%d body=%s",
 			replayStatus, problemText(replayRaw))
 	}
-	var replayProblem generated.Problem
-	if decodeAcceptance(c, replayRaw, &replayProblem, "signed replay problem") &&
-		replayProblem.Code != generated.ErrorCodeUnauthenticated {
-		fail("the signed replay code = %q, want unauthenticated", replayProblem.Code)
+	var signedReplayProblem generated.Problem
+	if decodeAcceptance(c, replayRaw, &signedReplayProblem, "signed replay problem") &&
+		signedReplayProblem.Code != generated.ErrorCodeUnauthenticated {
+		fail("the signed replay code = %q, want unauthenticated", signedReplayProblem.Code)
 	}
 	identitySection.step("consumed the signed request nonce",
 		"the first heartbeat returned 200; the identical nonce replay returned 401", nonceStart)
