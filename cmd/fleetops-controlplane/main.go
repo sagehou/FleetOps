@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,6 +30,8 @@ import (
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
@@ -37,6 +40,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/identity"
 	"github.com/sagehou/FleetOps/internal/logging"
+	"github.com/sagehou/FleetOps/internal/mcp"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
@@ -65,6 +69,13 @@ func run(args []string, stdout io.Writer) error {
 	webDir := fs.String("web-dir", "", "built Web application directory (default: ./web/dist when present)")
 	publicOrigin := fs.String("public-origin", "", "browser-visible origin; set it behind a reverse proxy so session binding is stable")
 	secureCookies := fs.Bool("secure-cookies", true, "set Secure on cookies; disable only for plain-HTTP development")
+	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
+	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
+	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
+	mcpListenKeepAlive := fs.Duration("mcp-listen-keepalive", 30*time.Second, "interval between MCP subscription stream keep-alive comments")
+	mcpListenIdle := fs.Duration("mcp-listen-idle", 30*time.Minute, "idle timeout of an MCP subscription stream")
+	mcpListenMaxLifetime := fs.Duration("mcp-listen-max-lifetime", time.Hour, "maximum lifetime of an MCP subscription stream")
+	mcpListenMaxStreams := fs.Int("mcp-listen-max-streams", 128, "maximum concurrent MCP subscription streams")
 	regenerateToken := fs.Bool("regenerate-setup-token", false, "issue a fresh local setup token and exit")
 	sessionIdle := fs.Duration("session-idle", 0, "global idle session lifetime (default 30m)")
 	sessionAbsolute := fs.Duration("session-absolute", 0, "global absolute session lifetime (default 12h)")
@@ -140,6 +151,12 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *notificationInterval <= 0 {
 		return fmt.Errorf("notification interval must be positive, got %s", *notificationInterval)
+	}
+	if *mcpMaxBodyBytes <= 0 {
+		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
+	}
+	if *mcpListenKeepAlive <= 0 || *mcpListenIdle <= 0 || *mcpListenMaxLifetime <= 0 || *mcpListenMaxStreams <= 0 {
+		return errors.New("MCP listen timings and stream bound must be positive")
 	}
 	if *verifyAudit && *auditCheckpointNow {
 		return errors.New("--verify-audit and --audit-checkpoint-now are mutually exclusive")
@@ -409,6 +426,35 @@ func run(args []string, stdout io.Writer) error {
 		logger.Info("notification delivery disabled: no Gotify URL configured")
 	}
 
+	mcpHandler, err := mcpapi.New(mcpapi.Config{
+		Nodes:          nodeService,
+		Sessions:       service,
+		AgentAuth:      agentService,
+		Info:           mcp.ServerInfo{Name: "fleetops", Version: buildinfo.Current().Version},
+		PublicOrigin:   *publicOrigin,
+		AllowedOrigins: splitList(*mcpAllowedOrigins),
+		AllowedHosts:   splitList(*mcpAllowedHosts),
+		MaxBodyBytes:   *mcpMaxBodyBytes,
+		Listen: mcphttp.ListenConfig{
+			KeepAlive:   *mcpListenKeepAlive,
+			IdleTimeout: *mcpListenIdle,
+			MaxLifetime: *mcpListenMaxLifetime,
+			MaxStreams:  *mcpListenMaxStreams,
+		},
+		AgentStatus: func(ctx context.Context, agentID string) (bool, error) {
+			identity, identityErr := store.Agents().GetAgentIdentity(ctx, agentID)
+			if identityErr != nil {
+				return false, identityErr
+			}
+			return identity.IsActive(), nil
+		},
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build MCP transport: %w", err)
+	}
+
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
 		PublicOrigin:  *publicOrigin,
 		SecureCookies: *secureCookies,
@@ -424,6 +470,7 @@ func run(args []string, stdout io.Writer) error {
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,
+		MCP:          mcpHandler,
 		Denials:      service,
 	})
 	if err != nil {
@@ -456,6 +503,17 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
 	return nil
+}
+
+// splitList splits a comma-separated flag value, dropping empty entries.
+func splitList(raw string) []string {
+	var values []string
+	for _, part := range strings.Split(raw, ",") {
+		if value := strings.TrimSpace(part); value != "" {
+			values = append(values, value)
+		}
+	}
+	return values
 }
 
 // runNotificationLoop delivers queued event notifications until the process stops.

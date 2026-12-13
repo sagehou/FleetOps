@@ -1,0 +1,90 @@
+// Package mcpapi assembles the Control Plane's MCP surface.
+//
+// It is the one place that knows about both halves of Issue #34: the stateless read-only core
+// from internal/mcp, the isolated 2025-11-25 compatibility adapter and the HTTP transport
+// from internal/controlplane/mcphttp. Keeping the assembly here means the transport owns no
+// policy decision and the core owns no HTTP state.
+package mcpapi
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcpcompat"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
+	"github.com/sagehou/FleetOps/internal/mcp"
+)
+
+// Config wires the MCP surface into the Control Plane.
+type Config struct {
+	// Nodes is the application service every tool and resource reads through. It is
+	// required: the surface has no direct storage access.
+	Nodes app.NodeService
+	// Sessions authenticates a browser session cookie.
+	Sessions mcphttp.SessionAuthenticator
+	// AgentAuth authenticates a signed Agent request.
+	AgentAuth mcphttp.AgentAuthenticator
+	// Info is the server identity build version reported by discovery.
+	Info mcp.ServerInfo
+	// PublicOrigin is the browser-visible origin, forwarded from the Control Plane flag.
+	PublicOrigin string
+	// AllowedOrigins and AllowedHosts extend the transport's Origin/Host allowlists.
+	AllowedOrigins []string
+	AllowedHosts   []string
+	// MaxBodyBytes bounds one MCP request body.
+	MaxBodyBytes int64
+	// Listen bounds and feeds the subscriptions/listen response streams.
+	Listen mcphttp.ListenConfig
+	// AgentStatus reports whether an Agent identity is still active. The transport
+	// consults it on each listen keep-alive so revocation ends the stream.
+	AgentStatus mcphttp.AgentStatus
+	// Denials records redacted audit events for refused MCP authorization decisions.
+	Denials app.DenialRecorder
+	// Logger receives operational lines. It never receives a credential or a body.
+	Logger *slog.Logger
+}
+
+// New builds the MCP endpoint the Control Plane mounts.
+func New(cfg Config) (*mcphttp.Handler, error) {
+	if cfg.Nodes == nil {
+		return nil, errors.New("mcpapi: a NodeService is required")
+	}
+	info := cfg.Info
+	if info.Name == "" {
+		info.Name = "fleetops"
+	}
+	if info.Version == "" {
+		info.Version = "dev"
+	}
+	core, err := mcp.NewServer(mcp.Config{
+		Services:   app.Services{Nodes: cfg.Nodes},
+		Authorizer: &mcp.PermissionAuthorizer{Denials: cfg.Denials},
+		Info:       info,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("mcpapi: build MCP core: %w", err)
+	}
+	compatibility, err := mcpcompat.New(mcpcompat.Config{Core: core, Info: info})
+	if err != nil {
+		return nil, fmt.Errorf("mcpapi: build 2025-11-25 compatibility adapter: %w", err)
+	}
+	handler, err := mcphttp.New(mcphttp.Config{
+		Core:           core,
+		Compatibility:  compatibility,
+		Sessions:       cfg.Sessions,
+		AgentAuth:      cfg.AgentAuth,
+		PublicOrigin:   cfg.PublicOrigin,
+		AllowedOrigins: cfg.AllowedOrigins,
+		AllowedHosts:   cfg.AllowedHosts,
+		MaxBodyBytes:   cfg.MaxBodyBytes,
+		Listen:         cfg.Listen,
+		AgentStatus:    cfg.AgentStatus,
+		Logger:         cfg.Logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("mcpapi: build MCP transport: %w", err)
+	}
+	return handler, nil
+}

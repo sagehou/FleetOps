@@ -284,3 +284,12 @@ report as well.
 No required check here needs a real VPS, a production credential, physical ARM
 hardware or a manual step. The `cross-build` job already proves both architectures
 under QEMU; the harness runs on an ordinary GitHub-hosted runner.
+
+## MCP listen channel
+
+`mcp/product-transport` also drives the 2026-07-28 listen channel over real HTTP: an owner
+stream and a signed Agent stream receive `notifications/subscriptions/acknowledged` with the
+request id as `subscriptionId`, the Agent stream stays open through a keep-alive, a reconnect
+opens a new stream with a new id, and revoking the Agent identity ends the stream with the
+graceful JSON-RPC result. Package tests add the buffering-proxy, host-bound-address, lease-limit
+and viewer metrics-separation cases.

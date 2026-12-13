@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
@@ -179,7 +180,14 @@ type codedError interface {
 // would leak internal wording to a client.
 func serviceFailure(err error) any {
 	var coded codedError
+	var authErr *app.AuthError
 	switch {
+	case errors.As(err, &authErr):
+		// The application service already decided with a stable contract code. Mapping it
+		// here is what keeps an authorization denial from being reported as a server
+		// failure: REST and MCP must tell one client error table the same thing.
+		code := contract.ErrorCode(authErr.Code)
+		return failureResult(code, safeDetail(code), recoveryForCode(code))
 	case errors.As(err, &coded):
 		code := coded.Code()
 		return failureResult(code, safeDetail(code), recoveryForCode(code))

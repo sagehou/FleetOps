@@ -256,6 +256,7 @@ construction: the deprecated transport must not be reintroduced through a featur
 | `McpRequestMetadata` | Per-request protocol metadata plus `rejection_codes` a client can pre-validate |
 | `McpServerDiscoverRequest` / `McpServerDiscoverResult` | Stateless replacement for the removed initialize handshake |
 | `McpServerCapabilities`, `McpTasksExtensionSupport`, `McpRateLimitHint` | Capability, Tasks-extension and rate-limit advertisement |
+| `McpTransportProblem` | Transport-level rejection body for the `/mcp` operation; its `x-fleetops-problem-code-map` names the REST-visible `Problem.code` and status for every transport code |
 
 `McpServerDiscoverResult` has no `session_id` field, and none may be added: negotiation is per
 request. The Tasks extension advertises only `tasks/get`, `tasks/cancel` and `tasks/update`; the
@@ -276,7 +277,8 @@ transport state. The two coexist because they answer different questions:
   separate event and audit systems.
 
 So "stateless" is a property of the protocol, and a lease is a property of the application. #34
-owns the transport adapter, #36 owns the Tasks/subscription behaviour; both consume these shapes.
+owns the transport adapter and the `subscriptions/listen` channel; #36 owns the Tasks extension
+and the notification content producers. Both consume these shapes.
 
 ## Human authentication surface (Issue #8)
 

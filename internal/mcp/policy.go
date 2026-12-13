@@ -52,7 +52,15 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		}
 	case ActionReadNode, ActionReadNodeMetrics:
 		if target.NodeID == nil {
-			return a.refuse(ctx, actor, target, "target_required")
+			// A nil node is the catalogue/visibility question ("may this actor see a
+			// node at all?"), not a concrete read. The tool handler re-authorizes the
+			// addressed node before touching data, so advertising the tool and
+			// accepting the pre-check cannot widen access. An actor with no node
+			// scope still gets nothing.
+			if actor.NodeScope().Empty() {
+				return a.refuse(ctx, actor, target, "scope_not_granted")
+			}
+			return Decision{Allowed: true}, nil
 		}
 		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
 			return a.refuse(ctx, actor, target, "scope_not_granted")

@@ -53,12 +53,27 @@ func TestMain(m *testing.M) {
 	}
 	shared = &suite{report: rep, dir: dir}
 
+	// A focused run (FLEETOPS_HARNESS_CASE_FILTER) is used by a job that owns one
+	// slice, for example the `mcp` job. The required `integration` job never sets
+	// it, so the full catalogue is always verified there.
+	expected := focusedCatalogue()
+	known := catalogueSet()
+	for _, id := range expected {
+		if !known[id] {
+			fmt.Fprintf(os.Stderr, "harness: case filter names unknown case %q\n", id)
+			if cleanup {
+				_ = os.RemoveAll(dir)
+			}
+			os.Exit(1)
+		}
+	}
+
 	code := m.Run()
 
-	// A case that was declared in the catalogue but never reported means a test
-	// was renamed or dropped without updating the catalogue; that is a harness
+	// A case that was declared for this run but never reported means a test was
+	// renamed or dropped without updating the catalogue; that is a harness
 	// defect, so it fails the run.
-	for _, problem := range rep.Verify(Catalogue()) {
+	for _, problem := range rep.Verify(expected) {
 		fmt.Fprintf(os.Stderr, "harness: %s\n", problem)
 		rep.Log("harness", "catalogue problem: %s", problem)
 		if code == 0 {
@@ -66,15 +81,27 @@ func TestMain(m *testing.M) {
 		}
 	}
 
-	// Publish the authoritative coverage now that every case has run, and fail
-	// the run if the numbers could overstate what was proven. A skipped case must
-	// never appear as coverage: that is the one failure mode a coverage report
-	// must not have.
-	for _, problem := range publishCoverage() {
-		fmt.Fprintf(os.Stderr, "harness: %s\n", problem)
-		rep.Log("harness", "coverage problem: %s", problem)
-		if code == 0 {
-			code = 1
+	if os.Getenv("FLEETOPS_HARNESS_CASE_FILTER") != "" {
+		// A partial run proves only the cases it executed, so it must not publish
+		// threat-model coverage: a number derived from a subset would overstate
+		// what the run verified.
+		rep.Log("fixtures", "focused run: threat-model coverage is published only by the full integration suite")
+		rep.AddSection("Threat-model coverage", []string{
+			"This was a focused run. Threat-model coverage is deliberately not",
+			"published here because a subset cannot prove the full registry; the",
+			"required `integration` job runs the complete catalogue and publishes it.",
+		})
+	} else {
+		// Publish the authoritative coverage now that every case has run, and fail
+		// the run if the numbers could overstate what was proven. A skipped case
+		// must never appear as coverage: that is the one failure mode a coverage
+		// report must not have.
+		for _, problem := range publishCoverage() {
+			fmt.Fprintf(os.Stderr, "harness: %s\n", problem)
+			rep.Log("harness", "coverage problem: %s", problem)
+			if code == 0 {
+				code = 1
+			}
 		}
 	}
 
@@ -92,6 +119,28 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(code)
+}
+
+// focusedCatalogue returns the case ids this run must report.
+//
+// The default is the complete catalogue. A focused job sets
+// FLEETOPS_HARNESS_CASE_FILTER to the comma-separated ids it runs, so a suite run
+// that deliberately covers one slice still verifies that every case it selected
+// actually executed. The filter never narrows the required `integration` job.
+func focusedCatalogue() []string {
+	raw := strings.TrimSpace(os.Getenv("FLEETOPS_HARNESS_CASE_FILTER"))
+	if raw == "" {
+		return Catalogue()
+	}
+
+	ids := make([]string, 0, 8)
+	for _, part := range strings.Split(raw, ",") {
+		if id := strings.TrimSpace(part); id != "" {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
 }
 
 // newCase starts a case and returns a recorder that writes its result into the

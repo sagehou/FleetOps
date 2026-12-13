@@ -1263,6 +1263,35 @@ const (
 	MCPTransportStreamableHTTP MCPTransport = "streamable_http"
 )
 
+// MCPTransportProblem is the generated Go form of the `McpTransportProblem` schema.
+// Transport-level MCP rejection. The body is the same RFC 9457 `Problem` shape REST uses,
+// but `code` carries the stable MCP rejection code for a routing/version/Origin failure;
+// for authentication, body-size, media-type and not-found failures it carries the same
+// `ErrorCode` REST would return. The `x-fleetops-problem-code-map` extension records the
+// REST-visible class for every code this endpoint can emit, so a REST-only client can
+// translate without parsing prose or English.
+type MCPTransportProblem struct {
+	// Stable problem type URI, `"/problems/<code>"`.
+	// Short stable English summary of the rejection class.
+	// HTTP status of the rejection.
+	// Safe English operator message; never contains a credential.
+	// Request path that produced the rejection.
+	// Stable transport code. A routing, version or Origin rejection uses
+	// `McpRequestRejectionCode`; an authentication or body failure uses `ErrorCode`.
+	// Stable machine-readable recovery hint, never a localized sentence.
+	Type              string         `json:"type"`
+	Title             string         `json:"title"`
+	Status            int64          `json:"status"`
+	Detail            *string        `json:"detail,omitempty"`
+	Instance          *string        `json:"instance,omitempty"`
+	Code              string         `json:"code"`
+	RequestID         RequestID      `json:"request_id"`
+	Retryable         *bool          `json:"retryable,omitempty"`
+	RetryAfterSeconds *int64         `json:"retry_after_seconds,omitempty"`
+	InvalidParams     []InvalidParam `json:"invalid_params,omitempty"`
+	Recovery          *string        `json:"recovery,omitempty"`
+}
+
 // MetricBatch is the generated Go form of the `MetricBatch` schema.
 // Batched metric upload. The batch ID is stable; a replayed batch is acknowledged
 // idempotently and never double-counts. The Agent deletes local data only after the

@@ -28,10 +28,11 @@ package imports neither `net/http` nor `database/sql`, and a boundary test enfor
 | `resources/list` | The caller's permission-filtered concrete resources. |
 | `resources/templates/list` | The node resource template. |
 | `resources/read` | Reads the node collection or one node. |
+| `subscriptions/listen` | Validates and authorizes the filter and returns a stream plan. The transport (#34) writes the SSE stream; notification content producers remain #36's. |
 
 Anything else is rejected with `-32601` before a handler runs, so an unimplemented capability
-is never answered with an empty result. That includes `subscriptions/listen` and the Tasks
-methods (#36), prompts and completion (#35), and every deprecated method.
+is never answered with an empty result. That includes the Tasks methods (#36), prompts and
+completion (#35), and every deprecated method.
 
 ### Discovery contract
 
@@ -46,10 +47,10 @@ methods (#36), prompts and completion (#35), and every deprecated method.
   `request_metadata`, plus `ttlMs`, `cacheScope`, `resultType`, `supportedVersions` and
   `instructions`.
 - `subscription_leases_supported` is `true`, because the contract pins it with `const: true`.
-  FleetOps does provide long-lived change notifications as application-level leases; the
-  `subscriptions/listen` method itself is #36's and is not implemented here. A conformance
-  test asserts the flag follows the contract, so it cannot be flipped back inside an
-  implementation PR.
+  The #34 transport serves the `subscriptions/listen` channel; the notification *content*
+  (Tasks, MRTR, progress and resource-change producers) remains #36's. A conformance test
+  asserts the flag follows the contract, so it cannot be flipped back inside an implementation
+  PR.
 
 Two shape notes, recorded so downstream Issues copy the right one:
 
@@ -120,8 +121,9 @@ fragment or userinfo is rejected rather than ignored, because a lenient parser i
 ends up addressing two objects. Accepted spellings that differ only by empty path segments or
 scheme case normalize to the canonical URI, which is what a result echoes back.
 
-Resources are read-only. There is no subscribe or watch; live updates arrive through
-`subscriptions/listen`, which #36 owns.
+Resources are read-only. Live updates arrive through the `subscriptions/listen` stream. This
+package validates and authorizes the filter and returns a stream plan; the transport writes the
+channel and #36 supplies the notification content.
 
 ## Authorization chain
 
@@ -180,12 +182,12 @@ competing contract.
 
 | Owner | What is missing | Current behaviour |
 | --- | --- | --- |
-| #8 | Real credential resolution and the `Authorizer` implementation | `PermissionAuthorizer` is implemented and unit-tested; the product binary has no MCP transport yet, so there is no production construction point. |
+| #8 | Real credential resolution and the `Authorizer` implementation | `PermissionAuthorizer` is implemented and unit-tested; the product binary constructs it from the authenticated actor through the #34 transport. |
 | #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
-| #36 | `subscriptions/listen` for the leases advertised by `subscription_leases_supported`. | The flag is `true`, as `mcp.yaml` pins with `const: true`; the method itself is still refused with `-32601` until #36 wires it. This is the one place where the advertisement is ahead of the implementation, and it is recorded here rather than contradicted in code. |
-| #34 | HTTP transport, response streams, 2025-11-25 compatibility | `Handle` returns a status plus the JSON-RPC body. No `net/http` in this package. |
-| #36 | `subscriptions/listen` and the Tasks extension | Rejected with `-32601`; `subscription_leases_supported` is advertised as `false`. |
+| #36 | Notification content for `subscriptions/listen` (Tasks, MRTR, progress, resource-change producers). | The channel is implemented by #34: the core authorizes the filter and returns a stream plan, and the transport writes the acknowledgement, keep-alives, events and graceful close. Without a content source the channel is quiet after the acknowledgement. |
+| #34 | HTTP transport, response streams, 2025-11-25 compatibility | Delivered: `internal/controlplane/mcphttp` writes the SSE channel and the isolated compatibility adapter; this package still imports no `net/http`. |
+| #36 | Tasks extension methods | Rejected with `-32601`; the listen channel itself is served by #34. |
 | #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |
 | #31 | RBAC, resource scopes and the Agent permission ceiling | `PermissionAuthorizer` maps each tool action to a permission and checks the target scope; the application service authorizes again. #34/#35 own construction when they mount the transport/Tools surface. |
 | #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |

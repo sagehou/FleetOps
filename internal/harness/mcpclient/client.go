@@ -44,6 +44,9 @@ type Options struct {
 	// Token is an opaque access token or static bearer token. The harness never
 	// logs it: it is registered with the redactor by the caller.
 	Token string
+	// Signer adds Agent request authentication to every request. It receives the exact
+	// body bytes the client sends, so the signature cannot cover a different payload.
+	Signer func(*http.Request, []byte) error
 	// Timeout bounds one request.
 	Timeout time.Duration
 	// HTTPClient overrides the transport, used to inject faults.
@@ -127,11 +130,22 @@ func (c *Client) Discover(ctx context.Context) error {
 	if c.opts.Revision != Revision2026 {
 		return fmt.Errorf("%w: server/discover is a 2026-07-28 method", ErrUnsupportedTransport)
 	}
-	if _, err := c.do(ctx, "server/discover", map[string]any{}); err != nil {
+	if _, err := c.do(ctx, "server/discover", map[string]any{
+		"client_info":         map[string]any{"name": "fleetops-harness-mcp-client", "version": "1.0.0"},
+		"client_capabilities": map[string]any{"tools": true, "resources": true},
+	}); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// Resource is one advertised MCP resource.
+type Resource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	MimeType    string `json:"mimeType"`
 }
 
 // Tool is one advertised MCP tool.
@@ -158,6 +172,28 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 	}
 
 	return payload.Tools, nil
+}
+
+// ListResources returns the advertised resources.
+func (c *Client) ListResources(ctx context.Context) ([]Resource, error) {
+	result, err := c.do(ctx, "resources/list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+
+	var payload struct {
+		Resources []Resource `json:"resources"`
+	}
+	if err := json.Unmarshal(result, &payload); err != nil {
+		return nil, fmt.Errorf("mcpclient: decode resources/list result: %w", err)
+	}
+
+	return payload.Resources, nil
+}
+
+// ReadResource reads one resource URI and returns the raw result.
+func (c *Client) ReadResource(ctx context.Context, uri string) (json.RawMessage, error) {
+	return c.do(ctx, "resources/read", map[string]any{"uri": uri})
 }
 
 // CallTool invokes one tool and returns its text content.
@@ -253,6 +289,13 @@ func (c *Client) do(ctx context.Context, method string, params any) (json.RawMes
 	if c.opts.Revision == Revision2025 && c.session != "" {
 		req.Header.Set(mock.HeaderSessionID, c.session)
 	}
+	if c.opts.Signer != nil {
+		// The signer runs after the headers and body are frozen, so it signs what will be
+		// sent rather than what the client intended to send.
+		if err := c.opts.Signer(req, body); err != nil {
+			return nil, fmt.Errorf("mcpclient: sign %s request: %w", method, err)
+		}
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -313,6 +356,14 @@ func routingName(method string, params any) string {
 		if call, ok := params.(map[string]any); ok {
 			if tool, ok := call["name"].(string); ok {
 				return tool
+			}
+		}
+
+		return ""
+	case "resources/read":
+		if call, ok := params.(map[string]any); ok {
+			if uri, ok := call["uri"].(string); ok {
+				return uri
 			}
 		}
 

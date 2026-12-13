@@ -1291,6 +1291,50 @@ export interface McpTasksExtensionSupport {
 export type McpTransport = "streamable_http";
 
 /**
+ * Transport-level MCP rejection. The body is the same RFC 9457 `Problem` shape REST uses,
+ * but `code` carries the stable MCP rejection code for a routing/version/Origin failure;
+ * for authentication, body-size, media-type and not-found failures it carries the same
+ * `ErrorCode` REST would return. The `x-fleetops-problem-code-map` extension records the
+ * REST-visible class for every code this endpoint can emit, so a REST-only client can
+ * translate without parsing prose or English.
+ */
+export interface McpTransportProblem {
+  /**
+   * Stable problem type URI, `"/problems/<code>"`.
+   */
+  type: string;
+  /**
+   * Short stable English summary of the rejection class.
+   */
+  title: string;
+  /**
+   * HTTP status of the rejection.
+   */
+  status: number;
+  /**
+   * Safe English operator message; never contains a credential.
+   */
+  detail?: string | undefined;
+  /**
+   * Request path that produced the rejection.
+   */
+  instance?: string | undefined;
+  /**
+   * Stable transport code. A routing, version or Origin rejection uses
+   * `McpRequestRejectionCode`; an authentication or body failure uses `ErrorCode`.
+   */
+  code: string;
+  request_id: RequestId;
+  retryable?: boolean | undefined;
+  retry_after_seconds?: number | undefined;
+  invalid_params?: InvalidParam[] | undefined;
+  /**
+   * Stable machine-readable recovery hint, never a localized sentence.
+   */
+  recovery?: string | undefined;
+}
+
+/**
  * Batched metric upload. The batch ID is stable; a replayed batch is acknowledged
  * idempotently and never double-counts. The Agent deletes local data only after the
  * durable acknowledgement.
@@ -2894,6 +2938,7 @@ export type ApiOperationId =
   | "beginNativeLogin"
   | "beginOidcAuthorization"
   | "beginTotpEnrollment"
+  | "callMcpTransport"
   | "cancelTask"
   | "changeAuthPassword"
   | "claimAgentTask"
@@ -2981,6 +3026,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "beginNativeLogin", method: "POST", path: "/api/v1/auth/login", tag: "auth", deprecated: false },
   { operationId: "beginOidcAuthorization", method: "POST", path: "/api/v1/auth/oidc/providers/{providerId}/authorize", tag: "auth", deprecated: false },
   { operationId: "beginTotpEnrollment", method: "POST", path: "/api/v1/auth/mfa/totp/enroll", tag: "auth", deprecated: false },
+  { operationId: "callMcpTransport", method: "POST", path: "/mcp", tag: "mcp", deprecated: false },
   { operationId: "cancelTask", method: "POST", path: "/api/v1/tasks/{taskId}/cancel", tag: "operations", deprecated: false },
   { operationId: "changeAuthPassword", method: "POST", path: "/api/v1/auth/credential", tag: "auth", deprecated: false },
   { operationId: "claimAgentTask", method: "POST", path: "/api/v1/agent/tasks/claim", tag: "operations", deprecated: false },

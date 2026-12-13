@@ -39,6 +39,7 @@ func Catalogue() []string {
 		"mcp/compatibility-session-handshake",
 		"mcp/cross-revision-conformance",
 		"mcp/legacy-transport-is-refused",
+		"mcp/product-transport",
 		"mcp/recheck-on-call",
 		"mock/oidc-issuer-and-code-binding",
 		"redaction/artifacts-contain-no-registered-secret",

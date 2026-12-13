@@ -107,9 +107,8 @@ func TestDiscoveryPublishesNoSession(t *testing.T) {
 	if _, present := capabilities["resources"]; !present {
 		t.Error("capabilities does not advertise resources")
 	}
-	// The contract pins this to `true` (`const: true` in mcp.yaml). The `subscriptions/listen`
-	// method is still #36's, and that gap is documented rather than contradicted here: an
-	// implementation PR may not overturn a frozen contract on its own.
+	// The contract pins this to `true` (`const: true` in mcp.yaml). The #34 transport serves
+	// the listen channel; #36 owns the notification content producers.
 	if result["subscription_leases_supported"] != true {
 		t.Errorf("subscription_leases_supported = %v, want true as the contract pins it", result["subscription_leases_supported"])
 	}
@@ -266,9 +265,9 @@ func TestMissingRoutingMethodIsRejected(t *testing.T) {
 	})
 
 	t.Run("unimplemented method", func(t *testing.T) {
-		// `subscriptions/listen` belongs to #36. It must be refused rather than answered
-		// with an empty stream, which is what a client would otherwise believe.
-		call := request(actor, "subscriptions/listen", "", nil)
+		// The Tasks extension belongs to #36. It must be refused rather than answered with
+		// an empty result, which is what a client would otherwise believe.
+		call := request(actor, "tasks/get", "", nil)
 		reply := server.Handle(context.Background(), call)
 		if reply.Status != 404 {
 			t.Fatalf("status = %d, want 404", reply.Status)

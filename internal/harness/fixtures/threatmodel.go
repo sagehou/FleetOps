@@ -144,14 +144,14 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "MCP",
 			Summary: "Every call is authorized again server-side; list filtering is not authorization.",
 			Issue:   "#34",
-			Cases:   []string{"mcp/recheck-on-call"},
+			Cases:   []string{"mcp/product-transport", "mcp/recheck-on-call"},
 		},
 		{
 			ID:      "mcp.2",
 			Section: "MCP",
 			Summary: "Primary revision 2026-07-28 with 2025-11-25 compatibility; HTTP+SSE is refused.",
 			Issue:   "#34",
-			Cases:   []string{"mcp/cross-revision-conformance"},
+			Cases:   []string{"mcp/cross-revision-conformance", "mcp/product-transport"},
 		},
 	}
 }
