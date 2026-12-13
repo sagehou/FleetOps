@@ -460,7 +460,7 @@ func TestKeyRotationOverlapAcceptsOldKeyThenRejectsAfterWindow(t *testing.T) {
 	// A second, distinct authorization proves the old key is rejected once the window closes,
 	// even though the authorization itself is still inside its own validity window.
 	laterAuthorization, laterSignature, laterExpected := signedOperation(t, oldKey, completed.Agent,
-		"resource-2", "systemd.restart", "plan-hash", inside)
+		"resource-2", "systemd.stop", "plan-hash", inside)
 	f.clock.Advance(time.Minute + time.Second)
 	if _, err := f.agents.VerifySignedAuthorization(f.ctx, agents.SignedAuthorizationRequest{
 		Authorization: laterAuthorization, Signature: laterSignature, Expected: laterExpected,
