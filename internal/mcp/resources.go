@@ -41,6 +41,8 @@ const (
 	resourceSubResources     = "resources"
 	resourceSubRelationships = "relationships"
 	resourceSubDrift         = "drift"
+	resourceSubUnits         = "units"
+	resourceSubContainers    = "containers"
 
 	resourceMimeJSON = "application/json"
 )
@@ -82,7 +84,8 @@ type resourceRef struct {
 	NodeID domain.NodeID
 	// Sub is one of the node-scoped sub-resource segments, empty for a node itself.
 	Sub string
-	// ID is the task, policy or plan identity for the non-node authorities.
+	// ID is the task, policy or plan identity for the non-node authorities, or the stable
+	// Resource identity for a unit/container sub-resource.
 	ID string
 }
 
@@ -110,6 +113,9 @@ func (r resourceRef) canonicalURI() string {
 		}
 		if r.Sub == "" {
 			return base
+		}
+		if r.ID != "" {
+			return base + "/" + r.Sub + "/" + url.PathEscape(r.ID)
 		}
 		return base + "/" + r.Sub
 	}
@@ -196,6 +202,14 @@ func parseResourceURI(raw string) (resourceRef, error) {
 			}
 			ref.NodeID = segments[0]
 			ref.Sub = segments[1]
+			return ref, nil
+		case 3:
+			if segments[1] != resourceSubUnits && segments[1] != resourceSubContainers {
+				return resourceRef{}, fmt.Errorf("resource URI does not address a declared node resource kind")
+			}
+			ref.NodeID = segments[0]
+			ref.Sub = segments[1]
+			ref.ID = segments[2]
 			return ref, nil
 		default:
 			return resourceRef{}, fmt.Errorf("resource URI addresses the collection, one node or one node sub-resource")
@@ -323,6 +337,30 @@ func resourceTemplates() []resourceTemplate {
 				URITemplate: collectionURI() + "/{nodeId}/" + resourceSubResources,
 				Name:        "node_resources",
 				Description: "Collected systemd units, containers and Compose resources of one node.",
+				MimeType:    resourceMimeJSON,
+			},
+			Action: ActionListResources,
+			Available: func(s *Server, actor app.Actor) bool {
+				return s.services.Telemetry != nil && !actor.Principal.IsAgent()
+			},
+		},
+		{
+			Template: resourceTemplateWire{
+				URITemplate: collectionURI() + "/{nodeId}/" + resourceSubUnits + "/{unit}",
+				Name:        "node_unit",
+				Description: "One systemd unit addressed by its stable Resource identity.",
+				MimeType:    resourceMimeJSON,
+			},
+			Action: ActionListResources,
+			Available: func(s *Server, actor app.Actor) bool {
+				return s.services.Telemetry != nil && !actor.Principal.IsAgent()
+			},
+		},
+		{
+			Template: resourceTemplateWire{
+				URITemplate: collectionURI() + "/{nodeId}/" + resourceSubContainers + "/{container}",
+				Name:        "node_container",
+				Description: "One container addressed by its stable Resource identity.",
 				MimeType:    resourceMimeJSON,
 			},
 			Action: ActionListResources,
@@ -479,6 +517,10 @@ func (s *Server) readResource(ctx context.Context, actor app.Actor, uri string, 
 		return s.readNodeRelationships(ctx, actor, ref, mode)
 	case ref.Kind == resourceKindNodes && ref.Sub == resourceSubDrift:
 		return s.readNodeDrift(ctx, actor, ref, mode)
+	case ref.Kind == resourceKindNodes && ref.Sub == resourceSubUnits:
+		return s.readNodeResource(ctx, actor, ref, mode, contract.ResourceKindSystemdUnit)
+	case ref.Kind == resourceKindNodes && ref.Sub == resourceSubContainers:
+		return s.readNodeResource(ctx, actor, ref, mode, contract.ResourceKindContainer)
 	case ref.Kind == resourceKindTask:
 		return s.readTaskResource(ctx, actor, ref, mode)
 	case ref.Kind == resourceKindPolicy:
@@ -595,6 +637,38 @@ func (s *Server) readNodeInventory(ctx context.Context, actor app.Actor, ref res
 			return nil, internalFailure()
 		}
 		return body, nil
+	})
+}
+
+// readNodeResource serves `fleetops://nodes/{nodeId}/units/{unit}` and the container form.
+//
+// The path segment is the stable Resource identity from Issue #40, never the display name:
+// renaming a unit or rebuilding a container keeps or retires the identity without redirecting
+// an old URI. The telemetry service applies the caller's node scope; this method then selects
+// the one stable ID from that authorized page.
+func (s *Server) readNodeResource(ctx context.Context, actor app.Actor, ref resourceRef, mode freshnessMode,
+	kind domain.ResourceKind) (any, *protocolFailure) {
+	if s.services.Telemetry == nil {
+		return nil, unknownResource(ref.canonicalURI(), "resource is not available in this deployment")
+	}
+	return s.cachedNodeRead(ctx, actor, ref, mode, ActionListResources, func(ctx context.Context) ([]byte, *protocolFailure) {
+		result, err := s.services.Telemetry.ListResources(ctx, actor,
+			app.ResourceFilter{NodeID: ptr(ref.NodeID), Kinds: []domain.ResourceKind{kind}},
+			newPageRequest(maxPageLimit, ""))
+		if err != nil {
+			return nil, unknownResource(ref.canonicalURI(), "resource is not available to this caller")
+		}
+		for _, resource := range result.Items {
+			if resource.ID != ref.ID {
+				continue
+			}
+			body, err := json.Marshal(resourceViewFor(resource))
+			if err != nil {
+				return nil, internalFailure()
+			}
+			return body, nil
+		}
+		return nil, unknownResource(ref.canonicalURI(), "resource is not available to this caller")
 	})
 }
 

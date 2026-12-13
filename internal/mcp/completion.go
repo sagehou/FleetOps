@@ -190,6 +190,17 @@ func (s *Server) completeResourceArgument(ctx context.Context, actor app.Actor, 
 		}
 		return s.completeResourceNames(ctx, actor, nodeID, nil, limit)
 	}
+	if argument == "unit" || argument == "unitId" || argument == "container" || argument == "containerId" {
+		nodeID := completionNodeID(request.Context.Arguments)
+		if nodeID == "" {
+			return nil, false
+		}
+		kind := contract.ResourceKindSystemdUnit
+		if argument == "container" || argument == "containerId" {
+			kind = contract.ResourceKindContainer
+		}
+		return s.completeResourceIDs(ctx, actor, nodeID, kind, limit)
+	}
 	if argument == "resource_key" || argument == "resourceKey" {
 		nodeID := completionNodeID(request.Context.Arguments)
 		if nodeID == "" || s.services.Drift == nil {
@@ -297,6 +308,24 @@ func (s *Server) completePolicyIDs(ctx context.Context, actor app.Actor, _ strin
 		return values, true
 	}
 	return values, result.Page.HasMore
+}
+
+// completeResourceIDs returns the stable Resource identities of one kind on one node.
+func (s *Server) completeResourceIDs(ctx context.Context, actor app.Actor, nodeID domain.NodeID,
+	kind domain.ResourceKind, limit int) ([]string, bool) {
+	if s.services.Telemetry == nil {
+		return nil, false
+	}
+	result, err := s.services.Telemetry.ListResources(ctx, actor,
+		app.ResourceFilter{NodeID: &nodeID, Kinds: []domain.ResourceKind{kind}}, newPageRequest(limit+1, ""))
+	if err != nil {
+		return nil, false
+	}
+	values := make([]string, 0, len(result.Items))
+	for _, resource := range result.Items {
+		values = append(values, resource.ID)
+	}
+	return values, result.Page.HasMore || len(result.Items) > limit
 }
 
 // completeResourceNames returns collected resource display names for one node.

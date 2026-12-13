@@ -114,6 +114,12 @@ required member, an undeclared member, a wrong type or a value outside an enum i
 rather than ignored: a caller that misspells a filter must not receive the unfiltered fleet
 believing it was narrowed.
 
+Each tool descriptor declares whether it mutates system state (`Mutating`). The routing layer
+charges a `tools/call` against the write budget exactly when that declaration is true. An
+unknown tool, an undeclared descriptor or a name that cannot be decoded is charged as a write;
+the catalogue conformance test fails an undeclared entry, so a new tool cannot silently
+inherit the read budget.
+
 ### Result envelope
 
 A successful call returns a text block plus `structuredContent`. A failure inside an
@@ -141,6 +147,8 @@ rather than checking "if present".
 | `fleetops://nodes` | One bounded page of the node collection visible to the caller. |
 | `fleetops://nodes/{nodeId}` | One node as JSON. |
 | `fleetops://nodes/{nodeId}/resources` | Collected systemd units, containers and Compose resources of one node. |
+| `fleetops://nodes/{nodeId}/units/{unit}` | One systemd unit, addressed by its stable Resource identity. |
+| `fleetops://nodes/{nodeId}/containers/{container}` | One container, addressed by its stable Resource identity. |
 | `fleetops://nodes/{nodeId}/relationships` | Resource Graph edges that touch the node; both endpoints are scope-filtered. |
 | `fleetops://nodes/{nodeId}/drift` | Active and cleared configuration-drift records of the node, without the raw diff payload. |
 | `fleetops://tasks/{taskId}` | One durable task and its progress. |
@@ -151,7 +159,9 @@ Only the node collection is advertised as a concrete resource; the other objects
 through templates, so `resources/list` does not enumerate the fleet a second time. A template
 is advertised only when the caller holds its action and the deployment wired its service. A
 node-scoped template names the node in the path, so the read re-authorizes that node before
-the service read.
+the service read. Unit and container segments are stable Resource identities from Issue #40,
+not display names: a rename keeps the URI, and a rebuilt container is a new identity rather
+than a redirect.
 
 Both URIs that `resources/list` advertises are readable. The collection is a real resource,
 not a label: it returns the same permission-filtered, size-bounded page the list tool returns,
@@ -317,7 +327,9 @@ runs the same packages as part of the whole module.
 | Test file | Covers |
 | --- | --- |
 | `protocol_test.go` | Statelessness, revision refusal, header/body agreement, Base64 name sentinel, malformed bodies, result envelope, resource URI parsing, catalogue/handler agreement. |
-| `surface_test.go` | Tool schema enforcement, authorization-negative audit, every resource template, cache modes and coalescing, deterministic escaped prompts, bounded scope-filtered completion, quota classes and post-write invalidation. |
+| `surface_test.go` | Tool schema enforcement, authorization-negative audit, every resource template including stable unit/container identities, cache modes and coalescing, deterministic escaped prompts, bounded scope-filtered completion, quota classes for every published tool and post-write invalidation. |
+| `freshness_internal_test.go` | Grants fingerprint changes under a permission reduction, the narrow read misses the wide cache and the filtered node set shrinks. |
+| `rateclass_internal_test.go` | Every published tool declares `Mutating`, the declaration agrees with `readOnlyHint`, and `rateClassFor` derives the shipped read/write class from it. |
 | `surface_fixtures_test.go` | Fakes for inventory, graph, drift, policy, log, plan and task reads, plus the delayed node reader used by the coalescing test. |
 | `authorization_test.go` | The role × tool × node matrix, agent ceiling, permission reduction applying on the next request, fail-closed authorizer. |
 | `boundary_test.go` | No transport or persistence import, no session identifier in executable code, documented method set. |

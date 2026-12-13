@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -162,8 +163,8 @@ func TestResourcesResolveAuthorizedTemplates(t *testing.T) {
 
 	templates := resultOf(t, server.Handle(context.Background(), request(actor, "resources/templates/list", "", nil)))
 	items := templates["resourceTemplates"].([]any)
-	if len(items) != 7 {
-		t.Fatalf("template count = %d, want 7 with every service wired", len(items))
+	if len(items) != 9 {
+		t.Fatalf("template count = %d, want 9 with every service wired", len(items))
 	}
 
 	deniedServer := newSurfaceServer(t, &fakeAuthorizer{allowed: map[mcp.Action][]string{
@@ -425,8 +426,92 @@ func TestCompletionIsBoundedAndScopeFiltered(t *testing.T) {
 	}
 }
 
-// TestRateClassesCoverTheWholeSurface proves every new entry point is charged, and that a
-// write cannot hide in the read budget.
+// TestUnitAndContainerResourcesUseStableIdentity proves the unit/container templates address
+// the stable Resource identity from #40, not a display name, and that scope filtering still
+// applies. A rename keeps the URI and the identity; an out-of-scope node and an unknown ID are
+// the same refusal.
+func TestUnitAndContainerResourcesUseStableIdentity(t *testing.T) {
+	t.Parallel()
+
+	nodeID := "n1"
+	telemetry := &fakeTelemetry{resources: []domain.Resource{
+		{ID: "unit-stable-1", Kind: contract.ResourceKindSystemdUnit, NodeID: &nodeID, DisplayName: "nginx.service"},
+		{ID: "container-stable-1", Kind: contract.ResourceKindContainer, NodeID: &nodeID, DisplayName: "web-1"},
+	}}
+	services := surfaceServices(newFakeNodeService(t, testNode(t, "n1", "node one")), telemetry,
+		&fakeResourceGraph{}, &fakeDrift{}, &fakePolicies{}, &fakeLogs{}, &fakePlans{}, &fakeSurfaceTasks{})
+	authorizer := &fakeAuthorizer{allowed: map[mcp.Action][]string{
+		mcp.ActionReadNode:      {"n1"},
+		mcp.ActionListResources: {"n1"},
+	}}
+	server := newSurfaceServer(t, authorizer, services)
+	actor := actorFor(contract.PrincipalKindUser, "user-unit")
+
+	read := func(uri string, mode string) map[string]any {
+		params := map[string]any{"uri": uri}
+		if mode != "" {
+			params["_meta"] = map[string]any{"fleetops/freshness": mode}
+		}
+		result := resultOf(t, server.Handle(context.Background(), request(actor, "resources/read", uri, params)))
+		contents := result["contents"].([]any)
+		if len(contents) != 1 {
+			t.Fatalf("%s: contents = %v, want one block", uri, result["contents"])
+		}
+		block := contents[0].(map[string]any)
+		if block["uri"] != uri {
+			t.Errorf("%s: echoed uri %v", uri, block["uri"])
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(block["text"].(string)), &payload); err != nil {
+			t.Fatalf("%s: resource text is not JSON: %v", uri, err)
+		}
+		return payload
+	}
+
+	unitURI := "fleetops://nodes/n1/units/unit-stable-1"
+	payload := read(unitURI, "")
+	if payload["id"] != "unit-stable-1" || payload["display_name"] != "nginx.service" {
+		t.Fatalf("unit payload = %v, want the stable ID and display name", payload)
+	}
+	containerURI := "fleetops://nodes/n1/containers/container-stable-1"
+	if payload := read(containerURI, ""); payload["id"] != "container-stable-1" {
+		t.Fatalf("container payload = %v, want the stable container ID", payload)
+	}
+
+	// A display-name change is metadata. The old URI still addresses the same identity.
+	telemetry.resources[0].DisplayName = "nginx-renamed.service"
+	if payload := read(unitURI, "prefer_live"); payload["id"] != "unit-stable-1" {
+		t.Errorf("renamed unit payload = %v, want the same stable ID", payload)
+	}
+
+	for _, uri := range []string{
+		"fleetops://nodes/n1/units/missing-unit",
+		"fleetops://nodes/n2/units/unit-stable-1",
+	} {
+		reply := server.Handle(context.Background(), request(actor, "resources/read", uri, map[string]any{"uri": uri}))
+		if reply.Status == 200 {
+			t.Errorf("%s was readable although it is not in scope or does not exist", uri)
+		}
+	}
+
+	templates := resultOf(t, server.Handle(context.Background(), request(actor, "resources/templates/list", "", nil)))
+	templateText := fmt.Sprint(templates["resourceTemplates"])
+	if !strings.Contains(templateText, "{nodeId}/units/{unit}") || !strings.Contains(templateText, "{nodeId}/containers/{container}") {
+		t.Errorf("templates = %s, want the unit and container templates", templateText)
+	}
+
+	values, _ := completionValuesOf(t, resultOf(t, server.Handle(context.Background(),
+		completeCall(actor, "ref/resource", "", "fleetops://nodes/{nodeId}/units/{unit}", "unit",
+			map[string]string{"node_id": "n1"}, 20))))
+	if !containsValue(values, "unit-stable-1") {
+		t.Errorf("unit completion = %v, want the stable unit ID", values)
+	}
+}
+
+// TestRateClassesCoverTheWholeSurface proves every published tool entry point is charged, and
+// that the write tools spend the write budget. The class is derived from the tool's Mutating
+// declaration by the runtime; the in-package rate-class test asserts that declaration exists
+// for every entry, so a new tool cannot silently inherit the read budget.
 func TestRateClassesCoverTheWholeSurface(t *testing.T) {
 	t.Parallel()
 
@@ -435,8 +520,13 @@ func TestRateClassesCoverTheWholeSurface(t *testing.T) {
 	nodeID := "n1"
 	logs := &fakeLogs{result: domain.LogResult{NodeID: nodeID, Source: contract.LogSourceKindJournal, Target: "nginx.service"}}
 	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, contract.TaskStatusRunning)}}
+	operations := &fakeOperationService{
+		plan: testSurfacePlan(t, "pl1"),
+		task: testSurfaceTask(t, contract.TaskStatusQueued),
+	}
 	services := surfaceServices(nodes, &fakeTelemetry{}, &fakeResourceGraph{}, &fakeDrift{},
-		&fakePolicies{}, logs, &fakePlans{}, tasks)
+		&fakePolicies{}, logs, &fakePlans{plans: []domain.Plan{testSurfacePlan(t, "pl1")}}, tasks)
+	services.Operations = operations
 	server, err := mcp.NewServer(mcp.Config{
 		Services:    services,
 		Authorizer:  &fakeAuthorizer{allowed: allSurfaceActions()},
@@ -446,27 +536,31 @@ func TestRateClassesCoverTheWholeSurface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	actor := actorFor(contract.PrincipalKindAgent, "agent-rate")
+	actor := actorFor(contract.PrincipalKindUser, "user-rate")
 
-	server.Handle(context.Background(), callTool(actor, mcp.ToolListResources, nil))
-	server.Handle(context.Background(), callTool(actor, mcp.ToolQueryLogs, map[string]any{"node_id": "n1", "source": "journal", "target": "nginx.service"}))
-	server.Handle(context.Background(), callTool(actor, mcp.ToolGetPlan, map[string]any{"plan_id": "p1"}))
-	server.Handle(context.Background(), promptCall(actor, map[string]string{"node_id": "n1"}))
-	server.Handle(context.Background(), completeCall(actor, "ref/tool", mcp.ToolListNodes, "", "status", nil, 20))
-	server.Handle(context.Background(), callTool(actor, mcp.ToolCancelTask, map[string]any{"task_id": "task-1"}))
-	server.Handle(context.Background(), taskRequest(actor, "tasks/cancel", nil))
-
-	want := []mcp.RateClass{
-		mcp.RateClassRead, mcp.RateClassRead, mcp.RateClassRead, mcp.RateClassRead,
-		mcp.RateClassRead, mcp.RateClassWrite, mcp.RateClassWrite,
+	names := toolsOf(t, resultOf(t, server.Handle(context.Background(), request(actor, "tools/list", "", nil))))
+	if len(names) < 17 {
+		t.Fatalf("tools/list returned %d tools, want the full catalogue", len(names))
 	}
-	if len(limiter.classes) != len(want) {
-		t.Fatalf("rate classes = %v, want %v", limiter.classes, want)
-	}
-	for index := range want {
-		if limiter.classes[index] != want[index] {
-			t.Errorf("call %d spent %s, want %s", index, limiter.classes[index], want[index])
+	classes := map[string]mcp.RateClass{}
+	for _, name := range names {
+		before := len(limiter.classes)
+		server.Handle(context.Background(), callTool(actor, name, nil))
+		if len(limiter.classes) != before+1 {
+			t.Fatalf("tool %s did not spend exactly one quota unit", name)
 		}
+		classes[name] = limiter.classes[before]
+	}
+	for _, write := range []string{
+		mcp.ToolCancelTask,
+		mcp.ToolPlanAction, mcp.ToolRestartService, mcp.ToolRestartContainer, mcp.ToolExecuteApprovedAction,
+	} {
+		if classes[write] != mcp.RateClassWrite {
+			t.Errorf("%s spent %s, want write", write, classes[write])
+		}
+	}
+	if classes[mcp.ToolListNodes] != mcp.RateClassRead {
+		t.Errorf("%s spent %s, want read", mcp.ToolListNodes, classes[mcp.ToolListNodes])
 	}
 
 	before := len(limiter.classes)

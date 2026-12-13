@@ -48,21 +48,7 @@ type resourceListView struct {
 func resourceListViewFor(result app.ListResult[domain.Resource]) resourceListView {
 	items := make([]resourceView, 0, len(result.Items))
 	for _, resource := range result.Items {
-		observed := timeOrZero(resource.Provenance.ObservedAt)
-		items = append(items, resourceView{
-			ID:             resource.ID,
-			Kind:           resource.Kind,
-			NodeID:         resource.NodeID,
-			DisplayName:    resource.DisplayName,
-			Visibility:     resource.Visibility,
-			DiscoveryState: resource.DiscoveryState,
-			Provenance: provenanceView{
-				Untrusted:  true,
-				Source:     string(resource.Provenance.Source),
-				ObservedAt: observed,
-				Confidence: resource.Provenance.Confidence,
-			},
-		})
+		items = append(items, resourceViewFor(resource))
 	}
 	return resourceListView{
 		Items: items,
@@ -70,6 +56,24 @@ func resourceListViewFor(result app.ListResult[domain.Resource]) resourceListVie
 		Provenance: provenanceView{
 			Untrusted: true,
 			Source:    "agent_discovery",
+		},
+	}
+}
+
+// resourceViewFor projects one collected resource.
+func resourceViewFor(resource domain.Resource) resourceView {
+	return resourceView{
+		ID:             resource.ID,
+		Kind:           resource.Kind,
+		NodeID:         resource.NodeID,
+		DisplayName:    resource.DisplayName,
+		Visibility:     resource.Visibility,
+		DiscoveryState: resource.DiscoveryState,
+		Provenance: provenanceView{
+			Untrusted:  true,
+			Source:     string(resource.Provenance.Source),
+			ObservedAt: timeOrZero(resource.Provenance.ObservedAt),
+			Confidence: resource.Provenance.Confidence,
 		},
 	}
 }

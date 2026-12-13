@@ -1142,6 +1142,9 @@ mcpsurface-verify: mcpsurface-test mcpsurface-coverage ## Run the MCP surface ga
 		TestPromptsAreDeterministicAndDoNotLeakContext \
 		TestCompletionIsBoundedAndScopeFiltered \
 		TestRateClassesCoverTheWholeSurface \
+		TestEveryPublishedToolDeclaresItsRateClass \
+		TestGrantsFingerprintChangesWithPermissions \
+		TestUnitAndContainerResourcesUseStableIdentity \
 		TestResourceCacheInvalidatedByWrite \
 		TestCompatibilityServesPromptsAndCompletion \
 		TestCompatibilityRefusesDeprecatedPromptCapabilities; do \

@@ -255,9 +255,11 @@ func RateClassFor(method generated.MCPMethod, rawName string) RateClass {
 
 // rateClassFor selects the quota class before the body is parsed.
 //
-// `tasks/cancel` and the fallback cancel tool spend write quota; every other method on this
-// surface is read. #37 owns the actual limits; this decision only ensures a write cannot hide
-// in the read budget once the policy exists.
+// The class is derived from the published tool declaration, not from a hardcoded tool name:
+// every descriptor must declare whether it mutates system state, and a tool that does spends
+// write quota. An unknown tool, an undeclared declaration or a name this layer cannot decode is
+// charged as a write, so a new mutation cannot hide in the read budget. #37 owns the actual
+// limits; this decision only classifies the request.
 func rateClassFor(method generated.MCPMethod, rawName string) RateClass {
 	if method == MethodTasksCancel {
 		return RateClassWrite
@@ -266,14 +268,18 @@ func rateClassFor(method generated.MCPMethod, rawName string) RateClass {
 		return RateClassRead
 	}
 	// The routing header may use the `=?base64?...?=` sentinel. Classify the decoded tool
-	// name, not the raw header, or an encoded cancel tool would spend the read budget.
-	// A name this layer cannot decode is charged as a write: the request is malformed, and
-	// charging it conservatively cannot let a mutation hide in the read quota.
+	// name, not the raw header, or an encoded write tool would spend the read budget.
 	name, err := decodeHeaderValue(rawName)
 	if err != nil || name == "" {
 		return RateClassWrite
 	}
-	if name == ToolCancelTask {
+	descriptor, ok := lookupTool(name)
+	if !ok || descriptor.Mutating == nil {
+		// Unknown and undeclared tools are charged conservatively. The catalogue conformance
+		// test fails an undeclared entry before it can reach production.
+		return RateClassWrite
+	}
+	if *descriptor.Mutating {
 		return RateClassWrite
 	}
 	return RateClassRead

@@ -36,6 +36,11 @@ type toolDescriptor struct {
 	// FleetOps is the advisory FleetOps metadata block. It describes risk, approval,
 	// destructiveness, dry-run support, retry and impact scope, and never grants anything.
 	FleetOps toolMetadata
+	// Mutating declares whether a tools/call changes system state and therefore spends write
+	// quota. A nil value is an undeclared tool: the runtime charges it as a write (the
+	// conservative direction) and the catalogue conformance test fails, so a new tool cannot
+	// silently hide in the read budget.
+	Mutating *bool
 }
 
 // toolMetadata is the FleetOps extension on a tool annotation.
@@ -90,6 +95,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: listNodesSchema(),
 			Annotations: readOnlyAnnotations("List nodes"),
 			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolGetNodeStatus,
@@ -100,6 +106,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: getNodeStatusSchema(),
 			Annotations: readOnlyAnnotations("Get node status"),
 			FleetOps:    readOnlyMetadata("node"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolGetNodeMetrics,
@@ -110,6 +117,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: getNodeMetricsSchema(),
 			Annotations: readOnlyAnnotations("Get node metrics"),
 			FleetOps:    readOnlyMetadata("node"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolListResources,
@@ -120,6 +128,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: listResourcesSchema(),
 			Annotations: readOnlyAnnotations("List collected resources"),
 			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolListRelationships,
@@ -130,6 +139,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: listRelationshipsSchema(),
 			Annotations: readOnlyAnnotations("List resource relationships"),
 			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolListPolicies,
@@ -140,6 +150,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: listPoliciesSchema(),
 			Annotations: readOnlyAnnotations("List collection policies"),
 			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolGetPolicy,
@@ -150,6 +161,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: getPolicySchema(),
 			Annotations: readOnlyAnnotations("Get collection policy"),
 			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolListDrifts,
@@ -160,6 +172,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: listDriftsSchema(),
 			Annotations: readOnlyAnnotations("List configuration drift"),
 			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolQueryLogs,
@@ -170,6 +183,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: queryLogsSchema(),
 			Annotations: readOnlyAnnotations("Query node logs"),
 			FleetOps:    readOnlyMetadata("node"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolListTasks,
@@ -180,6 +194,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: listTasksSchema(),
 			Annotations: readOnlyAnnotations("List durable tasks"),
 			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolGetTask,
@@ -191,6 +206,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: getTaskSchema(),
 			Annotations: readOnlyAnnotations("Get durable task"),
 			FleetOps:    readOnlyMetadata("task"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolGetPlan,
@@ -201,6 +217,7 @@ func catalogue() []toolDescriptor {
 			InputSchema: getPlanSchema(),
 			Annotations: readOnlyAnnotations("Get Dry Run plan"),
 			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolCancelTask,
@@ -225,6 +242,7 @@ func catalogue() []toolDescriptor {
 				ImpactScope:      "task",
 				RequiresApproval: false,
 			},
+			Mutating: ptr(true),
 		},
 	}
 	return append(readTools, operationCatalogue()...)

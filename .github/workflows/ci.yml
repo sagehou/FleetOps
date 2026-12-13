@@ -765,7 +765,7 @@ jobs:
             exit 1
           fi
           echo "mcpsurface: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 10
+          test "${count}" -ge 13
 
       - name: MCP surface coverage summary
         if: always()

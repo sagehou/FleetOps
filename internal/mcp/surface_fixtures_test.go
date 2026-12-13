@@ -268,6 +268,23 @@ func (f *fakeSurfaceTasks) CancelTask(_ context.Context, _ app.Actor, id domain.
 	return app.TaskCancellation{}, errors.New("task not found")
 }
 
+// fakeOperationService is the controlled-operation service the four write tools use.
+type fakeOperationService struct {
+	app.OperationService
+	plan domain.Plan
+	task domain.Task
+}
+
+// PlanAction returns the configured plan.
+func (f *fakeOperationService) PlanAction(context.Context, app.Actor, app.ActionPlanInput) (app.IdempotentResult[domain.Plan], error) {
+	return app.IdempotentResult[domain.Plan]{Value: f.plan}, nil
+}
+
+// ExecuteApprovedAction returns the configured task.
+func (f *fakeOperationService) ExecuteApprovedAction(context.Context, app.Actor, domain.PlanID, string, string) (app.IdempotentResult[domain.Task], error) {
+	return app.IdempotentResult[domain.Task]{Value: f.task}, nil
+}
+
 // testSurfaceTask builds a hydrated task.
 func testSurfaceTask(t *testing.T, status domain.TaskStatus) domain.Task {
 	t.Helper()
@@ -371,6 +388,10 @@ func allSurfaceActions() map[mcp.Action][]string {
 		mcp.ActionReadTask:          {"*"},
 		mcp.ActionOperateTask:       {"*"},
 		mcp.ActionReadPlan:          {"*"},
+		mcp.ActionPlanOperation:     {"*"},
+		mcp.ActionRestartService:    {"*"},
+		mcp.ActionRestartContainer:  {"*"},
+		mcp.ActionExecuteOperation:  {"*"},
 	}
 }
 

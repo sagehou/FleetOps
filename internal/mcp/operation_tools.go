@@ -48,6 +48,7 @@ func operationCatalogue() []toolDescriptor {
 				Retryable:       false,
 				ImpactScope:     "fleet",
 			},
+			Mutating: ptr(true),
 		},
 		{
 			Name:   ToolRestartService,
@@ -64,6 +65,7 @@ func operationCatalogue() []toolDescriptor {
 				Retryable:       false,
 				ImpactScope:     "node",
 			},
+			Mutating: ptr(true),
 		},
 		{
 			Name:   ToolRestartContainer,
@@ -80,6 +82,7 @@ func operationCatalogue() []toolDescriptor {
 				Retryable:       false,
 				ImpactScope:     "node",
 			},
+			Mutating: ptr(true),
 		},
 		{
 			Name:   ToolExecuteApprovedAction,
@@ -98,6 +101,7 @@ func operationCatalogue() []toolDescriptor {
 				Retryable:        false,
 				ImpactScope:      "node",
 			},
+			Mutating: ptr(true),
 		},
 	}
 }
