@@ -362,7 +362,11 @@ func TestGotifyOutageDoesNotBlockTelemetryIngestion(t *testing.T) {
 
 	actor := app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindAgent, ID: testAgentID},
-		Scopes:    []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
+		Capabilities: []domain.AgentCapabilityKind{
+			contract.AgentCapabilityKindEvents,
+		},
+		GrantsResolved: true,
+		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
 	}
 	submit := func(eventID, batchID string, eventType contract.EventType, severity contract.Severity) {
 		t.Helper()

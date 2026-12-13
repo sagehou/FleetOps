@@ -82,6 +82,13 @@ func (s *Service) AuthenticateAgentRequest(ctx context.Context, request *http.Re
 	if !s.acceptNonce(nonce, now) {
 		return app.Actor{}, ErrInvalidToken
 	}
+	effective, err := s.agentAuthorization(ctx, agent)
+	if err != nil {
+		if errors.Is(err, ErrInvalidToken) {
+			return app.Actor{}, ErrInvalidToken
+		}
+		return app.Actor{}, err
+	}
 	owning := agent.OwningUserID
 	return app.Actor{
 		Principal: domain.Principal{
@@ -89,13 +96,184 @@ func (s *Service) AuthenticateAgentRequest(ctx context.Context, request *http.Re
 			ID:          agent.ID,
 			DisplayName: agent.DisplayName,
 		},
-		OwningUserID: &owning,
-		Scopes: []domain.ResourceScope{{
-			Type: contract.ScopeTypeNode,
-			ID:   agent.NodeID,
-		}},
-		Transport: domain.TransportAgent,
+		OwningUserID:   &owning,
+		Permissions:    effective.permissions,
+		Capabilities:   effective.capabilities,
+		GrantsResolved: true,
+		Scopes:         effective.scopes,
+		Transport:      domain.TransportAgent,
 	}, nil
+}
+
+// agentAuthorization resolves the Agent's effective grants from current storage.
+//
+// The result is the Agent's own permission snapshot intersected with the owning account's
+// current permissions. Scopes are the Agent's explicit narrowing (or its node binding when none
+// exists), checked against the owner's expanded scope. Every part is re-read on each request, so
+// a revoked role, disabled owner or narrowed grant is effective immediately; an owner permission
+// increase cannot widen a snapshotted Agent.
+func (s *Service) agentAuthorization(ctx context.Context, agent domain.AgentIdentity) (agentGrant, error) {
+	owner, err := s.store.Users().GetUser(ctx, agent.OwningUserID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return agentGrant{}, ErrInvalidToken
+		}
+		return agentGrant{}, fmt.Errorf("read owning user: %w", err)
+	}
+	if owner.Status != persistence.UserStatusActive {
+		return agentGrant{}, ErrInvalidToken
+	}
+	authorization, err := s.store.Auth().GetAuthorization(ctx, agent.OwningUserID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return agentGrant{}, ErrInvalidToken
+		}
+		return agentGrant{}, fmt.Errorf("read owning user authorization: %w", err)
+	}
+	customRoles, err := s.store.RBAC().ListUserCustomRoles(ctx, agent.OwningUserID)
+	if err != nil {
+		return agentGrant{}, fmt.Errorf("read owning user custom roles: %w", err)
+	}
+	ownerPermissions := domain.PermissionsForRole(authorization.Role)
+	for _, role := range customRoles {
+		ownerPermissions = append(ownerPermissions, role.Permissions...)
+	}
+	grants, err := s.store.RBAC().ListAgentPermissionGrants(ctx, agent.ID)
+	if err != nil {
+		return agentGrant{}, fmt.Errorf("read Agent permission grants: %w", err)
+	}
+	hasSnapshot, err := s.store.RBAC().AgentPermissionSnapshotExists(ctx, agent.ID)
+	if err != nil {
+		return agentGrant{}, fmt.Errorf("read Agent grant snapshot state: %w", err)
+	}
+	capabilities := make([]domain.AgentCapabilityKind, 0, len(agent.Capabilities))
+	for _, capability := range agent.Capabilities {
+		capabilities = append(capabilities, capability.Kind)
+	}
+	scopes, err := s.store.RBAC().ListAgentScopeGrants(ctx, agent.ID)
+	if err != nil {
+		return agentGrant{}, fmt.Errorf("read Agent scope grants: %w", err)
+	}
+	if len(scopes) == 0 {
+		scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}
+	}
+	ownerScopes, err := s.expandOwnerScopes(ctx, authorization.Scopes)
+	if err != nil {
+		return agentGrant{}, err
+	}
+	allowed, err := s.scopesWithin(ctx, ownerScopes, scopes)
+	if err != nil {
+		return agentGrant{}, err
+	}
+	if !allowed {
+		// The Agent snapshot is wider than the owner's current scope. Fail closed rather
+		// than silently narrowing to a different resource; the next grant operation must
+		// make the reduction explicit.
+		scopes = nil
+	} else {
+		scopes = append([]domain.ResourceScope(nil), scopes...)
+	}
+	permissions := domain.IntersectPermissions(grants, ownerPermissions)
+	if !hasSnapshot {
+		// An identity enrolled before the snapshot table existed has no explicit grant
+		// state. Derive the capability set once per request for compatibility; every new
+		// enrollment and every SetGrants call writes the state row, so a later owner
+		// permission increase cannot widen a snapshotted Agent.
+		permissions = domain.AgentEffectivePermissions(ownerPermissions, grants, capabilities)
+	}
+	return agentGrant{
+		permissions:  permissions,
+		capabilities: capabilities,
+		scopes:       scopes,
+	}, nil
+}
+
+// agentGrant is one resolved Agent authorization input.
+type agentGrant struct {
+	permissions  []domain.Permission
+	capabilities []domain.AgentCapabilityKind
+	scopes       []domain.ResourceScope
+}
+
+// scopesWithin reports whether every requested scope is covered by the ceiling.
+//
+// A node scope is checked against the node's direct group, because a parent-group ceiling covers
+// a node inside a descendant group even though the two scope values are not equal. Group and
+// resource scopes require an exact match (node-group ceilings are already expanded).
+func (s *Service) scopesWithin(ctx context.Context, ceiling, scopes []domain.ResourceScope) (bool, error) {
+	if len(scopes) == 0 {
+		return true, nil
+	}
+	if domain.HasInstanceScope(ceiling) {
+		return true, nil
+	}
+	for _, scope := range scopes {
+		switch scope.Type {
+		case contract.ScopeTypeInstance:
+			return false, nil
+		case contract.ScopeTypeNode:
+			node, err := s.store.Nodes().GetNode(ctx, scope.ID)
+			if err != nil {
+				if errors.Is(err, persistence.ErrNotFound) {
+					return false, nil
+				}
+				return false, fmt.Errorf("read Agent scope node: %w", err)
+			}
+			if !domain.ScopeCoversNode(ceiling, node.ID, node.NodeGroupID) {
+				return false, nil
+			}
+		case contract.ScopeTypeNodeGroup, contract.ScopeTypeResource:
+			matched := false
+			for _, allowed := range ceiling {
+				if allowed.Type == scope.Type && allowed.ID == scope.ID {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false, nil
+			}
+		default:
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// expandOwnerScopes applies the same nested node-group expansion as human authentication.
+func (s *Service) expandOwnerScopes(ctx context.Context, scopes []domain.ResourceScope) ([]domain.ResourceScope, error) {
+	if len(scopes) == 0 {
+		return []domain.ResourceScope{}, nil
+	}
+	if domain.HasInstanceScope(scopes) {
+		return []domain.ResourceScope{domain.InstanceScope()}, nil
+	}
+	seen := make(map[domain.ResourceScope]struct{}, len(scopes))
+	expanded := make([]domain.ResourceScope, 0, len(scopes))
+	add := func(scope domain.ResourceScope) {
+		if _, exists := seen[scope]; exists {
+			return
+		}
+		seen[scope] = struct{}{}
+		expanded = append(expanded, scope)
+	}
+	for _, scope := range scopes {
+		if scope.Type != contract.ScopeTypeNodeGroup {
+			add(scope)
+			continue
+		}
+		descendants, err := s.store.NodeGroups().ListDescendantGroupIDs(ctx, scope.ID)
+		if err != nil {
+			if errors.Is(err, persistence.ErrNotFound) {
+				continue
+			}
+			return nil, fmt.Errorf("expand owning user group scope: %w", err)
+		}
+		for _, groupID := range descendants {
+			add(domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: groupID})
+		}
+	}
+	return expanded, nil
 }
 
 // acceptNonce records one request nonce for the freshness window and reports whether it

@@ -28,6 +28,9 @@ func (s *Server) agentBody(w http.ResponseWriter, r *http.Request, requireBody b
 		problem(w, r, app.NewAuthError(app.AuthCodeUnauthenticated, "the Agent request signature is not valid"))
 		return app.Actor{}, nil, false
 	}
+	if capture, ok := r.Context().Value(requestAuditKey{}).(*requestAudit); ok {
+		capture.actor = &actor
+	}
 	return actor, raw, true
 }
 

@@ -24,7 +24,7 @@ type userReplay struct {
 
 // ListUsers returns accounts within the administrator's scope.
 func (s *Service) ListUsers(ctx context.Context, actx app.AuthContext, page app.PageRequest) (app.ListResult[domain.User], error) {
-	if err := app.RequirePermission(actx, domain.PermissionUsersManage); err != nil {
+	if err := app.RequirePermission(actx, domain.PermissionUsersRead); err != nil {
 		return app.ListResult[domain.User]{}, err
 	}
 	var users []domain.User
@@ -41,7 +41,11 @@ func (s *Service) ListUsers(ctx context.Context, actx app.AuthContext, page app.
 				}
 				return loadErr
 			}
-			if !domain.ScopeCovers(actx.User.Scopes, user.Scopes) {
+			covered, coverErr := scopeCoversTarget(ctx, repos, actx.Scopes(), user.Scopes)
+			if coverErr != nil {
+				return coverErr
+			}
+			if !covered {
 				continue
 			}
 			users = append(users, user)
@@ -88,7 +92,11 @@ func (s *Service) CreateUser(ctx context.Context, actx app.AuthContext, input ap
 			return app.CreatedUser{}, fieldError("scopes", err)
 		}
 	}
-	if !domain.ScopeCovers(actx.User.Scopes, scopes) {
+	covered, err := scopeCoversTarget(ctx, s.store.Repositories(), actx.Scopes(), scopes)
+	if err != nil {
+		return app.CreatedUser{}, mapStoreError(err)
+	}
+	if !covered {
 		return app.CreatedUser{}, app.NewAuthError(app.AuthCodePermissionDenied, "the scopes exceed the administrator's own scope")
 	}
 
@@ -210,6 +218,13 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 	if err != nil {
 		return domain.User{}, err
 	}
+	covered, err := scopeCoversTarget(ctx, s.store.Repositories(), actx.Scopes(), target.Scopes)
+	if err != nil {
+		return domain.User{}, mapStoreError(err)
+	}
+	if !covered {
+		return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "the account is outside the administrator's resource scope")
+	}
 	if target.Role == domain.RoleOwner && actx.User.Role != domain.RoleOwner {
 		return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "only an owner can change an owner account")
 	}
@@ -241,6 +256,7 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 	}
 
 	now := s.now()
+	var revokedSessions, revokedAgents, revokedEnrollments int
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		if patch.Status != nil {
 			status := persistence.UserStatusActive
@@ -251,7 +267,29 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 				return err
 			}
 			if status != persistence.UserStatusActive {
-				if _, err := repos.Auth().RevokeUserSessions(ctx, userID, "account_disabled", now); err != nil {
+				count, err := repos.Auth().RevokeUserSessions(ctx, userID, "account_disabled", now)
+				if err != nil {
+					return err
+				}
+				revokedSessions = count
+				// Account deactivation is an authorization reduction, not a pause. Agent
+				// identities are revoked immediately, and the custom-role bindings and resource
+				// scopes are removed so re-enabling the account cannot silently restore the old
+				// authority. An administrator must review and reauthorize explicitly.
+				count, err = repos.Agents().RevokeAgentsForOwner(ctx, userID, "owner_disabled", now)
+				if err != nil {
+					return err
+				}
+				revokedAgents = count
+				count, err = repos.Enrollments().RevokeIssuedByCreator(ctx, userID)
+				if err != nil {
+					return err
+				}
+				revokedEnrollments = count
+				if err := repos.RBAC().SetUserCustomRoles(ctx, userID, nil, actx.User.ID, now); err != nil {
+					return err
+				}
+				if err := repos.Auth().SetScopes(ctx, userID, nil); err != nil {
 					return err
 				}
 			}
@@ -267,6 +305,12 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 		}
 		if patch.Status != nil {
 			detail["status"] = string(*patch.Status)
+			if *patch.Status == domain.UserStatusDisabled {
+				detail["revoked_sessions"] = revokedSessions
+				detail["revoked_agents"] = revokedAgents
+				detail["revoked_enrollments"] = revokedEnrollments
+				detail["reauthorization_required"] = true
+			}
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionUserUpdated,
 			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent, detail)
@@ -296,6 +340,13 @@ func (s *Service) ResetUserCredentials(
 	target, err := s.userByID(ctx, userID)
 	if err != nil {
 		return app.ResetCredentialsResult{}, err
+	}
+	covered, err := scopeCoversTarget(ctx, s.store.Repositories(), actx.Scopes(), target.Scopes)
+	if err != nil {
+		return app.ResetCredentialsResult{}, mapStoreError(err)
+	}
+	if !covered {
+		return app.ResetCredentialsResult{}, app.NewAuthError(app.AuthCodePermissionDenied, "the account is outside the administrator's resource scope")
 	}
 	if target.Role == domain.RoleOwner {
 		return app.ResetCredentialsResult{}, app.NewAuthError(app.AuthCodePermissionDenied,
@@ -343,6 +394,49 @@ func (s *Service) ResetUserCredentials(
 		return app.ResetCredentialsResult{}, err
 	}
 	return app.ResetCredentialsResult{User: updated, RevokedSessions: revoked}, nil
+}
+
+// scopeCoversTarget reports whether the actor's resolved scopes cover every stored target
+// scope. A node target is checked against its direct group so a parent-group grant covers users
+// scoped to a node inside a descendant group.
+func scopeCoversTarget(ctx context.Context, repos persistence.Repositories, actor, target []domain.ResourceScope) (bool, error) {
+	if len(target) == 0 {
+		return true, nil
+	}
+	if domain.HasInstanceScope(actor) {
+		return true, nil
+	}
+	for _, want := range target {
+		switch want.Type {
+		case contract.ScopeTypeInstance:
+			return false, nil
+		case contract.ScopeTypeNode:
+			node, err := repos.Nodes().GetNode(ctx, want.ID)
+			if err != nil {
+				if errors.Is(err, persistence.ErrNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+			if !domain.ScopeCoversNode(actor, node.ID, node.NodeGroupID) {
+				return false, nil
+			}
+		case contract.ScopeTypeNodeGroup, contract.ScopeTypeResource:
+			matched := false
+			for _, allowed := range actor {
+				if allowed.Type == want.Type && allowed.ID == want.ID {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false, nil
+			}
+		default:
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (s *Service) userByID(ctx context.Context, userID string) (domain.User, error) {

@@ -216,7 +216,7 @@ func optionalString(value string) *string {
 func (s *Server) authorizedNodes(ctx context.Context, actor app.Actor, nodes []domain.Node) ([]domain.Node, error) {
 	visible := make([]domain.Node, 0, len(nodes))
 	for _, node := range nodes {
-		decision, err := s.authorizeNode(ctx, actor, node.ID, ActionReadNode)
+		decision, err := s.authorizeNode(ctx, actor, node.ID, node.NodeGroupID, ActionReadNode)
 		if err != nil {
 			return nil, err
 		}
@@ -227,9 +227,11 @@ func (s *Server) authorizedNodes(ctx context.Context, actor app.Actor, nodes []d
 	return visible, nil
 }
 
-// authorizeNode asks the Authorizer about one node.
-func (s *Server) authorizeNode(ctx context.Context, actor app.Actor, nodeID domain.NodeID, action Action) (Decision, error) {
-	target := Target{NodeID: ptr(nodeID), Action: action}
+// authorizeNode asks the Authorizer about one node. A list pass already has the node's direct
+// group; a directly addressed node has no group in the target, so the authorizer falls back to
+// the node-id scope and the application service still authorizes the node with its group.
+func (s *Server) authorizeNode(ctx context.Context, actor app.Actor, nodeID domain.NodeID, groupID *domain.NodeGroupID, action Action) (Decision, error) {
+	target := Target{NodeID: ptr(nodeID), NodeGroupID: groupID, Action: action}
 	decision, err := s.authorizer.Authorize(ctx, actor, target)
 	if err != nil {
 		// A decision that could not be made is a denial, and it is reported as an internal

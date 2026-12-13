@@ -103,6 +103,7 @@ internal/persistence/sqlitestore/migrations/
   bootstrap/     0008_bootstrap_enrollment.sql
   identity/      0009_identity_key_lifecycle.sql
   audit/         0010_audit_integrity.sql
+  rbac/          0011_rbac.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -126,7 +127,8 @@ internal/persistence/sqlitestore/migrations/
 | 0008 | #9 bootstrap enrollment, public key metadata, key history and node-create idempotency | shipped |
 | 0009 | #30 key rotation overlap deadline, idempotency records and durable signed-authorization nonces | shipped |
 | 0010 | #33 audit chain state, signed checkpoints, anchor receipts and retention segments | shipped |
-| 0011+ | next feature Issue | append in a new directory |
+| 0011 | #31 custom roles, account role bindings, Agent permission and scope snapshots | shipped |
+| 0012+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

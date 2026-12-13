@@ -11,6 +11,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `go` | module tidiness, `gofmt`, `go vet`, `golangci-lint`, unit tests with `-race`, coverage, host build and run | any formatting, lint, vet or test problem; `go.mod` not tidy |
 | `auth` | setup token single use and concurrent completion, mandatory MFA, session issuance and revocation, TOTP and recovery-code replay, CSRF/origin enforcement, authorization negatives, and OIDC state/nonce/PKCE/issuer/audience/signature/expiry negatives | a setup, MFA, session, replay/revocation, authorization-negative or OIDC-negative test fails |
 | `audit` | canonical audit hash chain, signed checkpoints with correct and wrong ML-DSA-65 keys, tamper/deletion/reorder/insertion detection, concurrent append serialization, external-anchor failure isolation, category retention over checkpointed segments, and pre-persistence redaction | a chain, checkpoint signature, anchor, retention or redaction test fails; or a named acceptance test did not run |
+| `rbac` | declared permission matrix and documentation, executable negative matrix, custom-role union/no-escalation, nested group scope expansion, scoped pagination, Agent permission ceiling and snapshot, immediate permission reduction, deactivation revocation, unresolved-grant fail-closed, Agent-route denial audit and MCP decision tests | a matrix, scope, ceiling, revocation, pagination, fail-closed or denial-audit test fails; a named acceptance test did not run |
 | `persistence` | SQLite migration from empty and from an older version, migration concurrency, restart, WAL checkpoint, online backup and isolated restore verification, corruption and disk-full injection, plus a repeat run of the concurrency-sensitive tests | a migration, concurrency, restart, backup/restore, corruption or disk-full test fails; the runner workspace is not a local filesystem; or a named acceptance test did not run |
 | `telemetry` | Heartbeat and inventory ingestion, metric batching, duplicate delivery, network-fault classification, the seven-day offline boundary, the 15m/30m liveness sweep and the collector, plus a repeated duplicate/fault run | a persistence, idempotency, retry, liveness or payload-limit test fails; a named acceptance test did not run |
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
@@ -41,6 +42,11 @@ the verifier recomputes each hash from the stored bytes, a wrong checkpoint key 
 and retention must leave a retained chain that still verifies against a signed checkpoint. All
 tests use temporary SQLite directories, a generated ML-DSA-65 checkpoint key and the no-op or
 file anchor, so no external timestamp authority or VPS is required. See [AUDIT.md](AUDIT.md).
+
+`rbac` is separate because authorization is a runtime security property: the documented matrix,
+nested scope expansion, the Agent ceiling, immediate reduction and denial audit cannot be proved by
+a compile-only check. Its tests use temporary SQLite directories and in-process actors; no real
+VPS, credential or privileged runner is involved. See [RBAC.md](RBAC.md).
 
 `telemetry` is separate for the same reason: duplicate delivery, a retry after a network fault and
 the liveness sweep are runtime properties that a compile-only check cannot prove. Its SQLite tests use

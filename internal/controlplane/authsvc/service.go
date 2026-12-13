@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -269,6 +270,16 @@ func (s *Service) loadUser(ctx context.Context, repos persistence.Repositories, 
 	if err != nil {
 		return domain.User{}, err
 	}
+	customRoles, err := repos.RBAC().ListUserCustomRoles(ctx, userID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	permissions := domain.PermissionsForRole(authorization.Role)
+	customRoleIDs := make([]domain.CustomRoleID, 0, len(customRoles))
+	for _, role := range customRoles {
+		customRoleIDs = append(customRoleIDs, role.ID)
+		permissions = append(permissions, role.Permissions...)
+	}
 	user := domain.User{
 		ID:          account.ID,
 		Username:    account.Username,
@@ -276,15 +287,14 @@ func (s *Service) loadUser(ctx context.Context, repos persistence.Repositories, 
 		Email:       account.Email,
 		Role:        authorization.Role,
 		Scopes:      authorization.Scopes,
+		Permissions: domain.UnionPermissions(permissions),
+		CustomRoles: customRoleIDs,
 		Status:      domain.UserStatusActive,
 		CreatedAt:   account.CreatedAt,
 		UpdatedAt:   account.UpdatedAt,
 	}
 	if account.Status != persistence.UserStatusActive {
 		user.Status = domain.UserStatusDisabled
-	}
-	if len(user.Scopes) == 0 {
-		user.Scopes = []domain.ResourceScope{domain.InstanceScope()}
 	}
 	if credential, credErr := repos.Auth().GetCredential(ctx, userID); credErr == nil {
 		user.LastLoginAt = credential.LastLoginAt
@@ -300,6 +310,53 @@ func (s *Service) loadUser(ctx context.Context, repos persistence.Repositories, 
 		return domain.User{}, fmt.Errorf("stored account is invalid: %w", err)
 	}
 	return user, nil
+}
+
+// resolveEffectiveScopes expands a stored scope list into the set authorization uses.
+//
+// A node-group grant covers the group and every descendant, so one parent-group entry becomes
+// the concrete group ids a node can carry. An instance grant collapses the set: a narrower
+// sibling scope adds nothing. A deleted group contributes nothing rather than failing the whole
+// login, because the account's other grants remain valid; a storage error still fails closed.
+func resolveEffectiveScopes(ctx context.Context, repos persistence.Repositories, scopes []domain.ResourceScope) ([]domain.ResourceScope, error) {
+	if len(scopes) == 0 {
+		return []domain.ResourceScope{}, nil
+	}
+	if domain.HasInstanceScope(scopes) {
+		return []domain.ResourceScope{domain.InstanceScope()}, nil
+	}
+	seen := make(map[domain.ResourceScope]struct{}, len(scopes))
+	resolved := make([]domain.ResourceScope, 0, len(scopes))
+	add := func(scope domain.ResourceScope) {
+		if _, exists := seen[scope]; exists {
+			return
+		}
+		seen[scope] = struct{}{}
+		resolved = append(resolved, scope)
+	}
+	for _, scope := range scopes {
+		if scope.Type != contract.ScopeTypeNodeGroup {
+			add(scope)
+			continue
+		}
+		descendants, err := repos.NodeGroups().ListDescendantGroupIDs(ctx, scope.ID)
+		if err != nil {
+			if errors.Is(err, persistence.ErrNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		for _, groupID := range descendants {
+			add(domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: groupID})
+		}
+	}
+	sort.Slice(resolved, func(i, j int) bool {
+		if resolved[i].Type != resolved[j].Type {
+			return resolved[i].Type < resolved[j].Type
+		}
+		return resolved[i].ID < resolved[j].ID
+	})
+	return resolved, nil
 }
 
 // issueSession inserts a new server-side session and returns it with its plaintext token and CSRF

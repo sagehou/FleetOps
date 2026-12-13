@@ -211,6 +211,45 @@ func (g *nodeGroupRepo) UpdateNodeGroup(ctx context.Context, group domain.NodeGr
 	})
 }
 
+// ListDescendantGroupIDs expands a group to itself and every descendant.
+//
+// The caller uses the result to replace one parent-group grant with the concrete group ids a
+// node can carry. A recursive CTE keeps the expansion inside SQLite, so a cycle in corrupted
+// data surfaces as the query's own limit rather than an unbounded Go loop.
+func (g *nodeGroupRepo) ListDescendantGroupIDs(ctx context.Context, id domain.NodeGroupID) ([]domain.NodeGroupID, error) {
+	if id == "" {
+		return nil, fmt.Errorf("%w: node group id is required", persistence.ErrInvalidRecord)
+	}
+	rows, err := g.r.read().QueryContext(ctx, `
+		WITH RECURSIVE descendants(id) AS (
+			SELECT id FROM node_groups WHERE id = ?
+			UNION
+			SELECT child.id
+			  FROM node_groups AS child
+			  JOIN descendants AS parent ON child.parent_group_id = parent.id
+		)
+		SELECT id FROM descendants ORDER BY id`, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var descendants []domain.NodeGroupID
+	for rows.Next() {
+		var groupID string
+		if err := rows.Scan(&groupID); err != nil {
+			return nil, mapError(err)
+		}
+		descendants = append(descendants, groupID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	if len(descendants) == 0 {
+		return nil, persistence.ErrNotFound
+	}
+	return descendants, nil
+}
+
 // CountMembers reports how many nodes reference the group.
 func (g *nodeGroupRepo) CountMembers(ctx context.Context, id domain.NodeGroupID) (int, error) {
 	var count int
@@ -454,6 +493,32 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 		query.WriteString(" AND (display_name LIKE ? ESCAPE '\\' OR hostname LIKE ? ESCAPE '\\')")
 		pattern := "%" + escapeLike(trimmed) + "%"
 		args = append(args, pattern, pattern)
+	}
+	if !filter.Unrestricted && (filter.Scoped || len(filter.AllowedNodeIDs) > 0 || len(filter.AllowedGroupIDs) > 0) {
+		switch {
+		case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0:
+			// A resolved caller with no node-visible scope gets no rows, not a 403 after a page
+			// has already been read from the table.
+			query.WriteString(" AND 0 = 1")
+		default:
+			query.WriteString(" AND (")
+			if len(filter.AllowedNodeIDs) > 0 {
+				query.WriteString("id IN (" + placeholders(len(filter.AllowedNodeIDs)) + ")")
+				for _, nodeID := range filter.AllowedNodeIDs {
+					args = append(args, nodeID)
+				}
+			}
+			if len(filter.AllowedGroupIDs) > 0 {
+				if len(filter.AllowedNodeIDs) > 0 {
+					query.WriteString(" OR ")
+				}
+				query.WriteString("node_group_id IN (" + placeholders(len(filter.AllowedGroupIDs)) + ")")
+				for _, groupID := range filter.AllowedGroupIDs {
+					args = append(args, groupID)
+				}
+			}
+			query.WriteString(")")
+		}
 	}
 	comparison, direction := orderDirection(page.Descending)
 	if cursorKey != "" {

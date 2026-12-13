@@ -225,6 +225,7 @@ The `policy` job in `.github/workflows/ci.yml` runs, with the race detector:
   same repository method or the policy service when it moves a node between groups.
 - The contract has no per-category cadence or inventory/log policy field. Adding one requires
   an approved contract change; this Issue deliberately does not edit the #3 schema.
-- Authorization is provisional until #8 (roles) and #31 (scope resolution) land. The current
-  rule is narrower than the future model, so it cannot widen a caller by accident.
+- Policy administration intentionally remains instance-scoped while the resolved node/group
+  scope model applies to node-scoped reads and operations. This is narrower than the general RBAC
+  model and cannot widen a caller by accident.
 - The audit sink is optional until #33; the revision history remains immutable and attributable.

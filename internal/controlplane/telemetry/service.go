@@ -212,6 +212,13 @@ func (s *Service) SubmitMetricBatch(ctx context.Context, actor app.Actor, batch 
 	if err != nil {
 		return domain.MetricBatchAck{}, err
 	}
+	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindMetrics)
+	if capErr != nil {
+		return domain.MetricBatchAck{}, fmt.Errorf("%w: %w", ErrForbidden, capErr)
+	}
+	if !allowed {
+		return domain.MetricBatchAck{}, ErrForbidden
+	}
 	if batch.NodeID != binding.NodeID {
 		return domain.MetricBatchAck{}, fmt.Errorf("%w: batch node %s is not the Agent's node",
 			ErrForbidden, batch.NodeID)
@@ -238,6 +245,13 @@ func (s *Service) SubmitEvents(ctx context.Context, actor app.Actor, report doma
 	binding, err := s.authorizeAgent(ctx, actor, report.AgentID)
 	if err != nil {
 		return domain.EventReportAck{}, err
+	}
+	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindEvents)
+	if capErr != nil {
+		return domain.EventReportAck{}, fmt.Errorf("%w: %w", ErrForbidden, capErr)
+	}
+	if !allowed {
+		return domain.EventReportAck{}, ErrForbidden
 	}
 	if report.NodeID != binding.NodeID {
 		return domain.EventReportAck{}, fmt.Errorf("%w: report node %s is not the Agent's node",
@@ -274,6 +288,13 @@ func (s *Service) SubmitInventory(ctx context.Context, actor app.Actor, report d
 	if err != nil {
 		return domain.InventoryAck{}, err
 	}
+	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindInventory)
+	if capErr != nil {
+		return domain.InventoryAck{}, fmt.Errorf("%w: %w", ErrForbidden, capErr)
+	}
+	if !allowed {
+		return domain.InventoryAck{}, ErrForbidden
+	}
 	if report.NodeID != binding.NodeID {
 		return domain.InventoryAck{}, fmt.Errorf("%w: inventory node %s is not the Agent's node",
 			ErrForbidden, report.NodeID)
@@ -296,18 +317,22 @@ func (s *Service) SubmitInventory(ctx context.Context, actor app.Actor, report d
 
 // ListEvents returns one page of events for an authorized human caller.
 //
-// Full resource-scope resolution belongs to #31. Until it lands, the rule is explicit and
-// deny-by-default: an instance scope sees everything, node scopes see their nodes, and
-// every other scope (including no scope at all) is refused rather than widened.
+// Scope is applied in the storage query before the page is cut, so an inaccessible event can
+// never consume a page slot or expose a cursor boundary. A concrete node filter outside a
+// node-only scope is refused; a group-scoped caller is narrowed by the same SQL predicate.
 func (s *Service) ListEvents(ctx context.Context, actor app.Actor, filter app.EventFilter, page app.PageRequest) (app.ListResult[domain.Event], error) {
 	if actor.Principal.IsAgent() || actor.Principal.ID == "" {
 		return app.ListResult[domain.Event]{}, ErrForbidden
 	}
-	allowed, unrestricted, err := allowedNodes(actor)
-	if err != nil {
-		return app.ListResult[domain.Event]{}, err
+	if !actor.Can(domain.PermissionEventsRead) {
+		return app.ListResult[domain.Event]{}, ErrForbidden
 	}
-	if filter.NodeID != nil && !unrestricted && !containsNode(allowed, *filter.NodeID) {
+	scope := actor.NodeScope()
+	if scope.Empty() {
+		return app.ListResult[domain.Event]{}, ErrForbidden
+	}
+	if filter.NodeID != nil && !scope.Unrestricted && len(scope.GroupIDs) == 0 &&
+		!containsNode(scope.NodeIDs, *filter.NodeID) {
 		return app.ListResult[domain.Event]{}, ErrForbidden
 	}
 	descending, err := sortDescending(page.Order)
@@ -315,13 +340,14 @@ func (s *Service) ListEvents(ctx context.Context, actor app.Actor, filter app.Ev
 		return app.ListResult[domain.Event]{}, err
 	}
 	storeFilter := persistence.EventFilter{
-		Severities: filter.Severities,
-		NodeID:     filter.NodeID,
-		From:       filter.From,
-		To:         filter.To,
-	}
-	if !unrestricted {
-		storeFilter.AllowedNodeIDs = allowed
+		Severities:          filter.Severities,
+		NodeID:              filter.NodeID,
+		From:                filter.From,
+		To:                  filter.To,
+		Scoped:              true,
+		Unrestricted:        scope.Unrestricted,
+		AllowedNodeIDs:      scope.NodeIDs,
+		AllowedNodeGroupIDs: scope.GroupIDs,
 	}
 	result, err := s.repository.ListEvents(ctx, storeFilter, persistence.Page{
 		Cursor:     page.Cursor,
@@ -457,30 +483,6 @@ func (s *Service) authorizeAgent(ctx context.Context, actor app.Actor, agentID d
 // now returns the service clock in UTC.
 func (s *Service) now() domain.Timestamp {
 	return s.clock.Now().UTC()
-}
-
-// allowedNodes resolves the caller's event authorization set.
-func allowedNodes(actor app.Actor) ([]domain.NodeID, bool, error) {
-	var allowed []domain.NodeID
-	for _, scope := range actor.Scopes {
-		switch scope.Type {
-		case contract.ScopeTypeInstance:
-			return nil, true, nil
-		case contract.ScopeTypeNode:
-			if scope.ID != "" {
-				allowed = append(allowed, scope.ID)
-			}
-		case contract.ScopeTypeNodeGroup, contract.ScopeTypeResource:
-			// Groups and resources need #31's resolution; until then they grant nothing
-			// here rather than being interpreted as an implicit node set.
-		default:
-			return nil, false, ErrForbidden
-		}
-	}
-	if len(allowed) == 0 {
-		return nil, false, ErrForbidden
-	}
-	return allowed, false, nil
 }
 
 // containsNode reports whether the set contains the node.

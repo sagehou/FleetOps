@@ -22,6 +22,7 @@ import (
 // generated vocabulary directly for a single constant.
 const (
 	PrincipalKindUser    = contract.PrincipalKindUser
+	PrincipalKindAgent   = contract.PrincipalKindAgent
 	PrincipalKindService = contract.PrincipalKindService
 )
 
@@ -166,69 +167,8 @@ func ValidatePassword(plain, username string) error {
 	return nil
 }
 
-// Permission is a stable capability name checked server-side.
-//
-// It is a dotted machine value, never a localized label. The full matrix belongs to Issue #31;
-// these are the permissions the authentication and account-administration surface needs.
-type Permission string
-
-// Permissions used by this issue.
-const (
-	PermissionUsersManage   Permission = "users.manage"
-	PermissionOIDCManage    Permission = "oidc.manage"
-	PermissionSessionsAdmin Permission = "sessions.admin"
-	PermissionFleetRead     Permission = "fleet.read"
-	PermissionFleetOperate  Permission = "fleet.operate"
-	PermissionEvidenceRead  Permission = "evidence.read"
-	PermissionAuditRead     Permission = "audit.read"
-)
-
-// permissionsByRole is the baseline role matrix.
-//
-// Owner and Admin differ deliberately: only an Owner may change an Owner, and only an Owner may
-// manage secret-bearing provider configuration. Both may manage ordinary accounts.
-var permissionsByRole = map[Role][]Permission{
-	RoleOwner: {
-		PermissionUsersManage, PermissionOIDCManage, PermissionSessionsAdmin,
-		PermissionFleetRead, PermissionFleetOperate, PermissionEvidenceRead, PermissionAuditRead,
-	},
-	RoleAdmin: {
-		PermissionUsersManage, PermissionOIDCManage, PermissionSessionsAdmin,
-		PermissionFleetRead, PermissionFleetOperate, PermissionEvidenceRead, PermissionAuditRead,
-	},
-	RoleOperator: {
-		PermissionFleetRead, PermissionFleetOperate, PermissionEvidenceRead,
-	},
-	RoleViewer: {
-		PermissionFleetRead,
-	},
-}
-
-// PermissionsForRole returns a copy of the role's permissions, so a caller cannot mutate the
-// matrix by appending to the returned slice.
-func PermissionsForRole(role Role) []Permission {
-	permissions, ok := permissionsByRole[role]
-	if !ok {
-		return nil
-	}
-	return append([]Permission(nil), permissions...)
-}
-
-// RoleAllows reports whether the role grants the permission.
-func RoleAllows(role Role, permission Permission) bool {
-	for _, candidate := range permissionsByRole[role] {
-		if candidate == permission {
-			return true
-		}
-	}
-	return false
-}
-
-// IsKnownRole reports whether the value is a declared baseline role.
-func IsKnownRole(role Role) bool {
-	_, ok := permissionsByRole[role]
-	return ok
-}
+// The permission type, the complete catalogue and the preset role matrix live in rbac.go.
+// Issue #8's original six permissions remain declared there with their existing wire values.
 
 // User is a human account as returned by the API and used for authorization.
 type User struct {
@@ -238,6 +178,12 @@ type User struct {
 	Email       string
 	Role        Role
 	Scopes      []ResourceScope
+	// Permissions is the resolved effective permission set: the preset role union every
+	// assigned custom role. It is populated by the authentication service from storage on
+	// every request, never from a token claim.
+	Permissions []Permission
+	// CustomRoles records the assigned custom-role identifiers for audit and administration.
+	CustomRoles []CustomRoleID
 	Status      UserStatus
 	MFAEnrolled bool
 	CreatedAt   Timestamp
@@ -264,16 +210,31 @@ func (u User) Validate() error {
 			return err
 		}
 	}
+	for _, permission := range u.Permissions {
+		if !IsKnownPermission(permission) {
+			return fmt.Errorf("unknown permission %q", permission)
+		}
+	}
 	return nil
 }
 
 // IsActive reports whether the account may authenticate and act.
 func (u User) IsActive() bool { return u.Status == UserStatusActive }
 
-// Can reports whether the account's role grants the permission. Status is checked separately:
-// a disabled account has no permissions even if its role would otherwise allow the action.
+// Can reports whether the account holds the permission. Status is checked separately: a disabled
+// account has no permissions even if its role or custom role would otherwise allow the action.
+//
+// When Permissions has been resolved it is authoritative. A zero-value User, such as one built by
+// a caller that only set Role, keeps the historical preset-role fallback; authentication never
+// relies on that fallback because loadUser always populates the effective set.
 func (u User) Can(permission Permission) bool {
-	return u.IsActive() && RoleAllows(u.Role, permission)
+	if !u.IsActive() {
+		return false
+	}
+	if u.Permissions != nil {
+		return HasPermission(u.Permissions, permission)
+	}
+	return RoleAllows(u.Role, permission)
 }
 
 // ScopeCovers reports whether the actor's scopes include the target scope.
@@ -483,6 +444,12 @@ const (
 	AuditActionPasswordReset          = "auth.password.reset"
 	AuditActionUserCreated            = "auth.user.created"
 	AuditActionUserUpdated            = "auth.user.updated"
+	AuditActionAuthorizationDenied    = "authz.denied"
+	AuditActionRoleCreated            = "rbac.role.created"
+	AuditActionRoleUpdated            = "rbac.role.updated"
+	AuditActionRoleArchived           = "rbac.role.archived"
+	AuditActionRoleAssigned           = "rbac.role.assigned"
+	AuditActionAgentGrantsChanged     = "rbac.agent.grants_changed"
 	AuditActionOIDCProviderCreated    = "auth.oidc.provider.created"
 	AuditActionOIDCProviderUpdated    = "auth.oidc.provider.updated"
 	AuditActionOIDCProviderDeleted    = "auth.oidc.provider.deleted"

@@ -97,6 +97,10 @@ type Repositories interface {
 	// Users(): that repository is a plain account directory and deliberately has no credential
 	// column, while this one holds credentials, factors, sessions and OIDC bindings.
 	Auth() AuthRepository
+	// RBAC is the additive authorization surface owned by Issue #31. It adds custom roles,
+	// account role bindings and the explicit Agent permission/scope snapshots without changing
+	// the Issue #8 role and scope tables.
+	RBAC() RBACRepository
 	// Audit is the append-only audit chain and its signed checkpoints. Every module
 	// records through this repository or the AuditService; there is no second writer.
 	Audit() AuditRepository
@@ -207,6 +211,11 @@ type AuditRepository interface {
 // they are properties of the storage engine, not of any aggregate.
 type Store interface {
 	Repositories
+
+	// Repositories returns an aggregate view that is not bound to a transaction. Callers that
+	// need several reads to authorize one request use it for stable service-level checks; a
+	// caller that changes state still uses WriteTx.
+	Repositories() Repositories
 
 	// Migrate applies every pending migration in order, taking a backup first when the database
 	// already holds a schema. It is safe to call on every start: an up-to-date database is a
@@ -434,6 +443,10 @@ type NodeGroupRepository interface {
 	UpdateNodeGroup(ctx context.Context, group domain.NodeGroup) error
 	// CountMembers reports how many nodes reference the group.
 	CountMembers(ctx context.Context, id domain.NodeGroupID) (int, error)
+	// ListDescendantGroupIDs returns the group and every descendant, root first. It is the
+	// expansion a parent-group resource grant needs before nested group authorization can be
+	// evaluated without widening the caller's scope.
+	ListDescendantGroupIDs(ctx context.Context, id domain.NodeGroupID) ([]domain.NodeGroupID, error)
 }
 
 // NodeGroupFilter is a declared filter, not a query language.
@@ -483,6 +496,13 @@ type NodeFilter struct {
 	Statuses    []domain.NodeStatus
 	NodeGroupID *domain.NodeGroupID
 	Query       string
+	// Unrestricted is true only for an instance-scoped caller. The remaining scope fields are
+	// the effective authorization set and are applied in SQL before the page is cut, so a list
+	// cannot leak a page boundary from rows the caller may not see.
+	Scoped          bool
+	Unrestricted    bool
+	AllowedNodeIDs  []domain.NodeID
+	AllowedGroupIDs []domain.NodeGroupID
 }
 
 // NodePage is one page of nodes.
@@ -511,6 +531,10 @@ type AgentRepository interface {
 	// It is called in the same transaction as the identity revocation so a superseded key in
 	// its rotation overlap window cannot keep verifying signatures after revocation.
 	RevokeAgentKeys(ctx context.Context, id domain.AgentIdentityID, now domain.Timestamp) error
+	// RevokeAgentsForOwner immediately revokes every non-revoked identity owned by the account
+	// and every still-active key. It is the system action for account deactivation: re-enabling
+	// the account later does not restore these identities, so an administrator must reauthorize.
+	RevokeAgentsForOwner(ctx context.Context, ownerID domain.UserID, reason string, now domain.Timestamp) (int, error)
 	// ListAgentIdentityKeys returns the immutable public key history of one identity. The
 	// verifier uses it to accept a superseded key only inside its overlap window.
 	ListAgentIdentityKeys(ctx context.Context, id domain.AgentIdentityID) ([]domain.AgentIdentityKey, error)
@@ -536,6 +560,12 @@ type AgentRepository interface {
 type AgentFilter struct {
 	Statuses []domain.AgentIdentityStatus
 	NodeID   *domain.NodeID
+	// Scoped marks the authorization set as authoritative. An unscoped filter is the storage
+	// layer's internal "no caller scope" query; the application service always sets Scoped.
+	Scoped          bool
+	Unrestricted    bool
+	AllowedNodeIDs  []domain.NodeID
+	AllowedGroupIDs []domain.NodeGroupID
 }
 
 // AgentIdentityPage is one page of Agent identities.
@@ -558,6 +588,10 @@ type EnrollmentRepository interface {
 	// RevokeIssuedForNode revokes every still-issued enrollment for a node. Issuing a new
 	// token calls it in the same transaction, so at most one token is usable per node.
 	RevokeIssuedForNode(ctx context.Context, nodeID domain.NodeID) (int, error)
+	// RevokeIssuedByCreator revokes every still-issued enrollment created by the account.
+	// Account deactivation calls it so a token issued before the revocation cannot enroll a
+	// new Agent under a disabled account.
+	RevokeIssuedByCreator(ctx context.Context, userID domain.UserID) (int, error)
 	// RevokeEnrollment atomically revokes one issued enrollment. A consumed, expired or
 	// already-revoked record fails with ErrConflict.
 	RevokeEnrollment(ctx context.Context, id domain.EnrollmentID) (domain.Enrollment, error)
