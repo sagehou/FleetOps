@@ -239,6 +239,15 @@ func (s *Server) dispatch(ctx context.Context, actor app.Actor, method generated
 // `tasks/cancel` and the fallback cancel tool spend write quota; every other method on this
 // surface is read. #37 owns the actual limits; this decision only ensures a write cannot hide
 // in the read budget once the policy exists.
+// RateClassFor returns the quota class for a named method.
+//
+// It is the exported form of the core's classification so the 2025-11-25 compatibility
+// adapter charges the same class: the routing name is decoded from the `=?base64?...?=`
+// sentinel first, and a name that cannot be decoded is charged as a write.
+func RateClassFor(method generated.MCPMethod, rawName string) RateClass {
+	return rateClassFor(method, rawName)
+}
+
 func rateClassFor(method generated.MCPMethod, rawName string) RateClass {
 	if method == MethodTasksCancel {
 		return RateClassWrite

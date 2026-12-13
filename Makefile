@@ -845,6 +845,7 @@ mcptasks-verify: mcptasks-test mcptasks-coverage ## Run the MCP Tasks gate and a
 		TestFallbackTaskToolsUseTheSameEngine \
 		TestTaskMethodsSpendTheRightRateClass \
 		TestEncodedCancelToolSpendsWriteQuota \
+		TestCompatibilityCancelToolSpendsWriteQuota \
 		TestTaskViewCarriesProgress \
 		TestMRTRReturnsInputRequiredThenCompletes \
 		TestMRTRRequiresElicitationCapability \

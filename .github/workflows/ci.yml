@@ -697,7 +697,7 @@ jobs:
             exit 1
           fi
           echo "mcptasks: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 46
+          test "${count}" -ge 47
 
       - name: MCP Tasks coverage summary
         if: always()

@@ -222,8 +222,10 @@ coalescing and critical-event tests when it lands.
 - The catalogue authorizer and the Task Engine both run. A service-level scope refusal is
   recorded through the shared denial recorder as `authz.denied`, like any other MCP denial.
 - `tasks/cancel` and `fleetops_cancel_task` spend `write` rate quota; all other methods spend
-  `read`. The #37 policy is not merged yet, so the injected limiter remains unlimited; the
-  class is already on the call path so the policy can be installed without touching handlers.
+  `read`. The 2025-11-25 adapter classifies the method and decoded tool name itself and charges
+  exactly once; it sets `SkipRateLimit` only so the core does not charge the same translated
+  call twice. The production binary installs the #37 bounded limiter (`ratelimit.New`);
+  `Unlimited` remains a library/test seam, not the deployed policy.
 - Bounded inputs: task id 128 characters, reason code 64, reason note 512, 128 total
   subscriptions per stream, 10-minute MRTR state.
 
