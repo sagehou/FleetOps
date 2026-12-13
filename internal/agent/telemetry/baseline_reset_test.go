@@ -20,7 +20,7 @@ func (emptyOKSigner) Sign(context.Context, *http.Request, []byte) error { return
 func TestFetchConfigCapturesBaselineResetOnConditionalResponse(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set(agenttelemetry.BaselineResetHeader, "reset-token-1")
 		writer.WriteHeader(http.StatusNotModified)
 	}))
