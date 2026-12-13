@@ -393,8 +393,12 @@ func (s *acceptanceSection) step(name, evidence string, started time.Time) {
 }
 
 // assertion records one fact the section proved.
-func (s *acceptanceSection) assertion(format string, args ...any) {
-	s.Assertions = append(s.Assertions, fmt.Sprintf(format, args...))
+//
+// It takes a finished sentence rather than a format string: a printf-shaped helper would
+// ask every call site to prove its format string, and `go vet` correctly rejects a computed
+// one.
+func (s *acceptanceSection) assertion(text string) {
+	s.Assertions = append(s.Assertions, text)
 }
 
 // finish stamps the section duration once, or leaves it to write on a failure path.
