@@ -1062,10 +1062,10 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	}
 	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "MCP tools/list"), "MCP tools/list")
 	toolItems, _ := toolsResult["tools"].([]any)
-	if len(toolItems) != 7 {
-		fail("MCP tools/list returned %d tools, want 7 (three read + four controlled-operation tools)", len(toolItems))
+	if len(toolItems) != 9 {
+		fail("MCP tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(toolItems))
 	}
-	mcpSection.step("tools/list", "three read tools and four controlled-operation tools were advertised", toolsStart)
+	mcpSection.step("tools/list", "three read tools, two task fallbacks and four controlled-operation tools were advertised", toolsStart)
 
 	nodeCallStart := time.Now()
 	nodeCall := ownerMCP.do(ctx, http.MethodPost, "/mcp",

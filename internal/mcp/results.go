@@ -107,6 +107,8 @@ func summarize(payload any) string {
 		}
 		window := value.From.UTC().Format("2006-01-02T15:04:05Z") + "/" + value.To.UTC().Format("2006-01-02T15:04:05Z")
 		return fmt.Sprintf("%d metric point(s) for node %s; window %s; %s", len(value.Points), value.NodeID, window, completeness)
+	case taskView:
+		return fmt.Sprintf("task %s is %s (%s)", value.TaskID, value.Status, value.FleetOpsStatus)
 	case operationPlanView:
 		return fmt.Sprintf("plan %s is %s (%s); approval required=%t", value.PlanID, value.Status, value.Risk, value.RequiresApproval)
 	case operationTaskView:

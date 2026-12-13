@@ -366,7 +366,8 @@ twice" is not an in-memory assertion. The required check is `tasks`; see
   approval, so a task reaches `approved` without visiting `awaiting_approval`; the state and its
   edges remain supported for the later flow.
 - Unknown reconciliation and emergency overrides: #43.
-- The concrete package operations and the privileged helper: #26/#52. The narrow
-  Docker/systemd lifecycle slice is #21 and is documented in [OPERATIONS.md](OPERATIONS.md).
-- MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states.
+- The narrow Docker/systemd lifecycle slice is #21 and is documented in
+  [OPERATIONS.md](OPERATIONS.md); package operations and the privileged helper are #26/#52.
+- MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states
+  and its post-commit events; it never writes a task state of its own.
 - Task retention and archival: #28.

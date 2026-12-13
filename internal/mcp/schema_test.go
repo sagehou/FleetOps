@@ -58,6 +58,8 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 		ToolListNodes:             true,
 		ToolGetNodeStatus:         true,
 		ToolGetNodeMetrics:        true,
+		ToolGetTask:               true,
+		ToolCancelTask:            true,
 		ToolPlanAction:            true,
 		ToolRestartService:        true,
 		ToolRestartContainer:      true,
@@ -79,36 +81,51 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 	}
 }
 
-// TestReadToolsAreReadOnly proves every read tool is annotated as such.
-//
-// The write tools added by Issue #21 are checked separately below: they must declare
-// readOnlyHint false, and only the execution tool may declare destructiveHint true.
-func TestReadToolsAreReadOnly(t *testing.T) {
+// TestToolAnnotationsMatchTheirEffect proves the advisory annotations do not claim a different
+// effect from the handler. Read tools are read-only; the task cancellation fallback and the
+// operation execution tool are destructive; plan creation is neither destructive nor
+// idempotent without a caller key.
+func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 	t.Parallel()
 
-	readTools := map[string]bool{
-		ToolListNodes:      true,
-		ToolGetNodeStatus:  true,
-		ToolGetNodeMetrics: true,
-	}
 	for _, descriptor := range catalogue() {
-		if !readTools[descriptor.Name] {
-			continue
-		}
-		if !descriptor.Annotations.ReadOnlyHint {
-			t.Errorf("%s does not declare readOnlyHint", descriptor.Name)
-		}
-		if descriptor.Annotations.DestructiveHint {
-			t.Errorf("%s declares destructiveHint", descriptor.Name)
-		}
-		if !descriptor.Annotations.IdempotentHint {
-			t.Errorf("%s does not declare idempotentHint", descriptor.Name)
+		if descriptor.Annotations.Title == "" {
+			t.Errorf("%s has no title", descriptor.Name)
 		}
 		if descriptor.Annotations.OpenWorldHint {
 			t.Errorf("%s declares openWorldHint, so it claims to reach beyond the fleet", descriptor.Name)
 		}
-		if descriptor.Annotations.Title == "" {
-			t.Errorf("%s has no title", descriptor.Name)
+		switch descriptor.Name {
+		case ToolCancelTask, ToolExecuteApprovedAction:
+			if descriptor.Annotations.ReadOnlyHint {
+				t.Errorf("%s declares readOnlyHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s does not declare destructiveHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s does not declare idempotentHint", descriptor.Name)
+			}
+		case ToolPlanAction, ToolRestartService, ToolRestartContainer:
+			if descriptor.Annotations.ReadOnlyHint {
+				t.Errorf("%s declares readOnlyHint", descriptor.Name)
+			}
+			if descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s declares destructiveHint", descriptor.Name)
+			}
+			if descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s declares idempotentHint without a caller key", descriptor.Name)
+			}
+		default:
+			if !descriptor.Annotations.ReadOnlyHint {
+				t.Errorf("%s does not declare readOnlyHint", descriptor.Name)
+			}
+			if descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s declares destructiveHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s does not declare idempotentHint", descriptor.Name)
+			}
 		}
 	}
 }

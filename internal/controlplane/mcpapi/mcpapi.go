@@ -1,9 +1,10 @@
 // Package mcpapi assembles the Control Plane's MCP surface.
 //
-// It is the one place that knows about both halves of Issue #34: the stateless read-only core
-// from internal/mcp, the isolated 2025-11-25 compatibility adapter and the HTTP transport
-// from internal/controlplane/mcphttp. Keeping the assembly here means the transport owns no
-// policy decision and the core owns no HTTP state.
+// It is the one place that knows about both halves of Issue #34: the stateless core from
+// internal/mcp, the isolated 2025-11-25 compatibility adapter and the HTTP transport from
+// internal/controlplane/mcphttp. It also connects the #36 task event source to the listen
+// channel. Keeping the assembly here means the transport owns no policy decision and the core
+// owns no HTTP state.
 package mcpapi
 
 import (
@@ -14,16 +15,22 @@ import (
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpcompat"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/mcp"
 )
 
 // Config wires the MCP surface into the Control Plane.
 type Config struct {
-	// Nodes is the application service every read tool and resource uses. It is required:
-	// the surface has no direct storage access.
+	// Nodes is the application service every node tool and resource reads through. It is
+	// required: the surface has no direct storage access.
 	Nodes app.NodeService
-	// Operations executes the controlled-operation pipeline. Nil has the same fail-closed
-	// behaviour as Plans.
+	// Tasks is the durable Task Engine the Tasks extension and the fallback task tools use.
+	// Nil leaves the extension unadvertised and the fallback tools hidden.
+	Tasks app.TaskService
+	// TaskEvents publishes post-commit task changes to the listen streams.
+	TaskEvents *tasks.Broker
+	// Operations executes the controlled-operation pipeline. Nil leaves those tools failing
+	// closed with dependency_unavailable rather than bypassing the plan pipeline.
 	Operations app.OperationService
 	// Sessions authenticates a browser session cookie.
 	Sessions mcphttp.SessionAuthenticator
@@ -50,6 +57,9 @@ type Config struct {
 	// AgentStatus reports whether an Agent identity is still active. The transport
 	// consults it on each listen keep-alive so revocation ends the stream.
 	AgentStatus mcphttp.AgentStatus
+	// AgentRefresh re-reads an Agent's current grants and scopes for open listen streams.
+	// It takes precedence over AgentStatus.
+	AgentRefresh mcphttp.AgentRefresh
 	// Logger receives operational lines. It never receives a credential or a body.
 	Logger *slog.Logger
 }
@@ -67,9 +77,10 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 		info.Version = "dev"
 	}
 	core, err := mcp.NewServer(mcp.Config{
-		Services:    app.Services{Nodes: cfg.Nodes, Operations: cfg.Operations},
+		Services:    app.Services{Nodes: cfg.Nodes, Tasks: cfg.Tasks, Operations: cfg.Operations},
 		Authorizer:  &mcp.PermissionAuthorizer{Denials: cfg.Denials},
 		RateLimiter: cfg.RateLimiter,
+		Denials:     cfg.Denials,
 		Info:        info,
 	})
 	if err != nil {
@@ -83,6 +94,14 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mcpapi: build 2025-11-25 compatibility adapter: %w", err)
 	}
+	listen := cfg.Listen
+	if listen.Source == nil && cfg.Tasks != nil && cfg.TaskEvents != nil {
+		listen.Source = &TaskListenSource{
+			Broker: cfg.TaskEvents,
+			Tasks:  cfg.Tasks,
+			Logger: cfg.Logger,
+		}
+	}
 	handler, err := mcphttp.New(mcphttp.Config{
 		Core:           core,
 		Compatibility:  compatibility,
@@ -93,8 +112,9 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 		AllowedOrigins: cfg.AllowedOrigins,
 		AllowedHosts:   cfg.AllowedHosts,
 		MaxBodyBytes:   cfg.MaxBodyBytes,
-		Listen:         cfg.Listen,
+		Listen:         listen,
 		AgentStatus:    cfg.AgentStatus,
+		AgentRefresh:   cfg.AgentRefresh,
 		Logger:         cfg.Logger,
 	})
 	if err != nil {

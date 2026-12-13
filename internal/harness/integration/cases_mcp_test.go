@@ -136,8 +136,8 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(tools.header.Get(mock.HeaderSessionID) == "", "tools/list returned Mcp-Session-Id on the stateless profile")
 	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "tools/list"), "tools/list")
 	toolItems, _ := toolsResult["tools"].([]any)
-	c.Require(len(toolItems) == 7, "tools/list returned %d tools, want 7 (three read + four controlled-operation tools)", len(toolItems))
-	c.Step("tools/list returned three read tools and four controlled-operation tools")
+	c.Require(len(toolItems) == 9, "tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(toolItems))
+	c.Step("tools/list returned three read tools, two task fallbacks and four controlled-operation tools")
 
 	listCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 3, "tools/call", map[string]any{
 		"name": "fleetops_list_nodes", "arguments": map[string]any{},
@@ -280,7 +280,7 @@ func TestMCPProductTransport(t *testing.T) {
 		"2025 tools/list returned %d, want 200 (body: %s)", compatibilityTools.status, truncateForReport(string(compatibilityTools.payload), 300))
 	compatibilityToolsResult := mcpResultMap(c, decodeMCPEnvelope(c, compatibilityTools, "2025 tools/list"), "2025 tools/list")
 	compatibilityToolItems, _ := compatibilityToolsResult["tools"].([]any)
-	c.Require(len(compatibilityToolItems) == 7, "2025 tools/list returned %d tools, want 7 (three read + four controlled-operation tools)", len(compatibilityToolItems))
+	c.Require(len(compatibilityToolItems) == 9, "2025 tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(compatibilityToolItems))
 
 	withoutSession := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 22, "tools/list", map[string]any{}),
 		map[string]string{mock.HeaderProtocolRev: mock.MCPRevision2025})

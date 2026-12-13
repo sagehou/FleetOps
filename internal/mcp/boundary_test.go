@@ -101,6 +101,10 @@ func TestOnlyDocumentedMethodsAreImplemented(t *testing.T) {
 		"resources/list":           true,
 		"resources/read":           true,
 		"resources/templates/list": true,
+		"subscriptions/listen":     true,
+		"tasks/get":                true,
+		"tasks/cancel":             true,
+		"tasks/update":             true,
 	}
 	found := map[string]bool{}
 	for _, file := range packageSourceFiles(t) {

@@ -652,6 +652,75 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # MCP Tasks (Issue #36): the Tasks extension over the durable engine, MRTR,
+  # progress pass-through, the task subscription source and the 2025 refusal.
+  #
+  # The evidence is protocol and engine behaviour, not a compile check: every
+  # engine state maps to an extension status, cancellation reaches the real Task
+  # Engine and its audit chain, MRTR asks for one non-sensitive input and resumes,
+  # progress survives polling, and the listen source delivers post-commit changes.
+  # ---------------------------------------------------------------------------
+  mcptasks:
+    name: mcptasks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: MCP Tasks, MRTR, progress and subscription tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p dist/mcptasks
+          make mcptasks-verify 2>&1 | tee dist/mcptasks/verify.log
+
+      - name: Assert every named acceptance test ran
+        # The Makefile asserts each name; this step re-reads the count so a shortened
+        # list is visible in the job log and cannot quietly shrink the gate.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^mcptasks: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/mcptasks/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "mcptasks: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 47
+
+      - name: MCP Tasks coverage summary
+        if: always()
+        run: |
+          if [ -s dist/mcptasks/coverage.out ]; then
+            {
+              echo '### MCP Tasks coverage'
+              echo '```text'
+              go tool cover -func=dist/mcptasks/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload MCP Tasks reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcptasks-reports
+          path: dist/mcptasks/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Approval (Issue #25): risk grading, immutable plan fingerprints, fresh-MFA
   # decisions, self-approval authority, fingerprint binding, expiry, rejection,
   # revocation and the audit trail.
@@ -2389,6 +2458,7 @@ jobs:
       - bootstrap
       - identity
       - tasks
+      - mcptasks
       - approval
       - ops
       - web
@@ -2419,6 +2489,7 @@ jobs:
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}
         tasks=${{ needs.tasks.result }}
+        mcptasks=${{ needs.mcptasks.result }}
         approval=${{ needs.approval.result }}
         ops=${{ needs.ops.result }}
         web=${{ needs.web.result }}
