@@ -1049,10 +1049,15 @@ type InvalidParam struct {
 // InventoryAck is the generated Go form of the `InventoryAck` schema.
 // Durable inventory acknowledgement.
 type InventoryAck struct {
-	BatchID    BatchID   `json:"batch_id"`
-	Accepted   bool      `json:"accepted"`
-	Duplicate  *bool     `json:"duplicate,omitempty"`
-	ServerTime Timestamp `json:"server_time"`
+	// The discovery state FleetOps decided for this node's Compose projects. The Agent
+	// reports these on its next snapshot, so a project a human confirmed as `managed` is
+	// reported as managed rather than as discovered. Omitting the field means the caller
+	// should keep the state it already has.
+	BatchID           BatchID           `json:"batch_id"`
+	Accepted          bool              `json:"accepted"`
+	Duplicate         *bool             `json:"duplicate,omitempty"`
+	ServerTime        Timestamp         `json:"server_time"`
+	DiscoveryProjects []ProjectDecision `json:"discovery_projects,omitempty"`
 }
 
 // InventoryReport is the generated Go form of the `InventoryReport` schema.
@@ -1963,6 +1968,15 @@ type ProfilePreferencesUpdate struct {
 	PreferredLocale *LocalePreference     `json:"preferred_locale,omitempty"`
 	Timezone        *TimeZonePreference   `json:"timezone,omitempty"`
 	TimeFormat      *TimeFormatPreference `json:"time_format,omitempty"`
+}
+
+// ProjectDecision is the generated Go form of the `ProjectDecision` schema.
+// One Compose project and the discovery state FleetOps decided for it. It travels in the
+// inventory acknowledgement so the Agent reports the same state the Control Plane holds
+// instead of guessing one.
+type ProjectDecision struct {
+	Project string         `json:"project"`
+	State   DiscoveryState `json:"state"`
 }
 
 // ProtocolRevisions is the generated Go form of the `ProtocolRevisions` schema.

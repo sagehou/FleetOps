@@ -92,7 +92,6 @@ func TestListContainersParsesRealInspectShape(t *testing.T) {
 	t.Parallel()
 
 	version := readFixture(t, "version.json")
-	info := readFixture(t, "info.json")
 	list := readFixture(t, "containers.json")
 	inspectWeb := readFixture(t, "inspect_web.json")
 	inspectDB := readFixture(t, "inspect_db.json")
@@ -101,8 +100,6 @@ func TestListContainersParsesRealInspectShape(t *testing.T) {
 		switch {
 		case r.URL.Path == "/v1.44/version":
 			writeJSON(w, version)
-		case r.URL.Path == "/v1.44/info":
-			writeJSON(w, info)
 		case r.URL.Path == "/v1.44/containers/json":
 			writeJSON(w, list)
 		case strings.HasPrefix(r.URL.Path, "/v1.44/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
@@ -212,7 +209,6 @@ func TestSensitiveFieldsAreNeverCollected(t *testing.T) {
 	t.Parallel()
 
 	version := readFixture(t, "version.json")
-	info := readFixture(t, "info.json")
 	list := readFixture(t, "containers.json")
 	inspectWeb := readFixture(t, "inspect_web.json")
 	inspectDB := readFixture(t, "inspect_db.json")
@@ -221,8 +217,6 @@ func TestSensitiveFieldsAreNeverCollected(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1.44/version":
 			writeJSON(w, version)
-		case "/v1.44/info":
-			writeJSON(w, info)
 		case "/v1.44/containers/json":
 			writeJSON(w, list)
 		default:
@@ -463,10 +457,6 @@ func TestMalformedResponsesFailClosed(t *testing.T) {
 					writeJSON(w, []byte(`{"Version":"27.0.0","ApiVersion":"1.44","Os":"linux"}`))
 					return
 				}
-				if r.URL.Path == "/v1.44/info" {
-					writeJSON(w, []byte(`{"ServerVersion":"27.0.0","Containers":0}`))
-					return
-				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, body)
 			})
@@ -511,7 +501,6 @@ func TestRequestsAreReadOnly(t *testing.T) {
 	t.Parallel()
 
 	version := readFixture(t, "version.json")
-	info := readFixture(t, "info.json")
 	list := readFixture(t, "containers.json")
 	inspect := readFixture(t, "inspect_web.json")
 
@@ -519,8 +508,6 @@ func TestRequestsAreReadOnly(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1.44/version":
 			writeJSON(w, version)
-		case "/v1.44/info":
-			writeJSON(w, info)
 		case "/v1.44/containers/json":
 			writeJSON(w, list)
 		default:

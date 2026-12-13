@@ -97,6 +97,21 @@ schemas:
       reported_state:
         $ref: '#/schemas/DiscoveryState'
 
+  ProjectDecision:
+    type: object
+    description: |
+      One Compose project and the discovery state FleetOps decided for it. It travels in the
+      inventory acknowledgement so the Agent reports the same state the Control Plane holds
+      instead of guessing one.
+    required: [project, state]
+    properties:
+      project:
+        type: string
+        minLength: 1
+        maxLength: 128
+      state:
+        $ref: '#/schemas/DiscoveryState'
+
   DiscoveryDecisionList:
     type: object
     description: The decided projects for one node, ordered by project name.

@@ -143,14 +143,28 @@ func (f *fixture) submitInventoryExpectError(t *testing.T, collectors []domain.C
 func (f *fixture) submitInventoryWithResources(t *testing.T, resources []domain.Resource,
 	collectors []domain.CollectorStatus) error {
 	t.Helper()
+	_, err := f.submitInventoryAck(t, resources, collectors)
+	return err
+}
 
-	service, err := telemetry.New(telemetry.Config{Repository: f.store.Telemetry(), Clock: fixedClock{}})
+// submitInventoryAck ingests one snapshot and returns the acknowledgement.
+//
+// The telemetry service is built with the same decision source the Control Plane wires in
+// production, so the acknowledgement carries the real decided state rather than a test stub.
+func (f *fixture) submitInventoryAck(t *testing.T, resources []domain.Resource,
+	collectors []domain.CollectorStatus) (domain.InventoryAck, error) {
+	t.Helper()
+
+	service, err := telemetry.New(telemetry.Config{
+		Repository: f.store.Telemetry(),
+		Clock:      fixedClock{},
+		Decisions:  f.store.Discovery(),
+	})
 	if err != nil {
 		t.Fatalf("build telemetry service: %v", err)
 	}
-	agentID := f.agentID
 	actor := app.Actor{
-		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
+		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: f.agentID},
 		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindInventory},
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{domain.InstanceScope()},
@@ -159,16 +173,14 @@ func (f *fixture) submitInventoryWithResources(t *testing.T, resources []domain.
 	if err != nil {
 		t.Fatalf("generate batch id: %v", err)
 	}
-	_, submitErr := service.SubmitInventory(context.Background(), actor, domain.InventoryReport{
+	return service.SubmitInventory(context.Background(), actor, domain.InventoryReport{
 		BatchID:     batchID,
 		NodeID:      f.node.ID,
-		AgentID:     agentID,
+		AgentID:     f.agentID,
 		CollectedAt: fixedNow,
 		Resources:   resources,
 		Collectors:  collectors,
-		Incomplete:  false,
 	})
-	return submitErr
 }
 
 // resourceDiscoveryState reads the stored discovery state for one resource.

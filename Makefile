@@ -277,7 +277,7 @@ DOCKER_DIR ?= $(DIST_DIR)/docker
 # The domain package is included because the discovery lifecycle lives there: both the Agent
 # and the Control Plane resolve the same state machine, and the "managed only by confirmation"
 # guarantee is asserted on it directly.
-DOCKER_PACKAGES := ./internal/domain/... ./internal/agent/docker/... ./internal/agent/discovery/... ./internal/agent/telemetry/... ./internal/controlplane/discovery/... ./internal/persistence/sqlitestore/...
+DOCKER_PACKAGES := ./internal/domain/... ./internal/agent/docker/... ./internal/agent/discovery/... ./internal/agent/telemetry/... ./internal/controlplane/discovery/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-agent/...
 
 .PHONY: docker-test
 docker-test: ## Run Docker discovery, lifecycle and sensitive-field tests
@@ -323,6 +323,10 @@ docker-verify: docker-test docker-test-repeat docker-coverage ## Run the discove
 		TestInventoryCarriesNoSensitiveContainerData \
 		TestDiscoveryFailureMarksSnapshotIncomplete \
 		TestEveryUnavailableStateReachesTheSnapshot \
+		TestInventoryAckCarriesDecidedProjects \
+		TestDecisionSurvivesARestart \
+		TestUndeclaredDecisionIsNotStored \
+		TestSystemHostReportsDockerWhenNoSocketExists \
 		TestCollectorAvailabilityRoundTripsThroughTheControlPlane \
 		TestUnavailableCollectorStatesStayDistinct \
 		TestUndeclaredCollectorStateIsRefused \

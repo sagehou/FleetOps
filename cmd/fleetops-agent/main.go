@@ -151,32 +151,29 @@ func run(args []string, stdout io.Writer) error {
 // transport is injected (#9/#30), but the capabilities are present from process start so a
 // missing adapter is visible in health and the first collection cycle has a real source.
 //
-// Docker discovery (#17) is attached only when an Engine socket exists on this host, so an
-// Agent on a host without Docker reports the capability as absent instead of carrying an
-// adapter that can only fail. Attaching it reads nothing at start: the socket is opened on
-// the first collection, and the client can only issue GET requests.
+// Docker discovery (#17) is attached on every host, including one without Docker. That is
+// deliberate: "Docker is not installed" is a fact the Agent must *report*, not a reason to
+// omit the adapter. Omitting it would leave the Control Plane unable to tell a host without
+// Docker from a host whose containers were never read. Constructing the adapter reads
+// nothing; the socket is probed on the first collection and the client can only issue GET
+// requests, so a host without an Engine simply reports `not_installed`.
 func systemHost(options hostOptions) (adapters.Host, error) {
 	source, err := collector.NewProcCollector(collector.Config{})
 	if err != nil {
 		return adapters.Host{}, fmt.Errorf("build procfs collector: %w", err)
 	}
-	host := adapters.Host{OS: source, Metrics: source}
 
 	socketPath := options.DockerSocketPath
 	if socketPath == "" {
 		socketPath = docker.DefaultSocketPath
 	}
-	// A missing socket is not an error: it is the normal state of a host without Docker, and
-	// the Agent must start anyway. The adapter is only attached when the socket is there, so
-	// "no adapter" means "no Docker on this host" rather than a deferred failure.
-	if info, err := os.Stat(socketPath); err == nil && !info.IsDir() {
-		runtime, err := docker.NewRuntime(docker.Config{SocketPath: socketPath})
-		if err != nil {
-			return adapters.Host{}, fmt.Errorf("build docker adapter: %w", err)
-		}
-		host.Docker = runtime
+	runtime, err := docker.NewRuntime(docker.Config{SocketPath: socketPath})
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build docker adapter: %w", err)
 	}
-	return host, nil
+	// A host without an Engine is not a build failure and not an absent capability: the
+	// adapter reports `not_installed` from Capability, which is what reaches the Control Plane.
+	return adapters.Host{OS: source, Metrics: source, Docker: runtime}, nil
 }
 
 // hostOptions carries the deployment choices the host adapters need.

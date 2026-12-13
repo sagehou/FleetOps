@@ -3,11 +3,13 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/discovery"
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain"
 )
 
 // DockerDiscovery is the discovery input an inventory snapshot consumes.
@@ -43,13 +45,16 @@ type discoveredResources struct {
 
 // collectDiscovery reads Docker state and converts it into inventory resources.
 //
-// The three unavailable states are all non-fatal. Each one sets Incomplete, because "the
-// host has no containers" and "the Agent could not read the host" are different facts and
-// the second must never be reported as the first.
+// Every unavailable state is non-fatal and sets Incomplete, because "the host has no
+// containers" and "the Agent could not read the host" are different facts and the second must
+// never be reported as the first.
+//
+// The adapter is present on every production host, including one without Docker: the state is
+// reported rather than the adapter omitted. A nil adapter here therefore means the embedding
+// program wired no discovery at all (for example the `--check` path), not that Docker is
+// missing, and such a snapshot claims nothing about Docker either way.
 func (m *Manager) collectDiscovery(ctx context.Context, now time.Time) (discoveredResources, error) {
 	if m.config.Docker == nil {
-		// No adapter configured: this Agent does not do discovery. The snapshot is complete
-		// with respect to what this Agent claims to collect.
 		return discoveredResources{}, nil
 	}
 
@@ -107,6 +112,37 @@ const CollectorNameDocker = "docker"
 // pointer the contract wants.
 func timestampPointer(value time.Time) *generated.Timestamp {
 	return &value
+}
+
+// ProjectDecisionStore persists the discovery decisions delivered by the Control Plane.
+//
+// It is an optional input: an Agent without it reports every project as discovered, which is
+// the correct default but never reflects a human decision.
+type ProjectDecisionStore interface {
+	// Replace stores the decisions from one acknowledgement.
+	Replace(ctx context.Context, nodeID domain.NodeID, decisions []domain.ProjectDiscoveryState) error
+}
+
+// recordProjectDecisions persists the decisions carried by one inventory acknowledgement.
+//
+// A persistence failure is logged, not returned: the report itself was accepted, and failing
+// the delivery would make the Agent re-upload a snapshot the Control Plane already stored. The
+// stored state simply lags by one cycle.
+func (m *Manager) recordProjectDecisions(ctx context.Context, nodeID generated.NodeID,
+	decisions []generated.ProjectDecision) {
+	if m.config.ProjectDecisions == nil || len(decisions) == 0 {
+		return
+	}
+	converted := make([]domain.ProjectDiscoveryState, 0, len(decisions))
+	for _, decision := range decisions {
+		converted = append(converted, domain.ProjectDiscoveryState{
+			Project: decision.Project,
+			State:   domain.DiscoveryState(decision.State),
+		})
+	}
+	if err := m.config.ProjectDecisions.Replace(ctx, domain.NodeID(nodeID), converted); err != nil {
+		m.logger.Warn("persist discovery decisions failed", slog.String("error", err.Error()))
+	}
 }
 
 // projectStates returns the human decisions this Agent has cached.

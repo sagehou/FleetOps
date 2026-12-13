@@ -3443,6 +3443,16 @@ components:
           default: false
         server_time:
           $ref: './components/common.yaml#/schemas/Timestamp'
+        discovery_projects:
+          type: array
+          maxItems: 5000
+          description: |
+            The discovery state FleetOps decided for this node's Compose projects. The Agent
+            reports these on its next snapshot, so a project a human confirmed as `managed` is
+            reported as managed rather than as discovered. Omitting the field means the caller
+            should keep the state it already has.
+          items:
+            $ref: './components/discovery.yaml#/schemas/ProjectDecision'
 
     CollectionPolicyList:
       type: object

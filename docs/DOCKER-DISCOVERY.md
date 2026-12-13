@@ -8,8 +8,9 @@ three unavailable states mean.
 
 | Field | Source | Notes |
 |---|---|---|
-| Engine version and API version | `GET /version` | The probe that distinguishes the unavailable states |
-| Engine OS, architecture, container and image counts | `GET /info` | Counts are omitted rather than guessed when `/info` fails |
+| Engine version, API version, OS and architecture | `GET /version` | The probe that distinguishes the unavailable states |
+| Container identity, image reference, digest, ports, labels | `GET /containers/json` | Never contains environment variables |
+| State, health, resource limits, mount metadata | `GET /containers/{id}/json` | A field whitelist; the response is never decoded wholesale |
 | Container ID, name, image reference | `GET /containers/json` | The container ID is the stable resource identity |
 | Image digest | `GET /containers/json`, `inspect` | Normalised to the `sha256:…` form |
 | Container state and health | `inspect` | An absent health check is reported as empty, never as `none` |
@@ -54,8 +55,10 @@ The Agent talks to the Engine over a unix socket with an HTTP client that:
 - dials the socket path directly, with no TCP fallback and no proxy lookup, so `HTTP_PROXY` cannot
   redirect Engine traffic;
 - refuses redirects, so a response cannot move a request off the pinned socket;
-- issues only `GET` requests against `/version`, `/info`, `/containers/json` and
-  `/containers/{id}/json`;
+- issues only `GET` requests against `/version`, `/containers/json` and
+  `/containers/{id}/json`. `/info` is not called: the Engine version, API version, OS and
+  architecture all come from `/version`, and the container and image counts `/info` adds are
+  not part of the asset model, so requesting them would be collection without a consumer;
 - validates the container id as an identifier before using it as a path segment, so a hostile
   daemon cannot redirect a request to another endpoint.
 
@@ -69,8 +72,10 @@ pipeline (#21), not to a collector.
 Socket access is root-equivalent, so it is an explicit operator decision and never a default:
 
 - The service account is **not** added to the `docker` group by the install layout.
-- The Agent attaches the adapter only when the socket exists at start, so a host without Docker
-  starts normally and reports the capability as absent.
+- The Agent attaches the adapter on **every** host, including one without Docker. Omitting it
+  would leave the Control Plane unable to tell "this host has no Docker" from "this Agent never
+  read the host", which are the two facts #17 requires to be distinguishable. Constructing the
+  adapter reads nothing; the first collection probes the socket and reports `not_installed`.
 - Where an operator wants a narrower grant, a read-only socket proxy that exposes only the
   endpoints above is sufficient; the adapter needs nothing else.
 
@@ -135,6 +140,25 @@ Every transition requires a user principal. The service refuses an Agent princip
 "managed only after human confirmation" holds at the service boundary rather than only in the
 Agent. An `ignored` or `system` project is still reported: "this exists and was deliberately
 excluded" is a fact an operator needs.
+
+### How the decision reaches the node
+
+The Agent never derives a state; it is told. Each inventory acknowledgement carries
+`discovery_projects`, the decided state per project, and the Agent persists it in
+`agent_discovery_project` (its own database) before reporting it on the next snapshot:
+
+```
+Agent: inventory (shop=discovered) ──► Control Plane
+                                        human confirms shop
+Agent: ◄── ack (shop=managed) ──────────
+Agent: persists shop=managed, reports it on the next snapshot
+```
+
+Two properties follow from this being the only channel:
+
+- A decision survives a restart, because the node stores it rather than remembering it.
+- A node that has not yet acknowledged a decision keeps reporting the state it has, instead of
+  guessing. `agent_discovery_project` is the node's copy, not its opinion.
 
 Adoption is stored in `discovery_decisions`, keyed by `(node, project)`. It is a separate table
 from `resources` because an observed resource may be replaced by a newer snapshot while a human

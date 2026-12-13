@@ -857,6 +857,10 @@ jobs:
             TestInventoryCarriesNoSensitiveContainerData
             TestDiscoveryFailureMarksSnapshotIncomplete
             TestEveryUnavailableStateReachesTheSnapshot
+            TestInventoryAckCarriesDecidedProjects
+            TestDecisionSurvivesARestart
+            TestUndeclaredDecisionIsNotStored
+            TestSystemHostReportsDockerWhenNoSocketExists
             TestCollectorAvailabilityRoundTripsThroughTheControlPlane
             TestUnavailableCollectorStatesStayDistinct
             TestUndeclaredCollectorStateIsRefused

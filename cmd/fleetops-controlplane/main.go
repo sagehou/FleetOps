@@ -350,6 +350,10 @@ func run(args []string, stdout io.Writer) error {
 		Repository:           store.Telemetry(),
 		HeartbeatHintSeconds: domain.Seconds(*heartbeatHint / time.Second),
 		ConfigRevisions:      policyService,
+		// The discovery decision store is wired directly: it is a read only, so ingestion does
+		// not need the discovery application service (built later) and cannot accidentally
+		// decide anything on the Agent's behalf.
+		Decisions: store.Discovery(),
 	})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)

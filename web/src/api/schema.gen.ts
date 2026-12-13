@@ -1050,6 +1050,13 @@ export interface InventoryAck {
   accepted: boolean;
   duplicate?: boolean | undefined;
   server_time: Timestamp;
+  /**
+   * The discovery state FleetOps decided for this node's Compose projects. The Agent
+   * reports these on its next snapshot, so a project a human confirmed as `managed` is
+   * reported as managed rather than as discovered. Omitting the field means the caller
+   * should keep the state it already has.
+   */
+  discovery_projects?: ProjectDecision[] | undefined;
 }
 
 /**
@@ -2062,6 +2069,16 @@ export interface ProfilePreferencesUpdate {
   preferred_locale?: LocalePreference | undefined;
   timezone?: TimeZonePreference | undefined;
   time_format?: TimeFormatPreference | undefined;
+}
+
+/**
+ * One Compose project and the discovery state FleetOps decided for it. It travels in the
+ * inventory acknowledgement so the Agent reports the same state the Control Plane holds
+ * instead of guessing one.
+ */
+export interface ProjectDecision {
+  project: string;
+  state: DiscoveryState;
 }
 
 /**

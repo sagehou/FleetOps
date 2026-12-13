@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -176,10 +177,14 @@ func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	}
 }
 
-// TestSystemHostOmitsDockerWhenNoSocketExists proves an Agent on a host without Docker still
-// starts, and reports the capability as absent instead of carrying an adapter that can only
-// fail. This is the "Docker not installed" case of #17 at the binary's own wiring level.
-func TestSystemHostOmitsDockerWhenNoSocketExists(t *testing.T) {
+// TestSystemHostReportsDockerWhenNoSocketExists is the "Docker not installed" case of #17 at
+// the binary's own wiring level.
+//
+// The adapter must be present and report `not_installed`. It must not be omitted: an absent
+// adapter produces no collector status at all, so the Control Plane could not tell a host
+// without Docker from one whose containers were never read — the two states #17 requires to
+// be distinguished.
+func TestSystemHostReportsDockerWhenNoSocketExists(t *testing.T) {
 	t.Parallel()
 
 	missing := filepath.Join(t.TempDir(), "absent.sock")
@@ -187,14 +192,24 @@ func TestSystemHostOmitsDockerWhenNoSocketExists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a host without Docker must still build: %v", err)
 	}
-	if host.Available()[adapters.CapabilityDocker] {
-		t.Error("the docker capability must be absent when no socket exists")
+	if !host.Available()[adapters.CapabilityDocker] {
+		t.Fatal("the docker adapter must be attached even without a socket, so it can report the state")
+	}
+	capability := host.Docker.Capability(context.Background())
+	if capability.State != adapters.DockerStateNotInstalled {
+		t.Errorf("state = %q, want %q", capability.State, adapters.DockerStateNotInstalled)
+	}
+	// A version nobody read must not be reported.
+	if capability.ServerVersion != "" || capability.APIVersion != "" {
+		t.Errorf("an uninstalled host reported a version %q/%q",
+			capability.ServerVersion, capability.APIVersion)
 	}
 }
 
 // TestSystemHostAttachesDockerWhenSocketExists proves discovery is wired when the socket is
-// present. The socket is a plain file here: the adapter is attached at start and only reads
-// when a collection runs, so no daemon is needed to prove the wiring.
+// present, and that a present-but-unreadable socket is reported as its own state rather than
+// as `not_installed`. The socket is a plain file here: the adapter is attached at start and
+// only reads when a collection runs, so no daemon is needed to prove the wiring.
 func TestSystemHostAttachesDockerWhenSocketExists(t *testing.T) {
 	t.Parallel()
 
@@ -208,7 +223,16 @@ func TestSystemHostAttachesDockerWhenSocketExists(t *testing.T) {
 		t.Fatalf("build system host: %v", err)
 	}
 	if !host.Available()[adapters.CapabilityDocker] {
-		t.Error("the docker capability must be present when the socket exists")
+		t.Fatal("the docker capability must be present when the socket exists")
+	}
+	// A regular file is not a listening socket, so the dial fails as "connection refused" —
+	// a state distinct from `not_installed`, which is the whole point of the taxonomy.
+	capability := host.Docker.Capability(context.Background())
+	if capability.State == adapters.DockerStateAvailable {
+		t.Errorf("state = %q, want an unavailable state for a non-socket path", capability.State)
+	}
+	if capability.State == adapters.DockerStateNotInstalled {
+		t.Errorf("state = %q; a present path must not be reported as absent", capability.State)
 	}
 }
 

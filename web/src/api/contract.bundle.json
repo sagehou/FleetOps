@@ -5245,6 +5245,14 @@
           },
           "server_time": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "discovery_projects": {
+            "type": "array",
+            "maxItems": 5000,
+            "description": "The discovery state FleetOps decided for this node's Compose projects. The Agent\nreports these on its next snapshot, so a project a human confirmed as `managed` is\nreported as managed rather than as discovered. Omitting the field means the caller\nshould keep the state it already has.\n",
+            "items": {
+              "$ref": "#/components/schemas/ProjectDecision"
+            }
           }
         }
       },
@@ -8703,6 +8711,24 @@
           "incomplete": {
             "type": "boolean",
             "description": "True when a collector failed. Partial reports never delete previously known resources."
+          }
+        }
+      },
+      "ProjectDecision": {
+        "type": "object",
+        "description": "One Compose project and the discovery state FleetOps decided for it. It travels in the\ninventory acknowledgement so the Agent reports the same state the Control Plane holds\ninstead of guessing one.\n",
+        "required": [
+          "project",
+          "state"
+        ],
+        "properties": {
+          "project": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "state": {
+            "$ref": "#/components/schemas/DiscoveryState"
           }
         }
       },

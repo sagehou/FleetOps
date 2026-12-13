@@ -10,6 +10,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/discovery"
+	"github.com/sagehou/FleetOps/internal/agent/state"
 	agenttelemetry "github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -395,35 +396,49 @@ func TestDiscoveryIsIdempotentAcrossCollections(t *testing.T) {
 
 // TestManagedProjectStateFlowsThroughInventory proves a human decision is actually reported.
 //
-// The assertion is deliberately on the *reported state*, not merely on the resource existing:
-// a version of this test that only checked presence would still pass with the state mapping
-// removed, which is exactly the defect it must catch. Removing the `states.Set` call below
-// therefore has to fail this test, and it does.
+// It goes through the production assembly: the Control Plane returns the decision in the
+// inventory acknowledgement, the manager persists it into the real Agent database, and the
+// *next* snapshot carries `managed`. Nothing here sets the state by hand, so removing the
+// acknowledgement handling — or the persistence — makes the test fail.
 func TestManagedProjectStateFlowsThroughInventory(t *testing.T) {
 	t.Parallel()
 
 	nodeID := domain.NodeID("94444444-4444-4444-4444-444444444444")
-	ref := discovery.ProjectRef{NodeID: nodeID, Project: "shop"}
-
-	states := discovery.MapStates{}
-	states.Set(ref, discovery.StateManaged)
-
 	docker := &fakeDockerDiscovery{containers: discoveredStack()}
 	fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
 		config.Docker = docker
-		config.Projects = states
 	})
-	report := collectInventory(t, fixture)
+	// The Control Plane confirms the project, and says so in the acknowledgement.
+	fixture.up.setInventoryDecisions(generated.ProjectDecision{
+		Project: "shop",
+		State:   generated.DiscoveryStateManaged,
+	})
 
+	// First snapshot: nothing is decided yet, so the project is discovered.
+	first := collectInventory(t, fixture)
 	projectID := generated.ResourceID(discovery.ProjectResourceID(nodeID, "shop"))
-	project, found := findResource(report, projectID)
+	project, found := findResource(first, projectID)
 	if !found {
 		t.Fatalf("the project resource %s is missing from the snapshot", projectID)
+	}
+	if project.DiscoveryState == nil {
+		t.Fatal("the first snapshot carries no discovery state")
+	}
+	if *project.DiscoveryState != generated.DiscoveryState(discovery.StateDiscovered) {
+		t.Fatalf("the first snapshot = %q, want discovered before any acknowledgement",
+			*project.DiscoveryState)
+	}
+
+	// Second snapshot: the persisted decision must now be reported.
+	fixture.clock.Advance(time.Minute)
+	second := collectInventory(t, fixture)
+	project, found = findResource(second, projectID)
+	if !found {
+		t.Fatalf("the project resource %s is missing from the second snapshot", projectID)
 	}
 	if project.Kind != generated.ResourceKindComposeProject {
 		t.Errorf("kind = %q, want compose_project", project.Kind)
 	}
-	// The managed decision must reach the wire. This is the assertion the mapping is for.
 	if project.DiscoveryState == nil {
 		t.Fatal("the project resource carries no discovery state")
 	}
@@ -438,23 +453,53 @@ func TestManagedProjectStateFlowsThroughInventory(t *testing.T) {
 
 	// The service resource follows its project, so a managed project is not half-reported.
 	serviceID := generated.ResourceID(discovery.ServiceResourceID(nodeID, "shop", "web"))
-	service, found := findResource(report, serviceID)
+	service, found := findResource(second, serviceID)
 	if !found {
-		t.Fatalf("the service resource %s is missing from the snapshot", serviceID)
+		t.Fatalf("the service resource %s is missing from the second snapshot", serviceID)
 	}
 	if service.DiscoveryState == nil || *service.DiscoveryState != generated.DiscoveryState(discovery.StateManaged) {
 		t.Errorf("service discovery state = %v, want managed", service.DiscoveryState)
 	}
 }
 
-// TestUnmanagedProjectIsNotReportedAsManaged is the negative half: without a human decision
-// the project must be reported as discovered, so the previous test cannot pass by accident.
+// TestDecisionSurvivesARestart proves the decision is durable, not only remembered in memory.
+//
+// It rebuilds the store from the same database, which is what a restart does, and asserts the
+// state is still reported. This would fail if the announced state were kept in a map only.
+func TestDecisionSurvivesARestart(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	nodeID := domain.NodeID("94444444-4444-4444-4444-444444444444")
+	docker := &fakeDockerDiscovery{containers: discoveredStack()}
+	fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
+		config.Docker = docker
+	})
+	fixture.up.setInventoryDecisions(generated.ProjectDecision{
+		Project: "shop",
+		State:   generated.DiscoveryStateIgnored,
+	})
+	collectInventory(t, fixture)
+
+	// Rebuild from the same database, exactly as a process restart does.
+	restarted, err := state.NewDiscoveryStates(ctx, fixture.db)
+	if err != nil {
+		t.Fatalf("reload discovery states: %v", err)
+	}
+	ref := discovery.ProjectRef{NodeID: nodeID, Project: "shop"}
+	if got := restarted.State(ref); got != discovery.StateIgnored {
+		t.Errorf("reloaded state = %q, want ignored", got)
+	}
+}
+
+// TestUnmanagedProjectIsNotReportedAsManaged is the negative half: without a decision the
+// project must stay discovered, so the previous test cannot pass by accident.
 func TestUnmanagedProjectIsNotReportedAsManaged(t *testing.T) {
 	t.Parallel()
 
 	nodeID := domain.NodeID("94444444-4444-4444-4444-444444444444")
 	docker := &fakeDockerDiscovery{containers: discoveredStack()}
-	// No Projects cache at all: nothing has been decided.
+	// No acknowledgement decisions at all: nothing has been decided.
 	fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
 		config.Docker = docker
 	})
@@ -479,21 +524,23 @@ func TestEveryDiscoveryStateIsReported(t *testing.T) {
 	t.Parallel()
 
 	nodeID := domain.NodeID("94444444-4444-4444-4444-444444444444")
-	ref := discovery.ProjectRef{NodeID: nodeID, Project: "shop"}
 
 	for _, state := range contract.DiscoveryStateValues {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 
-			states := discovery.MapStates{}
-			if !states.Set(ref, state) {
-				t.Fatalf("Set(%q) was refused", state)
-			}
 			docker := &fakeDockerDiscovery{containers: discoveredStack()}
 			fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
 				config.Docker = docker
-				config.Projects = states
 			})
+			fixture.up.setInventoryDecisions(generated.ProjectDecision{
+				Project: "shop",
+				State:   generated.DiscoveryState(state),
+			})
+			// The decision arrives with the first acknowledgement; the second snapshot reports it.
+			collectInventory(t, fixture)
+
+			fixture.clock.Advance(time.Minute)
 			report := collectInventory(t, fixture)
 
 			projectID := generated.ResourceID(discovery.ProjectResourceID(nodeID, "shop"))
@@ -505,6 +552,27 @@ func TestEveryDiscoveryStateIsReported(t *testing.T) {
 				t.Errorf("discovery state = %v, want %q", project.DiscoveryState, state)
 			}
 		})
+	}
+}
+
+// TestUndeclaredDecisionIsNotStored keeps an invented state from the wire out of the store.
+func TestUndeclaredDecisionIsNotStored(t *testing.T) {
+	t.Parallel()
+
+	nodeID := domain.NodeID("94444444-4444-4444-4444-444444444444")
+	docker := &fakeDockerDiscovery{containers: discoveredStack()}
+	fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
+		config.Docker = docker
+	})
+	fixture.up.setInventoryDecisions(generated.ProjectDecision{
+		Project: "shop",
+		State:   generated.DiscoveryState("adopted"),
+	})
+	collectInventory(t, fixture)
+
+	ref := discovery.ProjectRef{NodeID: nodeID, Project: "shop"}
+	if got := fixture.projects.State(ref); got != discovery.StateDiscovered {
+		t.Errorf("state = %q, want discovered for an undeclared value", got)
 	}
 }
 

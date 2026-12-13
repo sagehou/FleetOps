@@ -281,3 +281,43 @@ func TestDecisionsReportTheAgentReportedState(t *testing.T) {
 		}
 	}
 }
+
+// TestInventoryAckCarriesDecidedProjects proves a human decision actually reaches the node.
+//
+// This is the delivery half of the lifecycle: the Agent can only report `managed` if the
+// Control Plane tells it so, and the inventory acknowledgement is that channel. Without it the
+// Agent would report `discovered` forever, however many times a human confirmed the project.
+func TestInventoryAckCarriesDecidedProjects(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	fixture := newFixture(t)
+
+	// No decision yet: the acknowledgement reports nothing, so the Agent keeps what it has.
+	ack, err := fixture.submitInventoryAck(t, nil, nil)
+	if err != nil {
+		t.Fatalf("submit inventory: %v", err)
+	}
+	if len(ack.DiscoveryProjects) != 0 {
+		t.Fatalf("projects = %v, want none before a decision", ack.DiscoveryProjects)
+	}
+
+	// A human confirms the project.
+	if _, err := fixture.service.ApplyTransition(ctx, fixture.owner, fixture.node.ID, "shop", "confirmed"); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	ack, err = fixture.submitInventoryAck(t, nil, nil)
+	if err != nil {
+		t.Fatalf("submit inventory: %v", err)
+	}
+	if len(ack.DiscoveryProjects) != 1 {
+		t.Fatalf("projects = %v, want the decided project", ack.DiscoveryProjects)
+	}
+	if ack.DiscoveryProjects[0].Project != "shop" {
+		t.Errorf("project = %q, want shop", ack.DiscoveryProjects[0].Project)
+	}
+	if ack.DiscoveryProjects[0].State != domain.DiscoveryStateManaged {
+		t.Errorf("state = %q, want managed", ack.DiscoveryProjects[0].State)
+	}
+}

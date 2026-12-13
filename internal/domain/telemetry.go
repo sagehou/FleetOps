@@ -153,6 +153,17 @@ type InventoryAck struct {
 	Accepted   bool
 	Duplicate  bool
 	ServerTime Timestamp
+	// DiscoveryProjects is the decided discovery state per Compose project.
+	//
+	// It is how a human decision reaches the node: the Agent persists it and reports it on the
+	// next snapshot, so a project confirmed as managed is not reported as discovered again.
+	DiscoveryProjects []ProjectDiscoveryState
+}
+
+// ProjectDiscoveryState is one decided project state carried in an acknowledgement.
+type ProjectDiscoveryState struct {
+	Project string
+	State   DiscoveryState
 }
 
 // Resource is one stable Resource Graph identity.

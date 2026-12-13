@@ -126,6 +126,23 @@ ALTER TABLE agent_identity ADD COLUMN server_url TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_identity ADD COLUMN public_key_fingerprint TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_identity ADD COLUMN machine_id_hash TEXT NOT NULL DEFAULT '';
 `,
+
+	// Level 5 (Issue #17): the discovery state the Control Plane decided per Compose project.
+	//
+	// The Control Plane is the only writer; this table is the node's durable copy of its
+	// decision, delivered in the inventory acknowledgement. It exists so a restart reports the
+	// same state instead of falling back to `discovered` until the next acknowledgement, and so
+	// a human confirmation of `managed` is actually observable on the node.
+	`
+CREATE TABLE IF NOT EXISTS agent_discovery_project (
+    node_id     TEXT NOT NULL,
+    project     TEXT NOT NULL,
+    state       TEXT NOT NULL
+        CHECK (state IN ('discovered', 'managed', 'ignored', 'system')),
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (node_id, project)
+);
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

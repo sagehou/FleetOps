@@ -68,9 +68,14 @@ type Config struct {
 	// not do discovery, which is different from a host where Docker is absent: an absent
 	// Engine reports a state, a nil source reports nothing at all.
 	Docker DockerDiscovery
-	// Projects is the cached discovery lifecycle decision per Compose project. A nil cache
-	// treats every project as `discovered`; it can never make a project managed.
+	// Projects is the discovery lifecycle decision per Compose project, as the Control Plane
+	// last decided it. A nil cache treats every project as `discovered`; it can never make a
+	// project managed on its own.
 	Projects discovery.ProjectStates
+	// ProjectDecisions persists the decisions delivered in an inventory acknowledgement, so a
+	// human confirmation survives a restart and is reported on the next snapshot. A nil store
+	// keeps the decisions only for the lifetime of a Projects cache.
+	ProjectDecisions ProjectDecisionStore
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// Rand returns a value in [0,1) for retry jitter. A nil function uses the
@@ -441,6 +446,10 @@ func (m *Manager) deliver(ctx context.Context, delivery state.Delivery) error {
 		if ack.BatchID != report.BatchID || !ack.Accepted {
 			return fmt.Errorf("%w: inventory batch %s was not acknowledged", ErrPermanent, report.BatchID)
 		}
+		// The acknowledgement is the only channel that tells the node what a human decided
+		// about a discovered project. Persisting it here is what makes a confirmation actually
+		// observable: the next snapshot reports `managed` instead of `discovered`.
+		m.recordProjectDecisions(ctx, report.NodeID, ack.DiscoveryProjects)
 		return nil
 	default:
 		return fmt.Errorf("%w: %q", errUnsupportedDelivery, delivery.Kind)

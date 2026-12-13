@@ -466,18 +466,27 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 		}
 		return nil, fmt.Errorf("load agent identity for telemetry: %w", err)
 	}
+	// The discovery decisions live in the Agent's own database. They are loaded here so the
+	// first snapshot after a restart reports the state a human already decided, and the same
+	// store receives the decisions delivered with each inventory acknowledgement.
+	projectStates, err := state.NewDiscoveryStates(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("load discovery project states: %w", err)
+	}
 	manager, err := telemetry.NewManager(telemetry.Config{
-		AgentID:      identity.AgentIdentityID,
-		NodeID:       identity.NodeID,
-		AgentVersion: buildinfo.Current().Version,
-		Store:        store,
-		Outbox:       outbox,
-		Uploader:     options.Uploader,
-		Metrics:      options.Host.Metrics,
-		OS:           options.Host.OS,
-		Docker:       dockerDiscoveryFor(options.Host.Docker),
-		Now:          options.Now,
-		Logger:       options.Logger,
+		AgentID:          identity.AgentIdentityID,
+		NodeID:           identity.NodeID,
+		AgentVersion:     buildinfo.Current().Version,
+		Store:            store,
+		Outbox:           outbox,
+		Uploader:         options.Uploader,
+		Metrics:          options.Host.Metrics,
+		OS:               options.Host.OS,
+		Docker:           dockerDiscoveryFor(options.Host.Docker),
+		Projects:         projectStates,
+		ProjectDecisions: projectStates,
+		Now:              options.Now,
+		Logger:           options.Logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build telemetry manager: %w", err)

@@ -149,11 +149,19 @@ func (s *Server) handleAgentInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	duplicate := ack.Duplicate
+	projects := make([]generated.ProjectDecision, 0, len(ack.DiscoveryProjects))
+	for _, decision := range ack.DiscoveryProjects {
+		projects = append(projects, generated.ProjectDecision{
+			Project: decision.Project,
+			State:   generated.DiscoveryState(decision.State),
+		})
+	}
 	writeJSON(w, http.StatusOK, generated.InventoryAck{
-		BatchID:    generated.BatchID(ack.BatchID),
-		Accepted:   ack.Accepted,
-		Duplicate:  &duplicate,
-		ServerTime: ack.ServerTime,
+		BatchID:           generated.BatchID(ack.BatchID),
+		Accepted:          ack.Accepted,
+		Duplicate:         &duplicate,
+		ServerTime:        ack.ServerTime,
+		DiscoveryProjects: projects,
 	})
 }
 
