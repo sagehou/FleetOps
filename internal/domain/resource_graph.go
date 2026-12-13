@@ -250,6 +250,74 @@ const (
 	RelationshipDecisionConflict RelationshipDecision = "conflict"
 )
 
+// FunctionalTargetDecision is the outcome of a claim that names a different target for a
+// functional relationship than the effective one.
+type FunctionalTargetDecision string
+
+// Decisions for a different functional target.
+const (
+	// FunctionalTargetIgnore means the claim is older or from a lower-priority source.
+	FunctionalTargetIgnore FunctionalTargetDecision = "ignore"
+	// FunctionalTargetConflict means the same priority disagrees and an administrator must decide.
+	FunctionalTargetConflict FunctionalTargetDecision = "conflict"
+	// FunctionalTargetReplace means the claim becomes the effective target immediately.
+	FunctionalTargetReplace FunctionalTargetDecision = "replace"
+)
+
+// DecideFunctionalTarget classifies an observation whose target differs from the effective
+// target of a functional (runs_on/managed_by) relationship.
+//
+// The rule lives here, not in storage, so the same precedence and conflict semantics are
+// testable without a database. A removed current target is history: a fresh claim may create a
+// new effective edge. The storage layer still applies the source-priority rule to a historical
+// row for the exact proposed target.
+func DecideFunctionalTarget(current Relationship, incoming RelationshipObservation,
+	now Timestamp) (FunctionalTargetDecision, *RelationshipConflict, error) {
+	if err := incoming.Validate(); err != nil {
+		return "", nil, err
+	}
+	if now.IsZero() {
+		return "", nil, fmt.Errorf("reconciliation instant is required")
+	}
+	if !IsFunctionalRelationship(current.Type) {
+		return "", nil, fmt.Errorf("relationship type %q is not functional", current.Type)
+	}
+	if current.FromResourceID != incoming.FromResourceID || current.Type != incoming.Type {
+		return "", nil, fmt.Errorf("observation is not about the stored functional relationship")
+	}
+	if current.ToResourceID == incoming.ToResourceID {
+		return "", nil, fmt.Errorf("observation does not name a different target")
+	}
+	if current.Visibility == RelationshipVisibilityRemoved {
+		return FunctionalTargetReplace, nil, nil
+	}
+	incomingPriority := RelationshipSourcePriority(incoming.Source)
+	currentPriority := RelationshipSourcePriority(current.Source)
+	switch {
+	case incomingPriority < currentPriority:
+		return FunctionalTargetIgnore, nil, nil
+	case incomingPriority == currentPriority && incoming.ObservedAt.Before(current.ObservedAt):
+		return FunctionalTargetIgnore, nil, nil
+	case incomingPriority == currentPriority && incoming.Source != RelationshipSourceAdmin:
+		candidate := &RelationshipConflict{
+			FromResourceID:      current.FromResourceID,
+			ToResourceID:        incoming.ToResourceID,
+			Type:                current.Type,
+			CandidateSource:     incoming.Source,
+			CandidateVisibility: incoming.EffectiveVisibility(),
+			CandidateObservedAt: incoming.ObservedAt.UTC(),
+			CurrentToResourceID: current.ToResourceID,
+			CurrentSource:       current.Source,
+			CurrentObservedAt:   current.ObservedAt.UTC(),
+			State:               RelationshipConflictOpen,
+			DetectedAt:          now.UTC(),
+		}
+		return FunctionalTargetConflict, candidate, nil
+	default:
+		return FunctionalTargetReplace, nil, nil
+	}
+}
+
 // RelationshipReconcileResult is the pure result of one reconciliation.
 type RelationshipReconcileResult struct {
 	Decision     RelationshipDecision

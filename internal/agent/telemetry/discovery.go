@@ -35,6 +35,8 @@ type DockerDiscovery interface {
 // discoveredResources is the discovery contribution to one inventory snapshot.
 type discoveredResources struct {
 	Resources []generated.Resource
+	// Relationships are the typed directed edges derived from the same observation.
+	Relationships []domain.RelationshipObservation
 	// Collectors reports every attempted collector's availability, including the ones that
 	// read nothing. It is the field that makes the unavailable states distinguishable to the
 	// Control Plane instead of being collapsed into an empty resource list.
@@ -69,8 +71,9 @@ func (m *Manager) collectDiscovery(ctx context.Context, now time.Time) (discover
 	result := discovery.Derive(m.config.NodeID, containers, m.projectStates(), now.UTC())
 
 	contribution := discoveredResources{
-		Resources:  discoveryResources(result),
-		Collectors: []generated.CollectorStatus{collector},
+		Resources:     discoveryResources(result),
+		Relationships: result.Relationships,
+		Collectors:    []generated.CollectorStatus{collector},
 		// A successful derivation over a host the Agent could not read is still partial
 		// evidence, so the flag follows the capability, not only the error.
 		Incomplete: result.Incomplete || !readable,

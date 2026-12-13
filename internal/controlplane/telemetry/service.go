@@ -175,11 +175,11 @@ func New(config Config) (*Service, error) {
 	if service.logger == nil {
 		service.logger = slog.New(slog.DiscardHandler)
 	}
-	policy, policyErr := service.relationshipPolicy.Normalized()
+	relationshipPolicy, policyErr := service.relationshipPolicy.Normalized()
 	if policyErr != nil {
 		return nil, fmt.Errorf("relationship policy: %w", policyErr)
 	}
-	service.relationshipPolicy = policy
+	service.relationshipPolicy = relationshipPolicy
 	if service.maxSamples <= 0 || service.maxSamples > MaxSamplesPerBatch {
 		service.maxSamples = MaxSamplesPerBatch
 	}

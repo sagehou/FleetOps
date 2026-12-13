@@ -219,7 +219,7 @@ func applyRelationshipObservationTx(ctx context.Context, tx dbTX,
 		if candidateErr != nil {
 			return domain.Relationship{}, nil, false, candidateErr
 		}
-		return result.Relationship, candidate, false, nil
+		return result.Relationship, &candidate, false, nil
 	case domain.RelationshipDecisionInsert:
 		inserted, insertErr := insertRelationshipTx(ctx, tx, observation, now)
 		return inserted, nil, insertErr == nil, insertErr
@@ -342,40 +342,25 @@ INSERT INTO resource_relationships (
 // history, so a fresh claim starts a new effective edge instead of conflicting with it.
 func reconcileFunctionalTargetTx(ctx context.Context, tx dbTX, current domain.Relationship,
 	observation domain.RelationshipObservation, now domain.Timestamp) (domain.Relationship, *domain.RelationshipConflict, bool, error) {
-	if !domain.IsFunctionalRelationship(current.Type) {
-		return domain.Relationship{}, nil, false, fmt.Errorf("%w: a non-functional edge cannot replace another target",
-			persistence.ErrInvalidRecord)
+	decision, candidate, err := domain.DecideFunctionalTarget(current, observation, now)
+	if err != nil {
+		return domain.Relationship{}, nil, false, err
 	}
-	if current.Visibility != domain.RelationshipVisibilityRemoved {
-		incomingPriority := domain.RelationshipSourcePriority(observation.Source)
-		currentPriority := domain.RelationshipSourcePriority(current.Source)
-		switch {
-		case incomingPriority < currentPriority:
-			return current, nil, false, nil
-		case incomingPriority == currentPriority && observation.ObservedAt.Before(current.ObservedAt):
-			return current, nil, false, nil
-		case incomingPriority == currentPriority && observation.Source != domain.RelationshipSourceAdmin:
-			candidate := domain.RelationshipConflict{
-				FromResourceID:      current.FromResourceID,
-				ToResourceID:        observation.ToResourceID,
-				Type:                current.Type,
-				CandidateSource:     observation.Source,
-				CandidateVisibility: observation.EffectiveVisibility(),
-				CandidateObservedAt: observation.ObservedAt.UTC(),
-				CurrentToResourceID: current.ToResourceID,
-				CurrentSource:       current.Source,
-				CurrentObservedAt:   current.ObservedAt.UTC(),
-				State:               domain.RelationshipConflictOpen,
-				DetectedAt:          now.UTC(),
-			}
-			stored, err := upsertConflictTx(ctx, tx, candidate)
-			if err != nil {
-				return domain.Relationship{}, nil, false, err
-			}
-			return current, &stored, false, nil
+	switch decision {
+	case domain.FunctionalTargetIgnore:
+		return current, nil, false, nil
+	case domain.FunctionalTargetConflict:
+		stored, upsertErr := upsertConflictTx(ctx, tx, *candidate)
+		if upsertErr != nil {
+			return domain.Relationship{}, nil, false, upsertErr
 		}
+		return current, &stored, false, nil
+	case domain.FunctionalTargetReplace:
+		return replaceRelationshipTx(ctx, tx, current, observation, now)
+	default:
+		return domain.Relationship{}, nil, false, fmt.Errorf(
+			"%w: undeclared functional target decision %q", persistence.ErrCorrupt, decision)
 	}
-	return replaceRelationshipTx(ctx, tx, current, observation, now)
 }
 
 // replaceRelationshipTx replaces a functional target with a higher-priority or admin value.
@@ -428,10 +413,11 @@ func upsertReplacementTx(ctx context.Context, tx dbTX,
 			domain.RelationshipSourcePriority(existing.Source) {
 		// A removed row is history. An explicit administrator or executor claim starts a new
 		// effective value instead of being blocked by the old source's priority.
-		replacement, buildErr := domain.ReconcileRelationship(nil, observation, now)
+		built, buildErr := domain.ReconcileRelationship(nil, observation, now)
 		if buildErr != nil {
 			return domain.Relationship{}, buildErr
 		}
+		replacement := built.Relationship
 		replacement.Revision = existing.Revision + 1
 		if err := updateRelationshipTx(ctx, tx, existing, replacement, now,
 			"restored"); err != nil {

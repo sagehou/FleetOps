@@ -109,16 +109,13 @@ func TestHigherPrioritySourceReplacesALowerPriorityRelationship(t *testing.T) {
 	// A newer Agent report for a different target must not overwrite the administrator.
 	challenger := observation(domain.RelationshipSourceAgentDiscovery,
 		domain.RelationshipTypeRunsOn, "node-c", graphInstant(5))
-	ignored, err := domain.ReconcileRelationship(&result.Relationship, challenger, graphInstant(6))
+	decision, candidate, err := domain.DecideFunctionalTarget(result.Relationship,
+		challenger, graphInstant(6))
 	if err != nil {
-		t.Fatalf("reconcile lower priority challenger: %v", err)
+		t.Fatalf("classify lower priority challenger: %v", err)
 	}
-	if ignored.Decision != domain.RelationshipDecisionIgnore {
-		t.Fatalf("decision = %q, want ignore", ignored.Decision)
-	}
-	if ignored.Relationship.ToResourceID != "node-b" ||
-		ignored.Relationship.Source != domain.RelationshipSourceAdmin {
-		t.Errorf("lower-priority claim changed the effective edge: %+v", ignored.Relationship)
+	if decision != domain.FunctionalTargetIgnore || candidate != nil {
+		t.Errorf("lower-priority decision = %q candidate=%v, want ignore", decision, candidate)
 	}
 }
 
@@ -132,20 +129,19 @@ func TestSamePriorityConflictKeepsTheEffectiveEdgeAndRecordsTheCandidate(t *test
 		domain.RelationshipVisibilityActive, domain.RelationshipTypeRunsOn, "node-b", graphInstant(0))
 	challenger := observation(domain.RelationshipSourceOperationExecutor,
 		domain.RelationshipTypeRunsOn, "node-c", graphInstant(3))
-	result, err := domain.ReconcileRelationship(&current, challenger, graphInstant(4))
+	decision, candidate, err := domain.DecideFunctionalTarget(current, challenger, graphInstant(4))
 	if err != nil {
-		t.Fatalf("reconcile same-priority conflict: %v", err)
+		t.Fatalf("classify same-priority conflict: %v", err)
 	}
-	if result.Decision != domain.RelationshipDecisionConflict {
-		t.Fatalf("decision = %q, want conflict", result.Decision)
+	if decision != domain.FunctionalTargetConflict {
+		t.Fatalf("decision = %q, want conflict", decision)
 	}
-	if result.Relationship.ToResourceID != "node-b" {
-		t.Errorf("effective target = %q, want the retained node-b", result.Relationship.ToResourceID)
+	if current.ToResourceID != "node-b" {
+		t.Errorf("effective target = %q, want the retained node-b", current.ToResourceID)
 	}
-	if result.Candidate == nil {
+	if candidate == nil {
 		t.Fatal("no candidate was produced")
 	}
-	candidate := result.Candidate
 	if candidate.ToResourceID != "node-c" || candidate.CurrentToResourceID != "node-b" {
 		t.Errorf("candidate/current = %q/%q, want node-c/node-b",
 			candidate.ToResourceID, candidate.CurrentToResourceID)
@@ -171,14 +167,14 @@ func TestSamePriorityOlderObservationIsIgnored(t *testing.T) {
 		domain.RelationshipVisibilityActive, domain.RelationshipTypeRunsOn, "node-b", graphInstant(5))
 	late := observation(domain.RelationshipSourceOperationExecutor,
 		domain.RelationshipTypeRunsOn, "node-c", graphInstant(1))
-	result, err := domain.ReconcileRelationship(&current, late, graphInstant(6))
+	decision, candidate, err := domain.DecideFunctionalTarget(current, late, graphInstant(6))
 	if err != nil {
-		t.Fatalf("reconcile late observation: %v", err)
+		t.Fatalf("classify late observation: %v", err)
 	}
-	if result.Decision != domain.RelationshipDecisionIgnore {
-		t.Fatalf("decision = %q, want ignore", result.Decision)
+	if decision != domain.FunctionalTargetIgnore {
+		t.Fatalf("decision = %q, want ignore", decision)
 	}
-	if result.Candidate != nil {
+	if candidate != nil {
 		t.Error("a stale observation produced a conflict candidate")
 	}
 }
