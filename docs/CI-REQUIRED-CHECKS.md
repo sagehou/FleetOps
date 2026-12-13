@@ -115,8 +115,9 @@ adapter's fixed argv is asserted on the injected runner, a lock/metadata/timeout
 stay distinguishable from an empty update list, and the same snapshot must produce the same #25
 fingerprint. Every adapter test injects a runner and every service test uses a temporary SQLite
 database and the real plan service, so the job needs no live package manager, no privilege and no
-VPS. The package event type is additive; migration 0020 records the current-state projection and
-rebuilds the `events` CHECK because SQLite cannot alter it in place. See
+VPS. The package event type is additive; migration 0018 on this branch (renumbered to 0020 at
+merge) records the current-state projection and rebuilds the `events` CHECK because SQLite cannot
+alter it in place. See
 [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md).
 
 `policy` is separate for the same reason: inheritance, compare-and-set revisions, a conditional Agent

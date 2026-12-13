@@ -27,11 +27,11 @@
 //	migrations/tasks/     0015_plan_approval_workflow.sql         (Issue #25)
 //	migrations/logs/      0016_log_sources.sql                    (Issue #19)
 //	migrations/credentials/ 0017_mcp_credentials.sql             (Issue #37)
-//	migrations/packages/   0020_package_update_state.sql           (Issue #24)
+//	migrations/packages/   0018_package_update_state.sql           (Issue #24; renumber to 0020 at merge)
 //
-// Issue #24 reserves 0020 because 0018 and 0019 are in flight in other feature branches. The
-// merged history must be contiguous; this branch is expected to land after those migrations, and
-// the merge owner renumbers on collision.
+// Issue #24 uses 0018 on this branch because 0018 and 0019 are in flight in other feature
+// branches and the branch's own history must stay contiguous for CI. The merge owner renumbers
+// this migration to 0020 when the in-flight migrations land.
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and

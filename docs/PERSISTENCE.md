@@ -110,7 +110,7 @@ internal/persistence/sqlitestore/migrations/
   tasks/         0015_plan_approval_workflow.sql
   logs/          0016_log_sources.sql
   credentials/   0017_mcp_credentials.sql
-  packages/      0020_package_update_state.sql
+  packages/      0018_package_update_state.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -141,8 +141,9 @@ internal/persistence/sqlitestore/migrations/
 | 0015 | #25 plan idempotency, one-pending-approval rule and expiry indexes | shipped |
 | 0016 | #19 registered log file allowlist | shipped |
 | 0017 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped |
-| 0018–0019 | in-flight feature Issues | reserved |
-| 0020 | #24 package-update current-state projection and additive event type | this branch; lands after 0018–0019 |
+| 0018 | #24 package-update current-state projection and additive event type on this branch; an in-flight feature Issue on main | this branch; renumber to 0020 at merge |
+| 0019 | in-flight feature Issue | reserved |
+| 0020 | #24 after the in-flight 0018/0019 land | target number at merge |
 | 0021+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
@@ -227,7 +228,7 @@ Issue adds only its repository:
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
 | `log_sources` (migration 0016) | #19 |
 | `mcp_credentials`, `mcp_credential_secrets` (migration 0017) | #37 |
-| `package_update_state` (migration 0020) | #24 |
+| `package_update_state` (migration 0018 on this branch; 0020 at merge) | #24 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,
