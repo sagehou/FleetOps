@@ -81,9 +81,13 @@ func (m *Manager) collectDiscovery(ctx context.Context, now time.Time) (discover
 	if discoverErr != nil {
 		// The capability probe may have succeeded while the container read failed. The
 		// collector did not produce a complete list, so it must not be reported `available`;
-		// otherwise the Control Plane could age Docker resources from a partial read.
-		contribution.Collectors = []generated.CollectorStatus{
-			collectorFailure(CollectorNameDocker, now),
+		// otherwise the Control Plane could age Docker resources from a partial read. When the
+		// capability already names a failure (permission denied, restricted, and so on), keep
+		// that more specific state instead of collapsing it into query_failed.
+		if readable {
+			contribution.Collectors = []generated.CollectorStatus{
+				collectorFailure(CollectorNameDocker, now),
+			}
 		}
 		contribution.Incomplete = true
 		return contribution, discoverErr

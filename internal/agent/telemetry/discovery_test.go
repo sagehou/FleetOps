@@ -284,6 +284,44 @@ func TestEveryUnavailableStateReachesTheSnapshot(t *testing.T) {
 	}
 }
 
+// TestAvailableCapabilityWithFailedReadReportsQueryFailed proves a reachable Engine whose
+// container read failed is not reported available: the snapshot is partial and its Docker
+// resources must not participate in missing detection.
+func TestAvailableCapabilityWithFailedReadReportsQueryFailed(t *testing.T) {
+	t.Parallel()
+
+	docker := &fakeDockerDiscovery{
+		containers: discoveredStack(),
+		capability: adapters.DockerCapability{
+			State:         adapters.CapabilityStateAvailable,
+			ServerVersion: "27.3.1",
+			APIVersion:    "1.44",
+			OSType:        "linux",
+			Architecture:  "amd64",
+		},
+		err: adapters.ErrQueryFailed,
+	}
+	fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
+		config.Docker = docker
+	})
+	report := collectInventory(t, fixture)
+
+	if len(report.Collectors) != 1 {
+		t.Fatalf("collectors = %d, want 1", len(report.Collectors))
+	}
+	collector := report.Collectors[0]
+	if collector.State != generated.CollectorAvailability(contract.CollectorAvailabilityQueryFailed) {
+		t.Errorf("state = %q, want query_failed", collector.State)
+	}
+	if collector.ServerVersion != nil || collector.APIVersion != nil {
+		t.Errorf("a failed read reported an Engine version: %v/%v",
+			collector.ServerVersion, collector.APIVersion)
+	}
+	if report.Incomplete == nil || !*report.Incomplete {
+		t.Error("a failed read did not mark the snapshot incomplete")
+	}
+}
+
 // discoverErrFor returns the adapter error a given state would produce.
 func discoverErrFor(state adapters.CapabilityState) error {
 	switch state {

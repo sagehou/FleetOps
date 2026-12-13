@@ -76,6 +76,7 @@ func TestUnavailableCollectorKeepsItsResources(t *testing.T) {
 		},
 		Relationships: []domain.RelationshipObservation{
 			graphObservedEdge(f.nodeID, containerID, domain.RelationshipTypeContains, instant),
+			graphObservedEdge(containerID, f.nodeID, domain.RelationshipTypeRunsOn, instant),
 			graphObservedEdge(f.nodeID, unitID, domain.RelationshipTypeContains, instant),
 		},
 		Collectors: []domain.CollectorStatus{
@@ -127,6 +128,14 @@ func TestUnavailableCollectorKeepsItsResources(t *testing.T) {
 	}
 	if edge.Visibility == domain.RelationshipVisibilityRemoved || edge.MissCount != 0 {
 		t.Errorf("Docker relationship was aged by an unavailable collector: %+v", edge)
+	}
+	placement, err := f.store.ResourceGraph().GetRelationship(ctx, domain.RelationshipKey{
+		From: containerID, To: f.nodeID, Type: domain.RelationshipTypeRunsOn})
+	if err != nil {
+		t.Fatalf("read Docker placement relationship: %v", err)
+	}
+	if placement.Visibility == domain.RelationshipVisibilityRemoved || placement.MissCount != 0 {
+		t.Errorf("Docker placement was aged by an unavailable collector: %+v", placement)
 	}
 	if _, err := f.store.ResourceGraph().Tombstone(ctx, unitID); !errors.Is(err,
 		persistence.ErrNotFound) {
