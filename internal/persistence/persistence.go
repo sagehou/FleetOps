@@ -136,6 +136,11 @@ type Repositories interface {
 type Store interface {
 	Repositories
 
+	// Repositories returns an aggregate view that is not bound to a transaction. Callers that
+	// need several reads to authorize one request use it for stable service-level checks; a
+	// caller that changes state still uses WriteTx.
+	Repositories() Repositories
+
 	// Migrate applies every pending migration in order, taking a backup first when the database
 	// already holds a schema. It is safe to call on every start: an up-to-date database is a
 	// no-op that still verifies applied checksums.

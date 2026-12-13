@@ -22,6 +22,7 @@ import (
 // generated vocabulary directly for a single constant.
 const (
 	PrincipalKindUser    = contract.PrincipalKindUser
+	PrincipalKindAgent   = contract.PrincipalKindAgent
 	PrincipalKindService = contract.PrincipalKindService
 )
 
