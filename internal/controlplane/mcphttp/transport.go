@@ -98,6 +98,15 @@ type AgentAuthenticator interface {
 	AuthenticateAgentRequest(ctx context.Context, request *http.Request, body []byte) (app.Actor, error)
 }
 
+// BearerAuthenticator resolves a static bearer token or an OAuth access token (#37).
+//
+// The transport passes only the value; the application service hashes it, looks up the
+// credential, and re-reads the Agent identity and authorization. The token is never logged or
+// copied into a Problem document.
+type BearerAuthenticator interface {
+	AuthenticateBearer(ctx context.Context, token string) (app.Actor, error)
+}
+
 // Config wires a Handler.
 type Config struct {
 	// Core dispatches every 2026-07-28 request. It is required.
@@ -108,6 +117,9 @@ type Config struct {
 	Sessions SessionAuthenticator
 	// AgentAuth authenticates a signed Agent request.
 	AgentAuth AgentAuthenticator
+	// BearerAuth authenticates an opaque static token or OAuth access token. When nil, an
+	// Authorization header is refused explicitly rather than ignored.
+	BearerAuth BearerAuthenticator
 	// PublicOrigin is the browser-visible origin. When set, it is the only Origin and Host
 	// the endpoint accepts; behind a reverse proxy it must be configured, because a
 	// forwarded header is not trusted for identity.
@@ -149,7 +161,7 @@ func New(cfg Config) (*Handler, error) {
 	if cfg.Core == nil {
 		return nil, errors.New("mcphttp: a Core handler is required")
 	}
-	if cfg.Sessions == nil && cfg.AgentAuth == nil {
+	if cfg.Sessions == nil && cfg.AgentAuth == nil && cfg.BearerAuth == nil {
 		return nil, errors.New("mcphttp: at least one authenticator is required")
 	}
 	if cfg.MaxBodyBytes <= 0 {
@@ -502,6 +514,24 @@ func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (
 		actor.RequestID = requestID
 		return actor, nil
 	}
+	if authorization := strings.TrimSpace(r.Header.Get("Authorization")); authorization != "" {
+		scheme, token, found := strings.Cut(authorization, " ")
+		token = strings.TrimSpace(token)
+		if !found || !strings.EqualFold(scheme, "Bearer") || token == "" {
+			return app.Actor{}, unauthenticated("the Authorization header is not a Bearer credential")
+		}
+		if h.cfg.BearerAuth == nil {
+			return app.Actor{}, unauthenticated("bearer credentials are not enabled on this endpoint")
+		}
+		actor, err := h.cfg.BearerAuth.AuthenticateBearer(r.Context(), token)
+		if err != nil {
+			h.cfg.Logger.Debug("mcp bearer authentication failed", "request_id", requestID)
+			return app.Actor{}, unauthenticated("the bearer credential is not valid")
+		}
+		actor.Transport = domain.TransportMCP
+		actor.RequestID = requestID
+		return actor, nil
+	}
 	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
 		if h.cfg.Sessions == nil {
 			return app.Actor{}, unauthenticated("session authentication is not available on this endpoint")
@@ -514,11 +544,6 @@ func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (
 		actor := actx.Actor(domain.TransportMCP)
 		actor.RequestID = requestID
 		return actor, nil
-	}
-	if bearer := strings.TrimSpace(r.Header.Get("Authorization")); bearer != "" {
-		// Static bearer tokens are #37's credential profile. Refusing them explicitly is
-		// safer than ignoring one: a client must not believe a token was accepted.
-		return app.Actor{}, unauthenticated("static bearer tokens are not enabled for MCP; use a session or a signed Agent request")
 	}
 	return app.Actor{}, unauthenticated("authentication is required")
 }

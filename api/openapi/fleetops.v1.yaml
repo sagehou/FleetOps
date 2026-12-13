@@ -3561,6 +3561,278 @@ paths:
         '429':
           $ref: './components/common.yaml#/responses/TooManyRequests'
 
+  /api/v1/agents/{agentId}/credentials:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+    get:
+      operationId: listAgentCredentials
+      tags: [agents]
+      summary: List an Agent's MCP credentials
+      description: |
+        Returns credential metadata only. No response contains a static token, client secret or
+        access token. The current secret fingerprint is a non-reversible digest prefix.
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Credential metadata.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredentialList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: createAgentCredential
+      tags: [agents]
+      summary: Issue a static token or OAuth client
+      description: |
+        The plaintext secret is returned exactly once. The server stores only its SHA-256 digest.
+        A static token is usable as a bearer value immediately; an OAuth client must exchange its
+        client id and secret at `POST /api/v1/oauth/token` for a 30-minute opaque access token.
+        Exactly one expiry form may be supplied; the default is 90 days.
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/AgentCredentialCreate'
+      responses:
+        '201':
+          description: Credential issued and its plaintext secret shown once.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredentialIssued'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}/credentials/{credentialId}/rotate:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+      - name: credentialId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: rotateAgentCredentialSecret
+      tags: [agents]
+      summary: Rotate a credential secret
+      description: |
+        A static token's previous value stops working immediately. An OAuth client secret keeps a
+        short dual-secret overlap so a running client can refresh without a gap; the response
+        reports its end in `previous_secret_expires_at`. The new plaintext is shown once.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '200':
+          description: New secret shown once.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredentialIssued'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}/credentials/{credentialId}/revoke:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+      - name: credentialId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: revokeAgentCredential
+      tags: [agents]
+      summary: Revoke a credential immediately
+      description: |
+        Revocation is terminal and effective on the next request. Every static token, client
+        secret and issued access token attached to the credential stops authenticating at once.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/AgentCredentialRevoke'
+      responses:
+        '200':
+          description: Revoked credential metadata.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredential'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/oauth/token:
+    post:
+      operationId: issueOAuthAccessToken
+      tags: [agents]
+      summary: Exchange OAuth client credentials for an opaque access token
+      description: |
+        OAuth 2.0 Client Credentials grant. The access token is opaque, valid for 30 minutes and
+        resolved online on every request. Natural expiry blocks new requests but does not cancel
+        an already accepted Task. The client secret may be sent in the form body or an HTTP Basic
+        header; it is never accepted in the URL.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/OAuthClientCredentialsRequest'
+          application/json:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/OAuthClientCredentialsRequest'
+      responses:
+        '200':
+          description: Short-lived opaque access token.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            Pragma:
+              description: Always `no-cache`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/OAuthAccessToken'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/oauth/rotate:
+    post:
+      operationId: rotateOAuthClientSecret
+      tags: [agents]
+      summary: Rotate an OAuth client secret using the current secret
+      description: |
+        The current client secret proves possession, so an automation client may rotate itself
+        without a human session. The previous secret remains valid only inside the bounded
+        overlap window reported in `previous_secret_expires_at`; after that instant it is
+        rejected. The new secret is shown once and stored only as a hash.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/OAuthClientCredentialsRequest'
+          application/json:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/OAuthClientCredentialsRequest'
+      responses:
+        '200':
+          description: New client secret shown once.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            Pragma:
+              description: Always `no-cache`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredentialIssued'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+
 components:
   securitySchemes:
     sessionCookie:

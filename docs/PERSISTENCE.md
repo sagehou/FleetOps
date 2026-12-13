@@ -109,6 +109,8 @@ internal/persistence/sqlitestore/migrations/
   tasks/         0014_task_engine.sql
   tasks/         0015_plan_approval_workflow.sql
   adaptive/      0016_metric_aggregates.sql
+  logs/          0017_log_sources.sql
+  credentials/   0018_mcp_credentials.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -139,7 +141,8 @@ internal/persistence/sqlitestore/migrations/
 | 0015 | #25 plan idempotency, one-pending-approval rule and expiry indexes | shipped |
 | 0016 | #32 aggregated metric rollups and the baseline-reset token | shipped |
 | 0017 | #19 registered log file allowlist | shipped |
-| 0018+ | next feature Issue | append in a new directory |
+| 0018 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped |
+| 0019+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -222,6 +225,7 @@ Issue adds only its repository:
 | `exports`, `export_manifests` | #44–#49 |
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
 | `log_sources` (migration 0017) | #19 |
+| `mcp_credentials`, `mcp_credential_secrets` (migration 0018) | #37 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,
