@@ -352,6 +352,7 @@ func TestErrorSentinelsAreDistinct(t *testing.T) {
 
 	sentinels := []error{
 		adapters.ErrCapabilityUnavailable,
+		adapters.ErrCapabilityRestricted,
 		adapters.ErrPermissionDenied,
 		adapters.ErrQueryFailed,
 		adapters.ErrUnsupportedVersion,
@@ -364,6 +365,116 @@ func TestErrorSentinelsAreDistinct(t *testing.T) {
 			}
 			if errors.Is(first, other) {
 				t.Errorf("sentinels %d and %d are identical", index, second)
+			}
+		}
+	}
+}
+
+// TestCapabilityStatesAreDistinctAndTotal guards the four-state taxonomy Issue #18 reports.
+//
+// The property that matters is not that the mapping compiles: it is that no host condition can
+// collapse into another, because a restricted container reported as "unavailable" would claim the
+// host has no service manager, and one reported as available would claim it runs no units.
+func TestCapabilityStatesAreDistinctAndTotal(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		err  error
+		want adapters.CapabilityState
+	}{
+		{nil, adapters.CapabilityStateAvailable},
+		{adapters.ErrCapabilityUnavailable, adapters.CapabilityStateUnavailable},
+		{adapters.ErrCapabilityRestricted, adapters.CapabilityStateRestricted},
+		{adapters.ErrPermissionDenied, adapters.CapabilityStatePermissionDenied},
+		{adapters.ErrQueryFailed, adapters.CapabilityStateFailed},
+		{adapters.ErrUnsupportedVersion, adapters.CapabilityStateFailed},
+		// An unrecognised error must never be guessed as "the host has none".
+		{errors.New("unexpected"), adapters.CapabilityStateFailed},
+	}
+	for _, testCase := range cases {
+		got := adapters.ClassifyCapabilityState(testCase.err)
+		if got != testCase.want {
+			t.Errorf("ClassifyCapabilityState(%v) = %q, want %q", testCase.err, got, testCase.want)
+		}
+	}
+
+	// The four host conditions an operator must tell apart map to four distinct states. Several
+	// unrelated errors legitimately share "failed" (a broken query and an unsupported version are
+	// both failures), so the assertion is on the conditions, not on every sentinel.
+	conditions := map[string]struct {
+		err  error
+		want adapters.CapabilityState
+	}{
+		"absent":     {adapters.ErrCapabilityUnavailable, adapters.CapabilityStateUnavailable},
+		"restricted": {adapters.ErrCapabilityRestricted, adapters.CapabilityStateRestricted},
+		"denied":     {adapters.ErrPermissionDenied, adapters.CapabilityStatePermissionDenied},
+		"failed":     {adapters.ErrQueryFailed, adapters.CapabilityStateFailed},
+	}
+	distinct := make(map[adapters.CapabilityState]string, len(conditions))
+	for name, condition := range conditions {
+		got := adapters.ClassifyCapabilityState(condition.err)
+		if got != condition.want {
+			t.Errorf("condition %q classified as %q, want %q", name, got, condition.want)
+		}
+		if previous, duplicate := distinct[got]; duplicate {
+			t.Errorf("conditions %q and %q both report %q", previous, name, got)
+		}
+		distinct[got] = name
+	}
+
+	// No non-available condition may be reported as available, which would claim the answer is
+	// complete when the host never answered.
+	for name, condition := range conditions {
+		if adapters.ClassifyCapabilityState(condition.err) == adapters.CapabilityStateAvailable {
+			t.Errorf("condition %q was reported as available", name)
+		}
+	}
+}
+
+// TestSystemdAdapterStaysReadOnly proves the SystemdUnits interface cannot express a mutation.
+//
+// The check is on the interface's method names rather than on one implementation, so a later
+// adapter cannot add a Start or an Enable behind the same port.
+func TestSystemdAdapterStaysReadOnly(t *testing.T) {
+	t.Parallel()
+
+	mutating := []string{"start", "stop", "restart", "reload", "enable", "disable", "mask",
+		"unmask", "kill", "isolate", "set", "write", "delete", "remove", "create"}
+	interfaceType := reflect.TypeOf((*adapters.SystemdUnits)(nil)).Elem()
+	for index := 0; index < interfaceType.NumMethod(); index++ {
+		name := strings.ToLower(interfaceType.Method(index).Name)
+		for _, prefix := range mutating {
+			if strings.HasPrefix(name, prefix) {
+				t.Errorf("SystemdUnits exposes the mutating method %q", interfaceType.Method(index).Name)
+			}
+		}
+	}
+}
+
+// TestAgentPackagesDoNotImportTheCommandRunner proves the one package that executes a process
+// stays outside the Agent tree.
+//
+// Issue #18 reads systemd through a read-only adapter, and the production runner that invokes
+// `systemctl` lives in internal/host/execrun, wired only by the process entrypoint. If a collector
+// imported it directly, "the Agent has no execution surface" would become a claim about names
+// rather than about reachability, because the import would be the whole capability.
+func TestAgentPackagesDoNotImportTheCommandRunner(t *testing.T) {
+	t.Parallel()
+
+	const runner = "internal/host/execrun"
+	for _, file := range agentSourceFiles(t) {
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		for _, spec := range parsed.Imports {
+			importPath, unquoteErr := strconv.Unquote(spec.Path.Value)
+			if unquoteErr != nil {
+				t.Fatalf("unquote import in %s: %v", file, unquoteErr)
+			}
+			if strings.Contains(importPath, runner) {
+				t.Errorf("%s imports %q; only the process entrypoint may wire the command runner",
+					filepath.Base(file), importPath)
 			}
 		}
 	}

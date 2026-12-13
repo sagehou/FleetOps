@@ -15,6 +15,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `rbac` | declared permission matrix and documentation, executable negative matrix, custom-role union/no-escalation, nested group scope expansion, scoped pagination, Agent permission ceiling and snapshot, immediate permission reduction, deactivation revocation, unresolved-grant fail-closed, Agent-route denial audit and MCP decision tests | a matrix, scope, ceiling, revocation, pagination, fail-closed or denial-audit test fails; a named acceptance test did not run |
 | `persistence` | SQLite migration from empty and from an older version, migration concurrency, restart, WAL checkpoint, online backup and isolated restore verification, corruption and disk-full injection, plus a repeat run of the concurrency-sensitive tests | a migration, concurrency, restart, backup/restore, corruption or disk-full test fails; the runner workspace is not a local filesystem; or a named acceptance test did not run |
 | `telemetry` | Heartbeat and inventory ingestion, metric batching, duplicate delivery, network-fault classification, the seven-day offline boundary, the 15m/30m liveness sweep and the collector, plus a repeated duplicate/fault run | a persistence, idempotency, retry, liveness or payload-limit test fails; a named acceptance test did not run |
+| `systemd` | The read-only systemd adapter (fixed argv, parser, registered-scope boundary, unit limit and output bound), the four availability states, the policy category gate, `systemd_unit` inventory reporting with stable identities, the incomplete-snapshot rule, the independent loop cadence and the authorized resource read-back, plus a repeated scope/parser/state run | a scope, parser, state-mapping, gate, reporting, cadence or read-back test fails; the runner unexpectedly has a live systemd the suite could depend on; or a named acceptance test did not run |
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
 | `notifications` | Event routing, episode deduplication/aggregation, recovery notices, bounded retry, queue expiry, localized/redacted text, the attempt ledger, migration 0005 and the Gotify adapter against the shared mock, plus a repeated duplicate/retry run | an aggregation, recovery, retry, expiry, redaction, authorization or adapter test fails; a named acceptance test did not run |
 | `bootstrap` | One-time node-bound enrollment: hash-only token storage, atomic consumption, replay, expiry, concurrent redemption, reissue, revocation, re-enrollment, public-key validation, Agent key-store and preflight tests, plus the versioned-artifact checksum path | a token lifecycle, authorization, key-store or checksum test fails; a named acceptance test did not run |
@@ -62,6 +63,14 @@ VPS, credential or privileged runner is involved. See [RBAC.md](RBAC.md).
 the liveness sweep are runtime properties that a compile-only check cannot prove. Its SQLite tests use
 temporary directories, its transport tests use `httptest`, and its host is a fake metrics provider, so
 the job needs no real VPS, service or privileged runner.
+
+`systemd` is separate because the collector's guarantees are behavioural, not typed: "no
+unbounded scan" is proved by refusing an unregistered pattern before any host access, "nothing
+sensitive is collected" is proved on the request argv rather than on a filter after the fact, and
+the four availability states are proved per condition. The adapter takes an injectable runner and
+every test supplies a fixture, so the job needs no live service manager, no privilege and no real
+VPS; it asserts that the runner has no systemd precisely so a future dependency on one is caught.
+See [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md).
 
 `policy` is separate for the same reason: inheritance, compare-and-set revisions, a conditional Agent
 fetch and the "last accepted configuration survives every failure" rule are runtime behaviour. It uses

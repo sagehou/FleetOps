@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/host/systemd"
 	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
@@ -162,7 +164,7 @@ func TestRunCheckFailsOnUnusableDataDir(t *testing.T) {
 func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	t.Parallel()
 
-	host, err := systemHost()
+	host, err := systemHost(adapters.UnitScope{})
 	if err != nil {
 		t.Fatalf("build system host: %v", err)
 	}
@@ -173,7 +175,37 @@ func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	if !available[adapters.CapabilityOS] {
 		t.Error("the system host has no platform-identity source")
 	}
+	if available[adapters.CapabilitySystemd] {
+		t.Error("the system host advertises systemd collection with no registered unit scope")
+	}
 }
+
+// TestSystemHostRegistersSystemdOnlyForAKnownScope proves the execution surface is reachable
+// only through an explicit registration: with no patterns there is no systemd adapter at all,
+// and with a pattern the adapter exists but stays read-only.
+func TestSystemHostRegistersSystemdOnlyForAKnownScope(t *testing.T) {
+	t.Parallel()
+
+	host, err := systemHost(adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 8})
+	if err != nil {
+		t.Fatalf("build system host: %v", err)
+	}
+	if !host.Available()[adapters.CapabilitySystemd] {
+		t.Fatal("a registered unit scope did not register the systemd adapter")
+	}
+	if _, err := systemd.New(systemd.Config{
+		Runner:   stubRunner{},
+		Patterns: []string{"*"},
+	}); err == nil {
+		t.Error("the adapter accepted a catch-all pattern, which would be an unbounded scan")
+	}
+}
+
+// stubRunner satisfies the adapter's runner contract for construction-only assertions.
+type stubRunner struct{}
+
+// Run implements systemd.Runner without executing anything.
+func (stubRunner) Run(context.Context, []string) ([]byte, error) { return nil, nil }
 
 // TestRunHasNoCommandFlag guards the "no arbitrary shell" property at the CLI
 // surface: there is no flag that runs a command.

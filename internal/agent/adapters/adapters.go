@@ -38,6 +38,12 @@ var (
 	// ErrPermissionDenied reports that the capability exists but the Agent's
 	// unprivileged account may not use it.
 	ErrPermissionDenied = errors.New("permission denied for capability")
+	// ErrCapabilityRestricted reports that the capability exists on the host but this
+	// process's environment confines it. A container that ships a systemctl binary without
+	// access to the host's service manager is the canonical case: reporting it as
+	// "unavailable" would claim the host has no service manager, and an empty unit list
+	// would claim the host runs no units.
+	ErrCapabilityRestricted = errors.New("capability is restricted in this environment")
 	// ErrQueryFailed reports that the capability exists but the query failed.
 	ErrQueryFailed = errors.New("capability query failed")
 	// ErrUnsupportedVersion reports an incompatible upstream version, for example
@@ -164,6 +170,50 @@ type UnitState struct {
 type SystemdUnits interface {
 	// ListUnits returns units matching the registered scope patterns.
 	ListUnits(ctx context.Context, scope UnitScope) ([]UnitState, error)
+}
+
+// CapabilityState is the observable availability of one host capability.
+//
+// It exists because "no units were returned" answers a different question from "this host
+// cannot be asked". An operator reading a node with no services must be able to tell a host
+// that genuinely runs none from a container, an unprivileged account or a broken query, so
+// every collector reports one of these four states instead of an empty list.
+type CapabilityState string
+
+// Capability states. They are stable machine values, never localized.
+const (
+	// CapabilityStateAvailable means the capability answered and its result is complete.
+	CapabilityStateAvailable CapabilityState = "available"
+	// CapabilityStateUnavailable means the host does not provide the capability at all.
+	CapabilityStateUnavailable CapabilityState = "unavailable"
+	// CapabilityStateRestricted means the capability exists but this environment confines
+	// it, for example a container without access to the host's service manager.
+	CapabilityStateRestricted CapabilityState = "restricted"
+	// CapabilityStatePermissionDenied means the host refused the Agent's account.
+	CapabilityStatePermissionDenied CapabilityState = "permission_denied"
+	// CapabilityStateFailed means the capability exists but the query failed.
+	CapabilityStateFailed CapabilityState = "failed"
+)
+
+// ClassifyCapabilityState maps a capability error onto its observable state.
+//
+// A nil error is available. A cancelled context is deliberately reported as failed rather
+// than as a host condition: the caller cancelled, and claiming the host is restricted would
+// turn a shutdown into a permanent-looking finding. An unrecognised error is failed, because
+// the one answer that must never be guessed is "the host has none".
+func ClassifyCapabilityState(err error) CapabilityState {
+	switch {
+	case err == nil:
+		return CapabilityStateAvailable
+	case errors.Is(err, ErrCapabilityUnavailable):
+		return CapabilityStateUnavailable
+	case errors.Is(err, ErrCapabilityRestricted):
+		return CapabilityStateRestricted
+	case errors.Is(err, ErrPermissionDenied):
+		return CapabilityStatePermissionDenied
+	default:
+		return CapabilityStateFailed
+	}
 }
 
 // UnitScope bounds a systemd query.
