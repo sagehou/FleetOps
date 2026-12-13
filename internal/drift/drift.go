@@ -720,9 +720,14 @@ var (
 	privateKeyLine = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	jsonSecret     = regexp.MustCompile(`(?i)("[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|auth)[A-Za-z0-9_.-]*"\s*:\s*)"[^"]*"`)
 	assignmentLine = regexp.MustCompile(`(?i)^(\s*(?:export\s+)?[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key|credential|auth)[A-Za-z0-9_.-]*\s*[:=]\s*)\S.*$`)
-	urlUserInfo    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@`)
-	bearerHeader   = regexp.MustCompile(`(?i)(authorization\s*:\s*(?:bearer|basic)\s+)\S+`)
-	jwtValue       = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	// A shadow/passwd row is a credential table even when the line has no `=` and no
+	// secret-looking key: `root:$6$...` and `alice:hunter2` are whole-line secrets. The
+	// character after the colon must not be `/`, so a URL scheme is left to urlUserInfo
+	// instead of being collapsed to `https:<redacted>`.
+	credentialTableLine = regexp.MustCompile(`^(\s*[A-Za-z0-9_.-]+):[^:/\s].*$`)
+	urlUserInfo         = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@`)
+	bearerHeader        = regexp.MustCompile(`(?i)(authorization\s*:\s*(?:bearer|basic)\s+)\S+`)
+	jwtValue            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
 )
 
 // redactLines applies line redaction and removes a complete private-key block.
@@ -767,6 +772,9 @@ func RedactLine(line string) string {
 	redacted = jwtValue.ReplaceAllString(redacted, Redacted)
 	if assignmentLine.MatchString(redacted) {
 		redacted = assignmentLine.ReplaceAllString(redacted, `$1`+Redacted)
+	}
+	if credentialTableLine.MatchString(redacted) {
+		redacted = credentialTableLine.ReplaceAllString(redacted, `$1:`+Redacted)
 	}
 	if len(redacted) > maxLineBytes {
 		return truncateRunes(redacted, maxLineBytes)

@@ -244,6 +244,47 @@ func TestPrivateKeyLineIsRedacted(t *testing.T) {
 	}
 }
 
+func TestCredentialTableRowsAreRedacted(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		line   string
+		secret string
+		keep   string
+	}{
+		{
+			line:   "root:$6$rounds=656000$abcdefghijklmnop$0123456789abcdef:19000:0:99999:7:::",
+			secret: "$6$rounds=656000$abcdefghijklmnop$0123456789abcdef",
+			keep:   "root:",
+		},
+		{
+			line:   "alice:hunter2",
+			secret: "hunter2",
+			keep:   "alice:",
+		},
+	}
+	for _, testCase := range cases {
+		got := drift.RedactLine(testCase.line)
+		if strings.Contains(got, testCase.secret) {
+			t.Errorf("credential table row leaked %q: %q", testCase.secret, got)
+		}
+		if !strings.Contains(got, drift.Redacted) {
+			t.Errorf("credential table row %q was not marked redacted: %q", testCase.line, got)
+		}
+		if !strings.HasPrefix(got, testCase.keep) {
+			t.Errorf("credential table row lost its account name: %q", got)
+		}
+	}
+	// A URL scheme is not a shadow row: its userinfo redaction must keep the URL shape.
+	const urlSecret = "url-userinfo-secret-1234"
+	got := drift.RedactLine("postgres://fleetops:" + urlSecret + "@db:5432/fleetops")
+	if strings.Contains(got, urlSecret) {
+		t.Fatalf("URL userinfo leaked: %q", got)
+	}
+	if !strings.HasPrefix(got, "postgres://") || !strings.Contains(got, "@db:5432") {
+		t.Fatalf("URL shape changed unexpectedly: %q", got)
+	}
+}
+
 func TestPayloadParsingRejectsAnotherVersionAndWrongShapes(t *testing.T) {
 	t.Parallel()
 	change := drift.Change{

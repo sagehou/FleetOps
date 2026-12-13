@@ -31,6 +31,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/credentials"
 	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
+	controldrift "github.com/sagehou/FleetOps/internal/controlplane/drift"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
@@ -482,6 +483,10 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build discovery service: %w", err)
 	}
+	driftService, err := controldrift.New(controldrift.Config{Store: store})
+	if err != nil {
+		return fmt.Errorf("build configuration drift service: %w", err)
+	}
 	logService, err := controllogs.New(controllogs.Config{
 		Store:  store,
 		Audit:  auditService,
@@ -596,7 +601,25 @@ func run(args []string, stdout io.Writer) error {
 		logger.Info("notification delivery disabled: no Gotify URL configured")
 	}
 
+	applicationServices := app.Services{
+		Nodes:       nodeService,
+		Agents:      agentService,
+		Telemetry:   heartbeats,
+		Discovery:   discoveryService,
+		Drift:       driftService,
+		Logs:        logService,
+		Heartbeat:   heartbeats,
+		Policies:    policyService,
+		AgentConfig: policyService,
+		Tasks:       taskService,
+		Plans:       taskService,
+		Audit:       auditService,
+	}
+	if notificationService != nil {
+		applicationServices.Notify = notificationService
+	}
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
+		Services:      applicationServices,
 		PublicOrigin:  *publicOrigin,
 		SecureCookies: *secureCookies,
 		WebDir:        *webDir,

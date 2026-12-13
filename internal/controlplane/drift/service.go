@@ -5,9 +5,11 @@
 // caller's authorization scope. It never decides whether a change is drift: that happened on the
 // node, against a baseline the node owns.
 //
-// The frozen contract publishes no drift route yet. The service is the single implementation a
-// future REST or MCP adapter will call, exactly as #18's resource read-back is service-only until
-// #3/#40 publish a route. Adding a route here would fork a contract another Issue owns.
+// The frozen contract publishes no drift route yet (#3/#40). The Control Plane mounts a
+// provisional read-only adapter at GET /api/v1/nodes/{nodeId}/drift so the production binary
+// constructs and serves this service rather than leaving it test-only. The adapter's response
+// shape is deliberately small and documented as provisional; the contract owner can replace it
+// when the route is published instead of inheriting an unowned schema.
 package drift
 
 import (

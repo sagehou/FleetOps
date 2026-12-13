@@ -21,12 +21,15 @@ Delivered:
   projection, written in the same transaction as the drift event.
 - `internal/controlplane/drift` — the authorized read-back service: list, get and aggregate by
   resource kind, state and classification.
+- `internal/controlplane/httpapi` and `cmd/fleetops-controlplane` — production construction and a
+  provisional authorized `GET /api/v1/nodes/{nodeId}/drift` read route, so the service is not
+  test-only.
 
 Deliberately **not** delivered:
 
 | Concern | Owner |
 |---|---|
-| A REST or MCP route for drift records | #3/#40 (the frozen contract publishes no route; the service is the single implementation a future adapter calls, exactly as #18's resource read-back) |
+| The published REST/MCP contract shape for drift records | #3/#40 (a provisional read route is mounted by the production Control Plane; its shape is not a frozen contract) |
 | Approving or rejecting a drift as an operator action | #25/#42/#43 (the engine exposes `Confirm` for a future approval adapter; no protocol surface invents one) |
 | Reading Compose or systemd files from disk | #17/#18 deliberately collect references and controlled properties only; a Compose service fingerprint is built from the containers that belong to it |
 | Collection policy cadence for the drift loop | #3 (the contract has no per-collector cadence; the loop uses a documented local default, like #18's systemd cadence) |
@@ -96,7 +99,11 @@ fleetops-agent \
   not sensitive, and the file is regular text no larger than 1 MiB. The content is bounded and
   local to the Agent's 0600 database; it is never uploaded.
 - Sensitive paths (`.env`, private keys, databases, binaries and names containing secret/token/
-  credential markers) are hashed only. A content permission on such a path is ignored.
+  credential/password markers) are hashed only. This includes Debian backup tables
+  (`shadow-`, `passwd-`, `gshadow-`), `password*`, OpenSSH `ssh_host_*_key*`, and the known
+  credential tables `/etc/passwd`, `/etc/shadow`, `/etc/gshadow`, `/etc/master.passwd` and
+  `/etc/security/opasswd`. A content permission on such a path is ignored: only the hash can
+  change in an event, never a content diff.
 - A binary file (a NUL byte) gets a hash and no content diff.
 
 ## Drift lifecycle
@@ -186,8 +193,12 @@ advance an episode twice. An expected change is stored as `cleared` with its
   is one query;
 - undeclared kinds, states, classifications and sort orders are rejected.
 
-The REST route is deliberately absent until #3/#40 publish it; adding one here would fork a
-contract another Issue owns.
+The production Control Plane constructs `controldrift.New` and injects it into `app.Services`.
+Because the frozen contract has no drift route, the HTTP adapter mounts a provisional read-only
+`GET /api/v1/nodes/{nodeId}/drift` with a small, documented response shape; it applies the same
+service authorization and paging. The contract owner can replace the provisional shape when
+#3/#40 publish the route. The real-binary integration case seeds the projection and reads it back
+through that route as the owner.
 
 ## Ordering and idempotency
 
@@ -218,7 +229,7 @@ missing.
 | Repeated sampling does not alert indefinitely; a real change survives the window | `TestDebounceWindowAndThresholdSuppressAFlappingChange`, `TestRecoveryClearsAnAnnouncedDriftExactlyOnce` |
 | Baseline and pending episode survive a restart; no duplicate announcement | `TestEngineRestartDoesNotReannounceAnEpisode`, `TestDriftStoreSurvivesRestart` |
 | Drift enters the unified event/notification pipeline | `TestDriftEventIsDeliveredThroughTheEventPipeline`, `TestDriftEventRoutesToTheNotificationPipeline` |
-| Control Plane persistence and authorized read-back | `TestDriftProjectionStoresAndReadsBackTheStructuredDiff`, `TestDriftListAppliesTheNodeScopeBeforePaging`, `TestDriftServiceIsDenyByDefault` |
+| Control Plane persistence and authorized read-back | `TestDriftProjectionStoresAndReadsBackTheStructuredDiff`, `TestDriftListAppliesTheNodeScopeBeforePaging`, `TestDriftServiceIsDenyByDefault`; `TestCrossModuleVerticalSlice` exercises the production route |
 
 ## Operational limits
 

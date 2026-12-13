@@ -336,16 +336,44 @@ func ownerIDs(info os.FileInfo) (uint32, uint32) {
 // The classification is intentionally broad. A false positive costs a content diff and leaves
 // the hash evidence intact; a false negative would put a secret in a line diff.
 func IsSensitivePath(path string) bool {
-	base := strings.ToLower(filepath.Base(path))
-	switch base {
-	case ".env", ".netrc", ".pgpass", "shadow", "gshadow", "master.passwd":
+	lowerPath := strings.ToLower(filepath.Clean(path))
+	// These files are credential tables in their entirety, not ordinary text that happens to
+	// contain a secret. Their backup copies are equally sensitive: Debian's passwd/shadow/
+	// gshadow tools leave `name-` beside the live file.
+	knownCredentialTables := map[string]struct{}{
+		"/etc/passwd": {}, "/etc/passwd-": {},
+		"/etc/shadow": {}, "/etc/shadow-": {},
+		"/etc/gshadow": {}, "/etc/gshadow-": {},
+		"/etc/master.passwd": {}, "/etc/security/opasswd": {},
+	}
+	if _, known := knownCredentialTables[lowerPath]; known {
 		return true
 	}
-	prefixes := []string{".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
+
+	base := strings.ToLower(filepath.Base(lowerPath))
+	switch base {
+	case ".env", ".netrc", ".pgpass", "shadow", "shadow-", "gshadow", "gshadow-",
+		"passwd", "passwd-", "master.passwd":
+		return true
+	}
+	// A backup copy keeps the same secret even though its name has a suffix.
+	if strings.HasSuffix(base, "-") {
+		switch strings.TrimSuffix(base, "-") {
+		case "shadow", "gshadow", "passwd":
+			return true
+		}
+	}
+	prefixes := []string{".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "password"}
 	for _, prefix := range prefixes {
 		if strings.HasPrefix(base, prefix) {
 			return true
 		}
+	}
+	// OpenSSH host private keys and their public halves are both treated as sensitive: the
+	// public half is not secret, but classifying it conservatively keeps a renamed private
+	// key from slipping through as ordinary text.
+	if strings.HasPrefix(base, "ssh_host_") && strings.Contains(base, "_key") {
+		return true
 	}
 	markers := []string{"secret", "credential", "passwd", "token", "private", "apikey", "api-key"}
 	for _, marker := range markers {
@@ -360,6 +388,5 @@ func IsSensitivePath(path string) bool {
 			return true
 		}
 	}
-	lowerPath := strings.ToLower(path)
 	return strings.HasPrefix(lowerPath, "/etc/ssl/private/")
 }

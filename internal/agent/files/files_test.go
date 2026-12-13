@@ -99,6 +99,99 @@ func TestSensitiveFileIsHashedButItsContentIsNeverKept(t *testing.T) {
 	}
 }
 
+func TestCredentialTableFilesAreHashedButNeverDiffed(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		content string
+		secret  string
+	}{
+		{
+			name:    "shadow-",
+			content: "root:$6$rounds=656000$abcdefghijklmnop$0123456789abcdef:19000:0:99999:7:::\n",
+			secret:  "$6$rounds=656000$abcdefghijklmnop$0123456789abcdef",
+		},
+		{
+			name:    "passwd-",
+			content: "alice:hunter2:1000:1000:Alice:/home/alice:/bin/sh\n",
+			secret:  "hunter2",
+		},
+		{
+			name:    "gshadow-",
+			content: "root:!::\n",
+			secret:  "!::",
+		},
+		{
+			name:    "password.txt",
+			content: "alice:hunter2\n",
+			secret:  "hunter2",
+		},
+		{
+			name:    "ssh_host_ed25519_key",
+			content: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n",
+			secret:  "OPENSSH PRIVATE KEY",
+		},
+		{
+			name:    "ssh_host_rsa_key.pub",
+			content: "ssh-rsa AAAApublic\n",
+			secret:  "AAAApublic",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), testCase.name)
+			if err := os.WriteFile(path, []byte(testCase.content), 0o600); err != nil {
+				t.Fatalf("write fixture: %v", err)
+			}
+			collector, err := files.New(files.Config{
+				Registrations: []files.Registration{{Path: path, AllowContent: true}},
+			})
+			if err != nil {
+				t.Fatalf("build collector: %v", err)
+			}
+			fingerprint := item(t, collect(t, collector), path)
+			if !fingerprint.Sensitive {
+				t.Fatalf("%s was not classified sensitive", testCase.name)
+			}
+			if fingerprint.Content != nil || fingerprint.ContentDiffAllowed {
+				t.Fatalf("%s kept content for a diff", testCase.name)
+			}
+			if got := fingerprint.Fields["content_diff"].Value; got != "false" {
+				t.Errorf("%s content_diff = %q, want false", testCase.name, got)
+			}
+			if len(fingerprint.Fields["sha256"].Value) != 64 {
+				t.Errorf("%s sha256 = %q, want 64 hex characters", testCase.name, fingerprint.Fields["sha256"].Value)
+			}
+			encoded, err := json.Marshal(fingerprint)
+			if err != nil {
+				t.Fatalf("marshal fingerprint: %v", err)
+			}
+			if strings.Contains(string(encoded), testCase.secret) {
+				t.Fatalf("%s content appears in its fingerprint: %s", testCase.name, encoded)
+			}
+		})
+	}
+}
+
+func TestKnownCredentialTablePathsAreSensitive(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"/etc/passwd",
+		"/etc/passwd-",
+		"/etc/shadow",
+		"/etc/shadow-",
+		"/etc/gshadow",
+		"/etc/gshadow-",
+		"/etc/security/opasswd",
+		"/etc/ssh/ssh_host_ed25519_key",
+	} {
+		if !files.IsSensitivePath(path) {
+			t.Errorf("%s was not classified sensitive", path)
+		}
+	}
+}
+
 func TestRegisteredSymlinkIsRefusedAndDoesNotLookDeleted(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

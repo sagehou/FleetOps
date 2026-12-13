@@ -1511,6 +1511,7 @@ jobs:
             TestDiffClassifiesAddedRemovedAndModified
             TestPermissionOnlyChangeIsClassified
             TestSensitiveValuesNeverReachADiffOrPayload
+            TestCredentialTableRowsAreRedacted
             TestContentDiffIsStructuredRedactedAndBounded
             TestPrivateKeyLineIsRedacted
             TestPayloadParsingRejectsAnotherVersionAndWrongShapes
@@ -1523,6 +1524,8 @@ jobs:
             TestConfirmAdoptsTheCurrentChangeWithoutAnAlert
             TestFileFingerprintReportsMetadataAndStableHash
             TestSensitiveFileIsHashedButItsContentIsNeverKept
+            TestCredentialTableFilesAreHashedButNeverDiffed
+            TestKnownCredentialTablePathsAreSensitive
             TestRegisteredSymlinkIsRefusedAndDoesNotLookDeleted
             TestRegistrationRejectsTraversalAndRelativePaths
             TestLargeFileIsMetadataOnly
