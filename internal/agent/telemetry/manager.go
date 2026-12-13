@@ -353,7 +353,7 @@ func (m *Manager) publishAnomalyEvent(ctx context.Context, verdict Verdict, at t
 		"sampling_tier": string(m.adaptive.samplingTier()),
 	}
 	event := domain.Event{
-		ID:         domain.EventID(id),
+		ID:         id,
 		Type:       eventType,
 		Severity:   severity,
 		OccurredAt: at,

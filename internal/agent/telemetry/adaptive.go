@@ -255,13 +255,14 @@ func (m *adaptiveStateMachine) observe(verdicts []Verdict, at time.Time) bool {
 	}
 
 	target := contract.SamplingTierNormal
-	if len(critical) > 0 {
+	switch {
+	case len(critical) > 0:
 		target = contract.SamplingTierSevereAnomaly
-	} else if len(m.severeSeries) > 0 {
+	case len(m.severeSeries) > 0:
 		// A severe series can remain severe while its recovery is confirmed, even when a
 		// cycle carries no new critical verdict.
 		target = contract.SamplingTierSevereAnomaly
-	} else if warnings > 0 {
+	case warnings > 0:
 		target = contract.SamplingTierAnomaly
 	}
 	if target != contract.SamplingTierSevereAnomaly && warnings >= m.jointWarningSeries {
@@ -272,8 +273,8 @@ func (m *adaptiveStateMachine) observe(verdicts []Verdict, at time.Time) bool {
 	}
 
 	changed := false
-	switch {
-	case target == contract.SamplingTierSevereAnomaly:
+	switch target {
+	case contract.SamplingTierSevereAnomaly:
 		fresh := false
 		for key := range critical {
 			if _, known := m.severeSeries[key]; !known {
@@ -297,7 +298,7 @@ func (m *adaptiveStateMachine) observe(verdicts []Verdict, at time.Time) bool {
 		for key := range critical {
 			m.severeSeries[key] = at
 		}
-	case target == contract.SamplingTierAnomaly:
+	case contract.SamplingTierAnomaly:
 		if m.tier != contract.SamplingTierAnomaly {
 			m.tier = contract.SamplingTierAnomaly
 			m.uploadStep = 0
@@ -305,7 +306,7 @@ func (m *adaptiveStateMachine) observe(verdicts []Verdict, at time.Time) bool {
 			m.changedAt = at
 			changed = true
 		}
-	default:
+	case contract.SamplingTierNormal:
 		if m.tier != contract.SamplingTierNormal {
 			m.tier = contract.SamplingTierNormal
 			m.uploadStep = 0
