@@ -209,6 +209,17 @@ func (s *Store) Active() Revision {
 	return revision
 }
 
+// Accepted returns the last accepted revision without the runtime heartbeat hint.
+//
+// It is the value a configuration fingerprint covers: the hint is a scheduling instruction from
+// one acknowledgement, not a configuration edit, and including it would make every hint change
+// look like drift.
+func (s *Store) Accepted() Revision {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneRevision(s.active)
+}
+
 // SetHeartbeatHint records the cadence from a heartbeat acknowledgement.
 //
 // The hint is clamped to the same bounds a configured revision must satisfy, so a faulty

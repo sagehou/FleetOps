@@ -24,10 +24,11 @@
 //	migrations/discovery/ 0012_discovery_lifecycle.sql           (Issue #17)
 //	migrations/discovery/ 0013_discovery_availability.sql        (Issue #17)
 //	migrations/tasks/     0014_task_engine.sql                   (Issue #20)
-//	migrations/tasks/     0015_plan_approval_workflow.sql         (Issue #25)
-//	migrations/logs/      0016_log_sources.sql                    (Issue #19)
+//	migrations/tasks/     0015_plan_approval_workflow.sql        (Issue #25)
+//	migrations/logs/      0016_log_sources.sql                   (Issue #19)
 //	migrations/credentials/ 0017_mcp_credentials.sql             (Issue #37)
 //	migrations/resourcegraph/ 0018_resource_graph.sql            (Issue #40)
+//	migrations/drift/     0019_config_drift.sql                  (Issue #22)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -44,7 +45,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -66,6 +67,7 @@ var migrationRoots = []string{
 	"migrations/logs",
 	"migrations/credentials",
 	"migrations/resourcegraph",
+	"migrations/drift",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

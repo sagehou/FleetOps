@@ -20,6 +20,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/drift"
 	"github.com/sagehou/FleetOps/internal/idgen"
 )
 
@@ -81,6 +82,9 @@ type Config struct {
 	// human confirmation survives a restart and is reported on the next snapshot. A nil store
 	// keeps the decisions only for the lifetime of a Projects cache.
 	ProjectDecisions ProjectDecisionStore
+	// Drift enables configuration fingerprints and drift detection (#22). A nil value disables
+	// the drift loop; the fingerprint kinds that have no source are simply not observed.
+	Drift *DriftSettings
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// Rand returns a value in [0,1) for retry jitter. A nil function uses the
@@ -117,6 +121,8 @@ type Manager struct {
 	// systemdLogged deduplicates the availability log so a permanently restricted
 	// container logs once instead of every cycle.
 	systemdLogged string
+	// drift is the configuration fingerprint engine. It is nil when drift is not configured.
+	drift *drift.Engine
 }
 
 // NewManager validates the configuration and returns a manager.
@@ -166,7 +172,26 @@ func NewManager(config Config) (*Manager, error) {
 	if config.RetryBase > config.RetryMax {
 		return nil, errors.New("retry base must not exceed retry maximum")
 	}
-	return &Manager{config: config, logger: config.Logger}, nil
+	manager := &Manager{config: config, logger: config.Logger}
+	if config.Drift != nil {
+		if config.Drift.Store == nil {
+			return nil, errors.New("drift settings require a store")
+		}
+		engine, err := drift.New(drift.Config{
+			NodeID:       config.NodeID,
+			Store:        config.Drift.Store,
+			Window:       config.Drift.Window,
+			Threshold:    config.Drift.Threshold,
+			MaxDiffLines: config.Drift.MaxDiffLines,
+			MaxDiffBytes: config.Drift.MaxDiffBytes,
+			Now:          config.Now,
+		})
+		if err != nil {
+			return nil, err
+		}
+		manager.drift = engine
+	}
+	return manager, nil
 }
 
 // Collect samples the host and appends the samples to the bounded metric buffer.
