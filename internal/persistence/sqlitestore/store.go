@@ -158,6 +158,11 @@ func (s *Store) Tasks() persistence.TaskRepository { return &taskRepo{r: &repos{
 // Plans returns the Dry Run plan and approval repository.
 func (s *Store) Plans() persistence.PlanRepository { return &planRepo{r: &repos{store: s}} }
 
+// Packages returns the package-update projection repository.
+func (s *Store) Packages() persistence.PackageRepository {
+	return &packageRepo{r: &repos{store: s}}
+}
+
 // Profiles returns the profile preference repository.
 func (s *Store) Profiles() persistence.ProfileRepository { return &profileRepo{r: &repos{store: s}} }
 
@@ -521,7 +526,8 @@ func (r *repos) Tasks() persistence.TaskRepository { return &taskRepo{r: r} }
 func (r *repos) ResourceGraph() persistence.ResourceGraphRepository {
 	return &resourceGraphRepo{r: r}
 }
-func (r *repos) Plans() persistence.PlanRepository { return &planRepo{r: r} }
+func (r *repos) Plans() persistence.PlanRepository       { return &planRepo{r: r} }
+func (r *repos) Packages() persistence.PackageRepository { return &packageRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {

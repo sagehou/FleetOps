@@ -30,6 +30,7 @@ func Catalogue() []string {
 		"e2e/duplicate-plan-submission-returns-original-task",
 		"e2e/enrollment-bootstrap",
 		"e2e/fingerprint-change-invalidates-approval",
+		"e2e/package-update-read-and-plan",
 		"e2e/revocation-cancels-pending",
 		"e2e/unknown-result-reconciled",
 		"fault/control-plane-restart-preserves-accepted-work",

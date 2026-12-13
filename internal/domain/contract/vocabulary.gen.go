@@ -391,6 +391,7 @@ const (
 	EventTypePolicyRevisionChanged  EventType = "policy.revision_changed"
 	EventTypeConfigDriftDetected    EventType = "config.drift_detected"
 	EventTypeConfigDriftCleared     EventType = "config.drift_cleared"
+	EventTypePackageUpdatesDetected EventType = "package.updates_detected"
 	EventTypeExportRequested        EventType = "export.requested"
 	EventTypeExportCompleted        EventType = "export.completed"
 	EventTypeExportFailed           EventType = "export.failed"
@@ -425,6 +426,7 @@ var EventTypeValues = []EventType{
 	"policy.revision_changed",
 	"config.drift_detected",
 	"config.drift_cleared",
+	"package.updates_detected",
 	"export.requested",
 	"export.completed",
 	"export.failed",

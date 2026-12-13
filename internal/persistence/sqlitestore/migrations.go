@@ -30,6 +30,7 @@
 //	migrations/resourcegraph/ 0018_resource_graph.sql            (Issue #40)
 //	migrations/drift/     0019_config_drift.sql                  (Issue #22)
 //	migrations/adaptive/  0020_metric_aggregates.sql             (Issue #32)
+//	migrations/packages/  0021_package_update_state.sql          (Issue #24)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -46,7 +47,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -70,6 +71,7 @@ var migrationRoots = []string{
 	"migrations/resourcegraph",
 	"migrations/drift",
 	"migrations/adaptive",
+	"migrations/packages",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.
