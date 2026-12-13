@@ -37,6 +37,30 @@ type ControlledOperation struct {
 	// Every current lifecycle operation sets it; the field exists because a future read-like
 	// operation on a protected object may be legitimate.
 	ProtectedTargetsAreRefused bool
+	// Parameters is the closed parameter schema. A plan carries the hash of these values; the
+	// plan service validates the values against this declaration before the approval is created.
+	Parameters []OperationParameterSchema
+}
+
+// OperationParameterKind is the declared value type of one controlled-operation parameter.
+type OperationParameterKind string
+
+const (
+	// OperationParameterKindResourceID is a stable Resource ID that must match the step's target.
+	OperationParameterKindResourceID OperationParameterKind = "resource_id"
+)
+
+// OperationParameterSchema declares one parameter's name, type and bounds.
+//
+// The schema is deliberately small: the first operation catalogue needs exactly one
+// non-secret binding parameter. A later operation that needs an enum or numeric range extends
+// this type and the validator rather than accepting an unchecked map.
+type OperationParameterSchema struct {
+	Name      string
+	Kind      OperationParameterKind
+	Required  bool
+	MinLength int
+	MaxLength int
 }
 
 // Operation names. They are machine values, never localized.
@@ -69,15 +93,83 @@ const OperationParameterResourceID = "resource_id"
 
 // controlledOperations is the complete catalogue in declaration order.
 var controlledOperations = []ControlledOperation{
-	{Name: OperationDockerStart, TargetKind: contract.ResourceKindContainer, Reversible: true, ProtectedTargetsAreRefused: true},
-	{Name: OperationDockerStop, TargetKind: contract.ResourceKindContainer, Reversible: true, ProtectedTargetsAreRefused: true},
-	{Name: OperationDockerRestart, TargetKind: contract.ResourceKindContainer, Reversible: true, ProtectedTargetsAreRefused: true},
-	{Name: OperationComposeStart, TargetKind: contract.ResourceKindComposeService, Reversible: true, ProtectedTargetsAreRefused: true},
-	{Name: OperationComposeStop, TargetKind: contract.ResourceKindComposeService, Reversible: true, ProtectedTargetsAreRefused: true},
-	{Name: OperationComposeRestart, TargetKind: contract.ResourceKindComposeService, Reversible: true, ProtectedTargetsAreRefused: true},
-	{Name: OperationSystemdStart, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true},
-	{Name: OperationSystemdStop, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true},
-	{Name: OperationSystemdRestart, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true},
+	{Name: OperationDockerStart, TargetKind: contract.ResourceKindContainer, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationDockerStop, TargetKind: contract.ResourceKindContainer, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationDockerRestart, TargetKind: contract.ResourceKindContainer, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationComposeStart, TargetKind: contract.ResourceKindComposeService, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationComposeStop, TargetKind: contract.ResourceKindComposeService, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationComposeRestart, TargetKind: contract.ResourceKindComposeService, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdStart, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdStop, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdRestart, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+}
+
+// controlledResourceBinding returns the one-parameter schema shared by every lifecycle operation.
+func controlledResourceBinding() []OperationParameterSchema {
+	return []OperationParameterSchema{{
+		Name:      OperationParameterResourceID,
+		Kind:      OperationParameterKindResourceID,
+		Required:  true,
+		MinLength: 1,
+		MaxLength: 128,
+	}}
+}
+
+// ValidateOperationParameters checks a controlled step's values against the catalogue schema.
+//
+// The hash alone is not a validation: a caller could hash an arbitrary value and the approval
+// would bind content the executor never resolved. This function checks the declared names, the
+// value type and bounds, and rejects an undeclared parameter rather than ignoring it.
+func ValidateOperationParameters(operationName string, parameters map[string]any) error {
+	operation, ok := ControlledOperationFor(operationName)
+	if !ok {
+		return fmt.Errorf("operation %q is not in the controlled operation catalogue", operationName)
+	}
+	declared := make(map[string]OperationParameterSchema, len(operation.Parameters))
+	for _, parameter := range operation.Parameters {
+		declared[parameter.Name] = parameter
+	}
+	for name := range parameters {
+		if _, known := declared[name]; !known {
+			return fmt.Errorf("parameter %q is not declared by %s", name, operation.Name)
+		}
+	}
+	for _, parameter := range operation.Parameters {
+		raw, present := parameters[parameter.Name]
+		if !present || raw == nil {
+			if parameter.Required {
+				return fmt.Errorf("parameter %q is required by %s", parameter.Name, operation.Name)
+			}
+			continue
+		}
+		switch parameter.Kind {
+		case OperationParameterKindResourceID:
+			value, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("parameter %q must be a string", parameter.Name)
+			}
+			trimmed := strings.TrimSpace(value)
+			if trimmed != value {
+				return fmt.Errorf("parameter %q must not have leading or trailing whitespace", parameter.Name)
+			}
+			if len(value) < parameter.MinLength || len(value) > parameter.MaxLength {
+				return fmt.Errorf("parameter %q must be between %d and %d characters",
+					parameter.Name, parameter.MinLength, parameter.MaxLength)
+			}
+			for _, char := range value {
+				switch {
+				case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z',
+					char >= '0' && char <= '9', char == '-', char == '_', char == '.',
+					char == ':':
+				default:
+					return fmt.Errorf("parameter %q contains an unsupported character", parameter.Name)
+				}
+			}
+		default:
+			return fmt.Errorf("parameter %q has an undeclared type", parameter.Name)
+		}
+	}
+	return nil
 }
 
 // ControlledOperations returns the catalogue in declaration order.

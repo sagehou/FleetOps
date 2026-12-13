@@ -951,6 +951,9 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 	if agent.Status() == contract.AgentIdentityStatusRevoked {
 		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeConflict, "a revoked Agent cannot receive capabilities")
 	}
+	if len(capabilities) > 128 {
+		return app.CapabilityView{}, validationError("capabilities", "no more than 128 capabilities may be granted")
+	}
 	seen := make(map[domain.AgentCapabilityKind]struct{}, len(capabilities))
 	normalized := make([]domain.AgentCapability, 0, len(capabilities))
 	derived := make([]domain.Permission, 0, len(capabilities)*2)
@@ -963,6 +966,9 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 			return app.CapabilityView{}, validationError("capabilities", "a capability is listed twice")
 		}
 		seen[kind] = struct{}{}
+		if len(capability.Scope) > 64 {
+			return app.CapabilityView{}, validationError("capabilities", "a capability may carry at most 64 scopes")
+		}
 		for _, scope := range capability.Scope {
 			if _, scopeErr := domain.NewResourceScope(scope.Type, scope.ID); scopeErr != nil {
 				return app.CapabilityView{}, validationError("capabilities", scopeErr.Error())

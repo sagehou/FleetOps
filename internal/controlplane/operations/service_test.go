@@ -17,6 +17,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 	"github.com/sagehou/FleetOps/internal/resourceid"
@@ -36,6 +37,39 @@ var opNow = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 type opClock struct{ now time.Time }
 
 func (c *opClock) Now() domain.Timestamp { return c.now.UTC() }
+
+// testDenials writes authz.denied through the real audit repository, mirroring the production
+// denial recorder the HTTP and MCP adapters use.
+type testDenials struct {
+	store *sqlitestore.Store
+	clock *opClock
+}
+
+func (d *testDenials) RecordDenial(ctx context.Context, actor app.Actor, target []domain.ResourceScope, reason string) error {
+	eventID, err := idgen.UUID()
+	if err != nil {
+		return err
+	}
+	now := d.clock.Now()
+	event := domain.AuditEvent{
+		ID:          eventID,
+		OccurredAt:  now,
+		RecordedAt:  now,
+		Action:      domain.AuditActionAuthorizationDenied,
+		Outcome:     contract.AuditOutcomeDenied,
+		Actor:       domain.AuditActor{Principal: actor.Principal, PrincipalKind: actor.Principal.Kind, OwningUserID: actor.OwningUserID},
+		Target:      target,
+		Transport:   domain.TransportREST,
+		Sensitivity: contract.SensitivitySensitive,
+		Redaction: domain.RedactionRecord{
+			Profile: contract.RedactionProfileStandard, RulesApplied: []contract.RedactionRule{},
+			RedactedFields: []string{}, RedactedFieldCount: 0,
+		},
+		Detail: map[string]any{"reason_code": reason},
+	}
+	_, err = d.store.Audit().AppendAuditEvent(ctx, event)
+	return err
+}
 
 type harness struct {
 	store   *sqlitestore.Store
@@ -80,7 +114,9 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatalf("build agent service: %v", err)
 	}
-	operationService, err := operations.New(operations.Config{Store: store, Plans: taskService, Clock: clock})
+	operationService, err := operations.New(operations.Config{
+		Store: store, Plans: taskService, Clock: clock, Denials: &testDenials{store: store, clock: clock},
+	})
 	if err != nil {
 		t.Fatalf("build operation service: %v", err)
 	}
@@ -122,6 +158,7 @@ func (h *harness) seed(t *testing.T) {
 			t.Fatalf("create node: %v", err)
 		}
 	}
+	h.setNodeHeartbeat(t, opNow)
 	for _, agent := range []struct {
 		id     domain.AgentIdentityID
 		nodeID domain.NodeID
@@ -151,6 +188,7 @@ func (h *harness) seed(t *testing.T) {
 func (h *harness) seedResources(t *testing.T) {
 	t.Helper()
 	containerID := resourceid.Container(opNodeID, "container-web-1")
+	secondContainerID := resourceid.Container(opNodeID, "container-web-2")
 	composeID := resourceid.Service(opNodeID, "shop", "web")
 	unitID := resourceid.Unit(opNodeID, "nginx.service")
 	protectedID := resourceid.Unit(opNodeID, "ssh.service")
@@ -164,6 +202,8 @@ func (h *harness) seedResources(t *testing.T) {
 		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
 		Resources: []domain.Resource{
 			{ID: containerID, Kind: contract.ResourceKindContainer, NodeID: &node, DisplayName: "web (nginx:latest)",
+				Visibility: contract.ResourceVisibilityActive, Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: opNow}},
+			{ID: secondContainerID, Kind: contract.ResourceKindContainer, NodeID: &node, DisplayName: "web2 (nginx:latest)",
 				Visibility: contract.ResourceVisibilityActive, Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: opNow}},
 			{ID: composeID, Kind: contract.ResourceKindComposeService, NodeID: &node, DisplayName: "shop/web",
 				DiscoveryState: contract.DiscoveryStateManaged, Visibility: contract.ResourceVisibilityActive,
@@ -180,6 +220,28 @@ func (h *harness) seedResources(t *testing.T) {
 	if _, err := h.store.Telemetry().ApplyInventoryReport(h.ctx, report, opNow); err != nil {
 		t.Fatalf("apply inventory: %v", err)
 	}
+}
+
+// setNodeHeartbeat writes the node heartbeat the execution preflight reads. CreateNode does not
+// accept it, and UpdateNode deliberately leaves it to the telemetry path.
+func (h *harness) setNodeHeartbeat(t *testing.T, at time.Time) {
+	t.Helper()
+	if _, err := h.store.Database().Writer().ExecContext(h.ctx,
+		`UPDATE nodes SET last_heartbeat_at = ? WHERE id = ?`,
+		at.UTC().Format("2006-01-02T15:04:05.000000000Z"), opNodeID); err != nil {
+		t.Fatalf("set node heartbeat: %v", err)
+	}
+}
+
+// denialEvents returns recorded authz.denied events.
+func (h *harness) denialEvents(t *testing.T) []domain.AuditEvent {
+	t.Helper()
+	action := domain.AuditActionAuthorizationDenied
+	events, err := h.store.Audit().ListAuditEvents(h.ctx, persistence.AuditEventFilter{Action: &action}, persistence.Page{Limit: 50})
+	if err != nil {
+		t.Fatalf("list denial audit events: %v", err)
+	}
+	return events.Items
 }
 
 func (h *harness) owner() app.Actor {
@@ -300,6 +362,44 @@ func TestPlanActionEnforcesNodeScope(t *testing.T) {
 	var authErr *app.AuthError
 	if !errors.As(err, &authErr) || authErr.Code != app.AuthCodePermissionDenied {
 		t.Fatalf("err = %v, want permission_denied", err)
+	}
+	denials := h.denialEvents(t)
+	if len(denials) != 1 || denials[0].Detail["reason_code"] != "scope_not_granted" {
+		t.Fatalf("denial events = %+v, want one scope_not_granted authz.denied", denials)
+	}
+	if len(denials[0].Target) != 1 || denials[0].Target[0].ID != opNodeID {
+		t.Fatalf("denial target = %+v, want the refused node", denials[0].Target)
+	}
+}
+
+// TestPermissionDenialsAreAudited covers both service-level permission checks: a caller without
+// plans.create cannot plan, and a caller without tasks.operate cannot execute.
+func TestPermissionDenialsAreAudited(t *testing.T) {
+	h := newHarness(t)
+	containerTarget := domain.ResourceScope{Type: contract.ScopeTypeResource, ID: resourceid.Container(opNodeID, "container-web-1")}
+	noPlan := h.owner()
+	noPlan.Permissions = []domain.Permission{domain.PermissionTasksOperate}
+	_, err := h.ops.PlanAction(h.ctx, noPlan, app.ActionPlanInput{
+		Operation: domain.OperationDockerRestart, NodeID: opNodeID,
+		Targets: []domain.ResourceScope{containerTarget},
+	})
+	if err == nil {
+		t.Fatal("a caller without plans.create must be refused")
+	}
+	noExecute := h.owner()
+	noExecute.Permissions = []domain.Permission{domain.PermissionPlansCreate, domain.PermissionPlansRead}
+	_, err = h.ops.ExecuteApprovedAction(h.ctx, noExecute, "plan-any", "sha256:any", "execute-key")
+	if err == nil {
+		t.Fatal("a caller without tasks.operate must be refused")
+	}
+	denials := h.denialEvents(t)
+	if len(denials) != 2 {
+		t.Fatalf("denial events = %d, want 2", len(denials))
+	}
+	for _, event := range denials {
+		if event.Outcome != contract.AuditOutcomeDenied || event.Detail["reason_code"] != "permission_not_granted" {
+			t.Fatalf("denial event = %+v", event)
+		}
 	}
 }
 
@@ -580,6 +680,10 @@ func TestApprovedPlanReachesTheAgentExecutorAndAudit(t *testing.T) {
 func generatedTaskFromDomain(t *testing.T, task domain.Task) generated.Task {
 	t.Helper()
 	out := generated.Task{ID: generated.TaskID(task.ID), Type: task.Type}
+	if task.PlanFingerprint != "" {
+		fingerprint := task.PlanFingerprint
+		out.PlanFingerprint = &fingerprint
+	}
 	for _, target := range task.Targets {
 		id := target.ID
 		out.Targets = append(out.Targets, generated.ResourceScope{
@@ -588,12 +692,14 @@ func generatedTaskFromDomain(t *testing.T, task domain.Task) generated.Task {
 		})
 	}
 	for _, step := range task.Steps {
+		hash := step.ParametersHash
 		out.Steps = append(out.Steps, generated.TaskStep{
-			StepID:        step.StepID,
-			Operation:     step.Operation,
-			DependsOn:     append([]string(nil), step.DependsOn...),
-			FailurePolicy: generated.TaskStepFailurePolicy(step.FailurePolicy),
-			Status:        generated.StepStatusPending,
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      append([]string(nil), step.DependsOn...),
+			ParametersHash: &hash,
+			FailurePolicy:  generated.TaskStepFailurePolicy(step.FailurePolicy),
+			Status:         generated.StepStatusPending,
 		})
 	}
 	return out
@@ -624,13 +730,14 @@ func domainStepsFromGenerated(t *testing.T, steps []generated.TaskStep) []domain
 }
 
 // TestOperationParameterChangeInvalidatesTheApproval proves the step's resource binding is part of
-// the fingerprint: a plan with the same target but a different parameter hash is a different plan,
-// and the first approval cannot authorize it.
+// the fingerprint: a plan for a different target has a different binding and the first approval
+// cannot authorize it.
 func TestOperationParameterChangeInvalidatesTheApproval(t *testing.T) {
 	h := newHarness(t)
-	target := resourceid.Container(opNodeID, "container-web-1")
+	firstTarget := resourceid.Container(opNodeID, "container-web-1")
+	secondTarget := resourceid.Container(opNodeID, "container-web-2")
 	nodeTarget := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: opNodeID}
-	build := func(parameter string) domain.Plan {
+	build := func(target domain.ResourceID) domain.Plan {
 		result, err := h.plans.CreatePlan(h.ctx, h.owner(), app.PlanInput{
 			TaskType: domain.OperationDockerRestart,
 			Targets:  []domain.ResourceScope{nodeTarget, {Type: contract.ScopeTypeResource, ID: target}},
@@ -638,21 +745,73 @@ func TestOperationParameterChangeInvalidatesTheApproval(t *testing.T) {
 				StepID:        "target-1",
 				Operation:     domain.OperationDockerRestart,
 				FailurePolicy: contract.TaskStepFailurePolicyStopDependents,
-				Parameters:    map[string]any{domain.OperationParameterResourceID: parameter},
+				Parameters:    map[string]any{domain.OperationParameterResourceID: target},
 			}},
 		})
 		if err != nil {
-			t.Fatalf("create plan with parameter %q: %v", parameter, err)
+			t.Fatalf("create plan for %s: %v", target, err)
 		}
 		return result.Value
 	}
-	first := build(target)
-	second := build("a-different-resource-binding")
+	first := build(firstTarget)
+	second := build(secondTarget)
 	if first.Fingerprint == second.Fingerprint {
-		t.Fatal("a different parameter binding must change the fingerprint")
+		t.Fatal("a different target binding must change the fingerprint")
 	}
 	h.approve(t, first)
 	if _, err := h.plans.SubmitTask(h.ctx, h.owner(), second.ID, first.Fingerprint, "parameter-mismatch-submit"); err == nil {
 		t.Fatal("the first approval fingerprint must not authorize the changed plan")
+	}
+}
+
+// TestControlledPlanRejectsAParameterValueThatDoesNotMatchTheTarget proves the approval cannot bind
+// one resource while the executor resolves another: the raw value is checked before it is hashed.
+func TestControlledPlanRejectsAParameterValueThatDoesNotMatchTheTarget(t *testing.T) {
+	h := newHarness(t)
+	target := resourceid.Container(opNodeID, "container-web-1")
+	other := resourceid.Container(opNodeID, "container-web-2")
+	nodeTarget := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: opNodeID}
+	_, err := h.plans.CreatePlan(h.ctx, h.owner(), app.PlanInput{
+		TaskType: domain.OperationDockerRestart,
+		Targets:  []domain.ResourceScope{nodeTarget, {Type: contract.ScopeTypeResource, ID: target}},
+		Steps: []app.PlanStepInput{{
+			StepID:        "target-1",
+			Operation:     domain.OperationDockerRestart,
+			FailurePolicy: contract.TaskStepFailurePolicyStopDependents,
+			Parameters:    map[string]any{domain.OperationParameterResourceID: other},
+		}},
+	})
+	if err == nil {
+		t.Fatal("a resource parameter that differs from the target must be refused")
+	}
+	var authErr *app.AuthError
+	if !errors.As(err, &authErr) || authErr.Code != app.AuthCodeValidationFailed {
+		t.Fatalf("err = %v, want validation_failed", err)
+	}
+}
+
+// TestExecuteRefusesAnUnknownHeartbeat proves "online state unknown" is treated as offline rather
+// than as permission to execute.
+func TestExecuteRefusesAnUnknownHeartbeat(t *testing.T) {
+	h := newHarness(t)
+	plan := h.planContainer(t)
+	h.approve(t, plan)
+	if _, err := h.store.Database().Writer().ExecContext(h.ctx,
+		`UPDATE nodes SET last_heartbeat_at = NULL WHERE id = ?`, opNodeID); err != nil {
+		t.Fatalf("clear heartbeat: %v", err)
+	}
+	_, err := h.ops.ExecuteApprovedAction(h.ctx, h.owner(), plan.ID, plan.Fingerprint, "no-heartbeat-execute")
+	if err == nil {
+		t.Fatal("a node with no heartbeat must not execute an operation")
+	}
+	var authErr *app.AuthError
+	if !errors.As(err, &authErr) || authErr.Code != app.AuthCodeDependencyUnavailable {
+		t.Fatalf("err = %v, want dependency_unavailable", err)
+	}
+
+	h.setNodeHeartbeat(t, opNow.Add(-11*time.Minute))
+	_, err = h.ops.ExecuteApprovedAction(h.ctx, h.owner(), plan.ID, plan.Fingerprint, "stale-heartbeat-execute")
+	if err == nil {
+		t.Fatal("a node with a stale heartbeat must not execute an operation")
 	}
 }

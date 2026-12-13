@@ -70,6 +70,9 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 		return app.IdempotentResult[domain.Plan]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
+	if err := s.validateControlledPlanInputs(taskType, targets, input.Steps, input.Parameters); err != nil {
+		return app.IdempotentResult[domain.Plan]{}, err
+	}
 	steps, operations, err := buildPlanSteps(input.Steps, input.Parameters)
 	if err != nil {
 		return app.IdempotentResult[domain.Plan]{}, err
@@ -788,6 +791,70 @@ func approvalFromStorage(stored persistence.StoredApproval) (domain.Approval, er
 	return *approval, nil
 }
 
+// validateControlledPlanInputs validates the raw parameter values before they are hashed away.
+//
+// A plan is approved by fingerprint, and the fingerprint contains only the parameter hash. If the
+// service checked the parameter *name* and not its value, a caller could approve a plan whose
+// hash names one resource while the target list names another. The value must therefore equal the
+// target at the same position, and the catalogue schema must accept it.
+func (s *Service) validateControlledPlanInputs(taskType string, targets []domain.ResourceScope, steps []app.PlanStepInput, defaults map[string]any) error {
+	controlledTask := domain.IsControlledOperation(taskType)
+	controlledStep := false
+	for _, step := range steps {
+		if domain.IsControlledOperation(step.Operation) {
+			controlledStep = true
+			break
+		}
+	}
+	if !controlledTask && !controlledStep {
+		return nil
+	}
+	if !controlledTask {
+		return validationError("task_type", "a controlled step requires a controlled plan task type")
+	}
+	if len(steps) == 0 {
+		return nil
+	}
+	nodeTargets := 0
+	resourceTargets := make([]domain.ResourceScope, 0, len(steps))
+	for _, target := range targets {
+		switch target.Type {
+		case contract.ScopeTypeNode:
+			nodeTargets++
+		case contract.ScopeTypeResource:
+			resourceTargets = append(resourceTargets, target)
+		case contract.ScopeTypeNodeGroup, contract.ScopeTypeInstance:
+			return validationError("targets", "a controlled plan must name one concrete node")
+		default:
+			return validationError("targets", "a controlled plan contains an undeclared target scope")
+		}
+	}
+	if nodeTargets != 1 || len(resourceTargets) != len(steps) {
+		return validationError("steps", "a controlled plan needs one node and one resource target per step")
+	}
+	for index, step := range steps {
+		field := fmt.Sprintf("steps[%d].parameters", index)
+		if step.Operation != taskType {
+			return validationError(field, "every controlled step must use the plan task type")
+		}
+		parameters := domain.MergeParameters(defaults, step.Parameters)
+		if err := domain.ValidateOperationParameters(taskType, parameters); err != nil {
+			return validationError(field, err.Error())
+		}
+		raw, _ := parameters[domain.OperationParameterResourceID]
+		value, ok := raw.(string)
+		if !ok {
+			return validationError(field+".resource_id", "the resource binding must be a string")
+		}
+		if value != resourceTargets[index].ID {
+			return validationError(field+".resource_id",
+				"the resource binding does not match the target at the same position")
+		}
+	}
+	return nil
+}
+
+// validateControlledPlan applies the Issue #21 catalogue to a plan that names a controlled
 // validateControlledPlan applies the Issue #21 catalogue to a plan that names a controlled
 // operation. A generic plan (package.update, a future #26 operation) is untouched.
 //

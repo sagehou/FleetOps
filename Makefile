@@ -364,8 +364,8 @@ approval-verify: approval-test approval-coverage ## Run the approval gate and as
 # fails `ops-verify` instead of quietly shrinking the evidence.
 
 OPS_DIR ?= $(DIST_DIR)/ops
-OPS_PACKAGES := ./internal/domain/... ./internal/resourceid/... ./internal/controlplane/operations/... ./internal/controlplane/tasks/... ./internal/controlplane/agents/... ./internal/agent/... ./internal/host/systemd/... ./internal/mcp/... ./cmd/fleetops-agent ./cmd/fleetops-controlplane
-OPS_TEST_RUN ?= TestControlledOperation|TestControlledPlanValidation|TestControlledPlanShape|TestApprovedPlanReaches|TestOperationParameterChange|TestProtectedTarget|TestResourceIDsMatchTheCollectors|TestPlanAction|TestExecuteRequiresApproval|TestExecuteRejectsFingerprint|TestOperationPlanAndExecutionAreAudited|TestExecutor|TestLifecycle|TestCapabilityInterfacesHaveNoExecSurface|TestObservationInterfacesAreReadOnly|TestSetCapabilitiesGrantsLifecycleAndAudits|TestMCPWriteTools|TestMCPPlanAction|TestMCPRestartService|TestMCPExecute|TestMCPOperationTools|TestMCPPermissionAuthorizer|TestResultReconcilesAPendingStep
+OPS_PACKAGES := ./internal/domain/... ./internal/resourceid/... ./internal/controlplane/operations/... ./internal/controlplane/tasks/... ./internal/controlplane/agents/... ./internal/controlplane/httpapi/... ./internal/agent/... ./internal/host/systemd/... ./internal/mcp/... ./cmd/fleetops-agent ./cmd/fleetops-controlplane
+OPS_TEST_RUN ?= TestControlledOperation|TestControlledPlanValidation|TestControlledPlanShape|TestControlledPlanRejectsAParameter|TestApprovedPlanReaches|TestOperationParameterChange|TestValidateOperationParameters|TestProtectedTarget|TestResourceIDsMatchTheCollectors|TestPlanAction|TestExecuteRequiresApproval|TestExecuteRejectsFingerprint|TestExecuteRefusesAnUnknownHeartbeat|TestOperationPlanAndExecutionAreAudited|TestExecutor|TestTaskLoopRefusesAChangedPlanFingerprint|TestLifecycle|TestCapabilityInterfacesHaveNoExecSurface|TestObservationInterfacesAreReadOnly|TestSetCapabilitiesGrantsLifecycleAndAudits|TestMCPWriteTools|TestMCPPlanAction|TestMCPRestartService|TestMCPExecute|TestMCPOperationTools|TestMCPPermissionAuthorizer|TestResultReconcilesAPendingStep|TestPermissionDenialsAreAudited|TestAgentCapabilityGrantRoute
 
 .PHONY: ops-test
 ops-test: ## Run the controlled-operation catalogue, execution and MCP tests
@@ -395,13 +395,17 @@ ops-verify: ops-test ops-coverage ## Run the controlled-operation gate and asser
 		TestPlanActionEnforcesNodeScope \
 		TestPlanActionRefusesProtectedAndUnmanagedTargets \
 		TestPlanActionAcceptsAManagedComposeService \
+		TestControlledPlanRejectsAParameterValueThatDoesNotMatchTheTarget \
+		TestValidateOperationParameters \
 		TestPlanActionBatchesAreChained \
 		TestExecuteRequiresApprovalAndBindsOnce \
 		TestExecuteRejectsFingerprintMismatch \
+		TestExecuteRefusesAnUnknownHeartbeat \
 		TestControlledPlanValidationAlsoAppliesToTheGenericPlanRoute \
 		TestControlledPlanShape \
 		TestApprovedPlanReachesTheAgentExecutorAndAudit \
 		TestOperationParameterChangeInvalidatesTheApproval \
+		TestPermissionDenialsAreAudited \
 		TestOperationPlanAndExecutionAreAudited \
 		TestExecutorRestartsAContainerAndVerifiesState \
 		TestExecutorStopsAContainerAndVerifiesState \
@@ -415,6 +419,8 @@ ops-verify: ops-test ops-coverage ## Run the controlled-operation gate and asser
 		TestExecutorRefusesAnUnknownTaskType \
 		TestExecutorRefusesATargetThatIsNoLongerObserved \
 		TestExecutorRefusesAStepThatDoesNotMatchTheTaskType \
+		TestExecutorRefusesAStepWithAMismatchedParameterHash \
+		TestTaskLoopRefusesAChangedPlanFingerprint \
 		TestLifecycleUsesOnlyFixedPostEndpoints \
 		TestLifecycleRejectsAnInvalidContainerID \
 		TestLifecycleClassifiesEngineOutcomes \
@@ -434,7 +440,9 @@ ops-verify: ops-test ops-coverage ## Run the controlled-operation gate and asser
 		TestMCPOperationToolsRejectUnknownArguments \
 		TestMCPOperationToolsFailClosedWithoutTheService \
 		TestMCPExecuteReportsAnUnapprovedPlan \
-		TestMCPPermissionAuthorizerEnforcesMatrix; do \
+		TestMCPPermissionAuthorizerEnforcesMatrix \
+		TestAgentCapabilityGrantRouteGrantsAndAudits \
+		TestAgentCapabilityGrantRouteRefusesAViewer; do \
 		grep -q -- "--- PASS: $$test" $(OPS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \

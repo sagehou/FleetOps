@@ -157,10 +157,10 @@ appears as a PASS line in a second job.
   no role-management path, and this Issue did not hand-edit generated artefacts. The application
   service and persistence layer are implemented and tested; publishing the routes is an additive
   contract change for the contract owner.
-- **No REST route for mutating Agent capabilities.** Issue #21 adds `AgentService.SetCapabilities`
-  so an operator can grant `docker_lifecycle`/`systemd_lifecycle` explicitly; the frozen REST
-  contract has no capability-grant operation, so the service method is the seam for the contract
-  owner to publish. It checks the caller's and owning user's permission ceilings before storing.
+- **Mutating Agent capabilities.** Issue #21 adds `AgentService.SetCapabilities` and the
+  `POST /api/v1/agents/{agentId}/capabilities` route for an explicit
+  `docker_lifecycle`/`systemd_lifecycle` grant. It checks the caller's and owning user's permission
+  ceilings and audits `rbac.agent.grants_changed`; it never grants a capability by enrollment.
 - **No REST route for per-account scope assignment or Agent grants.** The baseline requires both,
   but the current `UserCreate`/`UserPatch` and `AgentCapabilities` shapes do not carry them. The
   service methods exist so the contract extension only has to map fields. In particular, a

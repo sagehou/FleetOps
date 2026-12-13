@@ -65,14 +65,17 @@ requires an approval, so every operation in this catalogue is human-gated.
 
 ## Target identity
 
-A plan targets observed resources, not a textual description:
+A plan targets observed resources, not a textual description. The catalogue also declares the
+step parameter schema: a controlled step may declare only `resource_id`, it is required, its value
+must be a bounded resource identifier, and it must equal the target at the same step position.
 
 1. The caller supplies the node and one or more stable Resource IDs (up to 10).
 2. The service reads each resource from the current inventory and requires that it exists, belongs
    to the named node, and has the operation's target kind.
 3. The plan targets are the node plus every resource; the fingerprint covers all of them.
-4. Every step carries `resource_id` as its declared parameter. Only the canonical hash is stored,
-   so changing the target changes both the target list and the step's parameter binding.
+4. Every step carries `resource_id` as its declared parameter. The plan service validates the
+   raw value against the catalogue schema and against the target at the same position; only the
+   canonical hash is stored, and the Agent recomputes that hash locally before executing.
 
 The Agent does not receive a container ID or unit name in the task. It lists its current
 containers/units, derives the same stable Resource ID with `internal/resourceid`, and mutates only
@@ -119,7 +122,13 @@ Before the first mutation the executor checks:
 - the task type is in the catalogue;
 - the task has exactly one node target and one resource target per step;
 - every resource is currently observed and derives the approved identity;
-- the protected-target denylist refuses system-critical units and containers.
+- the protected-target denylist refuses system-critical units and containers;
+- every step's `resource_id` value equals the target at the same position, and the Agent
+  recomputes that parameter hash from the target before executing;
+- the target node has a recent heartbeat. A node that has never reported one is treated as
+  offline, never as implicitly online;
+- the local attempt ledger's plan fingerprint equals the task's plan fingerprint. A pre-upgrade
+  local row without a fingerprint is refused rather than executed.
 
 The default protected systemd units include `systemd-*`, `fleetops-*`, Docker/containerd, SSH,
 the system bus, networking and audit/log services. The default protected containers include
@@ -156,10 +165,11 @@ or command output.
 Enrollment grants only the read-only capabilities. A lifecycle task is claimable only when the
 Agent identity holds `docker_lifecycle` or `systemd_lifecycle`. `AgentService.SetCapabilities`
 replaces the grant atomically and audits `rbac.agent.grants_changed`; a revoked capability is
-removed by the same write. The frozen REST contract has no capability-grant route yet, so this is
-the documented seam for #3 to publish. Until then an operator cannot add the capability through
-the product HTTP surface, which is why the acceptance tests drive the service method and the
-executor directly.
+removed by the same write. The product surface is
+`POST /api/v1/agents/{agentId}/capabilities`: it requires `agents.manage`, checks the caller's and
+owning user's permission ceilings, covers the Agent's node, and returns the effective capability
+view. The MCP product-transport case grants `systemd_lifecycle` through that route, then plans,
+approves, executes and reports a task.
 
 The Agent also narrows the capabilities it advertises to the adapters actually configured: a
 process started without `-docker-operations` does not claim Docker lifecycle work even if the
@@ -215,7 +225,7 @@ Every accepted step is visible in the audit chain:
   the distinct operation names, the step count and the target scopes;
 - `approval.requested` / `approval.granted` carry the fingerprint and decision;
 - `task.created` carries the plan/fingerprint binding and task type;
-- `task.status_changed` carries the actor, attempt, outcome, step count and the succeeded/failed
+- `task.transitioned` carries the actor, attempt, outcome, step count and the succeeded/failed
   step identifiers derived from the stored task (never from an Agent-supplied free-form array).
 
 A permission refusal before a plan is recorded as `authz.denied` by the MCP authorizer or the
@@ -229,7 +239,7 @@ task read surface.
 | Targets per operation | 10 | One Agent executes one step at a time; a larger batch can outlive the Task Engine attempt budget. |
 | Steps per plan | 100 generic, 10 controlled | Frozen contract bound; the controlled shape limits a batch to ten. |
 | Host call | 2m default, configurable | A hung Engine or `systemctl` must not pin the lease forever. |
-| Node heartbeat age | 10m at execution | An execution request against a node that has been silent is refused early; the claim lease remains the final gate. |
+| Node heartbeat age | 10m at execution; missing means offline | A node with no heartbeat has an unknown online state and is refused; a silent node is refused early. The claim lease remains the final gate. |
 | Result summary | Step-scoped structured fields | Untrusted command output is never inlined. |
 
 ## Verification
@@ -251,8 +261,6 @@ credential.
 - **Privileged helper.** #52 owns the typed helper, caller identity and signature checks. Until
   then the Agent's process privilege is the real boundary, and the docs say so rather than
   implying a stronger one.
-- **Capability REST route.** The service method exists; publishing a route is an additive
-  contract change owned by #3.
 - **Compose membership drift.** A Compose service target identifies the service, and execution
   applies to its current containers. Scaling a service between planning and execution changes the
   affected set; #42's impact snapshot is the owner of a material-change refusal.

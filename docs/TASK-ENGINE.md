@@ -168,6 +168,11 @@ The Agent identity, node, capabilities and scopes all come from the authenticate
 names an `agent_id`, but the service refuses a claim where the authenticated principal is not that
 Agent, so a signed Agent cannot claim on another's behalf.
 
+A claimed task exposes each step's `parameters_hash` (added additively for #21). The controlled
+operation executor recomputes the binding from the target and refuses a mismatch before calling a
+host adapter; the local attempt ledger also records the plan fingerprint, so a later delivery with
+different approved content is refused.
+
 ## Idempotency
 
 Two keys, and they are not interchangeable:

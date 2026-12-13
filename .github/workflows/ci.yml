@@ -782,7 +782,7 @@ jobs:
             exit 1
           fi
           echo "ops: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 50
+          test "${count}" -ge 58
 
       - name: Upload controlled-operation reports
         if: always()

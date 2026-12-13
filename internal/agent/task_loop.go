@@ -195,6 +195,17 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		slog.Int64("attempt", attempt.Attempt),
 	)
 	logger.Info("task claimed")
+	if attempt.PlanFingerprint != fingerprint {
+		// The task content changed under a lease this Agent already recorded. The plan
+		// fingerprint is the approval binding; executing a different one would apply work the
+		// approval never covered. Refuse without calling the executor and report a definite
+		// failure (no side effect has happened for this attempt).
+		logger.Error("task plan fingerprint differs from the locally recorded lease",
+			slog.String("recorded_fingerprint", attempt.PlanFingerprint),
+			slog.String("task_fingerprint", fingerprint))
+		return l.reportWithoutExecution(ctx, task, attempt.Attempt, attempt.Attempt,
+			string(domain.TaskOutcomeFailed), "plan_fingerprint_mismatch", logger)
+	}
 
 	if attempt.Superseded() && task.Status == generated.TaskStatusClaimed {
 		// The Control Plane reissued the task while the previous attempt had already started.

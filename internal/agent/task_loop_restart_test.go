@@ -234,3 +234,59 @@ func TestTaskLoopReportsUnknownForASupersededAttempt(t *testing.T) {
 		t.Fatalf("local attempt after report = %+v, want attempt 2 reported unknown", after)
 	}
 }
+
+// TestTaskLoopRefusesAChangedPlanFingerprint proves the local lease record is authoritative for
+// the approval binding: a later delivery of the same task with a different plan fingerprint is
+// refused before the executor is called.
+func TestTaskLoopRefusesAChangedPlanFingerprint(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	ctx := context.Background()
+	db, err := state.Open(ctx, directory)
+	if err != nil {
+		t.Fatalf("open attempt store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	task := claimedTask()
+	lease := time.Now().Add(time.Minute).UTC()
+	task.LeaseExpiresAt = &lease
+	recorded := "sha256:recorded-plan"
+	attemptStore := state.NewTaskStore(db)
+	if _, err := attemptStore.BeginAttempt(ctx, state.TaskAttemptClaim{
+		TaskID:          string(task.ID),
+		PlanFingerprint: recorded,
+		LeaseExpiresAt:  lease,
+		Now:             time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed attempt: %v", err)
+	}
+	changed := "sha256:changed-plan"
+	task.PlanFingerprint = &changed
+	client := &fakeTaskClient{claimResult: []generated.Task{task}}
+	executor := &fakeExecutor{outcome: string(domain.TaskOutcomeSucceeded)}
+	loop, err := NewTaskLoop(TaskLoopOptions{
+		Client:   client,
+		Executor: executor,
+		AgentID:  "44444444-4444-4444-8444-444444444444",
+		Attempts: attemptStore,
+	})
+	if err != nil {
+		t.Fatalf("build loop: %v", err)
+	}
+	if err := loop.RunOnce(ctx); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if executor.ran != 0 {
+		t.Fatalf("the executor ran %d times after a fingerprint change", executor.ran)
+	}
+	reports := client.resultReports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want one refusal", len(reports))
+	}
+	if reports[0].Result.Outcome != string(domain.TaskOutcomeFailed) {
+		t.Fatalf("outcome = %q, want failed", reports[0].Result.Outcome)
+	}
+	if reports[0].Result.ExitSummary["reason_code"] != "plan_fingerprint_mismatch" {
+		t.Fatalf("reason = %v, want plan_fingerprint_mismatch", reports[0].Result.ExitSummary["reason_code"])
+	}
+}

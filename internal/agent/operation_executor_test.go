@@ -16,30 +16,47 @@ const executorNodeID = "22222222-2222-4222-8222-222222222222"
 
 func scope(value string) *string { return &value }
 
-func containerTask(operation, containerID string) generated.Task {
+// resourceHash is the approved binding the executor recomputes from the target.
+func resourceHash(t *testing.T, target domain.ResourceID) *string {
+	t.Helper()
+	hash, err := domain.HashParameters(map[string]any{domain.OperationParameterResourceID: target})
+	if err != nil {
+		t.Fatalf("hash resource binding: %v", err)
+	}
+	return &hash
+}
+
+func containerTask(t *testing.T, operation, containerID string) generated.Task {
+	t.Helper()
 	nodeID := domain.NodeID(executorNodeID)
 	resourceID := resourceid.Container(nodeID, containerID)
+	fingerprint := "sha256:test-plan"
 	return generated.Task{
-		ID:   generated.TaskID("66666666-6666-4666-8666-666666666666"),
-		Type: operation,
+		ID:              generated.TaskID("66666666-6666-4666-8666-666666666666"),
+		Type:            operation,
+		PlanFingerprint: &fingerprint,
 		Targets: []generated.ResourceScope{
 			{ScopeType: generated.ScopeTypeNode, ScopeID: scope(executorNodeID)},
 			{ScopeType: generated.ScopeTypeResource, ScopeID: scope(resourceID)},
 		},
 		Steps: []generated.TaskStep{{
-			StepID:        "target-1",
-			Operation:     operation,
-			FailurePolicy: generated.TaskStepFailurePolicyStopDependents,
-			Status:        generated.StepStatusPending,
+			StepID:         "target-1",
+			Operation:      operation,
+			ParametersHash: resourceHash(t, resourceID),
+			FailurePolicy:  generated.TaskStepFailurePolicyStopDependents,
+			Status:         generated.StepStatusPending,
 		}},
 	}
 }
 
-func batchContainerTask(operation string, containers ...string) generated.Task {
+func batchContainerTask(t *testing.T, operation string, containers ...string) generated.Task {
+	t.Helper()
 	nodeID := domain.NodeID(executorNodeID)
+	fingerprint := "sha256:test-plan"
 	task := generated.Task{
-		ID:   generated.TaskID("77777777-7777-4777-8777-777777777777"),
-		Type: operation,
+		ID:              generated.TaskID("77777777-7777-4777-8777-777777777777"),
+		Type:            operation,
+		PlanFingerprint: &fingerprint,
 		Targets: []generated.ResourceScope{
 			{ScopeType: generated.ScopeTypeNode, ScopeID: scope(executorNodeID)},
 		},
@@ -49,10 +66,11 @@ func batchContainerTask(operation string, containers ...string) generated.Task {
 		task.Targets = append(task.Targets, generated.ResourceScope{ScopeType: generated.ScopeTypeResource, ScopeID: scope(resourceID)})
 		stepID := "target-" + string(rune('1'+index))
 		step := generated.TaskStep{
-			StepID:        stepID,
-			Operation:     operation,
-			FailurePolicy: generated.TaskStepFailurePolicyStopDependents,
-			Status:        generated.StepStatusPending,
+			StepID:         stepID,
+			Operation:      operation,
+			ParametersHash: resourceHash(t, resourceID),
+			FailurePolicy:  generated.TaskStepFailurePolicyStopDependents,
+			Status:         generated.StepStatusPending,
 		}
 		if index > 0 {
 			step.DependsOn = []string{"target-" + string(rune('0'+index))}
@@ -86,7 +104,7 @@ func TestExecutorRestartsAContainerAndVerifiesState(t *testing.T) {
 	t.Parallel()
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "container-web-1", Name: "web", Status: "running"}}}
 	executor := newExecutor(t, docker, nil, docker, nil)
-	result, steps := executor.Execute(context.Background(), containerTask(domain.OperationDockerRestart, "container-web-1"), nil)
+	result, steps := executor.Execute(context.Background(), containerTask(t, domain.OperationDockerRestart, "container-web-1"), nil)
 	if result.Outcome != string(domain.TaskOutcomeSucceeded) {
 		t.Fatalf("outcome = %s, want succeeded (%+v)", result.Outcome, result.ExitSummary)
 	}
@@ -106,7 +124,7 @@ func TestExecutorStopsAContainerAndVerifiesState(t *testing.T) {
 	t.Parallel()
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "container-web-1", Name: "web", Status: "running"}}}
 	executor := newExecutor(t, docker, nil, docker, nil)
-	result, _ := executor.Execute(context.Background(), containerTask(domain.OperationDockerStop, "container-web-1"), nil)
+	result, _ := executor.Execute(context.Background(), containerTask(t, domain.OperationDockerStop, "container-web-1"), nil)
 	if result.Outcome != string(domain.TaskOutcomeSucceeded) {
 		t.Fatalf("outcome = %s (%+v)", result.Outcome, result.ExitSummary)
 	}
@@ -127,7 +145,7 @@ func TestExecutorFailsFastAndSkipsDependents(t *testing.T) {
 		LifecycleErr: adapters.ErrOperationRejected,
 	}
 	executor := newExecutor(t, docker, nil, docker, nil)
-	result, steps := executor.Execute(context.Background(), batchContainerTask(domain.OperationDockerRestart, "container-a", "container-b"), nil)
+	result, steps := executor.Execute(context.Background(), batchContainerTask(t, domain.OperationDockerRestart, "container-a", "container-b"), nil)
 	if result.Outcome != string(domain.TaskOutcomeFailed) {
 		t.Fatalf("outcome = %s, want failed", result.Outcome)
 	}
@@ -148,7 +166,7 @@ func TestExecutorReportsUnknownOnAnUncertainFailure(t *testing.T) {
 		LifecycleErr: adapters.ErrOperationUncertain,
 	}
 	executor := newExecutor(t, docker, nil, docker, nil)
-	result, steps := executor.Execute(context.Background(), containerTask(domain.OperationDockerRestart, "container-a"), nil)
+	result, steps := executor.Execute(context.Background(), containerTask(t, domain.OperationDockerRestart, "container-a"), nil)
 	if result.Outcome != string(domain.TaskOutcomeUnknown) {
 		t.Fatalf("outcome = %s, want unknown", result.Outcome)
 	}
@@ -163,7 +181,7 @@ func TestExecutorRefusesProtectedTargetsBeforeAnyMutation(t *testing.T) {
 	t.Parallel()
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "container-agent", Name: "fleetops-agent", Status: "running"}}}
 	executor := newExecutor(t, docker, nil, docker, nil)
-	result, steps := executor.Execute(context.Background(), containerTask(domain.OperationDockerRestart, "container-agent"), nil)
+	result, steps := executor.Execute(context.Background(), containerTask(t, domain.OperationDockerRestart, "container-agent"), nil)
 	if result.Outcome != string(domain.TaskOutcomeFailed) {
 		t.Fatalf("outcome = %s, want failed", result.Outcome)
 	}
@@ -188,7 +206,7 @@ func TestExecutorReportsAStateVerificationFailure(t *testing.T) {
 	t.Parallel()
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "container-a", Name: "a", Status: "running"}}}
 	executor := newExecutor(t, docker, nil, inertDocker{}, nil)
-	result, steps := executor.Execute(context.Background(), containerTask(domain.OperationDockerStop, "container-a"), nil)
+	result, steps := executor.Execute(context.Background(), containerTask(t, domain.OperationDockerStop, "container-a"), nil)
 	if result.Outcome != string(domain.TaskOutcomeFailed) {
 		t.Fatalf("outcome = %s, want failed", result.Outcome)
 	}
@@ -204,7 +222,7 @@ func TestExecutorStopsBeforeExecutingWhenAlreadyCancelled(t *testing.T) {
 	executor := newExecutor(t, docker, nil, docker, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	result, _ := executor.Execute(ctx, containerTask(domain.OperationDockerRestart, "container-a"), nil)
+	result, _ := executor.Execute(ctx, containerTask(t, domain.OperationDockerRestart, "container-a"), nil)
 	if result.Outcome != string(domain.TaskOutcomeCancelled) {
 		t.Fatalf("outcome = %s, want cancelled", result.Outcome)
 	}
@@ -220,15 +238,17 @@ func TestExecutorRestartsASystemdUnit(t *testing.T) {
 	executor := newExecutor(t, nil, systemd, nil, systemd)
 	node := domain.NodeID(executorNodeID)
 	task := generated.Task{
-		ID:   generated.TaskID("88888888-8888-4888-8888-888888888888"),
-		Type: domain.OperationSystemdRestart,
+		ID:              generated.TaskID("88888888-8888-4888-8888-888888888888"),
+		Type:            domain.OperationSystemdRestart,
+		PlanFingerprint: scope("sha256:test-plan"),
 		Targets: []generated.ResourceScope{
 			{ScopeType: generated.ScopeTypeNode, ScopeID: scope(executorNodeID)},
 			{ScopeType: generated.ScopeTypeResource, ScopeID: scope(resourceid.Unit(node, "nginx.service"))},
 		},
 		Steps: []generated.TaskStep{{
 			StepID: "target-1", Operation: domain.OperationSystemdRestart,
-			FailurePolicy: generated.TaskStepFailurePolicyStopDependents, Status: generated.StepStatusPending,
+			ParametersHash: resourceHash(t, resourceid.Unit(node, "nginx.service")),
+			FailurePolicy:  generated.TaskStepFailurePolicyStopDependents, Status: generated.StepStatusPending,
 		}},
 	}
 	result, steps := executor.Execute(context.Background(), task, nil)
@@ -254,15 +274,17 @@ func TestExecutorResolvesAComposeService(t *testing.T) {
 	executor := newExecutor(t, docker, nil, docker, nil)
 	node := domain.NodeID(executorNodeID)
 	task := generated.Task{
-		ID:   generated.TaskID("99999999-9999-4999-8999-999999999999"),
-		Type: domain.OperationComposeRestart,
+		ID:              generated.TaskID("99999999-9999-4999-8999-999999999999"),
+		Type:            domain.OperationComposeRestart,
+		PlanFingerprint: scope("sha256:test-plan"),
 		Targets: []generated.ResourceScope{
 			{ScopeType: generated.ScopeTypeNode, ScopeID: scope(executorNodeID)},
 			{ScopeType: generated.ScopeTypeResource, ScopeID: scope(resourceid.Service(node, "shop", "web"))},
 		},
 		Steps: []generated.TaskStep{{
 			StepID: "target-1", Operation: domain.OperationComposeRestart,
-			FailurePolicy: generated.TaskStepFailurePolicyStopDependents, Status: generated.StepStatusPending,
+			ParametersHash: resourceHash(t, resourceid.Service(node, "shop", "web")),
+			FailurePolicy:  generated.TaskStepFailurePolicyStopDependents, Status: generated.StepStatusPending,
 		}},
 	}
 	result, steps := executor.Execute(context.Background(), task, nil)
@@ -282,7 +304,7 @@ func TestExecutorRefusesAnUnknownTaskType(t *testing.T) {
 	t.Parallel()
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "container-a", Name: "a", Status: "running"}}}
 	executor := newExecutor(t, docker, nil, docker, nil)
-	result, _ := executor.Execute(context.Background(), containerTask("docker.exec", "container-a"), nil)
+	result, _ := executor.Execute(context.Background(), containerTask(t, "docker.exec", "container-a"), nil)
 	if result.Outcome != string(domain.TaskOutcomeFailed) || result.ExitSummary["reason_code"] != "unsupported_task_type" {
 		t.Fatalf("result = %+v", result)
 	}
@@ -296,7 +318,7 @@ func TestExecutorRefusesATargetThatIsNoLongerObserved(t *testing.T) {
 	t.Parallel()
 	docker := &adapters.FakeDocker{}
 	executor := newExecutor(t, docker, nil, docker, nil)
-	result, _ := executor.Execute(context.Background(), containerTask(domain.OperationDockerRestart, "container-missing"), nil)
+	result, _ := executor.Execute(context.Background(), containerTask(t, domain.OperationDockerRestart, "container-missing"), nil)
 	if result.Outcome != string(domain.TaskOutcomeFailed) || result.ExitSummary["reason_code"] != "target_not_found" {
 		t.Fatalf("result = %+v", result)
 	}
@@ -311,7 +333,7 @@ func TestExecutorRefusesAStepThatDoesNotMatchTheTaskType(t *testing.T) {
 	t.Parallel()
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "container-a", Name: "a", Status: "running"}}}
 	executor := newExecutor(t, docker, nil, docker, nil)
-	task := containerTask(domain.OperationDockerRestart, "container-a")
+	task := containerTask(t, domain.OperationDockerRestart, "container-a")
 	task.Steps[0].Operation = domain.OperationDockerStop
 	result, _ := executor.Execute(context.Background(), task, nil)
 	if result.Outcome != string(domain.TaskOutcomeFailed) || result.ExitSummary["reason_code"] != "operation_mismatch" {
@@ -319,5 +341,26 @@ func TestExecutorRefusesAStepThatDoesNotMatchTheTaskType(t *testing.T) {
 	}
 	if len(docker.LifecycleCalls) != 0 {
 		t.Fatalf("mismatched step reached the adapter: %v", docker.LifecycleCalls)
+	}
+}
+
+// TestExecutorRefusesAStepWithAMismatchedParameterHash proves the Agent re-derives the approved
+// binding from the target and refuses to execute a task whose hash describes different content.
+func TestExecutorRefusesAStepWithAMismatchedParameterHash(t *testing.T) {
+	t.Parallel()
+	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "container-a", Name: "a", Status: "running"}}}
+	executor := newExecutor(t, docker, nil, docker, nil)
+	task := containerTask(t, domain.OperationDockerRestart, "container-a")
+	wrong := "sha256:not-the-target-binding"
+	task.Steps[0].ParametersHash = &wrong
+	result, steps := executor.Execute(context.Background(), task, nil)
+	if result.Outcome != string(domain.TaskOutcomeFailed) || result.ExitSummary["reason_code"] != "parameter_binding_mismatch" {
+		t.Fatalf("result = %+v, want parameter_binding_mismatch", result)
+	}
+	if len(docker.LifecycleCalls) != 0 {
+		t.Fatalf("a mismatched binding reached the adapter: %v", docker.LifecycleCalls)
+	}
+	if steps[0].Status != generated.StepStatusBlocked {
+		t.Fatalf("step = %s, want blocked", steps[0].Status)
 	}
 }

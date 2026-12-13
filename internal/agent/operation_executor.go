@@ -133,6 +133,26 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 		return e.blockedResult(task, steps, "target_mapping_invalid",
 			"the task must have one resource target per step")
 	}
+	if task.PlanFingerprint == nil || strings.TrimSpace(*task.PlanFingerprint) == "" {
+		return e.blockedResult(task, steps, "plan_fingerprint_missing",
+			"the task has no approved plan fingerprint")
+	}
+	// The only controlled parameter is the resource binding. Its value is the target at the same
+	// position, so the Agent can recompute the hash locally and compare it with the approved hash.
+	// A mismatch means the task content and the approval binding disagree; nothing may run.
+	for index, step := range steps {
+		if step.ParametersHash == nil || strings.TrimSpace(*step.ParametersHash) == "" {
+			return e.blockedResult(task, steps, "parameter_binding_mismatch",
+				"a step has no approved parameter hash")
+		}
+		expected, hashErr := domain.HashParameters(map[string]any{
+			domain.OperationParameterResourceID: targets[index].ID,
+		})
+		if hashErr != nil || *step.ParametersHash != expected {
+			return e.blockedResult(task, steps, "parameter_binding_mismatch",
+				"a step parameter hash does not match its approved target binding")
+		}
+	}
 
 	resolved, err := e.resolveTargets(ctx, operation, targets)
 	if err != nil {
@@ -627,11 +647,12 @@ func initialSteps(task generated.Task) []generated.TaskStep {
 	steps := make([]generated.TaskStep, 0, len(task.Steps))
 	for _, step := range task.Steps {
 		steps = append(steps, generated.TaskStep{
-			StepID:        step.StepID,
-			Operation:     step.Operation,
-			DependsOn:     append([]string(nil), step.DependsOn...),
-			FailurePolicy: step.FailurePolicy,
-			Status:        generated.StepStatusPending,
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      append([]string(nil), step.DependsOn...),
+			ParametersHash: step.ParametersHash,
+			FailurePolicy:  step.FailurePolicy,
+			Status:         generated.StepStatusPending,
 		})
 	}
 	return steps

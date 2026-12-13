@@ -81,6 +81,7 @@ func New(cfg Config) (*Service, error) {
 // PlanAction creates the immutable Dry Run plan for one operation.
 func (s *Service) PlanAction(ctx context.Context, actor app.Actor, input app.ActionPlanInput) (app.IdempotentResult[domain.Plan], error) {
 	if !actor.Can(domain.PermissionPlansCreate) {
+		s.recordDenial(ctx, actor, "", "permission_not_granted")
 		return app.IdempotentResult[domain.Plan]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the account cannot create operation plans")
 	}
@@ -162,6 +163,7 @@ func (s *Service) PlanAction(ctx context.Context, actor app.Actor, input app.Act
 // ExecuteApprovedAction binds an approved operation plan to its single task.
 func (s *Service) ExecuteApprovedAction(ctx context.Context, actor app.Actor, planID domain.PlanID, expectedFingerprint string, idempotencyKey string) (app.IdempotentResult[domain.Task], error) {
 	if !actor.Can(domain.PermissionTasksOperate) {
+		s.recordDenial(ctx, actor, "", "permission_not_granted")
 		return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the account cannot execute durable tasks")
 	}
@@ -171,6 +173,10 @@ func (s *Service) ExecuteApprovedAction(ctx context.Context, actor app.Actor, pl
 	}
 	plan, err := s.plans.GetPlan(ctx, actor, planID)
 	if err != nil {
+		var authErr *app.AuthError
+		if errors.As(err, &authErr) && authErr.Code == app.AuthCodePermissionDenied {
+			s.recordDenial(ctx, actor, "", "scope_not_granted")
+		}
 		return app.IdempotentResult[domain.Task]{}, err
 	}
 	if _, ok := domain.ControlledOperationFor(plan.TaskType); !ok {
@@ -280,7 +286,11 @@ func (s *Service) requireOnlineTargets(ctx context.Context, plan domain.Plan) er
 			return app.NewAuthError(app.AuthCodeDependencyUnavailable,
 				"the target node is not online; the operation cannot be executed")
 		}
-		if node.LastHeartbeatAt != nil && now.Sub(*node.LastHeartbeatAt) > MaxNodeHeartbeatAge {
+		if node.LastHeartbeatAt == nil {
+			return app.NewAuthError(app.AuthCodeDependencyUnavailable,
+				"the target node has never reported a heartbeat; online state is unknown, so the operation is refused")
+		}
+		if now.Sub(*node.LastHeartbeatAt) > MaxNodeHeartbeatAge {
 			return app.NewAuthError(app.AuthCodeDependencyUnavailable,
 				"the target node has not reported a recent heartbeat; the operation cannot be executed")
 		}
@@ -322,8 +332,11 @@ func (s *Service) recordDenial(ctx context.Context, actor app.Actor, nodeID doma
 	if s.denials == nil {
 		return
 	}
-	if err := s.denials.RecordDenial(ctx, actor,
-		[]domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}}, reason); err != nil {
+	var targets []domain.ResourceScope
+	if nodeID != "" {
+		targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}}
+	}
+	if err := s.denials.RecordDenial(ctx, actor, targets, reason); err != nil {
 		s.logger.Warn("operation denial audit failed", "reason", reason, "error", err.Error())
 	}
 }

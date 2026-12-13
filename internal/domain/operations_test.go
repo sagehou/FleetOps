@@ -115,3 +115,32 @@ func TestControlledPlanShape(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateOperationParameters covers the catalogue's value schema: names, type, bounds and
+// unknown fields. The plan service calls this before hashing, so a bad value cannot be approved.
+func TestValidateOperationParameters(t *testing.T) {
+	t.Parallel()
+
+	valid := map[string]any{domain.OperationParameterResourceID: "22222222-2222-4222-8222-222222222222"}
+	if err := domain.ValidateOperationParameters(domain.OperationDockerRestart, valid); err != nil {
+		t.Fatalf("valid parameters refused: %v", err)
+	}
+	cases := []struct {
+		name       string
+		parameters map[string]any
+	}{
+		{"missing required", map[string]any{}},
+		{"wrong type", map[string]any{domain.OperationParameterResourceID: 42}},
+		{"empty value", map[string]any{domain.OperationParameterResourceID: ""}},
+		{"oversized value", map[string]any{domain.OperationParameterResourceID: string(make([]byte, 129))}},
+		{"undeclared parameter", map[string]any{domain.OperationParameterResourceID: "resource-1", "command": "rm -rf /"}},
+		{"unsafe character", map[string]any{domain.OperationParameterResourceID: "resource 1"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if err := domain.ValidateOperationParameters(domain.OperationDockerRestart, testCase.parameters); err == nil {
+				t.Fatal("the parameters must be refused")
+			}
+		})
+	}
+}
