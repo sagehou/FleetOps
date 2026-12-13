@@ -39,9 +39,9 @@ These invariants apply to every interface: Web, REST, MCP, CLI, Agent, backgroun
 9. Retention removes only complete checkpointed prefixes and records an explainable boundary; it never deletes a row out of the middle of the chain.
 10. An external anchor failure leaves the local audit record and checkpoint durable; it is reported, not silently ignored.
 11. Partial optional evidence is allowed only with explicit missing source/reason/time metadata.
-8. ZIP SHA-256 verifies package bytes against the supplied digest; it is not a digital signature and does not prove signer identity.
-9. Unscanned ordinary binary attachments are excluded from MCP/normal ZIP; password-protected archives are the explicit exception and are included unchanged with Unscanned status after policy confirmation.
-10. Malware-positive attachments are quarantined and never exported.
+12. ZIP SHA-256 verifies package bytes against the supplied digest; it is not a digital signature and does not prove signer identity.
+13. Unscanned ordinary binary attachments are excluded from MCP/normal ZIP; password-protected archives are the explicit exception and are included unchanged with Unscanned status after policy confirmation.
+14. Malware-positive attachments are quarantined and never exported.
 
 ## Persistence and delivery
 

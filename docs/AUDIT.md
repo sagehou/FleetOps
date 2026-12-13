@@ -92,13 +92,18 @@ The control plane service creates a checkpoint when either threshold is reached:
 - `--audit-checkpoint-events` (default 1000 events since the last checkpoint);
 - `--audit-checkpoint-interval` (default 24h).
 
-Setting both flags to zero disables automatic creation; explicit `CreateCheckpoint` still works.
-A zero `CheckpointPolicy` passed by an embedding caller is replaced by the documented defaults.
+Setting both flags to zero is rejected at startup: the control plane must not silently run
+without a checkpoint trigger. A zero `CheckpointPolicy` passed by an embedding caller is
+replaced by the documented defaults.
 
 `fleetops-controlplane` runs a checkpoint ticker and also attempts a due checkpoint after a
 standalone audit record. A checkpoint failure is logged and retried; it never rolls back the
 audit row that was already committed. An unchanged head returns the existing checkpoint instead of
-creating a duplicate.
+creating a duplicate. An operator can also seal the current head explicitly:
+
+```sh
+fleetops-controlplane --data-dir /var/lib/fleetops --audit-checkpoint-now
+```
 
 ## External anchoring
 
@@ -122,6 +127,14 @@ checkpoint and every audit row remain durable, which is the required failure dir
 Retention is configured per action family, for example `auth.` for authentication events and
 `task.` for task events. `AuditRetentionPolicy.Default` covers unmatched actions; a zero duration
 keeps data indefinitely.
+
+`fleetops-controlplane` wires the policy through `--audit-retention-default`,
+`--audit-retention-auth`, `--audit-retention-policy`, `--audit-retention-task`,
+`--audit-retention-agent`, `--audit-retention-security` and
+`--audit-retention-sweep-interval`, then runs `RunRetentionLoop`; the sweep interval `0`
+disables background sweeps. The schema's delete trigger enforces only the sequence range, so the
+audit verifier additionally checks the segment against its signed checkpoint id/hash and rejects
+overlap with retained rows.
 
 A category policy never deletes one row out of the middle of the chain. Retention removes complete
 segments bounded by signed checkpoints:
@@ -170,9 +183,10 @@ A local operator can run:
 fleetops-controlplane --data-dir /var/lib/fleetops --verify-audit
 ```
 
-It prints the JSON report and exits non-zero when the chain is broken. The command opens the
-database through the normal store, so it may apply a pending migration; it never mutates audit
-rows or checkpoints.
+It prints the JSON report and exits non-zero when the chain is broken. `--audit-verify-max-events`
+bounds one run (default 50000); reaching that bound sets `truncated: true` and status `truncated`
+instead of reporting a false break. The command opens the database through the normal store, so it
+may apply a pending migration; it never mutates audit rows or checkpoints.
 
 ## CI evidence
 

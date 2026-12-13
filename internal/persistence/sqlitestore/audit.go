@@ -388,17 +388,27 @@ func (a *auditRepo) AuditRecords(ctx context.Context, fromSequence int64, limit 
 
 // AuditHead returns the committed head and legacy cutover.
 func (a *auditRepo) AuditHead(ctx context.Context) (persistence.AuditHead, error) {
-	var head persistence.AuditHead
+	var (
+		head          persistence.AuditHead
+		firstRecorded string
+	)
 	err := a.r.read().QueryRowContext(ctx,
-		`SELECT next_sequence, head_sequence, head_hash, legacy_through_sequence, legacy_head_hash
+		`SELECT next_sequence, head_sequence, head_hash, legacy_through_sequence, legacy_head_hash,
+		        COALESCE((SELECT recorded_at FROM audit_events ORDER BY sequence ASC LIMIT 1), '')
 		   FROM audit_chain_state WHERE id = 1`).
 		Scan(&head.NextSequence, &head.HeadSequence, &head.HeadHash,
-			&head.LegacyThroughSequence, &head.LegacyHeadHash)
+			&head.LegacyThroughSequence, &head.LegacyHeadHash, &firstRecorded)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return persistence.AuditHead{}, fmt.Errorf("%w: audit chain state is missing", persistence.ErrCorrupt)
 		}
 		return persistence.AuditHead{}, mapError(err)
+	}
+	if firstRecorded != "" {
+		head.FirstRecordedAt, err = parseTime(firstRecorded)
+		if err != nil {
+			return persistence.AuditHead{}, fmt.Errorf("%w: first audit recorded_at: %w", persistence.ErrCorrupt, err)
+		}
 	}
 	return head, nil
 }

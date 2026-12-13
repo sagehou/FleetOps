@@ -61,17 +61,23 @@ func openAuditStore(t *testing.T) *sqlitestore.Store {
 
 func newAuditService(t *testing.T, store *sqlitestore.Store, clock domain.Clock, anchor auditcore.Anchor, retention domain.AuditRetentionPolicy) *controlplaneaudit.Service {
 	t.Helper()
+	return newAuditServiceWithPolicy(t, store, clock, anchor, retention, controlplaneaudit.CheckpointPolicy{})
+}
+
+func newAuditServiceWithPolicy(t *testing.T, store *sqlitestore.Store, clock domain.Clock, anchor auditcore.Anchor, retention domain.AuditRetentionPolicy, checkpoint controlplaneaudit.CheckpointPolicy) *controlplaneaudit.Service {
+	t.Helper()
 	pair, err := (identity.MLDSA65Provider{}).Generate()
 	if err != nil {
 		t.Fatalf("generate audit key: %v", err)
 	}
 	service, err := controlplaneaudit.New(controlplaneaudit.Config{
-		Store:     store,
-		Signer:    identity.PurposeSigner{Key: pair, Purpose: identity.SigningContextAuditCheckpoint},
-		Verifier:  identity.PurposeVerifier{Purpose: identity.SigningContextAuditCheckpoint, KeyID: pair.Fingerprint},
-		Clock:     clock,
-		Anchor:    anchor,
-		Retention: retention,
+		Store:      store,
+		Signer:     identity.PurposeSigner{Key: pair, Purpose: identity.SigningContextAuditCheckpoint},
+		Verifier:   identity.PurposeVerifier{Purpose: identity.SigningContextAuditCheckpoint, KeyID: pair.Fingerprint},
+		Clock:      clock,
+		Anchor:     anchor,
+		Retention:  retention,
+		Checkpoint: checkpoint,
 	})
 	if err != nil {
 		t.Fatalf("build audit service: %v", err)
@@ -120,6 +126,74 @@ func recordEvent(t *testing.T, service *controlplaneaudit.Service, clock domain.
 		t.Fatalf("record %s: %v", action, err)
 	}
 	return stored
+}
+
+func TestAuditCheckpointPolicyTriggers(t *testing.T) {
+	cases := []struct {
+		name            string
+		policy          controlplaneaudit.CheckpointPolicy
+		events          int
+		advance         time.Duration
+		wantAfterEvents bool
+		wantMaybe       bool
+	}{
+		{
+			name:      "interval only creates the first checkpoint",
+			policy:    controlplaneaudit.CheckpointPolicy{MaxInterval: time.Hour},
+			events:    1,
+			advance:   2 * time.Hour,
+			wantMaybe: true,
+		},
+		{
+			name:            "event threshold creates a checkpoint from the write path",
+			policy:          controlplaneaudit.CheckpointPolicy{MaxEvents: 2},
+			events:          2,
+			wantAfterEvents: true,
+		},
+		{
+			name:      "interval fires before the event threshold",
+			policy:    controlplaneaudit.CheckpointPolicy{MaxEvents: 100, MaxInterval: time.Hour},
+			events:    1,
+			advance:   2 * time.Hour,
+			wantMaybe: true,
+		},
+		{
+			name:            "unchanged head does not create a duplicate",
+			policy:          controlplaneaudit.CheckpointPolicy{MaxEvents: 1},
+			events:          1,
+			wantAfterEvents: true,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openAuditStore(t)
+			clock := &fixedClock{now: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)}
+			service := newAuditServiceWithPolicy(t, store, clock, auditcore.NoopAnchor{}, domain.AuditRetentionPolicy{}, testCase.policy)
+			for index := 0; index < testCase.events; index++ {
+				recordEvent(t, service, clock, fmt.Sprintf("auth.checkpoint.policy_%d", index), nil)
+			}
+			_, latestErr := store.Audit().LatestCheckpoint(ctx)
+			if testCase.wantAfterEvents != (latestErr == nil) {
+				t.Fatalf("checkpoint after events: got %v, want %v", latestErr, testCase.wantAfterEvents)
+			}
+			clock.Advance(testCase.advance)
+			checkpoint, created, err := service.MaybeCheckpoint(ctx)
+			if err != nil {
+				t.Fatalf("maybe checkpoint: %v", err)
+			}
+			if created != testCase.wantMaybe {
+				t.Fatalf("created = %v, want %v", created, testCase.wantMaybe)
+			}
+			if created && checkpoint.Sequence < 1 {
+				t.Fatalf("created checkpoint sequence = %d", checkpoint.Sequence)
+			}
+			// The same head at the same instant must not produce a second checkpoint.
+			if _, duplicate, err := service.MaybeCheckpoint(ctx); err != nil || duplicate {
+				t.Fatalf("duplicate checkpoint = %v, %v; want false, nil", duplicate, err)
+			}
+		})
+	}
 }
 
 func TestAuditVerifierDetectsTamperedRecord(t *testing.T) {
@@ -234,6 +308,29 @@ func TestAuditVerifierDetectsReorderedRecords(t *testing.T) {
 	}
 	if report.FirstBroken.Sequence != 1 || report.FirstBroken.Reason != auditcore.ReasonPrevHashMismatch {
 		t.Fatalf("reordered break = %+v, want sequence 1 predecessor mismatch", report.FirstBroken)
+	}
+}
+
+func TestAuditVerificationReportsTruncation(t *testing.T) {
+	ctx := context.Background()
+	store := openAuditStore(t)
+	clock := &fixedClock{now: time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC)}
+	service := newAuditService(t, store, clock, auditcore.NoopAnchor{}, domain.AuditRetentionPolicy{})
+	for index := 0; index < 3; index++ {
+		recordEvent(t, service, clock, fmt.Sprintf("task.reported_%d", index), nil)
+	}
+	report, err := service.VerifyChain(ctx, adminActor(t), app.AuditVerificationOptions{MaxEvents: 2})
+	if err != nil {
+		t.Fatalf("verify truncated: %v", err)
+	}
+	if report.Status != domain.AuditVerificationTruncated || !report.Truncated {
+		t.Fatalf("truncated verification = %+v", report)
+	}
+	if report.CheckedEvents != 2 || report.FirstSequence != 1 || report.LastSequence != 2 {
+		t.Fatalf("truncated range = %+v", report)
+	}
+	if report.FirstBroken != nil {
+		t.Fatalf("truncated verification reported a break: %+v", report.FirstBroken)
 	}
 }
 

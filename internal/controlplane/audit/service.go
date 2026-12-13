@@ -55,9 +55,6 @@ var actionPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
 type CheckpointPolicy struct {
 	MaxEvents   int64
 	MaxInterval time.Duration
-	// Disabled turns off automatic checkpoint creation while leaving explicit
-	// CreateCheckpoint available.
-	Disabled bool
 }
 
 // Config configures the audit service.
@@ -124,7 +121,7 @@ func New(config Config) (*Service, error) {
 	if config.Checkpoint.MaxEvents < 0 || config.Checkpoint.MaxInterval < 0 {
 		return nil, errors.New("audit: checkpoint thresholds must not be negative")
 	}
-	if config.Checkpoint.MaxEvents == 0 && config.Checkpoint.MaxInterval == 0 && !config.Checkpoint.Disabled {
+	if config.Checkpoint.MaxEvents == 0 && config.Checkpoint.MaxInterval == 0 {
 		config.Checkpoint = CheckpointPolicy{
 			MaxEvents:   defaultMaxEvents,
 			MaxInterval: defaultMaxInterval,
@@ -241,7 +238,7 @@ func (s *Service) CreateCheckpoint(ctx context.Context, actor app.Actor) (domain
 
 // MaybeCheckpoint creates a checkpoint when the configured count or interval is due.
 func (s *Service) MaybeCheckpoint(ctx context.Context) (domain.AuditCheckpoint, bool, error) {
-	if s.signer == nil || s.checkpoint.Disabled {
+	if s.signer == nil {
 		return domain.AuditCheckpoint{}, false, nil
 	}
 	var head persistence.AuditHead
@@ -282,6 +279,11 @@ func (s *Service) MaybeCheckpoint(ctx context.Context) (domain.AuditCheckpoint, 
 		if s.checkpoint.MaxInterval > 0 && s.now().Sub(latest.CreatedAt) >= s.checkpoint.MaxInterval {
 			due = true
 		}
+	} else if s.checkpoint.MaxInterval > 0 && !head.FirstRecordedAt.IsZero() &&
+		s.now().Sub(head.FirstRecordedAt) >= s.checkpoint.MaxInterval {
+		// Before the first checkpoint the interval is measured from the oldest retained
+		// event. Without this branch an interval-only policy would never produce one.
+		due = true
 	}
 	if s.checkpoint.MaxEvents > 0 && eventsSince >= s.checkpoint.MaxEvents {
 		due = true
@@ -455,16 +457,16 @@ func (s *Service) verify(ctx context.Context, options app.AuditVerificationOptio
 		if err != nil {
 			return err
 		}
-		records, err := loadRecords(ctx, repos.Audit(), head.LegacyThroughSequence+1, maxEvents)
+		records, truncated, err := loadRecords(ctx, repos.Audit(), head.LegacyThroughSequence+1, maxEvents)
 		if err != nil {
 			return err
 		}
-		expectedPrefix, truncated := prefixBoundary(records, segments, head)
+		expectedPrefix, truncatedPrefix := prefixBoundary(records, segments, head)
 		chainReport := auditcore.VerifyChain(records, auditcore.VerifyOptions{
 			ExpectedPrefixHash:    expectedPrefix,
 			LegacyThroughSequence: head.LegacyThroughSequence,
 			LegacyHeadHash:        head.LegacyHeadHash,
-			TruncatedPrefix:       truncated,
+			TruncatedPrefix:       truncatedPrefix,
 		})
 		report.CheckedEvents = chainReport.CheckedEvents
 		report.FirstSequence = chainReport.FirstSequence
@@ -474,7 +476,8 @@ func (s *Service) verify(ctx context.Context, options app.AuditVerificationOptio
 			report.HeadHash = head.HeadHash
 		}
 		report.LegacyPrefixEvents = head.LegacyThroughSequence
-		report.TruncatedPrefix = truncated
+		report.TruncatedPrefix = truncatedPrefix
+		report.Truncated = truncated
 		report.CheckpointsChecked = len(checkpoints)
 		if issue := verifyRetentionSegments(segments, checkpoints); issue != nil {
 			setBreak(&report, issue)
@@ -500,6 +503,8 @@ func (s *Service) verify(ctx context.Context, options app.AuditVerificationOptio
 		} else {
 			switch {
 			case truncated:
+				report.Status = domain.AuditVerificationTruncated
+			case truncatedPrefix:
 				report.Status = domain.AuditVerificationVerifiedAfterRetention
 			case head.LegacyThroughSequence > 0:
 				report.Status = domain.AuditVerificationVerifiedLegacy
@@ -513,7 +518,7 @@ func (s *Service) verify(ctx context.Context, options app.AuditVerificationOptio
 		retainedHead := ""
 		if len(records) > 0 {
 			retainedHead = records[len(records)-1].Hash
-			if records[len(records)-1].Sequence != head.HeadSequence {
+			if !truncated && records[len(records)-1].Sequence != head.HeadSequence {
 				setBreak(&report, &domain.AuditChainBreak{
 					Sequence: head.HeadSequence,
 					Reason:   "head_mismatch",
@@ -524,7 +529,7 @@ func (s *Service) verify(ctx context.Context, options app.AuditVerificationOptio
 		} else if len(checkpoints) > 0 && checkpoints[len(checkpoints)-1].Sequence == head.HeadSequence {
 			retainedHead = checkpoints[len(checkpoints)-1].EventHash
 		}
-		if head.HeadSequence > 0 && retainedHead != "" && retainedHead != head.HeadHash {
+		if !truncated && head.HeadSequence > 0 && retainedHead != "" && retainedHead != head.HeadHash {
 			setBreak(&report, &domain.AuditChainBreak{
 				Sequence: head.HeadSequence,
 				Reason:   "head_mismatch",
@@ -532,7 +537,7 @@ func (s *Service) verify(ctx context.Context, options app.AuditVerificationOptio
 				Actual:   retainedHead,
 			})
 		}
-		if head.HeadSequence > head.LegacyThroughSequence && len(records) == 0 {
+		if !truncated && head.HeadSequence > head.LegacyThroughSequence && len(records) == 0 {
 			explained := false
 			for _, segment := range segments {
 				if segment.LastDeletedSequence == head.HeadSequence {
@@ -565,11 +570,18 @@ func (s *Service) verify(ctx context.Context, options app.AuditVerificationOptio
 			for _, record := range records {
 				hashes[record.Sequence] = record.Hash
 			}
+			lastRetained := int64(0)
+			if len(records) > 0 {
+				lastRetained = records[len(records)-1].Sequence
+			}
 			deletedHashes := make(map[int64]string, len(segments))
 			for _, segment := range segments {
 				deletedHashes[segment.LastDeletedSequence] = segment.LastDeletedHash
 			}
 			for _, checkpoint := range checkpoints {
+				if truncated && checkpoint.Sequence > lastRetained {
+					continue
+				}
 				if checkpoint.Sequence > head.HeadSequence {
 					setBreak(&report, &domain.AuditChainBreak{
 						Sequence: checkpoint.Sequence,
@@ -704,6 +716,12 @@ func (s *Service) SweepRetention(ctx context.Context, actor app.Actor, now domai
 	if err := authorizeAuditAdmin(actor); err != nil {
 		return domain.AuditRetentionResult{}, err
 	}
+	return s.sweepRetention(ctx, now)
+}
+
+// sweepRetention is the trusted background form. It performs the same complete-prefix rule
+// without an actor because the control plane scheduler already runs inside the service.
+func (s *Service) sweepRetention(ctx context.Context, now domain.Timestamp) (domain.AuditRetentionResult, error) {
 	if len(s.retention.Categories) == 0 && s.retention.Default <= 0 {
 		return domain.AuditRetentionResult{}, nil
 	}
@@ -802,6 +820,26 @@ func (s *Service) RunCheckpointLoop(ctx context.Context, interval time.Duration)
 		case <-ticker.C:
 			if _, _, err := s.MaybeCheckpoint(ctx); err != nil {
 				s.logger.Warn("periodic audit checkpoint failed", "error", err)
+			}
+		}
+	}
+}
+
+// RunRetentionLoop removes complete expired checkpointed prefixes on a schedule. A zero
+// interval returns immediately; a sweep error is logged and retried on the next tick.
+func (s *Service) RunRetentionLoop(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := s.sweepRetention(ctx, s.now()); err != nil {
+				s.logger.Warn("periodic audit retention sweep failed", "error", err)
 			}
 		}
 	}
@@ -1054,7 +1092,7 @@ func recordsBetween(ctx context.Context, repository persistence.AuditRepository,
 	return records, nil
 }
 
-func loadRecords(ctx context.Context, repository persistence.AuditRepository, from int64, maxEvents int) ([]auditcore.Record, error) {
+func loadRecords(ctx context.Context, repository persistence.AuditRepository, from int64, maxEvents int) ([]auditcore.Record, bool, error) {
 	records := []auditcore.Record{}
 	if from < 1 {
 		from = 1
@@ -1062,14 +1100,14 @@ func loadRecords(ctx context.Context, repository persistence.AuditRepository, fr
 	for {
 		batch, err := repository.AuditRecords(ctx, from, verifyBatchSize)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if len(batch) == 0 {
-			return records, nil
+			return records, false, nil
 		}
 		records = append(records, batch...)
-		if len(records) >= maxEvents {
-			return records[:maxEvents], nil
+		if len(records) > maxEvents {
+			return records[:maxEvents], true, nil
 		}
 		from = batch[len(batch)-1].Sequence + 1
 	}

@@ -503,7 +503,8 @@ type AuditVerificationOptions struct {
 	// VerifyAnchors asks the configured anchor to re-check every receipt.
 	VerifyAnchors bool
 	// MaxEvents bounds how many records a single run recomputes. Zero means the service
-	// default; a request larger than the hard cap is clamped.
+	// default; a request larger than the hard cap is clamped. Reaching the cap is reported
+	// as truncated, never as a broken chain.
 	MaxEvents int
 }
 

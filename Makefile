@@ -164,6 +164,8 @@ audit-verify: go-audit-conformance ## Run the audit integrity gate
 		TestAuditVerifierDetectsInsertedRecord \
 		TestAuditVerifierDetectsReorderedRecords \
 		TestAuditConcurrentAppendsDoNotForkChain \
+		TestAuditCheckpointPolicyTriggers \
+		TestAuditVerificationReportsTruncation \
 		TestAuditCheckpointSignatureVerifiesOfflineAndRejectsWrongKey \
 		TestAuditCheckpointRowTamperIsDetected \
 		TestAuditRetentionDeletesOnlyWholeCheckpointedSegments \

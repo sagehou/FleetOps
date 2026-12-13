@@ -61,6 +61,7 @@ const (
 	AuditVerificationVerified               AuditVerificationStatus = "verified"
 	AuditVerificationVerifiedLegacy         AuditVerificationStatus = "verified_with_legacy_prefix"
 	AuditVerificationVerifiedAfterRetention AuditVerificationStatus = "verified_after_retention"
+	AuditVerificationTruncated              AuditVerificationStatus = "truncated"
 	AuditVerificationBroken                 AuditVerificationStatus = "broken"
 )
 
@@ -80,21 +81,23 @@ type AuditChainBreak struct {
 // re-hashed because they predate the canonical encoding. TruncatedPrefix is true when an
 // explainable retention segment removed the beginning of the chain.
 type AuditVerificationReport struct {
-	Status                 AuditVerificationStatus `json:"status"`
-	CheckedEvents          int                     `json:"checked_events"`
-	FirstSequence          int64                   `json:"first_sequence"`
-	LastSequence           int64                   `json:"last_sequence"`
-	HeadHash               string                  `json:"head_hash,omitempty"`
-	LegacyPrefixEvents     int64                   `json:"legacy_prefix_events"`
-	TruncatedPrefix        bool                    `json:"truncated_prefix"`
-	FirstBroken            *AuditChainBreak        `json:"first_broken,omitempty"`
-	CheckpointsChecked     int                     `json:"checkpoints_checked"`
-	LastCheckpointID       string                  `json:"last_checkpoint_id,omitempty"`
-	LastCheckpointSequence int64                   `json:"last_checkpoint_sequence"`
-	AnchorsChecked         int                     `json:"anchors_checked"`
-	AnchorsVerified        int                     `json:"anchors_verified"`
-	AnchorIssues           []string                `json:"anchor_issues,omitempty"`
-	VerifiedAt             Timestamp               `json:"verified_at"`
+	Status             AuditVerificationStatus `json:"status"`
+	CheckedEvents      int                     `json:"checked_events"`
+	FirstSequence      int64                   `json:"first_sequence"`
+	LastSequence       int64                   `json:"last_sequence"`
+	HeadHash           string                  `json:"head_hash,omitempty"`
+	LegacyPrefixEvents int64                   `json:"legacy_prefix_events"`
+	TruncatedPrefix    bool                    `json:"truncated_prefix"`
+	// Truncated reports that the verification event cap was reached before the head.
+	Truncated              bool             `json:"truncated"`
+	FirstBroken            *AuditChainBreak `json:"first_broken,omitempty"`
+	CheckpointsChecked     int              `json:"checkpoints_checked"`
+	LastCheckpointID       string           `json:"last_checkpoint_id,omitempty"`
+	LastCheckpointSequence int64            `json:"last_checkpoint_sequence"`
+	AnchorsChecked         int              `json:"anchors_checked"`
+	AnchorsVerified        int              `json:"anchors_verified"`
+	AnchorIssues           []string         `json:"anchor_issues,omitempty"`
+	VerifiedAt             Timestamp        `json:"verified_at"`
 }
 
 // AuditRetentionCategory maps a stable action prefix to a category-specific retention.

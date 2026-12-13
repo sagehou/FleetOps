@@ -174,10 +174,10 @@ the sort would return the first page forever.
 
 | Invariant | Mechanism |
 |---|---|
-| Audit is append-only | `BEFORE UPDATE` is refused; `BEFORE DELETE` is refused unless a matching `audit_retention_segments` row already explains the complete checkpointed range |
+| Audit is append-only | `BEFORE UPDATE` is refused; `BEFORE DELETE` is refused unless a matching `audit_retention_segments` row covers the sequence. The trigger itself checks only that sequence range. |
 | Audit events carry chain linkage | `hash` and `prev_hash` are `NOT NULL` with a 64-hex `CHECK`; `audit_chain_state` serializes the next sequence and head |
 | Signed audit checkpoints are immutable | `BEFORE UPDATE`/`BEFORE DELETE` triggers on `audit_checkpoints` raise `ABORT` |
-| Retention cannot leave an unexplained gap | a delete needs a segment row with the same sequence range, the covering checkpoint id and the last deleted hash |
+| Retention cannot leave an unexplained gap | the trigger guards the sequence range; the audit verifier additionally requires the segment to match its signed checkpoint id/hash and rejects overlap with retained rows |
 | Agent audit records its owning user | `CHECK (actor_kind <> 'agent' OR owning_user_id <> '')` |
 | A granted capability keeps its scope and constraints | `agent_capabilities.scopes` / `.constraints` are JSON columns written and read back unchanged; scope types are CHECKed against the contract |
 | Plan content is immutable | trigger rejects any change to fingerprint, type, risk, targets, steps, impact or author |

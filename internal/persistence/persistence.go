@@ -129,6 +129,9 @@ type AuditHead struct {
 	HeadHash              string
 	LegacyThroughSequence int64
 	LegacyHeadHash        string
+	// FirstRecordedAt is the collection time of the oldest retained event. It anchors the
+	// interval trigger before the first checkpoint exists; zero means no retained event.
+	FirstRecordedAt domain.Timestamp
 }
 
 // AuditRepository stores the append-only audit chain, signed checkpoints, anchor

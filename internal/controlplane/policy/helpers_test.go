@@ -168,14 +168,19 @@ func policyInput(key, name string, scope domain.CollectionPolicyScope, scopeID *
 // newPolicyService builds the service over the store.
 func newPolicyService(t *testing.T, store *sqlitestore.Store, audit app.AuditService) *policy.Service {
 	t.Helper()
-	service, err := policy.New(policy.Config{
+	config := policy.Config{
 		Repository: store.Policies(),
 		Nodes:      store.Nodes(),
 		Groups:     store.NodeGroups(),
 		Agents:     store.Agents(),
 		Audit:      audit,
+		Tx:         store,
 		Clock:      testClock{now: testNow},
-	})
+	}
+	if recorder, ok := audit.(policy.AuditTxRecorder); ok {
+		config.AuditTx = recorder
+	}
+	service, err := policy.New(config)
 	if err != nil {
 		t.Fatalf("build policy service: %v", err)
 	}
