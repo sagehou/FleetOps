@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -19,12 +20,15 @@ import (
 
 // stubCore records every dispatched call and answers with a stable result.
 type stubCore struct {
+	mu    sync.Mutex
 	calls []mcp.Call
 	reply *mcp.Reply
 }
 
 // Handle implements mcp.Handler.
 func (s *stubCore) Handle(_ context.Context, call mcp.Call) mcp.Reply {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.calls = append(s.calls, call)
 	if s.reply != nil {
 		return *s.reply
@@ -753,5 +757,139 @@ func TestNewValidatesConfiguration(t *testing.T) {
 	}
 	if _, err := New(Config{Core: &stubCore{}, Sessions: &stubSessions{}, PublicOrigin: "not-an-origin"}); err == nil {
 		t.Error("New accepted an invalid public origin")
+	}
+}
+
+// stubBearer authenticates one opaque token and records the value it was given.
+type stubBearer struct {
+	token string
+	actor app.Actor
+	err   error
+}
+
+// AuthenticateBearer implements BearerAuthenticator.
+func (s *stubBearer) AuthenticateBearer(_ context.Context, token string) (app.Actor, error) {
+	if s.err != nil {
+		return app.Actor{}, s.err
+	}
+	if token != s.token {
+		return app.Actor{}, errors.New("invalid token")
+	}
+	return s.actor, nil
+}
+
+// TestBearerAuthenticationResolvesTheAgentPrincipal proves the transport accepts an opaque token
+// and hands the resolved Agent actor to the core with MCP attribution.
+func TestBearerAuthenticationResolvesTheAgentPrincipal(t *testing.T) {
+	t.Parallel()
+
+	bearer := &stubBearer{token: "fms_opaque-value", actor: agentActor()}
+	handler, core := newTestHandler(t, Config{BearerAuth: bearer})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	recorder := perform(t, handler, jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+		headerProtocolVersion: "2026-07-28",
+		headerMethod:          "tools/list",
+		"Authorization":       "Bearer fms_opaque-value",
+	}))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if len(core.calls) != 1 {
+		t.Fatalf("core received %d calls, want 1", len(core.calls))
+	}
+	call := core.calls[0]
+	if call.Actor.Principal.ID != "agent-1" || call.Actor.Transport != domain.TransportMCP {
+		t.Fatalf("actor = %+v, want agent principal over MCP", call.Actor)
+	}
+	if call.Actor.RequestID == "" {
+		t.Fatal("the bearer actor carries no request id")
+	}
+}
+
+// TestBearerAuthenticationFailureIsRejectedWithoutEcho proves a failed bearer value is a 401 and
+// never appears in the response.
+func TestBearerAuthenticationFailureIsRejectedWithoutEcho(t *testing.T) {
+	t.Parallel()
+
+	token := "fms_presented-secret-value"
+	bearer := &stubBearer{token: "fms_something-else"}
+	handler, core := newTestHandler(t, Config{BearerAuth: bearer})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	recorder := perform(t, handler, jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+		headerProtocolVersion: "2026-07-28",
+		headerMethod:          "tools/list",
+		"Authorization":       "Bearer " + token,
+	}))
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", recorder.Code)
+	}
+	if strings.Contains(recorder.Body.String(), token) {
+		t.Fatal("the response echoed the presented bearer value")
+	}
+	if len(core.calls) != 0 {
+		t.Fatalf("the core received %d calls after an authentication failure", len(core.calls))
+	}
+}
+
+// TestNonBearerAuthorizationIsRejected proves an unrecognized scheme is refused rather than
+// falling through to the session cookie.
+func TestNonBearerAuthorizationIsRejected(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := newTestHandler(t, Config{})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	request := withSession(jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+		headerProtocolVersion: "2026-07-28",
+		headerMethod:          "tools/list",
+		"Authorization":       "Basic dXNlcjpwYXNz",
+	}))
+	recorder := perform(t, handler, request)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", recorder.Code)
+	}
+	if problem := decodeProblem(t, recorder); string(problem.Code) != codeUnauthenticated {
+		t.Fatalf("problem code = %q, want %q", problem.Code, codeUnauthenticated)
+	}
+}
+
+// denyLimiter always refuses with a fixed retry hint.
+type denyLimiter struct {
+	retry int
+}
+
+// Allow implements mcp.RateLimiter.
+func (d denyLimiter) Allow(context.Context, app.Actor, mcp.RateClass) (mcp.LimitDecision, error) {
+	return mcp.LimitDecision{Allowed: false, RetryAfterSeconds: d.retry}, nil
+}
+
+// TestCompatibilityInitializeIsRateLimited proves an old client cannot bypass the shared quota
+// through the 2025-11-25 handshake.
+func TestCompatibilityTransportRateLimitIsEnforced(t *testing.T) {
+	t.Parallel()
+
+	compatibility, err := mcpcompat.New(mcpcompat.Config{
+		Core:        &stubCore{},
+		RateLimiter: denyLimiter{retry: 9},
+	})
+	if err != nil {
+		t.Fatalf("build compatibility adapter: %v", err)
+	}
+	handler, core := newTestHandler(t, Config{Compatibility: compatibility})
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`
+	request := withSession(jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+		headerProtocolVersion: "2025-11-25",
+	}))
+	recorder := perform(t, handler, request)
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429: %s", recorder.Code, recorder.Body.String())
+	}
+	if problem := decodeProblem(t, recorder); string(problem.Code) != "rate_limited" {
+		t.Fatalf("problem code = %q, want rate_limited", problem.Code)
+	}
+	if recorder.Header().Get("Retry-After") != "9" {
+		t.Fatalf("Retry-After = %q, want 9", recorder.Header().Get("Retry-After"))
+	}
+	if len(core.calls) != 0 {
+		t.Fatalf("a rate-limited compatibility request reached the core (%d calls)", len(core.calls))
 	}
 }
