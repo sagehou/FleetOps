@@ -6,6 +6,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"log/slog"
@@ -60,7 +61,10 @@ type Config struct {
 	Telemetry app.TelemetryService
 	// Discovery is the Issue #17 discovery-decision surface. It is optional so an adapter
 	// without it simply does not mount the discovery routes.
-	Discovery   app.DiscoveryService
+	Discovery app.DiscoveryService
+	// Logs is the Issue #19 bounded log surface. It is optional so an adapter without it
+	// keeps working; when set, the human and Agent log routes are mounted.
+	Logs        app.LogService
 	Heartbeat   app.HeartbeatService
 	Policies    app.PolicyService
 	AgentConfig app.AgentConfigService
@@ -182,6 +186,17 @@ func (s *Server) routes() {
 	}
 	if s.cfg.Telemetry != nil {
 		s.mux.HandleFunc("GET /api/v1/events", s.authenticated(s.handleListEvents))
+	}
+	if s.cfg.Logs != nil {
+		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/logs/query", s.authenticated(s.handleQueryLogs))
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/logs/stream", s.authenticated(s.handleStreamLogs))
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/log-sources", s.authenticated(s.handleListLogSources))
+		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/log-sources", s.mutating(s.handleCreateLogSource))
+		s.mux.HandleFunc("DELETE /api/v1/nodes/{nodeId}/log-sources/{sourceId}", s.mutating(s.handleDeleteLogSource))
+	}
+	if s.cfg.Logs != nil && s.cfg.AgentAuth != nil {
+		s.mux.HandleFunc("POST /api/v1/agent/log-requests/claim", s.agentAudited(s.handleClaimLogRequest))
+		s.mux.HandleFunc("POST /api/v1/agent/log-requests/{requestId}/chunks", s.agentAudited(s.handleSubmitLogChunk))
 	}
 	if s.cfg.Discovery != nil {
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/collectors", s.authenticated(s.handleListNodeCollectors))
@@ -362,6 +377,22 @@ func (r *statusRecorder) Write(data []byte) (int, error) {
 	}
 	return r.ResponseWriter.Write(data)
 }
+
+// Hijack forwards the WebSocket upgrade to the wrapped writer.
+//
+// The log stream endpoint is mounted behind the authenticated wrapper, which needs the
+// status code for denial auditing. A wrapper without Hijack would make the upgrade fail with
+// a generic 500 even though authentication and authorization succeeded.
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := r.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("the response writer does not support hijacking")
+	}
+	return hijacker.Hijack()
+}
+
+// Unwrap exposes the wrapped writer to http.ResponseController.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) mutating(next func(http.ResponseWriter, *http.Request, app.AuthContext)) http.HandlerFunc {
 	return s.authenticated(func(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {

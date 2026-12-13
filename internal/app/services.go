@@ -389,6 +389,87 @@ type DiscoveryService interface {
 	ListCollectors(ctx context.Context, actor Actor, node domain.NodeID) ([]domain.CollectorStatus, error)
 }
 
+// LogService owns bounded log access (Issue #19).
+//
+// A query is an interactive read, never a collection stream. The service authorizes the node
+// scope, enforces the line, byte, time-window, lease and concurrency bounds, redacts credential
+// shapes and records an audit event. Content is held only in memory for the life of the
+// request and is never written to SQLite.
+type LogService interface {
+	// Query returns one bounded excerpt.
+	Query(ctx context.Context, actor Actor, nodeID domain.NodeID, input LogQueryInput) (domain.LogResult, error)
+	// Stream opens a live bounded stream. The caller must Close it; a client disconnect is
+	// what ends the underlying Agent read.
+	Stream(ctx context.Context, actor Actor, nodeID domain.NodeID, input LogQueryInput) (LogStream, error)
+	// ListSources returns the registered file sources of one node.
+	ListSources(ctx context.Context, actor Actor, nodeID domain.NodeID) ([]domain.LogSource, error)
+	// CreateSource registers a file path. Registration is a write and requires nodes.write.
+	CreateSource(ctx context.Context, actor Actor, nodeID domain.NodeID, input LogSourceCreateInput) (IdempotentResult[domain.LogSource], error)
+	// DeleteSource removes a registration.
+	DeleteSource(ctx context.Context, actor Actor, nodeID domain.NodeID, sourceID string, idempotencyKey string) error
+	// ClaimLogRequest is the Agent surface. The authenticated Agent is the only principal
+	// allowed to claim work, and only work addressed to it.
+	ClaimLogRequest(ctx context.Context, actor Actor) (*domain.LogRequest, error)
+	// SubmitLogChunk delivers one idempotent chunk. canceled tells the Agent to stop reading.
+	SubmitLogChunk(ctx context.Context, actor Actor, requestID string, input LogChunkInput) (LogChunkAck, error)
+}
+
+// LogQueryInput is one adapter request after decoding.
+type LogQueryInput struct {
+	Source   domain.LogSourceKind
+	Target   string
+	SourceID string
+	Lines    int
+	Since    *domain.Timestamp
+	Until    *domain.Timestamp
+	MaxBytes int
+}
+
+// LogSourceCreateInput registers one file path.
+type LogSourceCreateInput struct {
+	Kind           domain.LogSourceKind
+	Target         string
+	DisplayName    string
+	IdempotencyKey string
+}
+
+// LogChunkInput is one Agent delivery.
+type LogChunkInput struct {
+	Sequence  int64
+	Lines     []domain.LogLine
+	Done      bool
+	Truncated bool
+	Reason    string
+	// Failure is a stable code when the Agent could not read the source. Empty means the
+	// read ended normally.
+	Failure string
+}
+
+// LogChunkAck tells the Agent whether to continue.
+type LogChunkAck struct {
+	Accepted   bool
+	Canceled   bool
+	RetryAfter domain.Seconds
+}
+
+// LogStream is one live stream handle.
+//
+// Lines is closed when the stream ends; Err reports why after Done is closed. Close is
+// idempotent and releases the per-principal slot and the Agent lease immediately, which is
+// the difference between "the browser closed the tab" and "the Agent keeps reading until the
+// maximum lifetime".
+type LogStream interface {
+	Lines() <-chan domain.LogLine
+	Done() <-chan struct{}
+	// Err reports why the stream ended. A nil error means it completed normally.
+	Err() error
+	// Truncated reports whether a line, byte or time bound ended the stream early.
+	Truncated() bool
+	// Reason is a stable, content-free close reason for a WebSocket error frame.
+	Reason() string
+	Close()
+}
+
 // EventFilter is the declared event list filter.
 type EventFilter struct {
 	Severities []domain.Severity
@@ -795,6 +876,7 @@ type Services struct {
 	Agents         AgentService
 	Telemetry      TelemetryService
 	Discovery      DiscoveryService
+	Logs           LogService
 	Heartbeat      HeartbeatService
 	Notify         NotificationService
 	Policies       PolicyService
