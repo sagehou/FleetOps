@@ -18,11 +18,12 @@ plan (approved, fingerprinted)  ->  task (queued/approved)  ->  claim (lease)  -
 
 Every write path still follows the pipeline in `docs/ARCHITECTURE.md`
 (`authenticate -> authorize -> validate -> dry-run -> impact -> plan -> approval -> preflight ->
-execute -> verify -> audit`). The Task Engine owns the part from the approved plan onward. It does
-not create plans and it does not decide approvals: `CreatePlan`, `DecideApproval`,
-`ReconcileUnknown` and `GrantEmergencyOverride` are declared on the service and **refuse with
-`dependency_unavailable`** until #25/#42/#43 land. That is deliberate — a missing implementation
-that silently succeeded would let an adapter treat "no approval" as "no approval needed".
+execute -> verify -> audit`). The Task Engine owns the part from the approved plan onward. Plan
+creation, fingerprinting and approval decisions are Issue #25 and are implemented on the same
+service (see [APPROVALS.md](APPROVALS.md)); the plan is approved before a task can be submitted.
+`ReconcileUnknown` and `GrantEmergencyOverride` remain declared as refusals until #43 lands. That is
+deliberate — a missing implementation that silently succeeded would let an adapter treat "no
+approval" as "no approval needed".
 
 ## State machine
 
@@ -34,7 +35,7 @@ from an adapter.
 | From | Trigger | To | Driver |
 |---|---|---|---|
 | `queued` | `approval_required` / `approval_not_required` | `awaiting_approval` / `approved` | submission |
-| `awaiting_approval` | `approval_granted` | `approved` | #43 |
+| `awaiting_approval` | `approval_granted` | `approved` | approval service (#25/#43) |
 | `queued`, `awaiting_approval`, `approved` | `cancelled_before_start` | `cancelled` | operator |
 | `queued`, `approved` | `ttl_elapsed` | `expired` | sweeper |
 | `awaiting_approval` | `approval_expired` | `expired` | sweeper |
@@ -348,7 +349,12 @@ twice" is not an in-memory assertion. The required check is `tasks`; see
 
 ## What this Issue does not own
 
-- Plan creation, fingerprints, approvals and their expiry windows: #25/#42/#43.
+- Plan impact-graph traversal and resource-level impact detail: #41/#42. Issue #25 creates the
+  immutable plan, risk classification, fingerprint and approval workflow and freezes an explicit
+  (currently empty) impact snapshot.
+- Task-first `awaiting_approval` routing: #43. The plan-first route creates the task only after the
+  approval, so a task reaches `approved` without visiting `awaiting_approval`; the state and its
+  edges remain supported for the later flow.
 - Unknown reconciliation and emergency overrides: #43.
 - The concrete Docker/systemd/package operations and the privileged helper: #21/#26/#52.
 - MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states.

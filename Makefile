@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, logs, notification, identity, audit, RBAC, MCP and Task Engine gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify approval-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, logs, notification, identity, audit, RBAC, MCP, Task Engine and approval gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -286,6 +286,68 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		count=$$((count + 1)); \
 	done; \
 	echo "tasks: $$count named acceptance tests ran and passed"
+
+
+## --- approval (Issue #25) --------------------------------------------------
+#
+# The approval gate is separate from `tasks` because its evidence is the decision matrix, not the
+# queue: risk grading, fingerprint binding, fresh MFA, self-approval authority, expiry, rejection,
+# revocation and the audit chain. Every test runs against the real SQLite store and the real audit
+# service, so a granted approval that was not chained fails the job rather than passing on a mock.
+#
+# The named list below is asserted exactly as the other feature gates do: a renamed or removed test
+# fails `approval-verify` instead of quietly shrinking the evidence.
+
+APPROVAL_DIR ?= $(DIST_DIR)/approval
+APPROVAL_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
+APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestPlanRoutesCreateApproveAndSubmit
+
+.PHONY: approval-test
+approval-test: ## Run the risk, plan, approval and audit tests
+	mkdir -p $(APPROVAL_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(APPROVAL_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/tasks/...,./internal/domain/...,./internal/persistence/sqlitestore/... \
+		-run '$(APPROVAL_TEST_PATTERN)' $(APPROVAL_PACKAGES) 2>&1 | tee $(APPROVAL_DIR)/test.log
+
+.PHONY: approval-coverage
+approval-coverage: ## Report approval coverage from the last run
+	@if [ -s $(APPROVAL_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(APPROVAL_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make approval-test first"; exit 1; \
+	fi
+
+.PHONY: approval-verify
+approval-verify: approval-test approval-coverage ## Run the approval gate and assert named evidence
+	@count=0; for test in \
+		TestAssessRiskMatrix \
+		TestAssessRiskImpactEscalation \
+		TestAssessRiskRefusesUnknownOperations \
+		TestPlanFingerprintBindsMaterialContent \
+		TestHashParametersIsCanonical \
+		TestApprovalRequiresFreshStepUp \
+		TestApprovalRejectsFingerprintMismatch \
+		TestApprovalExpiresByRisk \
+		TestAgentCannotApprove \
+		TestPlanRiskGradingAndApprovalRequirement \
+		TestPlanRiskEscalationUsesTargetScope \
+		TestPlanCreateIsIdempotentAndFingerprintBound \
+		TestApprovalRequiresAuthorityScopeAndFreshMFA \
+		TestApprovalGrantsOnceAndIsAudited \
+		TestSelfApprovalWithoutAuthorityIsRefused \
+		TestSelfApprovalIsRecorded \
+		TestParameterChangeInvalidatesTheDecision \
+		TestRejectionEndsThePlan \
+		TestApprovalExpiryAndSweep \
+		TestRevocationInvalidatesThePlan \
+		TestPlanScopeAndUnknownOperationAreRefused \
+		TestPlanAndApprovalArePersisted \
+		TestPlanRoutesCreateApproveAndSubmit; do \
+		grep -q -- "--- PASS: $$test" $(APPROVAL_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "approval: $$count named acceptance tests ran and passed"
 
 
 ## --- persistence (Issue #4) ------------------------------------------------

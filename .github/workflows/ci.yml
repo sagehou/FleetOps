@@ -590,6 +590,77 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Approval (Issue #25): risk grading, immutable plan fingerprints, fresh-MFA
+  # decisions, self-approval authority, fingerprint binding, expiry, rejection,
+  # revocation and the audit trail.
+  #
+  # This is a separate check because its evidence is the decision matrix against
+  # the real SQLite store and the real audit chain, not a compile result. It uses
+  # temporary directories and in-process actors, so no VPS, credential or
+  # privileged runner is involved.
+  # ---------------------------------------------------------------------------
+  approval:
+    name: approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Risk, plan, approval and audit tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p dist/approval
+          make approval-verify 2>&1 | tee dist/approval/verify.log
+
+      - name: Approval coverage summary
+        if: always()
+        run: |
+          if [ -s dist/approval/coverage.out ]; then
+            {
+              echo '### Approval coverage'
+              echo '```text'
+              go tool cover -func=dist/approval/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # `approval-verify` greps each acceptance name and prints the count it verified.
+        # This step re-reads that number so a shortened list is visible and a renamed test
+        # fails here instead of quietly shrinking the gate.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^approval: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/approval/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the approval acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "approval: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 23
+
+      - name: Upload approval reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: approval-reports
+          path: dist/approval/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Persistence (Issue #4): migrations, concurrency, restart, WAL lifecycle and
   # backup/restore verification.
   #
@@ -2184,6 +2255,7 @@ jobs:
       - bootstrap
       - identity
       - tasks
+      - approval
       - web
       - cross-build
       - integration
@@ -2211,6 +2283,7 @@ jobs:
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}
         tasks=${{ needs.tasks.result }}
+        approval=${{ needs.approval.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}

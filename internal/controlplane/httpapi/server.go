@@ -236,6 +236,11 @@ func (s *Server) routes() {
 	}
 	if s.cfg.Plans != nil {
 		s.mux.HandleFunc("POST /api/v1/tasks", s.mutating(s.handleSubmitTask))
+		// Dry Run plan and approval surface (#25). The plan is created before a task, so these
+		// routes exist even when the task surface is not mounted.
+		s.mux.HandleFunc("POST /api/v1/plans", s.mutating(s.handleCreatePlan))
+		s.mux.HandleFunc("GET /api/v1/plans/{planId}", s.authenticated(s.handleGetPlan))
+		s.mux.HandleFunc("POST /api/v1/plans/{planId}/approval", s.mutating(s.handleDecideApproval))
 	}
 	if s.cfg.Tasks != nil && s.cfg.AgentAuth != nil {
 		// The Agent task surface authenticates the request signature inside the handler, exactly
