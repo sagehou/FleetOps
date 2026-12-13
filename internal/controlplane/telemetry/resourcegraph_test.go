@@ -143,6 +143,75 @@ func TestUnavailableCollectorKeepsItsResources(t *testing.T) {
 	}
 }
 
+// TestCollectorUnconfiguredKeepsSystemdResources proves the supported empty
+// `-systemd-units` configuration is not a complete systemd read. The Agent reports no systemd
+// collector status, so the Control Plane must keep the previously observed unit and its edge.
+func TestCollectorUnconfiguredKeepsSystemdResources(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	instant := instant()
+
+	unitID := domain.ResourceID("unit-unconfigured")
+	seed := domain.InventoryReport{
+		BatchID:     "unconfigured-seed",
+		NodeID:      f.nodeID,
+		AgentID:     f.agentID,
+		CollectedAt: instant,
+		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
+		Resources: []domain.Resource{
+			graphObservedResource(f.nodeID, contract.ResourceKindNode, f.nodeID, instant),
+			graphObservedResource(unitID, contract.ResourceKindSystemdUnit, f.nodeID, instant),
+		},
+		Relationships: []domain.RelationshipObservation{
+			graphObservedEdge(f.nodeID, unitID, domain.RelationshipTypeContains, instant),
+		},
+		Collectors: []domain.CollectorStatus{
+			graphCollector(domain.CollectorDocker,
+				contract.CollectorAvailabilityAvailable, instant),
+			graphCollector(domain.CollectorSystemd,
+				contract.CollectorAvailabilityAvailable, instant),
+		},
+	}
+	if _, err := f.service.SubmitInventory(ctx, f.agentActor(), seed); err != nil {
+		t.Fatalf("seed inventory: %v", err)
+	}
+
+	// systemd is now unconfigured: it contributes no collector status at all. Docker is still
+	// available, and the snapshot is complete for every collector that ran.
+	next := domain.InventoryReport{
+		BatchID:     "unconfigured-systemd-missing",
+		NodeID:      f.nodeID,
+		AgentID:     f.agentID,
+		CollectedAt: instant,
+		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
+		Resources: []domain.Resource{
+			graphObservedResource(f.nodeID, contract.ResourceKindNode, f.nodeID, instant),
+		},
+		Collectors: []domain.CollectorStatus{
+			graphCollector(domain.CollectorDocker,
+				contract.CollectorAvailabilityAvailable, instant),
+		},
+	}
+	if _, err := f.service.SubmitInventory(ctx, f.agentActor(), next); err != nil {
+		t.Fatalf("submit unconfigured-systemd inventory: %v", err)
+	}
+
+	if _, err := f.store.ResourceGraph().Tombstone(ctx, unitID); !errors.Is(err,
+		persistence.ErrNotFound) {
+		t.Fatalf("systemd resource tombstone = %v, want not found", err)
+	}
+	edge, err := f.store.ResourceGraph().GetRelationship(ctx, domain.RelationshipKey{
+		From: f.nodeID, To: unitID, Type: domain.RelationshipTypeContains})
+	if err != nil {
+		t.Fatalf("read systemd relationship: %v", err)
+	}
+	if edge.Visibility == domain.RelationshipVisibilityRemoved || edge.MissCount != 0 {
+		t.Errorf("systemd relationship was aged by an unconfigured collector: %+v", edge)
+	}
+}
+
 // TestOfflineAgentDoesNotDeleteAndAgesByGrace proves an offline Agent is not evidence of a
 // deletion: nothing is tombstoned while it is offline, and when a complete snapshot resumes the
 // edge follows the repeated-miss and grace sequence instead of disappearing immediately.
