@@ -18,10 +18,8 @@ import (
 // overwrite an administrator's correction or let a stale observation age an edge that is still
 // present.
 
-// RelationshipType is the contract's typed, directed relationship kind.
-type RelationshipType = contract.RelationshipType
-
-// Relationship sources, aliased so callers do not import the generated vocabulary directly.
+// Relationship type values, aliased so callers do not import the generated vocabulary
+// directly. The type itself is declared in plan.go, where the plan impact snapshot needs it.
 const (
 	RelationshipTypeContains  = contract.RelationshipTypeContains
 	RelationshipTypeRunsOn    = contract.RelationshipTypeRunsOn
@@ -33,9 +31,6 @@ const (
 
 // RelationshipTypeValues lists every legal relationship type once.
 var RelationshipTypeValues = contract.RelationshipTypeValues
-
-// RelationshipSource is where a relationship assertion came from.
-type RelationshipSource = contract.RelationshipSource
 
 // Relationship sources, ordered by precedence in RelationshipSourcePriority.
 const (
@@ -52,9 +47,6 @@ const (
 	relationshipPriorityExecute = 2
 	relationshipPriorityAdmin   = 3
 )
-
-// ResourceVisibility is the lifecycle/confidence value carried by a relationship or resource.
-type ResourceVisibility = contract.ResourceVisibility
 
 // Relationship visibility values, aliased for callers that only reason about the graph.
 const (
