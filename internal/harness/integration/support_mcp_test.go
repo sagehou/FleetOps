@@ -41,7 +41,7 @@ func bootstrapOwnerSession(ctx context.Context, t *testing.T, c *caseRecorder, t
 	if err != nil {
 		c.Fail("create the owner browser: %v", err)
 	}
-	const username = "owner"
+	username := "owner"
 	status, raw, err := browser.do(ctx, http.MethodPost, "/api/v1/auth/setup/begin", generated.SetupBeginRequest{
 		SetupToken:  setupToken,
 		Username:    username,
