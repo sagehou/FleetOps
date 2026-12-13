@@ -28,6 +28,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/i18n"
+	"github.com/sagehou/FleetOps/internal/identity"
 	"github.com/sagehou/FleetOps/internal/logging"
 )
 
@@ -69,10 +70,14 @@ func run(args []string, stdout io.Writer) error {
 	dataDir := fs.String("data-dir", defaultDataDir, "directory holding the Agent's local SQLite state")
 	server := fs.String("server", "", "Control Plane origin for telemetry and configuration delivery (default: the URL stored by enroll)")
 	allowInsecureHTTP := fs.Bool("allow-insecure-http", false, "allow a loopback plain-HTTP Control Plane URL (integration harness only)")
+	tlsMode := fs.String("tls-mode", string(identity.DefaultTLSMode), "TLS policy: strict (require X25519MLKEM768) or fallback (hybrid preferred)")
 	check := fs.Bool("check", false, "open local state, print a health report as JSON and exit")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
+	}
+	if _, err := identity.ParseTLSMode(*tlsMode); err != nil {
+		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
@@ -122,6 +127,7 @@ func run(args []string, stdout io.Writer) error {
 		Host:              host,
 		ServerURL:         *server,
 		AllowInsecureHTTP: *allowInsecureHTTP,
+		TLSMode:           *tlsMode,
 	})
 	if err != nil {
 		return err

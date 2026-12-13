@@ -14,6 +14,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/agent/enroll"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/identity"
 )
 
 // runEnroll is the `fleetops-agent enroll` subcommand.
@@ -28,6 +29,7 @@ func runEnroll(args []string, stdout io.Writer) error {
 	tokenFile := fs.String("token-file", "", "file containing the one-time bootstrap token (mode 0600)")
 	dataDir := fs.String("data-dir", defaultDataDir, "Agent state and key directory")
 	caFile := fs.String("ca-file", "", "optional PEM CA certificate for the Control Plane")
+	tlsMode := fs.String("tls-mode", string(identity.DefaultTLSMode), "TLS policy: strict (require X25519MLKEM768) or fallback (hybrid preferred)")
 	timeout := fs.Duration("timeout", enroll.DefaultTimeout, "preflight and enrollment timeout")
 	dryRun := fs.Bool("dry-run", false, "run environment and clock checks only")
 	if err := fs.Parse(args); err != nil {
@@ -39,11 +41,15 @@ func runEnroll(args []string, stdout io.Writer) error {
 	if strings.TrimSpace(*server) == "" {
 		return fmt.Errorf("--server is required")
 	}
+	if _, err := identity.ParseTLSMode(*tlsMode); err != nil {
+		return err
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil)).With(slog.String("service", serviceName))
 	options := enroll.Options{
 		ServerURL:  *server,
 		DataDir:    *dataDir,
 		CACertFile: *caFile,
+		TLSMode:    *tlsMode,
 		Timeout:    *timeout,
 		Logger:     logger,
 	}

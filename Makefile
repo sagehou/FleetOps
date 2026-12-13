@@ -43,7 +43,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify ## Run every Go, Web, i18n, contract, persistence, telemetry and notification gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification and identity gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -106,8 +106,34 @@ go-bootstrap-conformance: ## Run Bootstrap, enrollment and identity lifecycle te
 .PHONY: bootstrap-verify
 bootstrap-verify: go-bootstrap-conformance ## Run the Bootstrap gate
 	# Named evidence: a test that silently stopped running must not look green.
-	@for test in TestEnrollmentIsOneTimeAndActivatesTheNode TestEnrollmentExpiresAndRevokes TestConcurrentConsumptionHasExactlyOneWinner TestRevocationIsImmediateAndAllowsReenrollment TestRotateCredentialFailsClosedUntilThirty; do \
+	@for test in TestEnrollmentIsOneTimeAndActivatesTheNode TestEnrollmentExpiresAndRevokes TestConcurrentConsumptionHasExactlyOneWinner TestRevocationIsImmediateAndAllowsReenrollment; do \
 		grep -q -- "--- PASS: $$test" $(BOOTSTRAP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+	done
+
+## --- post-quantum identity and signed authorization (Issue #30) -------------
+#
+# The evidence is runtime behaviour: local key rotation with a crash-safe pending key, the
+# dual-key overlap window, immediate revocation, durable nonce replay rejection, signed-
+# authorization binding failures, audit events without private material, and strict/fallback
+# hybrid TLS handshakes. TLS tests use httptest certificates on loopback; no real VPS, proxy
+# or production key is involved.
+
+IDENTITY_DIR ?= $(DIST_DIR)/identity
+IDENTITY_PACKAGES := ./internal/identity/... ./internal/controlplane/agents/... ./internal/agent/...
+
+.PHONY: go-identity-conformance
+go-identity-conformance: ## Run identity, rotation, signed-authorization and TLS-policy tests
+	mkdir -p $(IDENTITY_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(IDENTITY_DIR)/coverage.out \
+		-coverpkg=./internal/identity/...,./internal/controlplane/agents/...,./internal/agent/... \
+		$(IDENTITY_PACKAGES) 2>&1 | tee $(IDENTITY_DIR)/test.log
+
+.PHONY: identity-verify
+identity-verify: go-identity-conformance ## Run the Issue #30 gate
+	# Named evidence: a test that silently stopped running must not look green.
+	@for test in TestMLDSA65SignVerifyAndFingerprint TestFileStoreIsExclusiveAndModeRestricted TestKeyRotationKeepsOldKeyOnlyInsideOverlap TestKeyRotationOverlapAcceptsOldKeyThenRejectsAfterWindow TestRotationIdempotencyReplaysAndRejectsADifferentKey TestAuthorizationNonceReplayIsRejected TestSignedAuthorizationRejectsExpiredAndTamperedBindings TestRevocationRejectsSignaturesImmediately TestPrivateKeyMaterialIsNotSerializable TestRotationProofBindsNewKeyAndRejectsTampering TestTLSStrictRequiresHybridAndFallbackReportsClassical TestTLSFallbackAcceptsTLS12ButStrictDoesNot TestTLSVerificationCannotBeDisabled TestKeyEventsAreAuditedWithoutPrivateMaterial; do \
+		grep -q -- "--- PASS: $$test" $(IDENTITY_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 	done
 
 ## --- persistence (Issue #4) ------------------------------------------------
