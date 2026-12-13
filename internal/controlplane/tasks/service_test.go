@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	controlplaneagents "github.com/sagehou/FleetOps/internal/controlplane/agents"
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -1297,6 +1298,97 @@ func TestPermissionRevocationStopsHeldWork(t *testing.T) {
 	}
 	if again != 0 {
 		t.Fatalf("repeat revocation cancelled %d tasks, want 0", again)
+	}
+}
+
+// newAgentService wires the real Agent service to the real Task Engine.
+//
+// Revocation is an application-level action: testing CancelOnPermissionRevocation directly would
+// miss the exact defect these tests exist for - RevokeAgent not calling it at all.
+func newAgentService(t *testing.T, h *harness) *controlplaneagents.Service {
+	t.Helper()
+	service, err := controlplaneagents.New(controlplaneagents.Config{
+		Store: h.store, Clock: h.clock, TaskRevoker: h.engine,
+	})
+	if err != nil {
+		t.Fatalf("build agent service: %v", err)
+	}
+	return service
+}
+
+// TestRevokingAnAgentCancelsItsClaimedTask covers the end-to-end revocation path: the Agent
+// service is asked to revoke the identity, and the task the Agent holds is cancelled by the Task
+// Engine. A claimed task has not started, so it is cancelled immediately rather than left waiting
+// for an Agent that can no longer report.
+func TestRevokingAnAgentCancelsItsClaimedTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	agents := newAgentService(t, h)
+	revoked, err := agents.RevokeAgent(context.Background(), operator(), domain.AgentIdentityID(testAgentID), "operator", "test")
+	if err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if revoked.Value.Status() != contract.AgentIdentityStatusRevoked {
+		t.Fatalf("agent status = %q, want revoked", revoked.Value.Status())
+	}
+	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("read task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusCancelled {
+		t.Fatalf("a claimed task must be cancelled on revocation, got %q", stored.Status())
+	}
+	if stored.CancellationRequested == nil {
+		t.Fatalf("the cancellation instant was not recorded")
+	}
+
+	// A replayed revocation is acknowledged and must not double-apply or fail.
+	again, err := agents.RevokeAgent(context.Background(), operator(), domain.AgentIdentityID(testAgentID), "operator", "test")
+	if err != nil {
+		t.Fatalf("repeat revoke: %v", err)
+	}
+	if !again.Replayed {
+		t.Fatalf("a second revocation must be reported as a replay")
+	}
+	storedAgain, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("read task after replay: %v", err)
+	}
+	if storedAgain.Status() != contract.TaskStatusCancelled {
+		t.Fatalf("a replay changed the task to %q", storedAgain.Status())
+	}
+}
+
+// TestRevokingAnAgentStopsItsRunningTask covers the running half: the task moves to `cancelling`,
+// not `cancelled`, because only the Agent that is executing can confirm a safe checkpoint.
+func TestRevokingAnAgentStopsItsRunningTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := h.engine.ReportTaskProgress(context.Background(), agentActor(testAgentID), app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 50,
+	}); err != nil {
+		t.Fatalf("report progress: %v", err)
+	}
+	agents := newAgentService(t, h)
+	if _, err := agents.RevokeAgent(context.Background(), operator(), domain.AgentIdentityID(testAgentID), "operator", "test"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("read task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusCancelling {
+		t.Fatalf("a running task must move to cancelling on revocation, got %q", stored.Status())
 	}
 }
 

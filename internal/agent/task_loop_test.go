@@ -8,21 +8,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
 )
 
+// newTestAttempts opens a real local attempt ledger for one test.
+//
+// The task loop refuses to start without it, and the restart test needs the row to survive a new
+// loop instance, so the tests use the production store rather than a map.
+func newTestAttempts(t *testing.T) state.TaskAttemptStore {
+	t.Helper()
+	db, err := state.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("open test attempt store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return state.NewTaskStore(db)
+}
+
 // fakeTaskClient records every call and returns scripted responses.
 type fakeTaskClient struct {
-	mu          sync.Mutex
-	claims      int
-	progress    []generated.TaskProgressReport
-	results     []generated.TaskResultReport
-	claimResult []generated.Task
-	claimErr    error
-	resultErr   error
-	progressErr error
+	mu             sync.Mutex
+	claims         int
+	progress       []generated.TaskProgressReport
+	results        []generated.TaskResultReport
+	claimResult    []generated.Task
+	claimErr       error
+	resultErr      error
+	progressErr    error
+	progressStatus generated.TaskStatus
 }
 
 // ClaimTask implements telemetry.TaskClient.
@@ -43,7 +59,7 @@ func (f *fakeTaskClient) ReportTaskProgress(_ context.Context, taskID string, re
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.progress = append(f.progress, report)
-	return generated.Task{ID: generated.TaskID(taskID)}, f.progressErr
+	return generated.Task{ID: generated.TaskID(taskID), Status: f.progressStatus}, f.progressErr
 }
 
 // ReportTaskResult implements telemetry.TaskClient.
@@ -121,6 +137,7 @@ func TestTaskLoopExecutesAndReportsOnce(t *testing.T) {
 		Client:   client,
 		Executor: executor,
 		AgentID:  "44444444-4444-4444-8444-444444444444",
+		Attempts: newTestAttempts(t),
 	})
 	if err != nil {
 		t.Fatalf("build loop: %v", err)
@@ -168,7 +185,7 @@ func TestTaskLoopReportsUnknownWhenTheExecutorReturnsNothing(t *testing.T) {
 	t.Parallel()
 	client := &fakeTaskClient{claimResult: []generated.Task{claimedTask()}}
 	executor := &fakeExecutor{}
-	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: executor, AgentID: "44444444-4444-4444-8444-444444444444"})
+	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: executor, AgentID: "44444444-4444-4444-8444-444444444444", Attempts: newTestAttempts(t)})
 	if err != nil {
 		t.Fatalf("build loop: %v", err)
 	}
@@ -187,7 +204,7 @@ func TestTaskLoopConvertsAPanicIntoUnknown(t *testing.T) {
 	t.Parallel()
 	client := &fakeTaskClient{claimResult: []generated.Task{claimedTask()}}
 	executor := &fakeExecutor{panics: true}
-	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: executor, AgentID: "44444444-4444-4444-8444-444444444444"})
+	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: executor, AgentID: "44444444-4444-4444-8444-444444444444", Attempts: newTestAttempts(t)})
 	if err != nil {
 		t.Fatalf("build loop: %v", err)
 	}
@@ -206,7 +223,7 @@ func TestTaskLoopStopsWhenTheLeaseIsLost(t *testing.T) {
 	t.Parallel()
 	client := &fakeTaskClient{claimResult: []generated.Task{claimedTask()}, resultErr: telemetry.ErrTaskLeaseLost}
 	executor := &fakeExecutor{outcome: string(domain.TaskOutcomeSucceeded)}
-	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: executor, AgentID: "44444444-4444-4444-8444-444444444444"})
+	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: executor, AgentID: "44444444-4444-4444-8444-444444444444", Attempts: newTestAttempts(t)})
 	if err != nil {
 		t.Fatalf("build loop: %v", err)
 	}
@@ -263,6 +280,7 @@ func TestTaskLoopCancelsTheExecutorWhenTheLeaseIsLost(t *testing.T) {
 		Client:            client,
 		Executor:          executor,
 		AgentID:           "44444444-4444-4444-8444-444444444444",
+		Attempts:          newTestAttempts(t),
 		ExecutorStopGrace: 5 * time.Second,
 	})
 	if err != nil {
@@ -299,6 +317,7 @@ func TestTaskLoopAbandonsAnExecutorThatIgnoresCancellation(t *testing.T) {
 		Client:            client,
 		Executor:          executor,
 		AgentID:           "44444444-4444-4444-8444-444444444444",
+		Attempts:          newTestAttempts(t),
 		ExecutorStopGrace: 50 * time.Millisecond,
 	})
 	if err != nil {
@@ -318,34 +337,44 @@ func TestTaskLoopAbandonsAnExecutorThatIgnoresCancellation(t *testing.T) {
 }
 
 // TestTaskLoopTracksAttemptsAcrossReclaims proves a re-claimed task reports attempt 2, so a
-// recovered task stays finishable.
+// recovered task stays finishable after its previous lease expired before it started.
 func TestTaskLoopTracksAttemptsAcrossReclaims(t *testing.T) {
 	t.Parallel()
-	client := &fakeTaskClient{}
+	ctx := context.Background()
+	store := newTestAttempts(t)
+	task := claimedTask()
+	firstLease := *task.LeaseExpiresAt
+
+	// The previous process claimed attempt 1 and died before marking it started. The sweeper
+	// returned the task to approved; the local row is still a claimed attempt.
+	if _, err := store.BeginAttempt(ctx, state.TaskAttemptClaim{
+		TaskID: string(task.ID), LeaseExpiresAt: firstLease, Now: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed the previous attempt: %v", err)
+	}
+
+	// The new claim carries a new lease. The loop must advance the attempt instead of reporting
+	// the old one, which the Control Plane would refuse as stale.
+	secondLease := firstLease.Add(time.Minute)
+	task.LeaseExpiresAt = &secondLease
+	client := &fakeTaskClient{claimResult: []generated.Task{task}}
 	executor := &fakeExecutor{outcome: string(domain.TaskOutcomeFailed)}
-	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: executor, AgentID: "44444444-4444-4444-8444-444444444444"})
+	loop, err := NewTaskLoop(TaskLoopOptions{
+		Client: client, Executor: executor,
+		AgentID: "44444444-4444-4444-8444-444444444444", Attempts: store,
+	})
 	if err != nil {
 		t.Fatalf("build loop: %v", err)
 	}
-	task := claimedTask()
-	// The first execution ends in a non-terminal outcome (`unknown`), so the counter is kept.
-	client.claimResult = []generated.Task{task}
-	executor.result = generated.TaskResult{Outcome: string(domain.TaskOutcomeUnknown)}
-	if err := loop.RunOnce(context.Background()); err != nil {
-		t.Fatalf("first run: %v", err)
-	}
-	// The task is re-claimed after a lease expiry; the loop must not reuse attempt 1.
-	client.claimResult = []generated.Task{task}
-	executor.result = generated.TaskResult{Outcome: string(domain.TaskOutcomeSucceeded)}
-	if err := loop.RunOnce(context.Background()); err != nil {
-		t.Fatalf("second run: %v", err)
+	if err := loop.RunOnce(ctx); err != nil {
+		t.Fatalf("run once: %v", err)
 	}
 	reports := client.resultReports()
-	if len(reports) != 2 {
-		t.Fatalf("reports = %d, want 2", len(reports))
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want 1", len(reports))
 	}
-	if reports[0].Attempt != 1 || reports[1].Attempt != 2 {
-		t.Fatalf("attempts = %d, %d; want 1 then 2", reports[0].Attempt, reports[1].Attempt)
+	if reports[0].Attempt != 2 {
+		t.Fatalf("attempt = %d, want 2 after a new lease", reports[0].Attempt)
 	}
 }
 
@@ -353,10 +382,10 @@ func TestTaskLoopTracksAttemptsAcrossReclaims(t *testing.T) {
 // nothing: holding a lease on unperformed work is worse than idling.
 func TestTaskLoopDisabledWithoutATransportOrExecutor(t *testing.T) {
 	t.Parallel()
-	if _, err := NewTaskLoop(TaskLoopOptions{Executor: &fakeExecutor{}, AgentID: "a"}); err != nil {
+	if _, err := NewTaskLoop(TaskLoopOptions{Executor: &fakeExecutor{}, AgentID: "a", Attempts: newTestAttempts(t)}); err != nil {
 		t.Fatalf("build loop: %v", err)
 	}
-	loop, err := NewTaskLoop(TaskLoopOptions{AgentID: "44444444-4444-4444-8444-444444444444"})
+	loop, err := NewTaskLoop(TaskLoopOptions{AgentID: "44444444-4444-4444-8444-444444444444", Attempts: newTestAttempts(t)})
 	if err != nil {
 		t.Fatalf("build loop: %v", err)
 	}
@@ -381,7 +410,7 @@ func TestNewTaskLoopRejectsOutOfRangeOptions(t *testing.T) {
 func TestTaskLoopReturnsTransportErrors(t *testing.T) {
 	t.Parallel()
 	client := &fakeTaskClient{claimErr: errors.New("connection reset")}
-	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: &fakeExecutor{}, AgentID: "44444444-4444-4444-8444-444444444444"})
+	loop, err := NewTaskLoop(TaskLoopOptions{Client: client, Executor: &fakeExecutor{}, AgentID: "44444444-4444-4444-8444-444444444444", Attempts: newTestAttempts(t)})
 	if err != nil {
 		t.Fatalf("build loop: %v", err)
 	}

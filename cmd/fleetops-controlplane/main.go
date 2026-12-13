@@ -400,7 +400,35 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build node service: %w", err)
 	}
-	agentService, err := agents.New(agents.Config{Store: store, Logger: logger})
+
+	// The Task Engine is constructed after the audit service: every state change it accepts is
+	// chained in the same transaction, so a task change that cannot be audited does not commit.
+	taskService, err := tasks.New(tasks.Config{
+		Store:         store,
+		AuditTx:       auditService,
+		Tx:            store,
+		ReadTx:        store,
+		LeaseDuration: *taskLease,
+		TaskTTL:       *taskTTL,
+		Logger:        logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build task engine: %w", err)
+	}
+	taskSweeper, err := tasks.NewSweeper(tasks.SweeperConfig{
+		Engine:   taskService,
+		Interval: *taskSweep,
+		Logger:   logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build task sweep: %w", err)
+	}
+	if err := taskSweeper.Start(ctx); err != nil {
+		return fmt.Errorf("start task sweep: %w", err)
+	}
+	defer taskSweeper.Stop()
+
+	agentService, err := agents.New(agents.Config{Store: store, Logger: logger, TaskRevoker: taskService})
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
@@ -457,33 +485,6 @@ func run(args []string, stdout io.Writer) error {
 	} else {
 		logger.Info("notification delivery disabled: no Gotify URL configured")
 	}
-
-	// The Task Engine is constructed after the audit service: every state change it accepts is
-	// chained in the same transaction, so a task change that cannot be audited does not commit.
-	taskService, err := tasks.New(tasks.Config{
-		Store:         store,
-		AuditTx:       auditService,
-		Tx:            store,
-		ReadTx:        store,
-		LeaseDuration: *taskLease,
-		TaskTTL:       *taskTTL,
-		Logger:        logger,
-	})
-	if err != nil {
-		return fmt.Errorf("build task engine: %w", err)
-	}
-	taskSweeper, err := tasks.NewSweeper(tasks.SweeperConfig{
-		Engine:   taskService,
-		Interval: *taskSweep,
-		Logger:   logger,
-	})
-	if err != nil {
-		return fmt.Errorf("build task sweep: %w", err)
-	}
-	if err := taskSweeper.Start(ctx); err != nil {
-		return fmt.Errorf("start task sweep: %w", err)
-	}
-	defer taskSweeper.Stop()
 
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
 		PublicOrigin:  *publicOrigin,

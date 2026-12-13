@@ -212,8 +212,8 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 
 	stored, err := engine.GetTask(ctx, operator, taskID)
 	c.NoError(err, "read the task back")
-	c.Require(stored.Status() == contract.TaskStatusCancelling,
-		"a leased task must move to cancelling, got %q", stored.Status())
+	c.Require(stored.Status() == contract.TaskStatusCancelled,
+		"a claimed task must be cancelled immediately, got %q", stored.Status())
 	c.Require(stored.CancellationRequested != nil,
 		"a revocation must record when the stop was requested")
 	c.Step("revoked work stopped at %s", stored.Status())
@@ -228,7 +228,7 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 	c.NoError(err, "read the audit trail")
 	found := false
 	for _, event := range events.Items {
-		if event.Detail["trigger"] == "cancel_requested" {
+		if event.Detail["trigger"] == "permission_revoked" {
 			found = true
 			break
 		}

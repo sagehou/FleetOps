@@ -137,6 +137,22 @@ ALTER TABLE agent_identity ADD COLUMN machine_id_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_config_revision
 	ADD COLUMN systemd_interval_seconds INTEGER NOT NULL DEFAULT 900;
 `,
+
+	// Level 6 (Issue #20): durable local attempt tracking.
+	//
+	// The Control Plane hands a running task back to the same Agent after a restart. Without a
+	// local record of "this attempt already began", the new process would execute the side effect
+	// a second time. The row is written before the executor is called, so the conservative case -
+	// a crash between the write and the call - is reported as uncertain instead of replayed.
+	//
+	// Existing installations have the table from level 1 but no rows: the table was created and
+	// never used before this level.
+	`
+ALTER TABLE agent_task ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE agent_task ADD COLUMN lease_expires_at TEXT;
+ALTER TABLE agent_task ADD COLUMN started_at TEXT;
+CREATE INDEX IF NOT EXISTS agent_task_state ON agent_task (state);
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

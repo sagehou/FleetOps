@@ -37,8 +37,8 @@ Issue #10 replaced the heartbeat, collection, upload, inventory and event placeh
 with real jobs. Issue #11 adds the `config` loop and the heartbeat-triggered immediate
 configuration sync; the effective policy, its precedence rules and the rollback behaviour are
 documented in [COLLECTION-POLICY.md](COLLECTION-POLICY.md). Issue #20 replaced the `task_poll`
-placeholder with a real claim-and-report loop; it runs only when a signed transport, an executor
-and a stored Agent identity are all present, and it is documented in
+placeholder with a real claim-and-report loop; it runs only when a signed transport, an executor,
+a stored Agent identity and the local attempt ledger are all present, and it is documented in
 [TASK-ENGINE.md](TASK-ENGINE.md). None of the jobs fabricates a network result: telemetry is
 enabled only when an authenticated transport is injected and a stored Agent identity exists, and
 it is disabled with an explicit log line otherwise. The exact ingestion guarantees are documented

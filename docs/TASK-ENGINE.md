@@ -35,20 +35,22 @@ from an adapter.
 |---|---|---|---|
 | `queued` | `approval_required` / `approval_not_required` | `awaiting_approval` / `approved` | submission |
 | `awaiting_approval` | `approval_granted` | `approved` | #43 |
-| `queued`, `awaiting_approval`, `approved` | `cancelled_before_start` | `cancelled` | operator, permission revocation |
+| `queued`, `awaiting_approval`, `approved` | `cancelled_before_start` | `cancelled` | operator |
 | `queued`, `approved` | `ttl_elapsed` | `expired` | sweeper |
 | `awaiting_approval` | `approval_expired` | `expired` | sweeper |
 | `approved` | `agent_claimed` | `claimed` | Agent claim |
 | `claimed` | `execution_started` | `running` | first progress report or explicit start |
-| `claimed`, `running` | `cancel_requested` | `cancelling` | operator, permission revocation |
-| `claimed`, `running` | `lease_expired` | `approved` | sweeper |
-| `claimed`, `running` | `permission_revoked` | `cancelled` | permission revocation |
+| `claimed`, `running` | `cancel_requested` | `cancelling` | operator |
+| `awaiting_approval`, `approved`, `claimed` | `permission_revoked` | `cancelled` | permission revocation |
+| `running` | `permission_revoked` | `cancelling` | permission revocation |
+| `claimed` | `lease_expired` | `approved` | sweeper |
+| `running` | `outcome_uncertain` | `unknown` | sweeper (Agent vanished mid-execution) |
+| `cancelling` | `lease_expired` | `cancelled` | sweeper (Agent never confirmed) |
 | `running`, `cancelling` | `completed` / `completed_before_stop` | `succeeded` | Agent result |
-| `running` | `completed_with_partial_application`, `cancelling` | `partially_succeeded` | Agent result |
+| `running`, `cancelling` | `completed_with_partial_application` / `stopped_at_checkpoint_with_partial_application` | `partially_succeeded` | Agent result |
 | `running`, `cancelling` | `failed` | `failed` | Agent result |
 | `running`, `cancelling` | `outcome_uncertain` / `stop_unconfirmed` | `unknown` | Agent result |
 | `cancelling` | `stopped_at_checkpoint` | `cancelled` | Agent confirms the stop |
-| `cancelling` | `lease_expired` | `cancelled` | sweeper (Agent never confirmed) |
 | `unknown` | `reconciled_*` | `succeeded` / `failed` / `partially_succeeded` / `cancelled` | #43 |
 
 Terminal states (`succeeded`, `failed`, `cancelled`, `expired`, `partially_succeeded`) are frozen:
@@ -207,8 +209,13 @@ immediately, so a task whose lease lapsed while the process was down returns to 
 Agent's first poll. `TestTaskStateSurvivesReopen` closes and reopens the database and asserts the
 claim and attempt are still readable.
 
-The Agent side mirrors the rule: the task loop polls on start, tracks the attempt it was granted,
-and stops when its lease is lost instead of retrying a report against an attempt it no longer owns.
+The Agent side mirrors the rule, and adds the piece the Control Plane cannot see: the task loop
+writes a local attempt row before it calls the executor. The row moves from `claimed` to `running`
+before the side effect starts, so after a restart the loop can tell a task it never started
+(safe to run) from one this Agent already began (report `unknown`, never run again). The attempt
+number is persisted in the same row, which keeps a re-granted task reportable after a lease expiry.
+A lost lease still stops the work and drops its result; a `cancelling` response on a progress
+report stops the executor at a safe checkpoint and reports the outcome.
 
 ## Task logs are not stored yet
 
@@ -222,8 +229,9 @@ What this means in practice:
 
 - the Control Plane stores no task log text; `GetTask` returns progress, steps and the structured
   result only;
-- an executor's output stays on the Agent, where #19 (bounded log query and live log streaming) and
-  the Agent's local hard limits own it;
+- the executor's output is not captured by this engine at all: there is no local bounded log store
+  either. #19 (bounded log query and live log streaming) owns the ingestion contract and any
+  bounded local handling; until that contract exists, no code pretends to store a line;
 - ingestion needs a contract addition on the Agent report (or a separate log route) owned by #3, and
   #19 is where that work belongs.
 
@@ -267,8 +275,12 @@ An Agent sees only the task it holds. A narrow human caller sees no task that ta
 its scope, and list filtering is applied in SQL before the page is cut, so a page boundary cannot
 leak a row's existence.
 
-Permission revocation (security invariant 8) calls `CancelOnPermissionRevocation`: pending tasks for
-that Agent are cancelled immediately and running ones move to `cancelling` at a safe checkpoint.
+Permission revocation (security invariant 8) is wired through `RevokeAgent`: it calls
+`CancelOnPermissionRevocation` and refuses to revoke an identity when that dependency is absent.
+A `claimed` task is cancelled immediately (`permission_revoked -> cancelled`); a `running` task moves
+to `cancelling` (`permission_revoked -> cancelling`) and is confirmed by the Agent. The selection is
+by lease owner: an `approved` task is not bound to an Agent yet, so cancelling every approved task
+for the node would stop work another Agent could still execute.
 
 ## Operational limits
 
@@ -281,8 +293,6 @@ that Agent are cancelled immediately and running ones move to `cancelling` at a 
 | claim candidates per poll | 32 | bounds one poll's work while keeping refusal diagnostics meaningful |
 | steps per task | 100 | matches the contract's `maxItems` |
 | targets per task | 500 | matches the contract's `maxItems` |
-| log lines per report | 200 | bounds one request |
-| line length | 4096 bytes | one hostile line cannot exhaust the row budget |
 | sweep batch | 100 rows | keeps one pass cheap on a large backlog |
 
 ## Agent side
@@ -294,18 +304,28 @@ package never runs a shell.
 - One task at a time. A duplicate claim is exactly how one operation runs twice.
 - An executor that returns no outcome produces `unknown`, and a panic in an executor is recovered
   into `unknown`. Neither is ever reported as a success or a failure.
+- A locally started attempt is never executed twice. The local row is written before the executor
+  is called; after a restart the same task is reported as `unknown` (or confirmed `cancelled` when
+  the attempt had not started). This is the Agent-side half of "restart recovery must not fabricate
+  a result".
 - A lost lease stops the work: the loop cancels the executor's context, waits for it to return at a
   safe checkpoint (bounded by a grace period) and reports nothing. Continuing would be a real hazard
   rather than a cosmetic one — the Control Plane may already have given the task to another Agent, so
   keeping on is applying the same operation twice.
+- A cancellation request is carried on the progress response: the loop cancels the executor's
+  context, waits for its safe-checkpoint result (bounded by the same grace period) and reports it.
+  A cancelled task is not reported as succeeded, and an executor that ignores the stop is reported
+  `unknown` with `stop_unconfirmed` rather than assumed to have stopped.
 - The loop is disabled when there is no transport, no executor or no enrolled identity: an Agent
   that takes a lease it cannot perform strands the work until the lease expires.
 
 ## Testing
 
-`make tasks-verify` runs the state machine, claim, lease, restart, idempotency, cancellation,
-log-bound, audit and Agent-loop tests with `-race` against a migrated SQLite database and the real
-audit chain, then asserts every named acceptance test ran. The required check is `tasks`; see
+`make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
+cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent
+SQLite databases and the real audit chain, then asserts every named acceptance test ran. The
+Agent restart case reopens the local database and starts a second loop, so "it does not execute
+twice" is not an in-memory assertion. The required check is `tasks`; see
 `docs/CI-REQUIRED-CHECKS.md`.
 
 ## What this Issue does not own

@@ -110,11 +110,22 @@ type Config struct {
 	// KeyOverlap is the dual-key verifier window after a rotation. Zero uses
 	// DefaultKeyOverlap; values outside (0, identity.MaxKeyOverlap] are rejected.
 	KeyOverlap time.Duration
+	// TaskRevoker cancels the work an Agent holds when its authorization is revoked.
+	// It is required for RevokeAgent: an identity must not be revoked while its pending
+	// and running tasks keep going. The interface keeps this package independent of the
+	// Task Engine's concrete service.
+	TaskRevoker TaskRevoker
+}
+
+// TaskRevoker stops the tasks an Agent holds after its permission is revoked.
+type TaskRevoker interface {
+	CancelOnPermissionRevocation(ctx context.Context, agentID domain.AgentIdentityID, reason string) (int, error)
 }
 
 // Service implements app.AgentService.
 type Service struct {
 	store  persistence.Store
+	tasks  TaskRevoker
 	clock  domain.Clock
 	newID  func() (string, error)
 	random io.Reader
@@ -161,6 +172,7 @@ func New(config Config) (*Service, error) {
 	}
 	return &Service{
 		store:            config.Store,
+		tasks:            config.TaskRevoker,
 		clock:            config.Clock,
 		newID:            config.NewID,
 		random:           config.Random,
@@ -743,6 +755,12 @@ func (s *Service) RevokeAgent(ctx context.Context, actor app.Actor, id domain.Ag
 	if err := requireOperate(actor); err != nil {
 		return app.IdempotentResult[domain.AgentIdentity]{}, err
 	}
+	if s.tasks == nil {
+		// Revoking the identity without stopping its work would leave a running operation
+		// untouched after its authorization was withdrawn. Refuse instead of half-revoking.
+		return app.IdempotentResult[domain.AgentIdentity]{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
+			"task revocation is not wired; refusing to revoke an Agent whose work cannot be stopped")
+	}
 	reasonCode = strings.TrimSpace(reasonCode)
 	reasonNote = strings.TrimSpace(reasonNote)
 	if reasonCode == "" || len(reasonCode) > 64 || len(reasonNote) > 512 {
@@ -760,6 +778,11 @@ func (s *Service) RevokeAgent(ctx context.Context, actor app.Actor, id domain.Ag
 		return app.IdempotentResult[domain.AgentIdentity]{}, app.NewAuthError(app.AuthCodePermissionDenied, "the Agent is outside the caller's resource scope")
 	}
 	if agent.Status() == contract.AgentIdentityStatusRevoked {
+		// A replay must retry the stop as well: an earlier call may have committed the
+		// identity revocation and then failed to reach the Task Engine.
+		if err := s.stopHeldTasks(ctx, agent.ID, reasonCode); err != nil {
+			return app.IdempotentResult[domain.AgentIdentity]{Value: agent, Replayed: true}, err
+		}
 		return app.IdempotentResult[domain.AgentIdentity]{Value: agent, Replayed: true}, nil
 	}
 	if err := agent.ApplyTrigger("revoked", s.now()); err != nil {
@@ -794,7 +817,20 @@ func (s *Service) RevokeAgent(ctx context.Context, actor app.Actor, id domain.Ag
 	}); err != nil {
 		return app.IdempotentResult[domain.AgentIdentity]{}, mapStoreError(err)
 	}
+	// The identity is committed first: a failure here must not leave it active. A caller that
+	// retries reaches the replay branch above, which retries this same idempotent stop.
+	if err := s.stopHeldTasks(ctx, agent.ID, reasonCode); err != nil {
+		return app.IdempotentResult[domain.AgentIdentity]{Value: agent}, err
+	}
 	return app.IdempotentResult[domain.AgentIdentity]{Value: agent}, nil
+}
+
+// stopHeldTasks cancels or stops every task the Agent holds through the Task Engine.
+func (s *Service) stopHeldTasks(ctx context.Context, id domain.AgentIdentityID, reason string) error {
+	if _, err := s.tasks.CancelOnPermissionRevocation(ctx, id, reason); err != nil {
+		return fmt.Errorf("cancel tasks held by the revoked Agent: %w", err)
+	}
+	return nil
 }
 
 // ListCapabilities returns the granted capabilities and the effective grants.

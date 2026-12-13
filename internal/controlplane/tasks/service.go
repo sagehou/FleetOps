@@ -1565,6 +1565,13 @@ func (s *Service) expireTask(ctx context.Context, task domain.Task, now domain.T
 // It is the system action behind security invariant 8: a permission revocation cancels pending
 // tasks immediately and moves running ones to a cooperative stop. It is idempotent, because a
 // revocation may be replayed by an operator or by a retried account edit.
+//
+// The selection is by lease owner. An `approved` task is not bound to an Agent yet - the claim is
+// what binds it - so it is not selected here. Cancelling every approved task that targets the
+// Agent's node would stop work another Agent on that node could still execute; that is a policy
+// change, not a revocation. What is unambiguously the revoked Agent's work is its lease: a
+// `claimed` task is cancelled immediately, and a `running` one moves to `cancelling` so the Agent
+// can stop at a safe checkpoint and confirm.
 func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID domain.AgentIdentityID, reason string) (int, error) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "permission_revoked"
@@ -1574,8 +1581,6 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		page, err := repos.Tasks().ListTasks(ctx, persistence.TaskFilter{
 			Statuses: []domain.TaskStatus{
-				contract.TaskStatusAwaitingApproval,
-				contract.TaskStatusApproved,
 				contract.TaskStatusClaimed,
 				contract.TaskStatusRunning,
 			},
@@ -1602,21 +1607,13 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 }
 
 // revokePending applies the permission-revocation trigger to one task.
+//
+// `permission_revoked` is the declared edge for this action, not `cancel_requested`: a claimed task
+// has not started, so it is cancelled in one step, while a running task moves to `cancelling` and
+// waits for the Agent to confirm the stop at a safe checkpoint.
 func (s *Service) revokePending(ctx context.Context, repos persistence.Repositories, task *domain.Task, now domain.Timestamp, reason string) error {
 	if task.IsTerminal() {
 		return nil
-	}
-	if task.CanApply("cancel_requested") {
-		previous := task.Status()
-		if err := task.ApplyTrigger("cancel_requested", now); err != nil {
-			return err
-		}
-		requested := now
-		task.CancellationRequested = &requested
-		if err := repos.Tasks().SetTaskState(ctx, *task, previous); err != nil {
-			return err
-		}
-		return s.recordTransition(ctx, repos, task, previous, "cancel_requested", reason)
 	}
 	previous := task.Status()
 	if err := task.ApplyTrigger("permission_revoked", now); err != nil {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/config"
@@ -84,10 +83,17 @@ type TaskLoopOptions struct {
 	Capabilities []generated.AgentCapabilityKind
 	// PollWaitSeconds is the long-poll hint sent with each claim (0..60).
 	PollWaitSeconds int64
-	// ExecutorStopGrace bounds how long a lease loss waits for the executor to stop. Zero uses
-	// executorStopGrace. It exists as an option so a test can assert the abandonment path without
-	// sleeping for the production grace period.
+	// ExecutorStopGrace bounds how long a lease loss or a cancellation request waits for the
+	// executor to stop. Zero uses executorStopGrace. It exists as an option so a test can assert
+	// the abandonment path without sleeping for the production grace period.
 	ExecutorStopGrace time.Duration
+	// Attempts is the local durable attempt ledger. It is required: the Control Plane hands a
+	// running task back to the same Agent after a restart, and only the local record can say
+	// whether this process already began the side effect.
+	Attempts state.TaskAttemptStore
+	// ConfigRevision is recorded with each local attempt for diagnostics. It is not a security
+	// boundary; the Control Plane authorizes every claim independently.
+	ConfigRevision int64
 	// Logger receives structured lines. It never receives task parameters or operation output.
 	Logger *slog.Logger
 	// Now supplies the reported_at instant. A nil function uses the system clock.
@@ -101,9 +107,6 @@ type TaskLoopOptions struct {
 // make "duplicate delivery does not execute twice" depend on local locking instead of a lease.
 type TaskLoop struct {
 	options TaskLoopOptions
-
-	attemptsMu sync.Mutex
-	attempts   map[string]int64
 }
 
 // NewTaskLoop validates the options.
@@ -114,13 +117,16 @@ func NewTaskLoop(options TaskLoopOptions) (*TaskLoop, error) {
 	if options.PollWaitSeconds < 0 || options.PollWaitSeconds > 60 {
 		return nil, errors.New("task poll wait must be between 0 and 60 seconds")
 	}
+	if options.Attempts == nil {
+		return nil, errors.New("task attempt store is required")
+	}
 	if options.Logger == nil {
 		options.Logger = slog.New(slog.DiscardHandler)
 	}
 	if options.Now == nil {
 		options.Now = func() time.Time { return time.Now().UTC() }
 	}
-	return &TaskLoop{options: options, attempts: make(map[string]int64)}, nil
+	return &TaskLoop{options: options}, nil
 }
 
 // Enabled reports whether the loop has work to do.
@@ -128,7 +134,8 @@ func NewTaskLoop(options TaskLoopOptions) (*TaskLoop, error) {
 // Both a transport and an executor are required. Claiming without an executor would hold a lease
 // on work this Agent cannot perform, which is worse than not polling at all.
 func (l *TaskLoop) Enabled() bool {
-	return l != nil && l.options.Client != nil && l.options.Executor != nil && l.options.AgentID != ""
+	return l != nil && l.options.Client != nil && l.options.Executor != nil &&
+		l.options.Attempts != nil && l.options.AgentID != ""
 }
 
 // RunOnce performs one claim-and-execute cycle.
@@ -158,21 +165,75 @@ func (l *TaskLoop) RunOnce(ctx context.Context) error {
 
 // execute claims the task's execution and reports its result.
 //
-// The attempt number is taken from the task the Control Plane returned, not guessed locally. A
-// report that names the wrong attempt is refused, which is the mechanism that keeps a stale Agent
-// from overwriting a recovered one.
+// The attempt number comes from the local ledger, not from the task payload: the frozen Task schema
+// carries no attempt field. The ledger also decides whether execution may start at all. A task
+// handed back after a restart with a locally started attempt is reported as `unknown` instead of
+// being run a second time.
 func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
-	attempt := l.attemptFor(task)
+	now := l.options.Now().UTC()
+	fingerprint := ""
+	if task.PlanFingerprint != nil {
+		fingerprint = *task.PlanFingerprint
+	}
+	lease := time.Time{}
+	if task.LeaseExpiresAt != nil {
+		lease = *task.LeaseExpiresAt
+	}
+	attempt, err := l.options.Attempts.BeginAttempt(ctx, state.TaskAttemptClaim{
+		TaskID:          string(task.ID),
+		PlanFingerprint: fingerprint,
+		LeaseExpiresAt:  lease,
+		ConfigRevision:  l.options.ConfigRevision,
+		Now:             now,
+	})
+	if err != nil {
+		return fmt.Errorf("record claimed task attempt: %w", err)
+	}
 	logger := l.options.Logger.With(
 		slog.String("task_id", string(task.ID)),
 		slog.String("task_type", task.Type),
-		slog.Int64("attempt", attempt),
+		slog.Int64("attempt", attempt.Attempt),
 	)
 	logger.Info("task claimed")
+
+	switch task.Status {
+	case generated.TaskStatusClaimed:
+	case generated.TaskStatusRunning:
+		// The Control Plane says the work started. Never execute it again just because this
+		// process has no memory of it: the side effect may already have landed.
+		return l.reportWithoutExecution(ctx, task, attempt.Attempt,
+			string(domain.TaskOutcomeUnknown), "restart_outcome_unknown", logger)
+	case generated.TaskStatusCancelling:
+		if attempt.Started() {
+			// The attempt began, so a cancellation cannot honestly be confirmed as clean.
+			return l.reportWithoutExecution(ctx, task, attempt.Attempt,
+				string(domain.TaskOutcomeUnknown), "stop_unconfirmed", logger)
+		}
+		return l.reportWithoutExecution(ctx, task, attempt.Attempt,
+			string(domain.TaskOutcomeCancelled), "", logger)
+	default:
+		logger.Info("task is no longer live; not executing",
+			slog.String("status", string(task.Status)))
+		return nil
+	}
+	if attempt.Started() || attempt.Reported() {
+		// The local ledger says this attempt began or was already reported. The Control Plane
+		// still considers it live, so the only honest result is `unknown`; executing again is
+		// exactly the duplicate side effect the ledger exists to prevent.
+		return l.reportWithoutExecution(ctx, task, attempt.Attempt,
+			string(domain.TaskOutcomeUnknown), "restart_outcome_unknown", logger)
+	}
+	if err := l.options.Attempts.MarkStarted(ctx, string(task.ID), attempt.Attempt, now); err != nil {
+		// Without the durable marker this Agent could crash and execute again after a restart.
+		// Do not run the side effect: letting the lease expire is safer.
+		return fmt.Errorf("record task attempt start: %w", err)
+	}
 
 	// The executor runs under a context this loop can cancel. When the Control Plane reports that
 	// the lease is gone, another Agent may already own the task; letting this one finish would apply
 	// the same side effect twice, which is the failure the whole lease mechanism exists to prevent.
+	// When the Control Plane reports `cancelling`, the stop is cooperative: the executor is asked to
+	// return at a safe checkpoint and its result is still reported.
 	execCtx, cancelExec := context.WithCancel(ctx)
 	defer cancelExec()
 	leaseLost := make(chan struct{}, 1)
@@ -183,7 +244,15 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		}
 		cancelExec()
 	}
-	progress := l.progressReporter(task, attempt, logger, noteLeaseLost)
+	stopRequested := make(chan struct{}, 1)
+	noteStopRequested := func() {
+		select {
+		case stopRequested <- struct{}{}:
+		default:
+		}
+		cancelExec()
+	}
+	progress := l.progressReporter(task, attempt.Attempt, logger, noteLeaseLost, noteStopRequested)
 
 	type execution struct {
 		result generated.TaskResult
@@ -195,33 +264,87 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		done <- execution{result: result, steps: steps}
 	}()
 
-	var finished execution
-	select {
-	case finished = <-done:
-	case <-leaseLost:
-		// Wait for the executor to observe the cancellation and return. Report nothing: the task
-		// belongs to whichever attempt holds the lease now, and a report from this one would be
-		// refused anyway.
-		select {
-		case <-done:
-			logger.Warn("task lease lost; execution stopped at a safe checkpoint and its result was dropped")
-		case <-time.After(l.options.ExecutorStopGrace):
-			// The executor ignored cancellation. Abandoning it is the only safe option left: the
-			// loop must not report on a lease it no longer holds, and it must not block forever.
-			logger.Error("task lease lost and the executor did not stop within the grace period; abandoning it",
-				slog.Duration("grace", l.options.ExecutorStopGrace))
+	// dropForLeaseLoss waits for the executor to observe the lost lease and drops its result: the
+	// task belongs to whichever attempt holds the lease now, and a report from this one would be
+	// refused anyway.
+	dropForLeaseLoss := func(alreadyDone bool) error {
+		if !alreadyDone {
+			select {
+			case <-done:
+				logger.Warn("task lease lost; execution stopped at a safe checkpoint and its result was dropped")
+			case <-time.After(l.options.ExecutorStopGrace):
+				// The executor ignored cancellation. Abandoning it is the only safe option left:
+				// the loop must not report on a lease it no longer holds, and it must not block
+				// forever.
+				logger.Error("task lease lost and the executor did not stop within the grace period; abandoning it",
+					slog.Duration("grace", l.options.ExecutorStopGrace))
+			}
+			return nil
 		}
+		logger.Warn("task lease lost; execution stopped at a safe checkpoint and its result was dropped")
 		return nil
+	}
+
+	var finished execution
+	stoppedForCancellation := false
+	select {
+	case <-leaseLost:
+		return dropForLeaseLoss(false)
+	case <-stopRequested:
+		// The Control Plane moved the task to `cancelling`. The stop is cooperative, so wait for
+		// the executor to reach a safe checkpoint and report what actually happened.
+		stoppedForCancellation = true
+		select {
+		case finished = <-done:
+			logger.Info("task stopped at the cancellation checkpoint")
+		case <-time.After(l.options.ExecutorStopGrace):
+			// An executor that ignores context cancellation is outside its contract. Report the
+			// stop as unconfirmed instead of pretending the side effect stopped or succeeded.
+			logger.Error("task cancellation was requested and the executor did not stop within the grace period; reporting an unknown outcome",
+				slog.Duration("grace", l.options.ExecutorStopGrace))
+			finished = execution{result: generated.TaskResult{
+				Outcome:     string(domain.TaskOutcomeUnknown),
+				ExitSummary: map[string]any{"reason_code": "stop_unconfirmed"},
+			}}
+		}
+	case finished = <-done:
+		// The executor returned at the same instant a report refused the lease or the Control
+		// Plane requested a stop. Prefer the signal: a result must not be reported against a lease
+		// this attempt no longer holds, and a stop must still be reported.
+		select {
+		case <-leaseLost:
+			return dropForLeaseLoss(true)
+		case <-stopRequested:
+			stoppedForCancellation = true
+		default:
+		}
 	}
 	result, steps := finished.result, finished.steps
 	if result.Outcome == "" {
 		// An executor that returns nothing has not proven the work happened. Reporting success
 		// would be the false green this whole Issue exists to prevent.
 		result = generated.TaskResult{Outcome: string(domain.TaskOutcomeUnknown)}
+		if stoppedForCancellation {
+			result.ExitSummary = map[string]any{"reason_code": "stop_unconfirmed"}
+		}
 	}
+	return l.reportResult(ctx, task, attempt.Attempt, result, steps, logger)
+}
+
+// reportWithoutExecution reports an outcome for an attempt the loop refuses to run.
+func (l *TaskLoop) reportWithoutExecution(ctx context.Context, task generated.Task, attempt int64, outcome, reason string, logger *slog.Logger) error {
+	result := generated.TaskResult{Outcome: outcome}
+	if reason != "" {
+		result.ExitSummary = map[string]any{"reason_code": reason}
+	}
+	logger.Info("reporting a task result without re-executing the attempt", slog.String("outcome", outcome))
+	return l.reportResult(ctx, task, attempt, result, nil, logger)
+}
+
+// reportResult submits the result and records it locally once the Control Plane accepted it.
+func (l *TaskLoop) reportResult(ctx context.Context, task generated.Task, attempt int64, result generated.TaskResult, steps []generated.TaskStep, logger *slog.Logger) error {
 	result.CompletedSteps = nonNilStrings(result.CompletedSteps)
 	result.FailedSteps = nonNilStrings(result.FailedSteps)
-
 	report := generated.TaskResultReport{
 		TaskID:       task.ID,
 		AgentID:      generated.AgentIdentityID(l.options.AgentID),
@@ -246,16 +369,30 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		return fmt.Errorf("report task result: %w", err)
 	}
 	logger.Info("task result accepted", slog.String("outcome", result.Outcome))
-	if isTerminalOutcome(result.Outcome) {
-		l.forgetAttempt(string(task.ID))
-	}
+	l.finishAttempt(ctx, string(task.ID), attempt, result.Outcome, logger)
 	return nil
+}
+
+// finishAttempt records the accepted outcome in the local ledger.
+func (l *TaskLoop) finishAttempt(ctx context.Context, taskID string, attempt int64, outcome string, logger *slog.Logger) {
+	if isTerminalOutcome(outcome) {
+		if err := l.options.Attempts.ForgetAttempt(ctx, taskID); err != nil {
+			// A leftover terminal row is harmless: BeginAttempt never executes a row that says
+			// the attempt started. It only costs a row.
+			logger.Warn("terminal task attempt could not be forgotten", slog.String("error", err.Error()))
+		}
+		return
+	}
+	if err := l.options.Attempts.MarkReported(ctx, taskID, attempt, outcome); err != nil {
+		// The next claim of this task is reported as unknown rather than executed again.
+		logger.Warn("task attempt outcome could not be recorded locally", slog.String("error", err.Error()))
+	}
 }
 
 // isTerminalOutcome reports whether the reported outcome ends the task.
 //
 // `unknown` is deliberately not terminal here: the task is still live in the Control Plane until
-// reconciliation (#43) resolves it, so the local attempt counter is kept.
+// reconciliation (#43) resolves it, so the local attempt row is kept.
 func isTerminalOutcome(outcome string) bool {
 	switch domain.TaskOutcome(outcome) {
 	case domain.TaskOutcomeSucceeded, domain.TaskOutcomeFailed,
@@ -266,34 +403,15 @@ func isTerminalOutcome(outcome string) bool {
 	}
 }
 
-// attemptFor reads the attempt the Control Plane assigned.
-//
-// The frozen Task schema does not carry an attempt field, so the Agent tracks the attempts it has
-// been granted itself, keyed by task id: the first claim is attempt 1 and every re-claim of the
-// same task increments it. The Agent's view is advisory - a mismatch is refused by the Control
-// Plane - but tracking it locally matters because a report that always said "attempt 1" would be
-// refused forever after the first lease expiry, leaving a recovered task unfinishable.
-func (l *TaskLoop) attemptFor(task generated.Task) int64 {
-	l.attemptsMu.Lock()
-	defer l.attemptsMu.Unlock()
-	id := string(task.ID)
-	l.attempts[id]++
-	return l.attempts[id]
-}
-
-// forgetAttempt drops the local attempt counter once a task reached a terminal state.
-func (l *TaskLoop) forgetAttempt(taskID string) {
-	l.attemptsMu.Lock()
-	defer l.attemptsMu.Unlock()
-	delete(l.attempts, taskID)
-}
-
 // progressReporter builds the throttled progress callback.
 //
 // Progress is reported on every step transition but not on every percent change: a chatty executor
 // would otherwise fill the request budget with values a human cannot read. The last reported
 // percent is tracked so a regression is never sent.
-func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onLeaseLost func()) ProgressReporter {
+//
+// The response is not discarded. It is how the Control Plane tells a working Agent that the task
+// moved to `cancelling`; the Agent has no second heartbeat that carries that decision.
+func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onLeaseLost, onCancellation func()) ProgressReporter {
 	last := 0.0
 	return func(percent float64, currentStep string, steps []generated.TaskStep) {
 		if percent < last {
@@ -311,7 +429,8 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		if currentStep != "" {
 			report.CurrentStepID = &currentStep
 		}
-		if _, err := l.options.Client.ReportTaskProgress(context.Background(), string(task.ID), report); err != nil {
+		updated, err := l.options.Client.ReportTaskProgress(context.Background(), string(task.ID), report)
+		if err != nil {
 			if errors.Is(err, telemetry.ErrTaskLeaseLost) {
 				// The lease is gone, so the work must stop now: another Agent may already be
 				// running it, and continuing would apply the same operation twice.
@@ -324,6 +443,11 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 			// Progress is advisory: a failure is logged and the execution continues, because
 			// the result report is what the Control Plane treats as authoritative.
 			logger.Debug("task progress report failed", slog.String("error", err.Error()))
+			return
+		}
+		if updated.Status == generated.TaskStatusCancelling && onCancellation != nil {
+			logger.Info("the Control Plane requested cancellation; stopping at the next safe checkpoint")
+			onCancellation()
 		}
 	}
 }
@@ -380,6 +504,8 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		AgentID:         identity.AgentIdentityID,
 		Capabilities:    capabilities,
 		PollWaitSeconds: wait,
+		Attempts:        state.NewTaskStore(db),
+		ConfigRevision:  active.Revision,
 		Logger:          options.Logger,
 		Now:             options.Now,
 	})
