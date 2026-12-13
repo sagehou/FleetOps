@@ -803,16 +803,38 @@ jobs:
             echo "host_systemd=$(command -v systemctl || echo absent)"
           } | tee dist/systemd/build-metadata.txt
 
-      - name: Assert the host has no systemd
-        # The suite must pass on a runner that cannot observe systemd at all. If a future
-        # edit starts depending on the runner's own service manager, this step makes the
-        # reason obvious instead of leaving a puzzling failure.
+      - name: Record the runner's own service manager
+        # A hosted runner may or may not have systemd, and the suite must pass either way. The
+        # value is recorded so a future failure can be read against it instead of guessed at.
         run: |
           if [ -d /run/systemd/system ]; then
-            echo "::error title=Runner has systemd::the suite must not depend on a live service manager"
+            echo "runner has /run/systemd/system; the suite must not depend on it"
+          else
+            echo "runner has no /run/systemd/system; the suite must not require it"
+          fi
+          echo "runner_systemd_runtime_dir=$([ -d /run/systemd/system ] && echo present || echo absent)" \
+            | tee -a dist/systemd/build-metadata.txt
+
+      - name: Assert the suite never invokes a real service manager
+        # The adapter's whole point is that it reads through an injected runner. If a test
+        # constructed the production runner, the suite would silently start depending on the
+        # runner's own host and become unverifiable on any other machine.
+        run: |
+          set -euo pipefail
+          if grep -rn --include='*_test.go' 'execrun\.New' . ; then
+            echo "::error title=Test uses the production runner::a test must inject a fixture runner"
             exit 1
           fi
-          echo "no systemd runtime directory, as expected"
+          # An actual import of os/exec inside the packages this gate runs, not a boundary test
+          # that names it as forbidden: those list the path as a string precisely to prove it is
+          # absent. The integration and MCP harnesses legitimately execute built binaries and are
+          # covered by their own jobs, so they are out of scope here.
+          if grep -rn --include='*_test.go' -E '^[[:space:]]*(import[[:space:]]+)?"os/exec"' \
+              internal/host internal/agent cmd/fleetops-agent ; then
+            echo "::error title=Test imports os/exec::the systemd suite must not run a command"
+            exit 1
+          fi
+          echo "no test constructs the production runner or imports os/exec"
 
       - name: Adapter, parser, scope and four-state tests
         shell: bash

@@ -167,7 +167,9 @@ func TestRuntimeReportsSystemdCapabilityInHealth(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			cancel()
-			<-done
+			if runErr := <-done; runErr != nil {
+				t.Fatalf("runtime after a missing capability report: %v", runErr)
+			}
 			t.Fatal("the health report never mentioned the systemd capability")
 		}
 		time.Sleep(10 * time.Millisecond)

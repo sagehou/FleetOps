@@ -23,12 +23,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
-// systemdSeriesPrefix is the stable series-key namespace for systemd samples.
-//
-// The contract requires a schema-safe series key, so the unit name is embedded with a
-// fixed separator rather than appended as free text. A test asserts the prefix form.
-const systemdSeriesPrefix = "systemd.unit."
-
 // SystemdUnit is one collected unit, typed and bounded.
 //
 // It carries no Description, environment, command line or file content: the adapter never
@@ -155,10 +149,15 @@ func (c *SystemdCollector) Collect(ctx context.Context) (SystemdInventory, error
 	units := make([]SystemdUnit, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))
 	for _, unit := range raw {
-		if err := validateUnit(unit); err != nil {
+		if invalidErr := validateUnit(unit); invalidErr != nil {
 			// The adapter is supposed to validate already. A violation is a programming
 			// error, not host data, so the cycle is reported as failed rather than silently
-			// dropping the unit and claiming a complete snapshot.
+			// dropping the unit and claiming a complete snapshot. The returned error stays
+			// nil on purpose: a host condition is a result, not a failure, and the caller
+			// must not back off a loop over it.
+			//nolint:nilerr // the invalid unit is reported as the cycle's state, not as an error:
+			// a non-available inventory is a result, and returning an error would make the
+			// scheduler back off over a condition the host will not repair.
 			return SystemdInventory{
 				State:       adapters.CapabilityStateFailed,
 				Detail:      "invalid_unit",
@@ -288,7 +287,7 @@ func (i SystemdInventory) Resources(nodeID domain.NodeID, batchObservedAt time.T
 // the identity is stable, without waiting for that Issue's graph storage to land: the value
 // is derived deterministically here, so the graph can adopt it unchanged.
 func UnitResourceID(nodeID domain.NodeID, unitName string) domain.ResourceID {
-	return domain.ResourceID(stableUUID("fleetops:systemd-unit:" + string(nodeID) + ":" + unitName))
+	return stableUUID("fleetops:systemd-unit:" + nodeID + ":" + unitName)
 }
 
 // stableUUID derives a name-based UUID from a stable input.

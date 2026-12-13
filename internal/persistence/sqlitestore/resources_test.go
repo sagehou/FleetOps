@@ -14,9 +14,9 @@ import (
 
 // systemdUnitResource builds one collected systemd unit resource for a node.
 func systemdUnitResource(id, nodeID, displayName string, observedAt time.Time) domain.Resource {
-	owner := domain.NodeID(nodeID)
+	owner := nodeID
 	return domain.Resource{
-		ID:          domain.ResourceID(id),
+		ID:          id,
 		Kind:        contract.ResourceKindSystemdUnit,
 		NodeID:      &owner,
 		DisplayName: displayName,
@@ -90,8 +90,8 @@ func TestListResourcesReturnsTheCollectedSystemdUnits(t *testing.T) {
 		CollectedAt: instant,
 		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
 		Resources: []domain.Resource{
-			systemdUnitResource("unit-nginx", string(nodeID), "nginx.service", instant),
-			systemdUnitResource("unit-certbot", string(nodeID), "certbot.timer", instant),
+			systemdUnitResource("unit-nginx", nodeID, "nginx.service", instant),
+			systemdUnitResource("unit-certbot", nodeID, "certbot.timer", instant),
 		},
 	}
 	if _, err := store.Telemetry().ApplyInventoryReport(ctx, report, instant); err != nil {
@@ -153,10 +153,10 @@ func TestListResourcesAppliesTheNodeScopeInTheQuery(t *testing.T) {
 	instant := timeAt(t)
 
 	for index, nodeID := range []domain.NodeID{first, second} {
-		agentID := domain.AgentIdentityID([]string{
+		agentID := []string{
 			"83333333-3333-3333-3333-333333333333",
 			"84333333-3333-3333-3333-333333333333",
-		}[index])
+		}[index]
 		report := domain.InventoryReport{
 			BatchID:     fmt.Sprintf("inventory-%d", index),
 			NodeID:      nodeID,
@@ -164,7 +164,7 @@ func TestListResourcesAppliesTheNodeScopeInTheQuery(t *testing.T) {
 			CollectedAt: instant,
 			Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
 			Resources: []domain.Resource{
-				systemdUnitResource(fmt.Sprintf("unit-%d", index), string(nodeID),
+				systemdUnitResource(fmt.Sprintf("unit-%d", index), nodeID,
 					"nginx.service", instant),
 			},
 		}
@@ -250,7 +250,7 @@ func TestListResourcesPagesWithoutRepeatingARow(t *testing.T) {
 	resources := make([]domain.Resource, 0, 5)
 	for index := 0; index < 5; index++ {
 		resources = append(resources, systemdUnitResource(
-			fmt.Sprintf("unit-%02d", index), string(nodeID),
+			fmt.Sprintf("unit-%02d", index), nodeID,
 			fmt.Sprintf("unit-%02d.service", index), instant))
 	}
 	report := domain.InventoryReport{

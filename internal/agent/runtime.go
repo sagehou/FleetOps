@@ -510,7 +510,7 @@ func systemdCollector(options Options, nodeID domain.NodeID) *collector.SystemdC
 	if err != nil {
 		options.Logger.Warn("systemd inventory disabled: unusable unit scope",
 			slog.String("error", err.Error()),
-			slog.String("node_id", string(nodeID)))
+			slog.String("node_id", nodeID))
 		return nil
 	}
 	return built

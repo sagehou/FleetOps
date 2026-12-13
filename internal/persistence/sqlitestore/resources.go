@@ -129,9 +129,9 @@ SELECT id, kind, node_id, display_name, visibility,
 		last := items[len(items)-1]
 		nodePart := ""
 		if last.NodeID != nil {
-			nodePart = string(*last.NodeID)
+			nodePart = *last.NodeID
 		}
-		result.NextCursor = encodeCursor(joinResourceCursor(nodePart, string(last.Kind), string(last.ID)))
+		result.NextCursor = encodeCursor(joinResourceCursor(nodePart, string(last.Kind), last.ID))
 	}
 	result.Items = items
 	return result, nil

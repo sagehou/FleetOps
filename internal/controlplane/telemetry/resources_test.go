@@ -18,7 +18,7 @@ func (f *fixture) submitSystemdInventory(t *testing.T, batchID string, units ...
 	for _, name := range units {
 		owner := f.nodeID
 		resources = append(resources, domain.Resource{
-			ID:          domain.ResourceID("unit-" + name),
+			ID:          "unit-" + name,
 			Kind:        contract.ResourceKindSystemdUnit,
 			NodeID:      &owner,
 			DisplayName: name,

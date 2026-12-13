@@ -252,18 +252,26 @@ func (r *Runtime) reportSystemdCapability() {
 			contract.HealthStateDegraded, "not_collected")
 		return
 	}
-	health := contract.HealthStateOk
-	switch state.State {
+	r.health.SetCapability(adapters.CapabilitySystemd, systemdHealthState(state.State), state.Detail)
+}
+
+// systemdHealthState maps a capability state onto the health vocabulary.
+//
+// A host without systemd is healthy, and a restricted container is a capability gap rather than
+// a fault, so neither is reported as an error. Only a failed query is degraded, because that is
+// the one state that may be transient.
+func systemdHealthState(state adapters.CapabilityState) contract.HealthState {
+	switch state {
 	case adapters.CapabilityStateAvailable:
-		health = contract.HealthStateOk
+		return contract.HealthStateOk
 	case adapters.CapabilityStateUnavailable, adapters.CapabilityStateRestricted:
-		health = contract.HealthStateUnavailable
-	case adapters.CapabilityStatePermissionDenied:
-		health = contract.HealthStateDegraded
+		return contract.HealthStateUnavailable
+	case adapters.CapabilityStatePermissionDenied, adapters.CapabilityStateFailed:
+		return contract.HealthStateDegraded
 	default:
-		health = contract.HealthStateDegraded
+		// An unknown state is treated as degraded so a future value cannot read as healthy.
+		return contract.HealthStateDegraded
 	}
-	r.health.SetCapability(adapters.CapabilitySystemd, health, state.Detail)
 }
 
 // eventJob drains event and task-result deliveries from the outbox.
