@@ -259,6 +259,9 @@ func (s *Server) toolPlanAction(ctx context.Context, actor app.Actor, arguments 
 	if err != nil {
 		return serviceFailure(err), nil
 	}
+	// A plan creation (or an idempotent replay) changes the plan body. Invalidate it so a
+	// subsequent resource read observes the committed revision.
+	s.InvalidateResource(resourceRef{Kind: resourceKindPlan, ID: result.Value.ID}.canonicalURI())
 	return boundedResult(newOperationPlanView(result.Value, nodeID)), nil
 }
 
@@ -307,6 +310,9 @@ func (s *Server) planNamedRestart(ctx context.Context, actor app.Actor, argument
 	if err != nil {
 		return serviceFailure(err), nil
 	}
+	// A plan creation (or an idempotent replay) changes the plan body. Invalidate it so a
+	// subsequent resource read observes the committed revision.
+	s.InvalidateResource(resourceRef{Kind: resourceKindPlan, ID: result.Value.ID}.canonicalURI())
 	return boundedResult(newOperationPlanView(result.Value, nodeID)), nil
 }
 
@@ -332,6 +338,10 @@ func (s *Server) toolExecuteApprovedAction(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return serviceFailure(err), nil
 	}
+	// The plan moved from approved to executing and a task now exists. Drop both cached
+	// bodies after the service commits, so a resource read cannot serve the pre-execution view.
+	s.InvalidateResource(resourceRef{Kind: resourceKindPlan, ID: planID}.canonicalURI())
+	s.InvalidateResource(taskURI(result.Value.ID))
 	return boundedResult(newOperationTaskView(result.Value)), nil
 }
 
