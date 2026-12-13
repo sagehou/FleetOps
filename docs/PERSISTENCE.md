@@ -104,6 +104,7 @@ internal/persistence/sqlitestore/migrations/
   identity/      0009_identity_key_lifecycle.sql
   audit/         0010_audit_integrity.sql
   rbac/          0011_rbac.sql
+  adaptive/      0012_metric_aggregates.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -128,7 +129,8 @@ internal/persistence/sqlitestore/migrations/
 | 0009 | #30 key rotation overlap deadline, idempotency records and durable signed-authorization nonces | shipped |
 | 0010 | #33 audit chain state, signed checkpoints, anchor receipts and retention segments | shipped |
 | 0011 | #31 custom roles, account role bindings, Agent permission and scope snapshots | shipped |
-| 0012+ | next feature Issue | append in a new directory |
+| 0012 | #32 aggregated metric rollups for normal upload windows | shipped |
+| 0013+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

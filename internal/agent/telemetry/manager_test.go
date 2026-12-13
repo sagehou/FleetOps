@@ -311,7 +311,11 @@ func TestRetryReusesTheSameBatchID(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	f := newAgentFixture(t, nil)
+	f := newAgentFixture(t, func(config *agenttelemetry.Config) {
+		// Remove jitter so the two retries share one next-attempt instant and the outbox
+		// order is deterministic; the assertion is about identity, not scheduling.
+		config.Rand = func() float64 { return 0.5 }
+	})
 	f.up.setMetricError(agenttelemetry.ErrRetryable)
 	if err := f.manager.Collect(ctx); err != nil {
 		t.Fatalf("collect: %v", err)

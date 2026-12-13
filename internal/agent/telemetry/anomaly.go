@@ -196,7 +196,16 @@ func (d *Detector) evaluateLocked(key, seriesKey string, baseline *seriesBaselin
 	}
 
 	median, mad := medianAndMAD(baseline.values)
-	score := robustScore(value, median, mad)
+	scale := mad
+	if scale <= 0 {
+		// A zero MAD is common for a quantised or low-dispersion series: one repeated
+		// median value can make half the deviations zero. Dividing by the raw MAD would
+		// then turn ordinary 0.5-unit jitter into a critical score. The mean absolute
+		// deviation is a stable fallback while still keeping a genuinely constant series
+		// at the relative-epsilon floor.
+		scale = meanAbsoluteDeviation(baseline.values, median)
+	}
+	score := robustScore(value, median, scale)
 	verdict.Score = score
 	verdict.Threshold = d.policy.MADMultiplierWarning
 
@@ -316,14 +325,26 @@ func medianOfSorted(sorted []float64) float64 {
 	return (sorted[middle-1] + sorted[middle]) / 2
 }
 
-// robustScore returns the MAD-based z-score. A zero MAD is real for a constant series; the
+// meanAbsoluteDeviation returns the mean absolute deviation from the median.
+func meanAbsoluteDeviation(values []float64, median float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	total := 0.0
+	for _, value := range values {
+		total += math.Abs(value - median)
+	}
+	return total / float64(len(values))
+}
+
+// robustScore returns the MAD-based z-score. A zero scale is real for a constant series; the
 // relative floor keeps that series from treating floating-point noise as an anomaly while
 // still noticing a meaningful change.
-func robustScore(value, median, mad float64) float64 {
-	if mad <= 0 {
-		mad = math.Max(math.Abs(median)*1e-3, madEpsilon)
+func robustScore(value, median, scale float64) float64 {
+	if scale <= 0 {
+		scale = math.Max(math.Abs(median)*1e-3, madEpsilon)
 	}
-	return madConsistencyFactor * math.Abs(value-median) / mad
+	return madConsistencyFactor * math.Abs(value-median) / scale
 }
 
 // seriesDimensionKey builds a stable identity including labels. The raw byte separator cannot
