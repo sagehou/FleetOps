@@ -2,7 +2,6 @@ package sqlitestore
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 
@@ -31,7 +30,7 @@ func (t *telemetryRepo) ListResources(ctx context.Context, filter persistence.Re
 
 	query := strings.Builder{}
 	query.WriteString(`
-SELECT id, kind, node_id, display_name, visibility,
+SELECT id, kind, node_id, display_name, visibility, discovery_state,
        provenance_source, provenance_observed_at, provenance_confidence
   FROM resources
  WHERE 1 = 1`)
@@ -137,24 +136,51 @@ SELECT id, kind, node_id, display_name, visibility,
 	return result, nil
 }
 
+// GetResource returns one current resource by identity.
+//
+// The query reads exactly the columns ListResources projects, so the two read paths cannot
+// disagree about a resource's kind, node or provenance. A row that no longer exists is
+// ErrNotFound: an operation must not be planned against a resource the inventory no longer
+// reports.
+func (t *telemetryRepo) GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error) {
+	if strings.TrimSpace(id) == "" {
+		return domain.Resource{}, fmt.Errorf("%w: resource id is required", persistence.ErrInvalidRecord)
+	}
+	resource, err := scanResource(t.r.read().QueryRowContext(ctx, `
+SELECT id, kind, node_id, display_name, visibility, discovery_state,
+       provenance_source, provenance_observed_at, provenance_confidence
+  FROM resources
+ WHERE id = ?`, id))
+	if err != nil {
+		return domain.Resource{}, mapError(err)
+	}
+	return resource, nil
+}
+
+// resourceScanner is the common Scan surface of *sql.Row and *sql.Rows.
+type resourceScanner interface {
+	Scan(dest ...any) error
+}
+
 // scanResource reads one resource row and validates the stored enums.
 //
 // An undeclared stored value is reported as corruption instead of being coerced: a resource kind
 // or visibility the build does not know about means the row was written by a newer build or
 // edited outside the application, and silently mapping it would hide both.
-func scanResource(rows *sql.Rows) (domain.Resource, error) {
+func scanResource(rows resourceScanner) (domain.Resource, error) {
 	var (
-		resourceID  string
-		kind        string
-		nodeID      *string
-		displayName string
-		visibility  string
-		source      string
-		observedAt  string
-		confidence  float64
+		resourceID     string
+		kind           string
+		nodeID         *string
+		displayName    string
+		visibility     string
+		discoveryState string
+		source         string
+		observedAt     string
+		confidence     float64
 	)
 	if err := rows.Scan(&resourceID, &kind, &nodeID, &displayName, &visibility,
-		&source, &observedAt, &confidence); err != nil {
+		&discoveryState, &source, &observedAt, &confidence); err != nil {
 		return domain.Resource{}, fmt.Errorf("scan resource: %w", err)
 	}
 	parsedKind, err := contract.ParseResourceKind(kind)
@@ -169,15 +195,20 @@ func scanResource(rows *sql.Rows) (domain.Resource, error) {
 	if err != nil {
 		return domain.Resource{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
 	}
+	parsedDiscoveryState, err := contract.ParseDiscoveryState(discoveryState)
+	if err != nil {
+		return domain.Resource{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
 	observed, err := parseTime(observedAt)
 	if err != nil {
 		return domain.Resource{}, err
 	}
 	resource := domain.Resource{
-		ID:          resourceID,
-		Kind:        parsedKind,
-		DisplayName: displayName,
-		Visibility:  parsedVisibility,
+		ID:             resourceID,
+		Kind:           parsedKind,
+		DisplayName:    displayName,
+		Visibility:     parsedVisibility,
+		DiscoveryState: parsedDiscoveryState,
 		Provenance: domain.ResourceProvenance{
 			Source:     parsedSource,
 			ObservedAt: observed,

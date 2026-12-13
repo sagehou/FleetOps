@@ -40,8 +40,13 @@ type FakeDocker struct {
 	Containers      []ContainerState
 	ListErr         error
 	CapabilityValue DockerCapability
-	mu              sync.Mutex
-	ListCalls       int
+	// LifecycleErr is returned by a lifecycle call after its state change is recorded, so a
+	// test can present a host that accepted the request but reported a failure.
+	LifecycleErr error
+	// LifecycleCalls records the fixed verb and container id in call order.
+	LifecycleCalls []string
+	mu             sync.Mutex
+	ListCalls      int
 }
 
 // Capability implements DockerRuntime.
@@ -75,13 +80,45 @@ func (f *FakeDocker) ListContainers(_ context.Context) ([]ContainerState, error)
 	return append([]ContainerState(nil), f.Containers...), nil
 }
 
+// StartContainer implements ContainerLifecycle.
+func (f *FakeDocker) StartContainer(_ context.Context, ref ContainerRef) error {
+	return f.lifecycle("start", ref.ID, "running")
+}
+
+// StopContainer implements ContainerLifecycle.
+func (f *FakeDocker) StopContainer(_ context.Context, ref ContainerRef) error {
+	return f.lifecycle("stop", ref.ID, "exited")
+}
+
+// RestartContainer implements ContainerLifecycle.
+func (f *FakeDocker) RestartContainer(_ context.Context, ref ContainerRef) error {
+	return f.lifecycle("restart", ref.ID, "running")
+}
+
+// lifecycle records one call and applies its simulated state change.
+func (f *FakeDocker) lifecycle(verb, id, state string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.LifecycleCalls = append(f.LifecycleCalls, verb+":"+id)
+	for index := range f.Containers {
+		if f.Containers[index].ID == id {
+			f.Containers[index].Status = state
+		}
+	}
+	return f.LifecycleErr
+}
+
 // FakeSystemd is a settable SystemdUnits.
 type FakeSystemd struct {
-	Units   []UnitState
-	Err     error
-	mu      sync.Mutex
-	Scopes  []UnitScope
-	Queries int
+	Units []UnitState
+	Err   error
+	// LifecycleErr is returned by a lifecycle call after its state change is recorded.
+	LifecycleErr error
+	// LifecycleCalls records the fixed verb and unit name in call order.
+	LifecycleCalls []string
+	mu             sync.Mutex
+	Scopes         []UnitScope
+	Queries        int
 }
 
 // ListUnits implements SystemdUnits.
@@ -98,6 +135,39 @@ func (f *FakeSystemd) ListUnits(_ context.Context, scope UnitScope) ([]UnitState
 		units = units[:scope.Limit]
 	}
 	return units, nil
+}
+
+// StartUnit implements UnitLifecycle.
+func (f *FakeSystemd) StartUnit(_ context.Context, ref UnitRef) error {
+	return f.lifecycle("start", ref.Name, "active")
+}
+
+// StopUnit implements UnitLifecycle.
+func (f *FakeSystemd) StopUnit(_ context.Context, ref UnitRef) error {
+	return f.lifecycle("stop", ref.Name, "inactive")
+}
+
+// RestartUnit implements UnitLifecycle.
+func (f *FakeSystemd) RestartUnit(_ context.Context, ref UnitRef) error {
+	return f.lifecycle("restart", ref.Name, "active")
+}
+
+// lifecycle records one call and applies its simulated state change.
+func (f *FakeSystemd) lifecycle(verb, name, state string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.LifecycleCalls = append(f.LifecycleCalls, verb+":"+name)
+	for index := range f.Units {
+		if f.Units[index].Name == name {
+			f.Units[index].ActiveState = state
+			if state == "active" {
+				f.Units[index].SubState = "running"
+			} else {
+				f.Units[index].SubState = "dead"
+			}
+		}
+	}
+	return f.LifecycleErr
 }
 
 // FakePackages is a settable PackageManager.

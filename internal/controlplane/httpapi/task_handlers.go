@@ -326,6 +326,10 @@ func apiTaskStep(step domain.TaskStep) generated.TaskStep {
 		StartedAt:     step.StartedAt,
 		FinishedAt:    step.FinishedAt,
 	}
+	if step.ParametersHash != "" {
+		hash := step.ParametersHash
+		out.ParametersHash = &hash
+	}
 	if out.DependsOn == nil {
 		out.DependsOn = []string{}
 	}

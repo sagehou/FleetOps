@@ -726,3 +726,72 @@ func isAuthCode(err error, code string) bool {
 	}
 	return authErr.Code == code
 }
+
+// TestSetCapabilitiesGrantsLifecycleAndAudits proves mutating capabilities are an explicit
+// operator grant, not something enrollment hands out by default.
+func TestSetCapabilitiesGrantsLifecycleAndAudits(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	pair, err := (identity.MLDSA65Provider{}).Generate()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	issued := issue(t, f, "idem-capability")
+	completed, err := complete(t, f, issued.BootstrapToken, pair)
+	if err != nil {
+		t.Fatalf("complete enrollment: %v", err)
+	}
+	if completed.Agent.Capabilities == nil {
+		t.Fatal("enrollment must grant the read-only capability set")
+	}
+	for _, capability := range completed.Agent.Capabilities {
+		if capability.Kind == contract.AgentCapabilityKindDockerLifecycle ||
+			capability.Kind == contract.AgentCapabilityKindSystemdLifecycle {
+			t.Fatalf("enrollment granted a mutating capability %q", capability.Kind)
+		}
+	}
+
+	view, err := f.agents.SetCapabilities(f.ctx, f.actor, completed.Agent.ID, []domain.AgentCapability{
+		{Kind: contract.AgentCapabilityKindInventory},
+		{Kind: contract.AgentCapabilityKindDockerLifecycle},
+		{Kind: contract.AgentCapabilityKindSystemdLifecycle},
+	})
+	if err != nil {
+		t.Fatalf("set capabilities: %v", err)
+	}
+	if len(view.Capabilities) != 3 {
+		t.Fatalf("capabilities = %v, want three", view.Capabilities)
+	}
+	stored, err := f.store.Agents().GetAgentIdentity(f.ctx, completed.Agent.ID)
+	if err != nil {
+		t.Fatalf("read agent: %v", err)
+	}
+	foundDocker, foundSystemd := false, false
+	for _, capability := range stored.Capabilities {
+		foundDocker = foundDocker || capability.Kind == contract.AgentCapabilityKindDockerLifecycle
+		foundSystemd = foundSystemd || capability.Kind == contract.AgentCapabilityKindSystemdLifecycle
+	}
+	if !foundDocker || !foundSystemd {
+		t.Fatalf("stored capabilities = %v, want both lifecycle capabilities", stored.Capabilities)
+	}
+
+	removed, err := f.agents.SetCapabilities(f.ctx, f.actor, completed.Agent.ID, []domain.AgentCapability{
+		{Kind: contract.AgentCapabilityKindInventory},
+	})
+	if err != nil {
+		t.Fatalf("remove capabilities: %v", err)
+	}
+	if len(removed.Capabilities) != 1 || removed.Capabilities[0].Kind != contract.AgentCapabilityKindInventory {
+		t.Fatalf("capabilities after removal = %v", removed.Capabilities)
+	}
+	events, err := f.store.Audit().ListAuditEvents(f.ctx, persistence.AuditEventFilter{Action: stringPtr(domain.AuditActionAgentGrantsChanged)}, persistence.Page{Limit: 10})
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	if len(events.Items) < 2 {
+		t.Fatalf("grant audit events = %d, want at least two", len(events.Items))
+	}
+}
+
+// stringPtr returns a pointer to value.
+func stringPtr(value string) *string { return &value }

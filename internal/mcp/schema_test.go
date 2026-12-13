@@ -55,11 +55,15 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 	t.Parallel()
 
 	dispatched := map[string]bool{
-		ToolListNodes:      true,
-		ToolGetNodeStatus:  true,
-		ToolGetNodeMetrics: true,
-		ToolGetTask:        true,
-		ToolCancelTask:     true,
+		ToolListNodes:             true,
+		ToolGetNodeStatus:         true,
+		ToolGetNodeMetrics:        true,
+		ToolGetTask:               true,
+		ToolCancelTask:            true,
+		ToolPlanAction:            true,
+		ToolRestartService:        true,
+		ToolRestartContainer:      true,
+		ToolExecuteApprovedAction: true,
 	}
 	names := make([]string, 0, len(dispatched))
 	for _, descriptor := range catalogue() {
@@ -78,11 +82,9 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 }
 
 // TestToolAnnotationsMatchTheirEffect proves the advisory annotations do not claim a different
-// effect from the handler.
-//
-// The read tools must stay read-only. The only mutating tool is the task cancellation fallback,
-// which is destructive (it stops accepted work) and idempotent (a repeated cancel is
-// acknowledged without a second transition).
+// effect from the handler. Read tools are read-only; the task cancellation fallback and the
+// operation execution tool are destructive; plan creation is neither destructive nor
+// idempotent without a caller key.
 func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 	t.Parallel()
 
@@ -93,7 +95,8 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 		if descriptor.Annotations.OpenWorldHint {
 			t.Errorf("%s declares openWorldHint, so it claims to reach beyond the fleet", descriptor.Name)
 		}
-		if descriptor.Name == ToolCancelTask {
+		switch descriptor.Name {
+		case ToolCancelTask, ToolExecuteApprovedAction:
 			if descriptor.Annotations.ReadOnlyHint {
 				t.Errorf("%s declares readOnlyHint", descriptor.Name)
 			}
@@ -103,16 +106,67 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 			if !descriptor.Annotations.IdempotentHint {
 				t.Errorf("%s does not declare idempotentHint", descriptor.Name)
 			}
+		case ToolPlanAction, ToolRestartService, ToolRestartContainer:
+			if descriptor.Annotations.ReadOnlyHint {
+				t.Errorf("%s declares readOnlyHint", descriptor.Name)
+			}
+			if descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s declares destructiveHint", descriptor.Name)
+			}
+			if descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s declares idempotentHint without a caller key", descriptor.Name)
+			}
+		default:
+			if !descriptor.Annotations.ReadOnlyHint {
+				t.Errorf("%s does not declare readOnlyHint", descriptor.Name)
+			}
+			if descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s declares destructiveHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s does not declare idempotentHint", descriptor.Name)
+			}
+		}
+	}
+}
+
+// TestWriteToolsDeclareTheirSideEffects pins the write-side annotations.
+func TestWriteToolsDeclareTheirSideEffects(t *testing.T) {
+	t.Parallel()
+
+	writeTools := map[string]bool{
+		ToolPlanAction:            true,
+		ToolRestartService:        true,
+		ToolRestartContainer:      true,
+		ToolExecuteApprovedAction: true,
+	}
+	for _, descriptor := range catalogue() {
+		if !writeTools[descriptor.Name] {
 			continue
 		}
-		if !descriptor.Annotations.ReadOnlyHint {
-			t.Errorf("%s does not declare readOnlyHint", descriptor.Name)
+		if descriptor.Annotations.ReadOnlyHint {
+			t.Errorf("%s claims readOnlyHint", descriptor.Name)
 		}
-		if descriptor.Annotations.DestructiveHint {
-			t.Errorf("%s declares destructiveHint", descriptor.Name)
+		if descriptor.Annotations.OpenWorldHint {
+			t.Errorf("%s claims openWorldHint", descriptor.Name)
 		}
-		if !descriptor.Annotations.IdempotentHint {
-			t.Errorf("%s does not declare idempotentHint", descriptor.Name)
+		if descriptor.Name == ToolExecuteApprovedAction {
+			if !descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s must declare destructiveHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s must declare idempotentHint: one plan binds at most one task", descriptor.Name)
+			}
+		} else {
+			if descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s must not declare destructiveHint: it only creates a plan", descriptor.Name)
+			}
+			if descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s must not declare idempotentHint without an idempotency key", descriptor.Name)
+			}
+		}
+		if descriptor.Annotations.Title == "" {
+			t.Errorf("%s has no title", descriptor.Name)
 		}
 	}
 }

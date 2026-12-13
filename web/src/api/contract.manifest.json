@@ -3044,6 +3044,22 @@
       ]
     },
     {
+      "operation_id": "setAgentCapabilities",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/capabilities",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "streamNodeLogs",
       "method": "GET",
       "path": "/api/v1/nodes/{nodeId}/logs/stream",
