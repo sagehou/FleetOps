@@ -5422,6 +5422,413 @@
           }
         }
       }
+    },
+    "/api/v1/agents/{agentId}/credentials": {
+      "parameters": [
+        {
+          "name": "agentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listAgentCredentials",
+        "tags": [
+          "agents"
+        ],
+        "summary": "List an Agent's MCP credentials",
+        "description": "Returns credential metadata only. No response contains a static token, client secret or\naccess token. The current secret fingerprint is a non-reversible digest prefix.\n",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Credential metadata.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCredentialList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createAgentCredential",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Issue a static token or OAuth client",
+        "description": "The plaintext secret is returned exactly once. The server stores only its SHA-256 digest.\nA static token is usable as a bearer value immediately; an OAuth client must exchange its\nclient id and secret at `POST /api/v1/oauth/token` for a 30-minute opaque access token.\nExactly one expiry form may be supplied; the default is 90 days.\n",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCredentialCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Credential issued and its plaintext secret shown once.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCredentialIssued"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{agentId}/credentials/{credentialId}/rotate": {
+      "parameters": [
+        {
+          "name": "agentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          }
+        },
+        {
+          "name": "credentialId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "rotateAgentCredentialSecret",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Rotate a credential secret",
+        "description": "A static token's previous value stops working immediately. An OAuth client secret keeps a\nshort dual-secret overlap so a running client can refresh without a gap; the response\nreports its end in `previous_secret_expires_at`. The new plaintext is shown once.\n",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "New secret shown once.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCredentialIssued"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{agentId}/credentials/{credentialId}/revoke": {
+      "parameters": [
+        {
+          "name": "agentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          }
+        },
+        {
+          "name": "credentialId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "revokeAgentCredential",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Revoke a credential immediately",
+        "description": "Revocation is terminal and effective on the next request. Every static token, client\nsecret and issued access token attached to the credential stops authenticating at once.\n",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCredentialRevoke"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revoked credential metadata.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCredential"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/oauth/token": {
+      "post": {
+        "operationId": "issueOAuthAccessToken",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Exchange OAuth client credentials for an opaque access token",
+        "description": "OAuth 2.0 Client Credentials grant. The access token is opaque, valid for 30 minutes and\nresolved online on every request. Natural expiry blocks new requests but does not cancel\nan already accepted Task. The client secret may be sent in the form body or an HTTP Basic\nheader; it is never accepted in the URL.\n",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientCredentialsRequest"
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientCredentialsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Short-lived opaque access token.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Pragma": {
+                "description": "Always `no-cache`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthAccessToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/oauth/rotate": {
+      "post": {
+        "operationId": "rotateOAuthClientSecret",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Rotate an OAuth client secret using the current secret",
+        "description": "The current client secret proves possession, so an automation client may rotate itself\nwithout a human session. The previous secret remains valid only inside the bounded\noverlap window reported in `previous_secret_expires_at`; after that instant it is\nrejected. The new secret is shown once and stored only as a hash.\n",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientCredentialsRequest"
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientCredentialsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New client secret shown once.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Pragma": {
+                "description": "Always `no-cache`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCredentialIssued"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6377,6 +6784,9 @@
           "setup_required",
           "setup_closed",
           "oidc_failed",
+          "invalid_client",
+          "invalid_grant",
+          "unsupported_grant_type",
           "plan_fingerprint_mismatch",
           "plan_not_executable",
           "task_not_cancellable",
@@ -12819,6 +13229,254 @@
           "internal_error": {
             "status": 500,
             "problem_code": "internal_error"
+          }
+        }
+      },
+      "AgentCredentialKind": {
+        "type": "string",
+        "description": "Credential kind. A static token is a bearer value with a configured expiry or no expiry;\nan OAuth client exchanges its secret for a short-lived opaque access token. The client\nsecret itself is never accepted as a bearer token.\n",
+        "enum": [
+          "static_token",
+          "oauth_client"
+        ]
+      },
+      "AgentCredentialStatus": {
+        "type": "string",
+        "description": "Credential lifecycle. Revocation is terminal and effective on the next request; expiry is\nderived from `expires_at` and does not require a background sweep.\n",
+        "enum": [
+          "active",
+          "revoked"
+        ]
+      },
+      "AgentCredential": {
+        "type": "object",
+        "description": "Credential metadata. No field contains a presented value: `fingerprint` is a short,\nnon-reversible digest prefix used for display and audit. The current plaintext is returned\nexactly once by the create or rotate response.\n",
+        "required": [
+          "id",
+          "agent_id",
+          "kind",
+          "name",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stable credential UUID."
+          },
+          "agent_id": {
+            "$ref": "#/components/schemas/AgentIdentityId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AgentCredentialKind"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentCredentialStatus"
+          },
+          "client_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "OAuth client identifier. Public, not a secret. Present only for an oauth_client."
+          },
+          "issuer": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "FleetOps issuer this OAuth client is bound to. A token request must name the same\nissuer; a mismatch is rejected as `invalid_client`. Static tokens omit it.\n"
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Exclusive expiry instant. Null means the credential is permanent."
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "revoked_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "revocation_reason": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Stable reason code, not free-form operator text."
+          },
+          "secret_rotated_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "reminded_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "fingerprint": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 64,
+            "description": "Short digest prefix of the current secret. Not a credential."
+          }
+        }
+      },
+      "AgentCredentialList": {
+        "type": "object",
+        "description": "Credentials attached to one Agent, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/AgentCredential"
+            }
+          }
+        }
+      },
+      "AgentCredentialCreate": {
+        "type": "object",
+        "description": "Create a static token or OAuth client. Exactly one expiry form is allowed: a preset\n`expires_in_days`, a custom `expires_at`, or `permanent: true`. When none is supplied the\ndocumented default is 90 days.\n",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AgentCredentialKind"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "issuer": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "OAuth issuer binding. Omitted means the instance issuer. A static token must omit it.\n"
+          },
+          "expires_in_days": {
+            "type": "integer",
+            "enum": [
+              30,
+              90,
+              180,
+              365
+            ]
+          },
+          "expires_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "permanent": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "AgentCredentialIssued": {
+        "type": "object",
+        "description": "One-time secret presentation. The server keeps only a hash; this response is the only time\nthe plaintext is readable. `previous_secret_expires_at` is set only for an OAuth client\nrotation and bounds the old secret's overlap window.\n",
+        "required": [
+          "credential",
+          "secret"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/AgentCredential"
+          },
+          "secret": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 256,
+            "x-fleetops-sensitivity": "secret"
+          },
+          "client_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "OAuth client identifier, present only for an oauth_client."
+          },
+          "previous_secret_expires_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "AgentCredentialRevoke": {
+        "type": "object",
+        "description": "Optional revocation reason. The service supplies `operator_revoked` when omitted.",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      },
+      "OAuthClientCredentialsRequest": {
+        "type": "object",
+        "description": "OAuth 2.0 Client Credentials grant. Sent as `application/x-www-form-urlencoded` per RFC\n6749 or, for FleetOps clients, as this JSON shape. The secret belongs in the body or an\nHTTP Basic header, never in a URL.\n",
+        "required": [
+          "grant_type",
+          "issuer",
+          "client_id",
+          "client_secret"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "const": "client_credentials"
+          },
+          "issuer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "FleetOps issuer the client credential was created for. The token endpoint refuses a\ncredential presented under a different issuer.\n"
+          },
+          "client_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "client_secret": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "x-fleetops-sensitivity": "secret"
+          }
+        }
+      },
+      "OAuthAccessToken": {
+        "type": "object",
+        "description": "Short-lived opaque access token. `expires_in` is seconds; the token is a bearer value and\nmust never be stored in ordinary configuration or a Skill file.\n",
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 512,
+            "x-fleetops-sensitivity": "secret"
+          },
+          "token_type": {
+            "type": "string",
+            "const": "Bearer"
+          },
+          "expires_in": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 86400
           }
         }
       }

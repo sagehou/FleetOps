@@ -548,6 +548,9 @@ export const messages = {
     setup_required: 'This instance is not initialized yet.',
     setup_closed: 'Setup is already complete. Sign in instead.',
     oidc_failed: 'External sign-in failed. Local sign-in is still available.',
+    invalid_client: 'The client credentials were rejected.',
+    invalid_grant: 'The authorization grant was rejected.',
+    unsupported_grant_type: 'This authorization grant type is not supported.',
     internal_error:
       'Something went wrong on our side. Try again, and contact an administrator if it continues.',
     unknown: 'An unknown error occurred.',

@@ -184,12 +184,12 @@ competing contract.
 
 | Owner | What is missing | Current behaviour |
 | --- | --- | --- |
-| #8 | Real credential resolution beyond sessions and signed Agent requests | Sessions and signed Agent requests are resolved by #8; a static bearer token is refused explicitly (#37). The MCP surface constructs `mcp.PermissionAuthorizer` in `internal/controlplane/mcpapi`. |
+| #8 | Real credential resolution beyond sessions and signed Agent requests | Sessions and signed Agent requests are resolved by #8. Issue #37 adds opaque static/OAuth bearer credentials; the MCP transport resolves them through `app.CredentialService`, and the surface constructs `mcp.PermissionAuthorizer` in `internal/controlplane/mcpapi`. |
 | #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
 | #36 | Notification content for `subscriptions/listen` (Tasks, MRTR, progress, resource change producers). | The channel is implemented by #34: the core authorizes the filter and returns a stream plan, and the transport writes the acknowledgement, keep-alives, events and graceful close. Without a content source the channel is quiet after the acknowledgement. |
 | #36 | The Tasks extension (`tasks/get`, `tasks/cancel`, `tasks/update`) | Rejected with `-32601` and not advertised in `server/discover`, so a client cannot believe the extension is available. |
-| #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |
+| #37 | Rate limiting policy | Installed: the production binary supplies the bounded global/Agent limiter; `Unlimited` remains only as a library test seam. See [MCP-CREDENTIALS.md](MCP-CREDENTIALS.md). |
 | #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |
 
 The #34 row is closed: `internal/controlplane/mcphttp` mounts the transport, keeps this

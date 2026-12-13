@@ -83,6 +83,12 @@ part of a normal installation and requires filesystem access to the data volume.
   transaction; re-enabling the account requires an administrator to reauthorize it. Administrator
   resets revoke every session immediately. There is no grace period.
 
+## MCP Agent credentials
+
+Human sessions and signed Agent requests are not the only MCP principals. Issue #37 adds
+per-Agent static bearer tokens and OAuth client-credentials access tokens; both resolve the Agent
+identity and its current RBAC ceiling on every request. See [MCP-CREDENTIALS.md](MCP-CREDENTIALS.md).
+
 ## Authorization
 
 Baseline preset roles are `owner`, `admin`, `operator` and `viewer`. Issue #31 completed the full
