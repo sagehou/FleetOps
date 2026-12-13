@@ -94,6 +94,16 @@ func newDetector(policy domain.AnomalyPolicy, config detectorConfig) *Detector {
 	}
 }
 
+// setMaxAge updates the baseline freshness bound derived from the accepted policy.
+func (d *Detector) setMaxAge(maxAge time.Duration) {
+	if maxAge <= 0 {
+		maxAge = DefaultBaselineMaxAge
+	}
+	d.mu.Lock()
+	d.config.maxAge = maxAge
+	d.mu.Unlock()
+}
+
 // setPolicy installs a new accepted policy without discarding learned baselines.
 func (d *Detector) setPolicy(policy domain.AnomalyPolicy) {
 	d.mu.Lock()

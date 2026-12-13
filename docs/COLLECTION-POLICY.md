@@ -29,7 +29,7 @@ Not delivered here:
 | Policy UI | #12 |
 | Hash-chained audit persistence | #33 |
 | Per-collector cadences for Docker, systemd, package updates, certificates and logs | #17, #19, #32 (systemd's local default and category gate are recorded in [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md)) |
-| Remote anomaly-baseline reset and cross-metric analysis routes | #3 contract follow-up (#32 delivers the accepted policy and local detection; see [TELEMETRY.md](TELEMETRY.md)) |
+| Cross-metric aggregate read route | #3 contract follow-up (#32 delivers policy-driven joint judgment, the CP aggregate store and the admin baseline reset; see [TELEMETRY.md](TELEMETRY.md)) |
 | Node-group membership edits triggering a configuration revision | #9 (node service) |
 
 ## Contract boundary

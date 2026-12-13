@@ -176,6 +176,8 @@ func (s *Server) routes() {
 	}
 	if s.cfg.Telemetry != nil {
 		s.mux.HandleFunc("GET /api/v1/events", s.authenticated(s.handleListEvents))
+		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/telemetry/baselines/reset",
+			s.mutating(s.handleResetBaselines))
 	}
 	if s.cfg.Discovery != nil {
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/collectors", s.authenticated(s.handleListNodeCollectors))

@@ -770,6 +770,15 @@ jobs:
             TestHighFrequencyMetricWritesStayWithinLatencyTarget
             TestOutboxPreservesAnomalyRawOverNormalMetrics
             TestOutboxCriticalEventSurvivesMetricFlood
+            TestResetBaselineRouteUsesExistingMutationAndScope
+            TestBaselineResetRequestIsScopedAndDelivered
+            TestFetchConfigCapturesBaselineResetOnConditionalResponse
+            TestSyncerStoresBaselineResetTokenOn304
+            TestBaselineResetTokenClearsAndRelearns
+            TestJointWarningThresholdIsPolicyDriven
+            TestBaselineExpiryIsDerivedFromPolicy
+            TestPolicyRevisionUpdatesBaselinePolicy
+            TestRetentionCategoriesExpireIndependently
           )
           log=dist/telemetry/test.log
           missing=0

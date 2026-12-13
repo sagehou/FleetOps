@@ -154,6 +154,10 @@ type Store struct {
 	// contract makes the server's hint authoritative for scheduling, so it overrides the
 	// heartbeat interval without rewriting the accepted revision.
 	heartbeatHint time.Duration
+	// baselineResetToken is the last reset token delivered by the Control Plane. It is runtime
+	// state, not a policy revision: the Agent compares it with the token it last applied and
+	// clears its detector when it changes.
+	baselineResetToken string
 }
 
 // NewStore builds a store and loads the last accepted revision.
@@ -254,6 +258,31 @@ func (s *Store) SetHeartbeatHint(hint time.Duration) bool {
 	}
 	s.heartbeatHint = clamped
 	return true
+}
+
+// SetBaselineResetToken records the latest reset token delivered by the Control Plane.
+//
+// It reports whether the token changed. An empty token is a valid "no reset requested" value
+// and replaces an older token only when the server explicitly sends it; this method does not
+// clear a token on an empty response, because absence is not a reset request.
+func (s *Store) SetBaselineResetToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.baselineResetToken == token {
+		return false
+	}
+	s.baselineResetToken = token
+	return true
+}
+
+// BaselineResetToken returns the latest reset token, or "" when none has arrived.
+func (s *Store) BaselineResetToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.baselineResetToken
 }
 
 // LastError reports why the most recent load or apply failed, or nil.

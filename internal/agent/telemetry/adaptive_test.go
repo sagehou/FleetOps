@@ -1,12 +1,14 @@
 package telemetry
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -408,4 +410,150 @@ func stateSample(series, state string, at time.Time) generated.MetricSample {
 	value := state
 	sample.StateValue = &value
 	return sample
+}
+
+// TestBaselineResetTokenClearsAndRelearns proves the administrator entry's observable effect:
+// a delivered token clears the learned window, and the next samples build a new baseline.
+func TestBaselineResetTokenClearsAndRelearns(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := testTime()
+	db, err := state.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store, err := config.NewStore(ctx, state.NewRevisionStore(db), now)
+	if err != nil {
+		t.Fatalf("build config store: %v", err)
+	}
+	manager := &Manager{
+		config: Config{
+			Store:              store,
+			Now:                func() time.Time { return now },
+			MaxBufferedSamples: 100,
+			MaxBufferedBytes:   1 << 20,
+			MaxAggregateSeries: 10,
+		},
+		logger:       testLogger(),
+		aggregates:   make(map[string]*metricAccumulator),
+		adaptive:     newAdaptiveStateMachine(store.Active(), 3, func() time.Time { return now }),
+		detector:     newDetector(store.Active().Anomaly, detectorConfig{coldStart: 30}),
+		lastRevision: store.Active().Revision,
+	}
+	series := "system.cpu.usage_percent"
+	for index := 0; index < 40; index++ {
+		_ = manager.detector.observe([]generated.MetricSample{gaugeSample(series, 100, now)}, now)
+	}
+	if got := manager.detector.BaselineSamples(series); got != 40 {
+		t.Fatalf("baseline before reset = %d, want 40", got)
+	}
+	if !store.SetBaselineResetToken("reset-1") {
+		t.Fatal("reset token was reported unchanged")
+	}
+	manager.refreshPolicy()
+	if got := manager.detector.BaselineSamples(series); got != 0 {
+		t.Fatalf("baseline after reset = %d, want 0", got)
+	}
+	for index := 0; index < 30; index++ {
+		_ = manager.detector.observe([]generated.MetricSample{gaugeSample(series, 100, now)}, now)
+	}
+	if got := manager.detector.BaselineSamples(series); got != 30 {
+		t.Fatalf("relearned baseline = %d, want 30", got)
+	}
+}
+
+// TestJointWarningThresholdIsPolicyDriven proves the multi-metric threshold comes from the
+// accepted policy's confirmation count, not a hard-coded host constant.
+func TestJointWarningThresholdIsPolicyDriven(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	machine := newAdaptiveStateMachine(adaptiveTestRevision(), 3, func() time.Time { return now })
+	machine.setJointWarningSeries(4)
+
+	machine.observe([]Verdict{
+		{Key: "cpu", Level: levelWarning},
+		{Key: "memory", Level: levelWarning},
+		{Key: "disk", Level: levelWarning},
+	}, now)
+	if snapshot := machine.state(); snapshot.SamplingTier != contract.SamplingTierAnomaly {
+		t.Fatalf("three warnings with a four-series policy = %+v, want the anomaly tier", snapshot)
+	}
+	machine.observe([]Verdict{
+		{Key: "cpu", Level: levelWarning},
+		{Key: "memory", Level: levelWarning},
+		{Key: "disk", Level: levelWarning},
+		{Key: "network", Level: levelWarning},
+	}, now)
+	if snapshot := machine.state(); snapshot.SamplingTier != contract.SamplingTierSevereAnomaly {
+		t.Fatalf("four warnings with a four-series policy = %+v, want the severe tier", snapshot)
+	}
+}
+
+// TestBaselineExpiryIsDerivedFromPolicy proves the freshness bound follows the accepted
+// window and sampling cadence, so expiry is managed by the same #11 sync as the thresholds.
+func TestBaselineExpiryIsDerivedFromPolicy(t *testing.T) {
+	t.Parallel()
+
+	revision := adaptiveTestRevision()
+	revision.Anomaly.WindowSamples = 60
+	revision.CollectionInterval = 30 * time.Second
+	if got := baselineMaxAgeFor(revision, time.Hour); got != 30*time.Minute {
+		t.Fatalf("derived max age = %s, want 30m", got)
+	}
+	if got := jointWarningSeriesFor(domain.AnomalyPolicy{ConsecutiveConfirmationSamples: 4}, 3); got != 4 {
+		t.Fatalf("joint threshold = %d, want the policy confirmation count 4", got)
+	}
+	if got := jointWarningSeriesFor(domain.AnomalyPolicy{ConsecutiveConfirmationSamples: 1}, 3); got != 3 {
+		t.Fatalf("joint threshold for one confirmation = %d, want the safe fallback 3", got)
+	}
+}
+
+// TestPolicyRevisionUpdatesBaselinePolicy proves a synced revision changes the Agent's
+// expiry and joint threshold, not only its cadence fields.
+func TestPolicyRevisionUpdatesBaselinePolicy(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := testTime()
+	db, err := state.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store, err := config.NewStore(ctx, state.NewRevisionStore(db), now)
+	if err != nil {
+		t.Fatalf("build config store: %v", err)
+	}
+	manager := &Manager{
+		config: Config{
+			Store:              store,
+			Now:                func() time.Time { return now },
+			MaxBufferedSamples: 100,
+			MaxBufferedBytes:   1 << 20,
+			MaxAggregateSeries: 10,
+		},
+		logger:       testLogger(),
+		aggregates:   make(map[string]*metricAccumulator),
+		adaptive:     newAdaptiveStateMachine(store.Active(), 3, func() time.Time { return now }),
+		detector:     newDetector(store.Active().Anomaly, detectorConfig{coldStart: 30}),
+		lastRevision: store.Active().Revision,
+	}
+	revision := config.DefaultRevision(now)
+	revision.Revision = 1
+	revision.CollectionInterval = 30 * time.Second
+	revision.Anomaly.WindowSamples = 60
+	revision.Anomaly.ConsecutiveConfirmationSamples = 4
+	if err := store.Apply(ctx, revision, now); err != nil {
+		t.Fatalf("apply revision: %v", err)
+	}
+	manager.refreshPolicy()
+	if got := manager.detector.config.maxAge; got != 30*time.Minute {
+		t.Fatalf("detector max age = %s, want 30m from 60 samples at 30s", got)
+	}
+	if got := manager.adaptive.jointWarningSeries; got != 4 {
+		t.Fatalf("joint threshold = %d, want 4 from the policy confirmation count", got)
+	}
 }

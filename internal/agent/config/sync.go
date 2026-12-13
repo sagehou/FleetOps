@@ -26,6 +26,13 @@ type Fetcher interface {
 	FetchConfig(ctx context.Context, etag string) (snapshot generated.AgentConfigSnapshot, notModified bool, err error)
 }
 
+// BaselineResetFetcher is the optional extension a transport implements when it can surface
+// the administrator baseline-reset token. It is deliberately separate from Fetcher: a test
+// fetcher and an older transport keep working, and the token is still delivered on a 304.
+type BaselineResetFetcher interface {
+	FetchConfigWithReset(ctx context.Context, etag string) (snapshot generated.AgentConfigSnapshot, resetToken string, notModified bool, err error)
+}
+
 // SyncResult describes one configuration sync run.
 type SyncResult struct {
 	// Applied is true when a new revision was durably accepted and published.
@@ -75,7 +82,17 @@ func (s *Syncer) Sync(ctx context.Context) (SyncResult, error) {
 	defer s.mu.Unlock()
 
 	accepted := s.store.Active()
-	snapshot, notModified, err := s.fetcher.FetchConfig(ctx, accepted.ETag)
+	var (
+		snapshot    generated.AgentConfigSnapshot
+		resetToken  string
+		notModified bool
+		err         error
+	)
+	if fetcher, ok := s.fetcher.(BaselineResetFetcher); ok {
+		snapshot, resetToken, notModified, err = fetcher.FetchConfigWithReset(ctx, accepted.ETag)
+	} else {
+		snapshot, notModified, err = s.fetcher.FetchConfig(ctx, accepted.ETag)
+	}
 	if err != nil {
 		if errors.Is(err, ErrNoConfiguration) {
 			result := SyncResult{NoConfiguration: true, Revision: accepted.Revision}
@@ -84,6 +101,9 @@ func (s *Syncer) Sync(ctx context.Context) (SyncResult, error) {
 		}
 		s.record(SyncResult{}, err)
 		return SyncResult{}, err
+	}
+	if resetToken != "" {
+		s.store.SetBaselineResetToken(resetToken)
 	}
 	if notModified {
 		result := SyncResult{NotModified: true, Revision: accepted.Revision}

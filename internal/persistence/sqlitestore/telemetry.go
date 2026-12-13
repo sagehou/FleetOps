@@ -899,3 +899,149 @@ func (t *telemetryRepo) RecordEvent(ctx context.Context, event domain.Event, rec
 	}
 	return inserted, nil
 }
+
+// RequestBaselineReset stores the latest administrator reset token for one node.
+func (t *telemetryRepo) RequestBaselineReset(ctx context.Context, nodeID domain.NodeID, token string, requestedAt domain.Timestamp, requestedBy string) error {
+	if nodeID == "" || token == "" {
+		return fmt.Errorf("%w: node id and reset token are required", persistence.ErrInvalidRecord)
+	}
+	if len(token) > 64 {
+		return fmt.Errorf("%w: reset token exceeds 64 characters", persistence.ErrInvalidRecord)
+	}
+	if requestedAt.IsZero() {
+		return fmt.Errorf("%w: requested_at is required", persistence.ErrInvalidRecord)
+	}
+	if requestedBy == "" {
+		requestedBy = "unknown"
+	}
+	if _, err := t.writeExec(ctx, `
+INSERT INTO telemetry_baseline_resets (node_id, token, requested_at, requested_by)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (node_id) DO UPDATE SET
+    token = excluded.token,
+    requested_at = excluded.requested_at,
+    requested_by = excluded.requested_by`,
+		nodeID, token, formatTime(requestedAt), requestedBy); err != nil {
+		return fmt.Errorf("record baseline reset: %w", err)
+	}
+	return nil
+}
+
+// BaselineResetToken returns the latest token for a node, or "" when none exists.
+func (t *telemetryRepo) BaselineResetToken(ctx context.Context, nodeID domain.NodeID) (string, error) {
+	var token string
+	err := t.r.read().QueryRowContext(ctx,
+		`SELECT token FROM telemetry_baseline_resets WHERE node_id = ?`, nodeID).Scan(&token)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read baseline reset token: %w", err)
+	}
+	return token, nil
+}
+
+// NodeGroupID returns the node's group, or "" for an ungrouped node.
+func (t *telemetryRepo) NodeGroupID(ctx context.Context, nodeID domain.NodeID) (domain.NodeGroupID, error) {
+	var group sql.NullString
+	err := t.r.read().QueryRowContext(ctx,
+		`SELECT node_group_id FROM nodes WHERE id = ?`, nodeID).Scan(&group)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", persistence.ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read node group: %w", err)
+	}
+	if !group.Valid {
+		return "", nil
+	}
+	return domain.NodeGroupID(group.String), nil
+}
+
+// DeleteMetricSamplesBefore removes raw samples older than cutoff.
+func (t *telemetryRepo) DeleteMetricSamplesBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, fmt.Errorf("%w: retention cutoff is required", persistence.ErrInvalidRecord)
+	}
+	result, err := t.writeExec(ctx,
+		`DELETE FROM metric_samples WHERE sampled_at < ?`, formatTime(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("delete expired metric samples: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count expired metric samples: %w", err)
+	}
+	return removed, nil
+}
+
+// DeleteMetricAggregatesBefore removes rollups whose window ended before cutoff.
+func (t *telemetryRepo) DeleteMetricAggregatesBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, fmt.Errorf("%w: retention cutoff is required", persistence.ErrInvalidRecord)
+	}
+	result, err := t.writeExec(ctx,
+		`DELETE FROM metric_aggregates WHERE window_end < ?`, formatTime(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("delete expired metric aggregates: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count expired metric aggregates: %w", err)
+	}
+	return removed, nil
+}
+
+// DeleteEventsBefore removes events observed before cutoff.
+func (t *telemetryRepo) DeleteEventsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, fmt.Errorf("%w: retention cutoff is required", persistence.ErrInvalidRecord)
+	}
+	result, err := t.writeExec(ctx,
+		`DELETE FROM events WHERE occurred_at < ?`, formatTime(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("delete expired events: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count expired events: %w", err)
+	}
+	return removed, nil
+}
+
+// DeleteTaskResultsBefore clears result payloads of finished tasks older than cutoff.
+func (t *telemetryRepo) DeleteTaskResultsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, fmt.Errorf("%w: retention cutoff is required", persistence.ErrInvalidRecord)
+	}
+	result, err := t.writeExec(ctx, `
+UPDATE tasks
+   SET result_outcome = NULL,
+       result_completed_steps = '[]',
+       result_failed_steps = '[]',
+       result_exit_summary = '{}',
+       result_log_reference = ''
+ WHERE finished_at IS NOT NULL
+   AND finished_at < ?
+   AND (result_outcome IS NOT NULL OR result_log_reference <> '')`,
+		formatTime(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("clear expired task results: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count expired task results: %w", err)
+	}
+	return removed, nil
+}
+
+// writeExec runs one write inside the repository's transaction discipline.
+func (t *telemetryRepo) writeExec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	var result sql.Result
+	err := t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		var execErr error
+		result, execErr = tx.ExecContext(ctx, query, args...)
+		return execErr
+	})
+	return result, err
+}

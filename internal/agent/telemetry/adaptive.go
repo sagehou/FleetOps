@@ -136,6 +136,16 @@ func newAdaptiveStateMachine(revision config.Revision, jointWarningSeries int, n
 	return machine
 }
 
+// setJointWarningSeries installs the policy-derived joint warning threshold.
+func (m *adaptiveStateMachine) setJointWarningSeries(threshold int) {
+	if threshold < 2 {
+		threshold = 2
+	}
+	m.mu.Lock()
+	m.jointWarningSeries = threshold
+	m.mu.Unlock()
+}
+
 // applyRevision installs the cadences from an accepted revision.
 //
 // The current tier and backoff are runtime state, not configuration: a policy edit changes

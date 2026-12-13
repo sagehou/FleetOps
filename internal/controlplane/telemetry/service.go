@@ -93,6 +93,9 @@ type Config struct {
 	// Decisions is optional. When set, an inventory acknowledgement carries the decided
 	// discovery state per Compose project, which is how a human confirmation reaches the node.
 	Decisions DecisionSource
+	// Retention is the per-category Control Plane retention policy. A zero duration keeps
+	// that category forever; the sweeper applies each non-zero category independently.
+	Retention RetentionPolicy
 }
 
 // DecisionSource reads the decided discovery state for one node.
@@ -114,6 +117,7 @@ type Service struct {
 	maxRes          int
 	configRevisions ConfigRevisionSource
 	decisions       DecisionSource
+	retention       RetentionPolicy
 }
 
 var (
@@ -156,6 +160,10 @@ func New(config Config) (*Service, error) {
 		maxRes:          config.MaxResources,
 		configRevisions: config.ConfigRevisions,
 		decisions:       config.Decisions,
+		retention:       config.Retention,
+	}
+	if err := config.Retention.Validate(); err != nil {
+		return nil, fmt.Errorf("retention policy: %w", err)
 	}
 	if service.maxSamples <= 0 || service.maxSamples > MaxSamplesPerBatch {
 		service.maxSamples = MaxSamplesPerBatch
@@ -363,6 +371,60 @@ func (s *Service) decidedProjectStates(ctx context.Context, nodeID domain.NodeID
 		})
 	}
 	return states, nil
+}
+
+// RequestBaselineReset records an administrator reset request for one node.
+//
+// Baselines are learned locally by the Agent, so the Control Plane cannot clear them by
+// writing a table. It stores an opaque token instead; the Agent configuration response carries
+// the latest token and the Agent resets its detector when the token changes. The method uses
+// the existing nodes.write permission and node scope, not a second authorization model.
+func (s *Service) RequestBaselineReset(ctx context.Context, actor app.Actor, nodeID domain.NodeID) (string, error) {
+	if nodeID == "" || actor.Principal.ID == "" || actor.Principal.IsAgent() ||
+		!actor.Can(domain.PermissionNodesWrite) {
+		return "", ErrForbidden
+	}
+	groupID, err := s.repository.NodeGroupID(ctx, nodeID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return "", ErrForbidden
+		}
+		return "", fmt.Errorf("read node group: %w", err)
+	}
+	var group *domain.NodeGroupID
+	if groupID != "" {
+		group = &groupID
+	}
+	if !domain.ScopeCoversNode(actor.Scopes, nodeID, group) {
+		return "", ErrForbidden
+	}
+	token, err := idgen.UUID()
+	if err != nil {
+		return "", fmt.Errorf("generate baseline reset token: %w", err)
+	}
+	if err := s.repository.RequestBaselineReset(ctx, nodeID, token, s.now(), actor.Principal.ID); err != nil {
+		return "", fmt.Errorf("record baseline reset: %w", err)
+	}
+	return token, nil
+}
+
+// BaselineResetToken returns the latest reset token for the calling Agent.
+//
+// The token is delivered in a response header on the configuration route, including a 304:
+// a conditional response is still an opportunity to tell the Agent that an administrator
+// asked for a reset, and the Agent compares the token it last applied rather than assuming
+// every response is new.
+func (s *Service) BaselineResetToken(ctx context.Context, actor app.Actor) (string, error) {
+	agentID := domain.AgentIdentityID(actor.Principal.ID)
+	binding, err := s.authorizeAgent(ctx, actor, agentID)
+	if err != nil {
+		return "", err
+	}
+	token, err := s.repository.BaselineResetToken(ctx, binding.NodeID)
+	if err != nil {
+		return "", fmt.Errorf("read baseline reset token: %w", err)
+	}
+	return token, nil
 }
 
 // ListEvents returns one page of events for an authorized human caller.

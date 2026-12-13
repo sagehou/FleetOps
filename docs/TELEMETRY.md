@@ -16,7 +16,10 @@ Delivered:
   at-least-once delivery loop, immediate critical events and the Agent HTTP client for the
   frozen routes.
 - `internal/agent/telemetry` (Issue #32) — the adaptive sampling tier state machine, severe
-  upload backoff, normal-window aggregation and the rolling median + MAD detector.
+  upload backoff, normal-window aggregation, the rolling median + MAD detector, the
+  administrator reset token and policy-derived expiry/joint judgment.
+- `internal/controlplane/telemetry` (Issue #32) — the baseline-reset entry and the
+  per-category retention sweep, alongside the aggregate ingestion store.
 - `internal/controlplane/telemetry` — application-service ingestion for heartbeats, metric
   batches, events, aggregates and inventory, plus the missing-heartbeat sweep and the
   `Sweeper` that runs it on a fixed cadence.
@@ -40,8 +43,8 @@ Deliberately **not** delivered:
 |---|---|
 | Hardware-backed keys, attestation and mTLS client certificates | #30 follow-up (rotation, key history, signed operation authorization and hybrid TLS policy are delivered; see [IDENTITY.md](IDENTITY.md)) |
 | Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
-| Cross-metric analytical queries and a metrics read endpoint | #3 contract follow-up (aggregates are stored, see below) |
-| Long-term retention and pruning of metric history | #28 |
+| Cross-metric analytical queries and a metrics read endpoint | #3 contract follow-up (policy-driven joint judgment and the server aggregate store are delivered; see below) |
+| Dimensional Counter/State aggregation | [#84](https://github.com/sagehou/FleetOps/issues/84) contract follow-up (MetricBatchItem has no labels) |
 | Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
 | systemd Service and Timer inventory | Delivered by #18; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
@@ -133,14 +136,31 @@ Detection is local, rolling and dimensioned by series plus labels:
   warning samples. A severe anomaly is a single critical sample. Recovery uses the independent
   `recovery_threshold_ratio` times the warning multiplier and the same confirmation count; a
   value that merely stops worsening is not recovered.
-- **Joint judgment.** Three independent warning series in one cycle escalate the host to
-  severe. This local rule is a documented default; the wire policy carries the per-series
-  thresholds, not a separate joint count.
+- **Joint judgment.** The number of independent warning series that escalate the host is
+  policy-driven, not a local constant: it is `max(2, consecutive_confirmation_samples)` from
+  the accepted `AnomalyPolicy`. The policy's `categories` list defines which metric families
+  participate, because only enabled categories produce samples at all. A host with four
+  enabled categories and a confirmation count of 4 needs four warning series in one cycle;
+  the default confirmation count of 3 needs three.
 - **Learning pause.** A confirmed anomaly pauses learning for that series, and the samples that
-  triggered it are not folded into the baseline. Learning resumes on recovery. A baseline that
-  has not been observed for seven days is expired and relearned; the rolling window learns a
-  gradual drift, and `Manager.ResetBaselines` is the local administrator escape hatch. A
-  remote reset needs a contract route and remains with the metrics read/control follow-up.
+  triggered it are not folded into the baseline. Learning resumes on recovery. Baseline expiry
+  is policy-derived: the accepted `window_samples` multiplied by the normal sampling interval
+  (for example 1440 × 60s = 24h). Changing either value through the #11 configuration sync
+  changes the freshness bound on the next collection; a local seven-day fallback applies
+  before the first revision. The rolling window also learns gradual drift.
+- **Administrator reset.** `POST /api/v1/nodes/{nodeId}/telemetry/baselines/reset` uses the
+  existing `nodes.write` permission and node scope. It records an opaque token; the Agent
+  configuration response carries it in `X-FleetOps-Baseline-Reset` on both `200` and `304`, and
+  the Agent clears its detector when the token changes. `Manager.ResetBaselines` remains the
+  local half for a host administrator. The end-to-end path is covered by
+  `TestBaselineResetRequestIsScopedAndDelivered`, `TestSyncerStoresBaselineResetTokenOn304`,
+  `TestFetchConfigCapturesBaselineResetOnConditionalResponse` and
+  `TestBaselineResetTokenClearsAndRelearns`.
+- **Control Plane aggregate view.** The Control Plane stores per-series rollups in
+  `metric_aggregates`; this is the server-side input for cross-metric analysis and the future
+  read route. This Issue does not invent a metrics read API; the store and its indexes are
+  covered by `TestMetricAggregatesPersistAndDeduplicate`. Cross-metric alerting beyond the
+  policy-driven joint judgment requires a contract route and is tracked as a follow-up.
 - **State metrics are not scored.** A state transition is expected behaviour, not a numeric
   outlier; the state value and transition count are preserved by aggregation instead.
 
@@ -170,6 +190,24 @@ The Control Plane stores each rollup in `metric_aggregates` (migration `0012`) i
 transaction as its batch. A replayed batch is recognised by `batch_id` before any aggregate row
 is written, so a retry cannot double-count. The table indexes `(node_id, series_key, window_end)`
 for the future read/analysis route; this Issue does not invent that API.
+
+## Per-category retention
+
+The Control Plane applies retention independently per data category; a zero duration keeps
+that category forever. The categories and their age columns are:
+
+| Category | Table | Age column | CLI flag |
+|---|---|---|---|
+| Raw metric samples | `metric_samples` | `sampled_at` | `--retention-raw-samples` |
+| Aggregated rollups | `metric_aggregates` | `window_end` | `--retention-aggregates` |
+| Events | `events` | `occurred_at` | `--retention-events` |
+| Task results | `tasks` result columns | `finished_at` | `--retention-task-results` |
+
+Task-result retention clears `result_outcome`, step lists, exit summary and log reference on
+finished tasks; the task row itself is audit evidence and is never deleted. The liveness
+sweeper runs the retention pass on its tick, and a failure is logged and retried next tick
+without stopping liveness. `TestRetentionCategoriesExpireIndependently` proves that one
+category expiring does not remove another category's newer rows.
 
 ## Idempotency
 
@@ -301,8 +339,11 @@ The `telemetry` job in `.github/workflows/ci.yml` runs, with the race detector:
 | A permanent rejection retains data instead of faking an acknowledgement | `TestPermanentRejectionIsRetainedWithoutAcknowledging` |
 | Adaptive sampling cadences and severe-anomaly backoff | `TestAdaptiveSamplingTiersUsePolicyCadence`, `TestUploadBackoffRaisesAndRecovers`, `TestSevereAnomalyRearmsUploadBackoff` |
 | Median/MAD cold start, confirmation, recovery and learning pause | `TestMADDetectorColdStartAndConfirmation`, `TestMADDetectorRecoveryThresholdAndLearningPause`, `TestMADDetectorExpiresAndRelearns`, `TestMultiMetricJointWarningEscalates` |
-| Gauge, counter and state aggregation | `TestAggregateGaugeCounterAndStateWindows`, `TestIngestionAggregatesNormalAndUploadsAnomalyRaw` |
+| Gauge, counter and state aggregation mechanics | `TestAggregateGaugeCounterAndStateWindows`, `TestIngestionAggregatesNormalAndUploadsAnomalyRaw` (label-free routing; labelled Counter/State raw is tracked by #84) |
 | Aggregate persistence and deduplication | `TestMetricAggregatesPersistAndDeduplicate`, `TestMetricBatchValidatesAggregates` |
 | Bounded offline priority and critical-event survival | `TestOutboxPreservesAnomalyRawOverNormalMetrics`, `TestOutboxCriticalEventSurvivesMetricFlood` |
 | High-frequency writes stay within the transaction budget | `TestHighFrequencyMetricWritesStayWithinLatencyTarget` |
+| Administrator baseline reset entry and delivery | `TestBaselineResetRequestIsScopedAndDelivered`, `TestSyncerStoresBaselineResetTokenOn304`, `TestFetchConfigCapturesBaselineResetOnConditionalResponse`, `TestBaselineResetTokenClearsAndRelearns` |
+| Policy-derived expiry and joint threshold | `TestBaselineExpiryIsDerivedFromPolicy`, `TestJointWarningThresholdIsPolicyDriven` |
+| Per-category Control Plane retention | `TestRetentionCategoriesExpireIndependently` |
 | The liveness sweep has an owned, stoppable lifecycle | `TestSweeperRunsOnStartAndStopsCleanly`, `TestSweeperRejectsASecondStart`, `TestSweeperKeepsRunningAfterAFailedSweep` |

@@ -1928,12 +1928,26 @@ paths:
               $ref: './components/common.yaml#/headers/ETag'
             X-Request-Id:
               $ref: './components/common.yaml#/headers/XRequestId'
+            X-FleetOps-Baseline-Reset:
+              description: |
+                Opaque reset token. The Agent clears its learned anomaly baselines when this
+                value differs from the token it last applied.
+              schema:
+                type: string
+                maxLength: 64
           content:
             application/json:
               schema:
                 $ref: './components/identity.yaml#/schemas/AgentConfigSnapshot'
         '304':
           description: The Agent already holds this revision.
+          headers:
+            X-FleetOps-Baseline-Reset:
+              description: |
+                Opaque reset token delivered even on a conditional response.
+              schema:
+                type: string
+                maxLength: 64
         '401':
           $ref: './components/common.yaml#/responses/Unauthorized'
         '403':
@@ -2550,6 +2564,39 @@ paths:
           $ref: './components/common.yaml#/responses/NotFound'
         '409':
           $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/telemetry/baselines/reset:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    post:
+      operationId: resetNodeTelemetryBaselines
+      tags: [telemetry]
+      summary: Request a reset of one node's learned anomaly baselines
+      description: |
+        Baselines are learned locally by the Agent. The Control Plane records an opaque token
+        and delivers it with the Agent configuration response; the Agent clears its detector
+        when the token changes and relearns from the next samples. The operation requires the
+        existing nodes.write permission and node scope.
+      responses:
+        '202':
+          description: Reset request recorded; the Agent applies it on its next configuration fetch.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
         '422':
           $ref: './components/common.yaml#/responses/ValidationFailed'
         '500':

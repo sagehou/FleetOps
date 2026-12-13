@@ -126,6 +126,9 @@ type Manager struct {
 	// lastRevision detects a newly accepted collection policy. The policy is re-read on
 	// every collection and upload so a config sync takes effect without a restart.
 	lastRevision int64
+	// lastBaselineReset is the token whose reset has already been applied. A token is runtime
+	// state, not a policy revision, so it is compared separately from lastRevision.
+	lastBaselineReset string
 	// cadenceNotifier wakes the scheduler when a tier or backoff changes the cadence.
 	cadenceNotifier func()
 	// systemd is the most recent availability report. It is kept here rather than in a
@@ -198,13 +201,14 @@ func NewManager(config Config) (*Manager, error) {
 
 	active := config.Store.Active()
 	manager := &Manager{
-		config:       config,
-		logger:       config.Logger,
-		aggregates:   make(map[string]*metricAccumulator),
-		lastRevision: active.Revision,
-		adaptive:     newAdaptiveStateMachine(active, config.JointWarningSeries, config.Now),
+		config:            config,
+		logger:            config.Logger,
+		aggregates:        make(map[string]*metricAccumulator),
+		lastRevision:      active.Revision,
+		lastBaselineReset: config.Store.BaselineResetToken(),
+		adaptive:          newAdaptiveStateMachine(active, jointWarningSeriesFor(active.Anomaly, config.JointWarningSeries), config.Now),
 		detector: newDetector(active.Anomaly, detectorConfig{
-			maxAge:    config.BaselineMaxAge,
+			maxAge:    baselineMaxAgeFor(active, config.BaselineMaxAge),
 			coldStart: config.ColdStartSamples,
 		}),
 	}
@@ -249,18 +253,67 @@ func (m *Manager) ResetBaselines() {
 // values at construction.
 func (m *Manager) refreshPolicy() {
 	active := m.config.Store.Active()
+	resetToken := m.config.Store.BaselineResetToken()
 	m.mu.Lock()
 	changed := active.Revision != m.lastRevision
+	resetRequested := resetToken != "" && resetToken != m.lastBaselineReset
 	if changed {
 		m.lastRevision = active.Revision
 	}
+	if resetRequested {
+		m.lastBaselineReset = resetToken
+	}
 	m.mu.Unlock()
+
+	if resetRequested {
+		// The administrator entry does not need a new policy revision to be meaningful: the
+		// token is an explicit reset signal. Clearing here and relearning from the next
+		// samples is the observable effect of the request.
+		m.detector.resetAll()
+		m.logger.Info("metric anomaly baselines were reset by the Control Plane",
+			slog.String("reset_token", resetToken))
+	}
 	if !changed {
 		return
 	}
 	m.adaptive.applyRevision(active)
+	m.adaptive.setJointWarningSeries(jointWarningSeriesFor(active.Anomaly, m.config.JointWarningSeries))
 	m.detector.setPolicy(active.Anomaly)
+	m.detector.setMaxAge(baselineMaxAgeFor(active, m.config.BaselineMaxAge))
 	m.notifyCadence()
+}
+
+// baselineMaxAgeFor derives the baseline freshness bound from the accepted policy.
+//
+// The contract's AnomalyPolicy has no separate expiry field, so expiry is the time spanned by
+// the configured window at the normal sampling cadence. Changing window_samples or the normal
+// sampling interval therefore changes expiry through the same #11 configuration sync path as
+// the thresholds; a local fallback applies before the first revision.
+func baselineMaxAgeFor(revision config.Revision, fallback time.Duration) time.Duration {
+	if revision.Anomaly.WindowSamples > 0 && revision.CollectionInterval > 0 {
+		span := time.Duration(revision.Anomaly.WindowSamples) * revision.CollectionInterval
+		if span > 0 {
+			return span
+		}
+	}
+	return fallback
+}
+
+// jointWarningSeriesFor derives the multi-metric joint threshold from the accepted policy.
+//
+// The contract has no separate joint-series field, so the confirmation count is the policy
+// input: a host escalates when the number of independently confirmed warning series reaches
+// the same confirmation strength. At least two series are required, otherwise one ordinary
+// anomaly would skip the confirmation tier.
+func jointWarningSeriesFor(policy domain.AnomalyPolicy, fallback int) int {
+	threshold := policy.ConsecutiveConfirmationSamples
+	if threshold < 2 {
+		threshold = fallback
+	}
+	if threshold < 2 {
+		threshold = 2
+	}
+	return threshold
 }
 
 // notifyCadence wakes the scheduler after a cadence change.

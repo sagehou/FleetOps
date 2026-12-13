@@ -49,3 +49,16 @@ CREATE INDEX metric_aggregates_node_series_idx
 	ON metric_aggregates (node_id, series_key, window_end);
 CREATE INDEX metric_aggregates_batch_idx
 	ON metric_aggregates (batch_id);
+
+-- The administrator baseline-reset entry. Baselines are local to the Agent, so the Control
+-- Plane records an opaque token per node and delivers it on the Agent configuration response.
+-- The Agent keeps the last token it applied and resets its learned windows when the token
+-- changes, which makes the reset observable without adding a second control channel.
+CREATE TABLE telemetry_baseline_resets (
+	node_id      TEXT NOT NULL PRIMARY KEY REFERENCES nodes (id) ON DELETE CASCADE ON UPDATE RESTRICT,
+	token        TEXT NOT NULL,
+	requested_at TEXT NOT NULL,
+	requested_by TEXT NOT NULL DEFAULT '',
+	CHECK (length(token) BETWEEN 1 AND 64),
+	CHECK (length(requested_at) >= 20 AND substr(requested_at, -1) = 'Z')
+) STRICT;

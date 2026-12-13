@@ -67,6 +67,33 @@ type TelemetryRepository interface {
 	// after confirming an instance-wide scope.
 	ListEvents(ctx context.Context, filter EventFilter, page Page) (EventPage, error)
 
+	// RequestBaselineReset records the opaque token an administrator released for one node.
+	// Baselines live on the Agent, so the Control Plane stores the request and delivers the
+	// token on the next configuration response. Replacing an older token is intentional: the
+	// newest reset wins and the Agent compares the token it last applied.
+	RequestBaselineReset(ctx context.Context, nodeID domain.NodeID, token string, requestedAt domain.Timestamp, requestedBy string) error
+
+	// BaselineResetToken returns the latest reset token for one node, or "" when none exists.
+	BaselineResetToken(ctx context.Context, nodeID domain.NodeID) (string, error)
+
+	// NodeGroupID resolves a node's group for authorization scope checks. A node without a
+	// group returns "" and no error.
+	NodeGroupID(ctx context.Context, nodeID domain.NodeID) (domain.NodeGroupID, error)
+
+	// DeleteMetricSamplesBefore removes raw metric samples older than cutoff. It is the
+	// per-category retention entry point; metric batches and aggregates are separate classes.
+	DeleteMetricSamplesBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
+
+	// DeleteMetricAggregatesBefore removes aggregated rollups whose window ended before cutoff.
+	DeleteMetricAggregatesBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
+
+	// DeleteEventsBefore removes events observed before cutoff.
+	DeleteEventsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
+
+	// DeleteTaskResultsBefore clears the result payload of finished tasks older than cutoff.
+	// The task row itself is audit evidence and is never deleted here.
+	DeleteTaskResultsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
+
 	// ListResources returns one cursor page of current resources.
 	//
 	// This is a read-back port, not the Resource Graph. Issue #40 owns graph storage,

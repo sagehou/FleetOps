@@ -277,7 +277,7 @@ ADAPTIVE_PACKAGES := ./internal/agent/telemetry/... ./internal/agent/config/... 
 adaptive-test: ## Run the adaptive sampling, aggregation and anomaly tests
 	mkdir -p $(ADAPTIVE_DIR)
 	$(GO) test -race -count=1 -v -timeout 10m \
-		-run 'TestAdaptive|TestUploadBackoff|TestSevereAnomaly|TestMultiMetric|TestMAD|TestAggregate|TestIngestion|TestMetricAggregates|TestHighFrequency|TestOutboxPreserves|TestOutboxCritical' \
+		-run 'TestAdaptive|TestUploadBackoff|TestSevereAnomaly|TestMultiMetric|TestMAD|TestAggregate|TestIngestion|TestMetricAggregates|TestHighFrequency|TestOutboxPreserves|TestOutboxCritical|TestBaseline|TestRetention|TestJoint|TestSyncerStoresBaseline|TestFetchConfigCapturesBaseline|TestPolicyRevisionUpdatesBaselinePolicy' \
 		$(ADAPTIVE_PACKAGES) 2>&1 | tee $(ADAPTIVE_DIR)/adaptive.log
 
 .PHONY: adaptive-verify

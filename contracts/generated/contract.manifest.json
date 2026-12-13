@@ -2700,6 +2700,20 @@
       ]
     },
     {
+      "operation_id": "resetNodeTelemetryBaselines",
+      "method": "POST",
+      "path": "/api/v1/nodes/{nodeId}/telemetry/baselines/reset",
+      "tag": "telemetry",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "resetUserCredentials",
       "method": "POST",
       "path": "/api/v1/users/{userId}/reset-credentials",
