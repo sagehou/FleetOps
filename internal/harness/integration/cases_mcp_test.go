@@ -134,8 +134,8 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(tools.header.Get(mock.HeaderSessionID) == "", "tools/list returned Mcp-Session-Id on the stateless profile")
 	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "tools/list"), "tools/list")
 	toolItems, _ := toolsResult["tools"].([]any)
-	c.Require(len(toolItems) == 3, "tools/list returned %d tools, want 3", len(toolItems))
-	c.Step("tools/list returned the three read-only tools")
+	c.Require(len(toolItems) == 5, "tools/list returned %d tools, want 5 (three reads plus the two task fallbacks)", len(toolItems))
+	c.Step("tools/list returned the three read-only tools and the two task fallback tools")
 
 	listCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 3, "tools/call", map[string]any{
 		"name": "fleetops_list_nodes", "arguments": map[string]any{},
