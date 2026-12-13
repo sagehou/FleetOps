@@ -172,11 +172,11 @@ func (s *Server) routes() {
 	}
 	if s.cfg.Agents != nil && s.cfg.AgentAuth != nil && s.cfg.Telemetry != nil &&
 		s.cfg.Heartbeat != nil && s.cfg.AgentConfig != nil {
-		s.mux.HandleFunc("POST /api/v1/agent/heartbeat", s.handleAgentHeartbeat)
-		s.mux.HandleFunc("POST /api/v1/agent/metrics/batches", s.handleAgentMetricBatch)
-		s.mux.HandleFunc("POST /api/v1/agent/events", s.handleAgentEvents)
-		s.mux.HandleFunc("POST /api/v1/agent/inventory", s.handleAgentInventory)
-		s.mux.HandleFunc("GET /api/v1/agent/config", s.handleAgentConfig)
+		s.mux.HandleFunc("POST /api/v1/agent/heartbeat", s.agentAudited(s.handleAgentHeartbeat))
+		s.mux.HandleFunc("POST /api/v1/agent/metrics/batches", s.agentAudited(s.handleAgentMetricBatch))
+		s.mux.HandleFunc("POST /api/v1/agent/events", s.agentAudited(s.handleAgentEvents))
+		s.mux.HandleFunc("POST /api/v1/agent/inventory", s.agentAudited(s.handleAgentInventory))
+		s.mux.HandleFunc("GET /api/v1/agent/config", s.agentAudited(s.handleAgentConfig))
 	}
 	if s.cfg.Agents != nil {
 		s.mux.HandleFunc("GET /api/v1/agents", s.authenticated(s.handleListAgents))
@@ -186,7 +186,7 @@ func (s *Server) routes() {
 		if s.cfg.AgentAuth != nil {
 			// Rotation is initiated by the Agent itself. The proof-of-possession signature is
 			// in the body; the request signature authenticates the transport identity.
-			s.mux.HandleFunc("POST /api/v1/agents/{agentId}/rotate-credential", s.handleAgentCredentialRotation)
+			s.mux.HandleFunc("POST /api/v1/agents/{agentId}/rotate-credential", s.agentAudited(s.handleAgentCredentialRotation))
 		}
 		s.mux.HandleFunc("POST /api/v1/agents/enrollments", s.mutating(s.handleCreateEnrollment))
 		s.mux.HandleFunc("POST /api/v1/agents/enrollments/{enrollmentId}/revoke", s.mutating(s.handleRevokeEnrollment))
@@ -261,6 +261,32 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, app
 			if auditErr := s.cfg.Denials.RecordDenial(r.Context(), actx.Actor(domain.TransportREST),
 				actx.User.Scopes, "http_403"); auditErr != nil {
 				s.cfg.Logger.Warn("authorization denial audit failed", "error", auditErr)
+			}
+		}
+	}
+}
+
+// requestAudit carries the Agent actor from agentBody to the route wrapper. It is scoped to one
+// request and never shared between requests.
+type requestAuditKey struct{}
+
+type requestAudit struct {
+	actor *app.Actor
+}
+
+// agentAudited records a redacted denial for an Agent-facing route. Agent routes authenticate
+// inside the handler, so the common authenticated wrapper cannot see the actor; this wrapper
+// captures it through the request context and audits a 403 after the service decision.
+func (s *Server) agentAudited(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		capture := &requestAudit{}
+		r = r.WithContext(context.WithValue(r.Context(), requestAuditKey{}, capture))
+		recorder := &statusRecorder{ResponseWriter: w}
+		next(recorder, r)
+		if recorder.status == http.StatusForbidden && s.cfg.Denials != nil && capture.actor != nil {
+			if auditErr := s.cfg.Denials.RecordDenial(r.Context(), *capture.actor,
+				capture.actor.Scopes, "agent_403"); auditErr != nil {
+				s.cfg.Logger.Warn("Agent authorization denial audit failed", "error", auditErr)
 			}
 		}
 	}

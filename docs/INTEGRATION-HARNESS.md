@@ -147,7 +147,7 @@ successful retry.
 | Gap | Owner | Evidence in the report |
 |---|---|---|
 | mTLS client certificates and attestation | #30 follow-up | signed operation authorization, rotation, key history and hybrid TLS policy are proven by the `identity` gate; mTLS is not claimed |
-| Full resource-scope authorization matrix execution | #31 | the matrix shape is fixture-checked here; decision execution lives in the `rbac` job's domain and `PermissionAuthorizer` tests |
+| Full resource-scope authorization matrix execution | #31 | `TestAuthorizationNegativeMatrix` executes every row and is no longer skipped; the `rbac` job runs the same shared evaluator in `internal/harness/fixtures` |
 | Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
 | MCP 2026-07-28 transport over the product binary | #34 | only #14 library/contract consistency tests run; no MCP binary transport claim |
 | Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |

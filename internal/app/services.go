@@ -12,6 +12,7 @@ package app
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sagehou/FleetOps/internal/domain"
 )
@@ -70,20 +71,24 @@ func (a Actor) Can(permission domain.Permission) bool {
 	}
 }
 
+// ErrGrantsUnresolved reports an Agent actor whose permission and capability set was never
+// loaded. It is a fail-closed condition: an unresolved actor cannot claim a capability.
+var ErrGrantsUnresolved = errors.New("authorization grants are not resolved")
+
 // HasCapability reports whether a resolved Agent grant includes the capability.
 //
-// An unresolved actor returns true only because it predates this check; authenticated Agent
-// actors always carry a resolved capability set, and production wiring never leaves it nil.
-func (a Actor) HasCapability(kind domain.AgentCapabilityKind) bool {
+// An unresolved actor is refused with ErrGrantsUnresolved. Returning false and an explicit error
+// keeps a caller that forgot to resolve the actor from silently granting every capability.
+func (a Actor) HasCapability(kind domain.AgentCapabilityKind) (bool, error) {
 	if !a.GrantsResolved {
-		return true
+		return false, ErrGrantsUnresolved
 	}
 	for _, candidate := range a.Capabilities {
 		if candidate == kind {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // HasInstanceScope reports whether the actor's effective scope is the whole instance.

@@ -212,7 +212,11 @@ func (s *Service) SubmitMetricBatch(ctx context.Context, actor app.Actor, batch 
 	if err != nil {
 		return domain.MetricBatchAck{}, err
 	}
-	if !actor.HasCapability(contract.AgentCapabilityKindMetrics) {
+	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindMetrics)
+	if capErr != nil {
+		return domain.MetricBatchAck{}, fmt.Errorf("%w: %v", ErrForbidden, capErr)
+	}
+	if !allowed {
 		return domain.MetricBatchAck{}, ErrForbidden
 	}
 	if batch.NodeID != binding.NodeID {
@@ -242,7 +246,11 @@ func (s *Service) SubmitEvents(ctx context.Context, actor app.Actor, report doma
 	if err != nil {
 		return domain.EventReportAck{}, err
 	}
-	if !actor.HasCapability(contract.AgentCapabilityKindEvents) {
+	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindEvents)
+	if capErr != nil {
+		return domain.EventReportAck{}, fmt.Errorf("%w: %v", ErrForbidden, capErr)
+	}
+	if !allowed {
 		return domain.EventReportAck{}, ErrForbidden
 	}
 	if report.NodeID != binding.NodeID {
@@ -280,7 +288,11 @@ func (s *Service) SubmitInventory(ctx context.Context, actor app.Actor, report d
 	if err != nil {
 		return domain.InventoryAck{}, err
 	}
-	if !actor.HasCapability(contract.AgentCapabilityKindInventory) {
+	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindInventory)
+	if capErr != nil {
+		return domain.InventoryAck{}, fmt.Errorf("%w: %v", ErrForbidden, capErr)
+	}
+	if !allowed {
 		return domain.InventoryAck{}, ErrForbidden
 	}
 	if report.NodeID != binding.NodeID {

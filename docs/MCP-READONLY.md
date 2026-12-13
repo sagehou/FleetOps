@@ -180,14 +180,14 @@ competing contract.
 
 | Owner | What is missing | Current behaviour |
 | --- | --- | --- |
-| #8 | Real credential resolution and the `Authorizer` implementation | `Authorizer` is injected; `DenyAll` is the shipped default. |
+| #8 | Real credential resolution and the `Authorizer` implementation | `PermissionAuthorizer` is implemented and unit-tested; the product binary has no MCP transport yet, so there is no production construction point. |
 | #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
 | #36 | `subscriptions/listen` for the leases advertised by `subscription_leases_supported`. | The flag is `true`, as `mcp.yaml` pins with `const: true`; the method itself is still refused with `-32601` until #36 wires it. This is the one place where the advertisement is ahead of the implementation, and it is recorded here rather than contradicted in code. |
 | #34 | HTTP transport, response streams, 2025-11-25 compatibility | `Handle` returns a status plus the JSON-RPC body. No `net/http` in this package. |
 | #36 | `subscriptions/listen` and the Tasks extension | Rejected with `-32601`; `subscription_leases_supported` is advertised as `false`. |
 | #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |
-| #31 | RBAC, resource scopes and the Agent permission ceiling | `PermissionAuthorizer` maps each tool action to a permission and checks the target scope; the application service authorizes again. |
+| #31 | RBAC, resource scopes and the Agent permission ceiling | `PermissionAuthorizer` maps each tool action to a permission and checks the target scope; the application service authorizes again. #34/#35 own construction when they mount the transport/Tools surface. |
 | #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |
 
 ## What this surface refuses to do

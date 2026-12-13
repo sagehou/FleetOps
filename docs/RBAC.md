@@ -107,10 +107,13 @@ identity and active key in the same transaction. An identity that predates the s
 falls back to the capability-derived set until its next enrollment or grant operation writes the
 marker; no new identity takes that path.
 
-The read-only MCP surface uses `mcp.PermissionAuthorizer`, which maps each tool action to one
+`mcp.PermissionAuthorizer` implements the read-only MCP decision: it maps each tool action to one
 permission and checks the target node against the actor's resolved scope before the application
-service authorizes again. A Viewer-owned Agent therefore cannot read metrics, and an Agent with no
-resolved grants cannot call a tool merely because it presents a scope.
+service authorizes again. It is covered by the RBAC unit tests, but it is **not yet constructed in
+a production binary**: the MCP HTTP transport is owned by #34 and the Tools/Resources surface by
+#35, and the product binary does not mount either. #34/#35 must construct the authorizer with a
+`DenialRecorder` when they mount the surface. Until then this repository makes no claim that MCP
+traffic is production-enforced; MCP is not exposed.
 
 ## Account deactivation and reauthorization
 
@@ -139,11 +142,14 @@ is rejected before this hook.
 
 ## Test evidence
 
-The `rbac` CI job runs the domain catalogue and matrix test, custom-role union and no-escalation
-tests, nested-group scope projection, Agent ceiling and snapshot tests, persistence round-trips for
-custom roles and Agent grants, the Node/Agent scoped-pagination tests, the Agent snapshot
-no-broadening test, the MCP authorizer matrix, the account-deactivation revocation test and the
-denial-audit test. The job asserts that every named acceptance test actually ran.
+The `rbac` CI job runs the domain catalogue and matrix test, the executable authorization matrix
+decisions, custom-role union and no-escalation tests, nested-group scope projection, Agent ceiling
+and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
+scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
+account-deactivation revocation test, the unresolved-capability fail-closed case and the real
+Agent-route denial-audit wiring test. The job asserts that all 18 named acceptance tests actually
+ran. The integration job also runs `TestAuthorizationNegativeMatrix` without a skip, so the matrix
+appears as a PASS line in a second job.
 
 ## Remaining risks and follow-ups
 

@@ -121,7 +121,16 @@ func instant() time.Time {
 
 // agentActor is the principal a signed Agent request produces.
 func (f *fixture) agentActor() app.Actor {
-	return app.Actor{Principal: domain.Principal{Kind: contract.PrincipalKindAgent, ID: f.agentID}}
+	return app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindAgent, ID: f.agentID},
+		Capabilities: []domain.AgentCapabilityKind{
+			contract.AgentCapabilityKindInventory,
+			contract.AgentCapabilityKindMetrics,
+			contract.AgentCapabilityKindEvents,
+			contract.AgentCapabilityKindConfigSnapshot,
+		},
+		GrantsResolved: true,
+	}
 }
 
 // humanActor builds a human caller with the given scopes.

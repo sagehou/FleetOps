@@ -139,7 +139,11 @@ func adminActor() app.Actor {
 func agentActor() app.Actor {
 	return app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindAgent, ID: testAgentID},
-		Transport: domain.TransportAgent,
+		Capabilities: []domain.AgentCapabilityKind{
+			contract.AgentCapabilityKindConfigSnapshot,
+		},
+		GrantsResolved: true,
+		Transport:      domain.TransportAgent,
 	}
 }
 
