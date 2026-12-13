@@ -487,8 +487,11 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	if err != nil {
 		fail("wait for metric samples: %v (rows=%d)", err, samples)
 	}
+	// The topology's Agent upload cadence is 60 seconds. A 30-second wait is shorter than one
+	// scheduled upload and turns a slow runner into a false failure; allow two full upload
+	// cycles before declaring the inventory missing.
 	inventoryCount, err := waitForCount(ctx, controlPlaneProbe,
-		`SELECT COUNT(*) FROM inventory_snapshots WHERE agent_id = ?`, 30*time.Second, agentID)
+		`SELECT COUNT(*) FROM inventory_snapshots WHERE agent_id = ?`, 2*time.Minute, agentID)
 	if err != nil {
 		fail("wait for an inventory snapshot: %v (rows=%d)", err, inventoryCount)
 	}
