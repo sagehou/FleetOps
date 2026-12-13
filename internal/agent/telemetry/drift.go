@@ -52,7 +52,8 @@ func (m *Manager) CollectDrift(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = m.drift.Observe(ctx, observations, m.PublishEvent)
+	publish := func(event domain.Event) error { return m.PublishEvent(ctx, event) }
+	_, err = m.drift.Observe(ctx, observations, publish)
 	return err
 }
 
@@ -148,7 +149,7 @@ func containerFingerprint(nodeID domain.NodeID,
 	if err != nil {
 		return drift.Fingerprint{}, err
 	}
-	fingerprint.ResourceID = string(discovery.ContainerResourceID(nodeID, container.ID))
+	fingerprint.ResourceID = discovery.ContainerResourceID(nodeID, container.ID)
 	if container.Name != "" {
 		fingerprint.DisplayName = container.Name
 	}
@@ -223,7 +224,7 @@ func composeServiceObservation(nodeID domain.NodeID, containers []adapters.Conta
 			observation.Complete = false
 			continue
 		}
-		fingerprint.ResourceID = string(discovery.ServiceResourceID(nodeID, state.project, state.service))
+		fingerprint.ResourceID = discovery.ServiceResourceID(nodeID, state.project, state.service)
 		fingerprint.DisplayName = key
 		observation.Items = append(observation.Items, fingerprint)
 	}
@@ -252,7 +253,7 @@ func systemdObservation(nodeID domain.NodeID, inventory collector.SystemdInvento
 			observation.Complete = false
 			continue
 		}
-		fingerprint.ResourceID = string(collector.UnitResourceID(nodeID, unit.Name))
+		fingerprint.ResourceID = collector.UnitResourceID(nodeID, unit.Name)
 		fingerprint.DisplayName = unit.Name
 		observation.Items = append(observation.Items, fingerprint)
 	}

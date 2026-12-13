@@ -27,8 +27,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sagehou/FleetOps/internal/drift"
 )
@@ -254,7 +255,7 @@ func (c *Collector) collectOne(ctx context.Context,
 // a path swapped for a symlink between the two calls is refused rather than followed.
 func (c *Collector) read(ctx context.Context, path string, info os.FileInfo,
 	keepContent bool) (string, []byte, bool, bool, bool, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return "", nil, false, false, false, err
 	}
@@ -323,7 +324,7 @@ func (c *Collector) read(ctx context.Context, path string, info os.FileInfo,
 
 // ownerIDs returns the file owner and group, or zero when the platform does not expose them.
 func ownerIDs(info os.FileInfo) (uint32, uint32) {
-	stat, ok := info.Sys().(*syscall.Stat_t)
+	stat, ok := info.Sys().(*unix.Stat_t)
 	if !ok {
 		return 0, 0
 	}

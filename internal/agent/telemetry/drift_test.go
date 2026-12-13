@@ -223,10 +223,9 @@ func TestUnavailableDockerCollectorDoesNotReportRemovals(t *testing.T) {
 	if err := f.manager.CollectDrift(ctx); err != nil {
 		t.Fatalf("unavailable: %v", err)
 	}
-	for key, fingerprint := range store.baselines {
-		if fingerprint.Kind == drift.KindDockerContainer {
-			t.Fatalf("an unavailable collector removed container baseline %s", key)
-		}
+	key := drift.StorageKey(drift.KindDockerContainer, "container-1")
+	if _, found := store.baselines[key]; !found {
+		t.Fatal("an unavailable collector removed the container baseline")
 	}
 	if len(store.pending) != 0 {
 		t.Fatalf("an unavailable collector opened %d drift episodes", len(store.pending))

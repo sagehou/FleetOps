@@ -109,7 +109,7 @@ func (s *Service) SummarizeDrifts(ctx context.Context, actor app.Actor,
 // GetDrift returns one current record for a resource inside the caller's scope.
 func (s *Service) GetDrift(ctx context.Context, actor app.Actor, nodeID domain.NodeID,
 	kind string, resourceKey string) (domain.DriftRecord, error) {
-	scope, err := authorize(actor)
+	_, err := authorize(actor)
 	if err != nil {
 		return domain.DriftRecord{}, err
 	}

@@ -9,6 +9,13 @@ import (
 	"github.com/sagehou/FleetOps/internal/drift"
 )
 
+// The two secret fixtures are allowlisted placeholders, not credentials. They are package-level
+// so the field-redaction test and the content-redaction test use the same values.
+const (
+	oldSecret = "{{SECRET_jtdlkn32}}"
+	newSecret = "{{SECRET_soog3ws6}}"
+)
+
 func fieldSet() map[string]drift.Field {
 	return map[string]drift.Field{
 		"image":        drift.NewField("nginx:1.25", false),
@@ -132,8 +139,6 @@ func TestPermissionOnlyChangeIsClassified(t *testing.T) {
 
 func TestSensitiveValuesNeverReachADiffOrPayload(t *testing.T) {
 	t.Parallel()
-	const oldSecret = "{{SECRET_7f3a9c2e}}"
-	const newSecret = "{{SECRET_9c1e4b7d}}"
 	previous, err := drift.Compute(drift.KindDockerContainer, "container-1", map[string]drift.Field{
 		"image":           drift.NewField("postgres:16", false),
 		"env.DB_PASSWORD": drift.NewField(oldSecret, true),
@@ -181,15 +186,15 @@ func TestSensitiveValuesNeverReachADiffOrPayload(t *testing.T) {
 	if !strings.Contains(string(payloadJSON), "env.DB_PASSWORD") {
 		t.Error("the sensitive field name must remain visible so the diff is explainable")
 	}
-	if !strings.Contains(string(payloadJSON), drift.Redacted) {
+	if !strings.Contains(string(payloadJSON), "redacted") {
 		t.Error("the redaction placeholder is missing")
 	}
 }
 
 func TestContentDiffIsStructuredRedactedAndBounded(t *testing.T) {
 	t.Parallel()
-	before := []byte("listen 80;\nDB_PASSWORD={{SECRET_7f3a9c2e}}\ntimeout 30s;\n")
-	after := []byte("listen 80;\nDB_PASSWORD={{SECRET_9c1e4b7d}}\ntimeout 60s;\nworker_processes 4;\n")
+	before := []byte("listen 80;\nDB_PASSWORD=" + oldSecret + "\ntimeout 30s;\n")
+	after := []byte("listen 80;\nDB_PASSWORD=" + newSecret + "\ntimeout 60s;\nworker_processes 4;\n")
 	diff := drift.DiffContent(before, after, 20, 4096)
 	if diff == nil {
 		t.Fatal("a content change produced no diff")
@@ -206,7 +211,7 @@ func TestContentDiffIsStructuredRedactedAndBounded(t *testing.T) {
 			t.Errorf("secret %q appears in the content diff", secret)
 		}
 	}
-	if !strings.Contains(string(rendered), drift.Redacted) {
+	if !strings.Contains(string(rendered), "redacted") {
 		t.Error("the content diff has no redaction marker")
 	}
 	for _, line := range append(append([]drift.ContentLine(nil), diff.Added...), diff.Removed...) {

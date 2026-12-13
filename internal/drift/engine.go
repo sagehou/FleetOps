@@ -583,15 +583,15 @@ func (e *Engine) event(change Change, eventType contract.EventType, severity con
 	nodeID := e.config.NodeID
 	event := domain.Event{
 		ID:         deriveEventID(e.config.NodeID, change, eventType, episodeStart),
-		Type:       domain.EventType(eventType),
-		Severity:   domain.Severity(severity),
-		OccurredAt: domain.Timestamp(now.UTC()),
+		Type:       eventType,
+		Severity:   severity,
+		OccurredAt: now.UTC(),
 		NodeID:     &nodeID,
 		Source:     e.source,
 		Payload:    payloadMap(change.Payload(occurrence, e.config.Window)),
 	}
 	if change.ResourceID != "" {
-		resourceID := domain.ResourceID(change.ResourceID)
+		resourceID := change.ResourceID
 		event.ResourceID = &resourceID
 	}
 	return event
@@ -624,8 +624,8 @@ func deriveEventID(nodeID domain.NodeID, change Change, eventType contract.Event
 	raw[8] = (raw[8] & 0x3f) | 0x80
 	hexed := make([]byte, 32)
 	hex.Encode(hexed, raw[:])
-	return domain.EventID(fmt.Sprintf("%s-%s-%s-%s-%s",
-		hexed[0:8], hexed[8:12], hexed[12:16], hexed[16:20], hexed[20:32]))
+	return fmt.Sprintf("%s-%s-%s-%s-%s",
+		hexed[0:8], hexed[8:12], hexed[12:16], hexed[16:20], hexed[20:32])
 }
 
 // payloadMap converts a typed payload into the event map shape.

@@ -25,7 +25,7 @@ func driftPayloadMap(t *testing.T, payload drift.Payload) map[string]any {
 	return raw
 }
 
-func driftChange(t *testing.T, image string) drift.Change {
+func driftChange(t *testing.T) drift.Change {
 	t.Helper()
 	change := drift.Change{
 		Kind:           drift.KindDockerContainer,
@@ -38,9 +38,9 @@ func driftChange(t *testing.T, image string) drift.Change {
 			Field:  "image",
 			Change: drift.ChangeModified,
 			Before: "nginx:1.27",
-			After:  image,
+			After:  "nginx:1.28",
 		}},
-		DiffDigest: "sha256:" + image,
+		DiffDigest: "sha256:nginx:1.28",
 	}
 	return change
 }
@@ -49,12 +49,12 @@ func driftEvent(t *testing.T, id string, nodeID domain.NodeID, eventType contrac
 	change drift.Change, at time.Time) domain.Event {
 	t.Helper()
 	payload := change.Payload(2, 5*time.Minute)
-	resourceID := domain.ResourceID(change.ResourceID)
+	resourceID := change.ResourceID
 	return domain.Event{
-		ID:         domain.EventID(id),
+		ID:         id,
 		Type:       eventType,
 		Severity:   contract.SeverityWarning,
-		OccurredAt: domain.Timestamp(at),
+		OccurredAt: at,
 		NodeID:     &nodeID,
 		ResourceID: &resourceID,
 		Source:     "agent_drift",
@@ -67,7 +67,7 @@ func applyDriftEvent(t *testing.T, store interface {
 }, nodeID domain.NodeID, agentID domain.AgentIdentityID, batch string, event domain.Event) {
 	t.Helper()
 	_, err := store.Telemetry().ApplyEventReport(context.Background(), domain.EventReport{
-		BatchID: domain.BatchID(batch),
+		BatchID: batch,
 		NodeID:  nodeID,
 		AgentID: agentID,
 		Events:  []domain.Event{event},
@@ -90,7 +90,7 @@ func TestDriftProjectionStoresAndReadsBackTheStructuredDiff(t *testing.T) {
 		"14333333-3333-3333-3333-333333333333")
 	agentID := domain.AgentIdentityID("14333333-3333-3333-3333-333333333333")
 	at := timeAt(t)
-	change := driftChange(t, "nginx:1.28")
+	change := driftChange(t)
 	applyDriftEvent(t, store, nodeID, agentID, "batch-drift-1",
 		driftEvent(t, "event-drift-1", nodeID, contract.EventTypeConfigDriftDetected, change, at))
 
@@ -105,7 +105,7 @@ func TestDriftProjectionStoresAndReadsBackTheStructuredDiff(t *testing.T) {
 		record.Classification != string(drift.ClassificationUnplanned) {
 		t.Fatalf("change = %s/%s", record.ChangeType, record.Classification)
 	}
-	if record.ResourceID == nil || *record.ResourceID != domain.ResourceID(change.ResourceID) {
+	if record.ResourceID == nil || *record.ResourceID != change.ResourceID {
 		t.Fatalf("resource id = %v", record.ResourceID)
 	}
 	if record.OccurrenceCount != 2 || record.FieldCount != 1 {
@@ -143,7 +143,7 @@ func TestDriftProjectionIsIdempotentAndAggregatesByResource(t *testing.T) {
 		"15333333-3333-3333-3333-333333333333")
 	agentID := domain.AgentIdentityID("15333333-3333-3333-3333-333333333333")
 	at := timeAt(t)
-	change := driftChange(t, "nginx:1.28")
+	change := driftChange(t)
 	first := driftEvent(t, "event-drift-idem", nodeID, contract.EventTypeConfigDriftDetected, change, at)
 	applyDriftEvent(t, store, nodeID, agentID, "batch-idem-1", first)
 	// The same event id is a replay. The projection must not count the episode twice.
@@ -208,7 +208,7 @@ func TestDriftProjectionClearsOnRecovery(t *testing.T) {
 		"16333333-3333-3333-3333-333333333333")
 	agentID := domain.AgentIdentityID("16333333-3333-3333-3333-333333333333")
 	at := timeAt(t)
-	change := driftChange(t, "nginx:1.28")
+	change := driftChange(t)
 	applyDriftEvent(t, store, nodeID, agentID, "batch-clear-1",
 		driftEvent(t, "event-clear-1", nodeID, contract.EventTypeConfigDriftDetected, change, at))
 	recovered := change
@@ -242,7 +242,7 @@ func TestDriftProjectionRefusesAMalformedPayload(t *testing.T) {
 		ID:         "event-bad-drift",
 		Type:       contract.EventTypeConfigDriftDetected,
 		Severity:   contract.SeverityWarning,
-		OccurredAt: domain.Timestamp(timeAt(t)),
+		OccurredAt: timeAt(t),
 		NodeID:     &nodeID,
 		Source:     "agent_drift",
 		Payload:    map[string]any{"fingerprint_version": "v0"},
@@ -271,7 +271,7 @@ func TestDriftListAppliesTheNodeScopeBeforePaging(t *testing.T) {
 		"18222222-2222-2222-2222-222222222222",
 		"18333333-3333-3333-3333-333333333333")
 	agentID := domain.AgentIdentityID("18333333-3333-3333-3333-333333333333")
-	change := driftChange(t, "nginx:1.28")
+	change := driftChange(t)
 	applyDriftEvent(t, store, nodeID, agentID, "batch-scope",
 		driftEvent(t, "event-scope", nodeID, contract.EventTypeConfigDriftDetected, change, timeAt(t)))
 

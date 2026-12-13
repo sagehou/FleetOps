@@ -262,7 +262,7 @@ func scanDrift(row rowScanner) (domain.DriftRecord, error) {
 	record.Severity = parsedSeverity
 	record.FingerprintVersion = fingerprintVersion
 	if resourceID.Valid {
-		value := domain.ResourceID(resourceID.String)
+		value := resourceID.String
 		record.ResourceID = &value
 	}
 	first, err := parseTime(firstDetectedAt)

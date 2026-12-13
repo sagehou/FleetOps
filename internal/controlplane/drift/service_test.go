@@ -102,19 +102,19 @@ func (f *driftFixture) ingest(t *testing.T, eventID string, change coredrift.Cha
 	if err := json.Unmarshal(encoded, &raw); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	resourceID := domain.ResourceID(change.ResourceID)
+	resourceID := change.ResourceID
 	event := domain.Event{
-		ID:         domain.EventID(eventID),
+		ID:         eventID,
 		Type:       contract.EventTypeConfigDriftDetected,
 		Severity:   contract.SeverityWarning,
-		OccurredAt: domain.Timestamp(driftNow),
+		OccurredAt: driftNow,
 		NodeID:     &f.node.ID,
 		ResourceID: &resourceID,
 		Source:     "agent_drift",
 		Payload:    raw,
 	}
 	_, err = f.store.Telemetry().ApplyEventReport(context.Background(), domain.EventReport{
-		BatchID: domain.BatchID("batch-" + eventID),
+		BatchID: "batch-" + eventID,
 		NodeID:  f.node.ID,
 		AgentID: domain.AgentIdentityID("23333333-3333-4333-8333-333333333333"),
 		Events:  []domain.Event{event},
