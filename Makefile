@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification, identity, audit and RBAC gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification, identity, audit, RBAC and MCP gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -347,6 +347,53 @@ go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
 	# The whole package, not a `-run` filter: a renamed test must not silently drop out of
 	# the evidence, and this suite is small enough that verbosity costs nothing.
 	$(GO) test -race -count=1 -v ./internal/mcp/
+
+## --- MCP transport (Issue #34) ---------------------------------------------
+#
+# The transport is proved twice: package tests exercise the 2026 stateless endpoint, the
+# isolated 2025-11-25 adapter and the RBAC authorizer with httptest, and the named acceptance
+# case drives the real binaries over real HTTP. Both run in the `mcp` job.
+
+MCP_DIR ?= $(DIST_DIR)/mcp
+MCP_PACKAGES := \
+	./internal/mcp/... \
+	./internal/controlplane/mcpapi/... \
+	./internal/controlplane/mcpcompat/... \
+	./internal/controlplane/mcphttp/...
+# The exact tests the `mcp` job asserts. Anchored so a renamed test cannot be
+# matched by a prefix of another one.
+MCP_TESTS := ^(TestMCPProductTransport|TestMCPCrossRevisionConformance|TestMCPClientRefusesDeprecatedTransports|TestMCP2025CompatibilitySession)$$
+MCP_CASES := mcp/product-transport,mcp/cross-revision-conformance,mcp/legacy-transport-is-refused,mcp/compatibility-session-handshake
+
+.PHONY: mcp-test
+mcp-test: ## Run MCP protocol, transport, compatibility and assembly tests
+	mkdir -p $(MCP_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(MCP_DIR)/coverage.out \
+		$(MCP_PACKAGES) 2>&1 | tee $(MCP_DIR)/test.log
+
+.PHONY: mcp-coverage
+mcp-coverage: ## Report MCP coverage from the last run
+	@if [ -s $(MCP_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(MCP_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make mcp-test first"; exit 1; \
+	fi
+
+.PHONY: mcp-conformance
+mcp-conformance: go-build ## Run the named MCP acceptance cases against the real binaries
+	mkdir -p $(MCP_DIR)
+	# A focused harness run: the filter names exactly the cases this target runs and
+	# the suite refuses to publish threat-model coverage from a subset.
+	FLEETOPS_HARNESS_CASE_FILTER='$(MCP_CASES)' \
+	FLEETOPS_HARNESS_BINARIES=$(GOBIN_DIR) \
+	FLEETOPS_HARNESS_ARTIFACTS=$(abspath $(MCP_DIR)/harness) \
+		$(GO) test -count=1 -timeout 20m -v -run '$(MCP_TESTS)' \
+		./internal/harness/integration/... 2>&1 | tee $(MCP_DIR)/conformance.log
+
+.PHONY: mcp-verify
+mcp-verify: mcp-test mcp-coverage mcp-conformance ## Run the MCP gate
 
 .PHONY: go-auth-conformance
 go-auth-conformance: ## Run authentication, replay/revocation and authorization-negative tests

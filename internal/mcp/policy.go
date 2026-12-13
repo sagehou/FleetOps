@@ -52,7 +52,14 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		}
 	case ActionReadNode, ActionReadNodeMetrics:
 		if target.NodeID == nil {
-			return a.refuse(ctx, actor, target, "target_required")
+			// A nil target is the catalogue question: may this caller see the tool or the
+			// node template at all? It is not a read grant. A caller with no node scope
+			// sees nothing, and every concrete call carries the node id and is checked
+			// again below and by the application service.
+			if actor.NodeScope().Empty() {
+				return a.refuse(ctx, actor, target, "scope_not_granted")
+			}
+			return Decision{Allowed: true}, nil
 		}
 		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
 			return a.refuse(ctx, actor, target, "scope_not_granted")

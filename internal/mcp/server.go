@@ -147,6 +147,11 @@ func (s *Server) Handle(ctx context.Context, call Call) Reply {
 	if failure != nil {
 		return reject(failure, request.ID)
 	}
+	if stream, ok := result.(*Stream); ok {
+		// A listen request is answered by a stream, not by one JSON object. The transport
+		// writes the acknowledged notification and every later message.
+		return Reply{Status: 200, Stream: stream}
+	}
 	return Reply{
 		Status: 200,
 		Body: &ResponseBody{
@@ -191,6 +196,8 @@ func (s *Server) dispatch(ctx context.Context, actor app.Actor, method generated
 		return s.readResource(ctx, actor, name)
 	case MethodResourcesTemplates:
 		return s.listResourceTemplates(ctx, actor, request.Params)
+	case MethodSubscriptionsListen:
+		return s.listen(ctx, actor, request)
 	default:
 		failure := methodNotFound(method)
 		return nil, failure

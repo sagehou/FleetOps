@@ -61,6 +61,10 @@ type Config struct {
 	Heartbeat   app.HeartbeatService
 	Policies    app.PolicyService
 	AgentConfig app.AgentConfigService
+	// MCP is the Streamable HTTP MCP endpoint (#34). It owns its own authentication,
+	// version negotiation and error rendering, so it is mounted as-is instead of behind
+	// the REST session middleware. Nil leaves the endpoint unmounted.
+	MCP http.Handler
 	// Denials records a redacted audit event when an authenticated request is refused with
 	// 403. Service-level denials are recorded by the service; this covers refusals produced by
 	// the adapter (for example CSRF, origin, or a service that returned a safe 403).
@@ -194,6 +198,17 @@ func (s *Server) routes() {
 		// browser session. It still passes the common origin check, which allows a
 		// non-browser client with no Origin header.
 		s.mux.HandleFunc("POST /api/v1/agent/enroll", s.public(s.handleSubmitEnrollment))
+	}
+	if s.cfg.MCP != nil {
+		// The MCP endpoint authenticates every request itself (browser session or signed
+		// Agent request) and enforces Origin/Host before dispatch, so it is not wrapped in
+		// the REST session middleware. The /sse paths stay mounted so the deprecated
+		// HTTP+SSE transport is refused explicitly instead of falling through to the Web
+		// handler and returning a page.
+		s.mux.Handle("/mcp", s.cfg.MCP)
+		s.mux.Handle("/mcp/", s.cfg.MCP)
+		s.mux.Handle("/sse", s.cfg.MCP)
+		s.mux.Handle("/sse/", s.cfg.MCP)
 	}
 	if s.cfg.WebDir != "" {
 		s.mux.Handle("/", s.webHandler())

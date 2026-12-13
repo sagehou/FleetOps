@@ -23,6 +23,10 @@ func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
 		Role:      domain.RoleViewer,
 		Scopes:    []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
 	}
+	unscopedViewer := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-unscoped"},
+		Role:      domain.RoleViewer,
+	}
 	operator := app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-operator"},
 		Role:      domain.RoleOperator,
@@ -66,6 +70,26 @@ func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
 			actor:  viewer,
 			target: mcp.Target{Action: mcp.ActionReadNode, NodeID: &nodeID},
 			allow:  true,
+		},
+		{
+			name:   "viewer can advertise the node template",
+			actor:  viewer,
+			target: mcp.Target{Action: mcp.ActionReadNode},
+			allow:  true,
+		},
+		{
+			name:   "viewer without metrics permission hides the metrics tool",
+			actor:  viewer,
+			target: mcp.Target{Action: mcp.ActionReadNodeMetrics},
+			allow:  false,
+			reason: "permission_not_granted",
+		},
+		{
+			name:   "unscoped viewer sees no node template",
+			actor:  unscopedViewer,
+			target: mcp.Target{Action: mcp.ActionReadNode},
+			allow:  false,
+			reason: "scope_not_granted",
 		},
 		{
 			name:   "viewer cannot read another node",
