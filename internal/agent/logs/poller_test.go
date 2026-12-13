@@ -14,10 +14,10 @@ import (
 
 // fakeLogClient serves one request and records every chunk.
 type fakeLogClient struct {
-	mu       sync.Mutex
-	requests []generated.AgentLogRequest
-	chunks   []generated.AgentLogChunkRequest
-	ack      generated.AgentLogChunkAck
+	mu        sync.Mutex
+	requests  []generated.AgentLogRequest
+	chunks    []generated.AgentLogChunkRequest
+	ack       generated.AgentLogChunkAck
 	submitErr error
 }
 
@@ -70,8 +70,8 @@ func TestPollerRedactsAndCompletesARequest(t *testing.T) {
 		Stream: adapters.LogStreamStdout, Message: "started token=" + secret,
 	}}}
 	poller, err := agentlogs.NewPoller(agentlogs.PollerConfig{
-		Client: client,
-		Source: source,
+		Client:   client,
+		Source:   source,
 		MaxLines: func() int { return 100 },
 	})
 	if err != nil {

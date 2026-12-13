@@ -66,13 +66,13 @@ type PollerConfig struct {
 // and the local database. A request is claimed once; a lost claim or a crash fails that
 // request rather than replaying content.
 type Poller struct {
-	client      Client
-	source      adapters.LogSource
-	maxLines    func() int
+	client   Client
+	source   adapters.LogSource
+	maxLines func() int
 	logger   *slog.Logger
 	interval time.Duration
-	sem         chan struct{}
-	scrubber    *redactlog.Scrubber
+	sem      chan struct{}
+	scrubber *redactlog.Scrubber
 
 	mu      sync.Mutex
 	started bool

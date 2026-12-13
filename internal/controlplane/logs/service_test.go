@@ -15,7 +15,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
-	"github.com/sagehou/FleetOps/internal/redactlog"
 )
 
 const (
@@ -430,7 +429,7 @@ func newTestService(t *testing.T, mutate func(*Config)) (*Service, *sqlitestore.
 	if err := agent.ApplyTrigger("enrollment_consumed", now); err != nil {
 		t.Fatalf("activate agent: %v", err)
 	}
-	if err := store.Agents().CreateAgentIdentity(*agent, testUserID); err != nil {
+	if err := store.Agents().CreateAgentIdentity(ctx, *agent, testUserID); err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
 

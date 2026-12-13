@@ -25,7 +25,6 @@ CREATE TABLE log_sources (
 	-- identifier here so the audit trail remains attributable.
 	created_by   TEXT    NOT NULL,
 	created_at   TEXT    NOT NULL,
-	PRIMARY KEY (id),
 	UNIQUE (node_id, kind, target),
 	CHECK (length(id) = 36 AND id = lower(id)),
 	CHECK (length(target) BETWEEN 1 AND 512),

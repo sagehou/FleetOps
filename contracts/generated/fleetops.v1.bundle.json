@@ -5961,6 +5961,368 @@
           }
         }
       },
+      "LogSourceKind": {
+        "type": "string",
+        "description": "The three log sources a node may read. Docker and journal targets are observed identifiers; file targets are pre-registered paths.",
+        "enum": [
+          "docker",
+          "journal",
+          "file"
+        ],
+        "x-fleetops-extensible": true
+      },
+      "LogStreamName": {
+        "type": "string",
+        "description": "The output stream a line came from. It is a stable machine value, never a localized label.",
+        "enum": [
+          "stdout",
+          "stderr",
+          "journal",
+          "file"
+        ],
+        "x-fleetops-extensible": true
+      },
+      "LogLine": {
+        "type": "object",
+        "description": "One redacted log line. A line that exceeded the per-line bound is marked truncated and carries only the retained prefix.",
+        "required": [
+          "stream",
+          "message"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "timestamp": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "stream": {
+            "$ref": "#/components/schemas/LogStreamName"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "truncated": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "LogQueryRequest": {
+        "type": "object",
+        "description": "A bounded log query. The service enforces a line, byte and time-window ceiling regardless of the requested values.",
+        "required": [
+          "source",
+          "lines"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/LogSourceKind"
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Container id or name for docker, unit name for journal, or the registered file target when source_id is supplied."
+          },
+          "source_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Registered file source identifier. Required when source is file and rejected for every other source."
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "since": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "until": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "follow": {
+            "type": "boolean",
+            "default": false,
+            "description": "Live delivery. Only the stream endpoint accepts true."
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 262144
+          }
+        }
+      },
+      "LogQueryResult": {
+        "type": "object",
+        "description": "The bounded, redacted result of one log query. Truncation is a normal success, not an error.",
+        "required": [
+          "node_id",
+          "source",
+          "lines",
+          "truncated",
+          "bytes",
+          "started_at",
+          "ended_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "source": {
+            "$ref": "#/components/schemas/LogSourceKind"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "lines": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/LogLine"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "started_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "ended_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "LogSource": {
+        "type": "object",
+        "description": "One registered file source. The target is relative to the Agent's configured log root and is never an absolute path.",
+        "required": [
+          "id",
+          "node_id",
+          "kind",
+          "target",
+          "display_name",
+          "created_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LogSourceKind"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "LogSourceCreateRequest": {
+        "type": "object",
+        "description": "A new registered file source. Only the file kind is registrable; Docker and journal targets come from observed inventory.",
+        "required": [
+          "kind",
+          "target"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LogSourceKind"
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      },
+      "LogSourceList": {
+        "type": "object",
+        "description": "The registered file sources of one node.",
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/LogSource"
+            }
+          }
+        }
+      },
+      "AgentLogRequest": {
+        "type": "object",
+        "description": "One leased read request delivered to the owning Agent. The Agent clamps the line and byte bounds to its accepted local limits.",
+        "required": [
+          "request_id",
+          "node_id",
+          "source",
+          "target",
+          "lines",
+          "since",
+          "until",
+          "follow",
+          "max_bytes",
+          "deadline"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "source": {
+            "$ref": "#/components/schemas/LogSourceKind"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "since": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "until": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "follow": {
+            "type": "boolean"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 262144
+          },
+          "deadline": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "AgentLogChunkRequest": {
+        "type": "object",
+        "description": "One idempotent chunk from an Agent. An empty chunk renews the lease and keeps a quiet stream open.",
+        "required": [
+          "sequence",
+          "done"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "lines": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "$ref": "#/components/schemas/LogLine"
+            }
+          },
+          "done": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "failure": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "A stable failure code. Empty means the read ended normally."
+          }
+        }
+      },
+      "AgentLogChunkAck": {
+        "type": "object",
+        "description": "The control-plane answer to one chunk. canceled ends the Agent's read immediately.",
+        "required": [
+          "accepted",
+          "canceled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "canceled": {
+            "type": "boolean"
+          },
+          "retry_after_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 300
+          }
+        }
+      },
+      "LogStreamFrame": {
+        "type": "object",
+        "description": "One WebSocket frame. Line frames carry redacted content; keepalive frames prove the stream is alive without content; end closes a completed stream; error closes after a stable reason code.",
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "line",
+              "keepalive",
+              "end",
+              "error"
+            ]
+          },
+          "line": {
+            "$ref": "#/components/schemas/LogLine"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
       "RequestId": {
         "type": "string",
         "minLength": 8,
@@ -12451,368 +12813,6 @@
           "internal_error": {
             "status": 500,
             "problem_code": "internal_error"
-          }
-        }
-      },
-      "LogSourceKind": {
-        "type": "string",
-        "description": "The three log sources a node may read. Docker and journal targets are observed identifiers; file targets are pre-registered paths.",
-        "enum": [
-          "docker",
-          "journal",
-          "file"
-        ],
-        "x-fleetops-extensible": true
-      },
-      "LogStreamName": {
-        "type": "string",
-        "description": "The output stream a line came from. It is a stable machine value, never a localized label.",
-        "enum": [
-          "stdout",
-          "stderr",
-          "journal",
-          "file"
-        ],
-        "x-fleetops-extensible": true
-      },
-      "LogLine": {
-        "type": "object",
-        "description": "One redacted log line. A line that exceeded the per-line bound is marked truncated and carries only the retained prefix.",
-        "required": [
-          "stream",
-          "message"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "timestamp": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "stream": {
-            "$ref": "#/components/schemas/LogStreamName"
-          },
-          "message": {
-            "type": "string",
-            "maxLength": 8192
-          },
-          "truncated": {
-            "type": "boolean",
-            "default": false
-          }
-        }
-      },
-      "LogQueryRequest": {
-        "type": "object",
-        "description": "A bounded log query. The service enforces a line, byte and time-window ceiling regardless of the requested values.",
-        "required": [
-          "source",
-          "lines"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "source": {
-            "$ref": "#/components/schemas/LogSourceKind"
-          },
-          "target": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "description": "Container id or name for docker, unit name for journal, or the registered file target when source_id is supplied."
-          },
-          "source_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64,
-            "description": "Registered file source identifier. Required when source is file and rejected for every other source."
-          },
-          "lines": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 1000
-          },
-          "since": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "until": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "follow": {
-            "type": "boolean",
-            "default": false,
-            "description": "Live delivery. Only the stream endpoint accepts true."
-          },
-          "max_bytes": {
-            "type": "integer",
-            "minimum": 1024,
-            "maximum": 262144
-          }
-        }
-      },
-      "LogQueryResult": {
-        "type": "object",
-        "description": "The bounded, redacted result of one log query. Truncation is a normal success, not an error.",
-        "required": [
-          "node_id",
-          "source",
-          "lines",
-          "truncated",
-          "bytes",
-          "started_at",
-          "ended_at"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "node_id": {
-            "$ref": "#/components/schemas/NodeId"
-          },
-          "source": {
-            "$ref": "#/components/schemas/LogSourceKind"
-          },
-          "target": {
-            "type": "string",
-            "maxLength": 256
-          },
-          "lines": {
-            "type": "array",
-            "maxItems": 1000,
-            "items": {
-              "$ref": "#/components/schemas/LogLine"
-            }
-          },
-          "truncated": {
-            "type": "boolean"
-          },
-          "bytes": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "started_at": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "ended_at": {
-            "$ref": "#/components/schemas/Timestamp"
-          }
-        }
-      },
-      "LogSource": {
-        "type": "object",
-        "description": "One registered file source. The target is relative to the Agent's configured log root and is never an absolute path.",
-        "required": [
-          "id",
-          "node_id",
-          "kind",
-          "target",
-          "display_name",
-          "created_at"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "type": "string",
-            "maxLength": 64
-          },
-          "node_id": {
-            "$ref": "#/components/schemas/NodeId"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/LogSourceKind"
-          },
-          "target": {
-            "type": "string",
-            "maxLength": 512
-          },
-          "display_name": {
-            "type": "string",
-            "maxLength": 128
-          },
-          "created_by": {
-            "$ref": "#/components/schemas/UserId"
-          },
-          "created_at": {
-            "$ref": "#/components/schemas/Timestamp"
-          }
-        }
-      },
-      "LogSourceCreateRequest": {
-        "type": "object",
-        "description": "A new registered file source. Only the file kind is registrable; Docker and journal targets come from observed inventory.",
-        "required": [
-          "kind",
-          "target"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/LogSourceKind"
-          },
-          "target": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 512
-          },
-          "display_name": {
-            "type": "string",
-            "maxLength": 128
-          }
-        }
-      },
-      "LogSourceList": {
-        "type": "object",
-        "description": "The registered file sources of one node.",
-        "required": [
-          "items"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "type": "array",
-            "maxItems": 256,
-            "items": {
-              "$ref": "#/components/schemas/LogSource"
-            }
-          }
-        }
-      },
-      "AgentLogRequest": {
-        "type": "object",
-        "description": "One leased read request delivered to the owning Agent. The Agent clamps the line and byte bounds to its accepted local limits.",
-        "required": [
-          "request_id",
-          "node_id",
-          "source",
-          "target",
-          "lines",
-          "since",
-          "until",
-          "follow",
-          "max_bytes",
-          "deadline"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "maxLength": 64
-          },
-          "node_id": {
-            "$ref": "#/components/schemas/NodeId"
-          },
-          "source": {
-            "$ref": "#/components/schemas/LogSourceKind"
-          },
-          "target": {
-            "type": "string",
-            "maxLength": 512
-          },
-          "lines": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 1000
-          },
-          "since": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "until": {
-            "$ref": "#/components/schemas/Timestamp"
-          },
-          "follow": {
-            "type": "boolean"
-          },
-          "max_bytes": {
-            "type": "integer",
-            "minimum": 1024,
-            "maximum": 262144
-          },
-          "deadline": {
-            "$ref": "#/components/schemas/Timestamp"
-          }
-        }
-      },
-      "AgentLogChunkRequest": {
-        "type": "object",
-        "description": "One idempotent chunk from an Agent. An empty chunk renews the lease and keeps a quiet stream open.",
-        "required": [
-          "sequence",
-          "done"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "sequence": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 1000000
-          },
-          "lines": {
-            "type": "array",
-            "maxItems": 128,
-            "items": {
-              "$ref": "#/components/schemas/LogLine"
-            }
-          },
-          "done": {
-            "type": "boolean"
-          },
-          "truncated": {
-            "type": "boolean"
-          },
-          "reason": {
-            "type": "string",
-            "maxLength": 64
-          },
-          "failure": {
-            "type": "string",
-            "maxLength": 64,
-            "description": "A stable failure code. Empty means the read ended normally."
-          }
-        }
-      },
-      "AgentLogChunkAck": {
-        "type": "object",
-        "description": "The control-plane answer to one chunk. canceled ends the Agent's read immediately.",
-        "required": [
-          "accepted",
-          "canceled"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "accepted": {
-            "type": "boolean"
-          },
-          "canceled": {
-            "type": "boolean"
-          },
-          "retry_after_seconds": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 300
-          }
-        }
-      },
-      "LogStreamFrame": {
-        "type": "object",
-        "description": "One WebSocket frame. Line frames carry redacted content; keepalive frames prove the stream is alive without content; end closes a completed stream; error closes after a stable reason code.",
-        "required": [
-          "type"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": [
-              "line",
-              "keepalive",
-              "end",
-              "error"
-            ]
-          },
-          "line": {
-            "$ref": "#/components/schemas/LogLine"
-          },
-          "reason": {
-            "type": "string",
-            "maxLength": 128
-          },
-          "truncated": {
-            "type": "boolean"
           }
         }
       }

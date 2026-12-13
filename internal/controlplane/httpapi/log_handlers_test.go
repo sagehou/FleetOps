@@ -105,13 +105,13 @@ func (f *fakeStream) Truncated() bool              { return f.truncated }
 func (f *fakeStream) Reason() string               { return "" }
 func (f *fakeStream) Close()                       { f.once.Do(func() { close(f.done) }) }
 
-// recordingDenials counts the adapter-level denial audits.
-type recordingDenials struct {
+// logDenials counts the adapter-level denial audits.
+type logDenials struct {
 	mu      sync.Mutex
 	reasons []string
 }
 
-func (r *recordingDenials) RecordDenial(_ context.Context, _ app.Actor, _ []domain.ResourceScope, reason string) error {
+func (r *logDenials) RecordDenial(_ context.Context, _ app.Actor, _ []domain.ResourceScope, reason string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reasons = append(r.reasons, reason)
@@ -226,7 +226,7 @@ func TestHTTPLogStreamDenialIsAudited(t *testing.T) {
 	base, authService, clock := newTestServer(t)
 	owner := setupOwnerHTTP(t, base, authService, clock)
 	fake := &fakeLogService{streamErr: app.NewAuthError(app.AuthCodePermissionDenied, "not allowed")}
-	denials := &recordingDenials{}
+	denials := &logDenials{}
 	server := newLogServer(t, authService, fake, denials)
 	httpServer := httptest.NewServer(server)
 	defer httpServer.Close()

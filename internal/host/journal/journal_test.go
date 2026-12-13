@@ -48,9 +48,9 @@ func TestJournalReadParsesJSONLines(t *testing.T) {
 	}
 	var lines []adapters.LogReadLine
 	err = adapter.Read(context.Background(), adapters.LogReadRequest{
-		Source: adapters.LogSourceJournal,
-		Target: "nginx.service",
-		Lines:  10,
+		Source:   adapters.LogSourceJournal,
+		Target:   "nginx.service",
+		Lines:    10,
 		MaxBytes: 1 << 20,
 	}, func(line adapters.LogReadLine) error {
 		lines = append(lines, line)
@@ -95,10 +95,10 @@ func TestJournalReadFollowUsesACursor(t *testing.T) {
 	defer cancel()
 	var lines []adapters.LogReadLine
 	err = adapter.Read(ctx, adapters.LogReadRequest{
-		Source: adapters.LogSourceJournal,
-		Target: "nginx.service",
-		Lines:  2,
-		Follow: true,
+		Source:   adapters.LogSourceJournal,
+		Target:   "nginx.service",
+		Lines:    2,
+		Follow:   true,
 		MaxBytes: 1 << 20,
 	}, func(line adapters.LogReadLine) error {
 		lines = append(lines, line)

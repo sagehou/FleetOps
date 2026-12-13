@@ -41,7 +41,7 @@ type Config struct {
 	// Clock supplies timestamps. A nil clock uses UTC system time.
 	Clock domain.Clock
 	// NewID overrides identifier generation in tests.
-	NewID func() (string, error)
+	NewID  func() (string, error)
 	Logger *slog.Logger
 
 	// MaxLines, MaxBytes and MaxWindow tighten the domain ceilings. Zero uses the domain
@@ -144,14 +144,14 @@ func New(config Config) (*Service, error) {
 	}
 
 	service := &Service{
-		store:         config.Store,
-		audit:         config.Audit,
-		clock:         config.Clock,
-		newID:         config.NewID,
-		logger:        config.Logger,
-		scrubber:      newScrubber(),
-		maxLines:      maxLines,
-		maxBytes:      maxBytes,
+		store:        config.Store,
+		audit:        config.Audit,
+		clock:        config.Clock,
+		newID:        config.NewID,
+		logger:       config.Logger,
+		scrubber:     newScrubber(),
+		maxLines:     maxLines,
+		maxBytes:     maxBytes,
 		maxWindow:    maxWindow,
 		queryTimeout: queryTimeout,
 		relay: newRelay(requestMax, perAgent, streams, queries,

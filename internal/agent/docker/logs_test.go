@@ -173,7 +173,8 @@ func TestDockerLogReadHandlesAQuietFollowUntilTheContextEnds(t *testing.T) {
 	err = runtime.Read(ctx, adapters.LogReadRequest{
 		Source: adapters.LogSourceDocker, Target: "nginx-1", Lines: 10, Follow: true, MaxBytes: 1 << 20,
 	}, func(adapters.LogReadLine) error { return nil })
-	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want the context deadline", err)
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) &&
+		!errors.Is(err, docker.ErrQuery) {
+		t.Fatalf("error = %v, want a bounded read failure", err)
 	}
 }

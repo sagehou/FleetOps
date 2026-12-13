@@ -37,17 +37,17 @@ const (
 // bounded read into a retention surface. A restart loses pending requests, which the user
 // sees as a retryable failure rather than as stale content.
 type relayRequest struct {
-	id       string
-	agentID  string
-	nodeID   domain.NodeID
+	id        string
+	agentID   string
+	nodeID    domain.NodeID
 	principal string
-	source   domain.LogSourceKind
-	target   string
-	lines    int
-	maxBytes int
-	since    time.Time
-	until    time.Time
-	follow   bool
+	source    domain.LogSourceKind
+	target    string
+	lines     int
+	maxBytes  int
+	since     time.Time
+	until     time.Time
+	follow    bool
 
 	createdAt time.Time
 	deadline  time.Time
@@ -343,9 +343,9 @@ func (r *relay) requestCount() int {
 
 // stream is the caller-facing handle for one live request.
 type stream struct {
-	relay      *relay
-	request    *relayRequest
-	closeOnce  sync.Once
+	relay     *relay
+	request   *relayRequest
+	closeOnce sync.Once
 }
 
 // Lines returns the bounded line channel. It is closed when the stream ends.
