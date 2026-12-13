@@ -70,17 +70,21 @@ no-store`. The access token is 256 bits of CSPRNG output, stored only as a diges
 online on every request. Natural expiry blocks new requests; it does not cancel or fail an already
 accepted Task (the Task Engine owns that state and does not consult the credential lifecycle).
 
-Client-secret rotation keeps the previous secret usable only for a bounded overlap (default one
-hour, `--mcp-client-secret-overlap`). Rotation revokes every older secret immediately, so repeated
-rotations do not accumulate an unbounded set of accepted secrets. The response reports the overlap
-end in `previous_secret_expires_at`.
+Client-secret rotation keeps the previous **client secret** usable only for a bounded overlap
+(default one hour, `--mcp-client-secret-overlap`). It revokes older client secrets immediately, so
+repeated rotations do not accumulate an unbounded set of accepted client secrets. **Access tokens
+already issued are not revoked by a client-secret rotation**: they keep their own 30-minute
+lifetime, so an in-flight MCP request is not turned into a 401 by a routine secret rotation. Only
+the explicit terminal credential revocation (or Agent/owner revocation) invalidates every derived
+access token. The response reports the overlap end in `previous_secret_expires_at`.
 
 There are two automatic paths:
 
 - **Client-authenticated rotation** (`POST /api/v1/oauth/rotate`): the current secret proves
   possession, the new secret is returned once, and no human session is needed. `credclient`
-  rotates itself at `RotationInterval`, persists the new value through `SecretStore`, and sends
-  the new secret on the next exchange. This is the default path for an automation client.
+  rotates itself at `RotationInterval`, persists the new value through `SecretStore`, invalidates
+  its cached access token, and exchanges the new secret immediately. This is the default path for
+  an automation client.
 - **Timed server rotation**: `AutoRotateDue` runs on
   `--mcp-client-secret-rotation-check` (default hourly) for secrets older than
   `--mcp-client-secret-rotation-interval` (default 30 days). It requires a delivery sink; the
@@ -166,12 +170,14 @@ The `credentials` GitHub Actions job runs
 `internal/credential`, the compatibility adapter and the bearer/listen branches of
 `internal/controlplane/mcphttp` with the race detector, asserts every named acceptance test, and
 uploads `dist/credentials/`. The tests prove hash-only storage, static and OAuth lifecycle,
-issuer binding, dual-secret overlap in the client-authenticated and timed paths, immediate
-revocation, owner-disable and permission-reduction re-checks, no owner-increase widening, expiry
-reminders, read/write quota isolation, burst and `Retry-After`, Owner/Admin system-overload
-behaviour, client refresh/rotation, compatibility-layer quota enforcement, no-secret
-logs/errors/audit, bearer authentication through the real transport, and concurrent quota,
-revocation and listen-stream limits.
+issuer binding, dual-secret overlap in the client-authenticated and timed paths, access-token
+survival across client-secret rotation, immediate revocation, owner-disable and
+permission-reduction re-checks, no owner-increase widening, expiry reminders, read/write quota
+isolation, burst and `Retry-After`, Owner/Admin system-overload behaviour, client refresh/rotation
+with cache invalidation, compatibility-layer quota enforcement, no-secret logs/errors/audit, bearer
+authentication through the real transport, and concurrent quota, revocation and listen-stream
+limits. The Task Engine job adds a real task submit/claim/query/report case across credential
+expiry.
 
 ## Remaining risks
 
@@ -189,8 +195,7 @@ revocation and listen-stream limits.
   would leave the old secret usable only until the overlap ends. The client-authenticated path is
   the default for automation.
 - **Task continuation after token expiry depends on #20, now merged into main.** The credential
-  layer only refuses new authentication; it never cancels an accepted Task. The bounded credential
-  test `TestAcceptedTaskSurvivesTokenExpiryButNewRequestsFail` holds an accepted actor while the
-  token expires and proves new authentication fails while the held work remains usable. The full
-  end-to-end guarantee is exercised by the Task Engine's own `tasks` job; this PR does not
-  duplicate that state machine.
+  layer only refuses new authentication; it never cancels an accepted Task. The Task Engine's own `tasks` job now carries
+  `TestAcceptedTaskSurvivesCredentialExpiry`: it submits and claims a real task with an actor
+  resolved from a real static credential, advances past the credential expiry, then queries and
+  reports the task through the real engine while a fresh authentication is refused.

@@ -249,6 +249,12 @@ func (c *credentialRepo) RotateSecret(ctx context.Context, id domain.CredentialI
 			}
 		}
 		for _, secret := range secrets {
+			// Rotation only replaces the long-lived client secret. Access tokens are derived
+			// credentials with their own short lifetime; rotating the secret must not 401 an
+			// in-flight MCP request. Terminal revocation is the explicit path that kills them.
+			if secret.Purpose != purpose {
+				continue
+			}
 			if secret.Hash == currentHash && rotation.PreviousNotAfter != nil {
 				if _, updateErr := tx.ExecContext(ctx,
 					`UPDATE mcp_credential_secrets SET not_after = ? WHERE hash = ? AND revoked_at IS NULL`,

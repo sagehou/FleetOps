@@ -391,6 +391,29 @@ func TestOAuthClientCredentialIsIssuerBound(t *testing.T) {
 	}
 }
 
+func TestClientSecretRotationKeepsIssuedAccessTokens(t *testing.T) {
+	f := newFixture(t)
+	issued := createOAuth(t, f)
+	token, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret)
+	if err != nil {
+		t.Fatalf("issue access token: %v", err)
+	}
+	if _, err := f.credentials.RotateCredential(f.ctx, f.actor, f.agent, issued.Credential.ID); err != nil {
+		t.Fatalf("rotate client secret: %v", err)
+	}
+	actor, err := f.credentials.AuthenticateBearer(f.ctx, token.AccessToken)
+	if err != nil {
+		t.Fatalf("access token was invalidated by client-secret rotation: %v", err)
+	}
+	if actor.Principal.ID != f.agent {
+		t.Fatalf("access token actor = %q, want %q", actor.Principal.ID, f.agent)
+	}
+	f.clock.Advance(30 * time.Minute)
+	if _, err := f.credentials.AuthenticateBearer(f.ctx, token.AccessToken); err == nil {
+		t.Fatal("the access token did not expire on its own schedule")
+	}
+}
+
 func TestOAuthSecretRotationKeepsBoundedDualSecretOverlap(t *testing.T) {
 	f := newFixture(t)
 	issued := createOAuth(t, f)
@@ -718,37 +741,6 @@ func TestCustomExpiryIsHonored(t *testing.T) {
 	f.clock.Advance(time.Hour)
 	if _, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret); err == nil {
 		t.Fatal("custom-expiry credential did not expire")
-	}
-}
-
-func TestAcceptedTaskSurvivesTokenExpiryButNewRequestsFail(t *testing.T) {
-	f := newFixture(t)
-	issued := createStatic(t, f)
-	actor, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret)
-	if err != nil {
-		t.Fatalf("initial authentication: %v", err)
-	}
-	// This is the bounded current-capability seam: the Task Engine (#20) owns an accepted
-	// task and keeps its own actor/state. The credential layer must not revoke that work when
-	// the bearer token expires; it only refuses new authentication.
-	accepted := struct {
-		actor app.Actor
-	}{actor: actor}
-	query := func(candidate app.Actor) error {
-		if candidate.Principal.ID != f.agent {
-			return errors.New("the accepted task lost its holder")
-		}
-		return nil
-	}
-	if err := query(accepted.actor); err != nil {
-		t.Fatalf("accepted task query before expiry: %v", err)
-	}
-	f.clock.Advance(31 * 24 * time.Hour)
-	if err := query(accepted.actor); err != nil {
-		t.Fatalf("accepted task query after token expiry: %v", err)
-	}
-	if _, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret); err == nil {
-		t.Fatal("a new request with the expired token was accepted")
 	}
 }
 

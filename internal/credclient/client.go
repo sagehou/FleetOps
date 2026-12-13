@@ -250,6 +250,12 @@ func (c *ClientCredentials) rotateIfDue(ctx context.Context, now time.Time) erro
 	}
 	c.secret = payload.Secret
 	c.secretIssuedAt = now
+	// The cached access token was issued under the old client secret. A rotation that leaves it
+	// in place would keep serving a token the caller believes is current; force the next Token
+	// call to exchange the new secret immediately.
+	c.token = ""
+	c.expiry = time.Time{}
+	c.refreshAt = time.Time{}
 	return nil
 }
 

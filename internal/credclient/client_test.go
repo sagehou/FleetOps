@@ -232,6 +232,7 @@ func TestTokenEndpointErrorBodyIsNotEchoed(t *testing.T) {
 
 func TestClientCredentialsRotatesSecretAutomatically(t *testing.T) {
 	var rotations atomic.Int32
+	var tokenRequests atomic.Int32
 	var tokenSecret atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -246,12 +247,18 @@ func TestClientCredentialsRotatesSecretAutomatically(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"credential":{"id":"11111111-1111-4111-8111-111111111111"},"secret":"fmcs_rotated","previous_secret_expires_at":"2026-12-13T12:00:00Z"}`))
 		case "/token":
+			requestNumber := tokenRequests.Add(1)
 			if err := r.ParseForm(); err != nil {
 				t.Errorf("parse token form: %v", err)
 			}
 			tokenSecret.Store(r.PostForm.Get("client_secret"))
+			token := "fmo_before-rotation"
+			if requestNumber > 1 {
+				token = "fmo_after-rotation"
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"access_token":"fmo_after-rotation","token_type":"Bearer","expires_in":1800}`))
+			// Two hours keeps the first token inside its cache window when rotation happens.
+			_, _ = w.Write([]byte(`{"access_token":"` + token + `","token_type":"Bearer","expires_in":7200}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -274,14 +281,21 @@ func TestClientCredentialsRotatesSecretAutomatically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build source: %v", err)
 	}
-	if _, err := source.Token(context.Background()); err != nil {
+	first, err := source.Token(context.Background())
+	if err != nil {
 		t.Fatalf("initial token: %v", err)
+	}
+	if first != "fmo_before-rotation" || tokenRequests.Load() != 1 {
+		t.Fatalf("initial token = %q requests=%d", first, tokenRequests.Load())
 	}
 	if rotations.Load() != 0 {
 		t.Fatalf("rotated before the interval: %d", rotations.Load())
 	}
+	// 61 minutes is past the rotation interval but well inside the two-hour token lifetime, so
+	// the cache must be discarded explicitly rather than expiring on its own.
 	clock.Advance(61 * time.Minute)
-	if _, err := source.Token(context.Background()); err != nil {
+	second, err := source.Token(context.Background())
+	if err != nil {
 		t.Fatalf("token after rotation: %v", err)
 	}
 	if rotations.Load() != 1 {
@@ -289,6 +303,12 @@ func TestClientCredentialsRotatesSecretAutomatically(t *testing.T) {
 	}
 	if tokenSecret.Load() != "fmcs_rotated" {
 		t.Fatalf("token request used %v, want the rotated secret", tokenSecret.Load())
+	}
+	if second == first || second != "fmo_after-rotation" {
+		t.Fatalf("cached token was reused after rotation: first=%q second=%q", first, second)
+	}
+	if tokenRequests.Load() != 2 {
+		t.Fatalf("token requests = %d, want 2 (initial + after rotation)", tokenRequests.Load())
 	}
 	stored, err := store.Load(context.Background(), "agent-secret")
 	if err != nil || stored != "fmcs_rotated" {
