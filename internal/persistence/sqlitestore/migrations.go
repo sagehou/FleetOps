@@ -26,6 +26,7 @@
 //	migrations/tasks/     0014_task_engine.sql                   (Issue #20)
 //	migrations/tasks/     0015_plan_approval_workflow.sql         (Issue #25)
 //	migrations/adaptive/  0016_metric_aggregates.sql              (Issue #32)
+//	migrations/logs/      0017_log_sources.sql                    (Issue #19)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -42,7 +43,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/adaptive/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/adaptive/*.sql migrations/logs/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -62,6 +63,7 @@ var migrationRoots = []string{
 	"migrations/discovery",
 	"migrations/tasks",
 	"migrations/adaptive",
+	"migrations/logs",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

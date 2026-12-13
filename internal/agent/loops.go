@@ -229,7 +229,18 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 			r.logger.Debug("inventory skipped: no host identity adapter")
 			return nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		// The inventory loop and the upload loop both run at start, and the upload may
+		// drain the outbox before this snapshot is enqueued. Deliver the snapshot now
+		// instead of making a fresh enrollment wait a full upload interval; the outbox
+		// keeps it if this attempt is transient.
+		if uploadErr := r.telemetryManager.Upload(ctx); uploadErr != nil {
+			r.logger.Warn("inventory delivery did not complete; it remains buffered",
+				slog.String("error", uploadErr.Error()))
+		}
+		return nil
 	}
 }
 

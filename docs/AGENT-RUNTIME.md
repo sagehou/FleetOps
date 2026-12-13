@@ -18,6 +18,8 @@ Delivered:
 - `internal/agent/adapters` — the typed host-capability interfaces plus fakes.
 - `internal/agent/health` — liveness and readiness reporting.
 - `internal/agent` — the assembly and ordered shutdown.
+- `internal/agent/logs` — the bounded file source, the Docker/journal/file router and the
+  on-demand claim/chunk poller for #19; see [LOGS.md](LOGS.md).
 - `internal/agent/config` (Issue #11) — the fetch-and-apply syncer, the category gate and the
   `config` loop that reapplies a policy without a restart.
 - `deploy/systemd/` — the unit and the install layout.
@@ -29,7 +31,6 @@ Deliberately **not** delivered, because another Issue owns it:
 | Adaptive sampling tiers, aggregation and anomaly detection | Delivered by #32; see [TELEMETRY.md](TELEMETRY.md) |
 | Docker/Compose discovery | #17 |
 | Full systemd management (start, stop, enable) | #54 — read-only inventory is delivered, see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
-| Bounded log query and streaming | #19 |
 | Privileged helper operations | #52 |
 | Agent identity keys and ML-DSA-65 | #30 |
 
