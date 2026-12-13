@@ -827,8 +827,9 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	if err != nil || viewerScopeRows != 1 {
 		fail("viewer scope rows = %d, err=%v, want exactly the enrolled node", viewerScopeRows, err)
 	}
-	rbacSection.step("created a viewer account and scoped it to the enrolled node",
-		"user="+viewerID+" scope=node/"+string(node.ID), viewerCreateStart)
+	rbacSection.step("created a viewer account and narrowed its stored scope to the enrolled node",
+		"user="+viewerID+" scope=node/"+string(node.ID)+
+			" (the public create contract has no scope field; the fixture narrows the stored scope)", viewerCreateStart)
 
 	viewerLoginStart := time.Now()
 	viewerBrowser, browserErr := newAcceptanceBrowser(cpURL)
@@ -1019,6 +1020,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	rbacSection.assertion("The instance-scoped owner read the enrolled and outsider nodes over REST.")
 	rbacSection.assertion("The viewer scoped to one node read that node and was refused the other on REST, MCP tools/call and MCP resources/read.")
 	rbacSection.assertion("The refusals are durable authz.denied audit events on both the rest and mcp transports.")
+	rbacSection.assertion("The user create contract has no scope field, so the fixture narrowed the stored scope directly; every decision above was made by the real Control Plane after it re-read that scope.")
 	rbacSection.finish()
 	c.Step("rbac-scoped-accounts: PASS in %s (viewer=%s, outsider=%s)",
 		rbacSection.Duration.Round(time.Millisecond), viewerID, outsiderNode.ID)
