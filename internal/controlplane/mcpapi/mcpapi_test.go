@@ -322,3 +322,39 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 		t.Fatalf("in-scope resources/read status = %d (%+v)", status, envelope)
 	}
 }
+
+// taskViewStub satisfies the Task Engine requirement for an authorization test; the denial
+// happens before this service is reached.
+type taskViewStub struct{ app.TaskService }
+
+// TestTaskMethodsRecordAuthzDenied proves the Tasks extension goes through the same RBAC
+// authorizer and denial recorder as the node tools.
+func TestTaskMethodsRecordAuthzDenied(t *testing.T) {
+	t.Parallel()
+
+	recorder := &denialRecorder{}
+	handler, err := New(Config{
+		Nodes:    unwiredNodes{},
+		Tasks:    taskViewStub{},
+		Sessions: restrictedSessions{permissions: []domain.Permission{domain.PermissionMCPRead}},
+		Denials:  recorder,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{"taskId":"task-1","_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}`
+	status, envelope := mcpPost(t, server, body, map[string]string{
+		"Mcp-Method":           "tasks/get",
+		"Mcp-Name":             "task-1",
+		"MCP-Protocol-Version": "2026-07-28",
+	})
+	if status != http.StatusForbidden {
+		t.Fatalf("tasks/get status = %d, want 403 (%+v)", status, envelope)
+	}
+	if reason := recorder.countReason("permission_not_granted"); reason == 0 {
+		t.Fatal("the tasks refusal did not reach the denial recorder")
+	}
+}

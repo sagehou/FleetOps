@@ -175,7 +175,16 @@ func New(cfg Config) (*Adapter, error) {
 // method is known to be a session-bearing one, so initialize and notifications/initialized
 // keep their documented shapes.
 func (a *Adapter) Handle(ctx context.Context, actor app.Actor, body []byte, sessionID, requestID string) Result {
-	decision, err := a.limiter.Allow(ctx, actor, mcp.RateClassRead)
+	request, failure := parseRequest(body, requestID)
+	if failure != nil {
+		return *failure
+	}
+	// Classify the method and tool the request actually names; a 2025 client can call the
+	// fallback `fleetops_cancel_task`, which is a write just like the 2026 method. The
+	// adapter charges exactly once and passes SkipRateLimit to the core for the translated
+	// call, so this is not an unconditional read budget any more.
+	rateClass := mcp.RateClassFor(generated.MCPMethod(request.Method), routingName(request.Method, request.Params))
+	decision, err := a.limiter.Allow(ctx, actor, rateClass)
 	if err != nil {
 		return Result{
 			Status:    500,
@@ -190,10 +199,6 @@ func (a *Adapter) Handle(ctx context.Context, actor app.Actor, body []byte, sess
 			Detail:            "the 2025-11-25 client exceeded its MCP quota; retry after the reported delay",
 			RetryAfterSeconds: decision.RetryAfterSeconds,
 		}
-	}
-	request, failure := parseRequest(body, requestID)
-	if failure != nil {
-		return *failure
 	}
 
 	switch request.Method {

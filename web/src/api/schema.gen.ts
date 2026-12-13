@@ -1471,6 +1471,13 @@ export interface McpClientCapabilities {
    * Support for `subscriptions/listen` streams.
    */
   subscriptions?: boolean | undefined;
+  /**
+   * Optional MCP extensions the client declares per request. This is the 2026-07-28
+   * wire spelling; the named `tasks_extension` and `mrtr` flags above are the FleetOps
+   * contract spelling of the same declarations. A server must read capabilities from the
+   * request, never remember them from a prior request.
+   */
+  extensions?: Record<string, unknown> | undefined;
 }
 
 /**
@@ -1566,6 +1573,13 @@ export interface McpServerCapabilities {
    * Input-required results; the client retries with input responses.
    */
   mrtr?: boolean | undefined;
+  /**
+   * Optional MCP extensions this server supports, keyed by extension identifier. The
+   * Tasks extension is advertised under `io.modelcontextprotocol/tasks` when the Task
+   * Engine is wired; `tasks_extension` carries the same claim in the FleetOps contract
+   * spelling. A deployment without an engine advertises neither.
+   */
+  extensions?: Record<string, unknown> | undefined;
 }
 
 /**
