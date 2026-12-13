@@ -48,6 +48,28 @@ const (
 	// ActionOperateTask asks whether a durable task may be cancelled. It is separate from
 	// ActionReadTask because a role may observe work without being allowed to stop it.
 	ActionOperateTask Action = "tasks.operate"
+	// ActionListTasks asks whether the durable task collection may be paged. It is separate
+	// from reading one task so a catalogue entry never implies a per-object grant.
+	ActionListTasks Action = "tasks.list"
+	// ActionReadPlan asks whether one Dry Run plan may be read. Plans include their impact
+	// snapshot, so reading one is a fleet-wide observation rather than a task read.
+	ActionReadPlan Action = "plans.read"
+	// ActionListResources asks whether collected host resources may be read. The permission is
+	// resources.read, not nodes.read: a role may see inventory without seeing telemetry.
+	ActionListResources Action = "resources.list"
+	// ActionListRelationships asks whether Resource Graph edges may be read. Both endpoints of
+	// an edge must be in scope; the graph service enforces that again.
+	ActionListRelationships Action = "graph.relationships.list"
+	// ActionListPolicies asks whether collection policies may be paged.
+	ActionListPolicies Action = "policies.list"
+	// ActionReadPolicy asks whether one collection policy revision may be read.
+	ActionReadPolicy Action = "policies.read"
+	// ActionListDrifts asks whether configuration-drift records may be read. Drift payloads
+	// are untrusted observations and never change authorization.
+	ActionListDrifts Action = "drift.list"
+	// ActionQueryLogs asks whether one bounded log excerpt may be read. The action carries a
+	// node target, so a caller cannot use a broad grant to enumerate another node's logs.
+	ActionQueryLogs Action = "logs.query"
 )
 
 // Target identifies what a decision is about.
@@ -100,8 +122,9 @@ func (DenyAll) Authorize(context.Context, app.Actor, Target) (Decision, error) {
 	return deny("authorizer_deny_all"), nil
 }
 
-// RateClass separates read and write quotas. The read-only surface only ever spends read
-// quota, which is why a future write path cannot silently consume the same budget.
+// RateClass separates read and write quotas. Observation, prompt, completion and resource
+// methods spend read quota; the cooperative task cancellation methods spend write quota, so a
+// write cannot silently consume the read budget.
 type RateClass string
 
 // Declared rate classes.

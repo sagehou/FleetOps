@@ -1122,10 +1122,26 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	}
 	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "MCP tools/list"), "MCP tools/list")
 	toolItems, _ := toolsResult["tools"].([]any)
-	if len(toolItems) != 5 {
-		fail("MCP tools/list returned %d tools, want 5 (three reads plus the two task fallbacks)", len(toolItems))
+	if len(toolItems) < 5 {
+		fail("MCP tools/list returned %d tools, want at least the three reads plus the two task fallbacks", len(toolItems))
 	}
-	mcpSection.step("tools/list", "the three read-only tools and the two task fallback tools were advertised", toolsStart)
+	for _, required := range []string{
+		"fleetops_list_nodes", "fleetops_get_node_status", "fleetops_get_node_metrics",
+		"fleetops_get_task", "fleetops_cancel_task",
+	} {
+		found := false
+		for _, entry := range toolItems {
+			tool, _ := entry.(map[string]any)
+			if tool["name"] == required {
+				found = true
+				break
+			}
+		}
+		if !found {
+			fail("MCP tools/list did not advertise %s", required)
+		}
+	}
+	mcpSection.step("tools/list", "the three reads and the two task fallback tools were advertised", toolsStart)
 
 	nodeCallStart := time.Now()
 	nodeCall := ownerMCP.do(ctx, http.MethodPost, "/mcp",

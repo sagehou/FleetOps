@@ -3,6 +3,8 @@ package mcp
 import (
 	"sort"
 	"testing"
+
+	"github.com/sagehou/FleetOps/internal/domain"
 )
 
 // In-package tests.
@@ -55,11 +57,19 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 	t.Parallel()
 
 	dispatched := map[string]bool{
-		ToolListNodes:      true,
-		ToolGetNodeStatus:  true,
-		ToolGetNodeMetrics: true,
-		ToolGetTask:        true,
-		ToolCancelTask:     true,
+		ToolListNodes:         true,
+		ToolGetNodeStatus:     true,
+		ToolGetNodeMetrics:    true,
+		ToolListResources:     true,
+		ToolListRelationships: true,
+		ToolListPolicies:      true,
+		ToolGetPolicy:         true,
+		ToolListDrifts:        true,
+		ToolQueryLogs:         true,
+		ToolListTasks:         true,
+		ToolGetTask:           true,
+		ToolGetPlan:           true,
+		ToolCancelTask:        true,
 	}
 	names := make([]string, 0, len(dispatched))
 	for _, descriptor := range catalogue() {
@@ -93,7 +103,16 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 		if descriptor.Annotations.OpenWorldHint {
 			t.Errorf("%s declares openWorldHint, so it claims to reach beyond the fleet", descriptor.Name)
 		}
+		if descriptor.FleetOps.Risk == "" || descriptor.FleetOps.ImpactScope == "" {
+			t.Errorf("%s has incomplete FleetOps advisory metadata", descriptor.Name)
+		}
 		if descriptor.Name == ToolCancelTask {
+			if descriptor.FleetOps.Risk != domain.RiskLevelHigh {
+				t.Errorf("%s risk = %q, want high", descriptor.Name, descriptor.FleetOps.Risk)
+			}
+			if !descriptor.FleetOps.Destructive {
+				t.Errorf("%s does not declare the destructive FleetOps extension", descriptor.Name)
+			}
 			if descriptor.Annotations.ReadOnlyHint {
 				t.Errorf("%s declares readOnlyHint", descriptor.Name)
 			}
@@ -104,6 +123,12 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 				t.Errorf("%s does not declare idempotentHint", descriptor.Name)
 			}
 			continue
+		}
+		if descriptor.FleetOps.Risk != domain.RiskLevelLow {
+			t.Errorf("%s risk = %q, want low", descriptor.Name, descriptor.FleetOps.Risk)
+		}
+		if descriptor.FleetOps.Destructive {
+			t.Errorf("%s declares the destructive FleetOps extension", descriptor.Name)
 		}
 		if !descriptor.Annotations.ReadOnlyHint {
 			t.Errorf("%s does not declare readOnlyHint", descriptor.Name)

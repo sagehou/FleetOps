@@ -109,6 +109,22 @@ func summarize(payload any) string {
 		return fmt.Sprintf("%d metric point(s) for node %s; window %s; %s", len(value.Points), value.NodeID, window, completeness)
 	case taskView:
 		return fmt.Sprintf("task %s is %s (%s)", value.TaskID, value.Status, value.FleetOpsStatus)
+	case taskListView:
+		return fmt.Sprintf("%d task(s) returned; has_more=%t", len(value.Items), value.Page.HasMore)
+	case resourceListView:
+		return fmt.Sprintf("%d collected resource(s) returned; has_more=%t", len(value.Items), value.Page.HasMore)
+	case relationshipListView:
+		return fmt.Sprintf("%d relationship(s) returned; has_more=%t", len(value.Items), value.Page.HasMore)
+	case driftListView:
+		return fmt.Sprintf("%d drift record(s) returned; has_more=%t", len(value.Items), value.Page.HasMore)
+	case policyListView:
+		return fmt.Sprintf("%d policy revision(s) returned; has_more=%t", len(value.Items), value.Page.HasMore)
+	case policyView:
+		return fmt.Sprintf("collection policy %s revision %d (%s)", value.ID, value.Revision, value.Scope)
+	case planView:
+		return fmt.Sprintf("plan %s is %s at risk %s", value.ID, value.Status, value.Risk)
+	case logQueryView:
+		return fmt.Sprintf("%d log line(s) for node %s; truncated=%t", len(value.Lines), value.NodeID, value.Truncated)
 	default:
 		return "ok"
 	}

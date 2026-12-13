@@ -8,10 +8,15 @@ append-only observation tools are still read-only by construction.
 
 ## Scope
 
-The read-only surface is MCP 2026-07-28 only. It is stateless: no `initialize` handshake, no
-`Mcp-Session-Id`, no server-side per-caller state and no cache. Every request carries its
-protocol revision, routing method and name, and is re-authenticated, re-authorized and
-re-read.
+The surface is MCP 2026-07-28 only. It is stateless at the protocol layer: no `initialize`
+handshake, no `Mcp-Session-Id` and no per-caller conversation. Every request carries its
+protocol revision, routing method and name, and is re-authenticated and re-authorized.
+
+Issue #35 adds a bounded application-level read cache for resources. It is not protocol
+state: an entry is keyed by the canonical URI and the caller's grants fingerprint, is never
+shared across authorization contexts, and is invalidated after a write commits. Every cache
+hit still runs the catalogue authorization, and a permission or scope reduction changes the
+fingerprint so the next request misses the cache.
 
 The 2025-11-25 compatibility adapter is not implemented here and this core refuses that
 revision with `-32022`; #34 owns it and keeps it isolated from the stateless core. The
@@ -30,16 +35,20 @@ package imports neither `net/http` nor `database/sql`, and a boundary test enfor
 | `tools/list` | The caller's permission-filtered tool catalogue. |
 | `tools/call` | Dispatches one tool after authorizing it. |
 | `resources/list` | The caller's permission-filtered concrete resources. |
-| `resources/templates/list` | The node resource template. |
-| `resources/read` | Reads the node collection or one node. |
+| `resources/templates/list` | The node and node-scoped templates, plus task, policy and plan templates when their service is wired. |
+| `resources/read` | Reads one resource with the optional `_meta["fleetops/freshness"]` mode. |
+| `prompts/list` | The built-in diagnostic prompts visible to this caller. |
+| `prompts/get` | Renders one prompt with permission-filtered, escaped resource context. |
+| `completion/complete` | Bounded, scope-filtered completion for a prompt, resource or FleetOps tool reference. |
 | `subscriptions/listen` | Validates and authorizes the filter and returns a stream plan. The transport (#34) writes the SSE stream; #36 supplies task status/progress content. |
 | `tasks/get` | Returns the Tasks-extension view of one durable task. |
 | `tasks/cancel` | Requests a cooperative cancellation through the Task Engine. |
 | `tasks/update` | Authorizes a task and returns the extension's empty acknowledgement (MRTR seam). |
 
 Anything else is rejected with `-32601` before a handler runs, so an unimplemented capability
-is never answered with an empty result. That includes prompts and completion (#35) and every
-deprecated method. The Tasks methods are 2026-07-28 only and are refused by the 2025 adapter.
+is never answered with an empty result. That includes every deprecated method. The Tasks
+methods are 2026-07-28 only and are refused by the 2025 adapter; tools, resources, prompts and
+completion are translated by the isolated adapter.
 
 ### Discovery contract
 
@@ -76,7 +85,15 @@ Two shape notes, recorded so downstream Issues copy the right one:
 | `fleetops_list_nodes` | `nodes.list` | `app.NodeService.ListNodes` |
 | `fleetops_get_node_status` | `nodes.read` | `app.NodeService.GetNode` |
 | `fleetops_get_node_metrics` | `nodes.metrics.read` | `NodeMetricsReader` (see gaps) |
+| `fleetops_list_resources` | `resources.read` | `app.TelemetryService.ListResources` |
+| `fleetops_list_relationships` | `graph.read` + `resources.read` | `app.ResourceGraphService.ListRelationships` |
+| `fleetops_list_policies` | `policies.manage` | `app.PolicyService.ListCollectionPolicies` |
+| `fleetops_get_policy` | `policies.manage` | `app.PolicyService.GetCollectionPolicy` |
+| `fleetops_list_drifts` | `resources.read` | `app.DriftService.ListDrifts` |
+| `fleetops_query_logs` | `logs.read` | `app.LogService.Query` |
+| `fleetops_list_tasks` | `tasks.read` | `app.TaskService.ListTasks` |
 | `fleetops_get_task` | `tasks.read` | `app.TaskService.GetTask` (fallback when the extension is absent) |
+| `fleetops_get_plan` | `plans.read` | `app.PlanService.GetPlan` |
 | `fleetops_cancel_task` | `tasks.operate` | `app.TaskService.CancelTask` (fallback cancellation) |
 
 The observation tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
@@ -85,7 +102,8 @@ tool: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`. An
 advisory; the guarantee is the handler set and server-side authorization. The two task tools
 are advertised only when the Task Engine is wired.
 
-Arguments are validated against the declared set, and an undeclared argument is rejected
+Arguments are validated against the advertised JSON Schema and the declared set. A missing
+required member, an undeclared member, a wrong type or a value outside an enum is rejected
 rather than ignored: a caller that misspells a filter must not receive the unfiltered fleet
 believing it was narrowed.
 
@@ -98,7 +116,7 @@ covers both interfaces. An unknown or invisible tool is a protocol error (`-3260
 what the protocol reserves for it.
 
 Every result carries `resultType: "complete"`. The *cacheable* results — `server/discover`,
-`tools/list`, `resources/list`, `resources/templates/list` and `resources/read` — additionally
+`tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` and `resources/read` — additionally
 carry `ttlMs: 0` and `cacheScope: "private"`, as the pinned schema requires of a
 `CacheableResult`. Cache scope is private because every list is permission-filtered per Agent;
 a shared cache must never reuse one across authorization contexts. `ttlMs` is 0 because a
@@ -111,10 +129,22 @@ rather than checking "if present".
 
 ## Resources
 
-| URI | Content |
+| URI / template | Content |
 | --- | --- |
 | `fleetops://nodes` | One bounded page of the node collection visible to the caller. |
 | `fleetops://nodes/{nodeId}` | One node as JSON. |
+| `fleetops://nodes/{nodeId}/resources` | Collected systemd units, containers and Compose resources of one node. |
+| `fleetops://nodes/{nodeId}/relationships` | Resource Graph edges that touch the node; both endpoints are scope-filtered. |
+| `fleetops://nodes/{nodeId}/drift` | Active and cleared configuration-drift records of the node, without the raw diff payload. |
+| `fleetops://tasks/{taskId}` | One durable task and its progress. |
+| `fleetops://policies/{policyId}` | One collection-policy revision. |
+| `fleetops://plans/{planId}` | One Dry Run plan and its impact snapshot. |
+
+Only the node collection is advertised as a concrete resource; the other objects are reached
+through templates, so `resources/list` does not enumerate the fleet a second time. A template
+is advertised only when the caller holds its action and the deployment wired its service. A
+node-scoped template names the node in the path, so the read re-authorizes that node before
+the service read.
 
 Both URIs that `resources/list` advertises are readable. The collection is a real resource,
 not a label: it returns the same permission-filtered, size-bounded page the list tool returns,
@@ -136,6 +166,29 @@ Resources are read-only. There is no subscribe or watch; live updates arrive thr
 `subscriptions/listen` stream. This package validates and authorizes the filter and returns a
 stream plan; the transport writes the stream and #36 supplies task status/progress content
 (see [MCP-TASKS.md](MCP-TASKS.md)).
+
+### Resources and freshness
+
+`resources/read` accepts the optional `_meta["fleetops/freshness"]` value `cache` (default),
+`prefer_live` or `require_live`:
+
+| Mode | Fresh entry | After the window | Timeout |
+| --- | --- | --- | --- |
+| `cache` | served | live read, then stored | explicit failure |
+| `prefer_live` | bypassed | live read; a failure or timeout serves the stale entry | stale body |
+| `require_live` | bypassed | live read; joins an identical in-flight request | explicit retryable failure |
+
+The cache windows are 5 s for a node status, 10 s for the node collection and host inventory,
+and 30 s for relationship and drift queries. The live-read deadlines are 5 s, 10 s and 30 s
+respectively. Identical concurrent reads are coalesced: one upstream read serves every caller
+with the same URI and grants fingerprint, and each waiter still receives a body filtered for
+its own grants because the key includes that fingerprint. A completed entry is dropped after a
+write commits; today the only mutation is task cancellation, which invalidates the task URI.
+
+`ttlMs` stays 0 on the wire even though the server caches. A client-side cache is not
+authorization-aware, and advertising a positive TTL would let a revoked capability remain on
+screen. The server cache is private and grants-keyed, so it can be useful without weakening
+security invariant 8.
 
 ## Authorization chain
 
@@ -191,6 +244,11 @@ before the data layer is touched, so a denied call cannot confirm existence by t
 | Task subscriptions | 128 per stream | Shared with resource subscriptions, matching the lease contract. |
 | MRTR state | 10 minutes | A signed, caller/tool/argument-bound request state. |
 | Task poll interval | 5000 ms | Advertised cadence; polling is authoritative, not a deadline. |
+| Resource cache | 5 s / 10 s / 30 s | Status / assets / complex graph and drift reads. |
+| Live read timeout | 5 s / 10 s / 30 s | The same classes; a timeout is never reported as empty data. |
+| Completion candidates | 20 default, 100 maximum | Bound one model-facing response; `hasMore` reports the cap. |
+| Prompt arguments | 256 characters each | A prompt argument is a selector, not a document. |
+| Log query | 1000 lines / 256 KiB | The service bounds the excerpt and redacts credential shapes. |
 
 ## Integration points still open
 
@@ -200,7 +258,9 @@ competing contract.
 | Owner | What is missing | Current behaviour |
 | --- | --- | --- |
 | #8 | Real credential resolution beyond sessions and signed Agent requests | Sessions and signed Agent requests are resolved by #8. Issue #37 adds opaque static/OAuth bearer credentials; the MCP transport resolves them through `app.CredentialService`, and the surface constructs `mcp.PermissionAuthorizer` in `internal/controlplane/mcpapi`. |
-| #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
+| #10 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
+| #18/#10 | Agent principals cannot read collected inventory. `TelemetryService.ListResources` refuses an Agent by design. | The inventory resource and unit/container completion are available to human MCP sessions; an Agent caller gets the same non-enumerable refusal as any other unavailable resource. Relaxing this is a #10/#18 policy change, not an adapter decision. |
+| #40/#41 | An ordinary resource-update producer for the listen stream. | The freshness cache invalidates from the write path, but no subscription emits ordinary resource changes yet. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
 | #37 | Rate limiting policy | Installed: the production binary supplies the bounded global/Agent limiter; `Unlimited` remains only as a library test seam. See [MCP-CREDENTIALS.md](MCP-CREDENTIALS.md). |
 | #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |
@@ -213,19 +273,24 @@ status plus the JSON-RPC body; it never learns that HTTP exists.
 
 **#36 coverage boundary:** the resource-update producer is not wired. The listen filter accepts
 `resourcesListChanged`/`resourceSubscriptions`, but no ordinary resource events are emitted and
-there is no resource coalescing or critical-event pass-through yet. That belongs to the resource
-feed (#35/#40/#41) and the event pipeline (#15); the task source and its coalescing are covered
-by `mcptasks`.
+there is no resource coalescing or critical-event pass-through yet. #35 adds the cache and the
+post-write invalidation seam (`Server.InvalidateResource`); the producer belongs to the resource
+feed (#40/#41) and the event pipeline (#15). The task source and its coalescing are covered by
+`mcptasks`.
 
 #31 is wired: `internal/controlplane/mcpapi` constructs `mcp.PermissionAuthorizer`, so an
 MCP call must hold `mcp.read` plus the action's permission (`nodes.read`,
-`nodes.metrics.read`, `tasks.read` or `tasks.operate`) inside the resolved scope. A refusal is
-recorded through the shared denial recorder, and the application service still authorizes the
-concrete node or task.
+`nodes.metrics.read`, `tasks.read`, `tasks.operate`, `plans.read`, `resources.read`,
+`graph.read` (plus `resources.read` for an edge), `policies.manage` or `logs.read`) inside
+the resolved scope. Human-only discovery tools are hidden from an Agent catalogue because
+#10/#18/#40 refuse an Agent on those service reads. A refusal is recorded
+through the shared denial recorder, and the application service still authorizes the concrete
+node, task, plan, policy or resource.
 
 ## What this surface refuses to do
 
-- Implement a second HTTP stack, a session store or a cache.
+- Implement a second HTTP stack or a protocol session store. The only cache is the bounded,
+  grants-keyed resource cache described above.
 - Parse a token, cookie or OIDC assertion.
 - Read storage directly, or bypass application-service scope filtering.
 - Transition, approve or retire anything. The only mutation is cooperative task cancellation
@@ -243,10 +308,12 @@ runs the same packages as part of the whole module.
 | Test file | Covers |
 | --- | --- |
 | `protocol_test.go` | Statelessness, revision refusal, header/body agreement, Base64 name sentinel, malformed bodies, result envelope, resource URI parsing, catalogue/handler agreement. |
+| `surface_test.go` | Tool schema enforcement, authorization-negative audit, every resource template, cache modes and coalescing, deterministic escaped prompts, bounded scope-filtered completion, quota classes and post-write invalidation. |
+| `surface_fixtures_test.go` | Fakes for inventory, graph, drift, policy, log, plan and task reads, plus the delayed node reader used by the coalescing test. |
 | `authorization_test.go` | The role × tool × node matrix, agent ceiling, permission reduction applying on the next request, fail-closed authorizer. |
 | `boundary_test.go` | No transport or persistence import, no session identifier in executable code, documented method set. |
 | `internal/controlplane/mcphttp` | The 2026 endpoint (routing metadata, session refusal, Origin/Host, limits, error mapping) and the version switch. |
-| `internal/controlplane/mcpcompat` | The isolated 2025-11-25 handshake, session requirement/bounds, method translation and termination. |
+| `internal/controlplane/mcpcompat` | The isolated 2025-11-25 handshake, session requirement/bounds, method translation and termination. `adapter_surface_test.go` proves prompts and completion are translated while deprecated methods stay refused. |
 | `internal/controlplane/mcpapi` | Assembly, construction of `mcp.PermissionAuthorizer` with the shared denial recorder, and end-to-end refusal evidence. |
 | `policy_authorizer_test.go` | The production RBAC authorizer: `mcp.read`, the per-action permission, resolved scope and the Agent owning-user rule. |
 | `tasks_test.go`, `tasks_internal_test.go` | The Tasks extension gate, state mapping, cancellation mapping, fallback tools, rate class and progress view. |

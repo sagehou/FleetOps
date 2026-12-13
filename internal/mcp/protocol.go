@@ -59,12 +59,20 @@ const (
 // methods at any revision — so it arrives as the generated transport DTO
 // `generated.MCPMethod`. These constants are protocol identifiers, never localized text.
 const (
-	MethodDiscover           = generated.MCPMethod("server/discover")
-	MethodToolsList          = generated.MCPMethod("tools/list")
-	MethodToolsCall          = generated.MCPMethod("tools/call")
-	MethodResourcesList      = generated.MCPMethod("resources/list")
-	MethodResourcesRead      = generated.MCPMethod("resources/read")
+	MethodDiscover      = generated.MCPMethod("server/discover")
+	MethodToolsList     = generated.MCPMethod("tools/list")
+	MethodToolsCall     = generated.MCPMethod("tools/call")
+	MethodResourcesList = generated.MCPMethod("resources/list")
+	MethodResourcesRead = generated.MCPMethod("resources/read")
+	// MethodResourcesTemplates lists the URI templates this caller may use.
 	MethodResourcesTemplates = generated.MCPMethod("resources/templates/list")
+	// MethodPromptsList lists the built-in diagnostic prompts visible to this caller.
+	MethodPromptsList = generated.MCPMethod("prompts/list")
+	// MethodPromptsGet renders one prompt with permission-filtered resource context.
+	MethodPromptsGet = generated.MCPMethod("prompts/get")
+	// MethodCompletionComplete returns bounded completion candidates for a prompt or resource
+	// reference. Every candidate is re-checked on the formal call; completion never authorizes.
+	MethodCompletionComplete = generated.MCPMethod("completion/complete")
 	// MethodSubscriptionsListen opens the 2026-07-28 long-lived notification stream. The
 	// core validates and authorizes the filter; the transport writes the stream.
 	MethodSubscriptionsListen = generated.MCPMethod("subscriptions/listen")
@@ -90,6 +98,9 @@ var supportedMethods = []generated.MCPMethod{
 	MethodResourcesList,
 	MethodResourcesRead,
 	MethodResourcesTemplates,
+	MethodPromptsList,
+	MethodPromptsGet,
+	MethodCompletionComplete,
 	MethodSubscriptionsListen,
 	MethodTasksGet,
 	MethodTasksCancel,
@@ -104,6 +115,7 @@ var supportedMethods = []generated.MCPMethod{
 var namedMethods = []generated.MCPMethod{
 	MethodToolsCall,
 	MethodResourcesRead,
+	MethodPromptsGet,
 	MethodTasksGet,
 	MethodTasksCancel,
 	MethodTasksUpdate,
@@ -480,7 +492,7 @@ func invalidParams(detail string) *protocolFailure {
 // methodNotFound builds the rejection for a method this server does not implement.
 func methodNotFound(method generated.MCPMethod) *protocolFailure {
 	problem := newProblem(contract.ErrorCodeValidationFailed, 404, "")
-	problem.Detail = ptr(fmt.Sprintf("method %q is not implemented by the read-only surface", method))
+	problem.Detail = ptr(fmt.Sprintf("method %q is not implemented by the MCP surface", method))
 	problem.InvalidParams = []generated.InvalidParam{{
 		Name: "Mcp-Method",
 		Code: invalidParamUnsupportedValue,

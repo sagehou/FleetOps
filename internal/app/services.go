@@ -914,6 +914,7 @@ type Services struct {
 	Audit          AuditService
 	AuditIntegrity AuditIntegrityService
 	Evidence       EvidenceService
+	ResourceGraph  ResourceGraphService
 	MCP            McpService
 	Health         HealthService
 	Roles          RoleService

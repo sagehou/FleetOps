@@ -27,6 +27,18 @@ type Config struct {
 	// Tasks is the durable Task Engine the Tasks extension and the fallback task tools use.
 	// Nil leaves the extension unadvertised and the fallback tools hidden.
 	Tasks app.TaskService
+	// Telemetry is the collected-resource read path for the node inventory resource.
+	Telemetry app.TelemetryService
+	// ResourceGraph is the authorized Resource Graph read path.
+	ResourceGraph app.ResourceGraphService
+	// Policies is the collection-policy read path.
+	Policies app.PolicyService
+	// Drift is the configuration-drift read path.
+	Drift app.DriftService
+	// Logs is the bounded log query path.
+	Logs app.LogService
+	// Plans is the Dry Run plan read path.
+	Plans app.PlanService
 	// TaskEvents publishes post-commit task changes to the listen streams.
 	TaskEvents *tasks.Broker
 	// Sessions authenticates a browser session cookie.
@@ -74,7 +86,16 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 		info.Version = "dev"
 	}
 	core, err := mcp.NewServer(mcp.Config{
-		Services:    app.Services{Nodes: cfg.Nodes, Tasks: cfg.Tasks},
+		Services: app.Services{
+			Nodes:         cfg.Nodes,
+			Tasks:         cfg.Tasks,
+			Telemetry:     cfg.Telemetry,
+			ResourceGraph: cfg.ResourceGraph,
+			Policies:      cfg.Policies,
+			Drift:         cfg.Drift,
+			Logs:          cfg.Logs,
+			Plans:         cfg.Plans,
+		},
 		Authorizer:  &mcp.PermissionAuthorizer{Denials: cfg.Denials},
 		RateLimiter: cfg.RateLimiter,
 		Denials:     cfg.Denials,

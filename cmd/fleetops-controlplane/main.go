@@ -40,6 +40,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/controlplane/ratelimit"
+	"github.com/sagehou/FleetOps/internal/controlplane/resourcegraph"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -493,6 +494,14 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build configuration drift service: %w", err)
 	}
+	resourceGraphService, err := resourcegraph.New(resourcegraph.Config{
+		Store:  store,
+		Audit:  auditService,
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build resource graph service: %w", err)
+	}
 	logService, err := controllogs.New(controllogs.Config{
 		Store:  store,
 		Audit:  auditService,
@@ -554,6 +563,12 @@ func run(args []string, stdout io.Writer) error {
 	mcpHandler, err := mcpapi.New(mcpapi.Config{
 		Nodes:          nodeService,
 		Tasks:          taskService,
+		Telemetry:      heartbeats,
+		ResourceGraph:  resourceGraphService,
+		Policies:       policyService,
+		Drift:          driftService,
+		Logs:           logService,
+		Plans:          taskService,
 		TaskEvents:     taskEvents,
 		Sessions:       service,
 		AgentAuth:      agentService,
@@ -611,18 +626,19 @@ func run(args []string, stdout io.Writer) error {
 	}
 
 	applicationServices := app.Services{
-		Nodes:       nodeService,
-		Agents:      agentService,
-		Telemetry:   heartbeats,
-		Discovery:   discoveryService,
-		Drift:       driftService,
-		Logs:        logService,
-		Heartbeat:   heartbeats,
-		Policies:    policyService,
-		AgentConfig: policyService,
-		Tasks:       taskService,
-		Plans:       taskService,
-		Audit:       auditService,
+		Nodes:         nodeService,
+		Agents:        agentService,
+		Telemetry:     heartbeats,
+		Discovery:     discoveryService,
+		Drift:         driftService,
+		Logs:          logService,
+		Heartbeat:     heartbeats,
+		Policies:      policyService,
+		AgentConfig:   policyService,
+		Tasks:         taskService,
+		Plans:         taskService,
+		ResourceGraph: resourceGraphService,
+		Audit:         auditService,
 	}
 	if notificationService != nil {
 		applicationServices.Notify = notificationService
