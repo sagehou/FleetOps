@@ -16,6 +16,9 @@ import (
 func TestRBACCustomRolePersistence(t *testing.T) {
 	store := openStore(t)
 	ctx := context.Background()
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	now := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
 	userID := domain.UserID("11111111-1111-4111-8111-111111111111")
 	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
@@ -78,6 +81,9 @@ func TestRBACCustomRolePersistence(t *testing.T) {
 func TestRBACAgentGrantsAndOwnerRevocation(t *testing.T) {
 	store := openStore(t)
 	ctx := context.Background()
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	now := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	userID := domain.UserID("33333333-3333-4333-8333-333333333333")
 	if err := store.Users().CreateUser(ctx, persistence.UserAccount{

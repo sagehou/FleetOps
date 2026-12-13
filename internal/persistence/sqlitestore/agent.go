@@ -527,7 +527,7 @@ func (a *agentRepo) ListAgentIdentities(ctx context.Context, filter persistence.
 		query.WriteString(" AND node_id = ?")
 		args = append(args, *filter.NodeID)
 	}
-	if filter.Scoped && !filter.Unrestricted {
+	if !filter.Unrestricted && (filter.Scoped || len(filter.AllowedNodeIDs) > 0 || len(filter.AllowedGroupIDs) > 0) {
 		switch {
 		case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0:
 			query.WriteString(" AND 0 = 1")

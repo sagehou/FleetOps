@@ -494,7 +494,7 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 		pattern := "%" + escapeLike(trimmed) + "%"
 		args = append(args, pattern, pattern)
 	}
-	if filter.Scoped && !filter.Unrestricted {
+	if !filter.Unrestricted && (filter.Scoped || len(filter.AllowedNodeIDs) > 0 || len(filter.AllowedGroupIDs) > 0) {
 		switch {
 		case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0:
 			// A resolved caller with no node-visible scope gets no rows, not a 403 after a page
