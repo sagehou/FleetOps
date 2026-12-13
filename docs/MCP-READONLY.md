@@ -190,7 +190,8 @@ and 30 s for relationship and drift queries. The live-read deadlines are 5 s, 10
 respectively. Identical concurrent reads are coalesced: one upstream read serves every caller
 with the same URI and grants fingerprint, and each waiter still receives a body filtered for
 its own grants because the key includes that fingerprint. A completed entry is dropped after a
-write commits; today the only mutation is task cancellation, which invalidates the task URI.
+write commits. Task cancellation invalidates the task URI; the controlled-operation tools
+invalidate the affected plan and, on execution, the created task.
 
 `ttlMs` stays 0 on the wire even though the server caches. A client-side cache is not
 authorization-aware, and advertising a positive TTL would let a revoked capability remain on
