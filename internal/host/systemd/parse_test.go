@@ -66,33 +66,138 @@ func TestShowPropertiesContainNoSensitiveProperty(t *testing.T) {
 	}
 }
 
-// TestParseSystemdTimestampRejectsUnusableValues proves an unparseable or relative instant is
-// reported as absent instead of becoming a fabricated wall-clock value.
-func TestParseSystemdTimestampRejectsUnusableValues(t *testing.T) {
+// TestParseSystemdTimestampParsesTheRealSystemdOutput proves the parser reads the format
+// `systemctl show --timestamp=us+utc` actually prints.
+//
+// systemd's TIMESTAMP_US_UTC style renders a wall-clock instant as
+// "Sat 2021-12-11 14:25:57.177848 UTC". A parser that cannot read that form reports every trigger
+// as absent, which is exactly how the last/next trigger delivery came to be empty on a real host
+// while a fixture built from an invented integer format passed.
+func TestParseSystemdTimestampParsesTheRealSystemdOutput(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
+		name  string
 		value string
-		want  bool
+		want  time.Time
 	}{
-		{"1772366400000000", true},
-		{"2026-03-01T12:00:00Z", true},
-		{"", false},
-		{"@1772366400000000", false},
-		{"0", false},
-		{"-5", false},
-		{"n/a", false},
-		{"Thu 2026-03-01 12:00:00 UTC", false},
+		{
+			name:  "microseconds as systemd prints them",
+			value: "Sat 2021-12-11 14:25:57.177848 UTC",
+			want:  time.Date(2021, 12, 11, 14, 25, 57, 177848000, time.UTC),
+		},
+		{
+			name:  "whole seconds still parse",
+			value: "Sat 2021-12-11 14:25:57 UTC",
+			want:  time.Date(2021, 12, 11, 14, 25, 57, 0, time.UTC),
+		},
+		{
+			name:  "trailing zeros in the fraction",
+			value: "Sat 2021-12-11 14:25:57.100000 UTC",
+			want:  time.Date(2021, 12, 11, 14, 25, 57, 100000000, time.UTC),
+		},
+		{
+			// %a follows the host locale, so a translated host prints its own weekday name. The
+			// date and the zone carry the instant; requiring an English abbreviation would turn
+			// such a host into "no trigger" for a value that is perfectly good.
+			name:  "a localized weekday is ignored",
+			value: "Sa 2021-12-11 14:25:57.177848 UTC",
+			want:  time.Date(2021, 12, 11, 14, 25, 57, 177848000, time.UTC),
+		},
+		{
+			name:  "without a weekday",
+			value: "2021-12-11 14:25:57.177848 UTC",
+			want:  time.Date(2021, 12, 11, 14, 25, 57, 177848000, time.UTC),
+		},
 	}
 	for _, testCase := range cases {
-		instant, ok := parseSystemdTimestamp(testCase.value)
-		if ok != testCase.want {
-			t.Errorf("parseSystemdTimestamp(%q) ok = %v, want %v", testCase.value, ok, testCase.want)
-			continue
-		}
-		if ok && instant.Location() != time.UTC {
-			t.Errorf("parseSystemdTimestamp(%q) is not UTC", testCase.value)
-		}
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			instant, ok := parseSystemdTimestamp(testCase.value)
+			if !ok {
+				t.Fatalf("parseSystemdTimestamp(%q) reported no instant", testCase.value)
+			}
+			if !instant.Equal(testCase.want) {
+				t.Errorf("parseSystemdTimestamp(%q) = %s, want %s",
+					testCase.value, instant.Format(time.RFC3339Nano), testCase.want.Format(time.RFC3339Nano))
+			}
+			if instant.Location() != time.UTC {
+				t.Errorf("parseSystemdTimestamp(%q) is not UTC", testCase.value)
+			}
+		})
+	}
+}
+
+// TestParseSystemdTimestampRejectsRelativeAndUnusableValues proves a value that is not a
+// wall-clock instant is reported as absent instead of being converted into a fabricated one.
+func TestParseSystemdTimestampRejectsRelativeAndUnusableValues(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"systemd's absent marker", "n/a"},
+		// A monotonic instant counts from an unspecified boot, so it can never become wall time.
+		{"monotonic", "@1772366400000000"},
+		{"unix epoch rendering", "@1607637957.177848"},
+		// Without the literal zone the string may be local time; reading it as UTC would move the
+		// instant by the host's offset.
+		{"no zone", "Sat 2021-12-11 14:25:57.177848"},
+		{"a non-UTC zone", "Sat 2021-12-11 14:25:57.177848 CET"},
+		{"RFC 3339 is not what the flag prints", "2021-12-11T14:25:57Z"},
+		{"a bare integer is not a wall-clock rendering", "1772366400000000"},
+		{"an impossible date", "Sat 2021-13-45 14:25:57.177848 UTC"},
+		{"not a timestamp at all", "started"},
+		{"an extra field", "Sat 2021-12-11 14:25:57.177848 extra UTC"},
+		{"no date or time", "Sat 2021-12-11 UTC"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			instant, ok := parseSystemdTimestamp(testCase.value)
+			if ok {
+				t.Errorf("parseSystemdTimestamp(%q) = %s, want it refused", testCase.value, instant)
+			}
+		})
+	}
+}
+
+// TestParseShowOutputReadsRealTriggerInstants proves a `show` batch written the way systemctl
+// writes it produces both trigger instants.
+//
+// The fixture is the real output form, not an invented one, so this test fails if the parser or
+// the requested timestamp style loses step with each other again.
+func TestParseShowOutputReadsRealTriggerInstants(t *testing.T) {
+	t.Parallel()
+
+	output := strings.Join([]string{
+		"Id=certbot.timer",
+		"LoadState=loaded",
+		"ActiveState=active",
+		"SubState=waiting",
+		"UnitFileState=enabled",
+		"LastTriggerUSec=Fri 2021-12-10 03:00:00.500000 UTC",
+		"NextElapseUSecRealtime=Sat 2021-12-11 15:00:00.000000 UTC",
+		"",
+	}, "\n")
+
+	units, err := parseShowOutput([]byte(output))
+	if err != nil {
+		t.Fatalf("parseShowOutput: %v", err)
+	}
+	if len(units) != 1 {
+		t.Fatalf("units = %d, want 1", len(units))
+	}
+	unit := units[0]
+	wantLast := time.Date(2021, 12, 10, 3, 0, 0, 500000000, time.UTC)
+	if !unit.LastTrigger.Equal(wantLast) {
+		t.Errorf("last trigger = %s, want %s", unit.LastTrigger, wantLast)
+	}
+	wantNext := time.Date(2021, 12, 11, 15, 0, 0, 0, time.UTC)
+	if !unit.NextTrigger.Equal(wantNext) {
+		t.Errorf("next trigger = %s, want %s", unit.NextTrigger, wantNext)
 	}
 }
 

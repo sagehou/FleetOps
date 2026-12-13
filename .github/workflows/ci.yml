@@ -887,13 +887,19 @@ jobs:
             TestListUnitsRejectsOversizedOutput
             TestListUnitsStopsOnCancellation
             TestParseShowOutputReadsTheRequestedProperties
+            TestParseShowOutputReadsRealTriggerInstants
+            TestParseSystemdTimestampParsesTheRealSystemdOutput
+            TestParseSystemdTimestampRejectsRelativeAndUnusableValues
             TestShowPropertiesContainNoSensitiveProperty
             TestParseUnitListIgnoresDecoration
             TestSystemdCollectorDistinguishesTheFourStates
             TestSystemdCollectorDistinguishesAnEmptyHostFromAFailure
             TestSystemdCollectorHonoursTheRegisteredScope
             TestSystemdCollectorMapsResourcesWithStableIdentity
+            TestSystemdCollectorKeepsALongRangeSchedule
+            TestSystemdCollectorDropsAnImpossibleTriggerInstant
             TestSystemdCollectionReportsStateMetrics
+            TestSystemdTriggerInstantsReachTheReport
             TestSystemdSamplesHonourTheCategoryGate
             TestSystemdCollectionCollectsNothingSensitive
             TestSystemdInventoryReportsUnitsAsResources
@@ -915,18 +921,34 @@ jobs:
           )
           # Both logs are searched: the adapter and reporting tests write test.log, and the
           # read-back tests write readback.log because they run as their own filtered pass.
-          missing=0
+          #
+          # Only `--- PASS:` satisfies an entry. A skipped test proves nothing about the behaviour
+          # it names, so a `--- SKIP:` is a hard failure that lists the offenders: accepting it
+          # would let a required check go green while the assertion it stands for never ran.
+          failing=0
+          skipped=()
+          missing=()
           for name in "${required[@]}"; do
-            if ! grep -qh -- "--- PASS: ${name}" dist/systemd/*.log &&
-               ! grep -qh -- "--- SKIP: ${name}" dist/systemd/*.log; then
-              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
-              missing=1
+            if grep -qh -- "--- SKIP: ${name}" dist/systemd/*.log; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -qh -- "--- PASS: ${name}" dist/systemd/*.log; then
+              missing+=("${name}")
+              failing=1
             fi
           done
-          if [ "$missing" -ne 0 ]; then
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          if [ "$failing" -ne 0 ]; then
             exit 1
           fi
-          echo "all ${#required[@]} named acceptance tests ran"
+          echo "all ${#required[@]} named acceptance tests passed"
 
       - name: Upload systemd reports
         if: always()

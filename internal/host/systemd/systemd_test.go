@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/host/systemd"
@@ -82,21 +83,25 @@ func TestListUnitsReportsServiceAndTimerState(t *testing.T) {
 			"nginx.*": "nginx.service loaded active running A web server\n" +
 				"nginx-reload.timer loaded active waiting Periodic reload\n",
 		},
+		// The timestamp values are exactly what `systemctl show --timestamp=us+utc` prints for
+		// these properties: systemd formats a wall-clock usec property through strftime and
+		// appends the microseconds and the literal zone. A fixture in any other shape would let
+		// the parser drift away from the host without a test failing.
 		showOutput: strings.Join([]string{
 			"Id=nginx.service",
 			"LoadState=loaded",
 			"ActiveState=active",
 			"SubState=running",
 			"UnitFileState=enabled",
-			"ExecMainStartTimestamp=1772366400000000",
+			"ExecMainStartTimestamp=Sun 2026-03-01 11:00:00.250000 UTC",
 			"",
 			"Id=nginx-reload.timer",
 			"LoadState=loaded",
 			"ActiveState=active",
 			"SubState=waiting",
 			"UnitFileState=enabled",
-			"LastTriggerUSec=1772366000000000",
-			"NextElapseUSecRealtime=1772370000000000",
+			"LastTriggerUSec=Sun 2026-03-01 11:53:20.000000 UTC",
+			"NextElapseUSecRealtime=Sun 2026-03-01 12:30:00.000000 UTC",
 			"",
 		}, "\n"),
 	}
@@ -125,8 +130,9 @@ func TestListUnitsReportsServiceAndTimerState(t *testing.T) {
 		service.LoadState != "loaded" || service.UnitFileState != "enabled" {
 		t.Errorf("service state = %+v, want active/running/loaded/enabled", service)
 	}
-	if service.LastTrigger.IsZero() {
-		t.Error("service has no last trigger despite ExecMainStartTimestamp")
+	wantServiceStart := time.Date(2026, 3, 1, 11, 0, 0, 250000000, time.UTC)
+	if !service.LastTrigger.Equal(wantServiceStart) {
+		t.Errorf("service last trigger = %s, want %s", service.LastTrigger, wantServiceStart)
 	}
 	if !service.NextTrigger.IsZero() {
 		t.Errorf("service has a next trigger %s, but a Service has no schedule", service.NextTrigger)
@@ -139,11 +145,13 @@ func TestListUnitsReportsServiceAndTimerState(t *testing.T) {
 	if timer.Kind != "timer" {
 		t.Errorf("nginx-reload.timer kind = %q, want timer", timer.Kind)
 	}
-	if timer.LastTrigger.IsZero() || timer.NextTrigger.IsZero() {
-		t.Errorf("timer triggers = %s/%s, want both set", timer.LastTrigger, timer.NextTrigger)
+	wantLastTrigger := time.Date(2026, 3, 1, 11, 53, 20, 0, time.UTC)
+	wantNextTrigger := time.Date(2026, 3, 1, 12, 30, 0, 0, time.UTC)
+	if !timer.LastTrigger.Equal(wantLastTrigger) {
+		t.Errorf("timer last trigger = %s, want %s", timer.LastTrigger, wantLastTrigger)
 	}
-	if !timer.NextTrigger.After(timer.LastTrigger) {
-		t.Errorf("timer next %s is not after last %s", timer.NextTrigger, timer.LastTrigger)
+	if !timer.NextTrigger.Equal(wantNextTrigger) {
+		t.Errorf("timer next trigger = %s, want %s", timer.NextTrigger, wantNextTrigger)
 	}
 }
 

@@ -119,9 +119,25 @@ Per unit, the reported state only:
 
 Every sample carries exactly one label, `unit=<name>`. Trigger instants travel as ages and
 countdowns rather than timestamps: the contract has no timestamp metric unit, and an age is
-also what an operator alerts on. A reported instant beyond `now + 24h`, or before the Unix
-epoch, is dropped — a scheduler value that far out is a clock or unit-file problem, and
-publishing it would make someone chase a timer that will never fire.
+also what an operator alerts on.
+
+The adapter reads the timestamp form its own command produces. `systemctl show --timestamp=us+utc`
+renders a wall-clock property as `Day YYYY-MM-DD HH:MM:SS.ffffff UTC` (systemd's
+`TIMESTAMP_US_UTC`), for example `Sat 2021-12-11 14:25:57.177848 UTC`. The parser accepts that
+form, with or without the microseconds and with or without the leading weekday; the weekday is
+dropped rather than matched, because `%a` follows the host locale. A value that is not a
+wall-clock instant is reported as absent rather than guessed:
+
+- a monotonic rendering (`@…`) counts from an unspecified boot and can never become wall time,
+  so the monotonic properties are not requested at all;
+- a value without the literal `UTC` suffix may be local time, and reading it as UTC would move
+  the instant by the host's offset;
+- `n/a` is what systemd prints for a value the unit does not have.
+
+Only two values are dropped as impossible after parsing: a *last* activation beyond a small
+clock skew in the future, and any instant before the Unix epoch. A *next* elapse has no upper
+bound, because a weekly or monthly timer legitimately schedules days or weeks ahead and a
+symmetric bound would silently zero every one of them.
 
 Only Services and Timers are in scope. Sockets, mounts, devices, targets and every other unit
 kind are dropped rather than reported with an invented kind.

@@ -147,15 +147,48 @@ func TestSystemdCollectorHonoursTheRegisteredScope(t *testing.T) {
 	}
 }
 
-// TestSystemdCollectorDropsImplausibleTriggerInstants proves the collector refuses to publish a
-// schedule the host cannot mean, without hiding the unit itself.
-func TestSystemdCollectorDropsImplausibleTriggerInstants(t *testing.T) {
+// TestSystemdCollectorKeepsALongRangeSchedule proves a schedule legitimately further out than a
+// day survives collection.
+//
+// A weekly or monthly timer points days or weeks ahead; a symmetric future bound would silently
+// zero every one of them, which is a quieter version of the bug this Issue exists to prevent.
+func TestSystemdCollectorKeepsALongRangeSchedule(t *testing.T) {
+	t.Parallel()
+
+	scheduled := systemdNow.Add(30 * 24 * time.Hour)
+	fake := &adapters.FakeSystemd{Units: []adapters.UnitState{{
+		Name: "monthly.timer", Kind: "timer", ActiveState: "active", SubState: "waiting",
+		LastTrigger: systemdNow.Add(-24 * time.Hour),
+		NextTrigger: scheduled,
+	}}}
+	inventory, err := newSystemdCollector(t, fake).Collect(context.Background())
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(inventory.Units) != 1 {
+		t.Fatalf("units = %d, want the unit reported", len(inventory.Units))
+	}
+	unit := inventory.Units[0]
+	if !unit.NextTrigger.Equal(scheduled) {
+		t.Errorf("next trigger = %s, want the reported schedule %s",
+			unit.NextTrigger, scheduled)
+	}
+	if !unit.LastTrigger.Equal(systemdNow.Add(-24 * time.Hour)) {
+		t.Errorf("last trigger = %s, want the reported activation", unit.LastTrigger)
+	}
+}
+
+// TestSystemdCollectorDropsAnImpossibleTriggerInstant proves a value no host can mean is dropped
+// while the unit itself is still reported.
+func TestSystemdCollectorDropsAnImpossibleTriggerInstant(t *testing.T) {
 	t.Parallel()
 
 	fake := &adapters.FakeSystemd{Units: []adapters.UnitState{{
-		Name: "far-future.timer", Kind: "timer", ActiveState: "active", SubState: "waiting",
-		LastTrigger: systemdNow.Add(-30 * 24 * time.Hour),
-		NextTrigger: systemdNow.Add(10 * 365 * 24 * time.Hour),
+		Name: "broken-clock.timer", Kind: "timer", ActiveState: "active", SubState: "waiting",
+		// A last activation cannot be in the future: that is a host clock problem, not evidence.
+		LastTrigger: systemdNow.Add(48 * time.Hour),
+		// A schedule before the Unix epoch is equally impossible.
+		NextTrigger: time.Unix(0, 0).UTC().Add(-time.Hour),
 	}}}
 	inventory, err := newSystemdCollector(t, fake).Collect(context.Background())
 	if err != nil {
@@ -165,11 +198,11 @@ func TestSystemdCollectorDropsImplausibleTriggerInstants(t *testing.T) {
 		t.Fatalf("units = %d, want the unit still reported", len(inventory.Units))
 	}
 	unit := inventory.Units[0]
-	if !unit.NextTrigger.IsZero() {
-		t.Errorf("next trigger = %s, want a value beyond the bound dropped", unit.NextTrigger)
+	if !unit.LastTrigger.IsZero() {
+		t.Errorf("last trigger = %s, want a future instant dropped", unit.LastTrigger)
 	}
-	if unit.LastTrigger.IsZero() {
-		t.Error("a plausible past last-trigger instant was dropped")
+	if !unit.NextTrigger.IsZero() {
+		t.Errorf("next trigger = %s, want a pre-epoch instant dropped", unit.NextTrigger)
 	}
 }
 

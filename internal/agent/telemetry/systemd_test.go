@@ -13,6 +13,7 @@ import (
 	agenttelemetry "github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/host/systemd"
 )
 
 // systemdUnits is the fixture scope the systemd tests collect.
@@ -418,5 +419,110 @@ func TestSystemdNodesAreScopedToTheReportingNode(t *testing.T) {
 	}
 	if nodeID != generated.NodeID("94444444-4444-4444-4444-444444444444") {
 		t.Errorf("report node = %s, want the Agent's node", nodeID)
+	}
+}
+
+// systemctlRunner serves the output a real `systemctl` produces for the two calls the adapter
+// makes, so a test can drive the whole chain without a service manager on the runner.
+type systemctlRunner struct {
+	// Units is the `list-units` answer for every pattern.
+	Units string
+	// Show is the `show --timestamp=us+utc` answer.
+	Show string
+}
+
+// Run implements systemd.Runner.
+func (r systemctlRunner) Run(_ context.Context, argv []string) ([]byte, error) {
+	switch {
+	case len(argv) == 1 && argv[0] == "--version":
+		return []byte("systemd 255 (255.4-1)\n"), nil
+	case len(argv) > 0 && argv[0] == "list-units":
+		return []byte(r.Units), nil
+	case len(argv) > 0 && argv[0] == "show":
+		return []byte(r.Show), nil
+	default:
+		return nil, errors.New("unexpected argument vector")
+	}
+}
+
+// TestSystemdTriggerInstantsReachTheReport proves the last and next trigger survive the whole
+// chain: real `systemctl` text, the adapter parser, the collector and the encoded sample.
+//
+// This is the case the earlier suite was missing. Every earlier test built its unit state from a
+// fixture the adapter could only produce for a format systemctl never prints, so a parser that
+// could not read the real output still passed while every real host reported no trigger at all.
+// Driving the real adapter with real text is what makes the trigger delivery an assertion instead
+// of an assumption.
+func TestSystemdTriggerInstantsReachTheReport(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	// `instant()` is the fixture clock, so a one-hour-old activation and a half-hour-out schedule
+	// give exact, checkable ages.
+	show := []string{
+		"Id=certbot.timer",
+		"LoadState=loaded",
+		"ActiveState=active",
+		"SubState=waiting",
+		"UnitFileState=enabled",
+		"LastTriggerUSec=Fri 2026-01-02 11:00:00.500000 UTC",
+		"NextElapseUSecRealtime=Fri 2026-01-02 12:30:00.000000 UTC",
+		"",
+	}
+	runner := systemctlRunner{
+		Units: "certbot.timer loaded active waiting Run certbot twice daily\n",
+		Show:  strings.Join(show, "\n"),
+	}
+	adapter, err := systemd.New(systemd.Config{
+		Runner:     runner,
+		Patterns:   []string{"certbot.*"},
+		RuntimeDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("build systemd adapter: %v", err)
+	}
+
+	f := newAgentFixture(t, func(c *agenttelemetry.Config) {
+		built, buildErr := collector.NewSystemdCollector(collector.SystemdConfig{
+			Units: adapter,
+			Scope: adapter.Scope(),
+			Now:   c.Now,
+		})
+		if buildErr != nil {
+			t.Fatalf("build systemd collector: %v", buildErr)
+		}
+		c.Systemd = built
+	})
+	if err := f.manager.CollectSystemd(ctx); err != nil {
+		t.Fatalf("CollectSystemd: %v", err)
+	}
+	if err := f.manager.Upload(ctx); err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	batches := f.up.metricCalls()
+	if len(batches) != 1 {
+		t.Fatalf("accepted batches = %d, want 1", len(batches))
+	}
+
+	gauges := make(map[string]float64)
+	for _, sample := range batches[0].Samples {
+		if sample.Kind == generated.MetricKindGauge {
+			gauges[sample.SeriesKey] = sample.Value
+		}
+	}
+	age, ok := gauges["systemd.unit.last_trigger_age_seconds"]
+	if !ok {
+		t.Fatal("the last-trigger age never reached the report, so the parsed instant was empty")
+	}
+	if age < 3599 || age > 3601 {
+		t.Errorf("last-trigger age = %f, want about 3600 seconds from the reported instant", age)
+	}
+	remaining, ok := gauges["systemd.unit.next_trigger_in_seconds"]
+	if !ok {
+		t.Fatal("the next-trigger countdown never reached the report, so the parsed instant was empty")
+	}
+	if remaining < 1799 || remaining > 1801 {
+		t.Errorf("next-trigger countdown = %f, want about 1800 seconds from the reported instant",
+			remaining)
 	}
 }

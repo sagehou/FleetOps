@@ -3,7 +3,6 @@ package systemd
 import (
 	"bufio"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,15 +21,16 @@ var showProperties = []string{
 	"ActiveState",
 	"SubState",
 	"UnitFileState",
-	// Service activation history and the timer schedule. Names match systemd's own
+	// Wall-clock activation history and the timer schedule. Names match systemd's own
 	// properties; a missing one is simply not reported.
-	"InactiveEnterTimestampMonotonic",
+	//
+	// The monotonic variants are deliberately absent. A monotonic instant counts from an
+	// unspecified boot, so it can never become a wall-clock time, and requesting it would only
+	// invite a value that looks like a timestamp and is not one.
 	"ActiveEnterTimestamp",
-	"InactiveEnterTimestamp",
 	"ExecMainStartTimestamp",
 	"LastTriggerUSec",
 	"NextElapseUSecRealtime",
-	"NextElapseUSecMonotonic",
 }
 
 // showRecord is one unit's parsed `show` block.
@@ -77,8 +77,7 @@ func parseShowOutput(output []byte) ([]adapters.UnitState, error) {
 		}
 		unit.LastTrigger = firstTimestamp(record,
 			"LastTriggerUSec", "ExecMainStartTimestamp", "ActiveEnterTimestamp")
-		unit.NextTrigger = firstTimestamp(record,
-			"NextElapseUSecRealtime", "NextElapseUSecMonotonic")
+		unit.NextTrigger = firstTimestamp(record, "NextElapseUSecRealtime")
 		units = append(units, unit)
 	}
 	return units, nil
@@ -204,31 +203,54 @@ func firstTimestamp(record showRecord, properties ...string) time.Time {
 	return time.Time{}
 }
 
-// parseSystemdTimestamp parses the timestamp forms `show --timestamp=us+utc` emits.
+// parseSystemdTimestamp parses one wall-clock property value.
 //
-// `us+utc` makes systemd print realtime properties as microseconds since the Unix epoch and
-// monotonic ones with a leading `@`, so the primary format is numeric. The RFC 3339 form is
-// accepted as well because a unit file can carry a realtime value the host printed
-// unchanged. Anything unparseable is reported as absent, not as the zero instant.
+// systemd's `us+utc` style is TIMESTAMP_US_UTC: it formats the instant through strftime as
+// "%a %Y-%m-%d %H:%M:%S", appends the microseconds and the literal zone, so a real value is
+//
+//	Sat 2021-12-11 14:25:57.177848 UTC
+//
+// anything else is refused rather than guessed. Three refusals matter:
+//
+//   - a value without the literal UTC suffix was not printed by the call this adapter makes. A
+//     local-time string must never be read as if its wall clock were UTC, because that silently
+//     moves the instant by the host's offset.
+//   - `n/a` is what systemd prints for a value the unit does not have.
+//   - a monotonic instant is relative to an unspecified boot. It is reported as absent instead of
+//     being converted, because converting it would need the boot time and would fabricate a
+//     realtime value the host never reported.
+//
+// The weekday is dropped rather than matched: %a follows the host locale, so requiring an English
+// abbreviation would turn a translated host into "no trigger" for a value that is perfectly good.
 func parseSystemdTimestamp(value string) (time.Time, bool) {
 	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
+	if trimmed == "" || trimmed == "n/a" {
 		return time.Time{}, false
 	}
-	// A monotonic timestamp is relative to an unspecified boot instant. It is deliberately
-	// not converted to wall time: doing so would need the boot time and would fabricate a
-	// realtime value the host never reported.
+	// systemd marks a monotonic (or unix-epoch) rendering with a leading '@'.
 	if strings.HasPrefix(trimmed, "@") {
 		return time.Time{}, false
 	}
-	if micros, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
-		if micros <= 0 {
-			return time.Time{}, false
-		}
-		return time.Unix(0, micros*int64(time.Microsecond)).UTC(), true
+	const zone = " UTC"
+	if !strings.HasSuffix(trimmed, zone) {
+		return time.Time{}, false
 	}
-	if instant, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		return instant.UTC(), true
+	fields := strings.Fields(strings.TrimSuffix(trimmed, zone))
+	// "[Day] YYYY-MM-DD HH:MM:SS[.ffffff]": the optional leading field is the weekday.
+	switch len(fields) {
+	case 2:
+		trimmed = fields[0] + " " + fields[1]
+	case 3:
+		trimmed = fields[1] + " " + fields[2]
+	default:
+		return time.Time{}, false
+	}
+	// The fraction is optional, and time.Parse also accepts one for a seconds layout that does not
+	// spell it out; both layouts are tried so the behaviour does not rest on that subtlety.
+	for _, layout := range []string{"2006-01-02 15:04:05.999999", "2006-01-02 15:04:05"} {
+		if instant, err := time.ParseInLocation(layout, trimmed, time.UTC); err == nil {
+			return instant.UTC(), true
+		}
 	}
 	return time.Time{}, false
 }

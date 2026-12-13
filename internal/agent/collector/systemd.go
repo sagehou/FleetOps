@@ -79,10 +79,9 @@ func (i SystemdInventory) Empty() bool {
 
 // SystemdCollector collects the registered systemd scope.
 type SystemdCollector struct {
-	units  adapters.SystemdUnits
-	scope  adapters.UnitScope
-	now    func() time.Time
-	maxAge time.Duration
+	units adapters.SystemdUnits
+	scope adapters.UnitScope
+	now   func() time.Time
 }
 
 // SystemdConfig configures a SystemdCollector.
@@ -94,9 +93,6 @@ type SystemdConfig struct {
 	Scope adapters.UnitScope
 	// Now supplies the collection instant. A nil function uses the system clock.
 	Now func() time.Time
-	// MaxTimestampAge bounds how far in the future a reported trigger instant may be before
-	// it is treated as a host clock problem rather than as a schedule. Zero uses 24 hours.
-	MaxTimestampAge time.Duration
 }
 
 // NewSystemdCollector validates the configuration.
@@ -111,15 +107,10 @@ func NewSystemdCollector(config SystemdConfig) (*SystemdCollector, error) {
 	if now == nil {
 		now = time.Now
 	}
-	maxAge := config.MaxTimestampAge
-	if maxAge <= 0 {
-		maxAge = 24 * time.Hour
-	}
 	return &SystemdCollector{
-		units:  config.Units,
-		scope:  config.Scope,
-		now:    now,
-		maxAge: maxAge,
+		units: config.Units,
+		scope: config.Scope,
+		now:   now,
 	}, nil
 }
 
@@ -181,8 +172,8 @@ func (c *SystemdCollector) Collect(ctx context.Context) (SystemdInventory, error
 			SubState:      unit.SubState,
 			LoadState:     unit.LoadState,
 			UnitFileState: unit.UnitFileState,
-			LastTrigger:   c.plausible(unit.LastTrigger, now),
-			NextTrigger:   c.plausible(unit.NextTrigger, now),
+			LastTrigger:   pastInstant(unit.LastTrigger, now),
+			NextTrigger:   scheduledInstant(unit.NextTrigger),
 		})
 	}
 
@@ -194,23 +185,48 @@ func (c *SystemdCollector) Collect(ctx context.Context) (SystemdInventory, error
 	}, nil
 }
 
-// plausible keeps a reported instant only when the host clock is believable.
+// maxClockSkew is how far in the future a *last* activation may be reported.
 //
-// A trigger far in the future is a clock or unit-file problem, not a schedule. Reporting it
-// as fact would make an operator chase a timer that will never fire, so the instant is
-// dropped and the unit is still reported with its states. The same applies to an instant
-// that predates the Unix epoch, which no real systemd host reports.
-func (c *SystemdCollector) plausible(instant time.Time, now time.Time) time.Time {
-	if instant.IsZero() {
+// A last activation describes something that already happened, so an instant beyond a small skew
+// is a host clock problem rather than evidence. The bound is deliberately tight and applies only
+// in that direction: a schedule legitimately points days or months ahead, and a symmetric bound
+// would silently zero every weekly or monthly timer.
+const maxClockSkew = 5 * time.Minute
+
+// pastInstant keeps a reported activation instant that can describe something that already
+// happened.
+//
+// It drops an instant before the Unix epoch, which no real systemd host reports, and one beyond a
+// small clock skew in the future, which is a clock problem the operator should see rather than a
+// value to publish as fact.
+func pastInstant(instant, now time.Time) time.Time {
+	if !believable(instant) {
 		return time.Time{}
 	}
-	if instant.Before(time.Unix(0, 0).UTC()) {
-		return time.Time{}
-	}
-	if instant.After(now.Add(c.maxAge)) {
+	if instant.After(now.Add(maxClockSkew)) {
 		return time.Time{}
 	}
 	return instant.UTC()
+}
+
+// scheduledInstant keeps a reported schedule instant.
+//
+// Only an impossible value is dropped: a next elapse may be a year away, so no upper bound is
+// applied. Reaching a schedule that is already past is left to the reporter, because a countdown
+// that has run out is information, not an error to hide.
+func scheduledInstant(instant time.Time) time.Time {
+	if !believable(instant) {
+		return time.Time{}
+	}
+	return instant.UTC()
+}
+
+// believable reports whether an instant can describe a real host event at all.
+func believable(instant time.Time) bool {
+	if instant.IsZero() {
+		return false
+	}
+	return !instant.Before(time.Unix(0, 0).UTC())
 }
 
 // stateDetail renders a bounded machine reason for a non-available state.
