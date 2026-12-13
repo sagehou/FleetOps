@@ -79,7 +79,7 @@ type toolAnnotations struct {
 // they are not localized user-facing strings, because a tool description is consumed by a
 // model, not rendered from a locale catalog.
 func catalogue() []toolDescriptor {
-	return []toolDescriptor{
+	readTools := []toolDescriptor{
 		{
 			Name:   ToolListNodes,
 			Action: ActionListNodes,
@@ -227,6 +227,7 @@ func catalogue() []toolDescriptor {
 			},
 		},
 	}
+	return append(readTools, operationCatalogue()...)
 }
 
 // readOnlyAnnotations returns the annotation set shared by every read-only tool.
@@ -572,6 +573,14 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 		return s.toolGetPlan(ctx, actor, arguments)
 	case ToolCancelTask:
 		return s.toolCancelTask(ctx, actor, arguments)
+	case ToolPlanAction:
+		return s.toolPlanAction(ctx, actor, arguments)
+	case ToolRestartService:
+		return s.toolRestartService(ctx, actor, arguments)
+	case ToolRestartContainer:
+		return s.toolRestartContainer(ctx, actor, arguments)
+	case ToolExecuteApprovedAction:
+		return s.toolExecuteApprovedAction(ctx, actor, arguments)
 	default:
 		// Unreachable while the catalogue and this switch are in sync; a conformance test
 		// asserts that they are.
@@ -585,19 +594,23 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 // It mirrors the `properties` of the advertised `inputSchema`; a conformance test asserts the
 // two agree, so a schema and its handler cannot drift into accepting different arguments.
 var declaredArguments = map[string][]string{
-	ToolListNodes:         {"status", "node_group_id", "query", "limit", "cursor"},
-	ToolGetNodeStatus:     {"node_id"},
-	ToolGetNodeMetrics:    {"node_id", "from", "to", "categories", "limit"},
-	ToolListResources:     {"node_id", "kinds", "limit", "cursor"},
-	ToolListRelationships: {"types", "sources", "visibilities", "node_id", "from_resource_id", "to_resource_id", "include_removed", "limit", "cursor"},
-	ToolListPolicies:      {"scope", "scope_id", "limit", "cursor"},
-	ToolGetPolicy:         {"policy_id"},
-	ToolListDrifts:        {"node_id", "kinds", "states", "classifications", "resource_key", "limit", "cursor"},
-	ToolQueryLogs:         {"node_id", "source", "target", "source_id", "lines", "since", "until", "max_bytes"},
-	ToolListTasks:         {"status", "node_id", "from", "to", "limit", "cursor"},
-	ToolGetTask:           {"task_id"},
-	ToolGetPlan:           {"plan_id"},
-	ToolCancelTask:        {"task_id", "reason_code", "reason_note"},
+	ToolListNodes:             {"status", "node_group_id", "query", "limit", "cursor"},
+	ToolGetNodeStatus:         {"node_id"},
+	ToolGetNodeMetrics:        {"node_id", "from", "to", "categories", "limit"},
+	ToolListResources:         {"node_id", "kinds", "limit", "cursor"},
+	ToolListRelationships:     {"types", "sources", "visibilities", "node_id", "from_resource_id", "to_resource_id", "include_removed", "limit", "cursor"},
+	ToolListPolicies:          {"scope", "scope_id", "limit", "cursor"},
+	ToolGetPolicy:             {"policy_id"},
+	ToolListDrifts:            {"node_id", "kinds", "states", "classifications", "resource_key", "limit", "cursor"},
+	ToolQueryLogs:             {"node_id", "source", "target", "source_id", "lines", "since", "until", "max_bytes"},
+	ToolListTasks:             {"status", "node_id", "from", "to", "limit", "cursor"},
+	ToolGetTask:               {"task_id"},
+	ToolGetPlan:               {"plan_id"},
+	ToolCancelTask:            {"task_id", "reason_code", "reason_note"},
+	ToolPlanAction:            {"operation", "node_id", "targets", "idempotency_key"},
+	ToolRestartService:        {"node_id", "unit_name", "idempotency_key"},
+	ToolRestartContainer:      {"node_id", "container_id", "idempotency_key"},
+	ToolExecuteApprovedAction: {"plan_id", "plan_fingerprint", "idempotency_key"},
 }
 
 // rejectUnknownArguments refuses an argument the tool does not declare.

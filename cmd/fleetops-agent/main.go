@@ -87,6 +87,16 @@ func run(args []string, stdout io.Writer) error {
 			"`nginx.*,certbot.timer`; empty disables systemd inventory because an unbounded scan "+
 			"is deliberately not expressible")
 	systemdLimit := fs.Int("systemd-limit", 64, "maximum systemd units one collection may return")
+	dockerOperations := fs.Bool("docker-operations", false,
+		"enable the fixed Docker container start/stop/restart adapter (Issue #21)")
+	systemdOperations := fs.Bool("systemd-operations", false,
+		"enable the fixed systemd unit start/stop/restart adapter for the registered unit scope")
+	deniedUnits := fs.String("operation-denied-units", "",
+		"additional protected systemd unit names; the built-in safety denylist cannot be removed")
+	deniedContainers := fs.String("operation-denied-containers", "",
+		"additional protected Docker container names; the built-in safety denylist cannot be removed")
+	operationStepTimeout := fs.Duration("operation-step-timeout", 2*time.Minute,
+		"maximum duration of one lifecycle host call")
 	driftFiles := fs.String("drift-files", "",
 		"comma-separated absolute paths whose configuration the Agent may fingerprint; empty "+
 			"disables file collection")
@@ -166,23 +176,37 @@ func run(args []string, stdout io.Writer) error {
 	defer stop()
 
 	scope := adapters.UnitScope{Patterns: splitPatterns(*systemdUnits), Limit: *systemdLimit}
-	host, err := systemHost(scope, hostOptions{LogRoot: *logRoot})
+	hosting := hostOptions{
+		DockerOperations:  *dockerOperations,
+		SystemdOperations: *systemdOperations,
+		LogRoot:           *logRoot,
+	}
+	host, err := systemHost(scope, hosting)
+	if err != nil {
+		return err
+	}
+	dockerLifecycle, systemdLifecycle, err := lifecycleAdapters(scope, hosting)
 	if err != nil {
 		return err
 	}
 	runtime, err := agent.New(ctx, agent.Options{
-		DataDir:           *dataDir,
-		Logger:            logger,
-		Host:              host,
-		SystemdScope:      scope,
-		DriftFiles:        driftRegistrations,
-		DriftWindow:       *driftWindow,
-		DriftThreshold:    *driftThreshold,
-		DriftMaxDiffLines: *driftMaxLines,
-		DriftMaxDiffBytes: *driftMaxBytes,
-		ServerURL:         *server,
-		AllowInsecureHTTP: *allowInsecureHTTP,
-		TLSMode:           *tlsMode,
+		DataDir:                   *dataDir,
+		Logger:                    logger,
+		Host:                      host,
+		SystemdScope:              scope,
+		DriftFiles:                driftRegistrations,
+		DriftWindow:               *driftWindow,
+		DriftThreshold:            *driftThreshold,
+		DriftMaxDiffLines:         *driftMaxLines,
+		DriftMaxDiffBytes:         *driftMaxBytes,
+		ServerURL:                 *server,
+		AllowInsecureHTTP:         *allowInsecureHTTP,
+		TLSMode:                   *tlsMode,
+		DockerLifecycle:           dockerLifecycle,
+		SystemdLifecycle:          systemdLifecycle,
+		DeniedOperationUnits:      splitPatterns(*deniedUnits),
+		DeniedOperationContainers: splitPatterns(*deniedContainers),
+		OperationStepTimeout:      *operationStepTimeout,
 	})
 	if err != nil {
 		return err
@@ -312,8 +336,53 @@ func systemHost(scope adapters.UnitScope, options hostOptions) (adapters.Host, e
 type hostOptions struct {
 	// DockerSocketPath overrides the Engine socket path. Empty uses the standard one.
 	DockerSocketPath string
+	// DockerOperations enables the fixed container lifecycle adapter.
+	DockerOperations bool
+	// SystemdOperations enables the fixed unit lifecycle adapter.
+	SystemdOperations bool
 	// LogRoot is the root a registered file path is resolved against. Empty uses /var/log.
 	LogRoot string
+}
+
+// lifecycleAdapters builds the mutating adapters only when the operator enabled them.
+//
+// The read-only adapters are always present so an unavailable Engine or an unregistered
+// systemd scope is reported as a capability state. A mutating adapter is different: it is
+// wired only on an explicit flag, and its absence means the Agent does not advertise or claim
+// a lifecycle task at all.
+func lifecycleAdapters(scope adapters.UnitScope, options hostOptions) (adapters.ContainerLifecycle, adapters.UnitLifecycle, error) {
+	socketPath := options.DockerSocketPath
+	if socketPath == "" {
+		socketPath = docker.DefaultSocketPath
+	}
+	var container adapters.ContainerLifecycle
+	if options.DockerOperations {
+		lifecycle, err := docker.NewLifecycle(docker.Config{SocketPath: socketPath})
+		if err != nil {
+			return nil, nil, fmt.Errorf("build docker lifecycle adapter: %w", err)
+		}
+		container = lifecycle
+	}
+	var unit adapters.UnitLifecycle
+	if options.SystemdOperations {
+		if len(scope.Patterns) == 0 {
+			return nil, nil, errors.New("systemd operations require a non-empty -systemd-units registration")
+		}
+		runner, err := execrun.New(execrun.DefaultBinary)
+		if err != nil {
+			return nil, nil, fmt.Errorf("build systemd lifecycle runner: %w", err)
+		}
+		lifecycle, err := systemd.NewLifecycle(systemd.Config{
+			Runner:   runner,
+			Patterns: scope.Patterns,
+			Limit:    scope.Limit,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("build systemd lifecycle adapter: %w", err)
+		}
+		unit = lifecycle
+	}
+	return container, unit, nil
 }
 
 // runCheck opens local state, prints a health report and exits.

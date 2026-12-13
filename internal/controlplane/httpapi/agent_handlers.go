@@ -146,6 +146,59 @@ func (s *Server) handleListAgentCapabilities(w http.ResponseWriter, r *http.Requ
 		problem(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, apiCapabilityList(view))
+}
+
+// handleSetAgentCapabilities replaces the capability set after service-side authorization.
+func (s *Server) handleSetAgentCapabilities(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
+	raw, err := readBody(w, r, s.cfg.MaxBodyBytes)
+	if err != nil {
+		problem(w, r, err)
+		return
+	}
+	var request generated.AgentCapabilityGrant
+	if err := decodeBody(raw, &request); err != nil {
+		problem(w, r, err)
+		return
+	}
+	if request.Capabilities == nil {
+		// A missing field is not the same request as an explicit empty array: the latter
+		// revokes every capability, while a malformed body must not silently do so.
+		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "capabilities is required"))
+		return
+	}
+	capabilities := make([]domain.AgentCapability, 0, len(request.Capabilities))
+	for _, item := range request.Capabilities {
+		capability := domain.AgentCapability{
+			Kind:        domain.AgentCapabilityKind(item.Kind),
+			Constraints: make(map[string]string, len(item.Constraints)),
+		}
+		for key, value := range item.Constraints {
+			capability.Constraints[key] = value
+		}
+		for _, scope := range item.Scope {
+			id := ""
+			if scope.ScopeID != nil {
+				id = *scope.ScopeID
+			}
+			capability.Scope = append(capability.Scope, domain.ResourceScope{
+				Type: domain.ScopeType(scope.ScopeType),
+				ID:   id,
+			})
+		}
+		capabilities = append(capabilities, capability)
+	}
+	view, err := s.cfg.Agents.SetCapabilities(r.Context(), actx.Actor(domain.TransportREST),
+		r.PathValue("agentId"), capabilities)
+	if err != nil {
+		problem(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiCapabilityList(view))
+}
+
+// apiCapabilityList maps the service view onto the frozen response schema.
+func apiCapabilityList(view app.CapabilityView) generated.AgentCapabilityList {
 	response := generated.AgentCapabilityList{
 		AgentID:        generated.AgentIdentityID(view.AgentID),
 		Capabilities:   make([]generated.AgentCapability, 0, len(view.Capabilities)),
@@ -157,7 +210,7 @@ func (s *Server) handleListAgentCapabilities(w http.ResponseWriter, r *http.Requ
 	for _, scope := range view.EffectiveScope {
 		response.EffectiveScope = append(response.EffectiveScope, apiScope(scope))
 	}
-	writeJSON(w, http.StatusOK, response)
+	return response
 }
 
 // handleCreateEnrollment issues a one-time token.

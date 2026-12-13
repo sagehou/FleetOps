@@ -125,6 +125,10 @@ func summarize(payload any) string {
 		return fmt.Sprintf("plan %s is %s at risk %s", value.ID, value.Status, value.Risk)
 	case logQueryView:
 		return fmt.Sprintf("%d log line(s) for node %s; truncated=%t", len(value.Lines), value.NodeID, value.Truncated)
+	case operationPlanView:
+		return fmt.Sprintf("plan %s is %s (%s); approval required=%t", value.PlanID, value.Status, value.Risk, value.RequiresApproval)
+	case operationTaskView:
+		return fmt.Sprintf("task %s is %s for plan %s", value.TaskID, value.Status, optionalPlanID(value.PlanID))
 	default:
 		return "ok"
 	}
@@ -286,4 +290,12 @@ func recoveryForCode(code contract.ErrorCode) string {
 	default:
 		return "fix_request"
 	}
+}
+
+// optionalPlanID renders a plan identifier for a summary line.
+func optionalPlanID(planID *string) string {
+	if planID == nil {
+		return "(unknown)"
+	}
+	return *planID
 }

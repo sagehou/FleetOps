@@ -38,6 +38,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
+	operationService "github.com/sagehou/FleetOps/internal/controlplane/operations"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/controlplane/ratelimit"
 	"github.com/sagehou/FleetOps/internal/controlplane/resourcegraph"
@@ -486,6 +487,15 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
+	operationsService, err := operationService.New(operationService.Config{
+		Store:   store,
+		Plans:   taskService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build controlled operation service: %w", err)
+	}
 	discoveryService, err := discovery.New(discovery.Config{Store: store, Logger: logger})
 	if err != nil {
 		return fmt.Errorf("build discovery service: %w", err)
@@ -570,6 +580,7 @@ func run(args []string, stdout io.Writer) error {
 		Logs:           logService,
 		Plans:          taskService,
 		TaskEvents:     taskEvents,
+		Operations:     operationsService,
 		Sessions:       service,
 		AgentAuth:      agentService,
 		BearerAuth:     credentialService,

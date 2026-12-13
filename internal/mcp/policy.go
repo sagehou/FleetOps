@@ -86,6 +86,16 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		if target.TaskID == nil && target.NodeID == nil && actor.NodeScope().Empty() {
 			return a.refuse(ctx, actor, target, "scope_not_granted")
 		}
+	case ActionPlanOperation, ActionRestartService, ActionRestartContainer, ActionExecuteOperation:
+		if target.NodeID == nil {
+			if actor.NodeScope().Empty() {
+				return a.refuse(ctx, actor, target, "scope_not_granted")
+			}
+			return Decision{Allowed: true}, nil
+		}
+		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
+			return a.refuse(ctx, actor, target, "scope_not_granted")
+		}
 	case ActionListPolicies, ActionReadPolicy:
 		// Collection policy is instance configuration. The policy service requires the
 		// management permission and the instance-wide scope for both reads; this layer asks
@@ -106,8 +116,10 @@ func permissionForAction(action Action) (domain.Permission, bool) {
 		return domain.PermissionNodesMetricsRead, true
 	case ActionListTasks, ActionReadTask:
 		return domain.PermissionTasksRead, true
-	case ActionOperateTask:
+	case ActionOperateTask, ActionExecuteOperation:
 		return domain.PermissionTasksOperate, true
+	case ActionPlanOperation, ActionRestartService, ActionRestartContainer:
+		return domain.PermissionPlansCreate, true
 	case ActionReadPlan:
 		return domain.PermissionPlansRead, true
 	case ActionListResources:

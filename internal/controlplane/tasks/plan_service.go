@@ -66,12 +66,18 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 	if err != nil {
 		return app.IdempotentResult[domain.Plan]{}, err
 	}
-	if !actorHasScopesFor(actor, targets) {
+	if !s.actorHasScopesFor(ctx, actor, targets) {
 		return app.IdempotentResult[domain.Plan]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
+	if err := s.validateControlledPlanInputs(taskType, targets, input.Steps, input.Parameters); err != nil {
+		return app.IdempotentResult[domain.Plan]{}, err
+	}
 	steps, operations, err := buildPlanSteps(input.Steps, input.Parameters)
 	if err != nil {
+		return app.IdempotentResult[domain.Plan]{}, err
+	}
+	if err := s.validateControlledPlan(ctx, taskType, targets, steps); err != nil {
 		return app.IdempotentResult[domain.Plan]{}, err
 	}
 
@@ -169,6 +175,9 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 			"requires_approval": plan.RequiresApproval,
 			"operation_class":   string(assessment.OperationClass),
 			"risk_reasons":      riskReasonStrings(assessment.Reasons),
+			"operations":        planOperationNames(plan.Steps),
+			"step_count":        len(plan.Steps),
+			"target_count":      len(plan.Targets),
 		}
 		if approval != nil {
 			detail["approval_id"] = approval.ID
@@ -229,7 +238,7 @@ func (s *Service) GetPlan(ctx context.Context, actor app.Actor, id domain.PlanID
 	if err != nil {
 		return domain.Plan{}, mapPlanStoreError(err)
 	}
-	if !actorHasScopesFor(actor, plan.Targets) {
+	if !s.actorHasScopesFor(ctx, actor, plan.Targets) {
 		return domain.Plan{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -268,7 +277,7 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 	if err != nil {
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
-	if !actorHasScopesFor(actor, storedPlan.Targets) {
+	if !s.actorHasScopesFor(ctx, actor, storedPlan.Targets) {
 		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -431,7 +440,7 @@ func (s *Service) RevokeApproval(ctx context.Context, actor app.Actor, planID do
 	if err != nil {
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
-	if !actorHasScopesFor(actor, storedPlan.Targets) {
+	if !s.actorHasScopesFor(ctx, actor, storedPlan.Targets) {
 		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -782,6 +791,137 @@ func approvalFromStorage(stored persistence.StoredApproval) (domain.Approval, er
 	return *approval, nil
 }
 
+// validateControlledPlanInputs validates the raw parameter values before they are hashed away.
+//
+// A plan is approved by fingerprint, and the fingerprint contains only the parameter hash. If the
+// service checked the parameter *name* and not its value, a caller could approve a plan whose
+// hash names one resource while the target list names another. The value must therefore equal the
+// target at the same position, and the catalogue schema must accept it.
+func (s *Service) validateControlledPlanInputs(taskType string, targets []domain.ResourceScope, steps []app.PlanStepInput, defaults map[string]any) error {
+	controlledTask := domain.IsControlledOperation(taskType)
+	controlledStep := false
+	for _, step := range steps {
+		if domain.IsControlledOperation(step.Operation) {
+			controlledStep = true
+			break
+		}
+	}
+	if !controlledTask && !controlledStep {
+		return nil
+	}
+	if !controlledTask {
+		return validationError("task_type", "a controlled step requires a controlled plan task type")
+	}
+	if len(steps) == 0 {
+		return nil
+	}
+	nodeTargets := 0
+	resourceTargets := make([]domain.ResourceScope, 0, len(steps))
+	for _, target := range targets {
+		switch target.Type {
+		case contract.ScopeTypeNode:
+			nodeTargets++
+		case contract.ScopeTypeResource:
+			resourceTargets = append(resourceTargets, target)
+		case contract.ScopeTypeNodeGroup, contract.ScopeTypeInstance:
+			return validationError("targets", "a controlled plan must name one concrete node")
+		default:
+			return validationError("targets", "a controlled plan contains an undeclared target scope")
+		}
+	}
+	if nodeTargets != 1 || len(resourceTargets) != len(steps) {
+		return validationError("steps", "a controlled plan needs one node and one resource target per step")
+	}
+	for index, step := range steps {
+		field := fmt.Sprintf("steps[%d].parameters", index)
+		if step.Operation != taskType {
+			return validationError(field, "every controlled step must use the plan task type")
+		}
+		parameters := domain.MergeParameters(defaults, step.Parameters)
+		if err := domain.ValidateOperationParameters(taskType, parameters); err != nil {
+			return validationError(field, err.Error())
+		}
+		raw, _ := parameters[domain.OperationParameterResourceID]
+		value, ok := raw.(string)
+		if !ok {
+			return validationError(field+".resource_id", "the resource binding must be a string")
+		}
+		if value != resourceTargets[index].ID {
+			return validationError(field+".resource_id",
+				"the resource binding does not match the target at the same position")
+		}
+	}
+	return nil
+}
+
+// validateControlledPlan applies the Issue #21 catalogue to a plan that names a controlled
+// validateControlledPlan applies the Issue #21 catalogue to a plan that names a controlled
+// operation. A generic plan (package.update, a future #26 operation) is untouched.
+//
+// The shape check is storage-free; the target check resolves every resource to its node and kind
+// so a malformed REST plan is refused at creation instead of failing only when an Agent claims it.
+func (s *Service) validateControlledPlan(ctx context.Context, taskType string, targets []domain.ResourceScope, steps []domain.PlanStep) error {
+	if !domain.IsControlledOperation(taskType) {
+		// A plan that mixes a controlled step into an uncontrolled task type is caught by the
+		// shape helper even when the task type itself is not in the catalogue.
+		if err := domain.ValidateControlledPlanShape(taskType, targets, steps); err != nil {
+			return validationError("steps", err.Error())
+		}
+		return nil
+	}
+	if err := domain.ValidateControlledPlanShape(taskType, targets, steps); err != nil {
+		return validationError("steps", err.Error())
+	}
+	operation, _ := domain.ControlledOperationFor(taskType)
+	var nodeID domain.NodeID
+	resourceTargets := make([]domain.ResourceScope, 0, len(steps))
+	for _, target := range targets {
+		switch target.Type {
+		case contract.ScopeTypeNode:
+			nodeID = target.ID
+		case contract.ScopeTypeResource:
+			resourceTargets = append(resourceTargets, target)
+		default:
+			return validationError("targets", "a controlled plan contains an undeclared target scope")
+		}
+	}
+	node, err := s.store.Nodes().GetNode(ctx, nodeID)
+	if err != nil {
+		return mapPlanStoreError(err)
+	}
+	switch node.Status() {
+	case contract.NodeStatusActive, contract.NodeStatusDegraded, contract.NodeStatusUnreachable:
+	case contract.NodeStatusPending:
+		return app.NewAuthError(app.AuthCodePlanNotExecutable, "the controlled-plan node has not enrolled an Agent")
+	default:
+		return app.NewAuthError(app.AuthCodePlanNotExecutable, "the controlled-plan node is not plannable")
+	}
+	for _, target := range resourceTargets {
+		resource, err := s.store.Telemetry().GetResource(ctx, target.ID)
+		if err != nil {
+			if errors.Is(err, persistence.ErrNotFound) {
+				return app.NewAuthError(app.AuthCodeNotFound, "a controlled-plan target was not observed")
+			}
+			return mapPlanStoreError(err)
+		}
+		if resource.Kind != operation.TargetKind {
+			return validationError("targets", fmt.Sprintf("%s targets a %s resource, not a %s",
+				operation.Name, resource.Kind, operation.TargetKind))
+		}
+		if resource.NodeID == nil || *resource.NodeID != nodeID {
+			return validationError("targets", "a controlled-plan target belongs to a different node")
+		}
+		if reason := domain.ControlledTargetBlockReason(resource); reason != "" {
+			code := app.AuthCodePermissionDenied
+			if reason == "compose_service_not_managed" {
+				code = app.AuthCodePlanNotExecutable
+			}
+			return app.NewAuthError(code, "a controlled-plan target is blocked by policy: "+reason)
+		}
+	}
+	return nil
+}
+
 // validatePlanTaskType applies the contract bound and rejects an empty type.
 func validatePlanTaskType(raw string) (string, error) {
 	taskType := strings.TrimSpace(raw)
@@ -871,6 +1011,23 @@ func buildPlanSteps(inputs []app.PlanStepInput, defaults map[string]any) ([]doma
 		operations = append(operations, operation)
 	}
 	return steps, operations, nil
+}
+
+// planOperationNames returns the distinct operations of a plan in declaration order.
+//
+// The names are validated machine values, so they are safe audit detail; parameter values are not
+// part of the list.
+func planOperationNames(steps []domain.PlanStep) []string {
+	seen := make(map[string]struct{}, len(steps))
+	names := make([]string, 0, len(steps))
+	for _, step := range steps {
+		if _, duplicate := seen[step.Operation]; duplicate {
+			continue
+		}
+		seen[step.Operation] = struct{}{}
+		names = append(names, step.Operation)
+	}
+	return names
 }
 
 // riskReasonStrings renders risk reasons for audit detail.

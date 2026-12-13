@@ -1,10 +1,12 @@
-# FleetOps MCP Surface: read tools and task control
+# FleetOps MCP Surface: read tools, task control and controlled operations
 
-Implementation note for Issues #14, #34 and #36. The normative protocol behaviour is
+Implementation note for Issues #14, #34, #36 and #21. The normative protocol behaviour is
 [MCP protocol profile](MCP-2026-07-28.md); this page records what the surface builds today,
-what it deliberately does not build, and where later Issues plug in. The original read-only
-core gained the Tasks extension and a cooperative cancellation fallback in #36; the
-append-only observation tools are still read-only by construction.
+what it deliberately does not build, and where later Issues plug in. The observation tools are
+read-only by construction; #36 adds the Tasks extension and a cooperative cancellation fallback;
+#21 adds four controlled-operation tools that create a Dry Run plan or bind an already approved
+plan, never approve it. See [OPERATIONS.md](OPERATIONS.md#mcp-surface).
+
 
 ## Scope
 
@@ -18,9 +20,10 @@ shared across authorization contexts, and is invalidated after a write commits. 
 hit still runs the catalogue authorization, and a permission or scope reduction changes the
 fingerprint so the next request misses the cache.
 
-The 2025-11-25 compatibility adapter is not implemented here and this core refuses that
-revision with `-32022`; #34 owns it and keeps it isolated from the stateless core. The
-Control Plane now mounts both profiles at `/mcp`; see
+The 2025-11-25 profile is served by the isolated `internal/controlplane/mcpcompat` adapter
+behind the transport's revision switch; this core still refuses that revision with `-32022`
+on its own, so a missing adapter cannot silently degrade into stateless behaviour with the
+wrong semantics. The Control Plane mounts both profiles at `/mcp`; see
 [MCP protocol profile](MCP-2026-07-28.md#fleetops-transport-implementation-issue-34).
 
 `internal/mcp` is a library, not a server. It exports `NewServer` and `Handle`, and the
@@ -97,10 +100,14 @@ Two shape notes, recorded so downstream Issues copy the right one:
 | `fleetops_cancel_task` | `tasks.operate` | `app.TaskService.CancelTask` (fallback cancellation) |
 
 The observation tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
-`idempotentHint: true` and `openWorldHint: false`. `fleetops_cancel_task` is the one mutating
-tool: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`. Annotations are
-advisory; the guarantee is the handler set and server-side authorization. The two task tools
-are advertised only when the Task Engine is wired.
+`idempotentHint: true` and `openWorldHint: false`. `fleetops_cancel_task` is mutating:
+`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`. The controlled-operation
+planning tools are non-destructive and not idempotent without a caller key;
+`fleetops_execute_approved_action` is destructive and idempotent (one plan binds at most one task).
+Annotations are advisory; the guarantee is the handler set and server-side authorization. The task
+and operation tools are advertised only when the corresponding service is wired. The four
+operation tools are `fleetops_plan_action`, `fleetops_restart_service`,
+`fleetops_restart_container` and `fleetops_execute_approved_action`.
 
 Arguments are validated against the advertised JSON Schema and the declared set. A missing
 required member, an undeclared member, a wrong type or a value outside an enum is rejected
@@ -235,7 +242,7 @@ before the data layer is touched, so a denied call cannot confirm existence by t
 | Maximum page size | 50 | Larger requests are clamped, and the applied size is reported. |
 | Minimum page size | 1 | Zero or negative is rejected, not defaulted: it is not a page size. |
 | Maximum tool result | 96 KiB | An oversized page becomes `payload_too_large`; a truncated document is never returned, because a short list is indistinguishable from a complete one. |
-| Metric window | 24 h | A metric read is a scan; an unbounded range would turn a read-only surface into a load generator. |
+| Metric window | 24 h | A metric read is a scan; an unbounded range would turn a read surface into a load generator. |
 | Metric points | 500 | Bounds one call. |
 | Default metric window | 1 h | The omitted endpoint is derived from the one the caller gave, so `{"to": T}` serves the hour before `T`, not the hour before *now*. |
 | Timestamp format | RFC 3339 with a mandatory `Z` | A local offset is refused rather than converted: once a reader assumes UTC, an offset is a different instant than it looks. |
@@ -293,8 +300,9 @@ node, task, plan, policy or resource.
   grants-keyed resource cache described above.
 - Parse a token, cookie or OIDC assertion.
 - Read storage directly, or bypass application-service scope filtering.
-- Transition, approve or retire anything. The only mutation is cooperative task cancellation
-  through `app.TaskService`; it cannot approve, reconcile or execute a plan.
+- Write directly, transition, approve, cancel or retire anything. The operation tools create a
+  plan or submit an approved plan; approval remains a human REST action with fresh MFA. The only
+  direct mutation is cooperative task cancellation through `app.TaskService`.
 - Return a truncated page, a fabricated scope or a tool whose data source is missing but which
   reports "no data".
 - Log or return a secret, a `password`, a private key or an environment value.
