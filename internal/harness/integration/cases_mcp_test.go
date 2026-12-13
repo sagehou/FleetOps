@@ -278,7 +278,7 @@ func TestMCPProductTransport(t *testing.T) {
 		"2025 tools/list returned %d, want 200 (body: %s)", compatibilityTools.status, truncateForReport(string(compatibilityTools.payload), 300))
 	compatibilityToolsResult := mcpResultMap(c, decodeMCPEnvelope(c, compatibilityTools, "2025 tools/list"), "2025 tools/list")
 	compatibilityToolItems, _ := compatibilityToolsResult["tools"].([]any)
-	c.Require(len(compatibilityToolItems) == 3, "2025 tools/list returned %d tools, want 3", len(compatibilityToolItems))
+	c.Require(len(compatibilityToolItems) == 5, "2025 tools/list returned %d tools, want 5 (three reads plus the two task fallbacks)", len(compatibilityToolItems))
 
 	withoutSession := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 22, "tools/list", map[string]any{}),
 		map[string]string{mock.HeaderProtocolRev: mock.MCPRevision2025})
