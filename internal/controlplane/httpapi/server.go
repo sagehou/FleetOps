@@ -68,6 +68,9 @@ type Config struct {
 	Heartbeat   app.HeartbeatService
 	Policies    app.PolicyService
 	AgentConfig app.AgentConfigService
+	// Credentials owns MCP Agent credential lifecycle and OAuth client-credentials exchange
+	// (#37). Nil leaves the credential routes unmounted.
+	Credentials app.CredentialService
 	// MCP is the Streamable HTTP MCP endpoint (#34). It owns its own authentication,
 	// version negotiation and error rendering, so it is mounted as-is instead of behind
 	// the REST session middleware. Nil leaves the endpoint unmounted.
@@ -228,6 +231,14 @@ func (s *Server) routes() {
 		// browser session. It still passes the common origin check, which allows a
 		// non-browser client with no Origin header.
 		s.mux.HandleFunc("POST /api/v1/agent/enroll", s.public(s.handleSubmitEnrollment))
+	}
+	if s.cfg.Credentials != nil {
+		s.mux.HandleFunc("GET /api/v1/agents/{agentId}/credentials", s.authenticated(s.handleListAgentCredentials))
+		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/credentials", s.mutating(s.handleCreateAgentCredential))
+		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/credentials/{credentialId}/rotate", s.mutating(s.handleRotateAgentCredential))
+		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/credentials/{credentialId}/revoke", s.mutating(s.handleRevokeAgentCredential))
+		s.mux.HandleFunc("POST /api/v1/oauth/token", s.public(s.handleOAuthToken))
+		s.mux.HandleFunc("POST /api/v1/oauth/rotate", s.public(s.handleOAuthRotate))
 	}
 	if s.cfg.Tasks != nil {
 		s.mux.HandleFunc("GET /api/v1/tasks", s.authenticated(s.handleListTasks))

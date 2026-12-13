@@ -107,6 +107,10 @@ type Call struct {
 	Name string
 	// Body is the raw JSON-RPC request.
 	Body []byte
+	// SkipRateLimit is set by an adapter that already spent the request's quota before
+	// translating it onto this core. It prevents one compatibility request from consuming two
+	// buckets while keeping every other caller on the normal path.
+	SkipRateLimit bool
 }
 
 // Reply is what the transport must send back.
@@ -157,7 +161,7 @@ const (
 	codeMethodNotFound             = -32601
 	codeInvalidParams              = -32602
 	codeInternalError              = -32603
-	codeRateLimited                = -32000 // implementation-defined; #37 owns the policy
+	codeRateLimited                = -32000 // implementation-defined; #37 installs the policy
 	codeHeaderMismatch             = -32020
 	codeUnsupportedProtocolVersion = -32022
 )
