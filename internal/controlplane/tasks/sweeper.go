@@ -9,12 +9,14 @@ import (
 	"time"
 )
 
-// Sweeper runs the lease-expiry and TTL sweeps on a fixed cadence.
+// Sweeper runs the lease-expiry, TTL and plan/approval expiry sweeps on a fixed cadence.
 //
 // The sweeps are what make a lost Agent recoverable without operator intervention: an expired
 // lease returns the task to the queue, and a lapsed TTL moves it to `expired` so it stops being
-// claimable. Both are idempotent and compare-and-set based, so overlapping runs — two processes
-// after a restart, or a manual run during a scheduled one — cannot apply a transition twice.
+// claimable. The plan sweep closes an approval window that was never decided and an approved plan
+// that was never executed. All of them are idempotent and compare-and-set based, so overlapping
+// runs — two processes after a restart, or a manual run during a scheduled one — cannot apply a
+// transition twice.
 //
 // It owns one goroutine and its lifecycle: Start launches it, Stop cancels it and waits. Starting
 // twice is an error instead of silently creating a second sweep, and Stop is idempotent.
@@ -119,24 +121,26 @@ func (s *Sweeper) loop(ctx context.Context) {
 	}
 }
 
-// RunOnce performs one sweep of both expiry paths.
+// RunOnce performs one sweep of every expiry path.
 //
-// The two passes are independent: the lease sweep no longer returns early on a failure, but even a
-// whole-pass failure must not skip the TTL sweep. Stopping the second pass because the first had a
-// problem is how "one bad row" became "nothing is ever expired again" — the queue then keeps
-// offering work whose deadline has passed, and every lapsed lease stays lapsed.
+// The passes are independent: the lease sweep no longer returns early on a failure, but even a
+// whole-pass failure must not skip the TTL or plan sweep. Stopping a later pass because an earlier
+// one had a problem is how "one bad row" became "nothing is ever expired again" — the queue then
+// keeps offering work whose deadline has passed, and every lapsed lease stays lapsed.
 //
-// Both passes are always attempted; their problems are reported together at the end. It is
+// Every pass is always attempted; their problems are reported together at the end. It is
 // exported so a test (and a manual operator action) can run the same code the loop runs instead of
 // reimplementing it.
 func (s *Sweeper) RunOnce(ctx context.Context) {
 	now := s.engine.Now()
 	leases, leaseErr := s.engine.ExpireLeases(ctx, now)
 	due, ttlErr := s.engine.ExpireDueTasks(ctx, now)
-	if len(leases) > 0 || len(due) > 0 {
-		s.logger.Info("task sweep applied expiries",
+	plans, planErr := s.engine.ExpireDuePlans(ctx, now)
+	if len(leases) > 0 || len(due) > 0 || plans > 0 {
+		s.logger.Info("sweep applied expiries",
 			slog.Int("leases", len(leases)),
-			slog.Int("ttl", len(due)))
+			slog.Int("ttl", len(due)),
+			slog.Int("plans", plans))
 	}
 	if ctx.Err() != nil {
 		return
@@ -150,6 +154,11 @@ func (s *Sweeper) RunOnce(ctx context.Context) {
 		s.logger.Warn("task TTL expiry sweep reported failures",
 			slog.Int("expired", len(due)),
 			slog.String("error", ttlErr.Error()))
+	}
+	if planErr != nil {
+		s.logger.Warn("plan and approval expiry sweep reported failures",
+			slog.Int("expired", plans),
+			slog.String("error", planErr.Error()))
 	}
 }
 
