@@ -337,14 +337,14 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 	agentID := domain.AgentIdentityID("33333333-4444-4333-8333-333333333333")
 	planID := domain.PlanID("44444444-5555-4444-8444-444444444444")
 	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
-		ID: string(userID), Username: "restart-owner", DisplayName: "Restart Owner",
+		ID: userID, Username: "restart-owner", DisplayName: "Restart Owner",
 		Status: persistence.UserStatusActive, CreatedAt: instant, UpdatedAt: instant,
 	}); err != nil {
 		_ = store.Close()
 		c.Fail("create user: %v", err)
 		return
 	}
-	node, err := domain.NewNode(string(nodeID), "restart-node", instant)
+	node, err := domain.NewNode(nodeID, "restart-node", instant)
 	if err != nil {
 		_ = store.Close()
 		c.Fail("build node: %v", err)
@@ -355,7 +355,7 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		c.Fail("create node: %v", err)
 		return
 	}
-	identity, err := domain.NewAgentIdentity(string(agentID), string(nodeID), "fingerprint-restart",
+	identity, err := domain.NewAgentIdentity(agentID, nodeID, "fingerprint-restart",
 		contract.AgentKeyAlgorithmMLDsaX65, instant)
 	if err != nil {
 		_ = store.Close()
@@ -368,7 +368,7 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		return
 	}
 	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindSystemdLifecycle}}
-	if err := store.Agents().CreateAgentIdentity(ctx, *identity, string(userID)); err != nil {
+	if err := store.Agents().CreateAgentIdentity(ctx, *identity, userID); err != nil {
 		_ = store.Close()
 		c.Fail("create agent: %v", err)
 		return
@@ -380,7 +380,7 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		VALUES (?, 'systemd.restart', 'high', 'approved', 'sha256:restart',
 		        json_array(json_object('scope_type','node','scope_id',?)), ?, '{}', 1,
 		        'user', ?, ?, ?)`,
-		string(planID), string(nodeID), steps, string(userID),
+		planID, nodeID, steps, userID,
 		instant.Format("2006-01-02T15:04:05.000000000Z"),
 		instant.Add(2*time.Hour).Format("2006-01-02T15:04:05.000000000Z")); err != nil {
 		_ = store.Close()
@@ -401,17 +401,17 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 	}
 	owner := userID
 	operator := app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: string(userID)},
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: userID},
 		Role:      domain.RoleOperator,
 		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
 		Transport: domain.TransportREST,
 	}
 	agentActor := app.Actor{
-		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: string(agentID)},
+		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
 		OwningUserID:   &owner,
 		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
 		GrantsResolved: true,
-		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: string(nodeID)}},
+		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
 		Transport:      domain.TransportAgent,
 	}
 

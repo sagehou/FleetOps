@@ -545,6 +545,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          # The log directory is created here because the pipe opens the tee target before
+          # make runs; a missing directory would fail the step before any test started.
+          mkdir -p dist/tasks
           make tasks-verify 2>&1 | tee dist/tasks/verify.log
 
       - name: Task Engine coverage summary

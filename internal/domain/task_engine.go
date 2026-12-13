@@ -157,6 +157,11 @@ func (t *Task) targetsNode(ctx ClaimContext) bool {
 			// An instance-scoped target covers every node, but the Agent's own scope still has to
 			// include its node; that is checked by the service before a candidate is offered.
 			return true
+		case contract.ScopeTypeResource:
+			// A resource target names a graph entity, not a node, so it cannot authorize a claim.
+			// It is listed rather than defaulted so an added scope type fails the exhaustive
+			// check instead of silently behaving like an unrecognized one.
+			continue
 		}
 	}
 	return false

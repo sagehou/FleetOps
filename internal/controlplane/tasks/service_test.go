@@ -170,6 +170,12 @@ func operator() app.Actor {
 }
 
 // agentActor builds the authenticated Agent principal for one of the seeded identities.
+//
+// The parameter stays even though every current caller passes the first Agent: the second seeded
+// identity is what proves a claim cannot be made on another Agent's behalf, and a helper that
+// hard-coded the first id could not express that.
+//
+//nolint:unparam // the identity is the point of the helper; see above.
 func agentActor(agentID string) app.Actor {
 	owner := domain.UserID(testUserID)
 	return app.Actor{
@@ -204,7 +210,7 @@ func (h *harness) insertPlan(t *testing.T, planID string, status string, targets
 // submit creates the task for an approved plan.
 func (h *harness) submit(t *testing.T, planID string) domain.Task {
 	t.Helper()
-	result, err := h.engine.SubmitTask(context.Background(), operator(), domain.PlanID(planID), testFingerprint, "submit-"+planID)
+	result, err := h.engine.SubmitTask(context.Background(), operator(), planID, testFingerprint, "submit-"+planID)
 	if err != nil {
 		t.Fatalf("submit task: %v", err)
 	}

@@ -950,7 +950,7 @@ func (s *Service) authorizeAgentCaller(ctx context.Context, actor app.Actor, req
 }
 
 // authorization reports whether the authenticated Agent may report on a leased task.
-func (s *Service) authorizeLeaseHolder(ctx context.Context, actor app.Actor, agentID domain.AgentIdentityID) error {
+func (s *Service) authorizeLeaseHolder(actor app.Actor, agentID domain.AgentIdentityID) error {
 	if actor.Principal.Kind != contract.PrincipalKindAgent {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "only the leasing Agent may report on a task")
 	}
@@ -965,7 +965,7 @@ func (s *Service) authorizeLeaseHolder(ctx context.Context, actor app.Actor, age
 // Progress is advisory for display but it is still durable state: polling must stay authoritative
 // when a push notification is dropped, so the value lives on the task and not in a stream.
 func (s *Service) ReportTaskProgress(ctx context.Context, actor app.Actor, report app.TaskProgress) (domain.Task, error) {
-	if err := s.authorizeLeaseHolder(ctx, actor, report.AgentID); err != nil {
+	if err := s.authorizeLeaseHolder(actor, report.AgentID); err != nil {
 		return domain.Task{}, err
 	}
 	if report.TaskID == "" {
@@ -1017,7 +1017,7 @@ func (s *Service) ReportTaskProgress(ctx context.Context, actor app.Actor, repor
 // the transition is also reachable directly so an Agent that starts a long first step can say so
 // before it has any progress to report.
 func (s *Service) StartExecution(ctx context.Context, actor app.Actor, id domain.TaskID, attempt int) (domain.Task, error) {
-	if err := s.authorizeLeaseHolder(ctx, actor, ""); err != nil {
+	if err := s.authorizeLeaseHolder(actor, ""); err != nil {
 		return domain.Task{}, err
 	}
 	now := s.Now()
@@ -1087,7 +1087,7 @@ func verifyAttempt(repos persistence.Repositories, taskID domain.TaskID, attempt
 //   - a report from a superseded attempt is refused as `attempt_stale`;
 //   - anything else is applied through the state machine, never by writing the status directly.
 func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report app.TaskResultReport) (domain.Task, error) {
-	if err := s.authorizeLeaseHolder(ctx, actor, report.AgentID); err != nil {
+	if err := s.authorizeLeaseHolder(actor, report.AgentID); err != nil {
 		return domain.Task{}, err
 	}
 	if report.TaskID == "" {

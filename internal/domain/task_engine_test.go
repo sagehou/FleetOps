@@ -9,8 +9,8 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
-// timeMinute is the one-minute offset the expiry fixtures use.
-const timeMinute = time.Minute
+// expiryOffset is the one-minute offset the expiry fixtures use.
+const expiryOffset = time.Minute
 
 // taskEngineTask builds a claimable task fixture.
 func taskEngineTask(t *testing.T, status domain.TaskStatus) *domain.Task {
@@ -28,7 +28,8 @@ func taskEngineTask(t *testing.T, status domain.TaskStatus) *domain.Task {
 	}
 	step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
 	task.Steps = []domain.TaskStep{*step}
-	// Walk the declared path rather than assigning a status.
+	// Walk the declared path rather than assigning a status. Every state the fixture does not
+	// need is listed explicitly so an added state cannot silently fall through here.
 	switch status {
 	case contract.TaskStatusApproved:
 		if err := task.ApplyTrigger("approval_not_required", fixedNow); err != nil {
@@ -45,6 +46,10 @@ func taskEngineTask(t *testing.T, status domain.TaskStatus) *domain.Task {
 		if err := task.ApplyTrigger("cancelled_before_start", fixedNow); err != nil {
 			t.Fatalf("cancel: %v", err)
 		}
+	case contract.TaskStatusQueued, contract.TaskStatusAwaitingApproval, contract.TaskStatusRunning,
+		contract.TaskStatusCancelling, contract.TaskStatusUnknown, contract.TaskStatusPartiallySucceeded,
+		contract.TaskStatusSucceeded, contract.TaskStatusFailed, contract.TaskStatusExpired:
+		t.Fatalf("the claim-rule fixture does not build a %q task", status)
 	}
 	return task
 }
@@ -95,7 +100,7 @@ func TestClaimRulesRefuseEachPrecondition(t *testing.T) {
 		{
 			name: "expired",
 			mutate: func(task *domain.Task, _ *domain.ClaimContext) {
-				deadline := fixedNow.Add(-timeMinute)
+				deadline := fixedNow.Add(-expiryOffset)
 				task.ExpiresAt = &deadline
 			},
 			want: domain.ClaimRejectedExpired,
@@ -138,7 +143,6 @@ func TestClaimRulesRefuseEachPrecondition(t *testing.T) {
 		},
 	}
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			task := taskEngineTask(t, contract.TaskStatusApproved)

@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 )
@@ -177,26 +175,10 @@ func ProblemCode(body []byte) string {
 	return problem.Code
 }
 
-// decodeProblemCode reads the problem code from a bounded response body.
-//
-// It is used by a caller that wants the code before deciding whether to retry; the body is bounded
-// by the same wire limit as every other response.
-func decodeProblemCode(reader io.Reader, limit int64) string {
-	if limit <= 0 {
-		limit = DefaultMaxResponseBytes
-	}
-	raw, err := io.ReadAll(io.LimitReader(reader, limit))
-	if err != nil {
-		return ""
-	}
-	return ProblemCode(raw)
-}
-
-// taskPollTimeout is the long-poll timeout plus a margin.
-//
-// The HTTP client must outlive the server's `wait_seconds`, or a normal long poll would be
-// cancelled client-side and look like a failure every time no task is available.
-const taskPollTimeout = 90 * time.Second
+// A caller must give the claim a deadline longer than the `wait_seconds` it asks for, or a normal
+// empty long poll would be cancelled client-side and look like a delivery failure. The agent loop
+// supplies that deadline from its per-run timeout budget, so this package does not impose a
+// second, conflicting one.
 
 // TaskClient is the transport contract a task loop depends on.
 //
@@ -209,11 +191,3 @@ type TaskClient interface {
 }
 
 var _ TaskClient = (*HTTPClient)(nil)
-
-// Ensure the task client honours the long-poll timeout when a caller passes a bare context.
-func (c *HTTPClient) pollContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithTimeout(ctx, taskPollTimeout)
-}

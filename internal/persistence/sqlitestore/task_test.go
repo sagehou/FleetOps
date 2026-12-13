@@ -85,7 +85,7 @@ func stringPointer(value string) *string { return &value }
 //
 // Plan creation belongs to #25/#42, so the row is written directly through SQL. That is honest
 // about what this Issue owns: the Task Engine reads a plan and binds it, it does not decide one.
-func insertTaskPlan(t *testing.T, ctx context.Context, store *sqlitestore.Store, status string) {
+func insertTaskPlan(ctx context.Context, t *testing.T, store *sqlitestore.Store) {
 	t.Helper()
 	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targets := `[{"scope_type":"node","scope_id":"` + taskTestNodeID + `"}]`
@@ -94,8 +94,8 @@ func insertTaskPlan(t *testing.T, ctx context.Context, store *sqlitestore.Store,
 	if _, err := store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, 'systemd.restart', 'high', ?, ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
-		taskTestPlanID, status, taskTestFingerprint, targets, steps, taskTestUserID,
+		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
+		taskTestPlanID, taskTestFingerprint, targets, steps, taskTestUserID,
 		instant, expires); err != nil {
 		t.Fatalf("insert plan: %v", err)
 	}
@@ -118,7 +118,11 @@ func openConfiguredStore(ctx context.Context, config sqlitestore.Config) (*sqlit
 }
 
 // newTaskFixture builds the canonical approved task.
-func newTaskFixture(t *testing.T, id string, status domain.TaskStatus, expiresAt *domain.Timestamp) domain.Task {
+//
+// It always produces `approved`: a task in any other state has to be driven there through
+// declared triggers, and a fixture that could fabricate a state would let a test assert a
+// transition the machine does not actually allow.
+func newTaskFixture(t *testing.T, id string) domain.Task {
 	t.Helper()
 	task, err := domain.NewTask(id, "systemd.restart", contract.RiskLevelHigh,
 		domain.Principal{Kind: contract.PrincipalKindUser, ID: taskTestUserID}, taskTestNow)
@@ -129,29 +133,16 @@ func newTaskFixture(t *testing.T, id string, status domain.TaskStatus, expiresAt
 	task.PlanID = &planID
 	task.PlanFingerprint = taskTestFingerprint
 	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: taskTestNodeID}}
-	task.ExpiresAt = expiresAt
 	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
 	if err != nil {
 		t.Fatalf("build step: %v", err)
 	}
 	step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
 	task.Steps = []domain.TaskStep{*step}
-	if status != task.Status() {
-		if err := task.ApplyTrigger(triggerToReach(status), taskTestNow); err != nil {
-			t.Fatalf("drive task to %s: %v", status, err)
-		}
+	if err := task.ApplyTrigger("approval_not_required", taskTestNow); err != nil {
+		t.Fatalf("approve the fixture task: %v", err)
 	}
 	return *task
-}
-
-// triggerToReach returns the trigger sequence head that reaches one status from `queued`.
-func triggerToReach(status domain.TaskStatus) string {
-	switch status {
-	case contract.TaskStatusApproved:
-		return "approval_not_required"
-	default:
-		return ""
-	}
 }
 
 // TestTaskCreationIsPersistedBeforeAcknowledgment covers the "persist accepted work before
@@ -164,9 +155,9 @@ func TestTaskCreationIsPersistedBeforeAcknowledgment(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
+	insertTaskPlan(ctx, t, store)
 
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -196,7 +187,7 @@ func TestTaskCreationIsPersistedBeforeAcknowledgment(t *testing.T) {
 		t.Fatalf("plan binding = %v, want the created task", plan.TaskID)
 	}
 	// A second task on the same plan is refused by the schema, not by a service check.
-	duplicate := newTaskFixture(t, taskTestOtherID, contract.TaskStatusApproved, nil)
+	duplicate := newTaskFixture(t, taskTestOtherID)
 	if err := store.Tasks().CreateTask(ctx, duplicate); !errors.Is(err, persistence.ErrConflict) {
 		t.Fatalf("second task on one plan must conflict, got %v", err)
 	}
@@ -212,8 +203,8 @@ func TestTaskClaimIsCompareAndSet(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -286,8 +277,8 @@ func TestExpiredLeaseReturnsTaskToTheQueue(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -359,8 +350,8 @@ func TestLateResultFromSupersededAttemptIsRefused(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -420,8 +411,8 @@ func TestDuplicateResultIsIdempotent(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -485,8 +476,8 @@ func TestUnknownOutcomeCannotBeOverwrittenByAResult(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -541,8 +532,8 @@ func TestTaskLogsAreBounded(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -596,8 +587,8 @@ func TestTaskListScopeIsAppliedBeforePaging(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -655,8 +646,8 @@ func TestTaskCancellationLedgerIsAppendOnly(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -715,8 +706,8 @@ func TestTaskStateSurvivesReopen(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedTaskGraph(t, store)
-	insertTaskPlan(t, ctx, store, "approved")
-	task := newTaskFixture(t, taskTestTaskID, contract.TaskStatusApproved, nil)
+	insertTaskPlan(ctx, t, store)
+	task := newTaskFixture(t, taskTestTaskID)
 	if err := store.Tasks().CreateTask(ctx, task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}

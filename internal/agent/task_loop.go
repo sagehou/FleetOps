@@ -312,10 +312,8 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		}
 		return nil, fmt.Errorf("read Agent identity for task polling: %w", err)
 	}
-	capabilities := make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities))
-	for _, kind := range active.EnabledCapabilities {
-		capabilities = append(capabilities, generated.AgentCapabilityKind(kind))
-	}
+	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
+		active.EnabledCapabilities...)
 	wait := options.TaskPollWaitSeconds
 	if wait <= 0 {
 		wait = 25
@@ -345,9 +343,6 @@ func (r *Runtime) taskLoopJob() func(context.Context) error {
 		return r.taskLoop.RunOnce(ctx)
 	}
 }
-
-// LoopName reports the stable loop name, so a wiring test can assert the placeholder is gone.
-const taskLoopName = config.LoopTaskPoll
 
 // nonNilStrings renders a nil slice as an empty one, because the contract requires both fields.
 func nonNilStrings(values []string) []string {

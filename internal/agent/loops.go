@@ -117,16 +117,10 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 	return specs
 }
 
-// placeholderJob records that a loop ran but has no work in this Issue.
-//
-// It returns nil so the loop neither backs off nor reports a failure, and logs at
-// debug level so the placeholder stays visible without flooding a normal log.
-func (r *Runtime) placeholderJob(reason string) scheduler.Job {
-	return func(context.Context) error {
-		r.logger.Debug("loop has no work in this Issue", slog.String("reason", reason))
-		return nil
-	}
-}
+// There is no placeholder job left. Every declared loop now has a real job: the
+// last one, task polling, was replaced by #20. A loop that has no work is left out
+// of the spec list instead of being registered as a no-op, so the scheduler's
+// health accounting cannot report a loop as running when it does nothing.
 
 // heartbeatJob verifies the local cadence and delivers the liveness report.
 //

@@ -230,9 +230,7 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 		builder.WriteString(` AND t.created_at <= ?`)
 		args = append(args, formatTime(*filter.To))
 	}
-	if err := applyTaskScope(&builder, &args, filter); err != nil {
-		return persistence.TaskPage{}, err
-	}
+	applyTaskScope(&builder, &args, filter)
 	if cursorKey != "" {
 		builder.WriteString(` AND t.created_at ` + comparison + ` ?`)
 		args = append(args, cursorKey)
@@ -273,16 +271,15 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 //
 // An unscoped filter is the storage layer's internal "no caller scope" query; the application
 // service always sets Scoped, so a forgotten scope cannot silently widen a list.
-func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.TaskFilter) error {
-	if !filter.Scoped {
-		return nil
-	}
-	if filter.Unrestricted {
-		return nil
-	}
-	if len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0 {
+func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.TaskFilter) {
+	switch {
+	case !filter.Scoped, filter.Unrestricted:
+		// The caller's scope is instance-wide (or the caller deliberately asked for the
+		// unscoped query); nothing to narrow.
+		return
+	case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0:
 		builder.WriteString(` AND 1 = 0`)
-		return nil
+		return
 	}
 	clauses := make([]string, 0, 2)
 	if len(filter.AllowedNodeIDs) > 0 {
@@ -303,7 +300,6 @@ func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.Ta
 	}
 	builder.WriteString(` AND EXISTS (SELECT 1 FROM json_each(t.targets) AS target
 		WHERE json_extract(target.value, '$.scope_type') = 'node' AND (` + strings.Join(clauses, " OR ") + `))`)
-	return nil
 }
 
 // ClaimCandidates returns the oldest approved, unexpired tasks.
@@ -985,11 +981,11 @@ func (t *taskRepo) GetStoredPlan(ctx context.Context, id domain.PlanID) (persist
 		ExpiresAt:        expires,
 	}
 	if approvalID.Valid && approvalID.String != "" {
-		value := domain.ApprovalID(approvalID.String)
+		value := approvalID.String
 		plan.ApprovalID = &value
 	}
 	if taskID.Valid && taskID.String != "" {
-		value := domain.TaskID(taskID.String)
+		value := taskID.String
 		plan.TaskID = &value
 	}
 	return plan, nil
@@ -1068,15 +1064,15 @@ func scanTaskRow(scanner interface{ Scan(...any) error }) (domain.Task, error) {
 	}
 	task.Targets = scopes
 	if planID.Valid && planID.String != "" {
-		value := domain.PlanID(planID.String)
+		value := planID.String
 		task.PlanID = &value
 	}
 	if approvalID.Valid && approvalID.String != "" {
-		value := domain.ApprovalID(approvalID.String)
+		value := approvalID.String
 		task.ApprovalID = &value
 	}
 	if agentID.Valid && agentID.String != "" {
-		value := domain.AgentIdentityID(agentID.String)
+		value := agentID.String
 		task.ClaimedByAgentID = &value
 	}
 	task.LeaseExpiresAt = derefTime(leaseExpiresAt, &err)

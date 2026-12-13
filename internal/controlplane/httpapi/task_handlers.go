@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +38,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, actx ap
 	}
 	filter := app.TaskFilter{Statuses: statuses}
 	if raw := strings.TrimSpace(query.Get("node_id")); raw != "" {
-		value := domain.NodeID(raw)
+		value := raw
 		filter.NodeID = &value
 	}
 	filter.From = optionalTimestamp(query.Get("from"))
@@ -62,7 +61,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, actx ap
 
 // handleGetTask returns one task after per-object authorization.
 func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	task, err := s.cfg.Tasks.GetTask(r.Context(), actx.Actor(domain.TransportREST), domain.TaskID(r.PathValue("taskId")))
+	task, err := s.cfg.Tasks.GetTask(r.Context(), actx.Actor(domain.TransportREST), r.PathValue("taskId"))
 	if err != nil {
 		problem(w, r, serviceError(err))
 		return
@@ -115,7 +114,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request, actx a
 		return
 	}
 	result, err := s.cfg.Tasks.CancelTask(r.Context(), actx.Actor(domain.TransportREST),
-		domain.TaskID(r.PathValue("taskId")), app.CancellationReason{
+		r.PathValue("taskId"), app.CancellationReason{
 			Code: request.ReasonCode,
 			Note: optionalString(request.ReasonNote),
 		})
@@ -182,7 +181,7 @@ func (s *Server) handleAgentTaskProgress(w http.ResponseWriter, r *http.Request)
 		problem(w, r, err)
 		return
 	}
-	if domain.TaskID(request.TaskID) != domain.TaskID(r.PathValue("taskId")) {
+	if domain.TaskID(request.TaskID) != r.PathValue("taskId") {
 		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "the body task_id does not match the path"))
 		return
 	}
@@ -216,7 +215,7 @@ func (s *Server) handleAgentTaskResult(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, err)
 		return
 	}
-	if domain.TaskID(request.TaskID) != domain.TaskID(r.PathValue("taskId")) {
+	if domain.TaskID(request.TaskID) != r.PathValue("taskId") {
 		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "the body task_id does not match the path"))
 		return
 	}
@@ -400,13 +399,4 @@ func parseTimestamp(raw string) (domain.Timestamp, error) {
 		return domain.Timestamp{}, err
 	}
 	return parsed.UTC(), nil
-}
-
-// strconvInt parses a positive integer, returning 0 for an empty or invalid value.
-func strconvInt(raw string) int {
-	value, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || value < 0 {
-		return 0
-	}
-	return value
 }
