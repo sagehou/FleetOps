@@ -851,6 +851,7 @@ jobs:
             TestFetchConfigCapturesBaselineResetOnConditionalResponse
             TestSyncerStoresBaselineResetTokenOn304
             TestBaselineResetTokenClearsAndRelearns
+            TestBaselineResetEntryClearsAndRelearnsAcrossControlPlaneAndAgent
             TestJointWarningThresholdIsPolicyDriven
             TestBaselineExpiryIsDerivedFromPolicy
             TestPolicyRevisionUpdatesBaselinePolicy

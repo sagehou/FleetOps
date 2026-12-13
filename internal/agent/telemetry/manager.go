@@ -238,6 +238,12 @@ func (m *Manager) Adaptive() AdaptiveState {
 	return m.adaptive.state()
 }
 
+// BaselineSamples reports how many observations one series has learned. It is the observable
+// result of a reset and relearn, used by operators and the end-to-end reset test.
+func (m *Manager) BaselineSamples(seriesKey string) int {
+	return m.detector.BaselineSamples(seriesKey)
+}
+
 // ResetBaselines forgets every learned baseline. The next observations are treated as a cold
 // start, which is the local half of the administrator reset required by the policy.
 func (m *Manager) ResetBaselines() {
