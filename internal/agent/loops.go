@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/health"
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
@@ -86,6 +87,13 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			// operator expects a freshly enrolled node to appear with its platform.
 			Name:       config.LoopInventory,
 			Job:        runtime.inventoryJob(),
+			RunOnStart: true,
+		},
+		{
+			// systemd inventory is a registered-scope snapshot, not a full-host scan. It runs at
+			// start so a freshly enrolled node shows its units without waiting one cadence.
+			Name:       config.LoopSystemd,
+			Job:        runtime.systemdJob(),
 			RunOnStart: true,
 		},
 		{
@@ -200,6 +208,69 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 			return nil
 		}
 		return err
+	}
+}
+
+// systemdJob collects the registered systemd unit scope.
+//
+// A host without systemd, a restricted container and a permission refusal are reported through
+// the capability state instead of failing the loop: they are permanent host conditions, and a
+// loop that errors every cadence would report a healthy Agent as broken.
+func (r *Runtime) systemdJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("systemd inventory skipped: telemetry is disabled")
+			return nil
+		}
+		err := r.telemetryManager.CollectSystemd(ctx)
+		if errors.Is(err, telemetry.ErrSystemdUnavailable) {
+			r.logger.Debug("systemd inventory skipped: no adapter configured")
+			r.health.SetCapability(adapters.CapabilitySystemd,
+				contract.HealthStateUnavailable, "adapter_absent")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r.reportSystemdCapability()
+		return nil
+	}
+}
+
+// reportSystemdCapability publishes the last systemd observation to the health report.
+//
+// The mapping is deliberately not "ok means active": a host with no systemd is healthy, and a
+// container that cannot see the host's manager is a capability gap the operator must be able
+// to read. Only a failed query is degraded, because that is the one state that may be transient.
+func (r *Runtime) reportSystemdCapability() {
+	if r.telemetryManager == nil {
+		return
+	}
+	state, ok := r.telemetryManager.Systemd()
+	if !ok {
+		r.health.SetCapability(adapters.CapabilitySystemd,
+			contract.HealthStateDegraded, "not_collected")
+		return
+	}
+	r.health.SetCapability(adapters.CapabilitySystemd, systemdHealthState(state.State), state.Detail)
+}
+
+// systemdHealthState maps a capability state onto the health vocabulary.
+//
+// A host without systemd is healthy, and a restricted container is a capability gap rather than
+// a fault, so neither is reported as an error. Only a failed query is degraded, because that is
+// the one state that may be transient.
+func systemdHealthState(state adapters.CapabilityState) contract.HealthState {
+	switch state {
+	case adapters.CapabilityStateAvailable:
+		return contract.HealthStateOk
+	case adapters.CapabilityStateUnavailable, adapters.CapabilityStateRestricted:
+		return contract.HealthStateUnavailable
+	case adapters.CapabilityStatePermissionDenied, adapters.CapabilityStateFailed:
+		return contract.HealthStateDegraded
+	default:
+		// An unknown state is treated as degraded so a future value cannot read as healthy.
+		return contract.HealthStateDegraded
 	}
 }
 
