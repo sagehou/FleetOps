@@ -604,59 +604,6 @@ func approveNewTask(task *domain.Task, requiresApproval bool, now domain.Timesta
 	return nil
 }
 
-// DecideApproval is owned by #43. It is declared here as a refusal so an adapter that wires the
-// plan surface cannot accidentally treat a missing implementation as an approval.
-func (s *Service) DecideApproval(context.Context, app.Actor, domain.PlanID, domain.DecisionRequest) (domain.Approval, error) {
-	return domain.Approval{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
-		"approval decisions are not implemented in the Task Engine; Issue #43 owns them")
-}
-
-// CreatePlan is owned by #25/#42. It refuses explicitly instead of inventing a Dry Run.
-func (s *Service) CreatePlan(context.Context, app.Actor, app.PlanInput) (app.IdempotentResult[domain.Plan], error) {
-	return app.IdempotentResult[domain.Plan]{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
-		"Dry Run planning is not implemented in the Task Engine; Issues #25 and #42 own it")
-}
-
-// GetPlan returns the stored plan projection.
-func (s *Service) GetPlan(ctx context.Context, actor app.Actor, id domain.PlanID) (domain.Plan, error) {
-	if err := requireRead(actor); err != nil {
-		return domain.Plan{}, err
-	}
-	stored, err := s.store.Tasks().GetStoredPlan(ctx, id)
-	if err != nil {
-		return domain.Plan{}, mapStoreError(err)
-	}
-	return planFromStorage(stored)
-}
-
-// planFromStorage maps the storage projection onto the domain plan.
-func planFromStorage(stored persistence.StoredPlan) (domain.Plan, error) {
-	plan, err := domain.HydratePlan(stored.ID, stored.Status, stored.TaskType, stored.Risk, stored.Fingerprint)
-	if err != nil {
-		return domain.Plan{}, err
-	}
-	plan.Targets = stored.Targets
-	plan.RequiresApproval = stored.RequiresApproval
-	plan.DryRunOnly = stored.DryRunOnly
-	plan.CreatedBy = stored.CreatedBy
-	plan.CreatedAt = stored.CreatedAt
-	plan.ExpiresAt = stored.ExpiresAt
-	plan.ApprovalID = stored.ApprovalID
-	plan.TaskID = stored.TaskID
-	steps := make([]domain.PlanStep, 0, len(stored.Steps))
-	for _, step := range stored.Steps {
-		steps = append(steps, domain.PlanStep{
-			StepID:         step.StepID,
-			Operation:      step.Operation,
-			DependsOn:      step.DependsOn,
-			FailurePolicy:  step.FailurePolicy,
-			ParametersHash: step.ParametersHash,
-		})
-	}
-	plan.Steps = steps
-	return *plan, nil
-}
-
 // ReconcileUnknown is owned by #43. It is declared as a refusal for the same reason as
 // DecideApproval: an absent implementation must not look like a resolution.
 func (s *Service) ReconcileUnknown(context.Context, app.Actor, domain.TaskID, app.ReconciliationResolution) (domain.Task, error) {

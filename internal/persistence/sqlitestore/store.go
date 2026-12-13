@@ -150,6 +150,9 @@ func (s *Store) Audit() persistence.AuditRepository { return &auditRepo{r: &repo
 // Tasks returns the durable task state machine, its leases, attempts and cancellation ledger.
 func (s *Store) Tasks() persistence.TaskRepository { return &taskRepo{r: &repos{store: s}} }
 
+// Plans returns the Dry Run plan and approval repository.
+func (s *Store) Plans() persistence.PlanRepository { return &planRepo{r: &repos{store: s}} }
+
 // Profiles returns the profile preference repository.
 func (s *Store) Profiles() persistence.ProfileRepository { return &profileRepo{r: &repos{store: s}} }
 
@@ -490,6 +493,7 @@ func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
 }
 func (r *repos) Tasks() persistence.TaskRepository { return &taskRepo{r: r} }
+func (r *repos) Plans() persistence.PlanRepository { return &planRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {

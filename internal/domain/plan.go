@@ -8,6 +8,14 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
+// Approval decision errors. They are sentinels so an adapter maps one rule to one stable problem
+// code instead of parsing an error string.
+var (
+	ErrPlanFingerprintMismatch = errors.New("plan fingerprint does not match the approval")
+	ErrApprovalWindowClosed    = errors.New("approval window is closed")
+	ErrApprovalStepUpRequired  = errors.New("approval decision requires fresh MFA step-up")
+)
+
 // PlanStep is one immutable declarative step of a plan.
 //
 // Parameters are not stored: only their canonical hash is, so a plan can be fingerprinted
@@ -18,6 +26,9 @@ type PlanStep struct {
 	DependsOn      []string
 	FailurePolicy  TaskStepFailurePolicy
 	ParametersHash string
+	// ParameterNames are the declared names of the hashed parameters. Values are never kept;
+	// the names exist so a claim can validate the step's parameter shape against its operation.
+	ParameterNames []string
 	Reversible     bool
 }
 
@@ -33,6 +44,9 @@ func (s PlanStep) Validate() error {
 	if s.Operation == "" {
 		return fmt.Errorf("step %s has no operation", s.StepID)
 	}
+	if len(s.DependsOn) > maxStepDependencies {
+		return fmt.Errorf("step %s declares %d dependencies, limit is %d", s.StepID, len(s.DependsOn), maxStepDependencies)
+	}
 	for _, dependency := range s.DependsOn {
 		if dependency == s.StepID {
 			return fmt.Errorf("step %s depends on itself", s.StepID)
@@ -41,8 +55,27 @@ func (s PlanStep) Validate() error {
 	if !isKnownStepFailurePolicy(s.FailurePolicy) {
 		return fmt.Errorf("step %s has undeclared failure policy %q", s.StepID, s.FailurePolicy)
 	}
+	if len(s.ParameterNames) > maxStepParameterNames {
+		return fmt.Errorf("step %s declares %d parameter names, limit is %d", s.StepID, len(s.ParameterNames), maxStepParameterNames)
+	}
+	seen := make(map[string]struct{}, len(s.ParameterNames))
+	for _, name := range s.ParameterNames {
+		if !stepIDSafePattern.MatchString(name) {
+			return fmt.Errorf("step %s declares parameter name %q that is not schema-safe", s.StepID, name)
+		}
+		if _, duplicate := seen[name]; duplicate {
+			return fmt.Errorf("step %s declares duplicate parameter name %q", s.StepID, name)
+		}
+		seen[name] = struct{}{}
+	}
 	return nil
 }
+
+// maxStepParameterNames mirrors the contract's bound on a step's declared parameters.
+const maxStepParameterNames = 64
+
+// maxStepDependencies mirrors the contract's maxItems for a step's dependency array.
+const maxStepDependencies = 64
 
 func isKnownStepFailurePolicy(policy TaskStepFailurePolicy) bool {
 	for _, candidate := range contract.TaskStepFailurePolicyValues {
@@ -400,13 +433,13 @@ func (a *Approval) Decide(request DecisionRequest, plan *Plan, decider Principal
 		return transitionError("ApprovalLifecycle", a.status, "decide")
 	}
 	if request.ExpectedFingerprint != "" && request.ExpectedFingerprint != plan.Fingerprint {
-		return fmt.Errorf("plan fingerprint mismatch: expected %q, plan holds %q", request.ExpectedFingerprint, plan.Fingerprint)
+		return fmt.Errorf("%w: expected %q, plan holds %q", ErrPlanFingerprintMismatch, request.ExpectedFingerprint, plan.Fingerprint)
 	}
 	if !request.At.Before(a.ExpiresAt) {
-		return fmt.Errorf("approval window closed at %s", a.ExpiresAt.Format("2006-01-02T15:04:05Z"))
+		return fmt.Errorf("%w: closed at %s", ErrApprovalWindowClosed, a.ExpiresAt.Format("2006-01-02T15:04:05Z"))
 	}
 	if request.StepUpMethod == "" || !isKnownStepUpMethod(request.StepUpMethod) {
-		return errors.New("approval decision requires fresh MFA step-up")
+		return ErrApprovalStepUpRequired
 	}
 	if !decider.IsHuman() {
 		return errors.New("only a human principal may approve or reject a plan")
