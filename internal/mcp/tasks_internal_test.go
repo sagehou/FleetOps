@@ -242,7 +242,9 @@ func TestMRTRStateIsSignedAndBound(t *testing.T) {
 	if err := server.verifyMRTRState(actor, ToolGetNodeStatus, map[string]any{"node_id": "n1"}, state); err == nil {
 		t.Fatal("state was accepted for different arguments")
 	}
-	tampered := state[:len(state)-1] + "A"
+	// Appending to the signature changes the decoded MAC bytes; changing only the final
+	// base64 character can leave the decoded bytes identical because of padding bits.
+	tampered := state + "A"
 	if err := server.verifyMRTRState(actor, ToolGetNodeStatus, arguments, tampered); err == nil {
 		t.Fatal("tampered state was accepted")
 	}
