@@ -74,6 +74,7 @@ type Poller struct {
 	client   Client
 	source   adapters.LogSource
 	maxLines func() int
+	enabled  func() bool
 	logger   *slog.Logger
 	interval time.Duration
 	sem      chan struct{}
