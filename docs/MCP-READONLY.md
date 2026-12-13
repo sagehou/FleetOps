@@ -1,12 +1,19 @@
-# FleetOps Read-Only MCP Surface
+# FleetOps MCP Surface (read tools and controlled-operation tools)
+
+> The surface was read-only in Issue #14. Issue #21 adds four controlled-operation tools that
+> create Dry Run plans or bind an already approved plan; none of them can approve and none accepts
+> a command. See [OPERATIONS.md](OPERATIONS.md#mcp-surface). The read-only guarantees below still
+> apply to the read tools.
 
 Implementation note for Issue #14. The normative protocol behaviour is
-[MCP protocol profile](MCP-2026-07-28.md); this page records what the read-only surface
-builds today, what it deliberately does not build, and where later Issues plug in.
+[MCP protocol profile](MCP-2026-07-28.md); this page records what the MCP surface builds
+today, what it deliberately does not build, and where later Issues plug in. The controlled-operation
+tools added by #21 are documented in [OPERATIONS.md](OPERATIONS.md#mcp-surface); the read-tool
+guarantees on this page are unchanged.
 
 ## Scope
 
-The read-only surface is MCP 2026-07-28 only. It is stateless: no `initialize` handshake, no
+The core surface is MCP 2026-07-28 only. It is stateless: no `initialize` handshake, no
 `Mcp-Session-Id`, no server-side per-caller state and no cache. Every request carries its
 protocol revision, routing method and name, and is re-authenticated, re-authorized and
 re-read.
@@ -73,8 +80,10 @@ Two shape notes, recorded so downstream Issues copy the right one:
 | `fleetops_get_node_metrics` | `nodes.metrics.read` | `NodeMetricsReader` (see gaps) |
 
 All three are annotated `readOnlyHint: true`, `destructiveHint: false`,
-`idempotentHint: true` and `openWorldHint: false`. Annotations are advisory; the guarantee is
-that no mutating handler exists in the package and the catalogue is not extensible at runtime.
+`idempotentHint: true` and `openWorldHint: false`. Annotations are advisory. The read handlers have
+no mutating path; the catalogue is not extensible at runtime. Issue #21 adds four write-side tools
+that call `app.OperationService`: they create a Dry Run plan or bind an already approved plan, and
+none of them can approve. See [OPERATIONS.md](OPERATIONS.md#mcp-surface).
 
 Arguments are validated against the declared set, and an undeclared argument is rejected
 rather than ignored: a caller that misspells a filter must not receive the unfiltered fleet
@@ -172,7 +181,7 @@ before the data layer is touched, so a denied call cannot confirm existence by t
 | Maximum page size | 50 | Larger requests are clamped, and the applied size is reported. |
 | Minimum page size | 1 | Zero or negative is rejected, not defaulted: it is not a page size. |
 | Maximum tool result | 96 KiB | An oversized page becomes `payload_too_large`; a truncated document is never returned, because a short list is indistinguishable from a complete one. |
-| Metric window | 24 h | A metric read is a scan; an unbounded range would turn a read-only surface into a load generator. |
+| Metric window | 24 h | A metric read is a scan; an unbounded range would turn a read surface into a load generator. |
 | Metric points | 500 | Bounds one call. |
 | Default metric window | 1 h | The omitted endpoint is derived from the one the caller gave, so `{"to": T}` serves the hour before `T`, not the hour before *now*. |
 | Timestamp format | RFC 3339 with a mandatory `Z` | A local offset is refused rather than converted: once a reader assumes UTC, an offset is a different instant than it looks. |
@@ -207,7 +216,8 @@ denial recorder, and the application service still authorizes the concrete node.
 - Implement a second HTTP stack, a session store or a cache.
 - Parse a token, cookie or OIDC assertion.
 - Read storage directly, or bypass application-service scope filtering.
-- Write, transition, approve, cancel or retire anything.
+- Write directly, transition, approve, cancel or retire anything. The operation tools create a
+  plan or submit an approved plan; approval remains a human REST action with fresh MFA.
 - Return a truncated page, a fabricated scope or a tool whose data source is missing but which
   reports "no data".
 - Log or return a secret, a `password`, a private key or an environment value.

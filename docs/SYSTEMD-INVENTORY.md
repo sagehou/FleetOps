@@ -31,9 +31,14 @@ Deliberately **not** delivered:
 |---|---|
 | REST route and node-detail UI for resources | #3/#40/#41 (the frozen contract publishes no resource read route; the service method exists so the route is a thin adapter when it lands) |
 | Resource Graph storage, relationships and provenance reconciliation | #40/#41 (`ListResources` reads the current snapshot and exposes no relationships) |
-| Starting, stopping, enabling or otherwise changing a unit | #54 (`systemd_lifecycle`); this adapter has no mutating method by construction |
+| Enabling, disabling, drop-ins and protected unit administration | #54 |
 | Per-collector cadence in the contract | #3 (see [COLLECTION-POLICY.md](COLLECTION-POLICY.md); the cadence is a local default and the policy control is the category gate) |
 | Unit dependency edges (`requires`, `wants`, `after`) | #40 (edges are graph data, not inventory) |
+
+Issue #21 adds a separate `internal/host/systemd.Lifecycle` type for a narrow
+start/stop/restart of one registered unit through the plan/approval/task pipeline. The read-only
+`Adapter` on this page remains unchanged and still has no mutating method; see
+[OPERATIONS.md](OPERATIONS.md).
 
 ## The four availability states
 

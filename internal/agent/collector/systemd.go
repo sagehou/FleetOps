@@ -12,7 +12,6 @@ package collector
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
 // SystemdUnit is one collected unit, typed and bounded.
@@ -303,22 +303,5 @@ func (i SystemdInventory) Resources(nodeID domain.NodeID, batchObservedAt time.T
 // the identity is stable, without waiting for that Issue's graph storage to land: the value
 // is derived deterministically here, so the graph can adopt it unchanged.
 func UnitResourceID(nodeID domain.NodeID, unitName string) domain.ResourceID {
-	return stableUUID("fleetops:systemd-unit:" + nodeID + ":" + unitName)
-}
-
-// stableUUID derives a name-based UUID from a stable input.
-//
-// A random UUID would be wrong here: a unit rediscovered after a restart must map onto the
-// same resource, or every collection cycle would create a duplicate identity for a unit
-// that never changed. SHA-256 truncated to 16 bytes gives that stability, and the version
-// and variant bits are set so the value is a well-formed UUID the contract accepts.
-func stableUUID(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	var raw [16]byte
-	copy(raw[:], sum[:16])
-	// Version 5 (name-based, SHA-1 namespace in the RFC; the version marks the derivation
-	// scheme, not the hash) and the RFC 4122 variant bits.
-	raw[6] = (raw[6] & 0x0f) | 0x50
-	raw[8] = (raw[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16])
+	return resourceid.Unit(nodeID, unitName)
 }

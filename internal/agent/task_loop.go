@@ -510,13 +510,34 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 	}
 	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
 		active.EnabledCapabilities...)
+	executor := options.TaskExecutor
+	if executor == nil && (options.DockerLifecycle != nil || options.SystemdLifecycle != nil) {
+		built, buildErr := NewOperationExecutor(OperationExecutorOptions{
+			NodeID:           identity.NodeID,
+			Docker:           options.Host.Docker,
+			DockerLifecycle:  options.DockerLifecycle,
+			Systemd:          options.Host.Systemd,
+			SystemdLifecycle: options.SystemdLifecycle,
+			SystemdScope:     options.SystemdScope,
+			DeniedContainers: options.DeniedOperationContainers,
+			DeniedUnits:      options.DeniedOperationUnits,
+			StepTimeout:      options.OperationStepTimeout,
+			Now:              options.Now,
+			Logger:           options.Logger,
+		})
+		if buildErr != nil {
+			return nil, fmt.Errorf("build operation executor: %w", buildErr)
+		}
+		executor = built
+	}
+	capabilities = locallyAvailableCapabilities(capabilities, options)
 	wait := options.TaskPollWaitSeconds
 	if wait <= 0 {
 		wait = 25
 	}
 	loop, err := NewTaskLoop(TaskLoopOptions{
 		Client:          options.TaskClient,
-		Executor:        options.TaskExecutor,
+		Executor:        executor,
 		AgentID:         identity.AgentIdentityID,
 		Capabilities:    capabilities,
 		PollWaitSeconds: wait,
@@ -529,6 +550,28 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		return nil, fmt.Errorf("build task loop: %w", err)
 	}
 	return loop, nil
+}
+
+// locallyAvailableCapabilities removes operation capabilities this Agent cannot execute.
+//
+// The Control Plane's enabled set describes what the owner granted, not what this process
+// configured. Advertising a capability without its adapter would make the Agent claim work it can
+// only fail, so the claim list is narrowed to the locally wired adapters while every other
+// capability is untouched.
+func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, options Options) []generated.AgentCapabilityKind {
+	docker := options.DockerLifecycle != nil && options.Host.Docker != nil
+	systemd := options.SystemdLifecycle != nil && options.Host.Systemd != nil
+	filtered := make([]generated.AgentCapabilityKind, 0, len(capabilities))
+	for _, capability := range capabilities {
+		if capability == generated.AgentCapabilityKindDockerLifecycle && !docker {
+			continue
+		}
+		if capability == generated.AgentCapabilityKindSystemdLifecycle && !systemd {
+			continue
+		}
+		filtered = append(filtered, capability)
+	}
+	return filtered
 }
 
 // taskLoopJob adapts the loop to a scheduler job.

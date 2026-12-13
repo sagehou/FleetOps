@@ -64,8 +64,11 @@ The Agent talks to the Engine over a unix socket with an HTTP client that:
 
 There is no method that starts, stops, restarts, removes, rebuilds or updates a container. The
 `adapters.DockerRuntime` interface has no such method, and reflection tests in
-`internal/agent/adapters` fail if one is added. Container lifecycle belongs to the plan/approval
-pipeline (#21), not to a collector.
+`internal/agent/adapters` fail if one is added. Container lifecycle is a separate
+`adapters.ContainerLifecycle` type implemented by `internal/agent/docker.Lifecycle` and wired only
+by the controlled-operation executor (#21). That separation is deliberate: a discovery collector
+cannot reach a mutation, and any future read method does not widen the mutation surface. See
+[OPERATIONS.md](OPERATIONS.md).
 
 ### Granting access
 

@@ -64,6 +64,16 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
 			return a.refuse(ctx, actor, target, "scope_not_granted")
 		}
+	case ActionPlanOperation, ActionRestartService, ActionRestartContainer, ActionExecuteOperation:
+		if target.NodeID == nil {
+			if actor.NodeScope().Empty() {
+				return a.refuse(ctx, actor, target, "scope_not_granted")
+			}
+			return Decision{Allowed: true}, nil
+		}
+		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
+			return a.refuse(ctx, actor, target, "scope_not_granted")
+		}
 	default:
 		return a.refuse(ctx, actor, target, "unknown_action")
 	}
@@ -77,6 +87,10 @@ func permissionForAction(action Action) (domain.Permission, bool) {
 		return domain.PermissionNodesRead, true
 	case ActionReadNodeMetrics:
 		return domain.PermissionNodesMetricsRead, true
+	case ActionPlanOperation, ActionRestartService, ActionRestartContainer:
+		return domain.PermissionPlansCreate, true
+	case ActionExecuteOperation:
+		return domain.PermissionTasksOperate, true
 	default:
 		return "", false
 	}

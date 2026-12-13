@@ -31,6 +31,7 @@ Deliberately **not** delivered, because another Issue owns it:
 | Full systemd management (start, stop, enable) | #54 — read-only inventory is delivered, see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
 | Bounded log query and streaming | #19 |
 | Privileged helper operations | #52 |
+| Narrow whitelisted container/unit start, stop and restart | #21, see [OPERATIONS.md](OPERATIONS.md) |
 | Agent identity keys and ML-DSA-65 | #30 |
 
 Issue #10 replaced the heartbeat, collection, upload, inventory and event placeholders
@@ -124,6 +125,12 @@ The adapter itself is read-only regardless of the grant: it issues only `GET` re
 the local socket and has no method that changes a container, so the grant decides *whether*
 discovery runs, never *what* it can do. The collected fields, the withheld fields and the
 six availability states are documented in [DOCKER-DISCOVERY.md](DOCKER-DISCOVERY.md).
+
+The controlled lifecycle adapter (#21) is a separate type and is wired only with
+`-docker-operations` or `-systemd-operations`. It exposes exactly one container's start/stop/restart
+or one registered unit's start/stop/restart, and it never accepts a command, an Engine path or an
+unregistered unit. The plan/approval/task pipeline, the protected-target denylist, the capability
+grant and the current process-privilege boundary are documented in [OPERATIONS.md](OPERATIONS.md).
 
 ## Cross-architecture builds
 

@@ -19,9 +19,12 @@ import (
 
 // Config wires the MCP surface into the Control Plane.
 type Config struct {
-	// Nodes is the application service every tool and resource reads through. It is
-	// required: the surface has no direct storage access.
+	// Nodes is the application service every read tool and resource uses. It is required:
+	// the surface has no direct storage access.
 	Nodes app.NodeService
+	// Operations executes the controlled-operation pipeline. Nil has the same fail-closed
+	// behaviour as Plans.
+	Operations app.OperationService
 	// Sessions authenticates a browser session cookie.
 	Sessions mcphttp.SessionAuthenticator
 	// AgentAuth authenticates a signed Agent request.
@@ -59,7 +62,7 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 		info.Version = "dev"
 	}
 	core, err := mcp.NewServer(mcp.Config{
-		Services:   app.Services{Nodes: cfg.Nodes},
+		Services:   app.Services{Nodes: cfg.Nodes, Operations: cfg.Operations},
 		Authorizer: &mcp.PermissionAuthorizer{Denials: cfg.Denials},
 		Info:       info,
 	})

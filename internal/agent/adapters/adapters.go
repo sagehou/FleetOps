@@ -52,6 +52,15 @@ var (
 	// ErrDenied reports a request that the Agent refuses by policy before any host
 	// access happens, for example a path outside the registered allowlist.
 	ErrDenied = errors.New("request denied by agent policy")
+	// ErrTargetNotFound reports that the fixed operation named an object the host no longer
+	// reports. It is a definite failure: nothing was changed.
+	ErrTargetNotFound = errors.New("operation target was not found")
+	// ErrOperationRejected reports a definite refusal from the host, for example an Engine
+	// status that says the container cannot be stopped. Nothing is assumed to have happened.
+	ErrOperationRejected = errors.New("the host rejected the operation")
+	// ErrOperationUncertain reports a failure after the request may have reached the host, for
+	// example a timeout or a lost connection. The caller must report `unknown`, never retry.
+	ErrOperationUncertain = errors.New("the operation outcome is uncertain")
 )
 
 // Provenance records where a piece of collected data came from.
@@ -84,6 +93,41 @@ const (
 	// ClockSyncUnsynchronized means the host clock is known to be wrong.
 	ClockSyncUnsynchronized ClockSyncState = "unsynchronized"
 )
+
+// ContainerRef identifies one container by the daemon's own identifier.
+//
+// A typed value rather than a string keeps the lifecycle interface free of a raw command or
+// path parameter: the adapter validates the identifier before it becomes a URL path segment.
+type ContainerRef struct {
+	ID string
+}
+
+// UnitRef identifies one systemd unit by its validated unit name.
+type UnitRef struct {
+	Name string
+}
+
+// ContainerLifecycle changes one container's state through a fixed Engine endpoint.
+//
+// There is deliberately no method that takes an Engine path, a CLI argument list or a command
+// string. Start, stop and restart are the complete lifecycle vocabulary of this release; the
+// read-only DockerRuntime interface remains unchanged, so a discovery collector cannot reach a
+// mutation by accident.
+type ContainerLifecycle interface {
+	StartContainer(ctx context.Context, ref ContainerRef) error
+	StopContainer(ctx context.Context, ref ContainerRef) error
+	RestartContainer(ctx context.Context, ref ContainerRef) error
+}
+
+// UnitLifecycle changes one registered systemd unit's state through fixed argv.
+//
+// The adapter validates the unit against its registered scope before invoking systemctl. There is
+// no enable, disable, mask or arbitrary `systemctl` verb: those remain #54's work.
+type UnitLifecycle interface {
+	StartUnit(ctx context.Context, ref UnitRef) error
+	StopUnit(ctx context.Context, ref UnitRef) error
+	RestartUnit(ctx context.Context, ref UnitRef) error
+}
 
 // OSInfo is the operating-system identity of the node.
 type OSInfo struct {

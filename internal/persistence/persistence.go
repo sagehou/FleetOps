@@ -534,6 +534,10 @@ type AgentRepository interface {
 	// fail to compile rather than reach the database with an empty value.
 	CreateAgentIdentity(ctx context.Context, identity domain.AgentIdentity, owningUserID domain.UserID) error
 	UpdateAgentIdentity(ctx context.Context, identity domain.AgentIdentity) error
+	// SetAgentCapabilities replaces the identity's capability grants atomically. The caller has
+	// already authorized the change and applied the owning user's ceiling; this method owns only
+	// the durable replacement, so there is no window where the identity has no capability row.
+	SetAgentCapabilities(ctx context.Context, id domain.AgentIdentityID, capabilities []domain.AgentCapability, grantedBy domain.UserID, now domain.Timestamp) error
 	// CountAgentIdentitiesByStatus reports identity counts per lifecycle state.
 	CountAgentIdentitiesByStatus(ctx context.Context) (map[domain.AgentIdentityStatus]int, error)
 	// HasActiveAgentForNode reports whether a node already has an identity that is not

@@ -934,6 +934,135 @@ func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.Agen
 	return s.ListCapabilities(ctx, actor, id)
 }
 
+// SetCapabilities replaces the Agent's granted capability families.
+//
+// This is the explicit grant an operator needs before an Agent may claim a mutating task type.
+// Enrollment deliberately grants only read-only capabilities, so a lifecycle capability must be
+// added here rather than being inherited from the owner's role. The method records the change in
+// the audit chain and re-reads the effective view; it never grants a permission the owner lacks.
+func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domain.AgentIdentityID, capabilities []domain.AgentCapability) (app.CapabilityView, error) {
+	if err := requireOperate(actor); err != nil {
+		return app.CapabilityView{}, err
+	}
+	agent, err := s.GetAgent(ctx, actor, id)
+	if err != nil {
+		return app.CapabilityView{}, err
+	}
+	if agent.Status() == contract.AgentIdentityStatusRevoked {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeConflict, "a revoked Agent cannot receive capabilities")
+	}
+	seen := make(map[domain.AgentCapabilityKind]struct{}, len(capabilities))
+	normalized := make([]domain.AgentCapability, 0, len(capabilities))
+	derived := make([]domain.Permission, 0, len(capabilities)*2)
+	for _, capability := range capabilities {
+		kind, parseErr := contract.ParseAgentCapabilityKind(string(capability.Kind))
+		if parseErr != nil {
+			return app.CapabilityView{}, validationError("capabilities", parseErr.Error())
+		}
+		if _, duplicate := seen[kind]; duplicate {
+			return app.CapabilityView{}, validationError("capabilities", "a capability is listed twice")
+		}
+		seen[kind] = struct{}{}
+		for _, scope := range capability.Scope {
+			if _, scopeErr := domain.NewResourceScope(scope.Type, scope.ID); scopeErr != nil {
+				return app.CapabilityView{}, validationError("capabilities", scopeErr.Error())
+			}
+		}
+		normalized = append(normalized, domain.AgentCapability{
+			Kind:        kind,
+			Scope:       append([]domain.ResourceScope(nil), capability.Scope...),
+			Constraints: copyStringMap(capability.Constraints),
+		})
+		derived = append(derived, domain.AgentCapabilityPermissions(kind)...)
+	}
+	// A capability maps onto a fixed permission set. Granting it must never grant a permission
+	// the caller or the owning user does not hold; the Agent ceiling still intersects on every
+	// request, but refusing the escalation here makes the boundary visible at the grant.
+	derived = domain.UnionPermissions(derived)
+	callerPermissions := actor.Permissions
+	if callerPermissions == nil {
+		callerPermissions = domain.PermissionsForRole(actor.Role)
+	}
+	if !domain.PermissionsSubset(derived, callerPermissions) {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the capability grants a permission the caller does not hold")
+	}
+	ownerPermissions, _, err := s.owningUserGrants(ctx, agent.OwningUserID)
+	if err != nil {
+		return app.CapabilityView{}, err
+	}
+	if !domain.PermissionsSubset(derived, ownerPermissions) {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the capability would exceed the owning user's permissions")
+	}
+	now := s.now()
+	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := repos.Agents().SetAgentCapabilities(ctx, agent.ID, normalized, actor.Principal.ID, now); err != nil {
+			return err
+		}
+		return s.appendCapabilitiesAudit(ctx, repos, actor, agent, normalized, now)
+	})
+	if err != nil {
+		return app.CapabilityView{}, mapStoreError(err)
+	}
+	return s.ListCapabilities(ctx, actor, id)
+}
+
+// appendCapabilitiesAudit records one capability replacement in the shared chain.
+func (s *Service) appendCapabilitiesAudit(ctx context.Context, repos persistence.Repositories, actor app.Actor, agent domain.AgentIdentity, capabilities []domain.AgentCapability, now domain.Timestamp) error {
+	eventID, err := s.newID()
+	if err != nil {
+		return err
+	}
+	kinds := make([]string, 0, len(capabilities))
+	for _, capability := range capabilities {
+		kinds = append(kinds, string(capability.Kind))
+	}
+	transport := actor.Transport
+	if transport == "" {
+		transport = domain.TransportREST
+	}
+	event := domain.AuditEvent{
+		ID:         eventID,
+		OccurredAt: now,
+		RecordedAt: now,
+		Action:     domain.AuditActionAgentGrantsChanged,
+		Outcome:    domain.AuditOutcomeSuccess,
+		Actor: domain.AuditActor{
+			Principal:     actor.Principal,
+			PrincipalKind: actor.Principal.Kind,
+			OwningUserID:  actor.OwningUserID,
+		},
+		Target:      []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}},
+		Transport:   transport,
+		Sensitivity: contract.SensitivitySensitive,
+		Redaction: domain.RedactionRecord{
+			Profile:            contract.RedactionProfileStandard,
+			RulesApplied:       []contract.RedactionRule{},
+			RedactedFields:     []string{},
+			RedactedFieldCount: 0,
+		},
+		Detail: map[string]any{
+			"agent_id":     agent.ID,
+			"capabilities": kinds,
+		},
+	}
+	_, err = repos.Audit().AppendAuditEvent(ctx, event)
+	return err
+}
+
+// copyStringMap copies a constraint map without sharing its backing storage.
+func copyStringMap(source map[string]string) map[string]string {
+	if len(source) == 0 {
+		return nil
+	}
+	copied := make(map[string]string, len(source))
+	for key, value := range source {
+		copied[key] = value
+	}
+	return copied
+}
+
 // ownerPermissions returns the owning account's current effective permission set inside the
 // caller's transaction. It is used at enrollment time to snapshot the Agent ceiling.
 func (s *Service) ownerPermissions(ctx context.Context, repos persistence.Repositories, ownerID domain.UserID) ([]domain.Permission, error) {

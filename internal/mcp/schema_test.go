@@ -55,9 +55,13 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 	t.Parallel()
 
 	dispatched := map[string]bool{
-		ToolListNodes:      true,
-		ToolGetNodeStatus:  true,
-		ToolGetNodeMetrics: true,
+		ToolListNodes:             true,
+		ToolGetNodeStatus:         true,
+		ToolGetNodeMetrics:        true,
+		ToolPlanAction:            true,
+		ToolRestartService:        true,
+		ToolRestartContainer:      true,
+		ToolExecuteApprovedAction: true,
 	}
 	names := make([]string, 0, len(dispatched))
 	for _, descriptor := range catalogue() {
@@ -75,15 +79,22 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 	}
 }
 
-// TestEveryToolIsReadOnly proves no tool in the catalogue can mutate state.
+// TestReadToolsAreReadOnly proves every read tool is annotated as such.
 //
-// The check is on the declared annotations and on there being no write path in this package:
-// the guarantee is the absence of a mutating handler, and the annotation is what a client is
-// told.
-func TestEveryToolIsReadOnly(t *testing.T) {
+// The write tools added by Issue #21 are checked separately below: they must declare
+// readOnlyHint false, and only the execution tool may declare destructiveHint true.
+func TestReadToolsAreReadOnly(t *testing.T) {
 	t.Parallel()
 
+	readTools := map[string]bool{
+		ToolListNodes:      true,
+		ToolGetNodeStatus:  true,
+		ToolGetNodeMetrics: true,
+	}
 	for _, descriptor := range catalogue() {
+		if !readTools[descriptor.Name] {
+			continue
+		}
 		if !descriptor.Annotations.ReadOnlyHint {
 			t.Errorf("%s does not declare readOnlyHint", descriptor.Name)
 		}
@@ -95,6 +106,47 @@ func TestEveryToolIsReadOnly(t *testing.T) {
 		}
 		if descriptor.Annotations.OpenWorldHint {
 			t.Errorf("%s declares openWorldHint, so it claims to reach beyond the fleet", descriptor.Name)
+		}
+		if descriptor.Annotations.Title == "" {
+			t.Errorf("%s has no title", descriptor.Name)
+		}
+	}
+}
+
+// TestWriteToolsDeclareTheirSideEffects pins the write-side annotations.
+func TestWriteToolsDeclareTheirSideEffects(t *testing.T) {
+	t.Parallel()
+
+	writeTools := map[string]bool{
+		ToolPlanAction:            true,
+		ToolRestartService:        true,
+		ToolRestartContainer:      true,
+		ToolExecuteApprovedAction: true,
+	}
+	for _, descriptor := range catalogue() {
+		if !writeTools[descriptor.Name] {
+			continue
+		}
+		if descriptor.Annotations.ReadOnlyHint {
+			t.Errorf("%s claims readOnlyHint", descriptor.Name)
+		}
+		if descriptor.Annotations.OpenWorldHint {
+			t.Errorf("%s claims openWorldHint", descriptor.Name)
+		}
+		if descriptor.Name == ToolExecuteApprovedAction {
+			if !descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s must declare destructiveHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s must declare idempotentHint: one plan binds at most one task", descriptor.Name)
+			}
+		} else {
+			if descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s must not declare destructiveHint: it only creates a plan", descriptor.Name)
+			}
+			if descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s must not declare idempotentHint without an idempotency key", descriptor.Name)
+			}
 		}
 		if descriptor.Annotations.Title == "" {
 			t.Errorf("%s has no title", descriptor.Name)
