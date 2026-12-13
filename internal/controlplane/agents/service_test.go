@@ -45,10 +45,35 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
+// stubTaskRevoker records the task-revocation calls RevokeAgent makes.
+type stubTaskRevoker struct {
+	mu    sync.Mutex
+	calls []domain.AgentIdentityID
+	err   error
+}
+
+// CancelOnPermissionRevocation implements agents.TaskRevoker.
+func (s *stubTaskRevoker) CancelOnPermissionRevocation(_ context.Context, agentID domain.AgentIdentityID, _ string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, agentID)
+	return 0, s.err
+}
+
+// revokedAgents returns a copy of the Agent ids the stub was asked to stop.
+func (s *stubTaskRevoker) revokedAgents() []domain.AgentIdentityID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.AgentIdentityID, len(s.calls))
+	copy(out, s.calls)
+	return out
+}
+
 type fixture struct {
 	store  *sqlitestore.Store
 	clock  *fakeClock
 	agents *agents.Service
+	tasks  *stubTaskRevoker
 	node   domain.NodeID
 	other  domain.NodeID
 	actor  app.Actor
@@ -72,7 +97,8 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("migrate store: %v", err)
 	}
 	clock := newFakeClock()
-	service, err := agents.New(agents.Config{Store: store, Clock: clock})
+	tasks := &stubTaskRevoker{}
+	service, err := agents.New(agents.Config{Store: store, Clock: clock, TaskRevoker: tasks})
 	if err != nil {
 		t.Fatalf("build service: %v", err)
 	}
@@ -99,6 +125,7 @@ func newFixture(t *testing.T) *fixture {
 		store:  store,
 		clock:  clock,
 		agents: service,
+		tasks:  tasks,
 		node:   nodeID,
 		other:  otherID,
 		actor: app.Actor{
@@ -314,6 +341,10 @@ func TestRevocationIsImmediateAndAllowsReenrollment(t *testing.T) {
 	}
 	if revoked.Value.Status() != contract.AgentIdentityStatusRevoked {
 		t.Fatalf("revoked status = %q", revoked.Value.Status())
+	}
+	calls := f.tasks.revokedAgents()
+	if len(calls) != 1 || calls[0] != completed.Agent.ID {
+		t.Fatalf("task revocation calls = %v, want the revoked Agent", calls)
 	}
 	if _, err := f.store.Agents().GetAgentIdentity(f.ctx, completed.Agent.ID); err != nil {
 		t.Fatalf("read revoked identity: %v", err)

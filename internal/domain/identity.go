@@ -149,4 +149,11 @@ const (
 	AuditActionAgentEnrolled   = "agent.identity.enrolled"
 	AuditActionAgentKeyRotated = "agent.identity.key_rotated"
 	AuditActionAgentRevoked    = "agent.identity.revoked"
+
+	// Task Engine actions (Issue #20). They are dotted, lowercase and machine values, matching
+	// the audit action grammar the #33 chain validates. `task.transitioned` covers every
+	// accepted state change with the from/to pair in the detail; a separate action per state
+	// would make the action name a second copy of the state machine.
+	AuditActionTaskCreated      = "task.created"
+	AuditActionTaskTransitioned = "task.transitioned"
 )
