@@ -378,6 +378,7 @@ func (m *Manager) notifyCadence() {
 	if notify != nil {
 		notify()
 	}
+}
 
 // Collect samples the host and appends the samples to the bounded metric buffer.
 //
