@@ -156,11 +156,7 @@ func (s *Server) listPrompts(ctx context.Context, actor app.Actor, params json.R
 		}
 		wire := promptWire{Name: descriptor.Name, Title: descriptor.Title, Description: descriptor.Description}
 		for _, argument := range descriptor.Arguments {
-			wire.Arguments = append(wire.Arguments, promptArgumentWire{
-				Name:        argument.Name,
-				Description: argument.Description,
-				Required:    argument.Required,
-			})
+			wire.Arguments = append(wire.Arguments, promptArgumentWire(argument))
 		}
 		entries = append(entries, wire)
 	}
@@ -286,7 +282,7 @@ func unknownPrompt(name string) *protocolFailure {
 
 // renderDiagnoseNode renders the node diagnosis prompt.
 func renderDiagnoseNode(ctx context.Context, s *Server, actor app.Actor, arguments map[string]string) (promptResult, *protocolFailure) {
-	nodeID := domain.NodeID(strings.TrimSpace(arguments["node_id"]))
+	nodeID := strings.TrimSpace(arguments["node_id"])
 	decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionReadNode)
 	if err != nil {
 		return promptResult{}, internalFailure()
@@ -333,7 +329,7 @@ func renderDiagnoseNode(ctx context.Context, s *Server, actor app.Actor, argumen
 
 // renderExplainDrift renders the configuration-drift explanation prompt.
 func renderExplainDrift(ctx context.Context, s *Server, actor app.Actor, arguments map[string]string) (promptResult, *protocolFailure) {
-	nodeID := domain.NodeID(strings.TrimSpace(arguments["node_id"]))
+	nodeID := strings.TrimSpace(arguments["node_id"])
 	decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionListDrifts)
 	if err != nil {
 		return promptResult{}, internalFailure()
@@ -395,7 +391,7 @@ func renderExplainDrift(ctx context.Context, s *Server, actor app.Actor, argumen
 
 // renderSummarizeTask renders the durable-task summary prompt.
 func renderSummarizeTask(ctx context.Context, s *Server, actor app.Actor, arguments map[string]string) (promptResult, *protocolFailure) {
-	taskID := domain.TaskID(strings.TrimSpace(arguments["task_id"]))
+	taskID := strings.TrimSpace(arguments["task_id"])
 	task, failure := s.loadTask(ctx, actor, taskID, ActionReadTask)
 	if failure != nil {
 		return promptResult{}, failure

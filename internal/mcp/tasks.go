@@ -44,11 +44,6 @@ const (
 	ToolCancelTask = "fleetops_cancel_task"
 )
 
-// isTaskTool reports whether a tool belongs to the fallback task surface.
-func isTaskTool(name string) bool {
-	return name == ToolGetTask || name == ToolCancelTask
-}
-
 // Tasks extension statuses. The extension has five; FleetOps states map onto them, and the
 // exact engine state travels beside the mapping in `fleetopsStatus`.
 const (

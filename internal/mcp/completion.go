@@ -153,7 +153,7 @@ func (s *Server) completePromptArgument(ctx context.Context, actor app.Actor, re
 		return []string{"status", "drift", "both"}, false
 	case "resource_key":
 		if nodeID := completionNodeID(request.Context.Arguments); nodeID != "" && s.services.Drift != nil {
-			return s.completeDriftKeys(ctx, actor, domain.NodeID(nodeID), limit)
+			return s.completeDriftKeys(ctx, actor, nodeID, limit)
 		}
 	}
 	return nil, false
@@ -188,14 +188,14 @@ func (s *Server) completeResourceArgument(ctx context.Context, actor app.Actor, 
 		if nodeID == "" {
 			return nil, false
 		}
-		return s.completeResourceNames(ctx, actor, domain.NodeID(nodeID), nil, limit)
+		return s.completeResourceNames(ctx, actor, nodeID, nil, limit)
 	}
 	if argument == "resource_key" || argument == "resourceKey" {
 		nodeID := completionNodeID(request.Context.Arguments)
 		if nodeID == "" || s.services.Drift == nil {
 			return nil, false
 		}
-		return s.completeDriftKeys(ctx, actor, domain.NodeID(nodeID), limit)
+		return s.completeDriftKeys(ctx, actor, nodeID, limit)
 	}
 	return nil, false
 }
@@ -224,7 +224,7 @@ func (s *Server) completeToolArgument(ctx context.Context, actor app.Actor, requ
 		if nodeID == "" {
 			return nil, false
 		}
-		return s.completeResourceNames(ctx, actor, domain.NodeID(nodeID),
+		return s.completeResourceNames(ctx, actor, nodeID,
 			[]domain.ResourceKind{contract.ResourceKindSystemdUnit, contract.ResourceKindContainer}, limit)
 	}
 	if descriptor.Name == ToolListDrifts && (lowered == "kinds") {
@@ -258,7 +258,7 @@ func (s *Server) completeNodeIDs(ctx context.Context, actor app.Actor, value str
 	}
 	values := make([]string, 0, len(visible))
 	for _, node := range visible {
-		values = append(values, string(node.ID))
+		values = append(values, node.ID)
 	}
 	return values, result.Page.HasMore || len(visible) > limit
 }
@@ -274,7 +274,7 @@ func (s *Server) completeTaskIDs(ctx context.Context, actor app.Actor, _ string,
 	}
 	values := make([]string, 0, len(result.Items))
 	for _, task := range result.Items {
-		values = append(values, string(task.ID))
+		values = append(values, task.ID)
 	}
 	return values, result.Page.HasMore || len(result.Items) > limit
 }

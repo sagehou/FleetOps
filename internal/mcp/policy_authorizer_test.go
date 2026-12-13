@@ -15,8 +15,8 @@ import (
 func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
 	t.Parallel()
 
-	nodeID := domain.NodeID("node-a")
-	otherNodeID := domain.NodeID("node-b")
+	nodeID := "node-a"
+	otherNodeID := "node-b"
 	groupID := domain.NodeGroupID("group-a")
 	viewer := app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-viewer"},

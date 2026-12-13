@@ -52,7 +52,7 @@ func collectionURI() string {
 
 // taskURI is the stable URI of one durable task resource.
 func taskURI(taskID domain.TaskID) string {
-	return resourceScheme + "://" + resourceAuthorityTasks + "/" + url.PathEscape(string(taskID))
+	return resourceScheme + "://" + resourceAuthorityTasks + "/" + url.PathEscape(taskID)
 }
 
 // nodeURI is the stable URI of one node resource.
@@ -641,7 +641,7 @@ func (s *Server) readTaskResource(ctx context.Context, actor app.Actor, ref reso
 	if s.services.Tasks == nil {
 		return nil, unknownResource(ref.canonicalURI(), "resource is not available in this deployment")
 	}
-	taskID := domain.TaskID(ref.ID)
+	taskID := ref.ID
 	decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: ActionReadTask, TaskID: &taskID})
 	if err != nil {
 		return nil, internalFailure()
@@ -700,7 +700,7 @@ func (s *Server) readPlanResource(ctx context.Context, actor app.Actor, ref reso
 		return nil, unknownResource(ref.canonicalURI(), "resource is not available to this caller")
 	}
 	return s.cachedRead(ctx, actor, ref, mode, func(ctx context.Context) ([]byte, *protocolFailure) {
-		plan, err := s.services.Plans.GetPlan(ctx, actor, domain.PlanID(ref.ID))
+		plan, err := s.services.Plans.GetPlan(ctx, actor, ref.ID)
 		if err != nil {
 			return nil, unknownResource(ref.canonicalURI(), "resource is not available to this caller")
 		}

@@ -79,7 +79,7 @@ func operationTask(t *testing.T) domain.Task {
 	if err != nil {
 		t.Fatalf("build task: %v", err)
 	}
-	planID := domain.PlanID("plan-1")
+	planID := "plan-1"
 	task.PlanID = &planID
 	task.PlanFingerprint = "sha256:plan-fingerprint"
 	task.Steps = []domain.TaskStep{{StepID: "target-1", Operation: domain.OperationDockerRestart, FailurePolicy: contract.TaskStepFailurePolicyStopDependents}}

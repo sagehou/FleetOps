@@ -169,7 +169,7 @@ func grantsFingerprint(actor app.Actor) string {
 	sort.Strings(capabilities)
 	owner := ""
 	if actor.OwningUserID != nil {
-		owner = string(*actor.OwningUserID)
+		owner = *actor.OwningUserID
 	}
 	sum := sha256.Sum256([]byte(strings.Join([]string{
 		string(actor.Principal.Kind),

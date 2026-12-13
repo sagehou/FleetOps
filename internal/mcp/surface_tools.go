@@ -334,10 +334,12 @@ func (s *Server) toolListResources(ctx context.Context, actor app.Actor, argumen
 		return nil, invalidParams(err.Error())
 	}
 	if present {
-		filter.NodeID = ptr(domain.NodeID(nodeID))
-		if decision, err := s.authorizeNode(ctx, actor, domain.NodeID(nodeID), nil, ActionListResources); err != nil {
+		filter.NodeID = ptr(nodeID)
+		decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionListResources)
+		if err != nil {
 			return nil, internalFailure()
-		} else if !decision.Allowed {
+		}
+		if !decision.Allowed {
 			return deniedResult(), nil
 		}
 	}
@@ -374,60 +376,68 @@ func (s *Server) toolListRelationships(ctx context.Context, actor app.Actor, arg
 		return nil, invalidParams(err.Error())
 	}
 	if present {
-		filter.NodeID = ptr(domain.NodeID(nodeID))
-		if decision, err := s.authorizeNode(ctx, actor, domain.NodeID(nodeID), nil, ActionListRelationships); err != nil {
+		filter.NodeID = ptr(nodeID)
+		decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionListRelationships)
+		if err != nil {
 			return nil, internalFailure()
-		} else if !decision.Allowed {
+		}
+		if !decision.Allowed {
 			return deniedResult(), nil
 		}
 	}
-	if from, ok, err := optionalStringArgument("from_resource_id", arguments); err != nil {
+	from, hasFrom, err := optionalStringArgument("from_resource_id", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
-		filter.FromResourceID = ptr(domain.ResourceID(from))
 	}
-	if to, ok, err := optionalStringArgument("to_resource_id", arguments); err != nil {
-		return nil, invalidParams(err.Error())
-	} else if ok {
-		filter.ToResourceID = ptr(domain.ResourceID(to))
+	if hasFrom {
+		filter.FromResourceID = ptr(from)
 	}
-	if include, ok, err := optionalBoolArgument("include_removed", arguments); err != nil {
+	to, hasTo, err := optionalStringArgument("to_resource_id", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
+	}
+	if hasTo {
+		filter.ToResourceID = ptr(to)
+	}
+	include, hasInclude, err := optionalBoolArgument("include_removed", arguments)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	if hasInclude {
 		filter.IncludeRemoved = include
 	}
-	if values, err := stringListArgument("types", arguments); err != nil {
+	types, err := stringListArgument("types", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else {
-		for _, raw := range values {
-			value, err := contract.ParseRelationshipType(raw)
-			if err != nil {
-				return nil, invalidParams("types contains an undeclared relationship type: " + raw)
-			}
-			filter.Types = append(filter.Types, value)
-		}
 	}
-	if values, err := stringListArgument("sources", arguments); err != nil {
-		return nil, invalidParams(err.Error())
-	} else {
-		for _, raw := range values {
-			value, err := contract.ParseRelationshipSource(raw)
-			if err != nil {
-				return nil, invalidParams("sources contains an undeclared relationship source: " + raw)
-			}
-			filter.Sources = append(filter.Sources, value)
+	for _, raw := range types {
+		value, err := contract.ParseRelationshipType(raw)
+		if err != nil {
+			return nil, invalidParams("types contains an undeclared relationship type: " + raw)
 		}
+		filter.Types = append(filter.Types, value)
 	}
-	if values, err := stringListArgument("visibilities", arguments); err != nil {
+	sources, err := stringListArgument("sources", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else {
-		for _, raw := range values {
-			value, err := contract.ParseResourceVisibility(raw)
-			if err != nil {
-				return nil, invalidParams("visibilities contains an undeclared visibility: " + raw)
-			}
-			filter.Visibilities = append(filter.Visibilities, value)
+	}
+	for _, raw := range sources {
+		value, err := contract.ParseRelationshipSource(raw)
+		if err != nil {
+			return nil, invalidParams("sources contains an undeclared relationship source: " + raw)
 		}
+		filter.Sources = append(filter.Sources, value)
+	}
+	visibilities, err := stringListArgument("visibilities", arguments)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	for _, raw := range visibilities {
+		value, err := contract.ParseResourceVisibility(raw)
+		if err != nil {
+			return nil, invalidParams("visibilities contains an undeclared visibility: " + raw)
+		}
+		filter.Visibilities = append(filter.Visibilities, value)
 	}
 	limit, cursor, err := pageArguments(arguments)
 	if err != nil {
@@ -446,19 +456,23 @@ func (s *Server) toolListPolicies(ctx context.Context, actor app.Actor, argument
 		return dependencyUnavailableResult("collection policy"), nil
 	}
 	filter := app.FilterScope{}
-	if raw, ok, err := optionalStringArgument("scope", arguments); err != nil {
+	scopeRaw, hasScope, err := optionalStringArgument("scope", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
-		scope, err := contract.ParseCollectionPolicyScope(raw)
+	}
+	if hasScope {
+		scope, err := contract.ParseCollectionPolicyScope(scopeRaw)
 		if err != nil {
-			return nil, invalidParams("scope is not a declared collection-policy scope: " + raw)
+			return nil, invalidParams("scope is not a declared collection-policy scope: " + scopeRaw)
 		}
 		filter.Scope = &scope
 	}
-	if raw, ok, err := optionalStringArgument("scope_id", arguments); err != nil {
+	scopeID, hasScopeID, err := optionalStringArgument("scope_id", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
-		filter.ScopeID = &raw
+	}
+	if hasScopeID {
+		filter.ScopeID = &scopeID
 	}
 	limit, cursor, err := pageArguments(arguments)
 	if err != nil {
@@ -498,49 +512,53 @@ func (s *Server) toolListDrifts(ctx context.Context, actor app.Actor, arguments 
 		return nil, invalidParams(err.Error())
 	}
 	if present {
-		filter.NodeID = ptr(domain.NodeID(nodeID))
-		if decision, err := s.authorizeNode(ctx, actor, domain.NodeID(nodeID), nil, ActionListDrifts); err != nil {
+		filter.NodeID = ptr(nodeID)
+		decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionListDrifts)
+		if err != nil {
 			return nil, internalFailure()
-		} else if !decision.Allowed {
+		}
+		if !decision.Allowed {
 			return deniedResult(), nil
 		}
 	}
-	if raw, ok, err := optionalStringArgument("resource_key", arguments); err != nil {
+	resourceKey, hasResourceKey, err := optionalStringArgument("resource_key", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
-		filter.ResourceKey = raw
 	}
-	if values, err := stringListArgument("kinds", arguments); err != nil {
-		return nil, invalidParams(err.Error())
-	} else {
-		for _, raw := range values {
-			kind, err := drift.ParseKind(raw)
-			if err != nil {
-				return nil, invalidParams("kinds contains an undeclared drift kind: " + raw)
-			}
-			filter.Kinds = append(filter.Kinds, string(kind))
-		}
+	if hasResourceKey {
+		filter.ResourceKey = resourceKey
 	}
-	if values, err := stringListArgument("states", arguments); err != nil {
+	kinds, err := stringListArgument("kinds", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else {
-		for _, raw := range values {
-			state := domain.DriftState(raw)
-			if !domain.IsKnownDriftState(state) {
-				return nil, invalidParams("states contains an undeclared drift state: " + raw)
-			}
-			filter.States = append(filter.States, state)
-		}
 	}
-	if values, err := stringListArgument("classifications", arguments); err != nil {
-		return nil, invalidParams(err.Error())
-	} else {
-		for _, raw := range values {
-			if !drift.Classification(raw).Valid() {
-				return nil, invalidParams("classifications contains an undeclared drift classification: " + raw)
-			}
-			filter.Classifications = append(filter.Classifications, raw)
+	for _, raw := range kinds {
+		kind, err := drift.ParseKind(raw)
+		if err != nil {
+			return nil, invalidParams("kinds contains an undeclared drift kind: " + raw)
 		}
+		filter.Kinds = append(filter.Kinds, string(kind))
+	}
+	states, err := stringListArgument("states", arguments)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	for _, raw := range states {
+		state := domain.DriftState(raw)
+		if !domain.IsKnownDriftState(state) {
+			return nil, invalidParams("states contains an undeclared drift state: " + raw)
+		}
+		filter.States = append(filter.States, state)
+	}
+	classifications, err := stringListArgument("classifications", arguments)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	for _, raw := range classifications {
+		if !drift.Classification(raw).Valid() {
+			return nil, invalidParams("classifications contains an undeclared drift classification: " + raw)
+		}
+		filter.Classifications = append(filter.Classifications, raw)
 	}
 	limit, cursor, err := pageArguments(arguments)
 	if err != nil {
@@ -562,9 +580,11 @@ func (s *Server) toolQueryLogs(ctx context.Context, actor app.Actor, arguments m
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	if decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionQueryLogs); err != nil {
+	decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionQueryLogs)
+	if err != nil {
 		return nil, internalFailure()
-	} else if !decision.Allowed {
+	}
+	if !decision.Allowed {
 		return deniedResult(), nil
 	}
 	sourceRaw, err := requiredStringArgument("source", arguments, 32)
@@ -576,24 +596,32 @@ func (s *Server) toolQueryLogs(ctx context.Context, actor app.Actor, arguments m
 		return nil, invalidParams("source is not a declared log source kind: " + sourceRaw)
 	}
 	input := app.LogQueryInput{Source: source}
-	if target, ok, err := optionalStringArgument("target", arguments); err != nil {
+	target, hasTarget, err := optionalStringArgument("target", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
+	}
+	if hasTarget {
 		input.Target = target
 	}
-	if sourceID, ok, err := optionalStringArgument("source_id", arguments); err != nil {
+	sourceID, hasSourceID, err := optionalStringArgument("source_id", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
+	}
+	if hasSourceID {
 		input.SourceID = sourceID
 	}
-	if lines, ok, err := optionalIntArgument("lines", arguments); err != nil {
+	lines, hasLines, err := optionalIntArgument("lines", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
+	}
+	if hasLines {
 		input.Lines = lines
 	}
-	if maxBytes, ok, err := optionalIntArgument("max_bytes", arguments); err != nil {
+	maxBytes, hasMaxBytes, err := optionalIntArgument("max_bytes", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
+	}
+	if hasMaxBytes {
 		input.MaxBytes = maxBytes
 	}
 	since, present, err := optionalInstant("since", arguments)
@@ -623,30 +651,36 @@ func (s *Server) toolListTasks(ctx context.Context, actor app.Actor, arguments m
 		return dependencyUnavailableResult("Task Engine"), nil
 	}
 	filter := app.TaskFilter{}
-	if values, err := stringListArgument("status", arguments); err != nil {
+	statuses, err := stringListArgument("status", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else {
-		for _, raw := range values {
-			status, err := contract.ParseTaskStatus(raw)
-			if err != nil {
-				return nil, invalidParams("status contains an undeclared task status: " + raw)
-			}
-			filter.Statuses = append(filter.Statuses, status)
+	}
+	for _, raw := range statuses {
+		status, err := contract.ParseTaskStatus(raw)
+		if err != nil {
+			return nil, invalidParams("status contains an undeclared task status: " + raw)
 		}
+		filter.Statuses = append(filter.Statuses, status)
 	}
-	if nodeID, ok, err := optionalStringArgument("node_id", arguments); err != nil {
+	nodeID, hasNode, err := optionalStringArgument("node_id", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if ok {
-		filter.NodeID = ptr(domain.NodeID(nodeID))
 	}
-	if from, present, err := optionalInstant("from", arguments); err != nil {
+	if hasNode {
+		filter.NodeID = ptr(nodeID)
+	}
+	from, hasFrom, err := optionalInstant("from", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if present {
+	}
+	if hasFrom {
 		filter.From = &from
 	}
-	if to, present, err := optionalInstant("to", arguments); err != nil {
+	to, hasTo, err := optionalInstant("to", arguments)
+	if err != nil {
 		return nil, invalidParams(err.Error())
-	} else if present {
+	}
+	if hasTo {
 		filter.To = &to
 	}
 	limit, cursor, err := pageArguments(arguments)
@@ -676,7 +710,7 @@ func (s *Server) toolGetPlan(ctx context.Context, actor app.Actor, arguments map
 	if !decision.Allowed {
 		return deniedResult(), nil
 	}
-	plan, err := s.services.Plans.GetPlan(ctx, actor, domain.PlanID(planID))
+	plan, err := s.services.Plans.GetPlan(ctx, actor, planID)
 	if err != nil {
 		return serviceFailure(err), nil
 	}

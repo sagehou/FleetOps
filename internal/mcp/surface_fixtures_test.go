@@ -269,9 +269,9 @@ func (f *fakeSurfaceTasks) CancelTask(_ context.Context, _ app.Actor, id domain.
 }
 
 // testSurfaceTask builds a hydrated task.
-func testSurfaceTask(t *testing.T, id string, status domain.TaskStatus) domain.Task {
+func testSurfaceTask(t *testing.T, status domain.TaskStatus) domain.Task {
 	t.Helper()
-	task, err := domain.HydrateTask(id, status, "package_upgrade", contract.RiskLevelMedium,
+	task, err := domain.HydrateTask("task-1", status, "package_upgrade", contract.RiskLevelMedium,
 		domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-1"})
 	if err != nil {
 		t.Fatalf("hydrate task: %v", err)
@@ -293,7 +293,7 @@ func testSurfacePlan(t *testing.T, id string) domain.Plan {
 // testSurfaceDrift builds one drift record.
 func testSurfaceDrift(nodeID string, kind string, key string) domain.DriftRecord {
 	return domain.DriftRecord{
-		NodeID:             domain.NodeID(nodeID),
+		NodeID:             nodeID,
 		Kind:               kind,
 		ResourceKey:        key,
 		DisplayName:        "nginx.service",
@@ -328,8 +328,8 @@ func testSurfacePolicy(id string) domain.CollectionPolicy {
 // testSurfaceRelationship builds one graph edge.
 func testSurfaceRelationship(from, to string) domain.Relationship {
 	return domain.Relationship{
-		FromResourceID: domain.ResourceID(from),
-		ToResourceID:   domain.ResourceID(to),
+		FromResourceID: from,
+		ToResourceID:   to,
 		Type:           contract.RelationshipTypeContains,
 		Source:         contract.RelationshipSourceAgentDiscovery,
 		Visibility:     contract.ResourceVisibilityUnverified,
@@ -456,15 +456,15 @@ func (c *mutableClock) Now() time.Time { return c.now }
 func (c *mutableClock) advance(delta time.Duration) { c.now = c.now.Add(delta) }
 
 // promptCall builds a prompts/get request with the routing name matching the body.
-func promptCall(actor app.Actor, name string, arguments map[string]string) mcp.Call {
-	return request(actor, "prompts/get", name, map[string]any{"name": name, "arguments": arguments})
+func promptCall(actor app.Actor, arguments map[string]string) mcp.Call {
+	return request(actor, "prompts/get", mcp.PromptDiagnoseNode, map[string]any{"name": mcp.PromptDiagnoseNode, "arguments": arguments})
 }
 
 // completeCall builds a completion/complete request.
-func completeCall(actor app.Actor, refType, name, uri, argument, value string, context map[string]string, limit int) mcp.Call {
+func completeCall(actor app.Actor, refType, name, uri, argument string, context map[string]string, limit int) mcp.Call {
 	return request(actor, "completion/complete", "", map[string]any{
 		"ref":      map[string]any{"type": refType, "name": name, "uri": uri},
-		"argument": map[string]any{"name": argument, "value": value},
+		"argument": map[string]any{"name": argument, "value": ""},
 		"context":  map[string]any{"arguments": context},
 		"limit":    limit,
 	})

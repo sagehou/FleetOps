@@ -83,7 +83,7 @@ func TestUnauthorizedSurfaceRecordsAuthzDenied(t *testing.T) {
 	denials := &failingDenials{}
 	actor := actorFor(contract.PrincipalKindAgent, "agent-denied")
 	nodes := newFakeNodeService(t, testNode(t, "n1", "node one"))
-	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, "task-1", contract.TaskStatusQueued)}}
+	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, contract.TaskStatusQueued)}}
 	server, err := mcp.NewServer(mcp.Config{
 		Services:   app.Services{Nodes: nodes, Tasks: tasks},
 		Authorizer: &mcp.PermissionAuthorizer{Denials: denials},
@@ -121,7 +121,7 @@ func TestResourcesResolveAuthorizedTemplates(t *testing.T) {
 	node := testNode(t, "n1", "node one")
 	other := testNode(t, "n2", "node two")
 	nodes := newFakeNodeService(t, node, other)
-	nodeID := domain.NodeID("n1")
+	nodeID := "n1"
 	telemetry := &fakeTelemetry{resources: []domain.Resource{{
 		ID: "res-unit", Kind: contract.ResourceKindSystemdUnit, NodeID: &nodeID, DisplayName: "nginx.service",
 	}}}
@@ -129,7 +129,7 @@ func TestResourcesResolveAuthorizedTemplates(t *testing.T) {
 	drift := &fakeDrift{records: []domain.DriftRecord{testSurfaceDrift("n1", "systemd_unit", "nginx.service")}}
 	policies := &fakePolicies{policies: []domain.CollectionPolicy{testSurfacePolicy("p1")}}
 	plans := &fakePlans{plans: []domain.Plan{testSurfacePlan(t, "pl1")}}
-	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, "task-1", contract.TaskStatusRunning)}}
+	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, contract.TaskStatusRunning)}}
 	services := surfaceServices(nodes, telemetry, graph, drift, policies, &fakeLogs{}, plans, tasks)
 	server := newSurfaceServer(t, &fakeAuthorizer{allowed: allSurfaceActions()}, services)
 	actor := actorFor(contract.PrincipalKindUser, "user-resources")
@@ -312,7 +312,7 @@ func TestPromptsAreDeterministicAndDoNotLeakContext(t *testing.T) {
 	other := testNode(t, "n2", "second node")
 	nodes := newFakeNodeService(t, node, other)
 	drift := &fakeDrift{records: []domain.DriftRecord{testSurfaceDrift("n1", "systemd_unit", "nginx.service")}}
-	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, "task-1", contract.TaskStatusRunning)}}
+	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, contract.TaskStatusRunning)}}
 	services := surfaceServices(nodes, &fakeTelemetry{}, &fakeResourceGraph{}, drift,
 		&fakePolicies{}, &fakeLogs{}, &fakePlans{}, tasks)
 	server := newSurfaceServer(t, &fakeAuthorizer{allowed: allSurfaceActions()}, services)
@@ -329,9 +329,9 @@ func TestPromptsAreDeterministicAndDoNotLeakContext(t *testing.T) {
 	}
 
 	first := textOf(t, resultOf(t, server.Handle(context.Background(),
-		promptCall(actor, mcp.PromptDiagnoseNode, map[string]string{"node_id": "n1", "focus": "both"}))))
+		promptCall(actor, map[string]string{"node_id": "n1", "focus": "both"}))))
 	second := textOf(t, resultOf(t, server.Handle(context.Background(),
-		promptCall(actor, mcp.PromptDiagnoseNode, map[string]string{"node_id": "n1", "focus": "both"}))))
+		promptCall(actor, map[string]string{"node_id": "n1", "focus": "both"}))))
 	if first != second {
 		t.Error("the same prompt arguments rendered different text")
 	}
@@ -346,7 +346,7 @@ func TestPromptsAreDeterministicAndDoNotLeakContext(t *testing.T) {
 	}
 
 	unknown := server.Handle(context.Background(),
-		promptCall(actor, mcp.PromptDiagnoseNode, map[string]string{"node_id": "n1", "bogus": "x"}))
+		promptCall(actor, map[string]string{"node_id": "n1", "bogus": "x"}))
 	if unknown.Status != 400 {
 		t.Errorf("unknown prompt argument = %d, want 400", unknown.Status)
 	}
@@ -354,7 +354,7 @@ func TestPromptsAreDeterministicAndDoNotLeakContext(t *testing.T) {
 		mcp.ActionReadNode: {"n1"}, mcp.ActionListDrifts: {"*"},
 	}}, services)
 	denied := deniedServer.Handle(context.Background(),
-		promptCall(actor, mcp.PromptDiagnoseNode, map[string]string{"node_id": "n2"}))
+		promptCall(actor, map[string]string{"node_id": "n2"}))
 	if denied.Status == 200 {
 		t.Error("a prompt rendered context for an unauthorized node")
 	}
@@ -378,7 +378,7 @@ func TestCompletionIsBoundedAndScopeFiltered(t *testing.T) {
 		mcp.ActionListNodes: {"*"},
 		mcp.ActionQueryLogs: {"*"},
 	}}
-	nodeID := domain.NodeID("n00")
+	nodeID := "n00"
 	telemetry := &fakeTelemetry{resources: []domain.Resource{
 		{ID: "res-unit", Kind: contract.ResourceKindSystemdUnit, NodeID: &nodeID, DisplayName: "nginx.service"},
 		{ID: "res-container", Kind: contract.ResourceKindContainer, NodeID: &nodeID, DisplayName: "web-1"},
@@ -389,7 +389,7 @@ func TestCompletionIsBoundedAndScopeFiltered(t *testing.T) {
 	actor := actorFor(contract.PrincipalKindUser, "user-completion")
 
 	values, hasMore := completionValuesOf(t, resultOf(t, server.Handle(context.Background(),
-		completeCall(actor, "ref/prompt", mcp.PromptDiagnoseNode, "", "node_id", "", nil, 5))))
+		completeCall(actor, "ref/prompt", mcp.PromptDiagnoseNode, "", "node_id", nil, 5))))
 	if len(values) != 5 || !hasMore {
 		t.Fatalf("prompt completion = %v hasMore=%t, want 5 values and hasMore", values, hasMore)
 	}
@@ -398,7 +398,7 @@ func TestCompletionIsBoundedAndScopeFiltered(t *testing.T) {
 	}
 
 	values, _ = completionValuesOf(t, resultOf(t, server.Handle(context.Background(),
-		completeCall(actor, "ref/resource", "", "fleetops://nodes/{nodeId}", "nodeId", "", nil, 1000))))
+		completeCall(actor, "ref/resource", "", "fleetops://nodes/{nodeId}", "nodeId", nil, 1000))))
 	if len(values) != 10 {
 		t.Fatalf("resource completion returned %d values, want the 10 in-scope nodes", len(values))
 	}
@@ -407,19 +407,19 @@ func TestCompletionIsBoundedAndScopeFiltered(t *testing.T) {
 	}
 
 	values, _ = completionValuesOf(t, resultOf(t, server.Handle(context.Background(),
-		completeCall(actor, "ref/tool", mcp.ToolListNodes, "", "status", "", nil, 100))))
+		completeCall(actor, "ref/tool", mcp.ToolListNodes, "", "status", nil, 100))))
 	if !containsValue(values, string(contract.NodeStatusActive)) {
 		t.Errorf("tool enum completion = %v, want the node status vocabulary", values)
 	}
 
 	values, _ = completionValuesOf(t, resultOf(t, server.Handle(context.Background(),
-		completeCall(actor, "ref/tool", mcp.ToolQueryLogs, "", "target", "", map[string]string{"node_id": "n00"}, 20))))
+		completeCall(actor, "ref/tool", mcp.ToolQueryLogs, "", "target", map[string]string{"node_id": "n00"}, 20))))
 	if !containsValue(values, "nginx.service") {
 		t.Errorf("log target completion = %v, want the authorized unit name", values)
 	}
 
 	bad := server.Handle(context.Background(),
-		completeCall(actor, "ref/unknown", "", "", "node_id", "", nil, 20))
+		completeCall(actor, "ref/unknown", "", "", "node_id", nil, 20))
 	if bad.Status != 400 {
 		t.Errorf("unknown completion ref = %d, want 400", bad.Status)
 	}
@@ -432,9 +432,9 @@ func TestRateClassesCoverTheWholeSurface(t *testing.T) {
 
 	limiter := &recordingLimiter{}
 	nodes := newFakeNodeService(t, testNode(t, "n1", "node one"))
-	nodeID := domain.NodeID("n1")
+	nodeID := "n1"
 	logs := &fakeLogs{result: domain.LogResult{NodeID: nodeID, Source: contract.LogSourceKindJournal, Target: "nginx.service"}}
-	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, "task-1", contract.TaskStatusRunning)}}
+	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, contract.TaskStatusRunning)}}
 	services := surfaceServices(nodes, &fakeTelemetry{}, &fakeResourceGraph{}, &fakeDrift{},
 		&fakePolicies{}, logs, &fakePlans{}, tasks)
 	server, err := mcp.NewServer(mcp.Config{
@@ -451,8 +451,8 @@ func TestRateClassesCoverTheWholeSurface(t *testing.T) {
 	server.Handle(context.Background(), callTool(actor, mcp.ToolListResources, nil))
 	server.Handle(context.Background(), callTool(actor, mcp.ToolQueryLogs, map[string]any{"node_id": "n1", "source": "journal", "target": "nginx.service"}))
 	server.Handle(context.Background(), callTool(actor, mcp.ToolGetPlan, map[string]any{"plan_id": "p1"}))
-	server.Handle(context.Background(), promptCall(actor, mcp.PromptDiagnoseNode, map[string]string{"node_id": "n1"}))
-	server.Handle(context.Background(), completeCall(actor, "ref/tool", mcp.ToolListNodes, "", "status", "", nil, 20))
+	server.Handle(context.Background(), promptCall(actor, map[string]string{"node_id": "n1"}))
+	server.Handle(context.Background(), completeCall(actor, "ref/tool", mcp.ToolListNodes, "", "status", nil, 20))
 	server.Handle(context.Background(), callTool(actor, mcp.ToolCancelTask, map[string]any{"task_id": "task-1"}))
 	server.Handle(context.Background(), taskRequest(actor, "tasks/cancel", nil))
 
@@ -484,7 +484,7 @@ func TestRateClassesCoverTheWholeSurface(t *testing.T) {
 func TestResourceCacheInvalidatedByWrite(t *testing.T) {
 	t.Parallel()
 
-	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, "task-1", contract.TaskStatusRunning)}}
+	tasks := &fakeSurfaceTasks{tasks: []domain.Task{testSurfaceTask(t, contract.TaskStatusRunning)}}
 	nodes := newFakeNodeService(t)
 	services := surfaceServices(nodes, &fakeTelemetry{}, &fakeResourceGraph{}, &fakeDrift{},
 		&fakePolicies{}, &fakeLogs{}, &fakePlans{}, tasks)
