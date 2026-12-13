@@ -304,7 +304,7 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Step("the 2025-11-25 handshake, session requirement, 2026-method refusal and termination are isolated")
 
 	// --- Agent identity and server-side re-authorization ---------------------
-	c.Step("the signed Agent saw the same three tools as the owner catalogue")
+	c.Step("the signed Agent saw only the tools its baseline permissions allow")
 
 	agentList := signed.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 31, "tools/call", map[string]any{
 		"name": "fleetops_list_nodes", "arguments": map[string]any{},
