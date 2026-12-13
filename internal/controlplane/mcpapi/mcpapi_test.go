@@ -41,7 +41,7 @@ type denialRecorder struct {
 }
 
 // RecordDenial implements app.DenialRecorder.
-func (r *denialRecorder) RecordDenial(_ context.Context, actor app.Actor, target []domain.ResourceScope, reason string) error {
+func (r *denialRecorder) RecordDenial(_ context.Context, _ app.Actor, target []domain.ResourceScope, reason string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.denials = append(r.denials, denialRecord{

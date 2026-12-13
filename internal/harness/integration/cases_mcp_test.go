@@ -103,9 +103,11 @@ func TestMCPProductTransport(t *testing.T) {
 	if err != nil {
 		c.Fail("the signed Agent tools/list through the shared client: %v", err)
 	}
-	// The Agent has no metrics permission in the baseline role matrix, so its catalogue
-	// contains the list and node-status tools only.
-	c.Require(len(agentTools) == 2, "the shared Agent client saw %d tools, want 2", len(agentTools))
+	// The enrolled Agent's capabilities include inventory and metrics, so its effective
+	// permission set includes nodes.metrics.read; the catalogue contains all three read
+	// tools. The owning user's ceiling still applies, and the RBAC authorizer re-checks
+	// every call below.
+	c.Require(len(agentTools) == 3, "the shared Agent client saw %d tools, want 3", len(agentTools))
 	c.Step("the shared harness client completed discovery, tool and resource reads")
 
 	// --- 2026-07-28: stateless discovery and routing metadata ----------------
