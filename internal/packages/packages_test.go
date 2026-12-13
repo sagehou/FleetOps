@@ -16,7 +16,7 @@ var (
 	securityRepo = "Ubuntu:24.04/noble-security"
 )
 
-func update(name, arch, current, candidate, repository string, security bool,
+func update(name, current, candidate, repository string, security bool,
 	kind domain.PackageUpdateKind) domain.PackageUpdate {
 	source := "none"
 	if security {
@@ -24,7 +24,7 @@ func update(name, arch, current, candidate, repository string, security bool,
 	}
 	return domain.PackageUpdate{
 		Name:             name,
-		Architecture:     arch,
+		Architecture:     "amd64",
 		CurrentVersion:   current,
 		CandidateVersion: candidate,
 		Repository:       repository,
@@ -133,7 +133,6 @@ func TestParsePayloadRefusesMalformedSnapshots(t *testing.T) {
 		}},
 	}
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			raw := valid()
@@ -149,9 +148,9 @@ func TestBuildUpgradePlanIsDeterministicAndBindsTheBatch(t *testing.T) {
 	t.Parallel()
 
 	state := stateFixture(
-		update("libssl3", "amd64", "3.0.2-1", "3.0.2-2", securityRepo, true,
+		update("libssl3", "3.0.2-1", "3.0.2-2", securityRepo, true,
 			domain.PackageUpdateKindLibrary),
-		update("nginx", "amd64", "1.24.0-1", "1.24.0-2", "Ubuntu:24.04/noble-updates", false,
+		update("nginx", "1.24.0-1", "1.24.0-2", "Ubuntu:24.04/noble-updates", false,
 			domain.PackageUpdateKindApplication),
 	)
 	first, err := packages.BuildUpgradePlan(planNodeID, state, packages.UpgradeOptions{}, planNow)
@@ -221,7 +220,7 @@ func TestBuildUpgradePlanMapsKernelAndRebootToImpact(t *testing.T) {
 	t.Parallel()
 
 	state := stateFixture(
-		update("linux-image-6.8.0-31-generic", "amd64", "6.8.0-31.31", "6.8.0-35.35",
+		update("linux-image-6.8.0-31-generic", "6.8.0-31.31", "6.8.0-35.35",
 			"Ubuntu:24.04/noble-updates", false, domain.PackageUpdateKindKernel),
 	)
 	state.RebootRequired = true
@@ -260,7 +259,7 @@ func TestBuildUpgradePlanEscalatesALargeBatchThroughTargets(t *testing.T) {
 	updates := make([]domain.PackageUpdate, 0, 6)
 	for index := 0; index < 6; index++ {
 		updates = append(updates, update(
-			"pkg-"+string(rune('a'+index)), "amd64", "1.0", "2.0", "repo", false,
+			"pkg-"+string(rune('a'+index)), "1.0", "2.0", "repo", false,
 			domain.PackageUpdateKindApplication))
 	}
 	state := stateFixture(updates...)
@@ -289,7 +288,7 @@ func TestBuildUpgradePlanEscalatesALargeBatchThroughTargets(t *testing.T) {
 func TestBuildUpgradePlanRefusesUnsupportedAndUnavailableStates(t *testing.T) {
 	t.Parallel()
 
-	state := stateFixture(update("nginx", "amd64", "1", "2", "repo", false,
+	state := stateFixture(update("nginx", "1", "2", "repo", false,
 		domain.PackageUpdateKindApplication))
 	unsupported := state
 	unsupported.Supported = false
@@ -307,7 +306,7 @@ func TestBuildUpgradePlanRefusesUnsupportedAndUnavailableStates(t *testing.T) {
 	if _, err := packages.BuildUpgradePlan(planNodeID, noUpdates, packages.UpgradeOptions{}, planNow); !errors.Is(err, packages.ErrNoUpdates) {
 		t.Errorf("no updates error = %v", err)
 	}
-	securityOnly := stateFixture(update("nginx", "amd64", "1", "2", "repo", false,
+	securityOnly := stateFixture(update("nginx", "1", "2", "repo", false,
 		domain.PackageUpdateKindApplication))
 	if _, err := packages.BuildUpgradePlan(planNodeID, securityOnly,
 		packages.UpgradeOptions{SecurityOnly: true}, planNow); !errors.Is(err, packages.ErrNoUpdates) {

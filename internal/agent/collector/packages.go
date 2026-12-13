@@ -156,6 +156,9 @@ func (c *PackageCollector) Collect(ctx context.Context) (PackageInventory, error
 
 	updates, normalizeErr := normalizeUpdates(snapshot.Updates, c.limit)
 	if normalizeErr != nil {
+		// The adapter returned structurally invalid data. That is a host-data result, not a
+		// loop failure, so the cycle reports a failed state and keeps the scheduler running.
+		//nolint:nilerr // a malformed host answer is reported as the cycle's state
 		return failedPackageInventory(now, snapshot, "invalid_package_update"), nil
 	}
 	truncated := snapshot.Truncated || len(updates) < len(snapshot.Updates)

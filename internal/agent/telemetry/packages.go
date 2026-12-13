@@ -84,11 +84,11 @@ func (m *Manager) CollectPackages(ctx context.Context) error {
 	m.mu.Unlock()
 	m.logPackageTransition(state)
 
-	if samples, sampleErr := m.packageSamples(inventory); sampleErr != nil {
+	samples, sampleErr := m.packageSamples(inventory)
+	if sampleErr != nil {
 		return sampleErr
-	} else {
-		m.appendSamples(samples)
 	}
+	m.appendSamples(samples)
 
 	event, eventErr := m.packageEvent(inventory)
 	if eventErr != nil {
@@ -187,7 +187,7 @@ func (m *Manager) packageEvent(inventory collector.PackageInventory) (domain.Eve
 	}
 	nodeID := m.config.NodeID
 	return domain.Event{
-		ID:         domain.EventID(eventID),
+		ID:         eventID,
 		Type:       contract.EventTypePackageUpdatesDetected,
 		Severity:   contract.SeverityInfo,
 		OccurredAt: inventory.CollectedAt.UTC(),

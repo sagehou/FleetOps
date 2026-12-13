@@ -404,7 +404,7 @@ type UpgradeOptions struct {
 // resources, so Issue #25's fingerprint is reproducible. The only time-dependent field is the
 // impact snapshot's captured_at, which is provenance and is excluded from the fingerprint.
 func BuildUpgradePlan(nodeID domain.NodeID, state domain.PackageUpdateState, options UpgradeOptions, now time.Time) (UpgradePlan, error) {
-	if strings.TrimSpace(string(nodeID)) == "" {
+	if strings.TrimSpace(nodeID) == "" {
 		return UpgradePlan{}, errors.New("a node id is required")
 	}
 	if err := state.Validate(); err != nil {
@@ -464,7 +464,7 @@ func BuildUpgradePlan(nodeID domain.NodeID, state domain.PackageUpdateState, opt
 		// the node in the frozen impact snapshot is the mapping Issue #25's existing risk rules
 		// consume; it does not invent a second scale.
 		impacted = append(impacted, domain.ImpactedResource{
-			ResourceID: domain.ResourceID(nodeID),
+			ResourceID: nodeID,
 			Kind:       contract.ResourceKindNode,
 			Confidence: contract.ImpactConfidenceActive,
 			Path:       []domain.ResourceID{},
@@ -592,7 +592,7 @@ func BatchDigest(updates []domain.PackageUpdate) (string, error) {
 // keeps its ID across restarts and rediscoveries while the same package name on two nodes is two
 // resources. It follows Issue #40's rule that a display name is metadata and identity is stable.
 func PackageResourceID(nodeID domain.NodeID, name, architecture string) domain.ResourceID {
-	return stableUUID("fleetops:package:" + string(nodeID) + ":" + name + ":" + architecture)
+	return stableUUID("fleetops:package:" + nodeID + ":" + name + ":" + architecture)
 }
 
 // stableUUID derives a name-based UUID from a stable input.
@@ -604,8 +604,8 @@ func stableUUID(name string) domain.ResourceID {
 	copy(raw[:], sum[:16])
 	raw[6] = (raw[6] & 0x0f) | 0x50
 	raw[8] = (raw[8] & 0x3f) | 0x80
-	return domain.ResourceID(fmt.Sprintf("%x-%x-%x-%x-%x",
-		raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16]))
+	return fmt.Sprintf("%x-%x-%x-%x-%x",
+		raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16])
 }
 
 // ClassifyPackage maps a package name onto the bounded risk-relevant kind.

@@ -56,8 +56,6 @@ const (
 	DefaultMaxOutputBytes = 1 << 20
 	// MaxOutputBytesCeiling is the largest accepted output bound.
 	MaxOutputBytesCeiling = 4 << 20
-	// maxDetailBytes bounds a sanitized stderr snippet.
-	maxDetailBytes = 512
 )
 
 // DefaultRebootRequiredPaths lists the reboot-required markers used by Debian/Ubuntu and
@@ -261,13 +259,13 @@ func (a *Adapter) DetectUpdates(ctx context.Context, limit int) (adapters.Packag
 	if effectiveLimit <= 0 || effectiveLimit > a.limit {
 		effectiveLimit = a.limit
 	}
-	updates, truncated, metadataOnly, updateErr := a.listUpdates(ctx, manager, effectiveLimit)
+	updates, truncated, updateErr := a.listUpdates(ctx, manager, effectiveLimit)
 	if updateErr != nil {
 		return adapters.PackageSnapshot{
 			Manager:           manager,
 			Distribution:      distribution,
 			Supported:         supported,
-			MetadataCacheOnly: metadataOnly,
+			MetadataCacheOnly: true,
 			Disk:              a.readDisk(),
 			RebootRequired:    a.readRebootRequired(),
 			Truncated:         truncated,
@@ -282,7 +280,7 @@ func (a *Adapter) DetectUpdates(ctx context.Context, limit int) (adapters.Packag
 		RebootRequired:       rebootRequired,
 		RebootRequiredSource: a.rebootSource(rebootRequired),
 		Disk:                 a.readDisk(),
-		MetadataCacheOnly:    metadataOnly,
+		MetadataCacheOnly:    true,
 		Truncated:            truncated,
 	}, nil
 }
@@ -323,49 +321,49 @@ func (a *Adapter) probe(ctx context.Context, manager string) error {
 }
 
 // listUpdates runs the one fixed update query for a manager.
-func (a *Adapter) listUpdates(ctx context.Context, manager string, limit int) ([]adapters.PackageUpdate, bool, bool, error) {
+func (a *Adapter) listUpdates(ctx context.Context, manager string, limit int) ([]adapters.PackageUpdate, bool, error) {
 	switch manager {
 	case "apt":
 		output, err := a.run(ctx, []string{"apt-get", "--simulate", "--quiet", "upgrade"})
 		if err != nil {
-			return nil, false, true, a.classify(ctx, err)
+			return nil, false, a.classify(ctx, err)
 		}
 		updates, truncated, err := parseAptSimulation(output, limit)
 		if err != nil {
-			return nil, false, true, fmt.Errorf("%w: %w", adapters.ErrQueryFailed, err)
+			return nil, false, fmt.Errorf("%w: %w", adapters.ErrQueryFailed, err)
 		}
-		return updates, truncated, true, nil
+		return updates, truncated, nil
 	case "dnf":
 		output, err := a.run(ctx, []string{"dnf", "--quiet", "--cacheonly", "check-update"})
 		var runErr *RunError
 		if err != nil {
 			if !errors.As(err, &runErr) || runErr.Status != 100 {
-				return nil, false, true, a.classify(ctx, err)
+				return nil, false, a.classify(ctx, err)
 			}
 			// dnf uses exit 100 to mean "updates are available"; the output is the answer.
 			output = runErr.Output
 		}
 		updates, truncated, err := parseDNFCheckUpdate(output, limit)
 		if err != nil {
-			return nil, false, true, fmt.Errorf("%w: %w", adapters.ErrQueryFailed, err)
+			return nil, false, fmt.Errorf("%w: %w", adapters.ErrQueryFailed, err)
 		}
 		if len(updates) == 0 && runErr != nil && runErr.Status == 100 {
-			return nil, false, true, fmt.Errorf("%w: dnf reported updates but printed no parseable row",
+			return nil, false, fmt.Errorf("%w: dnf reported updates but printed no parseable row",
 				adapters.ErrQueryFailed)
 		}
 		if len(updates) > 0 {
 			installed, installedErr := a.installedVersions(ctx)
 			if installedErr != nil {
-				return nil, false, true, installedErr
+				return nil, false, installedErr
 			}
 			if fillErr := fillInstalledVersions(updates, installed); fillErr != nil {
-				return nil, false, true, fmt.Errorf("%w: %w", adapters.ErrQueryFailed, fillErr)
+				return nil, false, fmt.Errorf("%w: %w", adapters.ErrQueryFailed, fillErr)
 			}
 		}
 		a.applyDNFAdvisories(ctx, updates)
-		return updates, truncated, true, nil
+		return updates, truncated, nil
 	default:
-		return nil, false, true, fmt.Errorf("%w: unsupported package manager %q",
+		return nil, false, fmt.Errorf("%w: unsupported package manager %q",
 			adapters.ErrCapabilityUnavailable, manager)
 	}
 }
@@ -558,8 +556,8 @@ func statfsUsage(path string) (uint64, uint64, error) {
 		return 0, 0, errors.New("filesystem block size is not positive")
 	}
 	blockSize := uint64(stat.Bsize)
-	free := uint64(stat.Bavail) * blockSize
-	total := uint64(stat.Blocks) * blockSize
+	free := stat.Bavail * blockSize
+	total := stat.Blocks * blockSize
 	if total > 0 && free > total {
 		free = total
 	}

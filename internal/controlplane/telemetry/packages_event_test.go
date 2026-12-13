@@ -91,7 +91,6 @@ func TestValidateEventReportRefusesAnInvalidPackageSnapshot(t *testing.T) {
 		},
 	}
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			if err := validateEventReport(testCase.report, 10, collectedAt.Add(time.Minute)); err == nil {

@@ -75,15 +75,15 @@ SELECT manager, distribution_id, distribution_version, supported, state, detail,
 	}
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(rawPayload), &raw); err != nil {
-		return domain.PackageUpdateState{}, fmt.Errorf("%w: decode package payload: %v", persistence.ErrInvalidRecord, err)
+		return domain.PackageUpdateState{}, fmt.Errorf("%w: decode package payload: %w", persistence.ErrInvalidRecord, err)
 	}
 	payload, err := packages.ParsePayload(raw)
 	if err != nil {
-		return domain.PackageUpdateState{}, fmt.Errorf("%w: %v", persistence.ErrInvalidRecord, err)
+		return domain.PackageUpdateState{}, fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	state, err = packages.StateFromPayload(nodeID, received, payload)
 	if err != nil {
-		return domain.PackageUpdateState{}, fmt.Errorf("%w: %v", persistence.ErrInvalidRecord, err)
+		return domain.PackageUpdateState{}, fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	// The typed payload is authoritative; the columns exist for indexed reads. A mismatch means
 	// the row was written by something other than this projection and must fail closed rather
@@ -122,11 +122,11 @@ func applyPackageUpdateProjection(ctx context.Context, tx dbTX, event domain.Eve
 	}
 	payload, err := packages.ParsePayload(event.Payload)
 	if err != nil {
-		return fmt.Errorf("%w: %v", persistence.ErrInvalidRecord, err)
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	state, err := packages.StateFromPayload(*event.NodeID, receivedAt, payload)
 	if err != nil {
-		return fmt.Errorf("%w: %v", persistence.ErrInvalidRecord, err)
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	return savePackageUpdateState(ctx, tx, state, true)
 }

@@ -36,8 +36,7 @@ func packageUpdates() *adapters.FakePackages {
 	}}
 }
 
-func newPackageFixture(t *testing.T, fake *adapters.FakePackages,
-	configure func(*agenttelemetry.Config)) *agentFixture {
+func newPackageFixture(t *testing.T, fake *adapters.FakePackages) *agentFixture {
 	t.Helper()
 	return newAgentFixture(t, func(c *agenttelemetry.Config) {
 		built, err := collector.NewPackageCollector(collector.PackageConfig{
@@ -49,9 +48,6 @@ func newPackageFixture(t *testing.T, fake *adapters.FakePackages,
 			t.Fatalf("build package collector: %v", err)
 		}
 		c.Packages = built
-		if configure != nil {
-			configure(c)
-		}
 	})
 }
 
@@ -59,7 +55,7 @@ func TestPackageCollectionPublishesTheVersionedEvent(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	f := newPackageFixture(t, packageUpdates(), nil)
+	f := newPackageFixture(t, packageUpdates())
 	if err := f.manager.CollectPackages(ctx); err != nil {
 		t.Fatalf("CollectPackages: %v", err)
 	}
@@ -101,7 +97,7 @@ func TestPackageInventoryReportsResourcesAndCollectorStatus(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	f := newPackageFixture(t, packageUpdates(), nil)
+	f := newPackageFixture(t, packageUpdates())
 	if err := f.manager.CollectInventory(ctx); err != nil {
 		t.Fatalf("CollectInventory: %v", err)
 	}
@@ -149,7 +145,7 @@ func TestPackageInventoryIsIncompleteWhenUnavailable(t *testing.T) {
 		SnapshotValue: adapters.PackageSnapshot{
 			Manager: "apt", Distribution: adapters.PackageDistribution{ID: "ubuntu"}, Supported: true,
 		},
-	}, nil)
+	})
 	if err := f.manager.CollectInventory(ctx); err != nil {
 		t.Fatalf("CollectInventory: %v", err)
 	}
@@ -183,7 +179,7 @@ func TestPackageMetricsReportAggregates(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	f := newPackageFixture(t, packageUpdates(), nil)
+	f := newPackageFixture(t, packageUpdates())
 	if err := f.manager.CollectPackages(ctx); err != nil {
 		t.Fatalf("CollectPackages: %v", err)
 	}
@@ -224,7 +220,7 @@ func TestPackageStateIsExposedForHealth(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	f := newPackageFixture(t, packageUpdates(), nil)
+	f := newPackageFixture(t, packageUpdates())
 	if _, ok := f.manager.PackageState(); ok {
 		t.Fatal("a package state exists before the first collection")
 	}
@@ -246,7 +242,7 @@ func TestPackageCollectionUsesOneDetectionForInventoryAndEvent(t *testing.T) {
 
 	ctx := context.Background()
 	fake := packageUpdates()
-	f := newPackageFixture(t, fake, nil)
+	f := newPackageFixture(t, fake)
 	if err := f.manager.CollectPackages(ctx); err != nil {
 		t.Fatalf("CollectPackages: %v", err)
 	}

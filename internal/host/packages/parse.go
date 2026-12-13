@@ -233,12 +233,8 @@ func parseRPMInstalled(output []byte) map[string]string {
 		if name == "" || evr == "" || len(name) > 200 || len(evr) > 256 || len(architecture) > 64 {
 			continue
 		}
-		if strings.HasPrefix(evr, "(none):") {
-			evr = strings.TrimPrefix(evr, "(none):")
-		}
-		if strings.HasPrefix(evr, "0:") {
-			evr = strings.TrimPrefix(evr, "0:")
-		}
+		evr = strings.TrimPrefix(evr, "(none):")
+		evr = strings.TrimPrefix(evr, "0:")
 		if evr == "" {
 			continue
 		}

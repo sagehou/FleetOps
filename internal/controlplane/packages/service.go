@@ -194,8 +194,8 @@ func (s *Service) CreateUpgradePlan(ctx context.Context, actor app.Actor, input 
 		return app.IdempotentResult[domain.Plan]{}, err
 	}
 	s.logger.Info("package upgrade plan created",
-		slog.String("plan_id", string(result.Value.ID)),
-		slog.String("node_id", string(node.ID)),
+		slog.String("plan_id", result.Value.ID),
+		slog.String("node_id", node.ID),
 		slog.String("manager", upgrade.Summary.Manager),
 		slog.Int("updates", upgrade.Summary.UpdateCount),
 		slog.Int("security", upgrade.Summary.SecurityCount),
@@ -206,7 +206,7 @@ func (s *Service) CreateUpgradePlan(ctx context.Context, actor app.Actor, input 
 
 // loadNode resolves a node and enforces the caller's node scope.
 func (s *Service) loadNode(ctx context.Context, actor app.Actor, nodeID domain.NodeID) (domain.Node, error) {
-	trimmed := domain.NodeID(strings.TrimSpace(string(nodeID)))
+	trimmed := strings.TrimSpace(nodeID)
 	if trimmed == "" {
 		return domain.Node{}, validationError("node_id", "a node id is required")
 	}

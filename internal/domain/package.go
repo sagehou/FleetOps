@@ -115,7 +115,7 @@ type PackageUpdate struct {
 	Kind PackageUpdateKind
 }
 
-// PackageUpdateKey is the stable identity of one package on one architecture.
+// Key is the stable identity of one package on one architecture.
 func (u PackageUpdate) Key() string {
 	return u.Name + "\x00" + u.Architecture
 }

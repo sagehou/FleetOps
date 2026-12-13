@@ -18,7 +18,7 @@ import (
 // path does: a row written by a newer build or edited outside the application fails closed
 // instead of being coerced into a resource the caller might authorize against.
 func (t *telemetryRepo) GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error) {
-	if strings.TrimSpace(string(id)) == "" {
+	if strings.TrimSpace(id) == "" {
 		return domain.Resource{}, fmt.Errorf("%w: a resource id is required", persistence.ErrInvalidRecord)
 	}
 	const query = `

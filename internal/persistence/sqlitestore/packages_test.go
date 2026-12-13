@@ -56,7 +56,7 @@ func packageEvent(t *testing.T, nodeID domain.NodeID, agentID domain.AgentIdenti
 		NodeID:  nodeID,
 		AgentID: agentID,
 		Events: []domain.Event{{
-			ID:         domain.EventID(eventID),
+			ID:         eventID,
 			Type:       contract.EventTypePackageUpdatesDetected,
 			Severity:   contract.SeverityInfo,
 			OccurredAt: state.CollectedAt,
@@ -214,7 +214,7 @@ func TestPackageMigrationPreservesExistingEvents(t *testing.T) {
 	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	identity, err := domain.NewAgentIdentity(string(agentID), nodeID, "migration-fingerprint",
+	identity, err := domain.NewAgentIdentity(agentID, nodeID, "migration-fingerprint",
 		contract.AgentKeyAlgorithmMLDsaX65, now)
 	if err != nil {
 		t.Fatalf("build agent: %v", err)

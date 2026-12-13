@@ -245,7 +245,6 @@ func TestDetectUpdatesDistinguishesHostStates(t *testing.T) {
 		},
 	}
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			adapter, err := New(Config{

@@ -96,7 +96,6 @@ func TestPackageCollectorDistinguishesTheFourStates(t *testing.T) {
 		{"unknown", errors.New("something else"), adapters.CapabilityStateFailed, "package_query_failed"},
 	}
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			fake := &adapters.FakePackages{
@@ -174,7 +173,6 @@ func TestPackageCollectorRejectsInvalidAndDuplicateUpdates(t *testing.T) {
 		}}},
 	}
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			fake := &adapters.FakePackages{SnapshotValue: adapters.PackageSnapshot{
