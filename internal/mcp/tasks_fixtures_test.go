@@ -168,11 +168,15 @@ func taskInState(t *testing.T, status contract.TaskStatus) domain.Task {
 	}
 	if status == contract.TaskStatusRunning || status == contract.TaskStatusCancelling {
 		task.ProgressPercent = 40
-		step := domain.TaskStep{StepID: "restart", Operation: "systemd.restart", Progress: 40}
+		step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
+		if err != nil {
+			t.Fatalf("build step: %v", err)
+		}
+		step.Progress = 40
 		if err := step.ApplyTrigger("step_started", now); err != nil {
 			t.Fatalf("start step: %v", err)
 		}
-		task.Steps = []domain.TaskStep{step}
+		task.Steps = []domain.TaskStep{*step}
 	}
 	return *task
 }

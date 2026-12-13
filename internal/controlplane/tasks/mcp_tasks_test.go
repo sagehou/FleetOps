@@ -118,7 +118,11 @@ func TestTasksGetReadsThePersistedProgress(t *testing.T) {
 	if err != nil || claim.Task == nil {
 		t.Fatalf("claim: %v (%+v)", err, claim)
 	}
-	step := domain.TaskStep{StepID: "restart", Operation: "systemd.restart", Progress: 55}
+	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
+	if err != nil {
+		t.Fatalf("build step: %v", err)
+	}
+	step.Progress = 55
 	if err := step.ApplyTrigger("step_started", testNow); err != nil {
 		t.Fatalf("start step: %v", err)
 	}
@@ -128,7 +132,7 @@ func TestTasksGetReadsThePersistedProgress(t *testing.T) {
 		Attempt:       claim.Attempt,
 		Progress:      55,
 		CurrentStepID: "restart",
-		Steps:         []domain.TaskStep{step},
+		Steps:         []domain.TaskStep{*step},
 		ReportedAt:    testNow,
 	}); err != nil {
 		t.Fatalf("report progress: %v", err)

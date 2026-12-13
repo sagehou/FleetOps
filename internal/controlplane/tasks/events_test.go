@@ -65,9 +65,17 @@ func TestTaskEventBrokerDeliversLifecycleAndProgress(t *testing.T) {
 		t.Fatalf("claim event status = %q, want claimed", claimed.Status)
 	}
 
+	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
+	if err != nil {
+		t.Fatalf("build step: %v", err)
+	}
+	step.Progress = 35
+	if err := step.ApplyTrigger("step_started", testNow); err != nil {
+		t.Fatalf("start step: %v", err)
+	}
 	progress, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
 		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 35, CurrentStepID: "restart",
-		ReportedAt: testNow,
+		Steps: []domain.TaskStep{*step}, ReportedAt: testNow,
 	})
 	if err != nil {
 		t.Fatalf("report progress: %v", err)

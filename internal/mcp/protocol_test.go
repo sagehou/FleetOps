@@ -265,9 +265,9 @@ func TestMissingRoutingMethodIsRejected(t *testing.T) {
 	})
 
 	t.Run("unimplemented method", func(t *testing.T) {
-		// The Tasks extension belongs to #36. It must be refused rather than answered with
-		// an empty result, which is what a client would otherwise believe.
-		call := request(actor, "tasks/get", "", nil)
+		// The pre-2026 tasks/list method is not served; it must be refused rather than
+		// answered with an empty result, which is what a client would otherwise believe.
+		call := request(actor, "tasks/list", "", nil)
 		reply := server.Handle(context.Background(), call)
 		if reply.Status != 404 {
 			t.Fatalf("status = %d, want 404", reply.Status)
