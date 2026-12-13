@@ -306,7 +306,23 @@ func TestMCPProductTransport(t *testing.T) {
 		"2025 tools/list returned %d, want 200 (body: %s)", compatibilityTools.status, truncateForReport(string(compatibilityTools.payload), 300))
 	compatibilityToolsResult := mcpResultMap(c, decodeMCPEnvelope(c, compatibilityTools, "2025 tools/list"), "2025 tools/list")
 	compatibilityToolItems, _ := compatibilityToolsResult["tools"].([]any)
-	c.Require(len(compatibilityToolItems) == 9, "2025 tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(compatibilityToolItems))
+	c.Require(len(compatibilityToolItems) >= 9, "2025 tools/list returned %d tools, want at least the reads, task fallbacks and operation tools", len(compatibilityToolItems))
+	for _, required := range []string{
+		"fleetops_list_nodes", "fleetops_get_node_status", "fleetops_get_node_metrics",
+		"fleetops_get_task", "fleetops_cancel_task",
+		"fleetops_plan_action", "fleetops_execute_approved_action",
+		"fleetops_list_resources", "fleetops_get_plan",
+	} {
+		found := false
+		for _, entry := range compatibilityToolItems {
+			tool, _ := entry.(map[string]any)
+			if tool["name"] == required {
+				found = true
+				break
+			}
+		}
+		c.Require(found, "2025 tools/list did not advertise %s", required)
+	}
 
 	withoutSession := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 22, "tools/list", map[string]any{}),
 		map[string]string{mock.HeaderProtocolRev: mock.MCPRevision2025})
