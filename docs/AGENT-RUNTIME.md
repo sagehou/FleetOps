@@ -119,6 +119,11 @@ Docker socket access is root-equivalent. The service account is **not** added to
 operator adds it deliberately and records the decision, accepting that whoever controls
 the Agent process effectively controls the Docker daemon.
 
+The adapter itself is read-only regardless of the grant: it issues only `GET` requests over
+the local socket and has no method that changes a container, so the grant decides *whether*
+discovery runs, never *what* it can do. The collected fields, the withheld fields and the
+six availability states are documented in [DOCKER-DISCOVERY.md](DOCKER-DISCOVERY.md).
+
 ## Cross-architecture builds
 
 The Agent is a static, CGO-free binary. The SQLite driver (`modernc.org/sqlite`) is pure

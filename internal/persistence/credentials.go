@@ -41,6 +41,9 @@ type CredentialRepository interface {
 	// ListCredentialsDueForReminder returns active, expiring credentials whose reminder has not
 	// been sent. The window is inclusive at the start and exclusive at the end.
 	ListCredentialsDueForReminder(ctx context.Context, from, to domain.Timestamp) ([]domain.AgentCredential, error)
+	// ListOAuthCredentialsDueForRotation returns active OAuth clients whose current secret was
+	// created at or before before. The caller performs the rotation and overlap selection.
+	ListOAuthCredentialsDueForRotation(ctx context.Context, now, before domain.Timestamp) ([]domain.AgentCredential, error)
 	// MarkCredentialReminderSent records that a reminder was delivered.
 	MarkCredentialReminderSent(ctx context.Context, id domain.CredentialID, at domain.Timestamp) error
 }

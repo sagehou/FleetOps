@@ -23,17 +23,24 @@ type CredentialService interface {
 	RotateCredential(ctx context.Context, actor Actor, agentID domain.AgentIdentityID, credentialID domain.CredentialID) (CredentialIssued, error)
 	// RevokeCredential is terminal and effective on the next request.
 	RevokeCredential(ctx context.Context, actor Actor, agentID domain.AgentIdentityID, credentialID domain.CredentialID, reason string) (domain.AgentCredential, error)
-	// IssueClientCredentialsToken exchanges an OAuth client id and secret for a short-lived
-	// opaque access token. The client id/secret are never accepted as bearer tokens.
-	IssueClientCredentialsToken(ctx context.Context, clientID, clientSecret string) (OAuthAccessToken, error)
+	// IssueClientCredentialsToken exchanges an OAuth client id and secret, bound to the named
+	// issuer, for a short-lived opaque access token. The client id/secret are never accepted
+	// as bearer tokens.
+	IssueClientCredentialsToken(ctx context.Context, issuer, clientID, clientSecret string) (OAuthAccessToken, error)
+	// RotateClientSecret is the client-authenticated rotation path. The current secret proves
+	// possession, so an automation client can rotate itself without a human session.
+	RotateClientSecret(ctx context.Context, issuer, clientID, clientSecret string) (CredentialIssued, error)
 }
 
 // CredentialCreateInput is a validated credential request. Exactly one expiry form is set:
 // ExpiresInDays for a preset, ExpiresAt for a custom instant, or Permanent.
 type CredentialCreateInput struct {
-	AgentID       domain.AgentIdentityID
-	Kind          domain.CredentialKind
-	Name          string
+	AgentID domain.AgentIdentityID
+	Kind    domain.CredentialKind
+	Name    string
+	// Issuer binds an OAuth client; an empty value uses the instance issuer. A static token
+	// must not set it.
+	Issuer        string
 	ExpiresInDays int
 	ExpiresAt     *domain.Timestamp
 	Permanent     bool

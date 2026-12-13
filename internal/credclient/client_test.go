@@ -47,6 +47,7 @@ func TestClientCredentialsObtainsAndRefreshesAutomatically(t *testing.T) {
 	clock := newFakeClock()
 	source, err := credclient.NewClientCredentials(credclient.ClientCredentialsConfig{
 		TokenURL:          server.URL,
+		Issuer:            "fleetops",
 		ClientID:          "fmcid_client",
 		ClientSecret:      "fmcs_secret",
 		AllowInsecureHTTP: true,
@@ -91,6 +92,7 @@ func TestClientCredentialsRetriesRetryableFailureAndHonoursRetryAfter(t *testing
 	var delays []time.Duration
 	source, err := credclient.NewClientCredentials(credclient.ClientCredentialsConfig{
 		TokenURL:          server.URL,
+		Issuer:            "fleetops",
 		ClientID:          "fmcid_client",
 		ClientSecret:      "fmcs_secret",
 		AllowInsecureHTTP: true,
@@ -126,6 +128,7 @@ func TestClientCredentialsDoesNotRetryInvalidClient(t *testing.T) {
 	defer server.Close()
 	source, err := credclient.NewClientCredentials(credclient.ClientCredentialsConfig{
 		TokenURL:          server.URL,
+		Issuer:            "fleetops",
 		ClientID:          "fmcid_client",
 		ClientSecret:      "fmcs_never-print-this",
 		AllowInsecureHTTP: true,
@@ -164,6 +167,7 @@ func TestClientCredentialsKeepsTheSecretOutOfTheURL(t *testing.T) {
 	defer server.Close()
 	source, err := credclient.NewClientCredentials(credclient.ClientCredentialsConfig{
 		TokenURL:          server.URL,
+		Issuer:            "fleetops",
 		ClientID:          "fmcid_client",
 		ClientSecret:      secret,
 		AllowInsecureHTTP: true,
@@ -180,6 +184,7 @@ func TestClientCredentialsKeepsTheSecretOutOfTheURL(t *testing.T) {
 func TestClientCredentialsRequiresHTTPSByDefault(t *testing.T) {
 	_, err := credclient.NewClientCredentials(credclient.ClientCredentialsConfig{
 		TokenURL:     "http://issuer.example.test/token",
+		Issuer:       "fleetops",
 		ClientID:     "fmcid_client",
 		ClientSecret: "fmcs_secret",
 	})
@@ -207,6 +212,7 @@ func TestTokenEndpointErrorBodyIsNotEchoed(t *testing.T) {
 	defer server.Close()
 	source, err := credclient.NewClientCredentials(credclient.ClientCredentialsConfig{
 		TokenURL:          server.URL,
+		Issuer:            "fleetops",
 		ClientID:          "fmcid_client",
 		ClientSecret:      "fmcs_secret",
 		AllowInsecureHTTP: true,
@@ -221,5 +227,71 @@ func TestTokenEndpointErrorBodyIsNotEchoed(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "fmcs_secret-in-the-body") {
 		t.Fatal("the token endpoint response body was echoed into the error")
+	}
+}
+
+func TestClientCredentialsRotatesSecretAutomatically(t *testing.T) {
+	var rotations atomic.Int32
+	var tokenSecret atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rotate":
+			rotations.Add(1)
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse rotation form: %v", err)
+			}
+			if r.PostForm.Get("issuer") != "fleetops" || r.PostForm.Get("client_secret") != "fmcs_initial" {
+				t.Errorf("rotation request = %v", r.PostForm)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"credential":{"id":"11111111-1111-4111-8111-111111111111"},"secret":"fmcs_rotated","previous_secret_expires_at":"2026-12-13T12:00:00Z"}`))
+		case "/token":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse token form: %v", err)
+			}
+			tokenSecret.Store(r.PostForm.Get("client_secret"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"fmo_after-rotation","token_type":"Bearer","expires_in":1800}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	clock := newFakeClock()
+	store := credclient.NewMemoryStore()
+	source, err := credclient.NewClientCredentials(credclient.ClientCredentialsConfig{
+		TokenURL:          server.URL + "/token",
+		RotateURL:         server.URL + "/rotate",
+		Issuer:            "fleetops",
+		ClientID:          "fmcid_client",
+		ClientSecret:      "fmcs_initial",
+		RotationInterval:  time.Hour,
+		SecretStore:       store,
+		SecretName:        "agent-secret",
+		AllowInsecureHTTP: true,
+		Clock:             clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("build source: %v", err)
+	}
+	if _, err := source.Token(context.Background()); err != nil {
+		t.Fatalf("initial token: %v", err)
+	}
+	if rotations.Load() != 0 {
+		t.Fatalf("rotated before the interval: %d", rotations.Load())
+	}
+	clock.Advance(61 * time.Minute)
+	if _, err := source.Token(context.Background()); err != nil {
+		t.Fatalf("token after rotation: %v", err)
+	}
+	if rotations.Load() != 1 {
+		t.Fatalf("rotations = %d, want 1", rotations.Load())
+	}
+	if tokenSecret.Load() != "fmcs_rotated" {
+		t.Fatalf("token request used %v, want the rotated secret", tokenSecret.Load())
+	}
+	stored, err := store.Load(context.Background(), "agent-secret")
+	if err != nil || stored != "fmcs_rotated" {
+		t.Fatalf("persisted secret = %q, %v", stored, err)
 	}
 }

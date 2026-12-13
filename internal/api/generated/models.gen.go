@@ -86,6 +86,8 @@ type AgentConfigSnapshot struct {
 type AgentCredential struct {
 	// Stable credential UUID.
 	// OAuth client identifier. Public, not a secret. Present only for an oauth_client.
+	// FleetOps issuer this OAuth client is bound to. A token request must name the same
+	// issuer; a mismatch is rejected as `invalid_client`. Static tokens omit it.
 	// Stable reason code, not free-form operator text.
 	// Short digest prefix of the current secret. Not a credential.
 	ID               string                `json:"id"`
@@ -94,6 +96,7 @@ type AgentCredential struct {
 	Name             string                `json:"name"`
 	Status           AgentCredentialStatus `json:"status"`
 	ClientID         *string               `json:"client_id,omitempty"`
+	Issuer           *string               `json:"issuer,omitempty"`
 	ExpiresAt        *Timestamp            `json:"expires_at,omitempty"`
 	CreatedBy        *UserID               `json:"created_by,omitempty"`
 	CreatedAt        Timestamp             `json:"created_at"`
@@ -110,8 +113,10 @@ type AgentCredential struct {
 // `expires_in_days`, a custom `expires_at`, or `permanent: true`. When none is supplied the
 // documented default is 90 days.
 type AgentCredentialCreate struct {
+	// OAuth issuer binding. Omitted means the instance issuer. A static token must omit it.
 	Kind          AgentCredentialKind `json:"kind"`
 	Name          string              `json:"name"`
+	Issuer        *string             `json:"issuer,omitempty"`
 	ExpiresInDays *int64              `json:"expires_in_days,omitempty"`
 	ExpiresAt     *Timestamp          `json:"expires_at,omitempty"`
 	Permanent     *bool               `json:"permanent,omitempty"`
@@ -490,6 +495,48 @@ const (
 	CollectionPolicyScopeNode      CollectionPolicyScope = "node"
 )
 
+// CollectorAvailability is the generated Go form of the `CollectorAvailability` enum.
+// Availability of one host collector as the Agent observed it. The values are distinct
+// because they call for different operator action: a host without Docker is normal, an
+// unreadable socket is a service-account misconfiguration, and a restricted deployment is
+// a deliberate restriction. Collapsing them into one "unavailable" would report a
+// misconfiguration as a healthy host. Only `available` permits the conclusion "this host
+// has no containers"; every other value means the container list is unknown.
+type CollectorAvailability string
+
+// Allowed values for the generated enum.
+const (
+	CollectorAvailabilityAvailable          CollectorAvailability = "available"
+	CollectorAvailabilityNotInstalled       CollectorAvailability = "not_installed"
+	CollectorAvailabilityPermissionDenied   CollectorAvailability = "permission_denied"
+	CollectorAvailabilityRestricted         CollectorAvailability = "restricted"
+	CollectorAvailabilityUnsupportedVersion CollectorAvailability = "unsupported_version"
+	CollectorAvailabilityQueryFailed        CollectorAvailability = "query_failed"
+)
+
+// CollectorStatus is the generated Go form of the `CollectorStatus` schema.
+// One collector's availability and upstream identity, as reported by the Agent. This is
+// reported data: it never grants a capability and never changes a lifecycle. It exists so
+// an operator can see *why* a collector produced nothing instead of inferring it from an
+// empty inventory.
+type CollectorStatus struct {
+	// Stable collector name, for example `docker`. Never a localized label.
+	// The upstream's own version, filled only when it was actually read.
+	Collector     string                `json:"collector"`
+	State         CollectorAvailability `json:"state"`
+	ServerVersion *string               `json:"server_version,omitempty"`
+	APIVersion    *string               `json:"api_version,omitempty"`
+	OSType        *string               `json:"os_type,omitempty"`
+	Architecture  *string               `json:"architecture,omitempty"`
+	ObservedAt    *Timestamp            `json:"observed_at,omitempty"`
+}
+
+// CollectorStatusList is the generated Go form of the `CollectorStatusList` schema.
+// The reported availability of every collector on one node.
+type CollectorStatusList struct {
+	Items []CollectorStatus `json:"items"`
+}
+
 // ComponentHealth is the generated Go form of the `ComponentHealth` schema.
 // Health of one internal dependency, without leaking secrets or internal paths.
 type ComponentHealth struct {
@@ -522,6 +569,55 @@ type CredentialRotationResult struct {
 // Opaque cursor returned by the previous page. Clients must not parse it.
 // An unknown, expired or tampered cursor is rejected with `validation_failed`.
 type Cursor string
+
+// DiscoveryDecision is the generated Go form of the `DiscoveryDecision` schema.
+// One recorded decision about a Compose project on one node. `decided` distinguishes "a
+// human reviewed this and left it discovered" from "nobody has looked yet"; both report
+// state `discovered`, and only the second is outstanding work.
+type DiscoveryDecision struct {
+	// Compose project name as reported by the label. Reported data, display only, and
+	// never interpreted as a permission or a path.
+	// False when no decision is stored and the state is the discovered default.
+	NodeID        NodeID          `json:"node_id"`
+	Project       string          `json:"project"`
+	State         DiscoveryState  `json:"state"`
+	Decided       bool            `json:"decided"`
+	DecidedBy     *UserID         `json:"decided_by,omitempty"`
+	DecidedAt     *Timestamp      `json:"decided_at,omitempty"`
+	UpdatedAt     *Timestamp      `json:"updated_at,omitempty"`
+	ReportedState *DiscoveryState `json:"reported_state,omitempty"`
+}
+
+// DiscoveryDecisionList is the generated Go form of the `DiscoveryDecisionList` schema.
+// The decided projects for one node, ordered by project name.
+type DiscoveryDecisionList struct {
+	Items []DiscoveryDecision `json:"items"`
+}
+
+// DiscoveryState is the generated Go form of the `DiscoveryState` enum.
+// Lifecycle of a discovered Compose project. Every new project is `discovered`; only a
+// human decision moves it, so an Agent report can never make a project managed. `ignored`
+// and `system` projects are still reported, because "this project exists and was
+// deliberately excluded" is a fact an operator needs.
+type DiscoveryState string
+
+// Allowed values for the generated enum.
+const (
+	DiscoveryStateDiscovered DiscoveryState = "discovered"
+	DiscoveryStateManaged    DiscoveryState = "managed"
+	DiscoveryStateIgnored    DiscoveryState = "ignored"
+	DiscoveryStateSystem     DiscoveryState = "system"
+)
+
+// DiscoveryTransitionRequest is the generated Go form of the `DiscoveryTransitionRequest` schema.
+// A discovery lifecycle trigger. The body carries no target state: the server resolves the
+// single legal target from the current state, so a client cannot write an arbitrary state.
+type DiscoveryTransitionRequest struct {
+	// One of `confirmed`, `ignored`, `classified_system` or `reopened`. An undeclared
+	// trigger, or one that is illegal from the current state, fails with
+	// `409 conflict` and leaves the decision untouched.
+	Trigger string `json:"trigger"`
+}
 
 // EffectiveCollectionPolicy is the generated Go form of the `EffectiveCollectionPolicy` schema.
 // Merged policy actually applied to one node, resolved with node > group > global
@@ -1046,16 +1142,25 @@ type InvalidParam struct {
 // InventoryAck is the generated Go form of the `InventoryAck` schema.
 // Durable inventory acknowledgement.
 type InventoryAck struct {
-	BatchID    BatchID   `json:"batch_id"`
-	Accepted   bool      `json:"accepted"`
-	Duplicate  *bool     `json:"duplicate,omitempty"`
-	ServerTime Timestamp `json:"server_time"`
+	// The discovery state FleetOps decided for this node's Compose projects. The Agent
+	// reports these on its next snapshot, so a project a human confirmed as `managed` is
+	// reported as managed rather than as discovered. Omitting the field means the caller
+	// should keep the state it already has.
+	BatchID           BatchID           `json:"batch_id"`
+	Accepted          bool              `json:"accepted"`
+	Duplicate         *bool             `json:"duplicate,omitempty"`
+	ServerTime        Timestamp         `json:"server_time"`
+	DiscoveryProjects []ProjectDecision `json:"discovery_projects,omitempty"`
 }
 
 // InventoryReport is the generated Go form of the `InventoryReport` schema.
 // Agent-reported inventory snapshot. Reported content is untrusted data and cannot
 // change authorization, risk or approval state. The snapshot is replaced atomically.
 type InventoryReport struct {
+	// Availability of every host collector this Agent attempted, including the ones that
+	// read nothing. A reported state is what lets the Control Plane distinguish "no
+	// containers" from "could not read the host"; leaving it out would make an
+	// unreadable Docker socket look like an empty one.
 	// True when a collector failed. Partial reports never delete previously known resources.
 	BatchID         BatchID                `json:"batch_id"`
 	NodeID          NodeID                 `json:"node_id"`
@@ -1065,6 +1170,7 @@ type InventoryReport struct {
 	ClockSync       *ClockSyncState        `json:"clock_sync,omitempty"`
 	Resources       []Resource             `json:"resources"`
 	Relationships   []ResourceRelationship `json:"relationships,omitempty"`
+	Collectors      []CollectorStatus      `json:"collectors,omitempty"`
 	Incomplete      *bool                  `json:"incomplete,omitempty"`
 }
 
@@ -1682,7 +1788,10 @@ type OAuthAccessToken struct {
 // 6749 or, for FleetOps clients, as this JSON shape. The secret belongs in the body or an
 // HTTP Basic header, never in a URL.
 type OAuthClientCredentialsRequest struct {
+	// FleetOps issuer the client credential was created for. The token endpoint refuses a
+	// credential presented under a different issuer.
 	GrantType    string `json:"grant_type"`
+	Issuer       string `json:"issuer"`
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
 }
@@ -1976,6 +2085,15 @@ type ProfilePreferencesUpdate struct {
 	TimeFormat      *TimeFormatPreference `json:"time_format,omitempty"`
 }
 
+// ProjectDecision is the generated Go form of the `ProjectDecision` schema.
+// One Compose project and the discovery state FleetOps decided for it. It travels in the
+// inventory acknowledgement so the Agent reports the same state the Control Plane holds
+// instead of guessing one.
+type ProjectDecision struct {
+	Project string         `json:"project"`
+	State   DiscoveryState `json:"state"`
+}
+
 // ProtocolRevisions is the generated Go form of the `ProtocolRevisions` schema.
 // Pinned MCP protocol revisions. The 2026-07-28 profile is stateless; there is no
 // protocol-level session and no HTTP+SSE transport.
@@ -2073,12 +2191,13 @@ type RequestID string
 // Resource is the generated Go form of the `Resource` schema.
 // A stable Resource identity. Display names belong in metadata and may change.
 type Resource struct {
-	ID          ResourceID          `json:"id"`
-	Kind        ResourceKind        `json:"kind"`
-	NodeID      *NodeID             `json:"node_id,omitempty"`
-	DisplayName string              `json:"display_name"`
-	Visibility  ResourceVisibility  `json:"visibility"`
-	Provenance  *ResourceProvenance `json:"provenance,omitempty"`
+	ID             ResourceID          `json:"id"`
+	Kind           ResourceKind        `json:"kind"`
+	NodeID         *NodeID             `json:"node_id,omitempty"`
+	DisplayName    string              `json:"display_name"`
+	Visibility     ResourceVisibility  `json:"visibility"`
+	DiscoveryState *DiscoveryState     `json:"discovery_state,omitempty"`
+	Provenance     *ResourceProvenance `json:"provenance,omitempty"`
 }
 
 // ResourceID is the generated Go form of the `ResourceId` schema.

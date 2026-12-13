@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify systemd-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, systemd, notification, identity, audit, RBAC, MCP and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, notification, identity, audit, RBAC, MCP and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -262,6 +262,91 @@ telemetry-coverage: ## Report telemetry coverage from the last run
 .PHONY: telemetry-verify
 telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 
+## --- Docker and Compose discovery (Issue #17) -----------------------------
+#
+# The discovery gate covers parsing of recorded Engine documents, the six availability
+# states, the discovery lifecycle and its operator-only transitions, the decision delivery path
+# that makes a confirmation observable on the node, idempotent reporting on the existing
+# inventory path and the sensitive-field exclusions. Everything runs against
+# fixtures and an httptest transport, so the gate needs no Docker daemon, no socket and no
+# privileged runner.
+
+DOCKER_DIR ?= $(DIST_DIR)/docker
+# The store package is included for the discovery decision, but the whole SQLite suite has its
+# own `persistence` job. Here the repeat run is narrowed to the discovery and inventory tests so
+# this gate does not duplicate a five-minute concurrency suite under -race.
+# The domain package is included because the discovery lifecycle lives there: both the Agent
+# and the Control Plane resolve the same state machine, and the "managed only by confirmation"
+# guarantee is asserted on it directly.
+DOCKER_PACKAGES := ./internal/domain/... ./internal/agent/docker/... ./internal/agent/discovery/... ./internal/agent/telemetry/... ./internal/controlplane/discovery/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-agent/...
+
+.PHONY: docker-test
+docker-test: ## Run Docker discovery, lifecycle and sensitive-field tests
+	mkdir -p $(DOCKER_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(DOCKER_DIR)/coverage.out \
+		$(DOCKER_PACKAGES) 2>&1 | tee $(DOCKER_DIR)/test.log
+
+.PHONY: docker-test-repeat
+docker-test-repeat: ## Re-run the report-idempotency and stale-snapshot tests
+	mkdir -p $(DOCKER_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestDiscoveryIsIdempotentAcrossCollections|TestResourceIDsAreStableAcrossCollections' \
+		$(DOCKER_PACKAGES) 2>&1 | tee $(DOCKER_DIR)/repeat.log
+
+.PHONY: docker-coverage
+docker-coverage: ## Report discovery coverage from the last run
+	@if [ -s $(DOCKER_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(DOCKER_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make docker-test first"; exit 1; \
+	fi
+
+.PHONY: docker-verify
+docker-verify: docker-test docker-test-repeat docker-coverage ## Run the discovery gate
+	@count=0; for test in \
+		TestListContainersParsesRealInspectShape \
+		TestSensitiveFieldsAreNeverCollected \
+		TestUnavailableStatesAreDistinct \
+		TestNotInstalledIsDistinguishableFromPermissionDenied \
+		TestMalformedResponsesFailClosed \
+		TestRequestsAreReadOnly \
+		TestDeriveBuildsContainersProjectsAndServices \
+		TestResourceIDsAreStableAcrossCollections \
+		TestRenameKeepsIdentity \
+		TestDiscoveryStatesFollowTheStateMachine \
+		TestIllegalTransitionsAreRefused \
+		TestAgentCannotPromoteAProject \
+		TestDiscoveryLifecycleReachesManagedOnlyByConfirmation \
+		TestDiscoveryStateVocabularyMatchesContract \
+		TestInventoryIncludesDiscoveredResources \
+		TestInventoryCarriesNoSensitiveContainerData \
+		TestDiscoveryFailureMarksSnapshotIncomplete \
+		TestEveryUnavailableStateReachesTheSnapshot \
+		TestInventoryAckCarriesDecidedProjects \
+		TestDecisionSurvivesARestart \
+		TestUndeclaredDecisionIsNotStored \
+		TestSystemHostReportsDockerWhenNoSocketExists \
+		TestCollectorAvailabilityRoundTripsThroughTheControlPlane \
+		TestUnavailableCollectorStatesStayDistinct \
+		TestUndeclaredCollectorStateIsRefused \
+		TestCollectorVersionIsRefusedWhenUnavailable \
+		TestEveryDiscoveryStateIsReported \
+		TestUnmanagedProjectIsNotReportedAsManaged \
+		TestDiscoveryStateIsPersistedOnTheResource \
+		TestDecisionsReportTheAgentReportedState \
+		TestDiscoveryIsIdempotentAcrossCollections \
+		TestAgentCannotDecideADiscoveryState \
+		TestViewerCannotDecideButCanRead \
+		TestDecisionSurvivesARepeatedObservation \
+		TestMissingPermissionIsRefused; do \
+		grep -q -- "--- PASS: $$test" $(DOCKER_DIR)/test.log || \
+			{ echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "docker: $$count named acceptance tests ran and passed"
+
 ## --- systemd inventory (Issue #18) ----------------------------------------
 #
 # The systemd gate exercises the read-only adapter, the parser, the registered scope boundary,
@@ -312,6 +397,8 @@ systemd-coverage: ## Report systemd coverage from the last run
 
 .PHONY: systemd-verify
 systemd-verify: systemd-test systemd-readback-test systemd-coverage ## Run the systemd gate
+
+
 
 ## --- collection policy (Issue #11) ---------------------------------------
 #
@@ -509,15 +596,15 @@ cross-build: ## Cross-build every Go binary for linux/amd64 and linux/arm64 into
 # the gate needs no service, container, real issuer or production credential.
 
 CREDENTIALS_DIR ?= $(DIST_DIR)/credentials
-CREDENTIALS_PACKAGES := ./internal/controlplane/credentials/... ./internal/controlplane/ratelimit/... ./internal/credclient/... ./internal/credential/... ./internal/controlplane/mcphttp/...
-CREDENTIALS_TESTS := TestStaticTokenLifecycleAndHashOnlyStorage TestOAuthClientCredentialsIssuesShortLivedOpaqueTokens TestOAuthSecretRotationKeepsBoundedDualSecretOverlap TestRevocationAndPermissionReductionApplyOnTheNextRequest TestPermissionIncreaseDoesNotWidenAnAgentCredential TestStaticTokenExpiryAndReminder TestCredentialOperationsRequireManagementPermissionAndScope TestBearerFailureAndAuditDoNotContainThePresentedValue TestPermanentCredentialNeverExpires TestCustomExpiryIsHonored TestCredentialAuditDetailIsStructured TestReadAndWriteBudgetsAreSeparate TestBurstThenRetryAfter TestPerPrincipalIsolation TestOwnerBypassesOrdinaryQuotaButNotSystemOverload TestGlobalQuotaAppliesAcrossPrincipals TestBucketMapIsBounded TestUnknownRateClassIsRejected TestClientCredentialsObtainsAndRefreshesAutomatically TestClientCredentialsRetriesRetryableFailureAndHonoursRetryAfter TestClientCredentialsDoesNotRetryInvalidClient TestClientCredentialsKeepsTheSecretOutOfTheURL TestClientCredentialsRequiresHTTPSByDefault TestStaticToken TestTokenEndpointErrorBodyIsNotEchoed TestFileStoreProtectsSecrets TestFileStoreRejectsTraversalAndSymlinks TestEnvStoreIsReadOnly TestMemoryStore TestBearerAuthenticationResolvesTheAgentPrincipal TestBearerAuthenticationFailureIsRejectedWithoutEcho TestNonBearerAuthorizationIsRejected
+CREDENTIALS_PACKAGES := ./internal/controlplane/credentials/... ./internal/controlplane/ratelimit/... ./internal/credclient/... ./internal/credential/... ./internal/controlplane/mcpcompat/... ./internal/controlplane/mcphttp/... ./internal/controlplane/httpapi/...
+CREDENTIALS_TESTS := TestStaticTokenLifecycleAndHashOnlyStorage TestOAuthClientCredentialsIssuesShortLivedOpaqueTokens TestOAuthSecretRotationKeepsBoundedDualSecretOverlap TestOAuthClientCredentialIsIssuerBound TestAutomaticOAuthSecretRotationUsesOverlap TestOAuthClientCanRotateItsOwnSecret TestRevocationAndPermissionReductionApplyOnTheNextRequest TestPermissionIncreaseDoesNotWidenAnAgentCredential TestStaticTokenExpiryAndReminder TestCredentialOperationsRequireManagementPermissionAndScope TestBearerFailureAndAuditDoNotContainThePresentedValue TestPermanentCredentialNeverExpires TestCustomExpiryIsHonored TestCredentialAuditDetailIsStructured TestAcceptedTaskSurvivesTokenExpiryButNewRequestsFail TestConcurrentRevocationAndAuthentication TestConcurrentCreationDoesNotExceedThePerAgentBound TestReadAndWriteBudgetsAreSeparate TestBurstThenRetryAfter TestPerPrincipalIsolation TestOwnerBypassesOrdinaryQuotaButNotSystemOverload TestGlobalQuotaAppliesAcrossPrincipals TestBucketMapIsBounded TestUnknownRateClassIsRejected TestConcurrentBurstIsExact TestClientCredentialsObtainsAndRefreshesAutomatically TestClientCredentialsRetriesRetryableFailureAndHonoursRetryAfter TestClientCredentialsDoesNotRetryInvalidClient TestClientCredentialsKeepsTheSecretOutOfTheURL TestClientCredentialsRequiresHTTPSByDefault TestClientCredentialsRotatesSecretAutomatically TestStaticToken TestTokenEndpointErrorBodyIsNotEchoed TestFileStoreProtectsSecrets TestFileStoreRejectsTraversalAndSymlinks TestEnvStoreIsReadOnly TestMemoryStore TestBearerAuthenticationResolvesTheAgentPrincipal TestBearerAuthenticationFailureIsRejectedWithoutEcho TestNonBearerAuthorizationIsRejected TestCompatibilityInitializeIsRateLimited TestCompatibilityTranslatedRequestDoesNotDoubleChargeTheQuota TestCompatibilityTransportRateLimitIsEnforced TestConcurrentListenStreamsRespectTheLimit TestOAuthRotateHandlerReturnsTheNewSecretOnce
 
 .PHONY: credentials-test
 credentials-test: ## Run credential, limiter, client and bearer-transport tests
 	mkdir -p $(CREDENTIALS_DIR)
 	$(GO) test -race -count=1 -v -covermode=atomic \
 		-coverprofile=$(CREDENTIALS_DIR)/coverage.out \
-		-coverpkg=./internal/controlplane/credentials/...,./internal/controlplane/ratelimit/...,./internal/credclient/...,./internal/credential/...,./internal/controlplane/mcphttp/... \
+		-coverpkg=./internal/controlplane/credentials/...,./internal/controlplane/ratelimit/...,./internal/credclient/...,./internal/credential/...,./internal/controlplane/mcpcompat/...,./internal/controlplane/mcphttp/... \
 		$(CREDENTIALS_PACKAGES) 2>&1 | tee $(CREDENTIALS_DIR)/test.log
 
 .PHONY: credentials-coverage

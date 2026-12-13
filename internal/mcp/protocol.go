@@ -107,6 +107,10 @@ type Call struct {
 	Name string
 	// Body is the raw JSON-RPC request.
 	Body []byte
+	// SkipRateLimit is set by an adapter that already spent the request's quota before
+	// translating it onto this core. It prevents one compatibility request from consuming two
+	// buckets while keeping every other caller on the normal path.
+	SkipRateLimit bool
 }
 
 // Reply is what the transport must send back.

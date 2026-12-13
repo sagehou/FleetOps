@@ -1,4 +1,4 @@
--- 0012_mcp_credentials.sql
+-- 0014_mcp_credentials.sql
 --
 -- MCP Agent credentials, static bearer tokens and OAuth client-credentials records (Issue #37).
 --
@@ -21,6 +21,7 @@ CREATE TABLE mcp_credentials (
 	name               TEXT NOT NULL,
 	status             TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
 	client_id          TEXT,
+	issuer             TEXT NOT NULL DEFAULT '',
 	expires_at         TEXT,
 	created_by         TEXT REFERENCES users (id) ON DELETE SET NULL ON UPDATE RESTRICT,
 	created_at         TEXT NOT NULL,
@@ -32,7 +33,8 @@ CREATE TABLE mcp_credentials (
 	CHECK (length(id) = 36 AND id = lower(id)),
 	CHECK (length(name) BETWEEN 1 AND 128),
 	CHECK (kind <> 'oauth_client' OR (client_id IS NOT NULL AND length(client_id) BETWEEN 1 AND 128)),
-	CHECK (kind <> 'static_token' OR client_id IS NULL),
+	CHECK (kind <> 'oauth_client' OR (issuer <> '' AND length(issuer) <= 256)),
+	CHECK (kind <> 'static_token' OR (client_id IS NULL AND issuer = '')),
 	CHECK (expires_at IS NULL OR (length(expires_at) >= 20 AND substr(expires_at, -1) = 'Z')),
 	CHECK (length(created_at) >= 20 AND substr(created_at, -1) = 'Z'),
 	CHECK (length(updated_at) >= 20 AND substr(updated_at, -1) = 'Z'),

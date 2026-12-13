@@ -53,10 +53,24 @@ type ClientCredentialsConfig struct {
 	// TokenURL is the FleetOps token endpoint. HTTPS is required unless AllowInsecureHTTP is
 	// set for a loopback test or a deliberately local deployment.
 	TokenURL string
+	// Issuer is the FleetOps issuer the client credential is bound to. The token endpoint
+	// refuses a credential presented under another issuer.
+	Issuer   string
 	ClientID string
-	// ClientSecret is the current secret. Rotation is an operator action: replace this value
-	// and rebuild the source. The secret never appears in a request URL.
+	// ClientSecret is the initial secret. When RotateURL is configured the source replaces it
+	// automatically at RotationInterval and persists the new value through SecretStore.
 	ClientSecret string
+	// RotateURL is the FleetOps client-authenticated rotation endpoint. Empty disables
+	// automatic rotation.
+	RotateURL string
+	// RotationInterval is how often the source rotates its own secret. Defaults to 30 days
+	// when RotateURL is set.
+	RotationInterval time.Duration
+	// SecretStore persists the rotated secret. A nil store keeps it in memory only; a client
+	// that restarts with an old secret would then have to be recovered by an operator.
+	SecretStore SecretStore
+	// SecretName is the SecretStore entry name.
+	SecretName string
 	// HTTPClient defaults to a client with a 10-second timeout.
 	HTTPClient *http.Client
 	// Clock defaults to time.Now().UTC.
@@ -76,11 +90,13 @@ type ClientCredentialsConfig struct {
 
 // ClientCredentials obtains and caches an opaque access token.
 type ClientCredentials struct {
-	mu        sync.Mutex
-	cfg       ClientCredentialsConfig
-	token     string
-	expiry    time.Time
-	refreshAt time.Time
+	mu             sync.Mutex
+	cfg            ClientCredentialsConfig
+	secret         string
+	secretIssuedAt time.Time
+	token          string
+	expiry         time.Time
+	refreshAt      time.Time
 }
 
 // NewClientCredentials validates the configuration and returns an empty cache.
@@ -95,8 +111,29 @@ func NewClientCredentials(config ClientCredentialsConfig) (*ClientCredentials, e
 	if parsed.Scheme != "https" && !config.AllowInsecureHTTP {
 		return nil, errors.New("credclient: TokenURL must use HTTPS")
 	}
+	if strings.TrimSpace(config.Issuer) == "" {
+		return nil, errors.New("credclient: an issuer is required")
+	}
 	if strings.TrimSpace(config.ClientID) == "" || config.ClientSecret == "" {
 		return nil, errors.New("credclient: client id and secret are required")
+	}
+	if config.RotateURL != "" {
+		parsedRotate, rotateErr := url.Parse(config.RotateURL)
+		if rotateErr != nil || parsedRotate.Host == "" {
+			return nil, errors.New("credclient: RotateURL is not a valid URL")
+		}
+		if parsedRotate.Scheme != "https" && !config.AllowInsecureHTTP {
+			return nil, errors.New("credclient: RotateURL must use HTTPS")
+		}
+		if config.RotationInterval == 0 {
+			config.RotationInterval = 30 * 24 * time.Hour
+		}
+		if config.RotationInterval < time.Hour || config.RotationInterval > 365*24*time.Hour {
+			return nil, errors.New("credclient: RotationInterval must be between one hour and one year")
+		}
+		if config.SecretStore != nil && strings.TrimSpace(config.SecretName) == "" {
+			return nil, errors.New("credclient: a SecretName is required when a SecretStore is configured")
+		}
 	}
 	if config.HTTPClient == nil {
 		config.HTTPClient = &http.Client{Timeout: 10 * time.Second}
@@ -125,7 +162,20 @@ func NewClientCredentials(config ClientCredentialsConfig) (*ClientCredentials, e
 	if config.Sleep == nil {
 		config.Sleep = sleepContext
 	}
-	return &ClientCredentials{cfg: config}, nil
+	if config.SecretStore != nil && strings.TrimSpace(config.SecretName) != "" {
+		stored, loadErr := config.SecretStore.Load(context.Background(), config.SecretName)
+		switch {
+		case loadErr == nil && stored != "":
+			config.ClientSecret = stored
+		case loadErr != nil && !errors.Is(loadErr, ErrSecretNotFound):
+			return nil, fmt.Errorf("load stored client secret: %w", loadErr)
+		}
+	}
+	return &ClientCredentials{
+		cfg:            config,
+		secret:         config.ClientSecret,
+		secretIssuedAt: config.Clock(),
+	}, nil
 }
 
 // Token returns a cached access token, refreshing it before its natural expiry.
@@ -133,6 +183,9 @@ func (c *ClientCredentials) Token(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.cfg.Clock()
+	if err := c.rotateIfDue(ctx, now); err != nil {
+		return "", err
+	}
 	if c.token != "" && now.Before(c.refreshAt) {
 		return c.token, nil
 	}
@@ -147,6 +200,57 @@ func (c *ClientCredentials) Token(ctx context.Context) (string, error) {
 	}
 	c.token, c.expiry, c.refreshAt = token, expiry, expiry.Add(-skew)
 	return token, nil
+}
+
+// rotateIfDue replaces the client secret through the self-service endpoint when the configured
+// interval has elapsed. The new value is persisted before the source uses it on the next token
+// request. The old secret remains usable only inside the server's overlap window.
+func (c *ClientCredentials) rotateIfDue(ctx context.Context, now time.Time) error {
+	if c.cfg.RotateURL == "" || c.cfg.RotationInterval <= 0 || now.Sub(c.secretIssuedAt) < c.cfg.RotationInterval {
+		return nil
+	}
+	form := url.Values{}
+	form.Set("grant_type", "client_credentials")
+	form.Set("issuer", c.cfg.Issuer)
+	form.Set("client_id", c.cfg.ClientID)
+	form.Set("client_secret", c.secret)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.RotateURL,
+		strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("build rotation request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Cache-Control", "no-store")
+	response, err := c.cfg.HTTPClient.Do(request)
+	if err != nil {
+		return &OAuthError{Retryable: true, cause: err}
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, 32*1024))
+	if readErr != nil {
+		return &OAuthError{Status: response.StatusCode, Retryable: true, cause: readErr}
+	}
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		return classify(response.StatusCode, body)
+	}
+	var payload struct {
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return &OAuthError{Status: response.StatusCode, Retryable: false, cause: err}
+	}
+	if payload.Secret == "" || payload.Secret == c.secret || len(payload.Secret) > 512 {
+		return &OAuthError{Status: response.StatusCode, Retryable: false, cause: ErrTokenRequestRejected}
+	}
+	if c.cfg.SecretStore != nil {
+		if storeErr := c.cfg.SecretStore.Save(ctx, c.cfg.SecretName, payload.Secret); storeErr != nil {
+			return fmt.Errorf("persist rotated credential: %w", storeErr)
+		}
+	}
+	c.secret = payload.Secret
+	c.secretIssuedAt = now
+	return nil
 }
 
 // fetch performs the bounded retry loop.
@@ -183,8 +287,9 @@ func (c *ClientCredentials) fetch(ctx context.Context) (string, time.Time, error
 func (c *ClientCredentials) exchange(ctx context.Context) (string, time.Time, time.Duration, error) {
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
+	form.Set("issuer", c.cfg.Issuer)
 	form.Set("client_id", c.cfg.ClientID)
-	form.Set("client_secret", c.cfg.ClientSecret)
+	form.Set("client_secret", c.secret)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.TokenURL,
 		strings.NewReader(form.Encode()))
 	if err != nil {

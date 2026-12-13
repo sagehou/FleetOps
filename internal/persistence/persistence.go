@@ -91,6 +91,10 @@ type Repositories interface {
 	Agents() AgentRepository
 	Enrollments() EnrollmentRepository
 	Telemetry() TelemetryRepository
+	// Discovery is the additive surface owned by Issue #17. It stores the human decision
+	// about a discovered Compose project separately from the observed resources, so a newer
+	// observation can never overwrite an operator's choice.
+	Discovery() DiscoveryRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
 	// Auth is the additive authentication surface owned by Issue #8. It is separate from

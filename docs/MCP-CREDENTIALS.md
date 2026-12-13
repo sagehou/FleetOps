@@ -26,7 +26,7 @@ a narrowed grant therefore takes effect on the next request. A permission increa
 | Kind | Presented to the MCP endpoint | Lifetime | Rotation |
 |---|---|---|---|
 | `static_token` | the token itself, `fms_…` | 30/90/180/365 days, a custom instant, or permanent | operator rotation; the old value stops immediately |
-| `oauth_client` | a 30-minute opaque access token, `fmo_…` | access token 30 minutes; the client record has its own expiry | client secret rotation with a bounded dual-secret overlap |
+| `oauth_client` | a 30-minute opaque access token, `fmo_…` | access token 30 minutes; the client record has its own expiry | automatic or client-authenticated rotation with a bounded dual-secret overlap |
 
 A client secret (`fmcs_…`) is **not** a bearer token. Only the access token returned by
 `POST /api/v1/oauth/token` is accepted by the MCP endpoint. A static token is not accepted at the
@@ -35,10 +35,10 @@ another.
 
 ## Storage
 
-Migration `0012_mcp_credentials.sql` adds two STRICT tables:
+Migration `0014_mcp_credentials.sql` adds two STRICT tables:
 
-- `mcp_credentials` — kind, operator label, status, client id, expiry, revocation and reminder
-  state.
+- `mcp_credentials` — kind, operator label, status, client id, issuer, expiry, revocation and
+  reminder state.
 - `mcp_credential_secrets` — one row per hash: `hash` (lowercase SHA-256 hex), a short
   non-reversible `fingerprint`, purpose, creation instant, optional overlap/access-token deadline
   and revocation instant.
@@ -56,9 +56,14 @@ secret is never read from the query string.
 
 ```text
 grant_type=client_credentials
+issuer=https://fleetops.example.test
 client_id=fmcid_…
 client_secret=fmcs_…
 ```
+
+The `issuer` is bound to the credential at creation (`--mcp-issuer`, defaulting to
+`--public-origin`, then `fleetops`). The token endpoint compares it exactly and returns
+`invalid_client` for a credential presented under another issuer. Static tokens carry no issuer.
 
 Success returns `{access_token, token_type: "Bearer", expires_in: 1800}` with `Cache-Control:
 no-store`. The access token is 256 bits of CSPRNG output, stored only as a digest, and resolved
@@ -69,6 +74,18 @@ Client-secret rotation keeps the previous secret usable only for a bounded overl
 hour, `--mcp-client-secret-overlap`). Rotation revokes every older secret immediately, so repeated
 rotations do not accumulate an unbounded set of accepted secrets. The response reports the overlap
 end in `previous_secret_expires_at`.
+
+There are two automatic paths:
+
+- **Client-authenticated rotation** (`POST /api/v1/oauth/rotate`): the current secret proves
+  possession, the new secret is returned once, and no human session is needed. `credclient`
+  rotates itself at `RotationInterval`, persists the new value through `SecretStore`, and sends
+  the new secret on the next exchange. This is the default path for an automation client.
+- **Timed server rotation**: `AutoRotateDue` runs on
+  `--mcp-client-secret-rotation-check` (default hourly) for secrets older than
+  `--mcp-client-secret-rotation-interval` (default 30 days). It requires a delivery sink; the
+  binary's protected-file sink is enabled with `--mcp-client-secret-rotation-dir` (0700 directory,
+  0600 files). A deployment with an external secret manager supplies its own `RotationSink`.
 
 ## Management routes
 
@@ -82,6 +99,7 @@ The service refuses an Agent principal even if a future grant made it look autho
 | `POST /api/v1/agents/{agentId}/credentials` | create; returns the secret once |
 | `POST .../{credentialId}/rotate` | new secret; old static token stops immediately |
 | `POST .../{credentialId}/revoke` | terminal and immediate; all secrets and access tokens stop |
+| `POST /api/v1/oauth/rotate` | client-authenticated secret rotation; no browser session |
 
 Expiry presets are 30/90/180/365 days; a custom future instant or a permanent credential is also
 accepted. Exactly one form may be supplied. With no form the default is 90 days. A credential count
@@ -122,8 +140,10 @@ store and an ADR, which the baseline does not currently permit.
 - `ClientCredentials`, which exchanges the client id/secret, caches the access token until shortly
   before expiry (default five-minute skew, or one third of a shorter lifetime), refreshes
   automatically, and retries only retryable failures (429/5xx/transport) with bounded exponential
-  backoff and `Retry-After`. It requires HTTPS unless explicitly allowed for loopback, and sends the
-  secret in the form body, never the URL.
+  backoff and `Retry-After`. When `RotateURL` and `RotationInterval` are configured it rotates its
+  own secret before re-exchanging, persists it through `SecretStore`, and reloads it on startup. It
+  requires HTTPS unless explicitly allowed for loopback, and sends secrets in the form body, never
+  the URL.
 - `StaticToken` for a deployment that chooses the static profile.
 - `FileStore` (0700 directory, 0600 atomic files, symlink and permission checks), `EnvStore`
   (read-only injection) and `MemoryStore` (tests). An OS-keystore adapter is injected through the
@@ -143,12 +163,15 @@ remain `401 unauthenticated` with `WWW-Authenticate: Bearer`.
 
 The `credentials` GitHub Actions job runs
 `internal/controlplane/credentials`, `internal/controlplane/ratelimit`, `internal/credclient`,
-`internal/credential` and the bearer branch of `internal/controlplane/mcphttp` with the race
-detector, asserts every named acceptance test, and uploads `dist/credentials/`. The tests prove
-hash-only storage, static and OAuth lifecycle, dual-secret overlap, immediate revocation,
-owner-disable and permission-reduction re-checks, no owner-increase widening, expiry reminders,
-read/write quota isolation, burst and `Retry-After`, Owner/Admin system-overload behaviour, client
-refresh/backoff, no-secret logs/errors/audit, and bearer authentication through the real transport.
+`internal/credential`, the compatibility adapter and the bearer/listen branches of
+`internal/controlplane/mcphttp` with the race detector, asserts every named acceptance test, and
+uploads `dist/credentials/`. The tests prove hash-only storage, static and OAuth lifecycle,
+issuer binding, dual-secret overlap in the client-authenticated and timed paths, immediate
+revocation, owner-disable and permission-reduction re-checks, no owner-increase widening, expiry
+reminders, read/write quota isolation, burst and `Retry-After`, Owner/Admin system-overload
+behaviour, client refresh/rotation, compatibility-layer quota enforcement, no-secret
+logs/errors/audit, bearer authentication through the real transport, and concurrent quota,
+revocation and listen-stream limits.
 
 ## Remaining risks
 
@@ -162,3 +185,10 @@ refresh/backoff, no-secret logs/errors/audit, and bearer authentication through 
   contract.
 - Credential revocation does not rewrite an already-created access-token row; the credential row is
   checked on every request, so the token stops immediately and the row is pruned later.
+- Timed server rotation needs a delivery sink; enabling it with no client that reads that sink
+  would leave the old secret usable only until the overlap ends. The client-authenticated path is
+  the default for automation.
+- **Task continuation after token expiry depends on #20.** The credential layer only refuses new
+  authentication; it never cancels an accepted Task. The bounded test in
+  `TestAcceptedTaskSurvivesTokenExpiryButNewRequestsFail` holds an accepted actor while the token
+  expires, and the full end-to-end guarantee becomes claimable only when the #20 Task Engine lands.

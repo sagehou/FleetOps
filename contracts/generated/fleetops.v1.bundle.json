@@ -3993,6 +3993,249 @@
         }
       }
     },
+    "/api/v1/nodes/{nodeId}/collectors": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listNodeCollectors",
+        "tags": [
+          "nodes"
+        ],
+        "summary": "Read the reported availability of one node's collectors",
+        "description": "Returns what each collector last reported, including `not_installed`,\n`permission_denied`, `restricted`, `unsupported_version` and `query_failed`. The\ndistinct states exist because they call for different action: a host without Docker\nneeds nothing, an unreadable socket needs a service-account fix, and a restricted\ndeployment needs a deliberate decision. Only `available` means an empty inventory is\nan empty host.\n\nReported data. A collector state grants nothing and changes no lifecycle.\n",
+        "responses": {
+          "200": {
+            "description": "Collector availability, ordered by collector name.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectorStatusList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/nodes/{nodeId}/discovery": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listDiscoveryDecisions",
+        "tags": [
+          "nodes"
+        ],
+        "summary": "List the decided Compose projects for one node",
+        "description": "Returns only projects a human has decided about. A project with no decision is\n`discovered` and is visible through the node's inventory resources rather than this\nlist, so an unreviewed project is never hidden and this list stays bounded by what\nwas actually decided.\n",
+        "responses": {
+          "200": {
+            "description": "Decided projects, ordered by project name.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryDecisionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/nodes/{nodeId}/discovery/{project}": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        },
+        {
+          "name": "project",
+          "in": "path",
+          "required": true,
+          "description": "Compose project name as reported by the Agent label.",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getDiscoveryDecision",
+        "tags": [
+          "nodes"
+        ],
+        "summary": "Read one Compose project's discovery decision",
+        "responses": {
+          "200": {
+            "description": "The decision, or the discovered default when nothing was decided.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryDecision"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/nodes/{nodeId}/discovery/{project}/transitions": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        },
+        {
+          "name": "project",
+          "in": "path",
+          "required": true,
+          "description": "Compose project name as reported by the Agent label.",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "transitionDiscovery",
+        "tags": [
+          "nodes"
+        ],
+        "summary": "Apply one discovery lifecycle trigger",
+        "description": "The only way to change a discovery state. The body names a trigger, never a target\nstate: the server resolves the single legal outcome from the current state. An\nundeclared trigger, or one that is illegal from the current state, fails with\n`409 conflict` and leaves the decision untouched.\n\nOnly a human principal may call this. An Agent can report observations but cannot\ndecide what they mean, which is what makes `managed` require a human confirmation.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoveryTransitionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The decision after the transition.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryDecision"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "operationId": "listEvents",
@@ -5044,6 +5287,73 @@
           }
         }
       }
+    },
+    "/api/v1/oauth/rotate": {
+      "post": {
+        "operationId": "rotateOAuthClientSecret",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Rotate an OAuth client secret using the current secret",
+        "description": "The current client secret proves possession, so an automation client may rotate itself\nwithout a human session. The previous secret remains valid only inside the bounded\noverlap window reported in `previous_secret_expires_at`; after that instant it is\nrejected. The new secret is shown once and stored only as a hash.\n",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientCredentialsRequest"
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientCredentialsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New client secret shown once.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always `no-store`.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Pragma": {
+                "description": "Always `no-cache`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCredentialIssued"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5342,6 +5652,14 @@
           },
           "server_time": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "discovery_projects": {
+            "type": "array",
+            "maxItems": 5000,
+            "description": "The discovery state FleetOps decided for this node's Compose projects. The Agent\nreports these on its next snapshot, so a project a human confirmed as `managed` is\nreported as managed rather than as discovered. Omitting the field means the caller\nshould keep the state it already has.\n",
+            "items": {
+              "$ref": "#/components/schemas/ProjectDecision"
+            }
           }
         }
       },
@@ -7931,6 +8249,11 @@
             "maxLength": 128,
             "description": "OAuth client identifier. Public, not a secret. Present only for an oauth_client."
           },
+          "issuer": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "FleetOps issuer this OAuth client is bound to. A token request must name the same\nissuer; a mismatch is rejected as `invalid_client`. Static tokens omit it.\n"
+          },
           "expires_at": {
             "$ref": "#/components/schemas/Timestamp",
             "description": "Exclusive expiry instant. Null means the credential is permanent."
@@ -7999,6 +8322,11 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "issuer": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "OAuth issuer binding. Omitted means the instance issuer. A static token must omit it.\n"
+          },
           "expires_in_days": {
             "type": "integer",
             "enum": [
@@ -8061,6 +8389,7 @@
         "description": "OAuth 2.0 Client Credentials grant. Sent as `application/x-www-form-urlencoded` per RFC\n6749 or, for FleetOps clients, as this JSON shape. The secret belongs in the body or an\nHTTP Basic header, never in a URL.\n",
         "required": [
           "grant_type",
+          "issuer",
           "client_id",
           "client_secret"
         ],
@@ -8069,6 +8398,12 @@
           "grant_type": {
             "type": "string",
             "const": "client_credentials"
+          },
+          "issuer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "FleetOps issuer the client credential was created for. The token endpoint refuses a\ncredential presented under a different issuer.\n"
           },
           "client_id": {
             "type": "string",
@@ -8772,6 +9107,16 @@
           ]
         }
       },
+      "DiscoveryState": {
+        "type": "string",
+        "description": "Lifecycle of a discovered Compose project. Every new project is `discovered`; only a\nhuman decision moves it, so an Agent report can never make a project managed. `ignored`\nand `system` projects are still reported, because \"this project exists and was\ndeliberately excluded\" is a fact an operator needs.\n",
+        "enum": [
+          "discovered",
+          "managed",
+          "ignored",
+          "system"
+        ]
+      },
       "RelationshipSource": {
         "type": "string",
         "description": "Relationship provenance. Source precedence is Admin > operation executor >\nAgent discovery. Same-priority conflicts keep the last valid relationship and\nrecord candidates for Admin resolution.\n",
@@ -8858,6 +9203,9 @@
           "visibility": {
             "$ref": "#/components/schemas/ResourceVisibility"
           },
+          "discovery_state": {
+            "$ref": "#/components/schemas/DiscoveryState"
+          },
           "provenance": {
             "$ref": "#/components/schemas/ResourceProvenance"
           }
@@ -8915,6 +9263,58 @@
           }
         }
       },
+      "CollectorAvailability": {
+        "type": "string",
+        "description": "Availability of one host collector as the Agent observed it. The values are distinct\nbecause they call for different operator action: a host without Docker is normal, an\nunreadable socket is a service-account misconfiguration, and a restricted deployment is\na deliberate restriction. Collapsing them into one \"unavailable\" would report a\nmisconfiguration as a healthy host. Only `available` permits the conclusion \"this host\nhas no containers\"; every other value means the container list is unknown.\n",
+        "enum": [
+          "available",
+          "not_installed",
+          "permission_denied",
+          "restricted",
+          "unsupported_version",
+          "query_failed"
+        ],
+        "x-fleetops-extensible": true
+      },
+      "CollectorStatus": {
+        "type": "object",
+        "description": "One collector's availability and upstream identity, as reported by the Agent. This is\nreported data: it never grants a capability and never changes a lifecycle. It exists so\nan operator can see *why* a collector produced nothing instead of inferring it from an\nempty inventory.\n",
+        "required": [
+          "collector",
+          "state"
+        ],
+        "properties": {
+          "collector": {
+            "type": "string",
+            "description": "Stable collector name, for example `docker`. Never a localized label.",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "state": {
+            "$ref": "#/components/schemas/CollectorAvailability"
+          },
+          "server_version": {
+            "type": "string",
+            "description": "The upstream's own version, filled only when it was actually read.",
+            "maxLength": 64
+          },
+          "api_version": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "os_type": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "architecture": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "observed_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
       "InventoryReport": {
         "type": "object",
         "description": "Agent-reported inventory snapshot. Reported content is untrusted data and cannot\nchange authorization, risk or approval state. The snapshot is replaced atomically.\n",
@@ -8958,9 +9358,35 @@
               "$ref": "#/components/schemas/ResourceRelationship"
             }
           },
+          "collectors": {
+            "type": "array",
+            "maxItems": 32,
+            "description": "Availability of every host collector this Agent attempted, including the ones that\nread nothing. A reported state is what lets the Control Plane distinguish \"no\ncontainers\" from \"could not read the host\"; leaving it out would make an\nunreadable Docker socket look like an empty one.\n",
+            "items": {
+              "$ref": "#/components/schemas/CollectorStatus"
+            }
+          },
           "incomplete": {
             "type": "boolean",
             "description": "True when a collector failed. Partial reports never delete previously known resources."
+          }
+        }
+      },
+      "ProjectDecision": {
+        "type": "object",
+        "description": "One Compose project and the discovery state FleetOps decided for it. It travels in the\ninventory acknowledgement so the Agent reports the same state the Control Plane holds\ninstead of guessing one.\n",
+        "required": [
+          "project",
+          "state"
+        ],
+        "properties": {
+          "project": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "state": {
+            "$ref": "#/components/schemas/DiscoveryState"
           }
         }
       },
@@ -10064,6 +10490,97 @@
           },
           "updated_at": {
             "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "CollectorStatusList": {
+        "type": "object",
+        "description": "The reported availability of every collector on one node.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/CollectorStatus"
+            }
+          }
+        }
+      },
+      "DiscoveryDecision": {
+        "type": "object",
+        "description": "One recorded decision about a Compose project on one node. `decided` distinguishes \"a\nhuman reviewed this and left it discovered\" from \"nobody has looked yet\"; both report\nstate `discovered`, and only the second is outstanding work.\n",
+        "required": [
+          "node_id",
+          "project",
+          "state",
+          "decided"
+        ],
+        "properties": {
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "project": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Compose project name as reported by the label. Reported data, display only, and\nnever interpreted as a permission or a path.\n"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DiscoveryState"
+          },
+          "decided": {
+            "type": "boolean",
+            "description": "False when no decision is stored and the state is the discovered default."
+          },
+          "decided_by": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "decided_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "reported_state": {
+            "$ref": "#/components/schemas/DiscoveryState"
+          }
+        }
+      },
+      "DiscoveryDecisionList": {
+        "type": "object",
+        "description": "The decided projects for one node, ordered by project name.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 5000,
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryDecision"
+            }
+          }
+        }
+      },
+      "DiscoveryTransitionRequest": {
+        "type": "object",
+        "description": "A discovery lifecycle trigger. The body carries no target state: the server resolves the\nsingle legal target from the current state, so a client cannot write an arbitrary state.\n",
+        "required": [
+          "trigger"
+        ],
+        "properties": {
+          "trigger": {
+            "type": "string",
+            "description": "One of `confirmed`, `ignored`, `classified_system` or `reopened`. An undeclared\ntrigger, or one that is illegal from the current state, fails with\n`409 conflict` and leaves the decision untouched.\n",
+            "enum": [
+              "confirmed",
+              "ignored",
+              "classified_system",
+              "reopened"
+            ]
           }
         }
       },

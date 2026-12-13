@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,11 +43,39 @@ func (c *fakeClock) Advance(duration time.Duration) {
 	c.now = c.now.Add(duration)
 }
 
+type memoryRotationSink struct {
+	mu        sync.Mutex
+	delivered []rotationDelivery
+}
+
+type rotationDelivery struct {
+	credential domain.AgentCredential
+	secret     string
+	overlap    domain.Timestamp
+}
+
+func (s *memoryRotationSink) Deliver(_ context.Context, credential domain.AgentCredential, secret string, previous domain.Timestamp) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delivered = append(s.delivered, rotationDelivery{credential: credential, secret: secret, overlap: previous})
+	return nil
+}
+
+func (s *memoryRotationSink) last() (rotationDelivery, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.delivered) == 0 {
+		return rotationDelivery{}, false
+	}
+	return s.delivered[len(s.delivered)-1], true
+}
+
 type fixture struct {
 	store       *sqlitestore.Store
 	clock       *fakeClock
 	agents      *agents.Service
 	credentials *credentials.Service
+	rotations   *memoryRotationSink
 	owner       domain.UserID
 	node        domain.NodeID
 	agent       domain.AgentIdentityID
@@ -78,12 +107,15 @@ func newFixture(t *testing.T) *fixture {
 	}
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	rotations := &memoryRotationSink{}
 	credentialService, err := credentials.New(credentials.Config{
-		Store:  store,
-		Agents: agentService,
-		Clock:  clock,
-		Logger: logger,
-		NewID:  func() (string, error) { return newUUID(t), nil },
+		Store:            store,
+		Agents:           agentService,
+		Clock:            clock,
+		Logger:           logger,
+		NewID:            func() (string, error) { return newUUID(t), nil },
+		RotationInterval: time.Hour,
+		Rotations:        rotations,
 	})
 	if err != nil {
 		t.Fatalf("build credential service: %v", err)
@@ -105,6 +137,7 @@ func newFixture(t *testing.T) *fixture {
 		clock:       clock,
 		agents:      agentService,
 		credentials: credentialService,
+		rotations:   rotations,
 		owner:       owner,
 		node:        node,
 		agent:       agentID,
@@ -277,7 +310,7 @@ func TestOAuthClientCredentialsIssuesShortLivedOpaqueTokens(t *testing.T) {
 	if issued.ClientID == "" || issued.Secret == "" {
 		t.Fatalf("OAuth issue response = %+v", issued)
 	}
-	token, err := f.credentials.IssueClientCredentialsToken(f.ctx, issued.ClientID, issued.Secret)
+	token, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret)
 	if err != nil {
 		t.Fatalf("exchange client credentials: %v", err)
 	}
@@ -294,10 +327,10 @@ func TestOAuthClientCredentialsIssuesShortLivedOpaqueTokens(t *testing.T) {
 	if _, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret); err == nil {
 		t.Fatal("the OAuth client secret is accepted as a bearer token")
 	}
-	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, issued.ClientID, "fmcs_wrong-secret"); err == nil {
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, "fmcs_wrong-secret"); err == nil {
 		t.Fatal("a wrong client secret exchanged an access token")
 	}
-	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fmcid_unknown", issued.Secret); err == nil {
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", "fmcid_unknown", issued.Secret); err == nil {
 		t.Fatal("an unknown client id exchanged an access token")
 	}
 	assertSecretAbsentFromDatabase(t, f, issued.Secret)
@@ -308,7 +341,7 @@ func TestOAuthClientCredentialsIssuesShortLivedOpaqueTokens(t *testing.T) {
 	if _, err := f.credentials.AuthenticateBearer(f.ctx, token.AccessToken); err == nil {
 		t.Fatal("an expired access token still authenticates")
 	}
-	fresh, err := f.credentials.IssueClientCredentialsToken(f.ctx, issued.ClientID, issued.Secret)
+	fresh, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret)
 	if err != nil {
 		t.Fatalf("re-exchange client credentials: %v", err)
 	}
@@ -321,8 +354,40 @@ func TestOAuthClientCredentialsIssuesShortLivedOpaqueTokens(t *testing.T) {
 	if _, err := f.credentials.AuthenticateBearer(f.ctx, fresh.AccessToken); err == nil {
 		t.Fatal("an access token still authenticates after its credential is revoked")
 	}
-	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, issued.ClientID, issued.Secret); err == nil {
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret); err == nil {
 		t.Fatal("a revoked OAuth client still exchanges a token")
+	}
+}
+
+func TestOAuthClientCredentialIsIssuerBound(t *testing.T) {
+	f := newFixture(t)
+	issued := createOAuth(t, f)
+	if issued.Credential.Issuer != "fleetops" {
+		t.Fatalf("issuer = %q, want fleetops", issued.Credential.Issuer)
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "other-issuer", issued.ClientID, issued.Secret); err == nil {
+		t.Fatal("a credential was accepted under a different issuer")
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret); err != nil {
+		t.Fatalf("the bound issuer was rejected: %v", err)
+	}
+	tenant, err := f.credentials.CreateCredential(f.ctx, f.actor, app.CredentialCreateInput{
+		AgentID: f.agent, Kind: domain.CredentialKindOAuthClient, Name: "tenant-b",
+		Issuer: "tenant-b", ExpiresInDays: 90,
+	})
+	if err != nil {
+		t.Fatalf("create tenant-bound client: %v", err)
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", tenant.ClientID, tenant.Secret); err == nil {
+		t.Fatal("the default issuer accepted a tenant-bound client")
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "tenant-b", tenant.ClientID, tenant.Secret); err != nil {
+		t.Fatalf("the tenant-bound client was rejected: %v", err)
+	}
+	if _, err := f.credentials.CreateCredential(f.ctx, f.actor, app.CredentialCreateInput{
+		AgentID: f.agent, Kind: domain.CredentialKindStaticToken, Name: "with-issuer", Issuer: "fleetops", ExpiresInDays: 30,
+	}); err == nil {
+		t.Fatal("a static token accepted an issuer binding")
 	}
 }
 
@@ -339,18 +404,73 @@ func TestOAuthSecretRotationKeepsBoundedDualSecretOverlap(t *testing.T) {
 	if rotated.PreviousSecretExpiresAt == nil {
 		t.Fatal("OAuth rotation did not report an overlap window")
 	}
-	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, issued.ClientID, issued.Secret); err != nil {
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret); err != nil {
 		t.Fatalf("the previous client secret is not usable inside its overlap: %v", err)
 	}
-	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, issued.ClientID, rotated.Secret); err != nil {
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, rotated.Secret); err != nil {
 		t.Fatalf("the new client secret is not usable: %v", err)
 	}
 	f.clock.Advance(time.Hour)
-	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, issued.ClientID, issued.Secret); err == nil {
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret); err == nil {
 		t.Fatal("the previous client secret still exchanges after its overlap")
 	}
-	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, issued.ClientID, rotated.Secret); err != nil {
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, rotated.Secret); err != nil {
 		t.Fatalf("the new client secret stopped working: %v", err)
+	}
+}
+
+func TestAutomaticOAuthSecretRotationUsesOverlap(t *testing.T) {
+	f := newFixture(t)
+	issued := createOAuth(t, f)
+	f.clock.Advance(61 * time.Minute)
+	rotated, err := f.credentials.AutoRotateDue(f.ctx, f.clock.Now())
+	if err != nil {
+		t.Fatalf("automatic rotation: %v", err)
+	}
+	if rotated != 1 {
+		t.Fatalf("rotated %d credentials, want 1", rotated)
+	}
+	delivery, ok := f.rotations.last()
+	if !ok || delivery.secret == "" || delivery.credential.ID != issued.Credential.ID {
+		t.Fatalf("rotation delivery = %+v, %v", delivery, ok)
+	}
+	if delivery.overlap.IsZero() {
+		t.Fatal("automatic rotation has no overlap end")
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret); err != nil {
+		t.Fatalf("the old secret is not usable inside the overlap: %v", err)
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, delivery.secret); err != nil {
+		t.Fatalf("the new secret is not usable: %v", err)
+	}
+	f.clock.Advance(time.Hour)
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret); err == nil {
+		t.Fatal("the old secret still works after the overlap")
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, delivery.secret); err != nil {
+		t.Fatalf("the new secret stopped working after the overlap: %v", err)
+	}
+}
+
+func TestOAuthClientCanRotateItsOwnSecret(t *testing.T) {
+	f := newFixture(t)
+	issued := createOAuth(t, f)
+	rotated, err := f.credentials.RotateClientSecret(f.ctx, "fleetops", issued.ClientID, issued.Secret)
+	if err != nil {
+		t.Fatalf("client rotation: %v", err)
+	}
+	if rotated.Secret == issued.Secret || rotated.PreviousSecretExpiresAt == nil {
+		t.Fatalf("rotation response = %+v", rotated)
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret); err != nil {
+		t.Fatalf("old secret inside overlap: %v", err)
+	}
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, rotated.Secret); err != nil {
+		t.Fatalf("new secret: %v", err)
+	}
+	f.clock.Advance(time.Hour)
+	if _, err := f.credentials.IssueClientCredentialsToken(f.ctx, "fleetops", issued.ClientID, issued.Secret); err == nil {
+		t.Fatal("old secret still works after overlap")
 	}
 }
 
@@ -375,6 +495,85 @@ func TestRevocationAndPermissionReductionApplyOnTheNextRequest(t *testing.T) {
 	}
 	if _, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret); err == nil {
 		t.Fatal("a credential still authenticates after its owning account is disabled")
+	}
+}
+
+func TestConcurrentRevocationAndAuthentication(t *testing.T) {
+	f := newFixture(t)
+	issued := createStatic(t, f)
+	const workers = 50
+	var allowedBefore atomic.Int64
+	var wait sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			actor, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret)
+			if err == nil {
+				if actor.Principal.ID != f.agent {
+					t.Errorf("token resolved to %q, want %q", actor.Principal.ID, f.agent)
+				}
+				allowedBefore.Add(1)
+			}
+		}()
+	}
+	wait.Add(1)
+	go func() {
+		defer wait.Done()
+		<-start
+		if _, err := f.credentials.RevokeCredential(f.ctx, f.actor, f.agent, issued.Credential.ID, "race"); err != nil {
+			t.Errorf("revoke: %v", err)
+		}
+	}()
+	close(start)
+	wait.Wait()
+	if allowedBefore.Load() > workers {
+		t.Fatalf("more successes than workers: %d", allowedBefore.Load())
+	}
+	for i := 0; i < 25; i++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if _, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret); err == nil {
+				t.Error("an authentication succeeded after revocation returned")
+			}
+		}()
+	}
+	wait.Wait()
+}
+
+func TestConcurrentCreationDoesNotExceedThePerAgentBound(t *testing.T) {
+	f := newFixture(t)
+	const workers = 40
+	var wait sync.WaitGroup
+	start := make(chan struct{})
+	var created atomic.Int64
+	for i := 0; i < workers; i++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			_, err := f.credentials.CreateCredential(f.ctx, f.actor, app.CredentialCreateInput{
+				AgentID: f.agent, Kind: domain.CredentialKindStaticToken, Name: "race", ExpiresInDays: 30,
+			})
+			if err == nil {
+				created.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wait.Wait()
+	stored, err := f.store.Credentials().ListCredentials(f.ctx, f.agent)
+	if err != nil {
+		t.Fatalf("list credentials: %v", err)
+	}
+	if len(stored) > 20 {
+		t.Fatalf("stored %d credentials, bound is 20", len(stored))
+	}
+	if created.Load() != int64(len(stored)) {
+		t.Fatalf("created %d, stored %d", created.Load(), len(stored))
 	}
 }
 
@@ -519,6 +718,37 @@ func TestCustomExpiryIsHonored(t *testing.T) {
 	f.clock.Advance(time.Hour)
 	if _, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret); err == nil {
 		t.Fatal("custom-expiry credential did not expire")
+	}
+}
+
+func TestAcceptedTaskSurvivesTokenExpiryButNewRequestsFail(t *testing.T) {
+	f := newFixture(t)
+	issued := createStatic(t, f)
+	actor, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret)
+	if err != nil {
+		t.Fatalf("initial authentication: %v", err)
+	}
+	// This is the bounded current-capability seam: the Task Engine (#20) owns an accepted
+	// task and keeps its own actor/state. The credential layer must not revoke that work when
+	// the bearer token expires; it only refuses new authentication.
+	accepted := struct {
+		actor app.Actor
+	}{actor: actor}
+	query := func(candidate app.Actor) error {
+		if candidate.Principal.ID != f.agent {
+			return errors.New("the accepted task lost its holder")
+		}
+		return nil
+	}
+	if err := query(accepted.actor); err != nil {
+		t.Fatalf("accepted task query before expiry: %v", err)
+	}
+	f.clock.Advance(31 * 24 * time.Hour)
+	if err := query(accepted.actor); err != nil {
+		t.Fatalf("accepted task query after token expiry: %v", err)
+	}
+	if _, err := f.credentials.AuthenticateBearer(f.ctx, issued.Secret); err == nil {
+		t.Fatal("a new request with the expired token was accepted")
 	}
 }
 

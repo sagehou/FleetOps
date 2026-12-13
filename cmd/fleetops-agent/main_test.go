@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -164,7 +165,7 @@ func TestRunCheckFailsOnUnusableDataDir(t *testing.T) {
 func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	t.Parallel()
 
-	host, err := systemHost(adapters.UnitScope{})
+	host, err := systemHost(adapters.UnitScope{}, hostOptions{})
 	if err != nil {
 		t.Fatalf("build system host: %v", err)
 	}
@@ -180,13 +181,77 @@ func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	}
 }
 
+// TestSystemHostReportsDockerWhenNoSocketExists is the "Docker not installed" case of #17 at
+// the binary's own wiring level.
+//
+// The adapter must be present and report `not_installed`. It must not be omitted: an absent
+// adapter produces no collector status at all, so the Control Plane could not tell a host
+// without Docker from one whose containers were never read — the two states #17 requires to
+// be distinguished.
+func TestSystemHostReportsDockerWhenNoSocketExists(t *testing.T) {
+	t.Parallel()
+
+	missing := filepath.Join(t.TempDir(), "absent.sock")
+	host, err := systemHost(adapters.UnitScope{}, hostOptions{DockerSocketPath: missing})
+	if err != nil {
+		t.Fatalf("a host without Docker must still build: %v", err)
+	}
+	if !host.Available()[adapters.CapabilityDocker] {
+		t.Fatal("the docker adapter must be attached even without a socket, so it can report the state")
+	}
+	capability := host.Docker.Capability(context.Background())
+	// The Agent-side state is `unavailable`; the collector narrows it to the contract value
+	// `not_installed` on the wire, which the telemetry test asserts.
+	if capability.State != adapters.CapabilityStateUnavailable {
+		t.Errorf("state = %q, want %q", capability.State, adapters.CapabilityStateUnavailable)
+	}
+	// A version nobody read must not be reported.
+	if capability.ServerVersion != "" || capability.APIVersion != "" {
+		t.Errorf("an uninstalled host reported a version %q/%q",
+			capability.ServerVersion, capability.APIVersion)
+	}
+}
+
+// TestSystemHostAttachesDockerWhenSocketExists proves discovery is wired when the socket is
+// present, and that a present-but-unreadable socket is reported as its own state rather than
+// as `not_installed`. The socket is a plain file here: the adapter is attached at start and
+// only reads when a collection runs, so no daemon is needed to prove the wiring.
+func TestSystemHostAttachesDockerWhenSocketExists(t *testing.T) {
+	t.Parallel()
+
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatalf("create placeholder socket: %v", err)
+	}
+
+	host, err := systemHost(adapters.UnitScope{}, hostOptions{DockerSocketPath: socket})
+	if err != nil {
+		t.Fatalf("build system host: %v", err)
+	}
+	if !host.Available()[adapters.CapabilityDocker] {
+		t.Fatal("the docker capability must be present when the socket exists")
+	}
+	// A regular file is not a listening socket, so the probe fails. The documented meaning of
+	// `not_installed` covers "no socket, or the daemon is not listening", so an inert path is
+	// reported as that rather than as available — the failure that would matter is claiming a
+	// readable Engine and an empty container list.
+	capability := host.Docker.Capability(context.Background())
+	if capability.State == adapters.CapabilityStateAvailable {
+		t.Errorf("state = %q, want an unavailable state for a non-socket path", capability.State)
+	}
+	if capability.ServerVersion != "" || capability.APIVersion != "" {
+		t.Errorf("an unread Engine reported a version %q/%q",
+			capability.ServerVersion, capability.APIVersion)
+	}
+}
+
 // TestSystemHostRegistersSystemdOnlyForAKnownScope proves the execution surface is reachable
 // only through an explicit registration: with no patterns there is no systemd adapter at all,
 // and with a pattern the adapter exists but stays read-only.
 func TestSystemHostRegistersSystemdOnlyForAKnownScope(t *testing.T) {
 	t.Parallel()
 
-	host, err := systemHost(adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 8})
+	host, err := systemHost(adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 8}, hostOptions{})
 	if err != nil {
 		t.Fatalf("build system host: %v", err)
 	}

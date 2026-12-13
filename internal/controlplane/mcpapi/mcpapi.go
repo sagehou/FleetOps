@@ -72,7 +72,11 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mcpapi: build MCP core: %w", err)
 	}
-	compatibility, err := mcpcompat.New(mcpcompat.Config{Core: core, Info: info})
+	compatibility, err := mcpcompat.New(mcpcompat.Config{
+		Core:        core,
+		Info:        info,
+		RateLimiter: cfg.RateLimiter,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("mcpapi: build 2025-11-25 compatibility adapter: %w", err)
 	}

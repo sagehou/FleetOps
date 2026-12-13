@@ -20,7 +20,7 @@ type credentialRepo struct {
 
 var _ persistence.CredentialRepository = (*credentialRepo)(nil)
 
-const credentialColumns = `id, agent_id, kind, name, status, client_id, expires_at, created_by,
+const credentialColumns = `id, agent_id, kind, name, status, client_id, issuer, expires_at, created_by,
 	created_at, updated_at, revoked_at, revocation_reason, reminded_at, secret_rotated_at`
 
 const secretColumns = `hash, credential_id, purpose, fingerprint, created_at, not_after, revoked_at`
@@ -33,11 +33,11 @@ func (c *credentialRepo) CreateCredential(ctx context.Context, credential domain
 	return c.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO mcp_credentials
-			 (id, agent_id, kind, name, status, client_id, expires_at, created_by,
+			 (id, agent_id, kind, name, status, client_id, issuer, expires_at, created_by,
 			  created_at, updated_at, revoked_at, revocation_reason, reminded_at, secret_rotated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			credential.ID, credential.AgentID, string(credential.Kind), credential.Name,
-			string(credential.Status), nullableString(credential.ClientID),
+			string(credential.Status), nullableString(credential.ClientID), credential.Issuer,
 			formatTimePtr(credential.ExpiresAt), nullableString(credential.CreatedBy),
 			formatTime(credential.CreatedAt), formatTime(credential.UpdatedAt),
 			formatTimePtr(credential.RevokedAt), credential.RevocationReason,
@@ -132,7 +132,7 @@ func (c *credentialRepo) FindSecret(ctx context.Context, hash string, now domain
 	}
 	row := c.r.read().QueryRowContext(ctx,
 		`SELECT s.hash, s.purpose, s.fingerprint, s.created_at, s.not_after, s.revoked_at,
-		        c.id, c.agent_id, c.kind, c.name, c.status, c.client_id, c.expires_at, c.created_by,
+		        c.id, c.agent_id, c.kind, c.name, c.status, c.client_id, c.issuer, c.expires_at, c.created_by,
 		        c.created_at, c.updated_at, c.revoked_at, c.revocation_reason, c.reminded_at, c.secret_rotated_at
 		 FROM mcp_credential_secrets s
 		 JOIN mcp_credentials c ON c.id = s.credential_id
@@ -148,6 +148,7 @@ func (c *credentialRepo) FindSecret(ctx context.Context, hash string, now domain
 		kind            string
 		status          string
 		clientID        sql.NullString
+		issuer          string
 		expiresAt       sql.NullString
 		createdBy       sql.NullString
 		credCreatedAt   string
@@ -158,7 +159,7 @@ func (c *credentialRepo) FindSecret(ctx context.Context, hash string, now domain
 	)
 	if err := row.Scan(&secret.Hash, &purpose, &secret.Fingerprint, &createdAt, &notAfter,
 		&secretRevokedAt, &credential.ID, &credential.AgentID, &kind, &credential.Name, &status,
-		&clientID, &expiresAt, &createdBy, &credCreatedAt, &credUpdatedAt, &credRevokedAt,
+		&clientID, &issuer, &expiresAt, &createdBy, &credCreatedAt, &credUpdatedAt, &credRevokedAt,
 		&credential.RevocationReason, &remindedAt, &rotatedAt); err != nil {
 		return domain.CredentialSecret{}, domain.AgentCredential{}, mapError(err)
 	}
@@ -184,6 +185,7 @@ func (c *credentialRepo) FindSecret(ctx context.Context, hash string, now domain
 	if clientID.Valid {
 		credential.ClientID = clientID.String
 	}
+	credential.Issuer = issuer
 	if createdBy.Valid {
 		credential.CreatedBy = createdBy.String
 	}
@@ -398,6 +400,34 @@ func (c *credentialRepo) ListCredentialsDueForReminder(ctx context.Context, from
 	return credentials, nil
 }
 
+// ListOAuthCredentialsDueForRotation returns active OAuth clients whose secret is due.
+func (c *credentialRepo) ListOAuthCredentialsDueForRotation(ctx context.Context, now, before domain.Timestamp) ([]domain.AgentCredential, error) {
+	rows, err := c.r.read().QueryContext(ctx,
+		`SELECT `+credentialColumns+` FROM mcp_credentials
+		 WHERE kind = 'oauth_client' AND status = 'active'
+		   AND (expires_at IS NULL OR expires_at > ?)
+		   AND COALESCE(secret_rotated_at, created_at) <= ?
+		 ORDER BY COALESCE(secret_rotated_at, created_at), id
+		 LIMIT 100`,
+		formatTime(now), formatTime(before))
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	credentials := make([]domain.AgentCredential, 0, 8)
+	for rows.Next() {
+		credential, scanErr := scanCredential(rows)
+		if scanErr != nil {
+			return nil, mapError(scanErr)
+		}
+		credentials = append(credentials, credential)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return credentials, nil
+}
+
 // MarkCredentialReminderSent records one delivered reminder.
 func (c *credentialRepo) MarkCredentialReminderSent(ctx context.Context, id domain.CredentialID, at domain.Timestamp) error {
 	return c.r.write(ctx, func(ctx context.Context, tx dbTX) error {
@@ -459,6 +489,7 @@ func scanCredential(row rowScanner) (domain.AgentCredential, error) {
 		kind       string
 		status     string
 		clientID   sql.NullString
+		issuer     string
 		expiresAt  sql.NullString
 		createdBy  sql.NullString
 		revokedAt  sql.NullString
@@ -468,7 +499,7 @@ func scanCredential(row rowScanner) (domain.AgentCredential, error) {
 		updatedAt  string
 	)
 	if err := row.Scan(&credential.ID, &credential.AgentID, &kind, &credential.Name, &status,
-		&clientID, &expiresAt, &createdBy, &createdAt, &updatedAt, &revokedAt,
+		&clientID, &issuer, &expiresAt, &createdBy, &createdAt, &updatedAt, &revokedAt,
 		&credential.RevocationReason, &remindedAt, &rotatedAt); err != nil {
 		return domain.AgentCredential{}, err
 	}
@@ -480,6 +511,7 @@ func scanCredential(row rowScanner) (domain.AgentCredential, error) {
 	if clientID.Valid {
 		credential.ClientID = clientID.String
 	}
+	credential.Issuer = issuer
 	if createdBy.Valid {
 		credential.CreatedBy = createdBy.String
 	}

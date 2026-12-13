@@ -2,6 +2,8 @@ package ratelimit_test
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,5 +205,53 @@ func TestUnknownRateClassIsRejected(t *testing.T) {
 	limiter := newLimiter(t, ratelimit.Config{Preset: ratelimit.PresetLow}, clock)
 	if _, err := limiter.Allow(context.Background(), agentActor("agent-1"), mcp.RateClass("undeclared")); err == nil {
 		t.Fatal("an undeclared rate class was accepted")
+	}
+}
+
+func TestConcurrentBurstIsExact(t *testing.T) {
+	clock := &fakeClock{now: time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)}
+	const burst = 25
+	const requests = 200
+	limiter := newLimiter(t, ratelimit.Config{
+		Preset:      ratelimit.PresetCustom,
+		Read:        ratelimit.Limits{PerMinute: 60, Burst: burst},
+		Write:       ratelimit.Limits{PerMinute: 60, Burst: burst},
+		GlobalRead:  ratelimit.Limits{PerMinute: 100000, Burst: 100000},
+		GlobalWrite: ratelimit.Limits{PerMinute: 100000, Burst: 100000},
+		SystemRead:  ratelimit.Limits{PerMinute: 100000, Burst: 100000},
+		SystemWrite: ratelimit.Limits{PerMinute: 100000, Burst: 100000},
+	}, clock)
+	actor := agentActor("agent-concurrent")
+	var allowed atomic.Int64
+	var denied atomic.Int64
+	var wait sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < requests; i++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			decision, err := limiter.Allow(context.Background(), actor, mcp.RateClassRead)
+			if err != nil {
+				t.Errorf("Allow: %v", err)
+				return
+			}
+			if decision.Allowed {
+				allowed.Add(1)
+			} else {
+				denied.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wait.Wait()
+	if allowed.Load() != burst {
+		t.Fatalf("allowed = %d, want exactly %d", allowed.Load(), burst)
+	}
+	if denied.Load() != requests-burst {
+		t.Fatalf("denied = %d, want %d", denied.Load(), requests-burst)
+	}
+	if snapshot := limiter.Snapshot(); snapshot.Buckets > snapshot.MaxBuckets {
+		t.Fatalf("bucket map = %d with ceiling %d", snapshot.Buckets, snapshot.MaxBuckets)
 	}
 }

@@ -54,10 +54,19 @@ type ReminderSink interface {
 	Remind(ctx context.Context, credential domain.AgentCredential, remaining time.Duration) error
 }
 
+// RotationSink receives a newly rotated OAuth client secret so an external secret manager can
+// deliver it to the client. The plaintext is handed over exactly once and is never logged.
+type RotationSink interface {
+	Deliver(ctx context.Context, credential domain.AgentCredential, secret string, previousExpiresAt domain.Timestamp) error
+}
+
 // Config wires the credential service.
 type Config struct {
 	// Store is required.
 	Store persistence.Store
+	// Issuer is the instance identity bound to every OAuth client credential. Defaults to
+	// "fleetops"; a production deployment sets its public origin.
+	Issuer string
 	// Agents is required: this service never reads an Agent identity directly.
 	Agents AgentAccess
 	// Clock defaults to the system UTC clock.
@@ -75,6 +84,12 @@ type Config struct {
 	// MaxCredentialsPerAgent bounds the number of credentials one Agent may hold. Defaults to
 	// 20 so a runaway script cannot grow the table without bound.
 	MaxCredentialsPerAgent int
+	// RotationInterval is how long an OAuth client secret may live before the automatic
+	// rotation pass replaces it. Defaults to 30 days; zero uses the default.
+	RotationInterval time.Duration
+	// Rotations receives the new secret from an automatic pass. Without it, automatic rotation
+	// refuses to run: rotating a secret with no delivery path would strand the client.
+	Rotations RotationSink
 	// Reminders is optional; when nil an audit event is still written by RemindExpiring.
 	Reminders ReminderSink
 	// Logger receives counts and stable identifiers only, never a credential value.
@@ -85,12 +100,15 @@ type Config struct {
 type Service struct {
 	store          persistence.Store
 	agents         AgentAccess
+	issuer         string
 	clock          domain.Clock
 	newID          func() (string, error)
 	tokenTTL       time.Duration
 	overlap        time.Duration
 	reminderWindow time.Duration
 	maxPerAgent    int
+	rotation       time.Duration
+	rotations      RotationSink
 	reminders      ReminderSink
 	logger         *slog.Logger
 
@@ -108,6 +126,13 @@ func New(config Config) (*Service, error) {
 	clock := config.Clock
 	if clock == nil {
 		clock = domain.SystemClock{}
+	}
+	issuer := strings.TrimSpace(config.Issuer)
+	if issuer == "" {
+		issuer = "fleetops"
+	}
+	if len(issuer) > 256 {
+		return nil, errors.New("credentials: issuer must be at most 256 characters")
 	}
 	newID := config.NewID
 	if newID == nil {
@@ -141,6 +166,13 @@ func New(config Config) (*Service, error) {
 	if maxPerAgent < 1 || maxPerAgent > 100 {
 		return nil, errors.New("credentials: maximum credentials per Agent must be between 1 and 100")
 	}
+	rotation := config.RotationInterval
+	if rotation == 0 {
+		rotation = 30 * 24 * time.Hour
+	}
+	if rotation < time.Hour || rotation > 365*24*time.Hour {
+		return nil, errors.New("credentials: client-secret rotation interval must be between one hour and one year")
+	}
 	logger := config.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -148,12 +180,15 @@ func New(config Config) (*Service, error) {
 	return &Service{
 		store:          config.Store,
 		agents:         config.Agents,
+		issuer:         issuer,
 		clock:          clock,
 		newID:          newID,
 		tokenTTL:       tokenTTL,
 		overlap:        overlap,
 		reminderWindow: reminderWindow,
 		maxPerAgent:    maxPerAgent,
+		rotation:       rotation,
+		rotations:      config.Rotations,
 		reminders:      config.Reminders,
 		logger:         logger,
 		now:            func() domain.Timestamp { return clock.Now().UTC() },
@@ -192,14 +227,6 @@ func (s *Service) CreateCredential(ctx context.Context, actor app.Actor, input a
 	if err != nil {
 		return app.CredentialIssued{}, err
 	}
-	existing, err := s.store.Credentials().ListCredentials(ctx, input.AgentID)
-	if err != nil {
-		return app.CredentialIssued{}, mapStoreError(err)
-	}
-	if len(existing) >= s.maxPerAgent {
-		return app.CredentialIssued{}, app.NewAuthError(app.AuthCodeConflict,
-			"the Agent already holds the maximum number of credentials")
-	}
 	now := s.now()
 	id, err := s.newID()
 	if err != nil {
@@ -207,6 +234,15 @@ func (s *Service) CreateCredential(ctx context.Context, actor app.Actor, input a
 	}
 	if len(id) != 36 {
 		return app.CredentialIssued{}, fmt.Errorf("generate credential id: generated id is not a UUID")
+	}
+	issuer := ""
+	if input.Kind == domain.CredentialKindOAuthClient {
+		issuer = strings.TrimSpace(input.Issuer)
+		if issuer == "" {
+			issuer = s.issuer
+		}
+	} else if strings.TrimSpace(input.Issuer) != "" {
+		return app.CredentialIssued{}, validationError("issuer", "a static token must not declare an issuer")
 	}
 	secretValue, clientID, secret, err := s.newSecret(input.Kind, "", now)
 	if err != nil {
@@ -219,6 +255,7 @@ func (s *Service) CreateCredential(ctx context.Context, actor app.Actor, input a
 		Name:      name,
 		Status:    domain.CredentialStatusActive,
 		ClientID:  clientID,
+		Issuer:    issuer,
 		ExpiresAt: expiresAt,
 		CreatedBy: actor.Principal.ID,
 		CreatedAt: now,
@@ -226,6 +263,15 @@ func (s *Service) CreateCredential(ctx context.Context, actor app.Actor, input a
 		Secrets:   []domain.CredentialSecret{secret},
 	}
 	if err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		// The bound is checked inside the write transaction. A pre-check outside it would let
+		// concurrent creators all observe the same count and exceed the documented ceiling.
+		existing, listErr := repos.Credentials().ListCredentials(ctx, input.AgentID)
+		if listErr != nil {
+			return listErr
+		}
+		if len(existing) >= s.maxPerAgent {
+			return persistence.ErrConflict
+		}
 		if createErr := repos.Credentials().CreateCredential(ctx, record); createErr != nil {
 			return createErr
 		}
@@ -335,12 +381,12 @@ func (s *Service) RevokeCredential(ctx context.Context, actor app.Actor, agentID
 	return updated, nil
 }
 
-// IssueClientCredentialsToken exchanges an OAuth client id and secret for a short-lived opaque
-// access token. The secret is never accepted as a bearer value.
-func (s *Service) IssueClientCredentialsToken(ctx context.Context, clientID, clientSecret string) (app.OAuthAccessToken, error) {
+// clientCredential authenticates an OAuth client id/secret pair bound to one issuer.
+func (s *Service) clientCredential(ctx context.Context, issuer, clientID, clientSecret string) (domain.AgentCredential, error) {
+	issuer = strings.TrimSpace(issuer)
 	clientID = strings.TrimSpace(clientID)
-	if clientID == "" || clientSecret == "" || len(clientSecret) > 512 {
-		return app.OAuthAccessToken{}, invalidClientError()
+	if issuer == "" || clientID == "" || clientSecret == "" || len(clientSecret) > 512 {
+		return domain.AgentCredential{}, invalidClientError()
 	}
 	now := s.now()
 	record, err := s.store.Credentials().GetCredentialByClientID(ctx, clientID)
@@ -349,27 +395,36 @@ func (s *Service) IssueClientCredentialsToken(ctx context.Context, clientID, cli
 			// Hash the presented value even when the client is unknown so the response time
 			// does not distinguish an unknown client from a wrong secret.
 			_ = credential.Hash(clientSecret)
-			return app.OAuthAccessToken{}, invalidClientError()
+			return domain.AgentCredential{}, invalidClientError()
 		}
-		return app.OAuthAccessToken{}, mapStoreError(err)
+		return domain.AgentCredential{}, mapStoreError(err)
 	}
 	if record.Kind != domain.CredentialKindOAuthClient || !record.ActiveAt(now) {
-		return app.OAuthAccessToken{}, invalidClientError()
+		return domain.AgentCredential{}, invalidClientError()
+	}
+	if subtle.ConstantTimeCompare([]byte(record.Issuer), []byte(issuer)) != 1 {
+		return domain.AgentCredential{}, invalidClientError()
 	}
 	presented := credential.Hash(clientSecret)
-	matched := false
 	for _, secret := range record.Secrets {
 		if secret.Purpose != domain.CredentialSecretPurposeClientSecret || !secret.UsableAt(now) {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(secret.Hash), []byte(presented)) == 1 {
-			matched = true
-			break
+			return record, nil
 		}
 	}
-	if !matched {
-		return app.OAuthAccessToken{}, invalidClientError()
+	return domain.AgentCredential{}, invalidClientError()
+}
+
+// IssueClientCredentialsToken exchanges an OAuth client id and secret for a short-lived opaque
+// access token. The secret is never accepted as a bearer value.
+func (s *Service) IssueClientCredentialsToken(ctx context.Context, issuer, clientID, clientSecret string) (app.OAuthAccessToken, error) {
+	record, err := s.clientCredential(ctx, issuer, clientID, clientSecret)
+	if err != nil {
+		return app.OAuthAccessToken{}, err
 	}
+	now := s.now()
 	tokenValue, err := credential.Generate(credential.PrefixAccessToken)
 	if err != nil {
 		return app.OAuthAccessToken{}, fmt.Errorf("generate access token: %w", err)
@@ -398,6 +453,119 @@ func (s *Service) IssueClientCredentialsToken(ctx context.Context, clientID, cli
 		TokenType:   "Bearer",
 		ExpiresIn:   int(s.tokenTTL.Seconds()),
 	}, nil
+}
+
+// RotateClientSecret is the client-authenticated rotation path. The current secret (including
+// a still-valid previous overlap secret) proves possession; no human actor is involved. The new
+// secret is shown once and the old secret keeps the configured overlap.
+func (s *Service) RotateClientSecret(ctx context.Context, issuer, clientID, clientSecret string) (app.CredentialIssued, error) {
+	record, err := s.clientCredential(ctx, issuer, clientID, clientSecret)
+	if err != nil {
+		return app.CredentialIssued{}, err
+	}
+	now := s.now()
+	secretValue, newClientID, secret, err := s.newSecret(record.Kind, record.ClientID, now)
+	if err != nil {
+		return app.CredentialIssued{}, err
+	}
+	overlapUntil := now.Add(s.overlap)
+	rotation := persistence.CredentialRotation{
+		NewSecret:        secret,
+		PreviousNotAfter: &overlapUntil,
+		At:               now,
+	}
+	agent, agentErr := s.store.Agents().GetAgentIdentity(ctx, record.AgentID)
+	if agentErr != nil {
+		return app.CredentialIssued{}, mapStoreError(agentErr)
+	}
+	var updated domain.AgentCredential
+	if err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		var rotateErr error
+		updated, rotateErr = repos.Credentials().RotateSecret(ctx, record.ID, rotation)
+		if rotateErr != nil {
+			return rotateErr
+		}
+		detail := credentialAuditDetail(updated, secret)
+		detail["previous_secret_expires_at"] = overlapUntil.UTC().Format(time.RFC3339Nano)
+		detail["automatic"] = false
+		owning := agent.OwningUserID
+		return s.appendAudit(ctx, repos, domain.AuditActor{
+			Principal:     domain.Principal{Kind: contract.PrincipalKindAgent, ID: record.AgentID},
+			PrincipalKind: contract.PrincipalKindAgent,
+			OwningUserID:  &owning,
+			AgentID:       &record.AgentID,
+		}, domain.AuditActionCredentialRotated, agentScopes(agent), domain.TransportMCP, detail)
+	}); err != nil {
+		return app.CredentialIssued{}, mapStoreError(err)
+	}
+	return app.CredentialIssued{
+		Credential:              updated,
+		Secret:                  secretValue,
+		ClientID:                newClientID,
+		PreviousSecretExpiresAt: &overlapUntil,
+	}, nil
+}
+
+// AutoRotateDue is the timed rotation pass. It only operates on OAuth clients whose current
+// secret is older than the configured interval and refuses to run without a RotationSink: a
+// rotation that no secret manager can deliver would strand the client after the overlap ends.
+func (s *Service) AutoRotateDue(ctx context.Context, now domain.Timestamp) (int, error) {
+	if s.rotations == nil {
+		return 0, errors.New("credentials: automatic rotation requires a RotationSink")
+	}
+	due, err := s.store.Credentials().ListOAuthCredentialsDueForRotation(ctx, now, now.Add(-s.rotation))
+	if err != nil {
+		return 0, mapStoreError(err)
+	}
+	rotated := 0
+	for _, candidate := range due {
+		record, loadErr := s.store.Credentials().GetCredential(ctx, candidate.ID)
+		if loadErr != nil {
+			return rotated, mapStoreError(loadErr)
+		}
+		if record.Kind != domain.CredentialKindOAuthClient || !record.ActiveAt(now) {
+			continue
+		}
+		agent, agentErr := s.store.Agents().GetAgentIdentity(ctx, record.AgentID)
+		if agentErr != nil {
+			return rotated, mapStoreError(agentErr)
+		}
+		secretValue, _, secret, secretErr := s.newSecret(record.Kind, record.ClientID, now)
+		if secretErr != nil {
+			return rotated, secretErr
+		}
+		overlapUntil := now.Add(s.overlap)
+		rotation := persistence.CredentialRotation{
+			NewSecret:        secret,
+			PreviousNotAfter: &overlapUntil,
+			At:               now,
+		}
+		var updated domain.AgentCredential
+		if err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+			var rotateErr error
+			updated, rotateErr = repos.Credentials().RotateSecret(ctx, record.ID, rotation)
+			if rotateErr != nil {
+				return rotateErr
+			}
+			detail := credentialAuditDetail(updated, secret)
+			detail["previous_secret_expires_at"] = overlapUntil.UTC().Format(time.RFC3339Nano)
+			detail["automatic"] = true
+			return s.appendAudit(ctx, repos, domain.AuditActor{
+				Principal:     domain.Principal{Kind: contract.PrincipalKindService, ID: "credential-rotation"},
+				PrincipalKind: contract.PrincipalKindService,
+			}, domain.AuditActionCredentialRotated, agentScopes(agent), domain.TransportInternal, detail)
+		}); err != nil {
+			return rotated, mapStoreError(err)
+		}
+		if deliverErr := s.rotations.Deliver(ctx, updated, secretValue, overlapUntil); deliverErr != nil {
+			// The new secret is live and the old one is still inside its overlap. Record the
+			// delivery failure rather than rolling back; the operator can rotate manually.
+			s.logger.Error("automatic credential rotation delivery failed", "credential_id", record.ID, "error", deliverErr)
+			continue
+		}
+		rotated++
+	}
+	return rotated, nil
 }
 
 // AuthenticateBearer resolves a presented static token or access token to the current Agent
@@ -655,6 +823,9 @@ func credentialAuditDetail(record domain.AgentCredential, secret domain.Credenti
 	}
 	if record.ClientID != "" {
 		detail["client_id"] = record.ClientID
+	}
+	if record.Issuer != "" {
+		detail["issuer"] = record.Issuer
 	}
 	if secret.Fingerprint != "" {
 		detail["fingerprint"] = secret.Fingerprint

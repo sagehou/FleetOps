@@ -30,6 +30,7 @@ import (
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/credentials"
+	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
@@ -103,9 +104,13 @@ func run(args []string, stdout io.Writer) error {
 	mcpRateMaxBuckets := fs.Int("mcp-rate-max-buckets", 4096, "maximum live MCP quota buckets")
 	mcpAccessTokenTTL := fs.Duration("mcp-access-token-ttl", 30*time.Minute, "lifetime of an OAuth client-credentials access token")
 	mcpClientSecretOverlap := fs.Duration("mcp-client-secret-overlap", time.Hour, "overlap window for a rotated OAuth client secret")
+	mcpClientSecretRotationInterval := fs.Duration("mcp-client-secret-rotation-interval", 30*24*time.Hour, "maximum age of an OAuth client secret before the automatic rotation pass")
+	mcpClientSecretRotationCheck := fs.Duration("mcp-client-secret-rotation-check", time.Hour, "automatic OAuth client secret rotation pass cadence (0 disables)")
+	mcpClientSecretRotationDir := fs.String("mcp-client-secret-rotation-dir", "", "protected directory receiving automatically rotated client secrets (enables server-side auto rotation)")
 	mcpCredentialReminderWindow := fs.Duration("mcp-credential-reminder-window", 7*24*time.Hour, "how long before expiry a credential reminder is emitted")
 	mcpCredentialReminderInterval := fs.Duration("mcp-credential-reminder-interval", time.Hour, "credential expiry reminder cadence (0 disables background reminders)")
 	mcpMaxCredentialsPerAgent := fs.Int("mcp-max-credentials-per-agent", 20, "maximum credentials one Agent may hold")
+	mcpIssuer := fs.String("mcp-issuer", "", "issuer bound to OAuth client credentials (default: --public-origin, then fleetops)")
 	auditCheckpointEvents := fs.Int64("audit-checkpoint-events", 1000, "create a signed audit checkpoint after this many events (0 disables the count trigger)")
 	auditCheckpointInterval := fs.Duration("audit-checkpoint-interval", 24*time.Hour, "maximum age of an audit checkpoint (0 disables the interval trigger)")
 	auditAnchorFile := fs.String("audit-anchor-file", "", "optional 0600 append-only file that mirrors signed audit checkpoints")
@@ -220,6 +225,12 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *mcpMaxCredentialsPerAgent < 1 || *mcpMaxCredentialsPerAgent > 100 {
 		return errors.New("MCP maximum credentials per Agent must be between 1 and 100")
+	}
+	if *mcpClientSecretRotationCheck < 0 {
+		return errors.New("MCP client-secret rotation check interval must not be negative")
+	}
+	if *mcpClientSecretRotationDir != "" && *mcpClientSecretRotationCheck == 0 {
+		return errors.New("MCP client-secret rotation delivery requires a positive check interval")
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -379,6 +390,10 @@ func run(args []string, stdout io.Writer) error {
 		Repository:           store.Telemetry(),
 		HeartbeatHintSeconds: domain.Seconds(*heartbeatHint / time.Second),
 		ConfigRevisions:      policyService,
+		// The discovery decision store is wired directly: it is a read only, so ingestion does
+		// not need the discovery application service (built later) and cannot accidentally
+		// decide anything on the Agent's behalf.
+		Decisions: store.Discovery(),
 	})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)
@@ -430,13 +445,35 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
+	discoveryService, err := discovery.New(discovery.Config{Store: store, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("build discovery service: %w", err)
+	}
+	issuer := strings.TrimSpace(*mcpIssuer)
+	if issuer == "" {
+		issuer = strings.TrimSpace(*publicOrigin)
+	}
+	if issuer == "" {
+		issuer = "fleetops"
+	}
+	var rotationSink credentials.RotationSink
+	if *mcpClientSecretRotationDir != "" {
+		fileSink, sinkErr := credentials.NewFileRotationSink(*mcpClientSecretRotationDir)
+		if sinkErr != nil {
+			return fmt.Errorf("build client-secret rotation sink: %w", sinkErr)
+		}
+		rotationSink = fileSink
+	}
 	credentialService, err := credentials.New(credentials.Config{
 		Store:                  store,
 		Agents:                 agentService,
+		Issuer:                 issuer,
 		AccessTokenTTL:         *mcpAccessTokenTTL,
 		ClientSecretOverlap:    *mcpClientSecretOverlap,
 		ReminderWindow:         *mcpCredentialReminderWindow,
 		MaxCredentialsPerAgent: *mcpMaxCredentialsPerAgent,
+		RotationInterval:       *mcpClientSecretRotationInterval,
+		Rotations:              rotationSink,
 		Logger:                 logger,
 	})
 	if err != nil {
@@ -444,6 +481,9 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *mcpCredentialReminderInterval > 0 {
 		go runCredentialReminderLoop(ctx, credentialService, *mcpCredentialReminderInterval, *mcpCredentialReminderWindow, logger)
+	}
+	if rotationSink != nil && *mcpClientSecretRotationCheck > 0 {
+		go runCredentialRotationLoop(ctx, credentialService, *mcpClientSecretRotationCheck, logger)
 	}
 	rateLimiter, err := ratelimit.New(ratelimit.Config{
 		Preset:      ratelimit.Preset(*mcpRatePreset),
@@ -526,6 +566,7 @@ func run(args []string, stdout io.Writer) error {
 		Agents:       agentService,
 		AgentAuth:    agentService,
 		Telemetry:    heartbeats,
+		Discovery:    discoveryService,
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,
@@ -563,6 +604,27 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
 	return nil
+}
+
+// runCredentialRotationLoop calls the timed automatic rotation pass until the process stops.
+func runCredentialRotationLoop(ctx context.Context, service *credentials.Service, interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			rotated, err := service.AutoRotateDue(ctx, now.UTC())
+			if err != nil {
+				logger.Warn("credential rotation pass failed", "error", err)
+				continue
+			}
+			if rotated > 0 {
+				logger.Info("credentials rotated automatically", "count", rotated)
+			}
+		}
+	}
 }
 
 // runCredentialReminderLoop emits expiry warnings until the process stops.

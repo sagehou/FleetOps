@@ -149,11 +149,19 @@ func (s *Server) handleAgentInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	duplicate := ack.Duplicate
+	projects := make([]generated.ProjectDecision, 0, len(ack.DiscoveryProjects))
+	for _, decision := range ack.DiscoveryProjects {
+		projects = append(projects, generated.ProjectDecision{
+			Project: decision.Project,
+			State:   generated.DiscoveryState(decision.State),
+		})
+	}
 	writeJSON(w, http.StatusOK, generated.InventoryAck{
-		BatchID:    generated.BatchID(ack.BatchID),
-		Accepted:   ack.Accepted,
-		Duplicate:  &duplicate,
-		ServerTime: ack.ServerTime,
+		BatchID:           generated.BatchID(ack.BatchID),
+		Accepted:          ack.Accepted,
+		Duplicate:         &duplicate,
+		ServerTime:        ack.ServerTime,
+		DiscoveryProjects: projects,
 	})
 }
 
@@ -304,9 +312,31 @@ func domainInventoryReport(report generated.InventoryReport) domain.InventoryRep
 				mapped.Provenance.Confidence = *resource.Provenance.Confidence
 			}
 		}
+		if resource.DiscoveryState != nil {
+			mapped.DiscoveryState = domain.DiscoveryState(*resource.DiscoveryState)
+		}
 		out.Resources = append(out.Resources, mapped)
 	}
+	for _, collector := range report.Collectors {
+		out.Collectors = append(out.Collectors, domain.CollectorStatus{
+			Collector:     collector.Collector,
+			State:         string(collector.State),
+			ServerVersion: stringValue(collector.ServerVersion),
+			APIVersion:    stringValue(collector.APIVersion),
+			OSType:        stringValue(collector.OSType),
+			Architecture:  stringValue(collector.Architecture),
+			ObservedAt:    timestampValue(collector.ObservedAt),
+		})
+	}
 	return out
+}
+
+// timestampValue dereferences an optional contract timestamp.
+func timestampValue(value *generated.Timestamp) domain.Timestamp {
+	if value == nil {
+		return domain.Timestamp{}
+	}
+	return *value
 }
 
 func stringValue(value *string) string {

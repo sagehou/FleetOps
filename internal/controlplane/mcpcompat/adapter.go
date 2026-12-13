@@ -75,6 +75,9 @@ type Config struct {
 	MaxLifetime time.Duration
 	// MaxSessions bounds the adapter's memory.
 	MaxSessions int
+	// RateLimiter enforces the same global/per-principal quotas as the stateless core. The
+	// 2025-11-25 adapter is a second way to reach the application, not a quota bypass.
+	RateLimiter mcp.RateLimiter
 	// Now overrides the clock in tests. Production leaves it nil.
 	Now func() time.Time
 }
@@ -90,6 +93,7 @@ type Adapter struct {
 	idle     time.Duration
 	lifetime time.Duration
 	max      int
+	limiter  mcp.RateLimiter
 	now      func() time.Time
 
 	mu       sync.Mutex
@@ -142,6 +146,10 @@ func New(cfg Config) (*Adapter, error) {
 	if cfg.MaxSessions <= 0 {
 		cfg.MaxSessions = defaultMaxSessions
 	}
+	limiter := cfg.RateLimiter
+	if limiter == nil {
+		limiter = mcp.Unlimited{}
+	}
 	info := cfg.Info
 	if info.Name == "" {
 		info.Name = "fleetops"
@@ -155,6 +163,7 @@ func New(cfg Config) (*Adapter, error) {
 		idle:     cfg.IdleTimeout,
 		lifetime: cfg.MaxLifetime,
 		max:      cfg.MaxSessions,
+		limiter:  limiter,
 		now:      cfg.Now,
 		sessions: make(map[string]*session),
 	}, nil
@@ -166,6 +175,22 @@ func New(cfg Config) (*Adapter, error) {
 // method is known to be a session-bearing one, so initialize and notifications/initialized
 // keep their documented shapes.
 func (a *Adapter) Handle(ctx context.Context, actor app.Actor, body []byte, sessionID, requestID string) Result {
+	decision, err := a.limiter.Allow(ctx, actor, mcp.RateClassRead)
+	if err != nil {
+		return Result{
+			Status:    500,
+			Rejection: "internal_error",
+			Detail:    "the compatibility quota could not be evaluated; retry later",
+		}
+	}
+	if !decision.Allowed {
+		return Result{
+			Status:            429,
+			Rejection:         codeRateLimited,
+			Detail:            "the 2025-11-25 client exceeded its MCP quota; retry after the reported delay",
+			RetryAfterSeconds: decision.RetryAfterSeconds,
+		}
+	}
 	request, failure := parseRequest(body, requestID)
 	if failure != nil {
 		return *failure
@@ -201,6 +226,9 @@ func (a *Adapter) Handle(ctx context.Context, actor app.Actor, body []byte, sess
 		Method:          request.Method,
 		Name:            routingName(request.Method, request.Params),
 		Body:            body,
+		// The adapter already spent one quota unit for this request; the core must not
+		// charge the same compatibility call a second time.
+		SkipRateLimit: true,
 	}
 	reply := a.core.Handle(ctx, call)
 	return Result{Status: reply.Status, Body: reply.Body}

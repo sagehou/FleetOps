@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -19,12 +20,15 @@ import (
 
 // stubCore records every dispatched call and answers with a stable result.
 type stubCore struct {
+	mu    sync.Mutex
 	calls []mcp.Call
 	reply *mcp.Reply
 }
 
 // Handle implements mcp.Handler.
 func (s *stubCore) Handle(_ context.Context, call mcp.Call) mcp.Reply {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.calls = append(s.calls, call)
 	if s.reply != nil {
 		return *s.reply
@@ -845,5 +849,47 @@ func TestNonBearerAuthorizationIsRejected(t *testing.T) {
 	}
 	if problem := decodeProblem(t, recorder); string(problem.Code) != codeUnauthenticated {
 		t.Fatalf("problem code = %q, want %q", problem.Code, codeUnauthenticated)
+	}
+}
+
+// denyLimiter always refuses with a fixed retry hint.
+type denyLimiter struct {
+	retry int
+}
+
+// Allow implements mcp.RateLimiter.
+func (d denyLimiter) Allow(context.Context, app.Actor, mcp.RateClass) (mcp.LimitDecision, error) {
+	return mcp.LimitDecision{Allowed: false, RetryAfterSeconds: d.retry}, nil
+}
+
+// TestCompatibilityInitializeIsRateLimited proves an old client cannot bypass the shared quota
+// through the 2025-11-25 handshake.
+func TestCompatibilityTransportRateLimitIsEnforced(t *testing.T) {
+	t.Parallel()
+
+	compatibility, err := mcpcompat.New(mcpcompat.Config{
+		Core:        &stubCore{},
+		RateLimiter: denyLimiter{retry: 9},
+	})
+	if err != nil {
+		t.Fatalf("build compatibility adapter: %v", err)
+	}
+	handler, core := newTestHandler(t, Config{Compatibility: compatibility})
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`
+	request := withSession(jsonRequest(t, http.MethodPost, "/mcp", body, map[string]string{
+		headerProtocolVersion: "2025-11-25",
+	}))
+	recorder := perform(t, handler, request)
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429: %s", recorder.Code, recorder.Body.String())
+	}
+	if problem := decodeProblem(t, recorder); string(problem.Code) != "rate_limited" {
+		t.Fatalf("problem code = %q, want rate_limited", problem.Code)
+	}
+	if recorder.Header().Get("Retry-After") != "9" {
+		t.Fatalf("Retry-After = %q, want 9", recorder.Header().Get("Retry-After"))
+	}
+	if len(core.calls) != 0 {
+		t.Fatalf("a rate-limited compatibility request reached the core (%d calls)", len(core.calls))
 	}
 }

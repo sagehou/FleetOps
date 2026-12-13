@@ -119,6 +119,9 @@ type AgentCredential struct {
 	Name     string
 	Status   CredentialStatus
 	ClientID string
+	// Issuer binds an OAuth client credential to the FleetOps issuer it was created for.
+	// A token request must name the same issuer; a static token carries no issuer.
+	Issuer string
 	// ExpiresAt is nil for a permanent credential. A non-nil instant is exclusive: at that
 	// instant the credential no longer authenticates.
 	ExpiresAt *Timestamp
@@ -145,10 +148,10 @@ func (c AgentCredential) ActiveAt(now Timestamp) bool {
 	if c.Kind == "" || !c.Kind.IsKnown() {
 		return false
 	}
-	if c.Kind == CredentialKindOAuthClient && strings.TrimSpace(c.ClientID) == "" {
+	if c.Kind == CredentialKindOAuthClient && (strings.TrimSpace(c.ClientID) == "" || strings.TrimSpace(c.Issuer) == "") {
 		return false
 	}
-	if c.Kind == CredentialKindStaticToken && c.ClientID != "" {
+	if c.Kind == CredentialKindStaticToken && (c.ClientID != "" || c.Issuer != "") {
 		return false
 	}
 	if c.ExpiresAt != nil && !now.Before(*c.ExpiresAt) {
@@ -175,8 +178,11 @@ func (c AgentCredential) ValidateAt(now Timestamp) error {
 		if strings.TrimSpace(c.ClientID) == "" || len(c.ClientID) > 128 {
 			return errors.New("an OAuth client credential requires a client id")
 		}
-	} else if c.ClientID != "" {
-		return errors.New("a static token must not carry a client id")
+		if err := validateCredentialIssuer(c.Issuer); err != nil {
+			return err
+		}
+	} else if c.ClientID != "" || c.Issuer != "" {
+		return errors.New("a static token must not carry a client id or issuer")
 	}
 	if strings.TrimSpace(c.CreatedBy) == "" {
 		return errors.New("credential creator is required")
@@ -250,6 +256,21 @@ func validateCredentialName(name string) error {
 	for _, char := range trimmed {
 		if char < 0x20 || char == 0x7f {
 			return errors.New("credential name must not contain control characters")
+		}
+	}
+	return nil
+}
+
+// validateCredentialIssuer bounds the issuer string. It is a stable instance identifier, not
+// free-form prose: control characters and whitespace at either edge are refused.
+func validateCredentialIssuer(issuer string) error {
+	trimmed := strings.TrimSpace(issuer)
+	if trimmed == "" || len(trimmed) > 256 || trimmed != issuer {
+		return errors.New("credential issuer must be between 1 and 256 characters without surrounding whitespace")
+	}
+	for _, char := range trimmed {
+		if char < 0x20 || char == 0x7f {
+			return errors.New("credential issuer must not contain control characters")
 		}
 	}
 	return nil

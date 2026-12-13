@@ -42,6 +42,7 @@ func (s *Server) handleCreateAgentCredential(w http.ResponseWriter, r *http.Requ
 		AgentID:   r.PathValue("agentId"),
 		Kind:      domain.CredentialKind(request.Kind),
 		Name:      request.Name,
+		Issuer:    optionalString(request.Issuer),
 		ExpiresAt: request.ExpiresAt,
 	}
 	if request.ExpiresInDays != nil {
@@ -101,7 +102,7 @@ func (s *Server) handleRevokeAgentCredential(w http.ResponseWriter, r *http.Requ
 // The client secret is accepted in an HTTP Basic header or in the request body. It is never read
 // from the URL or query string and never echoed in a Problem document.
 func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
-	clientID, clientSecret, grantType, err := parseOAuthTokenRequest(w, r)
+	issuer, clientID, clientSecret, grantType, err := parseOAuthTokenRequest(w, r)
 	if err != nil {
 		if authErr, ok := app.AsAuthError(err); ok && authErr.Code == app.AuthCodeInvalidClient {
 			w.Header().Set("WWW-Authenticate", `Basic realm="fleetops-oauth", charset="UTF-8"`)
@@ -114,7 +115,7 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 			"only the client_credentials grant is supported"))
 		return
 	}
-	token, err := s.cfg.Credentials.IssueClientCredentialsToken(r.Context(), clientID, clientSecret)
+	token, err := s.cfg.Credentials.IssueClientCredentialsToken(r.Context(), issuer, clientID, clientSecret)
 	if err != nil {
 		if authErr, ok := app.AsAuthError(err); ok && authErr.Code == app.AuthCodeInvalidClient {
 			w.Header().Set("WWW-Authenticate", `Basic realm="fleetops-oauth", charset="UTF-8"`)
@@ -131,31 +132,61 @@ func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleOAuthRotate rotates an OAuth client secret using the current secret as proof of
+// possession. No browser session is involved; the new secret is returned once and cached never.
+func (s *Server) handleOAuthRotate(w http.ResponseWriter, r *http.Request) {
+	issuer, clientID, clientSecret, grantType, err := parseOAuthTokenRequest(w, r)
+	if err != nil {
+		if authErr, ok := app.AsAuthError(err); ok && authErr.Code == app.AuthCodeInvalidClient {
+			w.Header().Set("WWW-Authenticate", `Basic realm="fleetops-oauth", charset="UTF-8"`)
+		}
+		problem(w, r, err)
+		return
+	}
+	if grantType != "client_credentials" {
+		problem(w, r, app.NewAuthError(app.AuthCodeUnsupportedGrantType,
+			"only the client_credentials grant is supported"))
+		return
+	}
+	issued, err := s.cfg.Credentials.RotateClientSecret(r.Context(), issuer, clientID, clientSecret)
+	if err != nil {
+		if authErr, ok := app.AsAuthError(err); ok && authErr.Code == app.AuthCodeInvalidClient {
+			w.Header().Set("WWW-Authenticate", `Basic realm="fleetops-oauth", charset="UTF-8"`)
+		}
+		problem(w, r, serviceError(err))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	writeJSON(w, http.StatusOK, apiCredentialIssued(issued))
+}
+
 // parseOAuthTokenRequest reads the declared form or JSON shape, preferring HTTP Basic
 // credentials when present. Conflicting duplicate credentials are refused rather than silently
 // choosing one.
-func parseOAuthTokenRequest(w http.ResponseWriter, r *http.Request) (string, string, string, error) {
+func parseOAuthTokenRequest(w http.ResponseWriter, r *http.Request) (string, string, string, string, error) {
 	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
 	mediaType := ""
 	if contentType != "" {
 		parsed, _, parseErr := mime.ParseMediaType(contentType)
 		if parseErr != nil {
-			return "", "", "", app.NewAuthError(app.AuthCodeUnsupportedMediaType, "the Content-Type is not valid")
+			return "", "", "", "", app.NewAuthError(app.AuthCodeUnsupportedMediaType, "the Content-Type is not valid")
 		}
 		mediaType = parsed
 	}
-	formID, formSecret, grantType := "", "", ""
+	formIssuer, formID, formSecret, grantType := "", "", "", ""
 	switch mediaType {
 	case "application/json", "":
 		raw, err := readBody(w, r, 8*1024)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", "", err
 		}
 		if len(bytes.TrimSpace(raw)) > 0 {
 			var request generated.OAuthClientCredentialsRequest
 			if err := decodeBody(raw, &request); err != nil {
-				return "", "", "", err
+				return "", "", "", "", err
 			}
+			formIssuer = request.Issuer
 			formID = request.ClientID
 			formSecret = request.ClientSecret
 			grantType = request.GrantType
@@ -163,29 +194,30 @@ func parseOAuthTokenRequest(w http.ResponseWriter, r *http.Request) (string, str
 	case "application/x-www-form-urlencoded":
 		r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
 		if err := r.ParseForm(); err != nil {
-			return "", "", "", app.NewAuthError(app.AuthCodePayloadTooLarge, "the token request is too large or unreadable")
+			return "", "", "", "", app.NewAuthError(app.AuthCodePayloadTooLarge, "the token request is too large or unreadable")
 		}
+		formIssuer = r.PostForm.Get("issuer")
 		formID = r.PostForm.Get("client_id")
 		formSecret = r.PostForm.Get("client_secret")
 		grantType = r.PostForm.Get("grant_type")
 	default:
-		return "", "", "", app.NewAuthError(app.AuthCodeUnsupportedMediaType,
+		return "", "", "", "", app.NewAuthError(app.AuthCodeUnsupportedMediaType,
 			"send application/x-www-form-urlencoded or application/json")
 	}
 	basicID, basicSecret, hasBasic := r.BasicAuth()
 	if hasBasic {
 		if formID != "" && formID != basicID {
-			return "", "", "", app.NewAuthError(app.AuthCodeInvalidClient, "the client credentials are not valid")
+			return "", "", "", "", app.NewAuthError(app.AuthCodeInvalidClient, "the client credentials are not valid")
 		}
 		if formSecret != "" && formSecret != basicSecret {
-			return "", "", "", app.NewAuthError(app.AuthCodeInvalidClient, "the client credentials are not valid")
+			return "", "", "", "", app.NewAuthError(app.AuthCodeInvalidClient, "the client credentials are not valid")
 		}
 		formID, formSecret = basicID, basicSecret
 	}
-	if strings.TrimSpace(formID) == "" || formSecret == "" {
-		return "", "", "", app.NewAuthError(app.AuthCodeInvalidClient, "the client credentials are not valid")
+	if strings.TrimSpace(formIssuer) == "" || strings.TrimSpace(formID) == "" || formSecret == "" {
+		return "", "", "", "", app.NewAuthError(app.AuthCodeInvalidClient, "the client credentials are not valid")
 	}
-	return strings.TrimSpace(formID), formSecret, strings.TrimSpace(grantType), nil
+	return strings.TrimSpace(formIssuer), strings.TrimSpace(formID), formSecret, strings.TrimSpace(grantType), nil
 }
 
 // apiCredential maps one stored credential without exposing a secret.
@@ -205,6 +237,9 @@ func apiCredential(record domain.AgentCredential) generated.AgentCredential {
 	}
 	if record.ClientID != "" {
 		out.ClientID = pointer(record.ClientID)
+	}
+	if record.Issuer != "" {
+		out.Issuer = pointer(record.Issuer)
 	}
 	if record.CreatedBy != "" {
 		createdBy := generated.UserID(record.CreatedBy)

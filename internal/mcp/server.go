@@ -119,12 +119,14 @@ func (s *Server) Handle(ctx context.Context, call Call) Reply {
 		return reject(methodNotFound(headerMethod), nil)
 	}
 
-	decision, err := s.limiter.Allow(ctx, call.Actor, RateClassRead)
-	if err != nil {
-		return reject(internalFailure(), nil)
-	}
-	if !decision.Allowed {
-		return reject(rateLimited(decision), nil)
+	if !call.SkipRateLimit {
+		decision, err := s.limiter.Allow(ctx, call.Actor, RateClassRead)
+		if err != nil {
+			return reject(internalFailure(), nil)
+		}
+		if !decision.Allowed {
+			return reject(rateLimited(decision), nil)
+		}
 	}
 
 	request, failure := parseEnvelope(call.Body)
