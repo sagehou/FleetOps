@@ -357,5 +357,6 @@ twice" is not an in-memory assertion. The required check is `tasks`; see
   edges remain supported for the later flow.
 - Unknown reconciliation and emergency overrides: #43.
 - The concrete Docker/systemd/package operations and the privileged helper: #21/#26/#52.
-- MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states.
+- MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states
+  and its post-commit events; it never writes a task state of its own.
 - Task retention and archival: #28.
