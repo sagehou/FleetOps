@@ -404,7 +404,7 @@ func TestMCPProductTransport(t *testing.T) {
 			"operation":       "systemd.unit.restart",
 			"node_id":         node.ID,
 			"targets":         []string{unitResourceID},
-			"idempotency_key": "mcp-operation-plan-1",
+			"idempotency_key": "op-plan-case",
 		},
 	}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_plan_action"))
 	c.Require(planCall.status == http.StatusOK, "MCP plan_action returned %d (body %s)",
@@ -433,7 +433,7 @@ func TestMCPProductTransport(t *testing.T) {
 		"arguments": map[string]any{
 			"plan_id":          planID,
 			"plan_fingerprint": planFingerprint,
-			"idempotency_key":  "mcp-operation-execute-1",
+			"idempotency_key":  "op-exec-case",
 		},
 	}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_execute_approved_action"))
 	c.Require(executeCall.status == http.StatusOK, "MCP execute_approved_action returned %d (body %s)",
