@@ -132,6 +132,10 @@ func (m *maintenanceRepo) DeleteRetentionBatch(ctx context.Context, category per
 			return 0, fmt.Errorf("delete expired relationship history: %w", err)
 		}
 		return removed, nil
+	case persistence.RetentionExportMetadata, persistence.RetentionDownloadRecords,
+		persistence.RetentionEvidenceArtifacts:
+		return 0, fmt.Errorf("%w: retention category %q is owned by the evidence-export Issues (#46/#47/#48/#49) and is not implemented here",
+			persistence.ErrInvalidRecord, category)
 	default:
 		return 0, fmt.Errorf("%w: unknown retention category %q", persistence.ErrInvalidRecord, category)
 	}

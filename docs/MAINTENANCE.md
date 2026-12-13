@@ -28,6 +28,9 @@ delete.
 | Notification deliveries | `notifications` + attempts | `updated_at` | `--retention-notification-deliveries` |
 | Relationship history | `resource_relationship_history` | `recorded_at` | `--retention-resource-history` |
 | Audit chain | complete checkpointed segments | category policy | `--audit-retention-*` |
+| Export metadata (deferred) | `exports`, `export_manifests` | owned by #47 | `--retention-export-metadata` |
+| Download records (deferred) | download records | owned by #47/#48 | `--retention-download-records` |
+| Evidence artifacts (deferred) | artifact packs and temporary files | owned by #46/#47/#49 | `--retention-evidence-artifacts` |
 
 Audit retention is triggered by the same scheduler but keeps its own category policy and its own
 complete-checkpointed-segment rule; see [AUDIT.md](AUDIT.md). It is wired only when at least one
@@ -43,6 +46,9 @@ Scheduler flags:
 | `--backup-interval` | `24h` | backup cadence; `0` disables scheduled backups |
 | `--backup-retain` | `7` | scheduled restore points kept (maximum 100) |
 | `--backup-verify-restore` | `true` | restore each snapshot into the isolated workspace |
+| `--retention-export-metadata` | `0` | export-metadata window intent; cleanup is deferred to #47 |
+| `--retention-download-records` | `0` | download-record window intent; cleanup is deferred to #47/#48 |
+| `--retention-evidence-artifacts` | `0` | evidence-artifact window intent; cleanup and Legal Hold are deferred to #46/#47/#49 |
 
 The notification observation markers (`notification_events`) are still pruned by the notification
 pipeline at `--retention-notification-observations`. They are an internal scan marker, not a
@@ -51,11 +57,19 @@ validated against `EventLookback` at startup. There is no second delivery retent
 
 ### Storage change
 
-Every retention target already had the columns and indexes it needs. The only schema addition is
-migration `0021_notification_retention.sql`: the attempt ledger was append-only, so a terminal
-delivery can now be removed only after an explainable segment names it. The status document and
-the run history are operational metadata, kept outside the database so they remain readable while
-the database is being investigated.
+Two additive migrations belong to this work:
+
+- `0021_notification_retention.sql`: the attempt ledger was append-only, so a terminal delivery
+  can now be removed only after an explainable segment names it.
+- `0022_retention_indexes.sql`: the retention queries order by `metric_samples.sampled_at`,
+  `metric_aggregates.window_end`, `metric_batches.received_at`, `event_batches.received_at`,
+  `tasks.finished_at` and `notifications.updated_at`. The existing indexes are composite indexes
+  with a node/agent/series leading column, so none could serve a global oldest-first batch; the
+  new indexes (partial where the predicate is partial) keep each batch a bounded index range
+  rather than a table scan.
+
+The status document and the run history are operational metadata, kept outside the database so
+they remain readable while the database is being investigated.
 
 ### Derived cleanup
 
@@ -76,7 +90,7 @@ becoming an unbounded index of deleted payloads without adding a second user-fac
 | Current relationships, conflict candidates and tombstones | current graph state and stable identity | only `resource_relationship_history` is named |
 | Current node liveness | `node_connectivity` is current state | only the deduplication ledger `agent_heartbeats` is named |
 | Audit rows in a live or uncovered segment | evidence | the audit complete-segment rule and its signed checkpoint |
-| Export metadata, download records and evidence artifacts | owned by #44–#49 | #28 does not touch the evidence lifecycle |
+| Export metadata, download records and evidence artifacts | owned by #46/#47/#48/#49 | the switches exist as deferred policy; this build records the window and refuses to delete the rows |
 
 Drift notices are events, so they expire with the event category. Registered log paths are
 configuration, so they never expire. There is no persisted log-content table to clean: a log
@@ -127,7 +141,8 @@ and the last restore point. It contains no row data and no secret.
     "last_run": {"id": "...", "kind": "retention", "status": "succeeded", "deleted_rows": 1200},
     "categories": {"metric_samples": {"status": "succeeded", "deleted_rows": 1000, "batches": 2}},
     "audit": {"deleted_events": 200, "segments": 1},
-    "checkpoint": {"mode": "PASSIVE", "log_frames": 1200, "checkpointed_frames": 1200}
+    "checkpoint": {"mode": "PASSIVE", "log_frames": 1200, "checkpointed_frames": 1200},
+    "deferred": {"export_metadata": {"window": "24h0m0s", "owner": "#47", "status": "deferred"}}
   },
   "backup": {
     "last_run": {"id": "...", "status": "succeeded", "sha256": "...", "restore_verified": true},
@@ -154,11 +169,16 @@ marks it `interrupted`; the new run then replaces `last_run`.
 The scheduler runs one retention pass and one backup immediately after start, so a fresh instance
 does not wait a full interval for its first restore point.
 
-`Store.Backup` still uses `VACUUM INTO` and verifies the snapshot itself (integrity check, foreign
-keys, schema version and table counts); see [PERSISTENCE.md](PERSISTENCE.md). `VACUUM INTO` is the
-online snapshot primitive Issue #4 established: it takes its own read transaction on the live
-database without stopping writers. Issue #28 adds the schedule and the restore proof around that
-primitive:
+`Store.Backup` produces a `VACUUM INTO` snapshot and verifies it itself (integrity check, foreign
+keys, schema version and table counts); see [PERSISTENCE.md](PERSISTENCE.md). **This is not the
+`sqlite3_backup_*` C API.** It is SQLite's `VACUUM INTO` form of an online snapshot: it runs
+outside a transaction, takes its own read transaction on the live database, and does not stop
+concurrent writers. The consistency argument is that SQLite evaluates `VACUUM INTO` against one
+read transaction and writes a self-contained rollback-journal database; the produced file has no
+`-wal` sidecar, and the restore proof opens it in isolation. A real `sqlite3_backup` implementation
+would use the same read-transaction semantics but a different driver entry point; FleetOps keeps
+the `VACUUM INTO` form established and tested in Issue #4 rather than maintaining two snapshot
+codepaths. Issue #28 adds the schedule and restore proof around it:
 
 1. Write `backups/fleetops-backup-<UTC timestamp>.sqlite`.
 2. Verify the snapshot's schema version equals the live `schema_migrations` ledger and is not newer
@@ -188,9 +208,24 @@ do not point a second live WAL database at this file.
 ## Operations CLI
 
 `fleetopsctl` exposes the maintenance operations directly against the local database, so they work
-when the Control Plane is down and do not add a second administrative HTTP surface. The commands
-must run as the same non-root service user that owns `data/`; authorization is the filesystem mode
-on the data directory.
+when the Control Plane is down and do not add a second administrative HTTP surface.
+
+### Authorization and audit semantics
+
+These commands are deliberately **local operator commands, not an RBAC API**. Authorization is the
+filesystem boundary: the data directory is created `0700` and the command must run as the same
+non-root service user that owns the database, WAL, backup directory and status document. A user
+without access to that directory cannot open the database at all. The commands do not call the
+REST or MCP surface, do not read an API credential, and therefore do not inherit RBAC roles,
+scopes or account sessions.
+
+Because they run without the Control Plane process and its checkpoint signing key, these commands
+do **not** append to the hash-chained audit log. They must be treated as a recovery/maintenance
+window: use OS-level operator access control and host audit for who ran them, and use the
+server-side audited paths for anything that must be attributable in the FleetOps audit chain. This
+is the explicit trade-off of an offline recovery tool; a future server-side maintenance API would
+be the RBAC-and-audit path. The status document records what each command did, and the JSON output
+is the command's own report.
 
 ```sh
 fleetopsctl --data-dir /var/lib/fleetops maintenance status
@@ -232,14 +267,21 @@ the isolated workspace and prints the row counts.
 | Database busy | bounded retry inside the store; run `failed` with `busy`, next tick retries |
 | Cancellation or shutdown | run `interrupted`; the cutoff resumes next start |
 | Unreadable status document | moved aside, a fresh document is written |
+| Corruption detected by `integrity_check` | `fleetopsctl maintenance integrity-check` exits non-zero with `corrupt`; live data is not modified |
 | Backup verification failure | new snapshot removed, older restore points untouched, run `failed` |
+| Snapshot corruption during restore proof | restore verification fails, the bad snapshot is removed, older restore points remain |
 | Prune failure | backup remains successful, warning recorded in `detail` |
 | WAL checkpoint failure | cleanup result is kept, run `failed` with the checkpoint error recorded |
 
 ## Verification
 
 `make maintenance-verify` and the `maintenance` GitHub Actions job run the retention, protection,
-batch-resume, status, backup/restore and CLI tests with the race detector. The job asserts the
-named acceptance tests by name and treats a skipped test as missing. Everything runs on temporary
-local directories with the real SQLite driver and the real verification path; no VPS, real
-credential, physical device or manual deployment is involved.
+batch-resume, WAL-bound, corruption, status, backup/restore and CLI tests with the race detector.
+The corruption cases inject garbage into the middle of a real snapshot and a real database, the
+WAL case disables auto-checkpointing so the explicit maintenance checkpoint is observable, and the
+local-operations case proves the commands work without API configuration and do not append audit
+records.
+The job asserts the named acceptance tests by name, fails on any `--- SKIP:` anywhere in its log,
+and treats a skipped test as missing. Everything runs on temporary local directories with the real
+SQLite driver and the real verification path; no VPS, real credential, physical device or manual
+deployment is involved.

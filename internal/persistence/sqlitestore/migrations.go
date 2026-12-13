@@ -31,6 +31,7 @@
 //	migrations/drift/     0019_config_drift.sql                  (Issue #22)
 //	migrations/adaptive/  0020_metric_aggregates.sql             (Issue #32)
 //	migrations/maintenance/ 0021_notification_retention.sql        (Issue #28)
+//	migrations/maintenance/ 0022_retention_indexes.sql             (Issue #28)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and

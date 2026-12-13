@@ -5,7 +5,8 @@
 // Copying the database file while the process is running produces a file that may contain a
 // torn page or a WAL that was never checkpointed. SQLite's supported answers are the online backup
 // API and `VACUUM INTO`, and both produce a transactionally consistent snapshot of a live database
-// without stopping writes. FleetOps uses `VACUUM INTO` because it also compacts, writes a
+// without stopping writes. This package deliberately uses `VACUUM INTO`, not the
+// `sqlite3_backup_*` C API: it also compacts, writes a
 // rollback-journal (single-file) database with no accompanying -wal, and needs no second open
 // handle on the destination, so the result is one self-contained file that is trivial to hash,
 // ship and restore. The destination is created by SQLite itself, which is why a stale destination

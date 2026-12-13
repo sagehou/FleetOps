@@ -82,3 +82,38 @@ func TestMaintenanceErrorCodesClassifyTheRecoverableFailures(t *testing.T) {
 		}
 	}
 }
+
+// TestDeferredEvidenceCategoriesAreConfiguredButNotCleaned proves the Issue #28 alignment has
+// distinct switches for export metadata, download records and evidence artifacts while their
+// deletion remains owned by #46/#47/#48/#49.
+func TestDeferredEvidenceCategoriesAreConfiguredButNotCleaned(t *testing.T) {
+	policy := RetentionPolicy{
+		ExportMetadata:    24 * time.Hour,
+		DownloadRecords:   48 * time.Hour,
+		EvidenceArtifacts: 72 * time.Hour,
+	}.Normalize()
+	if err := policy.Validate(); err != nil {
+		t.Fatalf("deferred policy: %v", err)
+	}
+	if len(policy.Categories()) != 0 {
+		t.Fatalf("deferred categories were added to the cleanup set: %+v", policy.Categories())
+	}
+	deferred := policy.DeferredCategories()
+	if len(deferred) != 3 {
+		t.Fatalf("deferred categories = %d, want 3", len(deferred))
+	}
+	owners := map[persistence.RetentionCategory]string{
+		persistence.RetentionExportMetadata:    "#47",
+		persistence.RetentionDownloadRecords:   "#47/#48",
+		persistence.RetentionEvidenceArtifacts: "#46/#47/#49",
+	}
+	for _, category := range deferred {
+		if owners[category.Category] == "" || category.Owner != owners[category.Category] || category.Reason == "" {
+			t.Errorf("deferred category = %+v", category)
+		}
+	}
+	negative := RetentionPolicy{EvidenceArtifacts: -time.Second}.Normalize()
+	if err := negative.Validate(); err == nil {
+		t.Fatal("negative evidence-artifact retention was accepted")
+	}
+}

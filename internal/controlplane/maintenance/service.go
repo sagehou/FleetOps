@@ -158,6 +158,12 @@ func New(config Config) (*Service, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	}
+	for _, deferred := range policy.DeferredCategories() {
+		logger.Warn("retention category configured but deferred to its owning Issue",
+			slog.String("category", string(deferred.Category)),
+			slog.Duration("window", deferred.Window),
+			slog.String("owner", deferred.Owner))
+	}
 	statePath, err := filepath.Abs(config.StatePath)
 	if err != nil {
 		return nil, fmt.Errorf("maintenance: resolve state path: %w", err)
@@ -348,8 +354,14 @@ func (s *Service) SweepRetention(ctx context.Context, now domain.Timestamp) (Ret
 	}
 	now = now.UTC()
 	categories := s.policy.Categories()
+	deferred := deferredState(s.policy.DeferredCategories())
 	outcome := RetentionOutcome{Categories: make([]CategoryReport, 0, len(categories))}
 	if len(categories) == 0 && s.audit == nil {
+		if len(deferred) > 0 {
+			if err := s.recordDeferred(deferred); err != nil {
+				return outcome, err
+			}
+		}
 		return outcome, nil
 	}
 
@@ -380,6 +392,7 @@ func (s *Service) SweepRetention(ctx context.Context, now domain.Timestamp) (Ret
 			state.Retention.PreviousRun = &interrupted
 		}
 		state.Retention.LastRun = outcome.Run
+		state.Retention.Deferred = deferred
 	}); err != nil {
 		return outcome, err
 	}
@@ -491,6 +504,31 @@ func (s *Service) SweepRetention(ctx context.Context, now domain.Timestamp) (Ret
 		return outcome, errors.Join(runErrs...)
 	}
 	return outcome, nil
+}
+
+// recordDeferred persists the configured evidence-lifecycle windows even when no cleanup
+// category or audit policy is enabled. The status then says "deferred", not "clean".
+func (s *Service) recordDeferred(deferred map[string]DeferredRetention) error {
+	return s.mutateState(func(state *State) {
+		state.Retention.Deferred = deferred
+	})
+}
+
+// deferredState converts the policy view into the persisted status view.
+func deferredState(categories []DeferredCategory) map[string]DeferredRetention {
+	if len(categories) == 0 {
+		return nil
+	}
+	deferred := make(map[string]DeferredRetention, len(categories))
+	for _, category := range categories {
+		deferred[string(category.Category)] = DeferredRetention{
+			Window: category.Window.String(),
+			Owner:  category.Owner,
+			Status: "deferred",
+			Reason: category.Reason,
+		}
+	}
+	return deferred
 }
 
 // mutateState serializes read-modify-write on the status document.

@@ -36,6 +36,15 @@ const (
 	// RetentionResourceGraphHistory removes relationship revision history. Current
 	// relationships, conflict candidates and tombstones are current state and remain.
 	RetentionResourceGraphHistory RetentionCategory = "resource_graph_history"
+	// RetentionExportMetadata reserves the export metadata category for #47. The switch and
+	// configuration exist now so the policy is complete; this build refuses to delete it because
+	// the evidence export lifecycle owns the rows.
+	RetentionExportMetadata RetentionCategory = "export_metadata"
+	// RetentionDownloadRecords reserves the download-record category for #47/#48.
+	RetentionDownloadRecords RetentionCategory = "download_records"
+	// RetentionEvidenceArtifacts reserves the evidence-artifact category for #46/#47/#49. Legal
+	// Hold (#49) is part of that owner's rule.
+	RetentionEvidenceArtifacts RetentionCategory = "evidence_artifacts"
 )
 
 // Valid reports whether the category is one this build can delete.
@@ -43,7 +52,8 @@ func (c RetentionCategory) Valid() bool {
 	switch c {
 	case RetentionMetricSamples, RetentionMetricAggregates, RetentionHeartbeats,
 		RetentionEvents, RetentionTaskResults, RetentionNotificationDeliveries,
-		RetentionResourceGraphHistory:
+		RetentionResourceGraphHistory, RetentionExportMetadata, RetentionDownloadRecords,
+		RetentionEvidenceArtifacts:
 		return true
 	default:
 		return false

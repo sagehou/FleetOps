@@ -15,6 +15,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+	"github.com/sagehou/FleetOps/internal/storage/sqliteconn"
 )
 
 const (
@@ -59,8 +60,13 @@ type fixture struct {
 
 func newFixture(t *testing.T, policy maintenance.RetentionPolicy) *fixture {
 	t.Helper()
+	return newFixtureWithSettings(t, policy, sqliteconn.Settings{})
+}
+
+func newFixtureWithSettings(t *testing.T, policy maintenance.RetentionPolicy, settings sqliteconn.Settings) *fixture {
+	t.Helper()
 	dir := t.TempDir()
-	store := openStore(t, dir)
+	store := openStoreWithSettings(t, dir, settings)
 	clock := &stepClock{now: testNow(), step: time.Second}
 	f := &fixture{
 		t:     t,
@@ -75,11 +81,17 @@ func newFixture(t *testing.T, policy maintenance.RetentionPolicy) *fixture {
 
 func openStore(t *testing.T, dir string) *sqlitestore.Store {
 	t.Helper()
+	return openStoreWithSettings(t, dir, sqliteconn.Settings{})
+}
+
+func openStoreWithSettings(t *testing.T, dir string, settings sqliteconn.Settings) *sqlitestore.Store {
+	t.Helper()
 	ctx := context.Background()
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
 		Path:             filepath.Join(dir, "data", "controlplane.sqlite"),
 		BackupDirectory:  filepath.Join(dir, "backups"),
 		RestoreWorkspace: filepath.Join(dir, "restore"),
+		Settings:         settings,
 		Clock:            fixedClock{now: testNow()},
 	})
 	if err != nil {
@@ -758,3 +770,119 @@ func TestInspectReportsEmptyState(t *testing.T) {
 type fixedClock struct{ now time.Time }
 
 func (f fixedClock) Now() time.Time { return f.now.UTC() }
+
+// seedOldSamples writes one batch of old raw samples. The caller controls the count so a WAL test
+// can produce enough pages to observe checkpointing without exceeding the contract's batch bound.
+func (f *fixture) seedOldSamples(ctx context.Context, prefix string, count int) {
+	f.t.Helper()
+	samples := make([]domain.MetricSample, 0, count)
+	for index := 0; index < count; index++ {
+		samples = append(samples, domain.MetricSample{
+			SampleID:  fmt.Sprintf("%s-%05d", prefix, index),
+			SeriesKey: "system.cpu.usage_percent",
+			Kind:      contract.MetricKindGauge,
+			Category:  contract.MetricCategoryBasic,
+			Unit:      contract.MetricUnitPercent,
+			Value:     1,
+			SampledAt: testNow().Add(-2 * time.Hour),
+		})
+	}
+	batch := domain.MetricBatch{
+		BatchID: domain.BatchID("wal-" + prefix),
+		NodeID:  testNodeID,
+		AgentID: testAgentID,
+		Tier:    contract.UploadTierNormal,
+		Samples: samples,
+	}
+	if _, err := f.store.Telemetry().ApplyMetricBatch(ctx, batch, testNow().Add(-2*time.Hour)); err != nil {
+		f.t.Fatalf("apply %s samples: %v", prefix, err)
+	}
+}
+
+// TestRetentionKeepsWALBounded proves a sweep checkpoints the WAL and a later catch-up sweep
+// reuses the checkpointed frames instead of growing the sidecar without bound.
+func TestRetentionKeepsWALBounded(t *testing.T) {
+	ctx := context.Background()
+	// Auto-checkpointing is disabled so the test observes the explicit maintenance checkpoint,
+	// not SQLite's independent 1000-page trigger.
+	f := newFixtureWithSettings(t, maintenance.RetentionPolicy{MetricSamples: time.Hour}, sqliteconn.Settings{AutoCheckpointPages: -1})
+	f.seedOldSamples(ctx, "first", 2000)
+	before, err := f.store.Size(ctx)
+	if err != nil {
+		t.Fatalf("size before: %v", err)
+	}
+	first, err := f.service.SweepRetention(ctx, testNow())
+	if err != nil {
+		t.Fatalf("first sweep: %v", err)
+	}
+	afterFirst, err := f.store.Size(ctx)
+	if err != nil {
+		t.Fatalf("size after first: %v", err)
+	}
+	if first.Checkpoint.LogFrames == 0 || first.Checkpoint.CheckpointedFrames == 0 {
+		t.Fatalf("checkpoint did not run: %+v", first.Checkpoint)
+	}
+	if first.Checkpoint.CheckpointedFrames != first.Checkpoint.LogFrames {
+		t.Fatalf("checkpoint left frames behind: %+v", first.Checkpoint)
+	}
+	if afterFirst.WALSizeBytes > before.WALSizeBytes+8<<20 {
+		t.Fatalf("WAL grew by more than 8 MiB during one sweep: before=%d after=%d", before.WALSizeBytes, afterFirst.WALSizeBytes)
+	}
+
+	f.seedOldSamples(ctx, "second", 2000)
+	if _, err := f.service.SweepRetention(ctx, testNow()); err != nil {
+		t.Fatalf("second sweep: %v", err)
+	}
+	afterSecond, err := f.store.Size(ctx)
+	if err != nil {
+		t.Fatalf("size after second: %v", err)
+	}
+	if afterSecond.WALSizeBytes > afterFirst.WALSizeBytes+8<<20 {
+		t.Fatalf("WAL grew by more than 8 MiB across a second sweep: first=%d second=%d", afterFirst.WALSizeBytes, afterSecond.WALSizeBytes)
+	}
+	if afterSecond.WALSizeBytes > 32<<20 {
+		t.Fatalf("WAL is not bounded: %d bytes", afterSecond.WALSizeBytes)
+	}
+}
+
+// TestDeferredEvidenceWindowsAppearInStatus proves the evidence lifecycle has real switches and a
+// visible "deferred" status instead of a silent no-op or a second cleanup implementation.
+func TestDeferredEvidenceWindowsAppearInStatus(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, maintenance.RetentionPolicy{
+		ExportMetadata:    24 * time.Hour,
+		DownloadRecords:   48 * time.Hour,
+		EvidenceArtifacts: 72 * time.Hour,
+	})
+	outcome, err := f.service.SweepRetention(ctx, testNow())
+	if err != nil {
+		t.Fatalf("deferred sweep: %v", err)
+	}
+	if len(outcome.Categories) != 0 {
+		t.Fatalf("deferred categories ran cleanup: %+v", outcome.Categories)
+	}
+	state, err := maintenance.LoadState(f.state)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	for _, category := range []persistence.RetentionCategory{
+		persistence.RetentionExportMetadata,
+		persistence.RetentionDownloadRecords,
+		persistence.RetentionEvidenceArtifacts,
+	} {
+		deferred, ok := state.Retention.Deferred[string(category)]
+		if !ok {
+			t.Fatalf("deferred category %s missing from status: %+v", category, state.Retention.Deferred)
+		}
+		if deferred.Status != "deferred" || deferred.Owner == "" || deferred.Window == "" {
+			t.Fatalf("deferred category %s = %+v", category, deferred)
+		}
+	}
+	status, err := maintenance.Inspect(ctx, f.store, f.state)
+	if err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if len(status.Retention.Deferred) != 3 {
+		t.Fatalf("inspect deferred = %+v", status.Retention.Deferred)
+	}
+}

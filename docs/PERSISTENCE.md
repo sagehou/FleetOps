@@ -114,6 +114,7 @@ internal/persistence/sqlitestore/migrations/
   drift/         0019_config_drift.sql
   adaptive/      0020_metric_aggregates.sql
   maintenance/   0021_notification_retention.sql
+  maintenance/   0022_retention_indexes.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -148,7 +149,14 @@ internal/persistence/sqlitestore/migrations/
 | 0019 | #22 configuration-drift projection | shipped |
 | 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
 | 0021 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
-| 0022+ | next feature Issue | append in a new directory |
+| 0022 | #28 indexes for the bounded retention queries | this PR |
+| 0023+ | next feature Issue | append in a new directory |
+
+`0022_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
+queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,
+`event_batches.received_at`, `tasks.finished_at` (partial) and a partial
+`notifications.updated_at` index for terminal deliveries. The existing composite indexes lead with
+a node/agent/series column and cannot serve a global oldest-first batch.
 
 ### Runner behaviour
 
@@ -246,7 +254,12 @@ statement cannot name one.
 ### Online backup
 
 `Store.Backup` produces a snapshot with `VACUUM INTO`, which SQLite documents as a consistent
-snapshot of a live database:
+snapshot of a live database. **This is the `VACUUM INTO` form of an online snapshot, not the
+`sqlite3_backup_*` C API.** It is the single snapshot primitive Issue #4 established and tested;
+using one form avoids two codepaths with different failure modes. The consistency argument is the
+same one SQLite documents: `VACUUM INTO` evaluates against its own read transaction and writes a
+self-contained file, so a concurrent writer's newer commit is simply not included and no torn page
+reaches the snapshot.
 
 - It runs outside a transaction (`SQLite` rejects `VACUUM INTO` inside one) and takes its own read
   transaction, so concurrent writers continue and their newer commits are simply not included.

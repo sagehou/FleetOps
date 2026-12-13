@@ -41,9 +41,13 @@ not localize it; scripts can read stable field names.
 | `maintenance verify-restore --backup <path>` | restore a snapshot into the isolated workspace and report the ledger and row counts |
 
 These commands must run as the same non-root service user that owns the data directory; the
-filesystem permission is their authorization. `vacuum` holds the writer and needs free disk space
-for a second copy, so it is an operator action, never a scheduled one. See
-[MAINTENANCE.md](MAINTENANCE.md) for the retention and backup policy the server runs.
+filesystem permission is their authorization. They are local recovery commands, not an RBAC API:
+they do not call the server, do not use an API credential and do not append to the hash-chained
+audit log. Use OS-level operator access control for who ran them; use server-side audited paths for
+anything that must be attributable in FleetOps audit. `vacuum` holds the writer and needs free disk
+space for a second copy, so it is an operator action, never a scheduled one. See
+[MAINTENANCE.md](MAINTENANCE.md) for the full authorization/audit semantics and the retention and
+backup policy the server runs.
 
 ## Output
 

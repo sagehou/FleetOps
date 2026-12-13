@@ -1076,6 +1076,8 @@ jobs:
             TestRetentionBatchLimitAndResume
             TestRetentionFailureIsRecordedAndRecovered
             TestRetentionDiskFullIsRecordedAndRecovered
+            TestRetentionKeepsWALBounded
+            TestRetentionIndexesExist
             TestStaleRunningRunMovesToPrevious
             TestAuditRetentionIsPartOfTheRun
             TestBackupProducesVerifiedRestorePointAndRetainsLastN
@@ -1084,6 +1086,13 @@ jobs:
             TestRetentionBatchValidatesItsArguments
             TestNotificationRetentionSegmentExplainsDeletion
             TestSizeIntegrityAndVacuum
+            TestDeferredEvidenceRetentionIsRefused
+            TestDeferredEvidenceWindowsAppearInStatus
+            TestDeferredEvidenceCategoriesAreConfiguredButNotCleaned
+            TestCLIMaintenanceIntegrityCheckDetectsCorruption
+            TestCLIMaintenanceVerifyRestoreDetectsCorruption
+            TestCLIMaintenanceRunsWithoutServerConfiguration
+            TestCLIMaintenanceDoesNotAppendAudit
             TestCLIMaintenanceStatus
             TestCLIMaintenanceCheckpoint
             TestCLIMaintenanceIntegrityCheck
@@ -1091,14 +1100,37 @@ jobs:
             TestCLIMaintenanceBackupAndVerifyRestore
           )
           log=dist/maintenance/test.log
-          missing=0
+          # Only `--- PASS:` satisfies an entry. A skipped test proves nothing about the
+          # behaviour it names, so a `--- SKIP:` is a hard failure and the offenders are listed.
+          failing=0
+          skipped=()
+          missing=()
           for name in "${required[@]}"; do
-            if ! grep -q -- "--- PASS: ${name}" "$log" && ! grep -q -- "--- SKIP: ${name}" "$log"; then
-              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
-              missing=1
+            if grep -q -- "--- SKIP: ${name}" "$log"; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              missing+=("${name}")
+              failing=1
             fi
           done
-          if [ "$missing" -ne 0 ]; then
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          # A skip anywhere in the maintenance evidence is a failure, even if it is not one of
+          # the named entries: this job's evidence is runtime behaviour, not a test count.
+          skip_lines=$(grep -- '--- SKIP:' "$log" || true)
+          if [ -n "$skip_lines" ]; then
+            echo "::error title=Skipped test in maintenance evidence::a skipped test cannot count as maintenance evidence"
+            printf '%s\n' "$skip_lines"
+            failing=1
+          fi
+          if [ "$failing" -ne 0 ]; then
             exit 1
           fi
           echo "all ${#required[@]} named acceptance tests ran"

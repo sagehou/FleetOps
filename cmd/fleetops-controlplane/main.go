@@ -89,6 +89,9 @@ func run(args []string, stdout io.Writer) error {
 	retentionNotificationDeliveries := fs.Duration("retention-notification-deliveries", 0, "terminal notification delivery retention (0 keeps forever; pending deliveries are never touched)")
 	retentionNotificationObservations := fs.Duration("retention-notification-observations", 7*24*time.Hour, "notification observation-marker retention; must cover the event lookback")
 	retentionResourceHistory := fs.Duration("retention-resource-history", 0, "resource relationship history retention (0 keeps forever; current graph state is never touched)")
+	retentionExportMetadata := fs.Duration("retention-export-metadata", 0, "export metadata retention intent (0 keeps forever; cleanup is owned by #47)")
+	retentionDownloadRecords := fs.Duration("retention-download-records", 0, "download record retention intent (0 keeps forever; cleanup is owned by #47/#48)")
+	retentionEvidenceArtifacts := fs.Duration("retention-evidence-artifacts", 0, "evidence artifact retention intent (0 keeps forever; cleanup and Legal Hold are owned by #46/#47/#49)")
 	retentionBatchSize := fs.Int("retention-batch-size", maintenance.DefaultBatchSize, "rows one retention delete batch may remove")
 	retentionMaxBatches := fs.Int("retention-max-batches", maintenance.DefaultMaxBatchesPerRun, "retention batches one sweep may run before returning")
 	retentionInterval := fs.Duration("retention-interval", 5*time.Minute, "cadence of the maintenance retention sweep (0 disables scheduled retention)")
@@ -201,6 +204,9 @@ func run(args []string, stdout io.Writer) error {
 		TaskResults:            *retentionTaskResults,
 		NotificationDeliveries: *retentionNotificationDeliveries,
 		ResourceGraphHistory:   *retentionResourceHistory,
+		ExportMetadata:         *retentionExportMetadata,
+		DownloadRecords:        *retentionDownloadRecords,
+		EvidenceArtifacts:      *retentionEvidenceArtifacts,
 		BatchSize:              *retentionBatchSize,
 		MaxBatchesPerRun:       *retentionMaxBatches,
 	}

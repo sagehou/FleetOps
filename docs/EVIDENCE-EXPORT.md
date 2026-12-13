@@ -76,6 +76,10 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Creator may delete own Export; Owner/Admin may delete within scope; Agents cannot directly delete. Deletion revokes access immediately and stops transfers, then asynchronously removes files.
 - Keep Export ID, Task ID, creator, timestamps, format, SHA-256, redaction profile, download history and cleanup result after ZIP deletion. Do not retain ZIP content, password or sensitive file content.
 - Export metadata and download logs have independent retention settings; security audit follows global audit retention.
+- #28 adds the policy switches `--retention-export-metadata`, `--retention-download-records` and
+  `--retention-evidence-artifacts` and records them as `deferred` in the maintenance status. Their
+  actual cleanup, queue/quota handling and Legal Hold remain owned by #47/#48/#49; the switch is
+  not a promise that this build deletes an export row.
 
 ## Legal Hold
 

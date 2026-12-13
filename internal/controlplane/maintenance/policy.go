@@ -70,6 +70,15 @@ type RetentionPolicy struct {
 	// ResourceGraphHistory removes relationship revision history, judged by record time.
 	// Current relationships, conflict candidates and tombstones remain.
 	ResourceGraphHistory time.Duration
+	// ExportMetadata reserves the export metadata window for the evidence-export owner (#47).
+	// The switch exists so one policy describes every category; this build records the value and
+	// refuses to delete the rows until that owner lands its lifecycle.
+	ExportMetadata time.Duration
+	// DownloadRecords reserves the download-record window for #47/#48.
+	DownloadRecords time.Duration
+	// EvidenceArtifacts reserves the evidence-artifact window for #46/#47/#49, including Legal
+	// Hold. This build does not delete artifact or export rows.
+	EvidenceArtifacts time.Duration
 	// BatchSize is the maximum rows one delete call removes. Zero uses DefaultBatchSize.
 	BatchSize int
 	// MaxBatchesPerRun bounds one scheduler tick. Zero uses DefaultMaxBatchesPerRun.
@@ -97,6 +106,9 @@ func (p RetentionPolicy) Validate() error {
 		"task_results":            p.TaskResults,
 		"notification_deliveries": p.NotificationDeliveries,
 		"resource_graph_history":  p.ResourceGraphHistory,
+		"export_metadata":         p.ExportMetadata,
+		"download_records":        p.DownloadRecords,
+		"evidence_artifacts":      p.EvidenceArtifacts,
 	} {
 		if value < 0 {
 			return fmt.Errorf("%s retention must not be negative", name)
@@ -115,7 +127,55 @@ func (p RetentionPolicy) Validate() error {
 func (p RetentionPolicy) Enabled() bool {
 	return p.MetricSamples > 0 || p.MetricAggregates > 0 || p.Heartbeats > 0 ||
 		p.Events > 0 || p.TaskResults > 0 || p.NotificationDeliveries > 0 ||
-		p.ResourceGraphHistory > 0
+		p.ResourceGraphHistory > 0 || p.ExportMetadata > 0 || p.DownloadRecords > 0 ||
+		p.EvidenceArtifacts > 0
+}
+
+// DeferredCategory is a configured window whose cleanup is owned by another Issue.
+//
+// The switch is real: an operator can state the intended window now, and the status document
+// says who will act on it. It is not a silent no-op, because an enabled deferred category appears
+// in the status as "deferred" rather than "succeeded".
+type DeferredCategory struct {
+	Category persistence.RetentionCategory
+	Window   time.Duration
+	Owner    string
+	Reason   string
+}
+
+// DeferredCategories returns the configured evidence-lifecycle windows.
+//
+// Issue #28's final alignment requires Export metadata, download records and evidence artifacts
+// to be distinct categories. Issues #46/#47/#48/#49 own their files, queues, quotas, Legal Hold
+// and deletion rules; this package owns only the policy surface until those repositories exist.
+func (p RetentionPolicy) DeferredCategories() []DeferredCategory {
+	candidates := []DeferredCategory{
+		{
+			Category: persistence.RetentionExportMetadata,
+			Window:   p.ExportMetadata,
+			Owner:    "#47",
+			Reason:   "export task lifecycle, quotas and cleanup own the export rows",
+		},
+		{
+			Category: persistence.RetentionDownloadRecords,
+			Window:   p.DownloadRecords,
+			Owner:    "#47/#48",
+			Reason:   "download authorization and delivery records own the download rows",
+		},
+		{
+			Category: persistence.RetentionEvidenceArtifacts,
+			Window:   p.EvidenceArtifacts,
+			Owner:    "#46/#47/#49",
+			Reason:   "artifact packaging, temporary storage and Legal Hold own the artifact rows",
+		},
+	}
+	enabled := make([]DeferredCategory, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.Window > 0 {
+			enabled = append(enabled, candidate)
+		}
+	}
+	return enabled
 }
 
 // CategoryWindow names one enabled category and its window.

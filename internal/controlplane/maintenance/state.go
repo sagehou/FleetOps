@@ -77,6 +77,14 @@ type CheckpointReport struct {
 	ErrorCode          string `json:"error_code,omitempty"`
 }
 
+// DeferredRetention is a configured category whose cleanup is owned by another Issue.
+type DeferredRetention struct {
+	Window string `json:"window"`
+	Owner  string `json:"owner"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // RetentionReport is the durable summary of the latest retention work.
 type RetentionReport struct {
 	LastRun RunReport `json:"last_run"`
@@ -87,6 +95,9 @@ type RetentionReport struct {
 	Categories  map[string]CategoryReport `json:"categories,omitempty"`
 	Audit       AuditRetentionReport      `json:"audit,omitempty"`
 	Checkpoint  CheckpointReport          `json:"checkpoint,omitempty"`
+	// Deferred lists evidence-lifecycle windows that are configured but not cleaned by this
+	// package. The explicit status keeps a switch from looking like a no-op.
+	Deferred map[string]DeferredRetention `json:"deferred,omitempty"`
 }
 
 // BackupRun describes one backup attempt and, when it succeeded, the verified restore point.

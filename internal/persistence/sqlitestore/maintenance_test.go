@@ -147,3 +147,51 @@ func TestSizeIntegrityAndVacuum(t *testing.T) {
 		t.Fatalf("reported after size %d, measured %d", vacuum.AfterBytes, after.SizeBytes)
 	}
 }
+
+// TestRetentionIndexesExist pins the indexes the bounded sweep relies on. A missing index turns
+// every batch into a table scan, which is the long writer hold the batch design exists to avoid.
+func TestRetentionIndexesExist(t *testing.T) {
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	required := []string{
+		"metric_samples_sampled_at_idx",
+		"metric_aggregates_window_end_idx",
+		"metric_batches_received_at_idx",
+		"event_batches_received_at_idx",
+		"tasks_finished_at_idx",
+		"notifications_retention_idx",
+	}
+	for _, name := range required {
+		var count int
+		if err := store.Database().Reader().QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name = ?`, name).Scan(&count); err != nil {
+			t.Fatalf("read index %s: %v", name, err)
+		}
+		if count != 1 {
+			t.Errorf("retention index %s is missing", name)
+		}
+	}
+}
+
+// TestDeferredEvidenceRetentionIsRefused proves the evidence lifecycle switches cannot delete an
+// export row from this package before #46/#47/#48/#49 own the rule.
+func TestDeferredEvidenceRetentionIsRefused(t *testing.T) {
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	now := maintenanceTime()
+	for _, category := range []persistence.RetentionCategory{
+		persistence.RetentionExportMetadata,
+		persistence.RetentionDownloadRecords,
+		persistence.RetentionEvidenceArtifacts,
+	} {
+		if _, err := store.Maintenance().DeleteRetentionBatch(ctx, category, now.Add(-time.Hour), now, 10); !errors.Is(err, persistence.ErrInvalidRecord) {
+			t.Errorf("deferred category %s returned %v, want ErrInvalidRecord", category, err)
+		}
+	}
+}
