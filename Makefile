@@ -337,7 +337,7 @@ rbac-coverage: ## Report RBAC package coverage from the last run
 
 .PHONY: rbac-verify
 rbac-verify: rbac-test rbac-coverage ## Run the RBAC gate and assert named evidence
-	@for test in TestPermissionCatalogueMatchesDocumentedMatrix TestPresetRoleMatrix TestCustomRoleNoEscalation TestAgentPermissionCeiling TestScopeProjectsNestedGroups TestViewerCannotExportEvidence TestRBACCustomRolePersistence TestRBACAgentGrantsAndOwnerRevocation TestCustomRolePersistenceAndEffectivePermissions TestPermissionReductionAppliesImmediately TestUserDisableRevokesAgentsAndScopes TestDenialAuditIsRecorded TestMCPPermissionAuthorizerEnforcesMatrix TestListNodesFiltersByScopeBeforePagination TestAgentSnapshotDoesNotBroadenOnOwnerIncrease; do 		grep -q -- "--- PASS: $$test" $(RBAC_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; 	done
+	@count=0; for test in TestPermissionCatalogueMatchesDocumentedMatrix TestPresetRoleMatrix TestCustomRoleNoEscalation TestAgentPermissionCeiling TestScopeProjectsNestedGroups TestViewerCannotExportEvidence TestRBACCustomRolePersistence TestRBACAgentGrantsAndOwnerRevocation TestCustomRolePersistenceAndEffectivePermissions TestPermissionReductionAppliesImmediately TestUserDisableRevokesAgentsAndScopes TestDenialAuditIsRecorded TestMCPPermissionAuthorizerEnforcesMatrix TestListNodesFiltersByScopeBeforePagination TestAgentSnapshotDoesNotBroadenOnOwnerIncrease; do 		grep -q -- "--- PASS: $$test" $(RBAC_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; 		count=$$((count + 1)); 	done; 	echo "rbac: $$count named acceptance tests ran and passed"
 
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)
