@@ -214,7 +214,7 @@ func (s *Service) SubmitMetricBatch(ctx context.Context, actor app.Actor, batch 
 	}
 	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindMetrics)
 	if capErr != nil {
-		return domain.MetricBatchAck{}, fmt.Errorf("%w: %v", ErrForbidden, capErr)
+		return domain.MetricBatchAck{}, fmt.Errorf("%w: %w", ErrForbidden, capErr)
 	}
 	if !allowed {
 		return domain.MetricBatchAck{}, ErrForbidden
@@ -248,7 +248,7 @@ func (s *Service) SubmitEvents(ctx context.Context, actor app.Actor, report doma
 	}
 	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindEvents)
 	if capErr != nil {
-		return domain.EventReportAck{}, fmt.Errorf("%w: %v", ErrForbidden, capErr)
+		return domain.EventReportAck{}, fmt.Errorf("%w: %w", ErrForbidden, capErr)
 	}
 	if !allowed {
 		return domain.EventReportAck{}, ErrForbidden
@@ -290,7 +290,7 @@ func (s *Service) SubmitInventory(ctx context.Context, actor app.Actor, report d
 	}
 	allowed, capErr := actor.HasCapability(contract.AgentCapabilityKindInventory)
 	if capErr != nil {
-		return domain.InventoryAck{}, fmt.Errorf("%w: %v", ErrForbidden, capErr)
+		return domain.InventoryAck{}, fmt.Errorf("%w: %w", ErrForbidden, capErr)
 	}
 	if !allowed {
 		return domain.InventoryAck{}, ErrForbidden

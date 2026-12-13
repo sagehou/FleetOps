@@ -26,6 +26,18 @@ func (f denialAgentAuth) AuthenticateAgentRequest(context.Context, *http.Request
 	return f.actor, nil
 }
 
+type recordingDenials struct {
+	inner app.DenialRecorder
+	calls int
+	err   error
+}
+
+func (r *recordingDenials) RecordDenial(ctx context.Context, actor app.Actor, target []domain.ResourceScope, reason string) error {
+	r.calls++
+	r.err = r.inner.RecordDenial(ctx, actor, target, reason)
+	return r.err
+}
+
 type denialTelemetry struct {
 	app.TelemetryService
 }
@@ -81,8 +93,9 @@ func TestAgentRouteDenialWritesAuditEvent(t *testing.T) {
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "node-1"}},
 		Transport:      domain.TransportAgent,
 	}
+	denials := &recordingDenials{inner: service}
 	server, err := httpapi.New(service, service, service, httpapi.Config{
-		Denials:     service,
+		Denials:     denials,
 		Agents:      denialAgentService{},
 		AgentAuth:   denialAgentAuth{actor: actor},
 		Telemetry:   denialTelemetry{},
@@ -99,6 +112,12 @@ func TestAgentRouteDenialWritesAuditEvent(t *testing.T) {
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("Agent denial status = %d, want 403 (body %s)", recorder.Code, recorder.Body.String())
 	}
+	if denials.calls != 1 {
+		t.Fatalf("RecordDenial calls = %d, want 1 (err %v)", denials.calls, denials.err)
+	}
+	if denials.err != nil {
+		t.Fatalf("RecordDenial: %v", denials.err)
+	}
 	var count int
 	if err := store.Database().Reader().QueryRowContext(ctx,
 		`SELECT count(*) FROM audit_events WHERE action = ? AND json_extract(detail, '$.reason') = 'agent_403'`,
@@ -106,6 +125,10 @@ func TestAgentRouteDenialWritesAuditEvent(t *testing.T) {
 		t.Fatalf("count Agent denial audit events: %v", err)
 	}
 	if count != 1 {
-		t.Errorf("Agent denial audit events = %d, want 1", count)
+		var detail string
+		_ = store.Database().Reader().QueryRowContext(ctx,
+			`SELECT detail FROM audit_events WHERE action = ? ORDER BY sequence DESC LIMIT 1`,
+			domain.AuditActionAuthorizationDenied).Scan(&detail)
+		t.Errorf("Agent denial audit events = %d, want 1 (latest detail %q)", count, detail)
 	}
 }
