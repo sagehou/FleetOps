@@ -138,7 +138,24 @@ ALTER TABLE agent_config_revision
 	ADD COLUMN systemd_interval_seconds INTEGER NOT NULL DEFAULT 900;
 `,
 
-	// Level 6 (Issue #20): durable local attempt tracking.
+	// Level 6 (Issue #17): the discovery state the Control Plane decided per Compose project.
+	//
+	// The Control Plane is the only writer; this table is the node's durable copy of its
+	// decision, delivered in the inventory acknowledgement. It exists so a restart reports the
+	// same state instead of falling back to `discovered` until the next acknowledgement, and so
+	// a human confirmation of `managed` is actually observable on the node.
+	`
+CREATE TABLE IF NOT EXISTS agent_discovery_project (
+    node_id     TEXT NOT NULL,
+    project     TEXT NOT NULL,
+    state       TEXT NOT NULL
+        CHECK (state IN ('discovered', 'managed', 'ignored', 'system')),
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (node_id, project)
+);
+`,
+
+	// Level 7 (Issue #20): durable local attempt tracking.
 	//
 	// The Control Plane hands a running task back to the same Agent after a restart. Without a
 	// local record of "this attempt already began", the new process would execute the side effect

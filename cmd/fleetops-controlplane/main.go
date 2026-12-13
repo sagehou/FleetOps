@@ -29,6 +29,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
+	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
@@ -353,6 +354,10 @@ func run(args []string, stdout io.Writer) error {
 		Repository:           store.Telemetry(),
 		HeartbeatHintSeconds: domain.Seconds(*heartbeatHint / time.Second),
 		ConfigRevisions:      policyService,
+		// The discovery decision store is wired directly: it is a read only, so ingestion does
+		// not need the discovery application service (built later) and cannot accidentally
+		// decide anything on the Agent's behalf.
+		Decisions: store.Discovery(),
 	})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)
@@ -432,6 +437,10 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
+	discoveryService, err := discovery.New(discovery.Config{Store: store, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("build discovery service: %w", err)
+	}
 	mcpHandler, err := mcpapi.New(mcpapi.Config{
 		Nodes:          nodeService,
 		Sessions:       service,
@@ -498,6 +507,7 @@ func run(args []string, stdout io.Writer) error {
 		Agents:       agentService,
 		AgentAuth:    agentService,
 		Telemetry:    heartbeats,
+		Discovery:    discoveryService,
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,

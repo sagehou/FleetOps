@@ -148,7 +148,7 @@ What is frozen, and what the claim enforces, is the declared parameter **shape**
 
 1. **Contract bounds**, always enforced: `parameters_hash` present and ≤128 bytes, `step_id` matching
    the contract's pattern, `operation` ≤128 bytes, and `depends_on` ≤64 unique entries. They are
-   copied from the plan step onto the task step at creation (migration 0012) so the claim validates
+   copied from the plan step onto the task step at creation (migration 0014) so the claim validates
    what it will hand the Agent rather than what a plan used to say.
 2. **Declared parameter names**, always enforced structurally: ≤64 names, each schema-safe and unique.
    Additionally, when the step's operation has a registered `domain.StepOperationSchema`, every

@@ -91,6 +91,10 @@ type Repositories interface {
 	Agents() AgentRepository
 	Enrollments() EnrollmentRepository
 	Telemetry() TelemetryRepository
+	// Discovery is the additive surface owned by Issue #17. It stores the human decision
+	// about a discovered Compose project separately from the observed resources, so a newer
+	// observation can never overwrite an operator's choice.
+	Discovery() DiscoveryRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
 	// Auth is the additive authentication surface owned by Issue #8. It is separate from
@@ -205,7 +209,7 @@ type AuditRepository interface {
 //	exports, export_manifests        #44-#49
 //
 // Task storage is no longer in this deferred list: Issue #20 added TaskRepository and migration
-// 0012. Audit storage is no longer in it either: Issue #33 added AuditRepository and migration
+// 0014. Audit storage is no longer in it either: Issue #33 added AuditRepository and migration
 // 0009. The schema still enforces the append-only and checkpoint-immutability triggers, and plans
 // still reject any change to their content columns.
 

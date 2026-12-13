@@ -95,6 +95,32 @@
       "extensible": false
     },
     {
+      "schema": "CollectorAvailability",
+      "go_type": "CollectorAvailability",
+      "ts_type": "CollectorAvailability",
+      "values": [
+        "available",
+        "not_installed",
+        "permission_denied",
+        "restricted",
+        "unsupported_version",
+        "query_failed"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "DiscoveryState",
+      "go_type": "DiscoveryState",
+      "ts_type": "DiscoveryState",
+      "values": [
+        "discovered",
+        "managed",
+        "ignored",
+        "system"
+      ],
+      "extensible": false
+    },
+    {
       "schema": "EnrollmentStatus",
       "go_type": "EnrollmentStatus",
       "ts_type": "EnrollmentStatus",
@@ -2297,6 +2323,20 @@
       ]
     },
     {
+      "operation_id": "getDiscoveryDecision",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/discovery/{project}",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "getEffectiveCollectionPolicy",
       "method": "GET",
       "path": "/api/v1/nodes/{nodeId}/collection-policy",
@@ -2480,6 +2520,19 @@
       ]
     },
     {
+      "operation_id": "listDiscoveryDecisions",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/discovery",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listEnabledOidcProviders",
       "method": "GET",
       "path": "/api/v1/auth/oidc/providers",
@@ -2524,6 +2577,19 @@
       "deprecated": false,
       "problem_statuses": [
         "401",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listNodeCollectors",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/collectors",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
         "500"
       ]
     },
@@ -2875,6 +2941,21 @@
         "404",
         "422",
         "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "transitionDiscovery",
+      "method": "POST",
+      "path": "/api/v1/nodes/{nodeId}/discovery/{project}/transitions",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
         "500"
       ]
     },

@@ -1,0 +1,110 @@
+{
+  "ID": "aaa111:abcdef",
+  "Name": "/shop-web-1",
+  "State": {
+    "Status": "running",
+    "Running": true,
+    "Paused": false,
+    "Restarting": false,
+    "OOMKilled": false,
+    "Dead": false,
+    "Pid": 4242,
+    "ExitCode": 0,
+    "Error": "",
+    "StartedAt": "2026-12-10T08:00:00.000000000Z",
+    "FinishedAt": "0001-01-01T00:00:00Z",
+    "Health": {
+      "Status": "healthy",
+      "FailingStreak": 0,
+      "Log": [
+        {
+          "Start": "2026-12-13T08:59:30.000000000Z",
+          "End": "2026-12-13T08:59:31.000000000Z",
+          "ExitCode": 0,
+          "Output": "ok"
+        }
+      ]
+    }
+  },
+  "Config": {
+    "Hostname": "aaa111",
+    "Domainname": "",
+    "User": "",
+    "AttachStdin": false,
+    "Tty": false,
+    "Image": "nginx:1.27",
+    "Labels": {
+      "com.docker.compose.project": "shop",
+      "com.docker.compose.service": "web",
+      "com.docker.compose.version": "2.29.0",
+      "com.docker.compose.project.working_dir": "/srv/shop",
+      "com.docker.compose.project.config_files": "/srv/shop/compose.yaml,/srv/shop/compose.override.yaml",
+      "com.docker.compose.container-number": "1",
+      "maintainer": "NGINX Docker Maintainers"
+    },
+    "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "NGINX_VERSION=1.27.0",
+      "DB_PASSWORD=s3cr3t-database-password",
+      "STRIPE_API_KEY=sk_live_do_not_collect",
+      "SSH_PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----"
+    ],
+    "Cmd": ["nginx", "-g", "daemon off;"],
+    "ExposedPorts": {
+      "80/tcp": {}
+    }
+  },
+  "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "HostConfig": {
+    "Binds": null,
+    "Memory": 536870912,
+    "MemorySwap": 1073741824,
+    "NanoCpus": 500000000,
+    "CpuShares": 512,
+    "PidsLimit": 100,
+    "ReadonlyRootfs": true,
+    "NetworkMode": "shop_default",
+    "RestartPolicy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+    }
+  },
+  "Mounts": [
+    {
+      "Type": "bind",
+      "Source": "/home/deploy/shop/html",
+      "Destination": "/usr/share/nginx/html",
+      "Mode": "rw",
+      "RW": true,
+      "Propagation": "rprivate"
+    },
+    {
+      "Type": "volume",
+      "Name": "shop_cache",
+      "Source": "/var/lib/docker/volumes/shop_cache/_data",
+      "Destination": "/var/cache/nginx",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+    },
+    {
+      "Type": "bind",
+      "Source": "/srv/shop/.env",
+      "Destination": "/run/secrets/app_env",
+      "Mode": "ro",
+      "RW": false,
+      "Propagation": "rprivate"
+    }
+  ],
+  "NetworkSettings": {
+    "Ports": {
+      "80/tcp": [
+        {
+          "HostIp": "127.0.0.1",
+          "HostPort": "8080"
+        }
+      ]
+    }
+  }
+}
