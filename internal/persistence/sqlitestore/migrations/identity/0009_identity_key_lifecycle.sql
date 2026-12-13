@@ -35,3 +35,23 @@ CREATE TABLE agent_authorization_nonces (
 
 CREATE INDEX agent_authorization_nonces_expiry_idx
 	ON agent_authorization_nonces (expires_at);
+
+-- Rotation idempotency. A retry after a lost response must return the original result; the
+-- same Idempotency-Key with a different new key must fail as a conflict instead of rotating a
+-- second time. The new fingerprint is stored rather than a free-form request body so a retry
+-- that refreshes its signed instant (a bounded outage) still matches.
+CREATE TABLE agent_key_rotations (
+	agent_id               TEXT NOT NULL
+		REFERENCES agent_identities (id) ON DELETE CASCADE ON UPDATE RESTRICT,
+	idempotency_key        TEXT NOT NULL,
+	new_fingerprint        TEXT NOT NULL,
+	superseded_fingerprint TEXT NOT NULL,
+	overlap_until          TEXT NOT NULL,
+	created_at             TEXT NOT NULL,
+	PRIMARY KEY (agent_id, idempotency_key),
+	CHECK (length(idempotency_key) BETWEEN 8 AND 128),
+	CHECK (new_fingerprint <> ''),
+	CHECK (superseded_fingerprint <> ''),
+	CHECK (length(created_at) >= 20 AND substr(created_at, -1) = 'Z'),
+	CHECK (length(overlap_until) >= 20 AND substr(overlap_until, -1) = 'Z')
+) STRICT;

@@ -479,6 +479,58 @@ func TestKeyRotationOverlapAcceptsOldKeyThenRejectsAfterWindow(t *testing.T) {
 	}
 }
 
+func TestRotationIdempotencyReplaysAndRejectsADifferentKey(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	oldKey, _ := (identity.MLDSA65Provider{}).Generate()
+	issued := issue(t, f, "idem-rotation-replay")
+	completed, err := complete(t, f, issued.BootstrapToken, oldKey)
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	newKey, _ := (identity.MLDSA65Provider{}).Generate()
+	now := f.clock.Now()
+	const idempotencyKey = "rotation-replay-1"
+	proof := identity.NewRotationProof(completed.Agent.ID, completed.Agent.NodeID,
+		oldKey.Fingerprint, newKey.PublicKeyBase64(), identity.AlgorithmMLDSA65, idempotencyKey, now)
+	signature, err := identity.SignRotation(proof, oldKey, now)
+	if err != nil {
+		t.Fatalf("sign rotation: %v", err)
+	}
+	request := app.CredentialRotation{
+		CurrentKeySignature: base64.RawURLEncoding.EncodeToString(signature),
+		NewPublicKey:        newKey.PublicKeyBase64(),
+		NewKeyAlgorithm:     identity.AlgorithmMLDSA65,
+		RequestedRotationAt: now,
+		IdempotencyKey:      idempotencyKey,
+	}
+	first, err := f.agents.RotateCredential(f.ctx, agentActorFor(f, completed.Agent), completed.Agent.ID, request)
+	if err != nil {
+		t.Fatalf("first rotation: %v", err)
+	}
+	second, err := f.agents.RotateCredential(f.ctx, agentActorFor(f, completed.Agent), completed.Agent.ID, request)
+	if err != nil {
+		t.Fatalf("replayed rotation: %v", err)
+	}
+	if !second.Replayed || !second.Value.OverlapUntil.Equal(first.Value.OverlapUntil) {
+		t.Fatalf("replay did not return the accepted rotation: replayed=%v", second.Replayed)
+	}
+
+	thirdKey, _ := (identity.MLDSA65Provider{}).Generate()
+	thirdProof := identity.NewRotationProof(completed.Agent.ID, completed.Agent.NodeID,
+		oldKey.Fingerprint, thirdKey.PublicKeyBase64(), identity.AlgorithmMLDSA65, idempotencyKey, now)
+	thirdSignature, err := identity.SignRotation(thirdProof, oldKey, now)
+	if err != nil {
+		t.Fatalf("sign conflicting rotation: %v", err)
+	}
+	conflict := request
+	conflict.NewPublicKey = thirdKey.PublicKeyBase64()
+	conflict.CurrentKeySignature = base64.RawURLEncoding.EncodeToString(thirdSignature)
+	if _, err := f.agents.RotateCredential(f.ctx, agentActorFor(f, completed.Agent), completed.Agent.ID, conflict); !isAuthCode(err, app.AuthCodeIdempotencyConflict) {
+		t.Fatalf("conflicting rotation error = %v, want idempotency conflict", err)
+	}
+}
+
 func TestAuthorizationNonceReplayIsRejected(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

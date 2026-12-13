@@ -551,9 +551,50 @@ func (s *Service) RotateCredential(ctx context.Context, actor app.Actor, id doma
 		IdempotencyKey:        input.IdempotencyKey,
 	}
 
-	// A lost rotation response leaves the Agent signing its retry with the superseded key. The
-	// new public key is already active, so the only safe interpretation is an idempotent replay:
-	// find the old key inside its overlap window and verify the same proof with it.
+	// A durable Idempotency-Key record distinguishes a lost-response retry from a second
+	// rotation. The same key with the same new fingerprint replays; the same key with a
+	// different new fingerprint is an idempotency conflict.
+	record, recordErr := s.store.Agents().GetAgentKeyRotation(ctx, id, input.IdempotencyKey)
+	if recordErr != nil && !errors.Is(recordErr, persistence.ErrNotFound) {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, mapStoreError(recordErr)
+	}
+	if recordErr == nil {
+		if record.NewFingerprint != newFingerprint {
+			return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeIdempotencyConflict,
+				"the rotation idempotency key was already used with a different new key")
+		}
+		if agent.PublicKeyFingerprint != record.NewFingerprint {
+			return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeConflict,
+				"the rotation has already been superseded by a later key")
+		}
+		for _, key := range keys {
+			if key.Fingerprint != record.SupersededFingerprint || !key.IsVerifiableAt(now) {
+				continue
+			}
+			keyPublic, parseErr := decodeAgentKey(key)
+			if parseErr != nil {
+				continue
+			}
+			candidate := proof
+			candidate.SupersededFingerprint = record.SupersededFingerprint
+			if verifyErr := identity.VerifyRotation(keyPublic, candidate, signature, now); verifyErr != nil {
+				continue
+			}
+			return app.IdempotentResult[app.CredentialRotationResult]{
+				Value: app.CredentialRotationResult{
+					Agent:                 agent,
+					SupersededFingerprint: record.SupersededFingerprint,
+					OverlapUntil:          record.OverlapUntil,
+				},
+				Replayed: true,
+			}, nil
+		}
+		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeUnauthenticated,
+			"the rotation retry does not match the accepted proof")
+	}
+
+	// A lost response from a rotation recorded before the idempotency table existed can still be
+	// recovered while the old key is inside its overlap window.
 	if newFingerprint == active.Fingerprint {
 		for _, key := range keys {
 			if key.Status != domain.AgentKeyStatusSuperseded || !key.IsVerifiableAt(now) {
@@ -632,6 +673,19 @@ func (s *Service) RotateCredential(ctx context.Context, actor app.Actor, id doma
 		}
 		if updateErr := repos.Agents().UpdateAgentIdentity(ctx, agent); updateErr != nil {
 			return updateErr
+		}
+		if recordErr := repos.Agents().CreateAgentKeyRotation(ctx, domain.AgentKeyRotation{
+			AgentID:               agent.ID,
+			IdempotencyKey:        input.IdempotencyKey,
+			NewFingerprint:        newFingerprint,
+			SupersededFingerprint: active.Fingerprint,
+			OverlapUntil:          overlapUntil,
+			CreatedAt:             now,
+		}); recordErr != nil {
+			if errors.Is(recordErr, persistence.ErrConflict) {
+				return ErrIdempotencyConflict
+			}
+			return recordErr
 		}
 		agentIDValue := agent.ID
 		owningUser := agent.OwningUserID

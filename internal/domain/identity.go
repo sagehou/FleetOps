@@ -113,6 +113,34 @@ func (k AgentIdentityKey) Validate() error {
 	return nil
 }
 
+// AgentKeyRotation is the durable idempotency record of one accepted key rotation.
+//
+// The record binds an Idempotency-Key to the exact new fingerprint. A retry with the same key
+// returns the accepted result; the same key with a different new public key is a conflict, not a
+// second rotation.
+type AgentKeyRotation struct {
+	AgentID               AgentIdentityID
+	IdempotencyKey        string
+	NewFingerprint        string
+	SupersededFingerprint string
+	OverlapUntil          Timestamp
+	CreatedAt             Timestamp
+}
+
+// Validate rejects an incoherent rotation record read from storage.
+func (r AgentKeyRotation) Validate() error {
+	if r.AgentID == "" || r.IdempotencyKey == "" {
+		return errors.New("agent key rotation requires an identity and idempotency key")
+	}
+	if r.NewFingerprint == "" || r.SupersededFingerprint == "" {
+		return errors.New("agent key rotation requires old and new fingerprints")
+	}
+	if r.OverlapUntil.IsZero() || r.CreatedAt.IsZero() {
+		return errors.New("agent key rotation requires overlap and creation instants")
+	}
+	return nil
+}
+
 // Audit actions for Agent identity and key lifecycle events.
 //
 // Every one of these is written through the audit interface together with the state change it

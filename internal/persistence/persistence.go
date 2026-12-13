@@ -448,6 +448,12 @@ type AgentRepository interface {
 	// durable replay check shared by every Control Plane request handler.
 	ConsumeAuthorizationNonce(ctx context.Context, id domain.AgentIdentityID, nonce string,
 		now, expiresAt domain.Timestamp) (bool, error)
+	// GetAgentKeyRotation returns the accepted rotation for an Idempotency-Key, or
+	// ErrNotFound when the key has not been used.
+	GetAgentKeyRotation(ctx context.Context, id domain.AgentIdentityID, idempotencyKey string) (domain.AgentKeyRotation, error)
+	// CreateAgentKeyRotation records the accepted rotation in the same transaction as the key
+	// change. A duplicate (agent, idempotency key) is a conflict.
+	CreateAgentKeyRotation(ctx context.Context, rotation domain.AgentKeyRotation) error
 }
 
 // AgentFilter is the declared Agent list filter.

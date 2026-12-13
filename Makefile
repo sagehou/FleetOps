@@ -132,7 +132,7 @@ go-identity-conformance: ## Run identity, rotation, signed-authorization and TLS
 .PHONY: identity-verify
 identity-verify: go-identity-conformance ## Run the Issue #30 gate
 	# Named evidence: a test that silently stopped running must not look green.
-	@for test in TestMLDSA65SignVerifyAndFingerprint TestFileStoreIsExclusiveAndModeRestricted TestKeyRotationKeepsOldKeyOnlyInsideOverlap TestKeyRotationOverlapAcceptsOldKeyThenRejectsAfterWindow TestAuthorizationNonceReplayIsRejected TestSignedAuthorizationRejectsExpiredAndTamperedBindings TestRevocationRejectsSignaturesImmediately TestPrivateKeyMaterialIsNotSerializable TestRotationProofBindsNewKeyAndRejectsTampering TestTLSStrictRequiresHybridAndFallbackReportsClassical TestTLSFallbackAcceptsTLS12ButStrictDoesNot TestTLSVerificationCannotBeDisabled TestKeyEventsAreAuditedWithoutPrivateMaterial; do \
+	@for test in TestMLDSA65SignVerifyAndFingerprint TestFileStoreIsExclusiveAndModeRestricted TestKeyRotationKeepsOldKeyOnlyInsideOverlap TestKeyRotationOverlapAcceptsOldKeyThenRejectsAfterWindow TestRotationIdempotencyReplaysAndRejectsADifferentKey TestAuthorizationNonceReplayIsRejected TestSignedAuthorizationRejectsExpiredAndTamperedBindings TestRevocationRejectsSignaturesImmediately TestPrivateKeyMaterialIsNotSerializable TestRotationProofBindsNewKeyAndRejectsTampering TestTLSStrictRequiresHybridAndFallbackReportsClassical TestTLSFallbackAcceptsTLS12ButStrictDoesNot TestTLSVerificationCannotBeDisabled TestKeyEventsAreAuditedWithoutPrivateMaterial; do \
 		grep -q -- "--- PASS: $$test" $(IDENTITY_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 	done
 

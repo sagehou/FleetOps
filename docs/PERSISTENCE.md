@@ -123,7 +123,7 @@ internal/persistence/sqlitestore/migrations/
 | 0006 | #11 policy revision audit, configuration token and create idempotency | shipped |
 | 0007 | #8 credentials, MFA, sessions, setup state and OIDC bindings | shipped |
 | 0008 | #9 bootstrap enrollment, public key metadata, key history and node-create idempotency | shipped |
-| 0009 | #30 key rotation overlap deadline and durable signed-authorization nonces | shipped |
+| 0009 | #30 key rotation overlap deadline, idempotency records and durable signed-authorization nonces | shipped |
 | 0010+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour

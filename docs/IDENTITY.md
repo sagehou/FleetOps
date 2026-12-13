@@ -60,6 +60,9 @@ instead of minting another identity. Version 1 of the file format (single key) r
   retried with the same pending key and Idempotency-Key while the old key is still inside its
   overlap window. A process crash leaves the same pending key on disk, so the next startup resumes
   the same rotation rather than generating an unbounded sequence of keys.
+- The Control Plane records the Idempotency-Key with the accepted new fingerprint. The same key
+  replays the accepted result; the same key with a different new public key is an
+  `idempotency_conflict`, not a second rotation.
 - If the overlap window closes before a retry succeeds, the Agent must be recovered by an operator:
   the pending private key is still on the host, but the Control Plane no longer accepts the old
   key. This is deliberately a bounded failure instead of an indefinite dual-key grace period.

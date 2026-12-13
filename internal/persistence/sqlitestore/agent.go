@@ -557,3 +557,55 @@ func (a *agentRepo) CountAgentIdentitiesByStatus(ctx context.Context) (map[domai
 	}
 	return counts, nil
 }
+
+// GetAgentKeyRotation returns the accepted rotation for one Idempotency-Key.
+func (a *agentRepo) GetAgentKeyRotation(ctx context.Context, id domain.AgentIdentityID,
+	idempotencyKey string) (domain.AgentKeyRotation, error) {
+	if id == "" || idempotencyKey == "" {
+		return domain.AgentKeyRotation{}, fmt.Errorf("%w: agent identity and idempotency key are required", persistence.ErrInvalidRecord)
+	}
+	var (
+		rotation     domain.AgentKeyRotation
+		overlapUntil string
+		createdAt    string
+	)
+	err := a.r.read().QueryRowContext(ctx, `SELECT new_fingerprint, superseded_fingerprint,
+			overlap_until, created_at FROM agent_key_rotations
+		WHERE agent_id = ? AND idempotency_key = ?`, id, idempotencyKey).Scan(
+		&rotation.NewFingerprint, &rotation.SupersededFingerprint, &overlapUntil, &createdAt)
+	if err != nil {
+		return domain.AgentKeyRotation{}, mapError(err)
+	}
+	rotation.AgentID = id
+	rotation.IdempotencyKey = idempotencyKey
+	parsed, err := parseTime(overlapUntil)
+	if err != nil {
+		return domain.AgentKeyRotation{}, err
+	}
+	rotation.OverlapUntil = parsed
+	parsed, err = parseTime(createdAt)
+	if err != nil {
+		return domain.AgentKeyRotation{}, err
+	}
+	rotation.CreatedAt = parsed
+	if err := rotation.Validate(); err != nil {
+		return domain.AgentKeyRotation{}, fmt.Errorf("%w: invalid key rotation record: %w", persistence.ErrCorrupt, err)
+	}
+	return rotation, nil
+}
+
+// CreateAgentKeyRotation records an accepted rotation. The composite primary key is the
+// concurrency guard for two requests that somehow reached the write path with the same key.
+func (a *agentRepo) CreateAgentKeyRotation(ctx context.Context, rotation domain.AgentKeyRotation) error {
+	if err := rotation.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
+	}
+	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO agent_key_rotations
+			(agent_id, idempotency_key, new_fingerprint, superseded_fingerprint, overlap_until, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			rotation.AgentID, rotation.IdempotencyKey, rotation.NewFingerprint,
+			rotation.SupersededFingerprint, formatTime(rotation.OverlapUntil), formatTime(rotation.CreatedAt))
+		return err
+	})
+}
