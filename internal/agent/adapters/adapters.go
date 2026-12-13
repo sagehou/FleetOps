@@ -176,36 +176,13 @@ type MountRef struct {
 	ReadOnly bool
 }
 
-// DockerState is the availability of the Docker Engine on this host.
+// Docker availability uses the shared adapters.CapabilityState taxonomy rather than a
+// Docker-specific enum: every host collector answers the same question, "could this capability
+// be observed", and two vocabularies would drift the moment a third collector arrives.
 //
-// The values are stable machine strings. They exist as distinct values because the three
-// failure modes call for different operator action, and reporting one generic "unavailable"
-// would hide a misconfiguration behind a normal state:
-//
-//   - not_installed: a host without Docker. Nothing is wrong.
-//   - permission_denied: Docker is present but this account may not read it. An operator
-//     must fix the service account, and "no containers" would be a wrong conclusion.
-//   - restricted: a deployment in front of the daemon refused the call, for example a
-//     read-only socket proxy. Deliberate, but still not readable.
-//
-// The remaining values report an incompatible daemon or a failed query.
-type DockerState string
-
-// Docker availability values reported to the Control Plane.
-const (
-	// DockerStateAvailable reports that the daemon answered a read.
-	DockerStateAvailable DockerState = "available"
-	// DockerStateNotInstalled reports that no Engine socket exists on this host.
-	DockerStateNotInstalled DockerState = "not_installed"
-	// DockerStatePermissionDenied reports that the socket is present but unreadable.
-	DockerStatePermissionDenied DockerState = "permission_denied"
-	// DockerStateRestricted reports that a restricted environment refused the call.
-	DockerStateRestricted DockerState = "restricted"
-	// DockerStateUnsupportedVersion reports an incompatible Engine API version.
-	DockerStateUnsupportedVersion DockerState = "unsupported_version"
-	// DockerStateQueryFailed reports a transient read failure.
-	DockerStateQueryFailed DockerState = "query_failed"
-)
+// The wire values the Control Plane stores are narrower than these states. The Docker
+// collector maps unavailable -> not_installed, failed -> query_failed, and the rest unchanged,
+// so the six contract values stay reachable while the Agent keeps one taxonomy.
 
 // DockerCapability is one Engine availability observation.
 //
@@ -213,7 +190,7 @@ const (
 // instead of inferring it from an empty container list. The identity fields are filled when
 // the daemon answered, and are empty otherwise, because a version nobody read is not a fact.
 type DockerCapability struct {
-	State DockerState
+	State CapabilityState
 	// ServerVersion is the Engine's own version, for example "27.3.1".
 	ServerVersion string
 	// APIVersion is the Engine API version the daemon reports.
@@ -293,6 +270,12 @@ const (
 	CapabilityStatePermissionDenied CapabilityState = "permission_denied"
 	// CapabilityStateFailed means the capability exists but the query failed.
 	CapabilityStateFailed CapabilityState = "failed"
+	// CapabilityStateUnsupportedVersion means the capability speaks a version this Agent cannot
+	// read. It is not produced by ClassifyCapabilityState: an unsupported version is just a
+	// failed query to a generic collector, and only a collector that can tell the difference
+	// (Docker, which pins an API version) refines it. It exists so that refinement has a name
+	// instead of overloading failed.
+	CapabilityStateUnsupportedVersion CapabilityState = "unsupported_version"
 )
 
 // ClassifyCapabilityState maps a capability error onto its observable state.

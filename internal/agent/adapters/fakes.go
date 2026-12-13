@@ -51,7 +51,7 @@ func (f *FakeDocker) Capability(_ context.Context) DockerCapability {
 	if f.CapabilityValue.State == "" {
 		// A fake that was not configured still reports a usable Engine, so existing tests
 		// that only care about containers do not have to set a state.
-		return DockerCapability{State: DockerStateAvailable, APIVersion: f.VersionValue}
+		return DockerCapability{State: CapabilityStateAvailable, APIVersion: f.VersionValue}
 	}
 	return f.CapabilityValue
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/discovery"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // DockerDiscovery is the discovery input an inventory snapshot consumes.
@@ -62,7 +63,7 @@ func (m *Manager) collectDiscovery(ctx context.Context, now time.Time) (discover
 	// the container list is what it is rather than only that it was partial.
 	capability := m.config.Docker.Capability(ctx)
 	collector := collectorStatus(capability, now)
-	readable := capability.State == adapters.DockerStateAvailable
+	readable := capability.State == adapters.CapabilityStateAvailable
 
 	containers, discoverErr := m.config.Docker.Discover(ctx)
 	result := discovery.Derive(m.config.NodeID, containers, m.projectStates(), now.UTC())
@@ -88,10 +89,10 @@ func (m *Manager) collectDiscovery(ctx context.Context, now time.Time) (discover
 func collectorStatus(capability adapters.DockerCapability, now time.Time) generated.CollectorStatus {
 	status := generated.CollectorStatus{
 		Collector:  CollectorNameDocker,
-		State:      generated.CollectorAvailability(capability.State),
+		State:      collectorAvailability(capability.State),
 		ObservedAt: timestampPointer(now.UTC()),
 	}
-	if capability.State != adapters.DockerStateAvailable {
+	if capability.State != adapters.CapabilityStateAvailable {
 		return status
 	}
 	status.ServerVersion = stringPointer(capability.ServerVersion)
@@ -99,6 +100,33 @@ func collectorStatus(capability adapters.DockerCapability, now time.Time) genera
 	status.OSType = stringPointer(capability.OSType)
 	status.Architecture = stringPointer(capability.Architecture)
 	return status
+}
+
+// collectorAvailability narrows the Agent's capability taxonomy to the contract vocabulary.
+//
+// The two are not identical on purpose. The Agent states what it observed; the contract names
+// the operator action. `unavailable` for the Docker capability means this host has no Engine,
+// which the contract calls `not_installed`, and a failed query is `query_failed`. Everything
+// else maps one to one, so no state is invented and none is collapsed.
+func collectorAvailability(state adapters.CapabilityState) generated.CollectorAvailability {
+	switch state {
+	case adapters.CapabilityStateUnavailable:
+		return generated.CollectorAvailability(contract.CollectorAvailabilityNotInstalled)
+	case adapters.CapabilityStateFailed:
+		return generated.CollectorAvailability(contract.CollectorAvailabilityQueryFailed)
+	case adapters.CapabilityStateAvailable:
+		return generated.CollectorAvailability(contract.CollectorAvailabilityAvailable)
+	case adapters.CapabilityStatePermissionDenied:
+		return generated.CollectorAvailability(contract.CollectorAvailabilityPermissionDenied)
+	case adapters.CapabilityStateRestricted:
+		return generated.CollectorAvailability(contract.CollectorAvailabilityRestricted)
+	case adapters.CapabilityStateUnsupportedVersion:
+		return generated.CollectorAvailability(contract.CollectorAvailabilityUnsupportedVersion)
+	default:
+		// An unknown state must not be reported as available: "the host has none" is the one
+		// answer that may never be guessed.
+		return generated.CollectorAvailability(contract.CollectorAvailabilityQueryFailed)
+	}
 }
 
 // CollectorNameDocker is the stable collector name for Docker discovery.

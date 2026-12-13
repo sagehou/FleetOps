@@ -6,8 +6,10 @@
 // this file stays small enough to read in one sitting.
 //
 // The Agent is unprivileged by design. It opens one local database, initiates only
-// outbound connections, and has no inbound listener: there is no flag, environment
-// variable or configuration field that runs a command.
+// outbound connections, and has no inbound listener. The only process execution in the
+// binary is the systemd adapter's fixed-argv query, wired here at the entrypoint behind a
+// typed runner: there is no flag, environment variable or configuration field that runs a
+// caller-supplied command.
 package main
 
 import (

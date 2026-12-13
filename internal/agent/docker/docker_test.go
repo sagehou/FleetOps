@@ -286,21 +286,21 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 		handler   func(w http.ResponseWriter, r *http.Request)
 		transport http.RoundTripper
 		wantErr   error
-		wantState adapters.DockerState
+		wantState adapters.CapabilityState
 	}{
 		{
 			name: "docker not installed",
 			// A host without Docker has no socket, so the dial itself fails.
 			transport: dialFailure{"dial unix /var/run/docker.sock: connect: no such file or directory"},
 			wantErr:   docker.ErrNotInstalled,
-			wantState: adapters.DockerStateNotInstalled,
+			wantState: adapters.CapabilityStateUnavailable,
 		},
 		{
 			name: "socket present but unreadable",
 			// The socket exists and the kernel refuses the open: the service-account case.
 			transport: dialFailure{"dial unix /var/run/docker.sock: connect: permission denied"},
 			wantErr:   docker.ErrPermissionDenied,
-			wantState: adapters.DockerStatePermissionDenied,
+			wantState: adapters.CapabilityStatePermissionDenied,
 		},
 		{
 			name: "permission denied by the engine",
@@ -308,7 +308,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 			},
 			wantErr:   docker.ErrPermissionDenied,
-			wantState: adapters.DockerStatePermissionDenied,
+			wantState: adapters.CapabilityStatePermissionDenied,
 		},
 		{
 			name: "restricted by a socket proxy",
@@ -316,7 +316,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 			},
 			wantErr:   docker.ErrRestricted,
-			wantState: adapters.DockerStateRestricted,
+			wantState: adapters.CapabilityStateRestricted,
 		},
 		{
 			name: "proxy answers without an API version",
@@ -324,7 +324,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				writeJSON(w, []byte(`{"message":"read-only proxy"}`))
 			},
 			wantErr:   docker.ErrRestricted,
-			wantState: adapters.DockerStateRestricted,
+			wantState: adapters.CapabilityStateRestricted,
 		},
 		{
 			name: "unsupported engine api version",
@@ -332,7 +332,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				writeJSON(w, []byte(`{"Version":"19.03.0","ApiVersion":"2.0","Os":"linux"}`))
 			},
 			wantErr:   docker.ErrUnsupportedAPI,
-			wantState: adapters.DockerStateUnsupportedVersion,
+			wantState: adapters.CapabilityStateUnsupportedVersion,
 		},
 		{
 			name: "daemon error",
@@ -340,14 +340,14 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 			},
 			wantErr:   docker.ErrQuery,
-			wantState: adapters.DockerStateQueryFailed,
+			wantState: adapters.CapabilityStateFailed,
 		},
 		{
 			name: "available",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, readFixture(t, "version.json"))
 			},
-			wantState: adapters.DockerStateAvailable,
+			wantState: adapters.CapabilityStateAvailable,
 		},
 	}
 
@@ -374,7 +374,7 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 			if capability.State != testCase.wantState {
 				t.Fatalf("state = %q, want %q", capability.State, testCase.wantState)
 			}
-			if testCase.wantState != adapters.DockerStateAvailable {
+			if testCase.wantState != adapters.CapabilityStateAvailable {
 				// An unavailable collector must not carry a version: nobody read one.
 				if capability.ServerVersion != "" || capability.APIVersion != "" {
 					t.Errorf("%s reported a version %q/%q",
@@ -428,8 +428,11 @@ func TestNotInstalledIsDistinguishableFromPermissionDenied(t *testing.T) {
 		t.Error("an absent Docker must not be reported as a permission denial")
 	}
 	// A restricted deployment is its own state, not a silent absence.
-	if !errors.Is(docker.ErrRestricted, adapters.ErrCapabilityUnavailable) {
-		t.Error("ErrRestricted must classify as an unavailable capability")
+	if !errors.Is(docker.ErrRestricted, adapters.ErrCapabilityRestricted) {
+		t.Error("ErrRestricted must classify as a restricted capability")
+	}
+	if errors.Is(docker.ErrRestricted, adapters.ErrPermissionDenied) {
+		t.Error("a restricted deployment must not be reported as a permission denial")
 	}
 	if !errors.Is(docker.ErrUnsupportedAPI, adapters.ErrUnsupportedVersion) {
 		t.Error("ErrUnsupportedAPI must classify as an unsupported version")

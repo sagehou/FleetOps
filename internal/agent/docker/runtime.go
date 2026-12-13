@@ -77,15 +77,28 @@ func (r *Runtime) Capability(ctx context.Context) adapters.DockerCapability {
 	version, err := r.probe(ctx)
 	if err != nil {
 		// The state is reported, the identity is not: a version nobody read is not a fact.
-		return adapters.DockerCapability{State: capabilityState(err)}
+		return adapters.DockerCapability{State: dockerState(err)}
 	}
 	return adapters.DockerCapability{
-		State:         adapters.DockerStateAvailable,
+		State:         adapters.CapabilityStateAvailable,
 		ServerVersion: version.Version,
 		APIVersion:    version.APIVersion,
 		OSType:        version.OSType,
 		Architecture:  version.Architecture,
 	}
+}
+
+// dockerState classifies a probe failure.
+//
+// It starts from the shared classification so every collector answers with one vocabulary, then
+// refines the one condition only a version-pinned collector can recognise: an Engine that speaks
+// an incompatible API version needs an upgrade, not a retry, so reporting it as a generic failure
+// would send an operator down the wrong path.
+func dockerState(err error) adapters.CapabilityState {
+	if errors.Is(err, ErrUnsupportedAPI) {
+		return adapters.CapabilityStateUnsupportedVersion
+	}
+	return adapters.ClassifyCapabilityState(err)
 }
 
 // probe reads /version and validates the reported API version.

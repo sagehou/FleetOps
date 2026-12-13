@@ -84,10 +84,11 @@ observes, over the local socket, and reports inventory through the signed Agent 
 
 ## Unavailable states
 
-The three deployment states are reported distinctly, because they call for different action:
+The six availability states are reported distinctly, because they call for different action:
 
 | State | Meaning | Action |
 |---|---|---|
+| `available` | The daemon answered; the container list is the whole truth | None |
 | `not_installed` | No Engine socket, or the daemon is not listening | None; a normal host |
 | `permission_denied` | The socket exists but this account may not open it | Fix the service account or grant the socket |
 | `restricted` | A proxy or sandbox in front of the daemon refused the call | Confirm the deployment's intent |

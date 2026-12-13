@@ -40,7 +40,7 @@ func (f *fakeDockerDiscovery) Discover(context.Context) ([]adapters.ContainerSta
 func (f *fakeDockerDiscovery) Capability(context.Context) adapters.DockerCapability {
 	if f.capability.State == "" {
 		return adapters.DockerCapability{
-			State:         adapters.DockerStateAvailable,
+			State:         adapters.CapabilityStateAvailable,
 			ServerVersion: "27.3.1",
 			APIVersion:    "1.44",
 			OSType:        "linux",
@@ -196,26 +196,30 @@ func TestInventoryCarriesNoSensitiveContainerData(t *testing.T) {
 	}
 }
 
-// TestEveryUnavailableStateReachesTheSnapshot is the acceptance criterion "unavailable,
-// permission-denied and incompatible-version states are stated explicitly".
+// TestEveryUnavailableStateReachesTheSnapshot is the acceptance criterion
+// "unavailable, permission-denied and incompatible-version states are stated explicitly".
 //
-// The states must arrive as distinct values, not as one collapsed "unavailable": the whole
-// point is that an operator can tell a host without Docker from an account that may not read
-// the socket. This test would fail if `collectDiscovery` folded them together.
+// Each case pairs the Agent-side state with the contract value it must produce. Keeping both
+// columns in one table is what makes the mapping falsifiable: collapsing two contract values
+// into one, or forgetting a case, fails here. The Agent taxonomy is deliberately narrower than
+// the contract's, so the two are not interchangeable and the conversion is asserted rather
+// than assumed.
 func TestEveryUnavailableStateReachesTheSnapshot(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		state      adapters.DockerState
+		state      adapters.CapabilityState
+		want       contract.CollectorAvailability
 		capability adapters.DockerCapability
 		wantIncom  bool
 	}{
 		{
 			// An available Engine is the only state that reports identity, because it is the
 			// only one where a version was actually read.
-			state: adapters.DockerStateAvailable,
+			state: adapters.CapabilityStateAvailable,
+			want:  contract.CollectorAvailabilityAvailable,
 			capability: adapters.DockerCapability{
-				State:         adapters.DockerStateAvailable,
+				State:         adapters.CapabilityStateAvailable,
 				ServerVersion: "27.3.1",
 				APIVersion:    "1.44",
 				OSType:        "linux",
@@ -223,15 +227,15 @@ func TestEveryUnavailableStateReachesTheSnapshot(t *testing.T) {
 			},
 			wantIncom: false,
 		},
-		{state: adapters.DockerStateNotInstalled, wantIncom: true},
-		{state: adapters.DockerStatePermissionDenied, wantIncom: true},
-		{state: adapters.DockerStateRestricted, wantIncom: true},
-		{state: adapters.DockerStateUnsupportedVersion, wantIncom: true},
-		{state: adapters.DockerStateQueryFailed, wantIncom: true},
+		{state: adapters.CapabilityStateUnavailable, want: contract.CollectorAvailabilityNotInstalled, wantIncom: true},
+		{state: adapters.CapabilityStatePermissionDenied, want: contract.CollectorAvailabilityPermissionDenied, wantIncom: true},
+		{state: adapters.CapabilityStateRestricted, want: contract.CollectorAvailabilityRestricted, wantIncom: true},
+		{state: adapters.CapabilityStateUnsupportedVersion, want: contract.CollectorAvailabilityUnsupportedVersion, wantIncom: true},
+		{state: adapters.CapabilityStateFailed, want: contract.CollectorAvailabilityQueryFailed, wantIncom: true},
 	}
 
 	for _, testCase := range cases {
-		t.Run(string(testCase.state), func(t *testing.T) {
+		t.Run(string(testCase.want), func(t *testing.T) {
 			t.Parallel()
 
 			capability := testCase.capability
@@ -255,15 +259,15 @@ func TestEveryUnavailableStateReachesTheSnapshot(t *testing.T) {
 			if collector.Collector != agenttelemetry.CollectorNameDocker {
 				t.Errorf("collector name = %q, want docker", collector.Collector)
 			}
-			if string(collector.State) != string(testCase.state) {
-				t.Fatalf("state = %q, want %q", collector.State, testCase.state)
+			if collector.State != testCase.want {
+				t.Fatalf("state = %q, want %q", collector.State, testCase.want)
 			}
 			if report.Incomplete == nil || *report.Incomplete != testCase.wantIncom {
 				t.Errorf("incomplete = %v, want %v", report.Incomplete, testCase.wantIncom)
 			}
 
 			// Identity is reported only when the Engine was actually read.
-			if testCase.state == adapters.DockerStateAvailable {
+			if testCase.state == adapters.CapabilityStateAvailable {
 				if collector.ServerVersion == nil || *collector.ServerVersion == "" {
 					t.Error("an available collector must report its Engine version")
 				}
@@ -278,21 +282,21 @@ func TestEveryUnavailableStateReachesTheSnapshot(t *testing.T) {
 	}
 }
 
-// discoverErrFor returns the adapter error a given unavailable state would produce.
-func discoverErrFor(state adapters.DockerState) error {
+// discoverErrFor returns the adapter error a given state would produce.
+func discoverErrFor(state adapters.CapabilityState) error {
 	switch state {
-	case adapters.DockerStateAvailable:
+	case adapters.CapabilityStateAvailable:
 		return nil
-	case adapters.DockerStateNotInstalled:
-		return adapters.ErrCapabilityUnavailable
-	case adapters.DockerStatePermissionDenied:
+	case adapters.CapabilityStatePermissionDenied:
 		return adapters.ErrPermissionDenied
-	case adapters.DockerStateRestricted:
-		return adapters.ErrCapabilityUnavailable
-	case adapters.DockerStateUnsupportedVersion:
+	case adapters.CapabilityStateRestricted:
+		return adapters.ErrCapabilityRestricted
+	case adapters.CapabilityStateUnsupportedVersion:
 		return adapters.ErrUnsupportedVersion
-	default:
+	case adapters.CapabilityStateFailed:
 		return adapters.ErrQueryFailed
+	default:
+		return adapters.ErrCapabilityUnavailable
 	}
 }
 

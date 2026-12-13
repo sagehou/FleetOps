@@ -122,7 +122,7 @@ the Agent process effectively controls the Docker daemon.
 The adapter itself is read-only regardless of the grant: it issues only `GET` requests over
 the local socket and has no method that changes a container, so the grant decides *whether*
 discovery runs, never *what* it can do. The collected fields, the withheld fields and the
-three unavailable states are documented in [DOCKER-DISCOVERY.md](DOCKER-DISCOVERY.md).
+six availability states are documented in [DOCKER-DISCOVERY.md](DOCKER-DISCOVERY.md).
 
 ## Cross-architecture builds
 

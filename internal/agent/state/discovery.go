@@ -58,8 +58,8 @@ func (d *DiscoveryStates) State(ref discovery.ProjectRef) discovery.State {
 
 // Replace stores the decisions delivered with one acknowledgement.
 //
-// The write is one transaction and the map is only swapped after it commits, so a concurrent
-// collection never observes a state the durable store does not have. A project absent from the
+// The write is one transaction and the in-memory view is only updated after it commits, so a
+// concurrent collection never observes a state the durable store does not have. A project absent from the
 // payload keeps the state it already had: the Control Plane sends every decided project, and
 // "not mentioned" means "not decided" rather than "forget it".
 func (d *DiscoveryStates) Replace(ctx context.Context, nodeID domain.NodeID,
@@ -75,7 +75,7 @@ func (d *DiscoveryStates) Replace(ctx context.Context, nodeID domain.NodeID,
 
 	accepted := make([]domain.ProjectDiscoveryState, 0, len(decisions))
 	for _, decision := range decisions {
-		if !discovery.IsKnownState(discovery.State(decision.State)) {
+		if !discovery.IsKnownState(decision.State) {
 			// An undeclared state is not stored: the Agent must not invent one.
 			continue
 		}
@@ -115,8 +115,7 @@ ON CONFLICT (node_id, project) DO UPDATE SET
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, decision := range accepted {
-		d.states.Set(discovery.ProjectRef{NodeID: nodeID, Project: decision.Project},
-			discovery.State(decision.State))
+		d.states.Set(discovery.ProjectRef{NodeID: nodeID, Project: decision.Project}, decision.State)
 	}
 	return nil
 }

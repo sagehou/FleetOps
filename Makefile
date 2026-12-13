@@ -264,9 +264,10 @@ telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 
 ## --- Docker and Compose discovery (Issue #17) -----------------------------
 #
-# The discovery gate covers parsing of recorded Engine documents, the three unavailable
-# states, the discovery lifecycle and its operator-only transitions, idempotent reporting on
-# the existing inventory path and the sensitive-field exclusions. Everything runs against
+# The discovery gate covers parsing of recorded Engine documents, the six availability
+# states, the discovery lifecycle and its operator-only transitions, the decision delivery path
+# that makes a confirmation observable on the node, idempotent reporting on the existing
+# inventory path and the sensitive-field exclusions. Everything runs against
 # fixtures and an httptest transport, so the gate needs no Docker daemon, no socket and no
 # privileged runner.
 

@@ -154,7 +154,6 @@ CREATE TABLE IF NOT EXISTS agent_discovery_project (
     PRIMARY KEY (node_id, project)
 );
 `,
-`,
 }
 
 // migrate applies every pending migration in one transaction per level.

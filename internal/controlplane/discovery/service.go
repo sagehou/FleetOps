@@ -91,19 +91,9 @@ func (s *Service) ListDecisions(ctx context.Context, actor app.Actor, nodeID dom
 	if err != nil {
 		return nil, mapStoreError(err)
 	}
-	// The reported state comes from the resources the Agent last uploaded. Reading it here is
-	// what makes drift visible: a project confirmed as managed whose Agent still reports
-	// discovered has not received the decision yet.
-	reported, err := s.store.Discovery().ReportedResources(ctx, node.ID,
-		contract.ResourceKindComposeProject)
+	byProject, err := s.reportedProjectStates(ctx, node.ID)
 	if err != nil {
-		return nil, mapStoreError(err)
-	}
-	// Compose project resources carry the project name as their display name, which is the
-	// same key the decision uses.
-	byProject := make(map[string]domain.DiscoveryState, len(reported))
-	for _, resource := range reported {
-		byProject[resource.DisplayName] = resource.DiscoveryState
+		return nil, err
 	}
 	out := make([]domain.DiscoveryDecision, 0, len(decisions))
 	for _, decision := range decisions {
@@ -133,7 +123,34 @@ func (s *Service) GetDecision(ctx context.Context, actor app.Actor, nodeID domai
 	if err != nil {
 		return domain.DiscoveryDecision{}, mapStoreError(err)
 	}
-	return toDomainDecision(decision), nil
+	mapped := toDomainDecision(decision)
+	byProject, err := s.reportedProjectStates(ctx, node.ID)
+	if err != nil {
+		return domain.DiscoveryDecision{}, err
+	}
+	if state, found := byProject[trimmed]; found {
+		mapped.ReportedState = string(state)
+	}
+	return mapped, nil
+}
+
+// reportedProjectStates returns the state the Agent last reported per project name.
+//
+// The reported state comes from the resources the Agent uploaded. Reading it is what makes
+// drift visible: a project confirmed as managed whose Agent still reports discovered has not
+// received the decision yet. Compose project resources carry the project name as their display
+// name, which is the same key a decision uses.
+func (s *Service) reportedProjectStates(ctx context.Context, nodeID domain.NodeID) (map[string]domain.DiscoveryState, error) {
+	reported, err := s.store.Discovery().ReportedResources(ctx, nodeID,
+		contract.ResourceKindComposeProject)
+	if err != nil {
+		return nil, mapStoreError(err)
+	}
+	byProject := make(map[string]domain.DiscoveryState, len(reported))
+	for _, resource := range reported {
+		byProject[resource.DisplayName] = resource.DiscoveryState
+	}
+	return byProject, nil
 }
 
 // ListCollectors returns the reported availability of one node's collectors.

@@ -200,8 +200,10 @@ func TestSystemHostReportsDockerWhenNoSocketExists(t *testing.T) {
 		t.Fatal("the docker adapter must be attached even without a socket, so it can report the state")
 	}
 	capability := host.Docker.Capability(context.Background())
-	if capability.State != adapters.DockerStateNotInstalled {
-		t.Errorf("state = %q, want %q", capability.State, adapters.DockerStateNotInstalled)
+	// The Agent-side state is `unavailable`; the collector narrows it to the contract value
+	// `not_installed` on the wire, which the telemetry test asserts.
+	if capability.State != adapters.CapabilityStateUnavailable {
+		t.Errorf("state = %q, want %q", capability.State, adapters.CapabilityStateUnavailable)
 	}
 	// A version nobody read must not be reported.
 	if capability.ServerVersion != "" || capability.APIVersion != "" {
@@ -232,10 +234,10 @@ func TestSystemHostAttachesDockerWhenSocketExists(t *testing.T) {
 	// A regular file is not a listening socket, so the dial fails with its own error — a state
 	// distinct from `not_installed`, which is the whole point of the taxonomy.
 	capability := host.Docker.Capability(context.Background())
-	if capability.State == adapters.DockerStateAvailable {
+	if capability.State == adapters.CapabilityStateAvailable {
 		t.Errorf("state = %q, want an unavailable state for a non-socket path", capability.State)
 	}
-	if capability.State == adapters.DockerStateNotInstalled {
+	if capability.State == adapters.CapabilityStateUnavailable {
 		t.Errorf("state = %q; a present path must not be reported as absent", capability.State)
 	}
 }

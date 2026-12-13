@@ -263,6 +263,16 @@ func TestDecisionsReportTheAgentReportedState(t *testing.T) {
 		t.Errorf("reported state = %q, want discovered (drift)", decisions[0].ReportedState)
 	}
 
+	// The single-decision read path must agree with the list, or a UI that opens one project
+	// would show a different drift than the list behind it.
+	one, err := fixture.service.GetDecision(ctx, fixture.owner, fixture.node.ID, "shop")
+	if err != nil {
+		t.Fatalf("GetDecision: %v", err)
+	}
+	if one.ReportedState != string(domain.DiscoveryStateDiscovered) {
+		t.Errorf("GetDecision reported state = %q, want discovered", one.ReportedState)
+	}
+
 	// A decision for a project the Agent never reported has no reported state at all, which
 	// is different from reporting discovered.
 	if _, err := fixture.service.ApplyTransition(ctx, fixture.owner, fixture.node.ID, "blog", "ignored"); err != nil {
