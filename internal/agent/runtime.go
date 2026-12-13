@@ -20,6 +20,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/health"
+	agentlogs "github.com/sagehou/FleetOps/internal/agent/logs"
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
@@ -64,6 +65,10 @@ type Options struct {
 	// keeps the documented defaults. It is separate from Uploader so a test can exercise
 	// policy sync without enabling telemetry delivery.
 	Fetcher config.Fetcher
+	// LogClient claims and reports on-demand log work. It is optional: without an enrolled
+	// identity and a signed transport the log poller stays idle instead of inventing an
+	// unauthenticated channel.
+	LogClient agentlogs.Client
 	// ServerURL is the Control Plane origin. When empty, the URL stored by `enroll` is used.
 	// It exists so a service unit can point an already-enrolled Agent at a renamed endpoint
 	// without rewriting local state.
@@ -96,6 +101,7 @@ type Runtime struct {
 	host             adapters.Host
 	telemetryManager *telemetry.Manager
 	configSyncer     *config.Syncer
+	logPoller        *agentlogs.Poller
 	rotation         *RotationOptions
 	timeout          time.Duration
 	now              func() time.Time
@@ -207,6 +213,22 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		options.Logger.Debug("configuration sync disabled: no control-plane transport configured")
 	}
 
+	var logPoller *agentlogs.Poller
+	if options.Host.LogSource != nil && options.LogClient != nil {
+		logPoller, err = agentlogs.NewPoller(agentlogs.PollerConfig{
+			Client: options.LogClient,
+			Source: options.Host.LogSource,
+			MaxLines: func() int {
+				return configStore.Active().Limits.MaxLogLinesPerRequest
+			},
+			Logger: options.Logger,
+		})
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("build log poller: %w", err)
+		}
+	}
+
 	runtime := &Runtime{
 		logger:           options.Logger,
 		dataDir:          options.DataDir,
@@ -217,6 +239,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		host:             options.Host,
 		telemetryManager: manager,
 		configSyncer:     configSyncer,
+		logPoller:        logPoller,
 		rotation:         options.Rotation,
 		timeout:          options.ShutdownTimeout,
 		now:              options.Now,
@@ -250,6 +273,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.syncInitialConfig(ctx)
 	if err := r.runner.Start(ctx); err != nil {
 		return fmt.Errorf("start scheduler: %w", err)
+	}
+	if r.logPoller != nil {
+		r.logPoller.Start(ctx)
+		r.logger.Info("log poller started")
 	}
 	r.logger.Info("agent runtime started",
 		slog.Int("loops", len(r.runner.Loops())),
@@ -292,6 +319,9 @@ func (r *Runtime) syncInitialConfig(ctx context.Context) {
 // as a crash that never happened. Only the first call performs the work.
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.shutdownOnce.Do(func() {
+		if r.logPoller != nil {
+			r.logPoller.Stop()
+		}
 		stopErr := r.runner.Stop()
 		flushErr := r.flush(ctx)
 		closeErr := r.db.Close()
@@ -441,6 +471,9 @@ func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Op
 	}
 	if options.Fetcher == nil {
 		options.Fetcher = client
+	}
+	if options.LogClient == nil {
+		options.LogClient = client
 	}
 	if options.Rotation == nil {
 		options.Rotation = &RotationOptions{

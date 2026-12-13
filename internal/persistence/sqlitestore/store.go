@@ -181,6 +181,11 @@ func (s *Store) Discovery() persistence.DiscoveryRepository {
 	return &discoveryRepo{r: &repos{store: s}}
 }
 
+// Logs returns the registered-file allowlist owned by Issue #19.
+func (s *Store) Logs() persistence.LogRepository {
+	return &logsRepo{r: &repos{store: s}}
+}
+
 // Notifications returns the notification queue and its attempt ledger.
 func (s *Store) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: &repos{store: s}}
@@ -482,6 +487,7 @@ func (r *repos) Agents() persistence.AgentRepository           { return &agentRe
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
 func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
 func (r *repos) Discovery() persistence.DiscoveryRepository    { return &discoveryRepo{r: r} }
+func (r *repos) Logs() persistence.LogRepository               { return &logsRepo{r: r} }
 func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
