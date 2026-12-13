@@ -31,9 +31,11 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/agent/docker"
 	"github.com/sagehou/FleetOps/internal/agent/files"
+	agentlogs "github.com/sagehou/FleetOps/internal/agent/logs"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/drift"
 	"github.com/sagehou/FleetOps/internal/host/execrun"
+	"github.com/sagehou/FleetOps/internal/host/journal"
 	"github.com/sagehou/FleetOps/internal/host/systemd"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/identity"
@@ -98,6 +100,9 @@ func run(args []string, stdout io.Writer) error {
 		"maximum content lines in one configuration diff")
 	driftMaxBytes := fs.Int("drift-max-diff-bytes", drift.MaxDiffBytes,
 		"maximum encoded content bytes in one configuration diff")
+	logRoot := fs.String("log-root", "/var/log",
+		"root directory for registered log files; registrations are relative to it and "+
+			"absolute paths, traversal and symlinks are refused")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -161,7 +166,7 @@ func run(args []string, stdout io.Writer) error {
 	defer stop()
 
 	scope := adapters.UnitScope{Patterns: splitPatterns(*systemdUnits), Limit: *systemdLimit}
-	host, err := systemHost(scope, hostOptions{})
+	host, err := systemHost(scope, hostOptions{LogRoot: *logRoot})
 	if err != nil {
 		return err
 	}
@@ -252,6 +257,31 @@ func systemHost(scope adapters.UnitScope, options hostOptions) (adapters.Host, e
 	}
 	host.Docker = dockerRuntime
 
+	// Log sources are attached even when no systemd scope was registered: Docker and a
+	// registered file are independent capabilities, and a host without journald simply fails
+	// that source at read time instead of removing the whole surface.
+	journalRunner, err := execrun.New("journalctl")
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build journal command runner: %w", err)
+	}
+	journalSource, err := journal.New(journal.Config{Runner: journalRunner})
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build journal adapter: %w", err)
+	}
+	logRoot := options.LogRoot
+	if logRoot == "" {
+		logRoot = "/var/log"
+	}
+	fileSource, err := agentlogs.NewFileSource(logRoot)
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build file log source: %w", err)
+	}
+	host.LogSource = agentlogs.MultiSource{
+		Docker:  dockerRuntime,
+		Journal: journalSource,
+		Files:   fileSource,
+	}
+
 	if len(scope.Patterns) == 0 {
 		// No registered scope means no systemd collector at all: an unbounded "every unit on this
 		// host" read is not expressible, and an adapter with no scope would fail at construction.
@@ -282,6 +312,8 @@ func systemHost(scope adapters.UnitScope, options hostOptions) (adapters.Host, e
 type hostOptions struct {
 	// DockerSocketPath overrides the Engine socket path. Empty uses the standard one.
 	DockerSocketPath string
+	// LogRoot is the root a registered file path is resolved against. Empty uses /var/log.
+	LogRoot string
 }
 
 // runCheck opens local state, prints a health report and exits.

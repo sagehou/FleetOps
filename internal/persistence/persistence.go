@@ -99,6 +99,9 @@ type Repositories interface {
 	// the events table; this repository answers "what is different right now" under the caller's
 	// scope.
 	Drift() DriftRepository
+	// Logs is the additive surface owned by Issue #19. It stores only the registered file
+	// sources; log content is never persisted.
+	Logs() LogRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
 	// Auth is the additive authentication surface owned by Issue #8. It is separate from

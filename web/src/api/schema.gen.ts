@@ -117,6 +117,46 @@ export type AgentIdentityStatus = "pending_enrollment" | "active" | "rotation_re
 export type AgentKeyAlgorithm = "ml-dsa-65";
 
 /**
+ * The control-plane answer to one chunk. canceled ends the Agent's read immediately.
+ */
+export interface AgentLogChunkAck {
+  accepted: boolean;
+  canceled: boolean;
+  retry_after_seconds?: number | undefined;
+}
+
+/**
+ * One idempotent chunk from an Agent. An empty chunk renews the lease and keeps a quiet stream open.
+ */
+export interface AgentLogChunkRequest {
+  sequence: number;
+  lines?: LogLine[] | undefined;
+  done: boolean;
+  truncated?: boolean | undefined;
+  reason?: string | undefined;
+  /**
+   * A stable failure code. Empty means the read ended normally.
+   */
+  failure?: string | undefined;
+}
+
+/**
+ * One leased read request delivered to the owning Agent. The Agent clamps the line and byte bounds to its accepted local limits.
+ */
+export interface AgentLogRequest {
+  request_id: string;
+  node_id: NodeId;
+  source: LogSourceKind;
+  target: string;
+  lines: number;
+  since: Timestamp;
+  until: Timestamp;
+  follow: boolean;
+  max_bytes: number;
+  deadline: Timestamp;
+}
+
+/**
  * Revocation payload. The reason is a stable code plus optional note.
  */
 export interface AgentRevocationRequest {
@@ -1118,6 +1158,102 @@ export interface LinkedIdentityList {
  * require a contract or client release.
  */
 export type LocalePreference = string;
+
+/**
+ * One redacted log line. A line that exceeded the per-line bound is marked truncated and carries only the retained prefix.
+ */
+export interface LogLine {
+  timestamp?: Timestamp | undefined;
+  stream: LogStreamName;
+  message: string;
+  truncated?: boolean | undefined;
+}
+
+/**
+ * A bounded log query. The service enforces a line, byte and time-window ceiling regardless of the requested values.
+ */
+export interface LogQueryRequest {
+  source: LogSourceKind;
+  /**
+   * Container id or name for docker, unit name for journal, or the registered file target when source_id is supplied.
+   */
+  target?: string | undefined;
+  /**
+   * Registered file source identifier. Required when source is file and rejected for every other source.
+   */
+  source_id?: string | undefined;
+  lines: number;
+  since?: Timestamp | undefined;
+  until?: Timestamp | undefined;
+  /**
+   * Live delivery. Only the stream endpoint accepts true.
+   */
+  follow?: boolean | undefined;
+  max_bytes?: number | undefined;
+}
+
+/**
+ * The bounded, redacted result of one log query. Truncation is a normal success, not an error.
+ */
+export interface LogQueryResult {
+  node_id: NodeId;
+  source: LogSourceKind;
+  target?: string | undefined;
+  lines: LogLine[];
+  truncated: boolean;
+  bytes: number;
+  started_at: Timestamp;
+  ended_at: Timestamp;
+}
+
+/**
+ * One registered file source. The target is relative to the Agent's configured log root and is never an absolute path.
+ */
+export interface LogSource {
+  id: string;
+  node_id: NodeId;
+  kind: LogSourceKind;
+  target: string;
+  display_name: string;
+  created_by?: UserId | undefined;
+  created_at: Timestamp;
+}
+
+/**
+ * A new registered file source. Only the file kind is registrable; Docker and journal targets come from observed inventory.
+ */
+export interface LogSourceCreateRequest {
+  kind: LogSourceKind;
+  target: string;
+  display_name?: string | undefined;
+}
+
+/**
+ * The three log sources a node may read. Docker and journal targets are observed identifiers; file targets are pre-registered paths.
+ */
+export type LogSourceKind = "docker" | "journal" | "file";
+
+/**
+ * The registered file sources of one node.
+ */
+export interface LogSourceList {
+  items: LogSource[];
+}
+
+/**
+ * One WebSocket frame. Line frames carry redacted content; keepalive frames prove the stream is alive without content; end closes a completed stream; error closes after a stable reason code.
+ */
+export interface LogStreamFrame {
+  type: "line" | "keepalive" | "end" | "error";
+  line?: LogLine | undefined;
+  reason?: string | undefined;
+  truncated?: boolean | undefined;
+}
+
+/**
+ * The output stream a line came from. It is a stable machine value, never a localized label.
+ */
+export type LogStreamName = "stdout" | "stderr" | "journal" | "file";
 
 /**
  * Native credential login. Exactly one of `username` or `email` identifies the account;
@@ -3061,6 +3197,7 @@ export type ApiOperationId =
   | "callMcpTransport"
   | "cancelTask"
   | "changeAuthPassword"
+  | "claimAgentLogRequest"
   | "claimAgentTask"
   | "completeAuthSetup"
   | "completeFirstMfaEnrollment"
@@ -3071,10 +3208,12 @@ export type ApiOperationId =
   | "createEnrollment"
   | "createNode"
   | "createNodeGroup"
+  | "createNodeLogSource"
   | "createOidcProvider"
   | "createPlan"
   | "createUser"
   | "decidePlanApproval"
+  | "deleteNodeLogSource"
   | "deleteOidcProvider"
   | "discoverMcpServer"
   | "getAgent"
@@ -3106,12 +3245,14 @@ export type ApiOperationId =
   | "listLinkedOidcIdentities"
   | "listNodeCollectors"
   | "listNodeGroups"
+  | "listNodeLogSources"
   | "listNodes"
   | "listOidcProviders"
   | "listSubscriptionLeases"
   | "listTasks"
   | "listUsers"
   | "logoutAuthSession"
+  | "queryNodeLogs"
   | "regenerateRecoveryCodes"
   | "reportTaskProgress"
   | "reportTaskResult"
@@ -3122,6 +3263,8 @@ export type ApiOperationId =
   | "revokeAuthSession"
   | "revokeEnrollment"
   | "rotateAgentCredential"
+  | "streamNodeLogs"
+  | "submitAgentLogChunk"
   | "submitEnrollment"
   | "submitEvents"
   | "submitHeartbeat"
@@ -3153,6 +3296,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "callMcpTransport", method: "POST", path: "/mcp", tag: "mcp", deprecated: false },
   { operationId: "cancelTask", method: "POST", path: "/api/v1/tasks/{taskId}/cancel", tag: "operations", deprecated: false },
   { operationId: "changeAuthPassword", method: "POST", path: "/api/v1/auth/credential", tag: "auth", deprecated: false },
+  { operationId: "claimAgentLogRequest", method: "POST", path: "/api/v1/agent/log-requests/claim", tag: "agents", deprecated: false },
   { operationId: "claimAgentTask", method: "POST", path: "/api/v1/agent/tasks/claim", tag: "operations", deprecated: false },
   { operationId: "completeAuthSetup", method: "POST", path: "/api/v1/auth/setup/complete", tag: "auth", deprecated: false },
   { operationId: "completeFirstMfaEnrollment", method: "POST", path: "/api/v1/auth/mfa/enroll/complete", tag: "auth", deprecated: false },
@@ -3163,10 +3307,12 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "createEnrollment", method: "POST", path: "/api/v1/agents/enrollments", tag: "agents", deprecated: false },
   { operationId: "createNode", method: "POST", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "createNodeGroup", method: "POST", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
+  { operationId: "createNodeLogSource", method: "POST", path: "/api/v1/nodes/{nodeId}/log-sources", tag: "logs", deprecated: false },
   { operationId: "createOidcProvider", method: "POST", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
   { operationId: "createPlan", method: "POST", path: "/api/v1/plans", tag: "operations", deprecated: false },
   { operationId: "createUser", method: "POST", path: "/api/v1/users", tag: "users", deprecated: false },
   { operationId: "decidePlanApproval", method: "POST", path: "/api/v1/plans/{planId}/approval", tag: "operations", deprecated: false },
+  { operationId: "deleteNodeLogSource", method: "DELETE", path: "/api/v1/nodes/{nodeId}/log-sources/{sourceId}", tag: "logs", deprecated: false },
   { operationId: "deleteOidcProvider", method: "DELETE", path: "/api/v1/oidc-providers/{providerId}", tag: "oidc-providers", deprecated: false },
   { operationId: "discoverMcpServer", method: "POST", path: "/api/v1/mcp/discover", tag: "mcp", deprecated: false },
   { operationId: "getAgent", method: "GET", path: "/api/v1/agents/{agentId}", tag: "agents", deprecated: false },
@@ -3198,12 +3344,14 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listLinkedOidcIdentities", method: "GET", path: "/api/v1/auth/oidc/links", tag: "auth", deprecated: false },
   { operationId: "listNodeCollectors", method: "GET", path: "/api/v1/nodes/{nodeId}/collectors", tag: "nodes", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
+  { operationId: "listNodeLogSources", method: "GET", path: "/api/v1/nodes/{nodeId}/log-sources", tag: "logs", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "listOidcProviders", method: "GET", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
   { operationId: "listSubscriptionLeases", method: "GET", path: "/api/v1/mcp/subscription-leases", tag: "mcp", deprecated: false },
   { operationId: "listTasks", method: "GET", path: "/api/v1/tasks", tag: "operations", deprecated: false },
   { operationId: "listUsers", method: "GET", path: "/api/v1/users", tag: "users", deprecated: false },
   { operationId: "logoutAuthSession", method: "POST", path: "/api/v1/auth/logout", tag: "auth", deprecated: false },
+  { operationId: "queryNodeLogs", method: "POST", path: "/api/v1/nodes/{nodeId}/logs/query", tag: "logs", deprecated: false },
   { operationId: "regenerateRecoveryCodes", method: "POST", path: "/api/v1/auth/recovery-codes", tag: "auth", deprecated: false },
   { operationId: "reportTaskProgress", method: "POST", path: "/api/v1/agent/tasks/{taskId}/progress", tag: "operations", deprecated: false },
   { operationId: "reportTaskResult", method: "POST", path: "/api/v1/agent/tasks/{taskId}/result", tag: "operations", deprecated: false },
@@ -3214,6 +3362,8 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "revokeAuthSession", method: "DELETE", path: "/api/v1/auth/sessions/{sessionId}", tag: "auth", deprecated: false },
   { operationId: "revokeEnrollment", method: "POST", path: "/api/v1/agents/enrollments/{enrollmentId}/revoke", tag: "agents", deprecated: false },
   { operationId: "rotateAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/rotate-credential", tag: "agents", deprecated: false },
+  { operationId: "streamNodeLogs", method: "GET", path: "/api/v1/nodes/{nodeId}/logs/stream", tag: "logs", deprecated: false },
+  { operationId: "submitAgentLogChunk", method: "POST", path: "/api/v1/agent/log-requests/{requestId}/chunks", tag: "agents", deprecated: false },
   { operationId: "submitEnrollment", method: "POST", path: "/api/v1/agent/enroll", tag: "agents", deprecated: false },
   { operationId: "submitEvents", method: "POST", path: "/api/v1/agent/events", tag: "telemetry", deprecated: false },
   { operationId: "submitHeartbeat", method: "POST", path: "/api/v1/agent/heartbeat", tag: "agents", deprecated: false },

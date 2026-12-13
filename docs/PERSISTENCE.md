@@ -108,7 +108,9 @@ internal/persistence/sqlitestore/migrations/
   discovery/     0013_discovery_availability.sql
   tasks/         0014_task_engine.sql
   tasks/         0015_plan_approval_workflow.sql
-  drift/         0016_config_drift.sql
+  logs/          0016_log_sources.sql
+  # 0017 is reserved for #37 MCP Agent credentials.
+  drift/         0018_config_drift.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -137,8 +139,10 @@ internal/persistence/sqlitestore/migrations/
 | 0013 | #17 discovery availability | shipped |
 | 0014 | #20 task attempts, cancellation ledger, step parameter schema and queue indexes | shipped |
 | 0015 | #25 plan idempotency, one-pending-approval rule and expiry indexes | shipped |
-| 0016 | #22 configuration-drift projection | shipped |
-| 0017+ | next feature Issue | append in a new directory |
+| 0016 | #19 registered log file allowlist | shipped |
+| 0017 | #37 MCP Agent credentials | reserved |
+| 0018 | #22 configuration-drift projection | shipped |
+| 0019+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -203,6 +207,7 @@ the sort would return the first page forever.
 | Policy tiers never get slower during an incident | `CHECK (sampling_severe <= sampling_anomaly <= sampling_normal)` |
 | Profile locale and time zone are separate columns | table design in `0002` |
 | An unsupported locale is not storable | repository validation plus the schema's canonical-spelling `CHECK` |
+| A registered log path is relative and non-traversing | service validation plus `CHECK (kind = 'file')`, `CHECK (target NOT LIKE '/%')` and the repository's target validation |
 
 ## Ownership boundaries
 
@@ -219,6 +224,7 @@ Issue adds only its repository:
 | `audit_events` (append-only triggers live in 0001), `audit_chain_state`, `audit_checkpoints`, `audit_checkpoint_anchors`, `audit_retention_segments` (migration 0010) | #33 |
 | `exports`, `export_manifests` | #44–#49 |
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
+| `log_sources` (migration 0016) | #19 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,

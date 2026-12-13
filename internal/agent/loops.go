@@ -221,13 +221,13 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 		}
 		r.logger.Info("inventory snapshot queued",
 			slog.Duration("elapsed", time.Since(started)))
-		// The snapshot is already durable. Attempt delivery now as well, because the upload
-		// loop's startup flush can finish before this collection does; without this pass the
-		// first snapshot would wait a full upload interval (15 minutes by default). A failure
-		// leaves the row in the outbox for the upload loop and is not a collection failure.
-		if err := r.telemetryManager.FlushOutbox(ctx); err != nil {
-			r.logger.Warn("immediate inventory delivery failed; snapshot remains queued",
-				slog.String("error", err.Error()))
+		// The inventory loop and the upload loop both run at start, and the upload may
+		// drain the outbox before this snapshot is enqueued. Deliver the snapshot now
+		// instead of making a fresh enrollment wait a full upload interval; the outbox
+		// keeps it if this attempt is transient.
+		if uploadErr := r.telemetryManager.Upload(ctx); uploadErr != nil {
+			r.logger.Warn("inventory delivery did not complete; it remains buffered",
+				slog.String("error", uploadErr.Error()))
 			return nil
 		}
 		r.logger.Info("inventory snapshot delivery pass completed",
