@@ -57,7 +57,10 @@ type Config struct {
 	AgentAuth AgentAuthenticator
 	// Telemetry, Heartbeat, Policies and AgentConfig are the Issue #10/#11 surfaces. They
 	// are optional so an authentication-only adapter keeps working.
-	Telemetry   app.TelemetryService
+	Telemetry app.TelemetryService
+	// Discovery is the Issue #17 discovery-decision surface. It is optional so an adapter
+	// without it simply does not mount the discovery routes.
+	Discovery   app.DiscoveryService
 	Heartbeat   app.HeartbeatService
 	Policies    app.PolicyService
 	AgentConfig app.AgentConfigService
@@ -173,6 +176,11 @@ func (s *Server) routes() {
 	}
 	if s.cfg.Telemetry != nil {
 		s.mux.HandleFunc("GET /api/v1/events", s.authenticated(s.handleListEvents))
+	}
+	if s.cfg.Discovery != nil {
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery", s.authenticated(s.handleListDiscoveryDecisions))
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery/{project}", s.authenticated(s.handleGetDiscoveryDecision))
+		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/discovery/{project}/transitions", s.mutating(s.handleTransitionDiscovery))
 	}
 	if s.cfg.Agents != nil && s.cfg.AgentAuth != nil && s.cfg.Telemetry != nil &&
 		s.cfg.Heartbeat != nil && s.cfg.AgentConfig != nil {

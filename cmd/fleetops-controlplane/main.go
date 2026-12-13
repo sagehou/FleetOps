@@ -29,6 +29,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
+	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
@@ -400,6 +401,10 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
+	discoveryService, err := discovery.New(discovery.Config{Store: store, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("build discovery service: %w", err)
+	}
 	mcpHandler, err := mcpapi.New(mcpapi.Config{
 		Nodes:          nodeService,
 		Sessions:       service,
@@ -466,6 +471,7 @@ func run(args []string, stdout io.Writer) error {
 		Agents:       agentService,
 		AgentAuth:    agentService,
 		Telemetry:    heartbeats,
+		Discovery:    discoveryService,
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,

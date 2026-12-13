@@ -2381,6 +2381,141 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/nodes/{nodeId}/discovery:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    get:
+      operationId: listDiscoveryDecisions
+      tags: [nodes]
+      summary: List the decided Compose projects for one node
+      description: |
+        Returns only projects a human has decided about. A project with no decision is
+        `discovered` and is visible through the node's inventory resources rather than this
+        list, so an unreviewed project is never hidden and this list stays bounded by what
+        was actually decided.
+      responses:
+        '200':
+          description: Decided projects, ordered by project name.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/discovery.yaml#/schemas/DiscoveryDecisionList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/discovery/{project}:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+      - name: project
+        in: path
+        required: true
+        description: Compose project name as reported by the Agent label.
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9_.-]+$'
+    get:
+      operationId: getDiscoveryDecision
+      tags: [nodes]
+      summary: Read one Compose project's discovery decision
+      responses:
+        '200':
+          description: The decision, or the discovered default when nothing was decided.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/discovery.yaml#/schemas/DiscoveryDecision'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/discovery/{project}/transitions:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+      - name: project
+        in: path
+        required: true
+        description: Compose project name as reported by the Agent label.
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9_.-]+$'
+    post:
+      operationId: transitionDiscovery
+      tags: [nodes]
+      summary: Apply one discovery lifecycle trigger
+      description: |
+        The only way to change a discovery state. The body names a trigger, never a target
+        state: the server resolves the single legal outcome from the current state. An
+        undeclared trigger, or one that is illegal from the current state, fails with
+        `409 conflict` and leaves the decision untouched.
+
+        Only a human principal may call this. An Agent can report observations but cannot
+        decide what they mean, which is what makes `managed` require a human confirmation.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/discovery.yaml#/schemas/DiscoveryTransitionRequest'
+      responses:
+        '200':
+          description: The decision after the transition.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/discovery.yaml#/schemas/DiscoveryDecision'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/events:
     get:
       operationId: listEvents

@@ -475,6 +475,7 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 		Uploader:     options.Uploader,
 		Metrics:      options.Host.Metrics,
 		OS:           options.Host.OS,
+		Docker:       dockerDiscoveryFor(options.Host.Docker),
 		Now:          options.Now,
 		Logger:       options.Logger,
 	})
@@ -482,6 +483,29 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 		return nil, fmt.Errorf("build telemetry manager: %w", err)
 	}
 	return manager, nil
+}
+
+// dockerDiscoveryFor adapts the typed Docker adapter into the inventory discovery input.
+//
+// A nil adapter stays nil: an Agent with no Docker capability at all is different from a
+// host where Docker is absent, and only the second one reports an availability state. The
+// adapter itself is already read-only, so wrapping it adds no operation the interface does
+// not have.
+func dockerDiscoveryFor(runtime adapters.DockerRuntime) telemetry.DockerDiscovery {
+	if runtime == nil {
+		return nil
+	}
+	return dockerRuntimeDiscovery{runtime: runtime}
+}
+
+// dockerRuntimeDiscovery is the adapter between the typed Docker interface and discovery.
+type dockerRuntimeDiscovery struct {
+	runtime adapters.DockerRuntime
+}
+
+// Discover implements telemetry.DockerDiscovery.
+func (d dockerRuntimeDiscovery) Discover(ctx context.Context) ([]adapters.ContainerState, error) {
+	return d.runtime.ListContainers(ctx)
 }
 
 // clockFunc adapts a Now function into the scheduler's Clock.

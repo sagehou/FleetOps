@@ -13,6 +13,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/discovery"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -63,6 +64,13 @@ type Config struct {
 	Metrics adapters.MetricsSource
 	// OS reads static platform identity for inventory. A nil source disables inventory.
 	OS adapters.OSHost
+	// Docker supplies Docker and Compose discovery (#17). A nil source means this Agent does
+	// not do discovery, which is different from a host where Docker is absent: an absent
+	// Engine reports a state, a nil source reports nothing at all.
+	Docker DockerDiscovery
+	// Projects is the cached discovery lifecycle decision per Compose project. A nil cache
+	// treats every project as `discovered`; it can never make a project managed.
+	Projects discovery.ProjectStates
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// Rand returns a value in [0,1) for retry jitter. A nil function uses the
@@ -276,6 +284,32 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 	if virtualization == "" {
 		virtualization = "none"
 	}
+	resources := []generated.Resource{{
+		ID:          generated.ResourceID(m.config.NodeID),
+		Kind:        generated.ResourceKindNode,
+		NodeID:      &nodeID,
+		DisplayName: displayName,
+		Visibility:  generated.ResourceVisibility(contract.ResourceVisibilityActive),
+		Provenance: &generated.ResourceProvenance{
+			Source:     generated.RelationshipSource(contract.RelationshipSourceAgentDiscovery),
+			ObservedAt: now,
+		},
+	}}
+
+	// Docker and Compose discovery (#17) join the same snapshot instead of a second report.
+	// One batch per collection is what makes ingestion idempotent: a retry re-sends the same
+	// batch id, so the Control Plane deduplicates the whole snapshot rather than half of it.
+	//
+	// A discovery failure never fails the snapshot. The node resource is still real, so the
+	// report is sent with `incomplete` set, which tells the Control Plane "these resources
+	// were read" rather than "these resources are gone".
+	discovered, discoveryErr := m.collectDiscovery(ctx, now)
+	if discoveryErr != nil {
+		m.logger.Warn("docker discovery failed",
+			slog.String("reason", discoveryReason(discoveryErr)))
+	}
+	resources = append(resources, discovered.Resources...)
+
 	report := generated.InventoryReport{
 		BatchID:         generated.BatchID(batchID),
 		NodeID:          nodeID,
@@ -288,17 +322,8 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 			Architecture:   stringPointer(info.Arch),
 			Virtualization: stringPointer(virtualization),
 		},
-		Resources: []generated.Resource{{
-			ID:          generated.ResourceID(m.config.NodeID),
-			Kind:        generated.ResourceKindNode,
-			NodeID:      &nodeID,
-			DisplayName: displayName,
-			Visibility:  generated.ResourceVisibility(contract.ResourceVisibilityActive),
-			Provenance: &generated.ResourceProvenance{
-				Source:     generated.RelationshipSource(contract.RelationshipSourceAgentDiscovery),
-				ObservedAt: now,
-			},
-		}},
+		Resources:  resources,
+		Incomplete: boolPointer(discovered.Incomplete),
 	}
 
 	payload, err := json.Marshal(report)
@@ -748,5 +773,14 @@ func generatedEvent(event domain.Event) generated.Event {
 
 // stringPointer returns a pointer to a copy of value.
 func stringPointer(value string) *string {
+	return &value
+}
+
+// boolPointer returns a pointer to a copy of value.
+//
+// The contract declares `incomplete` as an optional boolean, so an absent value and an
+// explicit false are different wire documents. Sending `false` explicitly says "this
+// snapshot is complete", which is what the Agent means when discovery succeeded.
+func boolPointer(value bool) *bool {
 	return &value
 }

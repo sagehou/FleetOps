@@ -438,6 +438,54 @@ type CredentialRotationResult struct {
 // An unknown, expired or tampered cursor is rejected with `validation_failed`.
 type Cursor string
 
+// DiscoveryDecision is the generated Go form of the `DiscoveryDecision` schema.
+// One recorded decision about a Compose project on one node. `decided` distinguishes "a
+// human reviewed this and left it discovered" from "nobody has looked yet"; both report
+// state `discovered`, and only the second is outstanding work.
+type DiscoveryDecision struct {
+	// Compose project name as reported by the label. Reported data, display only, and
+	// never interpreted as a permission or a path.
+	// False when no decision is stored and the state is the discovered default.
+	NodeID    NodeID         `json:"node_id"`
+	Project   string         `json:"project"`
+	State     DiscoveryState `json:"state"`
+	Decided   bool           `json:"decided"`
+	DecidedBy *UserID        `json:"decided_by,omitempty"`
+	DecidedAt *Timestamp     `json:"decided_at,omitempty"`
+	UpdatedAt *Timestamp     `json:"updated_at,omitempty"`
+}
+
+// DiscoveryDecisionList is the generated Go form of the `DiscoveryDecisionList` schema.
+// The decided projects for one node, ordered by project name.
+type DiscoveryDecisionList struct {
+	Items []DiscoveryDecision `json:"items"`
+}
+
+// DiscoveryState is the generated Go form of the `DiscoveryState` enum.
+// Lifecycle of a discovered Compose project. Every new project is `discovered`; only a
+// human decision moves it, so an Agent report can never make a project managed. `ignored`
+// and `system` projects are still reported, because "this project exists and was
+// deliberately excluded" is a fact an operator needs.
+type DiscoveryState string
+
+// Allowed values for the generated enum.
+const (
+	DiscoveryStateDiscovered DiscoveryState = "discovered"
+	DiscoveryStateManaged    DiscoveryState = "managed"
+	DiscoveryStateIgnored    DiscoveryState = "ignored"
+	DiscoveryStateSystem     DiscoveryState = "system"
+)
+
+// DiscoveryTransitionRequest is the generated Go form of the `DiscoveryTransitionRequest` schema.
+// A discovery lifecycle trigger. The body carries no target state: the server resolves the
+// single legal target from the current state, so a client cannot write an arbitrary state.
+type DiscoveryTransitionRequest struct {
+	// One of `confirmed`, `ignored`, `classified_system` or `reopened`. An undeclared
+	// trigger, or one that is illegal from the current state, fails with
+	// `409 conflict` and leaves the decision untouched.
+	Trigger string `json:"trigger"`
+}
+
 // EffectiveCollectionPolicy is the generated Go form of the `EffectiveCollectionPolicy` schema.
 // Merged policy actually applied to one node, resolved with node > group > global
 // precedence, so the Agent never merges policies itself.

@@ -1,0 +1,67 @@
+# Discovery: human decisions about Agent-discovered Docker and Compose resources.
+# Issue #17 owns discovery; the Agent observes, an operator decides what an observation means.
+
+schemas:
+  DiscoveryState:
+    type: string
+    description: |
+      Lifecycle of a discovered Compose project. Every new project is `discovered`; only a
+      human decision moves it, so an Agent report can never make a project managed. `ignored`
+      and `system` projects are still reported, because "this project exists and was
+      deliberately excluded" is a fact an operator needs.
+    enum: [discovered, managed, ignored, system]
+
+  DiscoveryDecision:
+    type: object
+    description: |
+      One recorded decision about a Compose project on one node. `decided` distinguishes "a
+      human reviewed this and left it discovered" from "nobody has looked yet"; both report
+      state `discovered`, and only the second is outstanding work.
+    required: [node_id, project, state, decided]
+    properties:
+      node_id:
+        $ref: './common.yaml#/schemas/NodeId'
+      project:
+        type: string
+        minLength: 1
+        maxLength: 128
+        description: |
+          Compose project name as reported by the label. Reported data, display only, and
+          never interpreted as a permission or a path.
+      state:
+        $ref: '#/schemas/DiscoveryState'
+      decided:
+        type: boolean
+        description: False when no decision is stored and the state is the discovered default.
+      decided_by:
+        $ref: './common.yaml#/schemas/UserId'
+      decided_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+      updated_at:
+        $ref: './common.yaml#/schemas/Timestamp'
+
+  DiscoveryDecisionList:
+    type: object
+    description: The decided projects for one node, ordered by project name.
+    required: [items]
+    properties:
+      items:
+        type: array
+        maxItems: 5000
+        items:
+          $ref: '#/schemas/DiscoveryDecision'
+
+  DiscoveryTransitionRequest:
+    type: object
+    description: |
+      A discovery lifecycle trigger. The body carries no target state: the server resolves the
+      single legal target from the current state, so a client cannot write an arbitrary state.
+    required: [trigger]
+    properties:
+      trigger:
+        type: string
+        description: |
+          One of `confirmed`, `ignored`, `classified_system` or `reopened`. An undeclared
+          trigger, or one that is illegal from the current state, fails with
+          `409 conflict` and leaves the decision untouched.
+        enum: [confirmed, ignored, classified_system, reopened]

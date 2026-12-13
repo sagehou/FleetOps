@@ -344,6 +344,26 @@ type HeartbeatService interface {
 	EvaluateConnectivity(ctx context.Context, now domain.Timestamp) ([]domain.ConnectivityTransition, error)
 }
 
+// DiscoveryService owns the human decisions about discovered Compose projects (#17).
+//
+// Discovery itself happens on the node; this service only reads the decided state and records
+// a new decision. That split is deliberate: an Agent report is untrusted data, while a decision
+// belongs to a named operator and must survive every subsequent observation.
+//
+// Every mutating method takes a trigger, never a target state, so the lifecycle resolves the
+// single legal outcome and a caller cannot write an arbitrary state.
+type DiscoveryService interface {
+	// ListDecisions returns the decided projects for one node. A project with no decision is
+	// `discovered` and does not appear; the caller combines this list with the observed
+	// resources so an unreviewed project is still visible.
+	ListDecisions(ctx context.Context, actor Actor, node domain.NodeID) ([]domain.DiscoveryDecision, error)
+	// GetDecision returns one project's decision, defaulting to `discovered`.
+	GetDecision(ctx context.Context, actor Actor, node domain.NodeID, project string) (domain.DiscoveryDecision, error)
+	// ApplyTransition applies one declared discovery trigger to a project. An Agent principal
+	// is refused: only a user can decide what an observation means.
+	ApplyTransition(ctx context.Context, actor Actor, node domain.NodeID, project string, trigger string) (domain.DiscoveryDecision, error)
+}
+
 // EventFilter is the declared event list filter.
 type EventFilter struct {
 	Severities []domain.Severity
@@ -696,6 +716,7 @@ type Services struct {
 	NodeGroups     NodeGroupService
 	Agents         AgentService
 	Telemetry      TelemetryService
+	Discovery      DiscoveryService
 	Heartbeat      HeartbeatService
 	Notify         NotificationService
 	Policies       PolicyService

@@ -447,6 +447,56 @@ export interface CredentialRotationResult {
 export type Cursor = string;
 
 /**
+ * One recorded decision about a Compose project on one node. `decided` distinguishes "a
+ * human reviewed this and left it discovered" from "nobody has looked yet"; both report
+ * state `discovered`, and only the second is outstanding work.
+ */
+export interface DiscoveryDecision {
+  node_id: NodeId;
+  /**
+   * Compose project name as reported by the label. Reported data, display only, and
+   * never interpreted as a permission or a path.
+   */
+  project: string;
+  state: DiscoveryState;
+  /**
+   * False when no decision is stored and the state is the discovered default.
+   */
+  decided: boolean;
+  decided_by?: UserId | undefined;
+  decided_at?: Timestamp | undefined;
+  updated_at?: Timestamp | undefined;
+}
+
+/**
+ * The decided projects for one node, ordered by project name.
+ */
+export interface DiscoveryDecisionList {
+  items: DiscoveryDecision[];
+}
+
+/**
+ * Lifecycle of a discovered Compose project. Every new project is `discovered`; only a
+ * human decision moves it, so an Agent report can never make a project managed. `ignored`
+ * and `system` projects are still reported, because "this project exists and was
+ * deliberately excluded" is a fact an operator needs.
+ */
+export type DiscoveryState = "discovered" | "managed" | "ignored" | "system";
+
+/**
+ * A discovery lifecycle trigger. The body carries no target state: the server resolves the
+ * single legal target from the current state, so a client cannot write an arbitrary state.
+ */
+export interface DiscoveryTransitionRequest {
+  /**
+   * One of `confirmed`, `ignored`, `classified_system` or `reopened`. An undeclared
+   * trigger, or one that is illegal from the current state, fails with
+   * `409 conflict` and leaves the decision untouched.
+   */
+  trigger: "confirmed" | "ignored" | "classified_system" | "reopened";
+}
+
+/**
  * Merged policy actually applied to one node, resolved with node > group > global
  * precedence, so the Agent never merges policies itself.
  */
@@ -2963,6 +3013,7 @@ export type ApiOperationId =
   | "getAuthSetupStatus"
   | "getCapabilities"
   | "getCollectionPolicy"
+  | "getDiscoveryDecision"
   | "getEffectiveCollectionPolicy"
   | "getExport"
   | "getLiveness"
@@ -2978,6 +3029,7 @@ export type ApiOperationId =
   | "listAuditEvents"
   | "listAuthSessions"
   | "listCollectionPolicies"
+  | "listDiscoveryDecisions"
   | "listEnabledOidcProviders"
   | "listEvents"
   | "listExports"
@@ -3006,6 +3058,7 @@ export type ApiOperationId =
   | "submitMetricBatch"
   | "submitTask"
   | "testOidcProvider"
+  | "transitionDiscovery"
   | "transitionNode"
   | "unlinkOidcIdentity"
   | "updateNode"
@@ -3051,6 +3104,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "getAuthSetupStatus", method: "GET", path: "/api/v1/auth/setup/status", tag: "auth", deprecated: false },
   { operationId: "getCapabilities", method: "GET", path: "/api/v1/capabilities", tag: "meta", deprecated: false },
   { operationId: "getCollectionPolicy", method: "GET", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
+  { operationId: "getDiscoveryDecision", method: "GET", path: "/api/v1/nodes/{nodeId}/discovery/{project}", tag: "nodes", deprecated: false },
   { operationId: "getEffectiveCollectionPolicy", method: "GET", path: "/api/v1/nodes/{nodeId}/collection-policy", tag: "telemetry", deprecated: false },
   { operationId: "getExport", method: "GET", path: "/api/v1/exports/{exportId}", tag: "evidence", deprecated: false },
   { operationId: "getLiveness", method: "GET", path: "/api/v1/health/live", tag: "meta", deprecated: false },
@@ -3066,6 +3120,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listAuditEvents", method: "GET", path: "/api/v1/audit-events", tag: "operations", deprecated: false },
   { operationId: "listAuthSessions", method: "GET", path: "/api/v1/auth/sessions", tag: "auth", deprecated: false },
   { operationId: "listCollectionPolicies", method: "GET", path: "/api/v1/collection-policies", tag: "telemetry", deprecated: false },
+  { operationId: "listDiscoveryDecisions", method: "GET", path: "/api/v1/nodes/{nodeId}/discovery", tag: "nodes", deprecated: false },
   { operationId: "listEnabledOidcProviders", method: "GET", path: "/api/v1/auth/oidc/providers", tag: "auth", deprecated: false },
   { operationId: "listEvents", method: "GET", path: "/api/v1/events", tag: "telemetry", deprecated: false },
   { operationId: "listExports", method: "GET", path: "/api/v1/exports", tag: "evidence", deprecated: false },
@@ -3094,6 +3149,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "submitMetricBatch", method: "POST", path: "/api/v1/agent/metrics/batches", tag: "telemetry", deprecated: false },
   { operationId: "submitTask", method: "POST", path: "/api/v1/tasks", tag: "operations", deprecated: false },
   { operationId: "testOidcProvider", method: "POST", path: "/api/v1/oidc-providers/{providerId}/test", tag: "oidc-providers", deprecated: false },
+  { operationId: "transitionDiscovery", method: "POST", path: "/api/v1/nodes/{nodeId}/discovery/{project}/transitions", tag: "nodes", deprecated: false },
   { operationId: "transitionNode", method: "POST", path: "/api/v1/nodes/{nodeId}/transitions", tag: "nodes", deprecated: false },
   { operationId: "unlinkOidcIdentity", method: "DELETE", path: "/api/v1/auth/oidc/links/{identityId}", tag: "auth", deprecated: false },
   { operationId: "updateNode", method: "PATCH", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },

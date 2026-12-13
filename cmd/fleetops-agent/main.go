@@ -26,6 +26,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent"
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/collector"
+	"github.com/sagehou/FleetOps/internal/agent/docker"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/identity"
@@ -117,7 +118,7 @@ func run(args []string, stdout io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	host, err := systemHost()
+	host, err := systemHost(hostOptions{})
 	if err != nil {
 		return err
 	}
@@ -149,12 +150,42 @@ func run(args []string, stdout io.Writer) error {
 // no socket and writes nothing; collection itself starts only once an authenticated telemetry
 // transport is injected (#9/#30), but the capabilities are present from process start so a
 // missing adapter is visible in health and the first collection cycle has a real source.
-func systemHost() (adapters.Host, error) {
+//
+// Docker discovery (#17) is attached only when an Engine socket exists on this host, so an
+// Agent on a host without Docker reports the capability as absent instead of carrying an
+// adapter that can only fail. Attaching it reads nothing at start: the socket is opened on
+// the first collection, and the client can only issue GET requests.
+func systemHost(options hostOptions) (adapters.Host, error) {
 	source, err := collector.NewProcCollector(collector.Config{})
 	if err != nil {
 		return adapters.Host{}, fmt.Errorf("build procfs collector: %w", err)
 	}
-	return adapters.Host{OS: source, Metrics: source}, nil
+	host := adapters.Host{OS: source, Metrics: source}
+
+	socketPath := options.DockerSocketPath
+	if socketPath == "" {
+		socketPath = docker.DefaultSocketPath
+	}
+	// A missing socket is not an error: it is the normal state of a host without Docker, and
+	// the Agent must start anyway. The adapter is only attached when the socket is there, so
+	// "no adapter" means "no Docker on this host" rather than a deferred failure.
+	if info, err := os.Stat(socketPath); err == nil && !info.IsDir() {
+		runtime, err := docker.NewRuntime(docker.Config{SocketPath: socketPath})
+		if err != nil {
+			return adapters.Host{}, fmt.Errorf("build docker adapter: %w", err)
+		}
+		host.Docker = runtime
+	}
+	return host, nil
+}
+
+// hostOptions carries the deployment choices the host adapters need.
+//
+// They are explicit arguments rather than package variables so a test can point the adapter
+// at a fixture socket without changing process-wide state.
+type hostOptions struct {
+	// DockerSocketPath overrides the Engine socket path. Empty uses the standard one.
+	DockerSocketPath string
 }
 
 // runCheck opens local state, prints a health report and exits.

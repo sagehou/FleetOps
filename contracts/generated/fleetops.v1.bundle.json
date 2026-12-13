@@ -3653,6 +3653,200 @@
         }
       }
     },
+    "/api/v1/nodes/{nodeId}/discovery": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listDiscoveryDecisions",
+        "tags": [
+          "nodes"
+        ],
+        "summary": "List the decided Compose projects for one node",
+        "description": "Returns only projects a human has decided about. A project with no decision is\n`discovered` and is visible through the node's inventory resources rather than this\nlist, so an unreviewed project is never hidden and this list stays bounded by what\nwas actually decided.\n",
+        "responses": {
+          "200": {
+            "description": "Decided projects, ordered by project name.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryDecisionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/nodes/{nodeId}/discovery/{project}": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        },
+        {
+          "name": "project",
+          "in": "path",
+          "required": true,
+          "description": "Compose project name as reported by the Agent label.",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getDiscoveryDecision",
+        "tags": [
+          "nodes"
+        ],
+        "summary": "Read one Compose project's discovery decision",
+        "responses": {
+          "200": {
+            "description": "The decision, or the discovered default when nothing was decided.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryDecision"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
+    "/api/v1/nodes/{nodeId}/discovery/{project}/transitions": {
+      "parameters": [
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        },
+        {
+          "name": "project",
+          "in": "path",
+          "required": true,
+          "description": "Compose project name as reported by the Agent label.",
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "transitionDiscovery",
+        "tags": [
+          "nodes"
+        ],
+        "summary": "Apply one discovery lifecycle trigger",
+        "description": "The only way to change a discovery state. The body names a trigger, never a target\nstate: the server resolves the single legal outcome from the current state. An\nundeclared trigger, or one that is illegal from the current state, fails with\n`409 conflict` and leaves the decision untouched.\n\nOnly a human principal may call this. An Agent can report observations but cannot\ndecide what they mean, which is what makes `managed` require a human confirmation.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoveryTransitionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The decision after the transition.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryDecision"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "operationId": "listEvents",
@@ -9490,6 +9684,88 @@
           },
           "updated_at": {
             "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "DiscoveryState": {
+        "type": "string",
+        "description": "Lifecycle of a discovered Compose project. Every new project is `discovered`; only a\nhuman decision moves it, so an Agent report can never make a project managed. `ignored`\nand `system` projects are still reported, because \"this project exists and was\ndeliberately excluded\" is a fact an operator needs.\n",
+        "enum": [
+          "discovered",
+          "managed",
+          "ignored",
+          "system"
+        ]
+      },
+      "DiscoveryDecision": {
+        "type": "object",
+        "description": "One recorded decision about a Compose project on one node. `decided` distinguishes \"a\nhuman reviewed this and left it discovered\" from \"nobody has looked yet\"; both report\nstate `discovered`, and only the second is outstanding work.\n",
+        "required": [
+          "node_id",
+          "project",
+          "state",
+          "decided"
+        ],
+        "properties": {
+          "node_id": {
+            "$ref": "#/components/schemas/NodeId"
+          },
+          "project": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Compose project name as reported by the label. Reported data, display only, and\nnever interpreted as a permission or a path.\n"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DiscoveryState"
+          },
+          "decided": {
+            "type": "boolean",
+            "description": "False when no decision is stored and the state is the discovered default."
+          },
+          "decided_by": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "decided_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "DiscoveryDecisionList": {
+        "type": "object",
+        "description": "The decided projects for one node, ordered by project name.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 5000,
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryDecision"
+            }
+          }
+        }
+      },
+      "DiscoveryTransitionRequest": {
+        "type": "object",
+        "description": "A discovery lifecycle trigger. The body carries no target state: the server resolves the\nsingle legal target from the current state, so a client cannot write an arbitrary state.\n",
+        "required": [
+          "trigger"
+        ],
+        "properties": {
+          "trigger": {
+            "type": "string",
+            "description": "One of `confirmed`, `ignored`, `classified_system` or `reopened`. An undeclared\ntrigger, or one that is illegal from the current state, fails with\n`409 conflict` and leaves the decision untouched.\n",
+            "enum": [
+              "confirmed",
+              "ignored",
+              "classified_system",
+              "reopened"
+            ]
           }
         }
       },

@@ -118,8 +118,56 @@ type ContainerState struct {
 	ComposeProject string
 	// ComposeService is the Compose service label, or empty.
 	ComposeService string
+	// ComposeWorkingDir is the Compose project working directory label, or empty.
+	//
+	// It is a reference, not a read: the adapter reports the directory the label names and
+	// never enumerates or reads the files inside it, so a Compose file's `.env` neighbour
+	// stays unread.
+	ComposeWorkingDir string
+	// ComposeConfigFiles are the Compose configuration file paths the label names.
+	//
+	// Reported as references for an operator to inspect on the host. The adapter never
+	// opens them, so a secrets file referenced from a Compose file is never read.
+	ComposeConfigFiles []string
 	// Ports lists published port mappings as "host:container/proto" strings.
 	Ports []string
+	// Limits is the configured resource ceiling, never the current usage.
+	Limits ResourceLimits
+	// Mounts is mount metadata: type, name and destination, never contents.
+	Mounts []MountRef
+}
+
+// ResourceLimits is a container's configured ceiling.
+//
+// These are limits, not usage samples: a limit is stable configuration and belongs in
+// inventory, while usage is a metric sample owned by #10. Zero means "not limited", which is
+// why an unset field is reported as zero rather than as an absent pointer.
+type ResourceLimits struct {
+	// MemoryBytes is the memory limit in bytes. Zero means unlimited.
+	MemoryBytes int64
+	// NanoCPUs is the CPU quota in units of 1e-9 CPU. Zero means unlimited.
+	NanoCPUs int64
+	// CPUShares is the relative CPU weight. Zero means the daemon default.
+	CPUShares int64
+	// PidsLimit is the process limit. Nil means unlimited.
+	PidsLimit *int64
+}
+
+// MountRef is one mount as metadata.
+//
+// Source is deliberately absent. A bind mount's source is a host filesystem path, and
+// reporting it would disclose the host's directory layout without being needed to identify
+// the mount: Destination plus Name is enough to build a `mounts` relationship, and the
+// adapter never reads what is behind the path either way.
+type MountRef struct {
+	// Type is the mount type, for example "bind", "volume" or "tmpfs".
+	Type string
+	// Name is the volume name for a named volume, or empty for a bind mount.
+	Name string
+	// Destination is the path inside the container.
+	Destination string
+	// ReadOnly reports that the mount is mounted read-only.
+	ReadOnly bool
 }
 
 // DockerRuntime observes Docker Engine state.

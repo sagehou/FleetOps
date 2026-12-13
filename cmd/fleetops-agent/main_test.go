@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -162,7 +163,7 @@ func TestRunCheckFailsOnUnusableDataDir(t *testing.T) {
 func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	t.Parallel()
 
-	host, err := systemHost()
+	host, err := systemHost(hostOptions{})
 	if err != nil {
 		t.Fatalf("build system host: %v", err)
 	}
@@ -172,6 +173,42 @@ func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	}
 	if !available[adapters.CapabilityOS] {
 		t.Error("the system host has no platform-identity source")
+	}
+}
+
+// TestSystemHostOmitsDockerWhenNoSocketExists proves an Agent on a host without Docker still
+// starts, and reports the capability as absent instead of carrying an adapter that can only
+// fail. This is the "Docker not installed" case of #17 at the binary's own wiring level.
+func TestSystemHostOmitsDockerWhenNoSocketExists(t *testing.T) {
+	t.Parallel()
+
+	missing := filepath.Join(t.TempDir(), "absent.sock")
+	host, err := systemHost(hostOptions{DockerSocketPath: missing})
+	if err != nil {
+		t.Fatalf("a host without Docker must still build: %v", err)
+	}
+	if host.Available()[adapters.CapabilityDocker] {
+		t.Error("the docker capability must be absent when no socket exists")
+	}
+}
+
+// TestSystemHostAttachesDockerWhenSocketExists proves discovery is wired when the socket is
+// present. The socket is a plain file here: the adapter is attached at start and only reads
+// when a collection runs, so no daemon is needed to prove the wiring.
+func TestSystemHostAttachesDockerWhenSocketExists(t *testing.T) {
+	t.Parallel()
+
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatalf("create placeholder socket: %v", err)
+	}
+
+	host, err := systemHost(hostOptions{DockerSocketPath: socket})
+	if err != nil {
+		t.Fatalf("build system host: %v", err)
+	}
+	if !host.Available()[adapters.CapabilityDocker] {
+		t.Error("the docker capability must be present when the socket exists")
 	}
 }
 
