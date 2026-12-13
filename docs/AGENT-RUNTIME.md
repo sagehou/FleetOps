@@ -28,7 +28,7 @@ Deliberately **not** delivered, because another Issue owns it:
 
 | Concern | Issue |
 |---|---|
-| Adaptive sampling tiers, aggregation and anomaly detection | #32 |
+| Adaptive sampling tiers, aggregation and anomaly detection | Delivered by #32; see [TELEMETRY.md](TELEMETRY.md) |
 | Docker/Compose discovery | #17 |
 | Full systemd management (start, stop, enable) | #54 — read-only inventory is delivered, see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
 | Privileged helper operations | #52 |

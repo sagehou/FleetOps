@@ -65,6 +65,7 @@ type SystemdState struct {
 // without systemd, a restricted container and a permission refusal are all normal operating
 // conditions, and turning them into loop failures would make every such node look broken.
 func (m *Manager) CollectSystemd(ctx context.Context) error {
+	m.refreshPolicy()
 	if m.config.Systemd == nil {
 		return ErrSystemdUnavailable
 	}
@@ -89,7 +90,7 @@ func (m *Manager) CollectSystemd(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	m.appendSamples(samples)
+	m.ingestSamples(samples)
 	return nil
 }
 

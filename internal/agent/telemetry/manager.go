@@ -2,6 +2,8 @@ package telemetry
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +43,10 @@ const (
 	DefaultRetryBase = 5 * time.Second
 	// DefaultRetryMax caps the exponential retry delay.
 	DefaultRetryMax = 5 * time.Minute
+	// DefaultMaxAggregateSeries bounds the number of open aggregation windows.
+	DefaultMaxAggregateSeries = defaultMaxAggregateSeries
+	// DefaultJointWarningSeries is how many independent warning series escalate a host.
+	DefaultJointWarningSeries = 3
 )
 
 // ErrInventoryUnavailable reports that no OS adapter can produce an inventory snapshot.
@@ -98,6 +104,10 @@ type Config struct {
 	MaxBufferedSamples  int
 	MaxBufferedBytes    int
 	MaxDeliveriesPerRun int
+	MaxAggregateSeries  int
+	BaselineMaxAge      time.Duration
+	ColdStartSamples    int
+	JointWarningSeries  int
 	RetryBase           time.Duration
 	RetryMax            time.Duration
 }
@@ -113,8 +123,21 @@ type Manager struct {
 	logger *slog.Logger
 
 	mu           sync.Mutex
-	pending      []generated.MetricSample
+	pending      []pendingSample
 	pendingBytes int
+	// aggregates holds one open rollup per label-free series in normal mode.
+	aggregates map[string]*metricAccumulator
+	// adaptive owns the tier and upload backoff. detector owns the learned baselines.
+	adaptive *adaptiveStateMachine
+	detector *Detector
+	// lastRevision detects a newly accepted collection policy. The policy is re-read on
+	// every collection and upload so a config sync takes effect without a restart.
+	lastRevision int64
+	// lastBaselineReset is the token whose reset has already been applied. A token is runtime
+	// state, not a policy revision, so it is compared separately from lastRevision.
+	lastBaselineReset string
+	// cadenceNotifier wakes the scheduler when a tier or backoff changes the cadence.
+	cadenceNotifier func()
 	// systemd is the most recent availability report. It is kept here rather than in a
 	// collector so health, inventory and the metric path all read the same observation.
 	systemd *SystemdState
@@ -172,7 +195,32 @@ func NewManager(config Config) (*Manager, error) {
 	if config.RetryBase > config.RetryMax {
 		return nil, errors.New("retry base must not exceed retry maximum")
 	}
-	manager := &Manager{config: config, logger: config.Logger}
+	if config.MaxAggregateSeries <= 0 || config.MaxAggregateSeries > maxAggregatesPerBatch {
+		config.MaxAggregateSeries = DefaultMaxAggregateSeries
+	}
+	if config.BaselineMaxAge <= 0 {
+		config.BaselineMaxAge = DefaultBaselineMaxAge
+	}
+	if config.ColdStartSamples <= 0 {
+		config.ColdStartSamples = DefaultColdStartSamples
+	}
+	if config.JointWarningSeries <= 0 {
+		config.JointWarningSeries = DefaultJointWarningSeries
+	}
+
+	active := config.Store.Active()
+	manager := &Manager{
+		config:            config,
+		logger:            config.Logger,
+		aggregates:        make(map[string]*metricAccumulator),
+		lastRevision:      active.Revision,
+		lastBaselineReset: config.Store.BaselineResetToken(),
+		adaptive:          newAdaptiveStateMachine(active, jointWarningSeriesFor(active.Anomaly, config.JointWarningSeries), config.Now),
+		detector: newDetector(active.Anomaly, detectorConfig{
+			maxAge:    baselineMaxAgeFor(active, config.BaselineMaxAge),
+			coldStart: config.ColdStartSamples,
+		}),
+	}
 	if config.Drift != nil {
 		if config.Drift.Store == nil {
 			return nil, errors.New("drift settings require a store")
@@ -194,11 +242,150 @@ func NewManager(config Config) (*Manager, error) {
 	return manager, nil
 }
 
+// SetCadenceNotifier installs the scheduler wake-up called when the adaptive tier changes a
+// cadence. It is optional so a Manager can be tested without a scheduler.
+func (m *Manager) SetCadenceNotifier(notify func()) {
+	m.mu.Lock()
+	m.cadenceNotifier = notify
+	m.mu.Unlock()
+}
+
+// SamplingInterval reports the cadence the collection loop must use next.
+func (m *Manager) SamplingInterval() time.Duration {
+	return m.adaptive.samplingInterval()
+}
+
+// UploadInterval reports the cadence the upload loop must use next.
+func (m *Manager) UploadInterval() time.Duration {
+	return m.adaptive.uploadInterval()
+}
+
+// Adaptive returns the observable sampling and upload state.
+func (m *Manager) Adaptive() AdaptiveState {
+	return m.adaptive.state()
+}
+
+// BaselineSamples reports how many observations one series has learned. It is the observable
+// result of a reset and relearn, used by operators and the end-to-end reset test.
+func (m *Manager) BaselineSamples(seriesKey string) int {
+	return m.detector.BaselineSamples(seriesKey)
+}
+
+// ResetBaselines forgets every learned baseline. The next observations are treated as a cold
+// start, which is the local half of the administrator reset required by the policy.
+func (m *Manager) ResetBaselines() {
+	m.detector.resetAll()
+	m.logger.Info("metric anomaly baselines were reset")
+}
+
+// refreshPolicy installs a newly accepted revision's cadences and detector policy.
+//
+// The accepted revision is the single source for both. A policy edit must take effect on the
+// next cycle without a restart, and the Agent must keep the last accepted policy while
+// offline; both properties come from reading Store.Active() here rather than caching the
+// values at construction.
+func (m *Manager) refreshPolicy() {
+	active := m.config.Store.Active()
+	resetToken := m.config.Store.BaselineResetToken()
+	m.mu.Lock()
+	changed := active.Revision != m.lastRevision
+	resetRequested := resetToken != "" && resetToken != m.lastBaselineReset
+	if changed {
+		m.lastRevision = active.Revision
+	}
+	if resetRequested {
+		m.lastBaselineReset = resetToken
+	}
+	m.mu.Unlock()
+
+	if resetRequested {
+		// The administrator entry does not need a new policy revision to be meaningful: the
+		// token is an explicit reset signal. Clearing here and relearning from the next
+		// samples is the observable effect of the request.
+		m.detector.resetAll()
+		m.logBaselineReset(resetToken)
+	}
+	if !changed {
+		return
+	}
+	m.adaptive.applyRevision(active)
+	m.adaptive.setJointWarningSeries(jointWarningSeriesFor(active.Anomaly, m.config.JointWarningSeries))
+	m.detector.setPolicy(active.Anomaly)
+	m.detector.setMaxAge(baselineMaxAgeFor(active, m.config.BaselineMaxAge))
+	m.notifyCadence()
+}
+
+// logBaselineReset records that a reset happened without retaining the token value.
+func (m *Manager) logBaselineReset(token string) {
+	m.logger.Info("metric anomaly baselines were reset by the Control Plane",
+		slog.String("reset_token_fingerprint", resetTokenFingerprint(token)))
+}
+
+// resetTokenFingerprint returns a short, non-reversible identifier for logs.
+//
+// The reset token is a control value, not a credential, but the security invariant still says
+// tokens never enter logs. A truncated SHA-256 lets an operator correlate two log lines
+// without retaining the value that the Agent compares.
+func resetTokenFingerprint(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// baselineMaxAgeFor derives the baseline freshness bound from the accepted policy.
+//
+// The contract's AnomalyPolicy has no separate expiry field, so expiry is the time spanned by
+// the configured window at the normal sampling cadence. Changing window_samples or the normal
+// sampling interval therefore changes expiry through the same #11 configuration sync path as
+// the thresholds; a local fallback applies before the first revision.
+func baselineMaxAgeFor(revision config.Revision, fallback time.Duration) time.Duration {
+	if revision.Anomaly.WindowSamples > 0 && revision.CollectionInterval > 0 {
+		span := time.Duration(revision.Anomaly.WindowSamples) * revision.CollectionInterval
+		if span > 0 {
+			return span
+		}
+	}
+	return fallback
+}
+
+// jointWarningSeriesFor derives the multi-metric joint threshold from the accepted policy.
+//
+// The contract has no separate joint-series field, so the confirmation count is the policy
+// input: a host escalates when the number of independently confirmed warning series reaches
+// the same confirmation strength. At least two series are required, otherwise one ordinary
+// anomaly would skip the confirmation tier.
+func jointWarningSeriesFor(policy domain.AnomalyPolicy, fallback int) int {
+	threshold := policy.ConsecutiveConfirmationSamples
+	if threshold <= 0 {
+		// A zero is the pre-policy/default placeholder, not a policy decision. Use the local
+		// fallback for that case only; an explicit policy value of 1 is honoured as 2 by the
+		// floor below, matching the documented max(2, consecutive_confirmation_samples).
+		threshold = fallback
+	}
+	if threshold < 2 {
+		threshold = 2
+	}
+	return threshold
+}
+
+// notifyCadence wakes the scheduler after a cadence change.
+func (m *Manager) notifyCadence() {
+	m.mu.Lock()
+	notify := m.cadenceNotifier
+	m.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+}
+
 // Collect samples the host and appends the samples to the bounded metric buffer.
 //
 // A missing metrics adapter is a normal host condition (a minimal container), not a loop
 // failure: it returns nil and leaves the health report to the capability accounting.
 func (m *Manager) Collect(ctx context.Context) error {
+	m.refreshPolicy()
 	if m.config.Metrics == nil {
 		return nil
 	}
@@ -210,13 +397,121 @@ func (m *Manager) Collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	m.appendSamples(samples)
+	now := m.config.Now().UTC()
+	m.evaluateAnomalies(ctx, samples, now)
+	m.ingestSamples(samples)
 	return nil
 }
 
 // Upload moves buffered samples into the outbox and drains ready deliveries.
+//
+// One upload run also advances the severe-anomaly backoff. The counter is advanced after the
+// flush, even if a delivery failed: backoff describes how long the incident has lasted, not
+// whether this particular attempt reached the server.
 func (m *Manager) Upload(ctx context.Context) error {
+	defer func() {
+		if m.adaptive.advanceUpload() {
+			m.logAdaptive()
+			m.notifyCadence()
+		}
+	}()
 	return m.Flush(ctx)
+}
+
+// evaluateAnomalies runs the local detector and applies its tier decisions.
+//
+// The detector sees the same samples the collection produced, after the category gate, so a
+// disabled category cannot influence a baseline or an alert. A failed event publication does
+// not fail collection: the samples are still valid evidence, and a local disk problem that
+// prevents the event from being queued is reported through the loop health by the returned
+// error. A network failure on immediate critical delivery is logged, because the event is
+// already durable in the outbox.
+func (m *Manager) evaluateAnomalies(ctx context.Context, samples []generated.MetricSample, now time.Time) {
+	verdicts := m.detector.observe(samples, now)
+	if len(verdicts) == 0 {
+		return
+	}
+	changed := m.adaptive.observe(verdicts, now)
+	for _, verdict := range verdicts {
+		if !verdict.Changed && !verdict.Recovered {
+			continue
+		}
+		m.logVerdict(verdict)
+		if err := m.publishAnomalyEvent(ctx, verdict, now); err != nil {
+			m.logger.Warn("anomaly event could not be queued",
+				slog.String("series_key", verdict.SeriesKey),
+				slog.String("error", err.Error()))
+		}
+	}
+	if changed {
+		m.logAdaptive()
+		m.notifyCadence()
+	}
+}
+
+// publishAnomalyEvent records a detected or recovered anomaly as a durable event.
+func (m *Manager) publishAnomalyEvent(ctx context.Context, verdict Verdict, at time.Time) error {
+	id, err := idgen.UUID()
+	if err != nil {
+		return fmt.Errorf("generate anomaly event id: %w", err)
+	}
+	eventType := contract.EventTypeMetricAnomalyDetected
+	severity := contract.SeverityWarning
+	level := verdict.Level.String()
+	if verdict.Recovered {
+		eventType = contract.EventTypeMetricAnomalyRecovered
+		severity = contract.SeverityInfo
+		level = levelNormal.String()
+	} else if verdict.Level == levelCritical {
+		severity = contract.SeverityCritical
+	}
+	payload := map[string]any{
+		"series_key":    verdict.SeriesKey,
+		"level":         level,
+		"score":         verdict.Score,
+		"threshold":     verdict.Threshold,
+		"sampling_tier": string(m.adaptive.samplingTier()),
+	}
+	event := domain.Event{
+		ID:         id,
+		Type:       eventType,
+		Severity:   severity,
+		OccurredAt: at,
+		Source:     "agent.telemetry",
+		Payload:    payload,
+	}
+	return m.PublishEvent(ctx, event)
+}
+
+// logVerdict records one level transition with stable, machine-readable fields.
+func (m *Manager) logVerdict(verdict Verdict) {
+	attributes := []any{
+		slog.String("series_key", verdict.SeriesKey),
+		slog.String("level", verdict.Level.String()),
+		slog.String("previous_level", verdict.Previous.String()),
+		slog.Float64("mad_score", verdict.Score),
+		slog.Float64("mad_threshold", verdict.Threshold),
+		slog.Bool("recovered", verdict.Recovered),
+		slog.Bool("cold_start", verdict.ColdStart),
+	}
+	if verdict.Recovered {
+		m.logger.Info("metric anomaly recovered", attributes...)
+		return
+	}
+	m.logger.Warn("metric anomaly detected", attributes...)
+}
+
+// logAdaptive records why the tier or upload cadence changed.
+func (m *Manager) logAdaptive() {
+	state := m.adaptive.state()
+	m.logger.Info("adaptive telemetry cadence changed",
+		slog.String("sampling_tier", string(state.SamplingTier)),
+		slog.String("upload_tier", string(state.UploadTier)),
+		slog.Duration("sampling_interval", state.SamplingInterval),
+		slog.Duration("upload_interval", state.UploadInterval),
+		slog.Int("backoff_step", state.BackoffStep),
+		slog.String("reason", state.Reason),
+		slog.Time("changed_at", state.ChangedAt))
 }
 
 // Flush drains the metric buffer and every ready delivery.
@@ -225,6 +520,7 @@ func (m *Manager) Upload(ctx context.Context) error {
 // when the network is down. Delivery then tries the whole ready set; a failure leaves the
 // row buffered for the next run.
 func (m *Manager) Flush(ctx context.Context) error {
+	m.refreshPolicy()
 	if err := m.drainPending(ctx); err != nil {
 		return err
 	}
@@ -456,26 +752,36 @@ func (m *Manager) PublishEvent(ctx context.Context, event domain.Event) error {
 		return fmt.Errorf("encode event report: %w", err)
 	}
 	now := m.config.Now().UTC()
+	priority := state.PriorityImportantEvent
+	if event.IsCritical() {
+		// Critical events share the highest class with task results. Losing one loses the
+		// only evidence of the incident, and a metric flood must never displace it.
+		priority = state.PriorityCriticalEvent
+	}
 	if err := m.config.Outbox.Enqueue(ctx, state.Delivery{
 		Kind:      state.KindEventReport,
 		ItemID:    batchID,
 		Payload:   payload,
-		Priority:  state.PriorityImportantEvent,
+		Priority:  priority,
 		CreatedAt: now,
 	}); err != nil {
 		return fmt.Errorf("queue event report: %w", err)
 	}
-	if event.IsCritical() {
+	if event.IsCritical() && m.config.Store.Active().CriticalEventsImmediate {
 		return m.FlushOutbox(ctx)
 	}
 	return nil
 }
 
 // Pending reports the buffered metric samples and their estimated size.
+//
+// An open aggregation window counts as one pending sample: its representative raw sample is
+// what a flush actually sends alongside the rollup. This keeps the health number meaningful
+// without pretending a 15-minute window is fifteen samples.
 func (m *Manager) Pending() (samples int, bytes int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.pending), m.pendingBytes
+	return len(m.pending) + len(m.aggregates), m.pendingBytes
 }
 
 // deliver attempts one outbox row exactly once.
@@ -530,9 +836,16 @@ func (m *Manager) deliver(ctx context.Context, delivery state.Delivery) error {
 }
 
 // drainPending turns buffered samples into durable outbox rows.
+//
+// Aggregate windows are drained first: they describe a complete normal window and are the
+// low-density half of the contract. Raw anomaly samples follow in tier order, so a severe
+// window that just ended is not delayed behind ordinary data.
 func (m *Manager) drainPending(ctx context.Context) error {
+	if err := m.drainAggregates(ctx); err != nil {
+		return err
+	}
 	for {
-		batch, count, payload, err := m.buildBatch()
+		batch, count, payload, priority, err := m.buildRawBatch()
 		if err != nil {
 			return err
 		}
@@ -550,15 +863,11 @@ func (m *Manager) drainPending(ctx context.Context) error {
 			Kind:      state.KindMetricBatch,
 			ItemID:    string(batch.BatchID),
 			Payload:   payload,
-			Priority:  state.PriorityMetricBatch,
+			Priority:  priority,
 			CreatedAt: now,
 		})
 		switch {
-		case enqueueErr == nil:
-			m.mu.Lock()
-			m.dropHeadLocked(count)
-			m.mu.Unlock()
-		case errors.Is(enqueueErr, state.ErrDuplicateDelivery):
+		case enqueueErr == nil, errors.Is(enqueueErr, state.ErrDuplicateDelivery):
 			m.mu.Lock()
 			m.dropHeadLocked(count)
 			m.mu.Unlock()
@@ -568,84 +877,61 @@ func (m *Manager) drainPending(ctx context.Context) error {
 	}
 }
 
-// buildBatch takes the largest prefix that fits both limits.
+// buildRawBatch takes the largest same-tier prefix that fits both limits.
 //
 // It returns a nil batch when the head sample alone exceeds the payload bound; that sample is
 // dropped (ordinary metrics are the class the offline policy allows discarding) and the loop
-// continues with the rest.
-func (m *Manager) buildBatch() (*generated.MetricBatch, int, []byte, error) {
+// continues with the rest. A tier boundary starts a new batch, so a severe window is never
+// relabelled as normal by a later transition.
+func (m *Manager) buildRawBatch() (*generated.MetricBatch, int, []byte, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if len(m.pending) == 0 {
-		return nil, 0, nil, nil
+		return nil, 0, nil, 0, nil
 	}
-	count := len(m.pending)
-	if count > m.config.MaxSamplesPerBatch {
-		count = m.config.MaxSamplesPerBatch
+	tier := m.pending[0].Tier
+	priority := m.pending[0].Priority
+	count := 0
+	for count < len(m.pending) && count < m.config.MaxSamplesPerBatch && m.pending[count].Tier == tier {
+		count++
 	}
 	for count >= 1 {
 		batchID, err := idgen.UUID()
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("generate metric batch id: %w", err)
+			return nil, 0, nil, 0, fmt.Errorf("generate metric batch id: %w", err)
 		}
 		revision := m.config.Store.Active().Revision
+		samples := make([]generated.MetricSample, count)
+		for index := 0; index < count; index++ {
+			samples[index] = m.pending[index].Sample
+		}
 		batch := &generated.MetricBatch{
 			BatchID:        generated.BatchID(batchID),
 			NodeID:         generated.NodeID(m.config.NodeID),
 			AgentID:        generated.AgentIdentityID(m.config.AgentID),
-			Tier:           generated.UploadTier(contract.UploadTierNormal),
+			Tier:           tier,
 			ConfigRevision: &revision,
-			Samples:        append([]generated.MetricSample(nil), m.pending[:count]...),
+			Samples:        samples,
 		}
 		payload, err := json.Marshal(batch)
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("encode metric batch: %w", err)
+			return nil, 0, nil, 0, fmt.Errorf("encode metric batch: %w", err)
 		}
 		if len(payload) <= m.config.MaxPayloadBytes {
-			return batch, count, payload, nil
+			return batch, count, payload, priority, nil
 		}
 		if count == 1 {
 			m.logger.Warn("dropping a metric sample that exceeds the payload limit")
 			m.dropHeadLocked(1)
-			return nil, 0, nil, nil
+			return nil, 0, nil, 0, nil
 		}
 		count /= 2
 	}
-	return nil, 0, nil, nil
+	return nil, 0, nil, 0, nil
 }
 
-// appendSamples appends a collection and enforces both buffer bounds.
-func (m *Manager) appendSamples(samples []generated.MetricSample) {
-	if len(samples) == 0 {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.pending = append(m.pending, samples...)
-	for _, sample := range samples {
-		m.pendingBytes += estimateSampleBytes(sample)
-	}
-
-	dropped := 0
-	for len(m.pending) > m.config.MaxBufferedSamples ||
-		m.pendingBytes > m.config.MaxBufferedBytes {
-		if len(m.pending) == 0 {
-			break
-		}
-		m.dropHeadLocked(1)
-		dropped++
-	}
-	if dropped > 0 {
-		// Ordinary metrics are the documented first class to discard when the buffer is
-		// full; the count is logged so the loss is visible instead of silent.
-		m.logger.Warn("metric buffer is full; dropped oldest samples",
-			slog.Int("dropped", dropped),
-			slog.Int("buffered", len(m.pending)))
-	}
-}
-
-// dropHeadLocked removes count samples and repairs the byte estimate.
+// dropHeadLocked removes count raw samples and repairs the byte estimate.
 func (m *Manager) dropHeadLocked(count int) {
 	if count <= 0 || len(m.pending) == 0 {
 		return
@@ -653,12 +939,8 @@ func (m *Manager) dropHeadLocked(count int) {
 	if count > len(m.pending) {
 		count = len(m.pending)
 	}
-	m.pending = append([]generated.MetricSample(nil), m.pending[count:]...)
-	total := 0
-	for _, sample := range m.pending {
-		total += estimateSampleBytes(sample)
-	}
-	m.pendingBytes = total
+	m.pending = append([]pendingSample(nil), m.pending[count:]...)
+	m.pendingBytes = m.estimatePendingBytesLocked()
 }
 
 // retryDelay doubles from the base, caps at the configured maximum and applies the

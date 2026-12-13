@@ -183,16 +183,29 @@ func (c *HTTPClient) SubmitInventory(ctx context.Context, report generated.Inven
 	return response, err
 }
 
+// BaselineResetHeader is the response header carrying the administrator reset token.
+const BaselineResetHeader = "X-FleetOps-Baseline-Reset"
+
 // FetchConfig fetches the effective configuration revision.
 //
 // The request is conditional: the Agent sends the ETag it durably accepted, and the Control
 // Plane answers 304 when that is still current. A 404 is mapped to config.ErrNoConfiguration,
 // which the sync loop treats as "no policy yet" rather than as a delivery failure.
 func (c *HTTPClient) FetchConfig(ctx context.Context, etag string) (generated.AgentConfigSnapshot, bool, error) {
+	snapshot, _, notModified, err := c.FetchConfigWithReset(ctx, etag)
+	return snapshot, notModified, err
+}
+
+// FetchConfigWithReset fetches the configuration and the latest baseline-reset token.
+//
+// The token is captured on 200 and 304 responses: an administrator reset does not necessarily
+// change the configuration ETag, so a conditional 304 is still the delivery point. A 404 still
+// maps to config.ErrNoConfiguration, and the token is empty in every error path.
+func (c *HTTPClient) FetchConfigWithReset(ctx context.Context, etag string) (generated.AgentConfigSnapshot, string, bool, error) {
 	var snapshot generated.AgentConfigSnapshot
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+pathConfig, nil)
 	if err != nil {
-		return snapshot, false, fmt.Errorf("build configuration request: %w", err)
+		return snapshot, "", false, fmt.Errorf("build configuration request: %w", err)
 	}
 	request.Header.Set("Accept", "application/json")
 	if etag != "" {
@@ -201,41 +214,45 @@ func (c *HTTPClient) FetchConfig(ctx context.Context, etag string) (generated.Ag
 	// A GET has no body, but the signer still authenticates the request (method, path,
 	// headers). Passing the empty body keeps the seam identical to the POST path.
 	if err := c.signer.Sign(ctx, request, nil); err != nil {
-		return snapshot, false, fmt.Errorf("sign configuration request: %w", err)
+		return snapshot, "", false, fmt.Errorf("sign configuration request: %w", err)
 	}
 	httpResponse, err := c.client.Do(request)
 	if err != nil {
-		return snapshot, false, fmt.Errorf("%w: %w", ErrRetryable, err)
+		return snapshot, "", false, fmt.Errorf("%w: %w", ErrRetryable, err)
 	}
 	defer func() { _ = httpResponse.Body.Close() }()
+	resetToken := strings.TrimSpace(httpResponse.Header.Get(BaselineResetHeader))
+	if len(resetToken) > 64 {
+		return generated.AgentConfigSnapshot{}, "", false, fmt.Errorf("%w: baseline reset token exceeds 64 characters", ErrPermanent)
+	}
 
 	switch httpResponse.StatusCode {
 	case http.StatusNotModified:
-		return snapshot, true, nil
+		return snapshot, resetToken, true, nil
 	case http.StatusNotFound:
-		return snapshot, false, config.ErrNoConfiguration
+		return snapshot, "", false, config.ErrNoConfiguration
 	}
 	if httpResponse.StatusCode < 200 || httpResponse.StatusCode >= 300 {
-		return snapshot, false, classifyStatus(httpResponse.StatusCode)
+		return snapshot, "", false, classifyStatus(httpResponse.StatusCode)
 	}
 	if length := httpResponse.ContentLength; length > c.maxResponse {
-		return snapshot, false, fmt.Errorf("%w: response is %d bytes, limit is %d", ErrPermanent, length, c.maxResponse)
+		return snapshot, "", false, fmt.Errorf("%w: response is %d bytes, limit is %d", ErrPermanent, length, c.maxResponse)
 	}
 	decoder := json.NewDecoder(io.LimitReader(httpResponse.Body, c.maxResponse))
 	if err := decoder.Decode(&snapshot); err != nil {
-		return generated.AgentConfigSnapshot{}, false, fmt.Errorf("%w: decode configuration: %w", ErrPermanent, err)
+		return generated.AgentConfigSnapshot{}, "", false, fmt.Errorf("%w: decode configuration: %w", ErrPermanent, err)
 	}
 	// The contract carries the validator both in the ETag header and in the body. When both
 	// are present they must agree; a mismatch is a server bug and accepting either half would
 	// make the conditional request cache ambiguous.
 	headerETag := strings.TrimSpace(httpResponse.Header.Get("ETag"))
 	if headerETag != "" && snapshot.ETAG != "" && headerETag != snapshot.ETAG {
-		return generated.AgentConfigSnapshot{}, false, fmt.Errorf("%w: ETag header and body disagree", ErrPermanent)
+		return generated.AgentConfigSnapshot{}, "", false, fmt.Errorf("%w: ETag header and body disagree", ErrPermanent)
 	}
 	if snapshot.ETAG == "" {
 		snapshot.ETAG = headerETag
 	}
-	return snapshot, false, nil
+	return snapshot, resetToken, false, nil
 }
 
 // RotateCredential submits a proof-of-possession key rotation.

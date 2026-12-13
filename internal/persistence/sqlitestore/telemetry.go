@@ -298,6 +298,15 @@ VALUES (?, ?, ?, ?, ?, 0, ?)`,
 			return fmt.Errorf("record metric batch: %w", err)
 		}
 
+		sampleStatement := prepareTelemetryStatement(ctx, tx, `
+INSERT INTO metric_samples (
+    agent_id, sample_id, batch_id, node_id, series_key, kind, category, unit,
+    value, state_value, labels, sampled_at, received_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (agent_id, sample_id) DO NOTHING`)
+		if sampleStatement != nil {
+			defer func() { _ = sampleStatement.Close() }()
+		}
 		inserted := 0
 		for _, sample := range batch.Samples {
 			category := sample.Category
@@ -310,7 +319,7 @@ VALUES (?, ?, ?, ?, ?, 0, ?)`,
 			if err != nil {
 				return err
 			}
-			insert, err := tx.ExecContext(ctx, `
+			insert, err := execTelemetryStatement(ctx, tx, sampleStatement, `
 INSERT INTO metric_samples (
     agent_id, sample_id, batch_id, node_id, series_key, kind, category, unit,
     value, state_value, labels, sampled_at, received_at
@@ -330,6 +339,42 @@ ON CONFLICT (agent_id, sample_id) DO NOTHING`,
 			inserted += int(affected)
 		}
 
+		aggregateStatement := prepareTelemetryStatement(ctx, tx, `
+INSERT INTO metric_aggregates (
+    batch_id, node_id, agent_id, series_key, kind, unit,
+    window_start, window_end, sample_count, min, max, avg, last,
+    delta, rate_per_second, state_value, transitions, received_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (batch_id, series_key, window_start, window_end) DO NOTHING`)
+		if aggregateStatement != nil {
+			defer func() { _ = aggregateStatement.Close() }()
+		}
+		aggregates := 0
+		for _, aggregate := range batch.Aggregates {
+			stateValue := aggregate.StateValue
+			insert, err := execTelemetryStatement(ctx, tx, aggregateStatement, `
+INSERT INTO metric_aggregates (
+    batch_id, node_id, agent_id, series_key, kind, unit,
+    window_start, window_end, sample_count, min, max, avg, last,
+    delta, rate_per_second, state_value, transitions, received_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (batch_id, series_key, window_start, window_end) DO NOTHING`,
+				batch.BatchID, batch.NodeID, batch.AgentID, aggregate.SeriesKey,
+				string(aggregate.Kind), string(aggregate.Unit),
+				formatTime(aggregate.WindowStart), formatTime(aggregate.WindowEnd),
+				aggregate.SampleCount, aggregate.Min, aggregate.Max, aggregate.Avg,
+				aggregate.Last, aggregate.Delta, aggregate.RatePerSecond,
+				stateValue, aggregate.Transitions, formatTime(receivedAt))
+			if err != nil {
+				return fmt.Errorf("record metric aggregate %s: %w", aggregate.SeriesKey, err)
+			}
+			affected, err := insert.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count metric aggregate %s: %w", aggregate.SeriesKey, err)
+			}
+			aggregates += int(affected)
+		}
+
 		// The stored count is what a replay is acknowledged with, so it must describe rows
 		// that exist, not rows that were offered.
 		if _, err := tx.ExecContext(ctx,
@@ -338,8 +383,9 @@ ON CONFLICT (agent_id, sample_id) DO NOTHING`,
 			return fmt.Errorf("finalise metric batch count: %w", err)
 		}
 		result = persistence.MetricBatchResult{
-			AcceptedSamples: inserted,
-			RejectedSamples: len(batch.Samples) - inserted,
+			AcceptedSamples:    inserted,
+			RejectedSamples:    len(batch.Samples) - inserted,
+			AcceptedAggregates: aggregates,
 		}
 		return nil
 	})
@@ -947,4 +993,178 @@ func (t *telemetryRepo) RecordEvent(ctx context.Context, event domain.Event, rec
 		return false, err
 	}
 	return inserted, nil
+}
+
+// RequestBaselineReset stores the latest administrator reset token for one node.
+func (t *telemetryRepo) RequestBaselineReset(ctx context.Context, nodeID domain.NodeID, token string, requestedAt domain.Timestamp, requestedBy string) error {
+	if nodeID == "" || token == "" {
+		return fmt.Errorf("%w: node id and reset token are required", persistence.ErrInvalidRecord)
+	}
+	if len(token) > 64 {
+		return fmt.Errorf("%w: reset token exceeds 64 characters", persistence.ErrInvalidRecord)
+	}
+	if requestedAt.IsZero() {
+		return fmt.Errorf("%w: requested_at is required", persistence.ErrInvalidRecord)
+	}
+	if requestedBy == "" {
+		requestedBy = "unknown"
+	}
+	if _, err := t.writeExec(ctx, `
+INSERT INTO telemetry_baseline_resets (node_id, token, requested_at, requested_by)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (node_id) DO UPDATE SET
+    token = excluded.token,
+    requested_at = excluded.requested_at,
+    requested_by = excluded.requested_by`,
+		nodeID, token, formatTime(requestedAt), requestedBy); err != nil {
+		return fmt.Errorf("record baseline reset: %w", err)
+	}
+	return nil
+}
+
+// BaselineResetToken returns the latest token for a node, or "" when none exists.
+func (t *telemetryRepo) BaselineResetToken(ctx context.Context, nodeID domain.NodeID) (string, error) {
+	var token string
+	err := t.r.read().QueryRowContext(ctx,
+		`SELECT token FROM telemetry_baseline_resets WHERE node_id = ?`, nodeID).Scan(&token)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read baseline reset token: %w", err)
+	}
+	return token, nil
+}
+
+// NodeGroupID returns the node's group, or "" for an ungrouped node.
+func (t *telemetryRepo) NodeGroupID(ctx context.Context, nodeID domain.NodeID) (domain.NodeGroupID, error) {
+	var group sql.NullString
+	err := t.r.read().QueryRowContext(ctx,
+		`SELECT node_group_id FROM nodes WHERE id = ?`, nodeID).Scan(&group)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", persistence.ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read node group: %w", err)
+	}
+	if !group.Valid {
+		return "", nil
+	}
+	return group.String, nil
+}
+
+// DeleteMetricSamplesBefore removes raw samples older than cutoff.
+func (t *telemetryRepo) DeleteMetricSamplesBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, fmt.Errorf("%w: retention cutoff is required", persistence.ErrInvalidRecord)
+	}
+	result, err := t.writeExec(ctx,
+		`DELETE FROM metric_samples WHERE sampled_at < ?`, formatTime(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("delete expired metric samples: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count expired metric samples: %w", err)
+	}
+	return removed, nil
+}
+
+// DeleteMetricAggregatesBefore removes rollups whose window ended before cutoff.
+func (t *telemetryRepo) DeleteMetricAggregatesBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, fmt.Errorf("%w: retention cutoff is required", persistence.ErrInvalidRecord)
+	}
+	result, err := t.writeExec(ctx,
+		`DELETE FROM metric_aggregates WHERE window_end < ?`, formatTime(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("delete expired metric aggregates: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count expired metric aggregates: %w", err)
+	}
+	return removed, nil
+}
+
+// DeleteEventsBefore removes events observed before cutoff.
+func (t *telemetryRepo) DeleteEventsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, fmt.Errorf("%w: retention cutoff is required", persistence.ErrInvalidRecord)
+	}
+	result, err := t.writeExec(ctx,
+		`DELETE FROM events WHERE occurred_at < ?`, formatTime(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("delete expired events: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count expired events: %w", err)
+	}
+	return removed, nil
+}
+
+// DeleteTaskResultsBefore clears result payloads of finished tasks older than cutoff.
+func (t *telemetryRepo) DeleteTaskResultsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error) {
+	if cutoff.IsZero() {
+		return 0, fmt.Errorf("%w: retention cutoff is required", persistence.ErrInvalidRecord)
+	}
+	result, err := t.writeExec(ctx, `
+UPDATE tasks
+   SET result_outcome = NULL,
+       result_completed_steps = '[]',
+       result_failed_steps = '[]',
+       result_exit_summary = '{}',
+       result_log_reference = ''
+ WHERE finished_at IS NOT NULL
+   AND finished_at < ?
+   AND (result_outcome IS NOT NULL OR result_log_reference <> '')`,
+		formatTime(cutoff))
+	if err != nil {
+		return 0, fmt.Errorf("clear expired task results: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count expired task results: %w", err)
+	}
+	return removed, nil
+}
+
+// writeExec runs one write inside the repository's transaction discipline.
+func (t *telemetryRepo) writeExec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	var result sql.Result
+	err := t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		var execErr error
+		result, execErr = tx.ExecContext(ctx, query, args...)
+		return execErr
+	})
+	return result, err
+}
+
+// prepareTelemetryStatement prepares a statement when the transaction handle supports it.
+//
+// database/sql does not cache a statement between ExecContext calls. Preparing once per batch
+// turns thousands of SQL parses into one and is what keeps the 5 000-sample contract maximum
+// inside the Control Plane's transaction budget. A handle without PrepareContext (a narrow
+// test double) falls back to the ordinary ExecContext path.
+func prepareTelemetryStatement(ctx context.Context, tx dbTX, query string) *sql.Stmt {
+	preparer, ok := tx.(interface {
+		PrepareContext(context.Context, string) (*sql.Stmt, error)
+	})
+	if !ok {
+		return nil
+	}
+	statement, err := preparer.PrepareContext(ctx, query)
+	if err != nil {
+		return nil
+	}
+	return statement
+}
+
+// execTelemetryStatement executes on the prepared statement when present.
+func execTelemetryStatement(ctx context.Context, tx dbTX, statement *sql.Stmt, query string, args ...any) (sql.Result, error) {
+	if statement != nil {
+		return statement.ExecContext(ctx, args...)
+	}
+	return tx.ExecContext(ctx, query, args...)
 }

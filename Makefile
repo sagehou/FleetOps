@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify resourcegraph-verify drift-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, Resource Graph, configuration drift, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -530,6 +530,26 @@ telemetry-coverage: ## Report telemetry coverage from the last run
 .PHONY: telemetry-verify
 telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 
+## --- adaptive telemetry (Issue #32) ---------------------------------------
+#
+# The adaptive gate proves the tier state machine, the severe-anomaly backoff, median/MAD
+# detection, the three aggregation shapes, the offline priority ordering and the Control Plane
+# aggregate store. Every test uses a fake clock and a temporary SQLite database; no real host,
+# network or systemd is involved. The full telemetry gate still runs these packages, so this
+# target is the focused evidence set the CI step asserts by name.
+
+ADAPTIVE_DIR ?= $(DIST_DIR)/telemetry
+ADAPTIVE_PACKAGES := ./internal/agent/telemetry/... ./internal/agent/config/... ./internal/agent/state/... ./internal/agent/scheduler/... ./internal/controlplane/telemetry/... ./internal/persistence/sqlitestore/... ./internal/domain/...
+
+.PHONY: adaptive-test
+adaptive-test: ## Run the adaptive sampling, aggregation and anomaly tests
+	mkdir -p $(ADAPTIVE_DIR)
+	$(GO) test -race -count=1 -v -timeout 10m \
+		-run 'TestAdaptive|TestUploadBackoff|TestSevereAnomaly|TestMultiMetric|TestMAD|TestAggregate|TestIngestion|TestMetricAggregates|TestHighFrequency|TestOutboxPreserves|TestOutboxCritical|TestBaseline|TestRetention|TestJoint|TestSyncerStoresBaseline|TestFetchConfigCapturesBaseline|TestPolicyRevisionUpdatesBaselinePolicy|TestBaselineResetRouteDrivesAgentRelearn|TestBaselineResetLogOmitsTheToken' \
+		$(ADAPTIVE_PACKAGES) 2>&1 | tee $(ADAPTIVE_DIR)/adaptive.log
+
+.PHONY: adaptive-verify
+adaptive-verify: adaptive-test ## Run the adaptive telemetry gate
 ## --- Docker and Compose discovery (Issue #17) -----------------------------
 #
 # The discovery gate covers parsing of recorded Engine documents, the six availability
@@ -614,6 +634,7 @@ docker-verify: docker-test docker-test-repeat docker-coverage ## Run the discove
 		count=$$((count + 1)); \
 	done; \
 	echo "docker: $$count named acceptance tests ran and passed"
+
 
 ## --- systemd inventory (Issue #18) ----------------------------------------
 #

@@ -317,6 +317,11 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		return nil, fmt.Errorf("build scheduler: %w", err)
 	}
 	runtime.runner = runner
+	if manager != nil {
+		// A tier or backoff change must interrupt a pending wait, otherwise the first
+		// severe upload could sit behind a 15-minute normal timer.
+		manager.SetCadenceNotifier(runner.NotifyConfigChanged)
+	}
 
 	return runtime, nil
 }
