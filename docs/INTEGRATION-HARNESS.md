@@ -219,6 +219,13 @@ requirement and termination. The Agent's catalogue is visible while every node r
 denied and identical for an unknown and an unauthorized node, so "list filtering is not
 authorization" is asserted rather than described.
 
+It also drives the 2026-07-28 listen channel over real HTTP: an owner stream and a signed
+Agent stream receive `notifications/subscriptions/acknowledged` with the request id as
+`subscriptionId`, the Agent stream stays open through a keep-alive, a reconnect opens a new
+stream with a new id, and revoking the Agent identity ends the stream with the graceful JSON-RPC
+result. Package tests add the buffering-proxy, host-bound-address, lease-limit and viewer
+metrics-separation cases.
+
 ### Focused runs
 
 `FLEETOPS_HARNESS_CASE_FILTER` lets a job that owns one slice run only its named cases

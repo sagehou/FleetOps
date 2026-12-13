@@ -1910,6 +1910,23 @@
       ]
     },
     {
+      "operation_id": "callMcpTransport",
+      "method": "POST",
+      "path": "/mcp",
+      "tag": "mcp",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "413",
+        "415",
+        "429",
+        "500"
+      ]
+    },
+    {
       "operation_id": "cancelTask",
       "method": "POST",
       "path": "/api/v1/tasks/{taskId}/cancel",

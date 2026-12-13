@@ -4543,6 +4543,146 @@
           }
         }
       }
+    },
+    "/mcp": {
+      "post": {
+        "operationId": "callMcpTransport",
+        "tags": [
+          "mcp"
+        ],
+        "summary": "MCP Streamable HTTP transport endpoint",
+        "description": "The single MCP Streamable HTTP endpoint. A normal request is answered with an\n`application/json` JSON-RPC response; a `subscriptions/listen` request is answered\nwith a `text/event-stream` response stream. The 2025-11-25 compatibility profile\nshares this endpoint and is selected by `MCP-Protocol-Version`. Requests are\nauthenticated by a browser session cookie or by a signed Agent request; the\ntransport-level rejection body is `McpTransportProblem`.\n",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/McpMethodHeader"
+          },
+          {
+            "$ref": "#/components/parameters/McpNameHeader"
+          },
+          {
+            "$ref": "#/components/parameters/McpProtocolVersionHeader"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "One JSON-RPC request. The 2025-11-25 profile also accepts initialize.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A JSON-RPC response or a subscriptions/listen SSE stream.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "SSE frames carrying JSON-RPC notifications and the final result."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Transport metadata is invalid (routing, version or name).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The request is not authenticated.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The Origin or Host is not accepted by this endpoint.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The method is not implemented or the subpath is not the MCP endpoint.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request body exceeds the configured bound.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request body is not declared as application/json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A rate limit or the subscription-stream bound rejected the request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An unexpected transport failure.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -11245,6 +11385,119 @@
               "not_replayed"
             ],
             "description": "Explicit: the server does not promise replay for missed ordinary updates. Clients\nre-read current state and rely on critical events for anything that must not be lost.\n"
+          }
+        }
+      },
+      "McpTransportProblem": {
+        "type": "object",
+        "description": "Transport-level MCP rejection. The body is the same RFC 9457 `Problem` shape REST uses,\nbut `code` carries the stable MCP rejection code for a routing/version/Origin failure;\nfor authentication, body-size, media-type and not-found failures it carries the same\n`ErrorCode` REST would return. The `x-fleetops-problem-code-map` extension records the\nREST-visible class for every code this endpoint can emit, so a REST-only client can\ntranslate without parsing prose or English.\n",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "request_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Stable problem type URI, `\"/problems/<code>\"`."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short stable English summary of the rejection class."
+          },
+          "status": {
+            "type": "integer",
+            "description": "HTTP status of the rejection."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Safe English operator message; never contains a credential."
+          },
+          "instance": {
+            "type": "string",
+            "description": "Request path that produced the rejection."
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable transport code. A routing, version or Origin rejection uses\n`McpRequestRejectionCode`; an authentication or body failure uses `ErrorCode`.\n"
+          },
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "retry_after_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "invalid_params": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "$ref": "#/components/schemas/InvalidParam"
+            }
+          },
+          "recovery": {
+            "type": "string",
+            "description": "Stable machine-readable recovery hint, never a localized sentence."
+          }
+        },
+        "x-fleetops-problem-code-map": {
+          "mcp_method_missing": {
+            "status": 400,
+            "problem_code": "validation_failed"
+          },
+          "mcp_method_unsupported": {
+            "status": 400,
+            "problem_code": "validation_failed"
+          },
+          "mcp_name_invalid": {
+            "status": 400,
+            "problem_code": "validation_failed"
+          },
+          "version_unsupported": {
+            "status": 400,
+            "problem_code": "version_unsupported"
+          },
+          "origin_rejected": {
+            "status": 403,
+            "problem_code": "permission_denied"
+          },
+          "lease_limit_exceeded": {
+            "status": 429,
+            "problem_code": "rate_limited"
+          },
+          "unauthenticated": {
+            "status": 401,
+            "problem_code": "unauthenticated"
+          },
+          "validation_failed": {
+            "status": 400,
+            "problem_code": "validation_failed"
+          },
+          "payload_too_large": {
+            "status": 413,
+            "problem_code": "payload_too_large"
+          },
+          "unsupported_media_type": {
+            "status": 415,
+            "problem_code": "unsupported_media_type"
+          },
+          "not_found": {
+            "status": 404,
+            "problem_code": "not_found"
+          },
+          "rate_limited": {
+            "status": 429,
+            "problem_code": "rate_limited"
+          },
+          "internal_error": {
+            "status": 500,
+            "problem_code": "internal_error"
           }
         }
       }

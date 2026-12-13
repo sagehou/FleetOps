@@ -2945,6 +2945,94 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /mcp:
+    post:
+      operationId: callMcpTransport
+      tags: [mcp]
+      summary: MCP Streamable HTTP transport endpoint
+      description: |
+        The single MCP Streamable HTTP endpoint. A normal request is answered with an
+        `application/json` JSON-RPC response; a `subscriptions/listen` request is answered
+        with a `text/event-stream` response stream. The 2025-11-25 compatibility profile
+        shares this endpoint and is selected by `MCP-Protocol-Version`. Requests are
+        authenticated by a browser session cookie or by a signed Agent request; the
+        transport-level rejection body is `McpTransportProblem`.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/mcp.yaml#/parameters/McpMethodHeader'
+        - $ref: './components/mcp.yaml#/parameters/McpNameHeader'
+        - $ref: './components/mcp.yaml#/parameters/McpProtocolVersionHeader'
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        description: One JSON-RPC request. The 2025-11-25 profile also accepts initialize.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: A JSON-RPC response or a subscriptions/listen SSE stream.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE frames carrying JSON-RPC notifications and the final result.
+        '400':
+          description: Transport metadata is invalid (routing, version or name).
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '401':
+          description: The request is not authenticated.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '403':
+          description: The Origin or Host is not accepted by this endpoint.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '404':
+          description: The method is not implemented or the subpath is not the MCP endpoint.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '413':
+          description: The request body exceeds the configured bound.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '415':
+          description: The request body is not declared as application/json.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '429':
+          description: A rate limit or the subscription-stream bound rejected the request.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '500':
+          description: An unexpected transport failure.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+
 components:
   securitySchemes:
     sessionCookie:

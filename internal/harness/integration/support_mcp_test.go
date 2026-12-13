@@ -1,13 +1,16 @@
 package integration
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -303,4 +306,127 @@ func mcpHeaders(version, method, name string) map[string]string {
 		headers["Mcp-Name"] = name
 	}
 	return headers
+}
+
+// listenFrame is one SSE frame on a product listen stream.
+type listenFrame struct {
+	data    string
+	comment string
+}
+
+// productListenStream is a streaming client for the real Control Plane endpoint.
+type productListenStream struct {
+	response  *http.Response
+	frames    chan listenFrame
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+}
+
+// listen opens a subscriptions/listen stream and reads its frames in the background.
+func (p *mcpProbe) listen(ctx context.Context, body string, headers map[string]string) (*productListenStream, error) {
+	requestCtx, cancel := context.WithCancel(ctx)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, p.endpoint, strings.NewReader(body))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	if p.agentID != "" {
+		request.Header.Set(identity.HeaderAgentID, p.agentID)
+		if p.sign != nil {
+			if err := p.sign(request, []byte(body)); err != nil {
+				cancel()
+				return nil, err
+			}
+		}
+	}
+	response, err := p.client.Do(request)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		payload, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		cancel()
+		_ = response.Body.Close()
+		return nil, fmt.Errorf("listen status %d: %s", response.StatusCode, truncateForReport(string(payload), 200))
+	}
+	if contentType := response.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "text/event-stream") {
+		cancel()
+		_ = response.Body.Close()
+		return nil, fmt.Errorf("listen Content-Type %q is not text/event-stream", contentType)
+	}
+	stream := &productListenStream{response: response, frames: make(chan listenFrame, 16), cancel: cancel}
+	go func() {
+		defer close(stream.frames)
+		reader := bufio.NewReader(response.Body)
+		for {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil {
+				return
+			}
+			line = strings.TrimRight(line, "\r\n")
+			if line == "" {
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				stream.frames <- listenFrame{comment: line}
+				continue
+			}
+			if strings.HasPrefix(line, "data: ") {
+				stream.frames <- listenFrame{data: strings.TrimPrefix(line, "data: ")}
+			}
+		}
+	}()
+	return stream, nil
+}
+
+// nextFrame returns the next SSE frame or a timeout error.
+func (s *productListenStream) nextFrame(ctx context.Context, timeout time.Duration) (listenFrame, error) {
+	select {
+	case frame, open := <-s.frames:
+		if !open {
+			return listenFrame{}, io.EOF
+		}
+		return frame, nil
+	case <-ctx.Done():
+		return listenFrame{}, ctx.Err()
+	case <-time.After(timeout):
+		return listenFrame{}, fmt.Errorf("no listen frame within %s", timeout)
+	}
+}
+
+// nextMessage reads the next JSON-RPC message, reporting keep-alive comments separately.
+func (s *productListenStream) nextMessage(ctx context.Context, timeout time.Duration) (listenMessage, bool, error) {
+	frame, err := s.nextFrame(ctx, timeout)
+	if err != nil {
+		return listenMessage{}, false, err
+	}
+	if frame.comment != "" {
+		return listenMessage{}, true, nil
+	}
+	var message listenMessage
+	if err := json.Unmarshal([]byte(frame.data), &message); err != nil {
+		return listenMessage{}, false, fmt.Errorf("decode listen message %q: %w", frame.data, err)
+	}
+	return message, false, nil
+}
+
+// close ends the client side of the stream.
+func (s *productListenStream) close() {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		_ = s.response.Body.Close()
+	})
+}
+
+// listenMessage is one JSON-RPC message on a listen stream.
+type listenMessage struct {
+	Method string          `json:"method"`
+	Params map[string]any  `json:"params"`
+	Result map[string]any  `json:"result"`
+	ID     json.RawMessage `json:"id"`
 }

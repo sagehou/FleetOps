@@ -199,6 +199,15 @@ jobs:
             TestCompatibilityInitializeAndSessionFlow
             TestSessionIsRequiredAndBoundToPrincipal
             TestAuthorizerProjection
+            TestSubscriptionsListenBuildsAcknowledgedStream
+            TestListenStreamAcknowledgesAndEmitsEvents
+            TestListenStreamKeepaliveAndGracefulClose
+            TestListenReconnectAfterDisconnect
+            TestListenStreamThroughBufferingProxy
+            TestListenRevocationEndsStream
+            TestListenLeaseLimitIsRejected
+            TestHostBoundAddressMismatchIsRejected
+            TestViewerWithoutMetricsPermissionIsDenied
             TestMCPProductTransport
             TestMCPCrossRevisionConformance
             TestMCP2025CompatibilitySession

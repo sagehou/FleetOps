@@ -455,12 +455,12 @@ func (h *Handler) writeProblem(w http.ResponseWriter, r *http.Request, requestID
 	if r != nil {
 		instance = r.URL.Path
 	}
-	problem := generated.Problem{
+	problem := generated.MCPTransportProblem{
 		Type:      "/problems/" + reject.code,
 		Title:     titleFor(reject.code),
 		Status:    int64(reject.status),
 		Detail:    &detail,
-		Code:      generated.ErrorCode(reject.code),
+		Code:      reject.code,
 		RequestID: generated.RequestID(requestID),
 		Recovery:  &recovery,
 	}

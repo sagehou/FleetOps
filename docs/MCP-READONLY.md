@@ -30,10 +30,11 @@ package imports neither `net/http` nor `database/sql`, and a boundary test enfor
 | `resources/list` | The caller's permission-filtered concrete resources. |
 | `resources/templates/list` | The node resource template. |
 | `resources/read` | Reads the node collection or one node. |
+| `subscriptions/listen` | Validates and authorizes the filter and returns a stream plan. The transport (#34) writes the SSE stream; notification content producers remain #36's. |
 
 Anything else is rejected with `-32601` before a handler runs, so an unimplemented capability
-is never answered with an empty result. That includes `subscriptions/listen` and the Tasks
-methods (#36), prompts and completion (#35), and every deprecated method.
+is never answered with an empty result. That includes the Tasks methods (#36), prompts and
+completion (#35), and every deprecated method.
 
 ### Discovery contract
 
@@ -49,9 +50,9 @@ methods (#36), prompts and completion (#35), and every deprecated method.
   `instructions`.
 - `subscription_leases_supported` is `true`, because the contract pins it with `const: true`.
   FleetOps does provide long-lived change notifications as application-level leases; the
-  `subscriptions/listen` method itself is #36's and is not implemented here. A conformance
-  test asserts the flag follows the contract, so it cannot be flipped back inside an
-  implementation PR.
+  `subscriptions/listen` channel is implemented by the transport (#34); the notification
+  content producers remain #36's. A conformance test asserts the flag follows the contract,
+  so it cannot be flipped back inside an implementation PR.
 
 Two shape notes, recorded so downstream Issues copy the right one:
 
@@ -122,8 +123,9 @@ fragment or userinfo is rejected rather than ignored, because a lenient parser i
 ends up addressing two objects. Accepted spellings that differ only by empty path segments or
 scheme case normalize to the canonical URI, which is what a result echoes back.
 
-Resources are read-only. There is no subscribe or watch; live updates arrive through
-`subscriptions/listen`, which #36 owns.
+Resources are read-only. There is no subscribe or watch; live updates arrive through the
+`subscriptions/listen` stream. This package validates and authorizes the filter and returns a
+stream plan; the transport writes the stream and #36 supplies the notification content.
 
 ## Authorization chain
 
@@ -185,7 +187,7 @@ competing contract.
 | #8 | Real credential resolution | Sessions and signed Agent requests are resolved by #8 and the Control Plane injects its baseline authorization projection (`internal/controlplane/mcpapi`). |
 | #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
-| #36 | `subscriptions/listen` for the leases advertised by `subscription_leases_supported`. | The flag is `true`, as `mcp.yaml` pins with `const: true`; the method itself is still refused with `-32601` until #36 wires it. This is the one place where the advertisement is ahead of the implementation, and it is recorded here rather than contradicted in code. |
+| #36 | Notification content for `subscriptions/listen` (Tasks, MRTR, progress, resource change producers). | The channel is implemented by #34: the core authorizes the filter and returns a stream plan, and the transport writes the acknowledgement, keep-alives, events and graceful close. Without a content source the channel is quiet after the acknowledgement. |
 | #36 | The Tasks extension (`tasks/get`, `tasks/cancel`, `tasks/update`) | Rejected with `-32601` and not advertised in `server/discover`, so a client cannot believe the extension is available. |
 | #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |
 | #31 | RBAC, resource scopes and the Agent permission ceiling | The baseline `mcpapi.Authorizer` projects the current role and scope model and always defers the concrete node decision to the application service; #31 replaces it behind the same port. |

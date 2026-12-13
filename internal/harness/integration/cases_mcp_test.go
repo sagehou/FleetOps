@@ -2,6 +2,8 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/harness/mock"
 	"github.com/sagehou/FleetOps/internal/harness/topology"
 	"github.com/sagehou/FleetOps/internal/identity"
+	"github.com/sagehou/FleetOps/internal/mcp"
 )
 
 // TestMCPProductTransport is the Issue #34 acceptance: the real Control Plane binary serves
@@ -35,7 +38,13 @@ func TestMCPProductTransport(t *testing.T) {
 	defer cancel()
 
 	topo := startTopology(ctx, t, topology.Options{BinariesDir: binaries})
-	topo.AppendControlPlaneArgs("-secure-cookies=false", "-mcp-max-body-bytes", "4096")
+	topo.AppendControlPlaneArgs(
+		"-secure-cookies=false",
+		"-mcp-max-body-bytes", "4096",
+		"-mcp-listen-keepalive", "200ms",
+		"-mcp-listen-max-lifetime", "3s",
+		"-mcp-listen-idle", "5s",
+	)
 	if err := topo.StartControlPlane(ctx); err != nil {
 		c.Fail("start the real Control Plane: %v", err)
 	}
@@ -334,6 +343,74 @@ func TestMCPProductTransport(t *testing.T) {
 		"the Agent out-of-scope resource returned %+v, want -32602", agentResourceEnvelope.Error)
 	c.Step("a signed Agent sees the catalogue but every node read is re-authorized and denied")
 
+	listenBody := func(id int) string {
+		return mcpRequestBody(t, id, "subscriptions/listen", map[string]any{
+			"notifications": map[string]any{
+				"resourcesListChanged":  true,
+				"resourceSubscriptions": []string{"fleetops://nodes"},
+			},
+		})
+	}
+	ownerStream, err := session.listen(ctx, listenBody(40), mcpHeaders(mock.MCPRevision2026, "subscriptions/listen", ""))
+	if err != nil {
+		c.Fail("open the owner listen stream: %v", err)
+	}
+	ownerAck, isKeepAlive, err := ownerStream.nextMessage(ctx, 2*time.Second)
+	if err != nil {
+		c.Fail("read the owner listen acknowledgement: %v", err)
+	}
+	if isKeepAlive {
+		c.Fail("the first owner listen frame was a keep-alive")
+	}
+	c.Require(ownerAck.Method == mcp.NotificationSubscriptionsAcknowledged,
+		"the first listen notification = %q, want the acknowledgement", ownerAck.Method)
+	ownerMeta, _ := ownerAck.Params["_meta"].(map[string]any)
+	c.Require(ownerMeta[mcp.SubscriptionIDMetaKey] == float64(40),
+		"the listen acknowledgement subscriptionId = %v, want 40", ownerMeta[mcp.SubscriptionIDMetaKey])
+	ownerStream.close()
+
+	reconnected, err := session.listen(ctx, listenBody(41), mcpHeaders(mock.MCPRevision2026, "subscriptions/listen", ""))
+	if err != nil {
+		c.Fail("reconnect the owner listen stream: %v", err)
+	}
+	reconnectedAck, isKeepAlive, err := reconnected.nextMessage(ctx, 2*time.Second)
+	if err != nil {
+		c.Fail("read the reconnected acknowledgement: %v", err)
+	}
+	if isKeepAlive {
+		c.Fail("the first reconnected frame was a keep-alive")
+	}
+	c.Require(reconnectedAck.Method == mcp.NotificationSubscriptionsAcknowledged,
+		"the reconnected first notification = %q, want the acknowledgement", reconnectedAck.Method)
+	reconnectedMeta, _ := reconnectedAck.Params["_meta"].(map[string]any)
+	c.Require(reconnectedMeta[mcp.SubscriptionIDMetaKey] == float64(41),
+		"the reconnected subscriptionId = %v, want 41", reconnectedMeta[mcp.SubscriptionIDMetaKey])
+	reconnected.close()
+	c.Step("subscriptions/listen established, acknowledged and reconnected with a new request id")
+
+	agentStream, err := signed.listen(ctx, listenBody(42), mcpHeaders(mock.MCPRevision2026, "subscriptions/listen", ""))
+	if err != nil {
+		c.Fail("open the Agent listen stream: %v", err)
+	}
+	agentAck, isKeepAlive, err := agentStream.nextMessage(ctx, 2*time.Second)
+	if err != nil {
+		c.Fail("read the Agent listen acknowledgement: %v", err)
+	}
+	if isKeepAlive {
+		c.Fail("the first Agent listen frame was a keep-alive")
+	}
+	c.Require(agentAck.Method == mcp.NotificationSubscriptionsAcknowledged,
+		"the Agent listen first notification = %q", agentAck.Method)
+	seenKeepAlive := false
+	for !seenKeepAlive {
+		_, isKeepAlive, err = agentStream.nextMessage(ctx, 2*time.Second)
+		if err != nil {
+			c.Fail("read an Agent listen keep-alive: %v", err)
+		}
+		seenKeepAlive = isKeepAlive
+	}
+	c.Step("the Agent listen stream stayed open through a keep-alive")
+
 	wrongKey, err := (identity.MLDSA65Provider{}).Generate()
 	if err != nil {
 		c.Fail("generate a wrong-signature key: %v", err)
@@ -349,6 +426,28 @@ func TestMCPProductTransport(t *testing.T) {
 	if err != nil || status != http.StatusOK {
 		c.Fail("revoke the enrolled Agent: status=%d err=%v body=%s", status, err, problemText(raw))
 	}
+	closed := false
+	for !closed {
+		message, isKeepAlive, readErr := agentStream.nextMessage(ctx, 2*time.Second)
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				c.Fail("the Agent listen stream closed abruptly instead of sending the graceful result")
+			}
+			c.Fail("read the Agent listen close result: %v", readErr)
+		}
+		if isKeepAlive {
+			continue
+		}
+		if message.Result != nil {
+			closeMeta, _ := message.Result["_meta"].(map[string]any)
+			c.Require(closeMeta[mcp.SubscriptionIDMetaKey] == float64(42),
+				"the listen close subscriptionId = %v, want 42", closeMeta[mcp.SubscriptionIDMetaKey])
+			closed = true
+		}
+	}
+	agentStream.close()
+	c.Step("revoking the Agent ended its listen stream with the graceful result")
+
 	revoked := signed.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 36, "tools/list", map[string]any{}),
 		mcpHeaders(mock.MCPRevision2026, "tools/list", ""))
 	c.Require(revoked.status == http.StatusUnauthorized,
