@@ -184,19 +184,23 @@ competing contract.
 
 | Owner | What is missing | Current behaviour |
 | --- | --- | --- |
-| #8 | Real credential resolution | Sessions and signed Agent requests are resolved by #8 and the Control Plane injects its baseline authorization projection (`internal/controlplane/mcpapi`). |
+| #8 | Real credential resolution beyond sessions and signed Agent requests | Sessions and signed Agent requests are resolved by #8; a static bearer token is refused explicitly (#37). The MCP surface constructs `mcp.PermissionAuthorizer` in `internal/controlplane/mcpapi`. |
 | #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
 | #36 | Notification content for `subscriptions/listen` (Tasks, MRTR, progress, resource change producers). | The channel is implemented by #34: the core authorizes the filter and returns a stream plan, and the transport writes the acknowledgement, keep-alives, events and graceful close. Without a content source the channel is quiet after the acknowledgement. |
 | #36 | The Tasks extension (`tasks/get`, `tasks/cancel`, `tasks/update`) | Rejected with `-32601` and not advertised in `server/discover`, so a client cannot believe the extension is available. |
 | #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |
-| #31 | RBAC, resource scopes and the Agent permission ceiling | The baseline `mcpapi.Authorizer` projects the current role and scope model and always defers the concrete node decision to the application service; #31 replaces it behind the same port. |
 | #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |
 
 The #34 row is closed: `internal/controlplane/mcphttp` mounts the transport, keeps this
 package free of `net/http`, and serves the 2025-11-25 profile through the isolated
 `internal/controlplane/mcpcompat` adapter. The library still returns a status plus the
 JSON-RPC body; it never learns that HTTP exists.
+
+#31 is wired: `internal/controlplane/mcpapi` constructs `mcp.PermissionAuthorizer`, so an
+MCP call must hold `mcp.read` plus the action's permission (`nodes.read` or
+`nodes.metrics.read`) inside the resolved node scope. A refusal is recorded through the shared
+denial recorder, and the application service still authorizes the concrete node.
 
 ## What this surface refuses to do
 
@@ -210,8 +214,9 @@ JSON-RPC body; it never learns that HTTP exists.
 
 ## Verification
 
-Tests live in `internal/mcp` and run in the `go` job of `.github/workflows/ci.yml` with the
-race detector, like every other Go package.
+Tests live in `internal/mcp` and the MCP adapters; the `mcp` job of `.github/workflows/ci.yml`
+runs them with the race detector and asserts every named acceptance case, while the `go` job
+runs the same packages as part of the whole module.
 
 | Test file | Covers |
 | --- | --- |
@@ -220,5 +225,6 @@ race detector, like every other Go package.
 | `boundary_test.go` | No transport or persistence import, no session identifier in executable code, documented method set. |
 | `internal/controlplane/mcphttp` | The 2026 endpoint (routing metadata, session refusal, Origin/Host, limits, error mapping) and the version switch. |
 | `internal/controlplane/mcpcompat` | The isolated 2025-11-25 handshake, session requirement/bounds, method translation and termination. |
-| `internal/controlplane/mcpapi` | Assembly and the baseline authorization projection consumed by the application service. |
+| `internal/controlplane/mcpapi` | Assembly, construction of `mcp.PermissionAuthorizer` with the shared denial recorder, and end-to-end refusal evidence. |
+| `policy_authorizer_test.go` | The production RBAC authorizer: `mcp.read`, the per-action permission, resolved scope and the Agent owning-user rule. |
 | `mcp/product-transport` (integration harness) | The real binary plus a real HTTP client: discovery, tools, resources, authorization negatives and both revisions. |

@@ -204,6 +204,7 @@ func listNotifications(t *testing.T, store *sqlitestore.Store, filter domain.Not
 func operatorActor() app.Actor {
 	return app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: "operator-1"},
+		Role:      domain.RoleOperator,
 		Scopes:    []domain.ResourceScope{{Type: contract.ScopeTypeInstance}},
 	}
 }

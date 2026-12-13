@@ -1,0 +1,172 @@
+# Role-Based Access Control, Resource Scopes and Agent Ceilings
+
+Issue #31 owns this surface. It completes the four preset roles introduced by Issue #8 with a
+declared permission catalogue, custom roles, resource-scope enforcement on every service path and
+the Agent permission ceiling. The permission matrix below is generated from
+`internal/domain/rbac.go` and compared byte-for-byte by a Go test, so documentation cannot drift
+from the code that authorizes requests.
+
+## Model
+
+- A permission is a stable `resource.action` value declared once in `PermissionCatalogue`.
+  Handlers reference the Go constant, never a string built from the request.
+- A human principal has one preset role (`owner`, `admin`, `operator`, `viewer`) plus zero or more
+  custom roles. Effective permissions are the union of every matching grant inside the subject's
+  resolved resource scope.
+- There is no implicit Deny in the first implementation. A missing permission is absent; a target
+  outside the resolved scope is refused separately. This keeps the matrix explainable in audit.
+- Owner and Admin keep their documented management exemptions, but an exemption never bypasses a
+  resource scope. A node-scoped administrator cannot manage a different node or assign a custom
+  role to an account outside their scope.
+- Custom roles are instance-level definitions. Assignment is an account action and is checked
+  against the assigning administrator's resource scope and permission set. An administrator cannot
+  create or assign a role that grants a permission they do not hold.
+
+## Preset permission matrix
+
+<!-- BEGIN PERMISSION MATRIX -->
+| Permission | Owner | Admin | Operator | Viewer |
+|---|---|---|---|---|
+| `users.read` | yes | yes | no | no |
+| `users.manage` | yes | yes | no | no |
+| `roles.manage` | yes | yes | no | no |
+| `sessions.admin` | yes | yes | no | no |
+| `oidc.manage` | yes | yes | no | no |
+| `audit.read` | yes | yes | no | no |
+| `fleet.read` | yes | yes | yes | yes |
+| `fleet.operate` | yes | yes | yes | no |
+| `nodes.read` | yes | yes | yes | yes |
+| `nodes.write` | yes | yes | yes | no |
+| `nodes.operate` | yes | yes | yes | no |
+| `nodes.metrics.read` | yes | yes | yes | no |
+| `node_groups.read` | yes | yes | yes | yes |
+| `node_groups.manage` | yes | yes | no | no |
+| `agents.read` | yes | yes | yes | yes |
+| `agents.manage` | yes | yes | yes | no |
+| `telemetry.read` | yes | yes | yes | yes |
+| `events.read` | yes | yes | yes | yes |
+| `policies.read` | yes | yes | yes | yes |
+| `policies.manage` | yes | yes | no | no |
+| `notifications.read` | yes | yes | yes | yes |
+| `evidence.read` | yes | yes | yes | yes |
+| `evidence.export` | yes | yes | yes | no |
+| `tasks.read` | yes | yes | yes | yes |
+| `tasks.operate` | yes | yes | yes | no |
+| `plans.read` | yes | yes | yes | yes |
+| `plans.create` | yes | yes | yes | no |
+| `plans.approve` | yes | yes | no | no |
+| `resources.read` | yes | yes | yes | yes |
+| `graph.read` | yes | yes | yes | yes |
+| `logs.read` | yes | yes | yes | no |
+| `mcp.read` | yes | yes | yes | yes |
+<!-- END PERMISSION MATRIX -->
+
+Viewer is read-only across inventory, telemetry, policy, tasks, plans and evidence metadata, and
+does not hold `evidence.export`. Operator may export task evidence and operate nodes, Agents,
+tasks and plans, but cannot manage users, roles, providers, sessions, audit or policy definitions.
+
+## Resource scopes
+
+The persisted scope types are `instance`, `node_group`, `node` and `resource`.
+
+- An `instance` scope covers everything.
+- A `node_group` scope covers the group and every descendant group. Authentication expands the
+  stored grant to the concrete descendant group ids before any service sees the actor, so nested
+  group authorization does not depend on each handler remembering the hierarchy.
+- A `node` scope covers exactly that node.
+- A `resource` scope does not widen to a node. The node-to-resource mapping belongs to Issue #40;
+  until it lands a resource scope grants no node visibility, which is the fail-closed answer.
+
+Effective scope is re-read on every authenticated request. No decision is cached between requests.
+A permission or scope reduction therefore applies to the next request, including an in-flight
+session that was created before the change.
+
+List endpoints apply the scope in the storage query before the page is cut. This is deliberate:
+fetching a page and then filtering would leak page boundaries and could show a caller `has_more`
+for rows they cannot see. `GET /api/v1/nodes`, `GET /api/v1/agents` and `GET /api/v1/events` use
+the SQL predicate; a direct read outside the scope returns `403 permission_denied`.
+
+## Agent permission ceiling
+
+An Agent has its own snapshot of permissions and scopes:
+
+- capability-derived permissions snapshotted at enrollment in
+  `rbac_agent_permission_grants`, together with an explicit snapshot marker;
+- explicit permission grants stored in the same table by an authorized grant operation;
+- an explicit scope narrowing in `rbac_agent_scope_grants`, or its node binding when no narrowing
+  exists.
+
+The effective Agent permission set is the intersection of that snapshot with the owning user's
+current permissions. The effective scope is the intersection of the Agent scope with the owning
+user's expanded scope. An Agent cannot exceed its owner, even if a grant row asks for more.
+
+Agent grants are snapshots, not references to a user role. A later permission increase on the
+owning account does not silently widen an existing Agent; only an explicit grant operation does.
+A decrease on the owner narrows the Agent immediately, and disabling the owner revokes every Agent
+identity and active key in the same transaction. An identity that predates the snapshot marker
+falls back to the capability-derived set until its next enrollment or grant operation writes the
+marker; no new identity takes that path.
+
+`mcp.PermissionAuthorizer` implements the read-only MCP decision: it maps each tool action to one
+permission and checks the target node against the actor's resolved scope before the application
+service authorizes again. It is covered by the RBAC unit tests, but it is **not yet constructed in
+a production binary**: the MCP HTTP transport is owned by #34 and the Tools/Resources surface by
+#35, and the product binary does not mount either. #34/#35 must construct the authorizer with a
+`DenialRecorder` when they mount the surface. Until then this repository makes no claim that MCP
+traffic is production-enforced; MCP is not exposed.
+
+## Account deactivation and reauthorization
+
+Disabling an account is a revocation, not a pause. In one transaction the service:
+
+1. revokes every session;
+2. revokes every Agent identity owned by the account and every active Agent key;
+3. revokes every still-issued enrollment token created by the account;
+4. removes the account's custom-role bindings and resource scopes.
+
+Re-enabling the account does not restore any of those grants. The role name may remain for audit
+and identity continuity, but the account has no resource scope and no custom roles until an
+administrator reviews and reauthorizes it. The last active Owner still cannot be disabled.
+
+## Audit
+
+Every custom-role creation, update and archive, every role assignment and every Agent grant change
+appends `rbac.*` audit events with stable identifiers and permission names. An authenticated REST
+refusal or an MCP authorizer refusal appends `authz.denied` with a stable reason and the requested
+scope; credentials, headers, request bodies and free-form text are never included.
+
+REST refusals are recorded centrally by the authenticated HTTP adapter, MCP refusals by the MCP
+authorizer, and account/role administration by the authentication service. A denial recorded by a
+caller that cannot be attributed still carries the principal id and kind; an unauthenticated caller
+is rejected before this hook.
+
+## Test evidence
+
+The `rbac` CI job runs the domain catalogue and matrix test, the executable authorization matrix
+decisions, custom-role union and no-escalation tests, nested-group scope projection, Agent ceiling
+and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
+scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
+account-deactivation revocation test, the unresolved-capability fail-closed case and the real
+Agent-route denial-audit wiring test. The job asserts that all 18 named acceptance tests actually
+ran. The integration job also runs `TestAuthorizationNegativeMatrix` without a skip, so the matrix
+appears as a PASS line in a second job.
+
+## Remaining risks and follow-ups
+
+- **No REST route for custom-role administration.** The frozen REST contract owned by Issue #3 has
+  no role-management path, and this Issue did not hand-edit generated artefacts. The application
+  service and persistence layer are implemented and tested; publishing the routes is an additive
+  contract change for the contract owner.
+- **No REST route for per-account scope assignment or Agent grants.** The baseline requires both,
+  but the current `UserCreate`/`UserPatch` and `AgentCapabilities` shapes do not carry them. The
+  service methods exist so the contract extension only has to map fields. In particular, a
+  re-enabled account has no resource scope until an administrator can call the scope-assignment
+  extension; the service deliberately refuses to restore the previous scope automatically.
+- **Resource scopes do not yet resolve to nodes.** Issue #40 owns the relationship graph. Until
+  then a `resource` scope grants no node visibility rather than guessing a mapping.
+- **Global collection policy remains instance-scoped.** A scoped administrator can operate nodes in
+  their scope, but the shared global policy object is intentionally not editable without instance
+  scope.
+- **Permission changes do not cancel already accepted tasks.** The task engine (#20) owns task
+  state; this Issue exposes the authoritative permission decision the engine must call at each
+  safe checkpoint.

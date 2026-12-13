@@ -21,7 +21,7 @@ Deliberately **not** delivered:
 | Concern | Owner |
 |---|---|
 | Mounting a REST route for the queue or failure inspection | #9/#30 (the frozen contract defines no notification route) |
-| Group/resource scope resolution for operator reads | #31 |
+| Group/resource scope resolution for notification reads | not planned for v1; reads stay instance-scoped |
 | Long-term retention and pruning of delivered notifications | #28 |
 | Hash-chained audit storage | #33 (this Issue keeps an append-only delivery ledger instead) |
 | Emitting threshold and drift events | #11/#32 (they emit declared contract event types) |
@@ -196,9 +196,9 @@ a retry after the source event has been pruned sends exactly what was reviewed.
 ## Query and authorization
 
 `NotificationService` exposes `Status`, `ListNotifications` and `DeliveryAttempts` for an
-authorized operator. The rule is deny-by-default: a human caller with an instance scope may read
-the queue; an Agent principal, a node-scoped caller or an empty actor is refused. Group and
-resource resolution is #31's model and is intentionally not guessed here.
+authorized operator. The rule is deny-by-default: a human caller with `notifications.read` and an
+instance scope may read the queue; an Agent principal, a node-scoped caller or an empty actor is
+refused. The queue is instance-level in v1; it is not widened by a node-group or resource grant.
 
 The frozen OpenAPI defines no notification route, so no HTTP adapter is mounted. #9/#30 mount the
 route and authenticate it against this service; they do not reimplement the rules.

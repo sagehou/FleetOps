@@ -79,21 +79,16 @@ part of a normal installation and requires filesystem access to the data volume.
   `Referer` / `Sec-Fetch-Site` checks; the two checks are independent.
 - A password change verifies the current credential, revokes every session of the account, rotates
   the current session and stores the new Argon2id hash in the same transaction.
-- Deactivation and administrator resets revoke every session immediately. There is no grace period.
+- Deactivation revokes every session, every owned Agent identity and every resource scope in one
+  transaction; re-enabling the account requires an administrator to reauthorize it. Administrator
+  resets revoke every session immediately. There is no grace period.
 
 ## Authorization
 
-Baseline preset roles are `owner`, `admin`, `operator` and `viewer`. Issue #31 owns the full RBAC
-and custom-role model; this issue implements the minimum matrix the authentication surface needs:
-
-| Permission | Owner | Admin | Operator | Viewer |
-|---|---|---|---|---|
-| `users.manage` | yes | yes | no | no |
-| `oidc.manage` | yes | yes | no | no |
-| `sessions.admin` | yes | yes | no | no |
-| `fleet.read` | yes | yes | yes | yes |
-| `fleet.operate` | yes | yes | yes | no |
-| `evidence.read` | yes | yes | yes | no |
+Baseline preset roles are `owner`, `admin`, `operator` and `viewer`. Issue #31 completed the full
+RBAC model: the declared permission catalogue, custom roles, resource scopes and Agent permission
+ceilings are in [RBAC.md](RBAC.md). The complete Owner/Admin/Operator/Viewer matrix is generated
+from `internal/domain/rbac.go` and checked against that document by a Go test.
 
 Additional rules enforced by the service, not the adapter:
 
@@ -103,6 +98,8 @@ Additional rules enforced by the service, not the adapter:
 - A disabled account grants no permission even if its role would allow it.
 - Sensitive operations (MFA reset, recovery-code regeneration, unlinking an identity) require MFA
   evidence no older than five minutes.
+- Account administration is checked against the administrator's resolved resource scope; an
+  Owner/Admin management exemption does not bypass that scope.
 
 ## Optional OIDC
 

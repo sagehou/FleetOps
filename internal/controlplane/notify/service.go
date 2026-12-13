@@ -32,7 +32,6 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
-	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
@@ -400,15 +399,16 @@ func (s *Service) DeliveryAttempts(ctx context.Context, actor app.Actor, notific
 // is the narrowest existing scope that can see the whole queue. Group and resource resolution is
 // #31's model and is intentionally not guessed here.
 func authorizeOperator(actor app.Actor) error {
-	if actor.Principal.ID == "" || actor.Principal.IsAgent() {
+	if actor.Principal.ID == "" || !actor.Principal.IsHuman() {
 		return ErrForbidden
 	}
-	for _, scope := range actor.Scopes {
-		if scope.Type == contract.ScopeTypeInstance {
-			return nil
-		}
+	if !actor.Can(domain.PermissionNotificationsRead) {
+		return ErrForbidden
 	}
-	return ErrForbidden
+	if !actor.HasInstanceScope() {
+		return ErrForbidden
+	}
+	return nil
 }
 
 // parseDescending maps the declared sort order onto the storage direction.

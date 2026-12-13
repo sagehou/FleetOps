@@ -151,9 +151,9 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # MCP transport (Issue #34): the stateless 2026-07-28 endpoint, the isolated
-  # 2025-11-25 compatibility adapter, the authorization projection and the
-  # product-binary acceptance case. A dedicated job keeps the protocol evidence a
-  # named required check instead of a log line inside `go`.
+  # 2025-11-25 compatibility adapter, the RBAC authorizer and denial audit, and
+  # the product-binary acceptance case. A dedicated job keeps the protocol evidence
+  # a named required check instead of a log line inside `go`.
   # ---------------------------------------------------------------------------
   mcp:
     name: mcp
@@ -198,7 +198,7 @@ jobs:
             TestOriginAndHostAreValidated
             TestCompatibilityInitializeAndSessionFlow
             TestSessionIsRequiredAndBoundToPrincipal
-            TestAuthorizerProjection
+            TestPermissionAuthorizerIsWired
             TestSubscriptionsListenBuildsAcknowledgedStream
             TestListenStreamAcknowledgesAndEmitsEvents
             TestListenStreamKeepaliveAndGracefulClose
@@ -278,6 +278,47 @@ jobs:
         with:
           name: auth-reports
           path: dist/auth/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # RBAC, resource scopes and Agent ceilings (Issue #31): the declared permission
+  # matrix and its documentation, custom-role union/no-escalation, nested group
+  # scope expansion, scoped pagination before the page boundary, Agent ceiling and
+  # snapshot behaviour, immediate permission reduction, deactivation revocation,
+  # MCP re-checking and denial audit.
+  #
+  # The tests use temporary SQLite directories and in-process actors, so the gate
+  # needs no service, container, privilege or real VPS.
+  # ---------------------------------------------------------------------------
+  rbac:
+    name: rbac
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: RBAC, scope, Agent-ceiling and denial-audit tests
+        shell: bash
+        run: make rbac-verify
+
+      - name: Upload RBAC reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rbac-reports
+          path: dist/rbac/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -1599,6 +1640,7 @@ jobs:
       - go
       - mcp
       - auth
+      - rbac
       - audit
       - persistence
       - telemetry
@@ -1621,6 +1663,7 @@ jobs:
         go=${{ needs.go.result }}
         mcp=${{ needs.mcp.result }}
         auth=${{ needs.auth.result }}
+        rbac=${{ needs.rbac.result }}
         audit=${{ needs.audit.result }}
         persistence=${{ needs.persistence.result }}
         telemetry=${{ needs.telemetry.result }}

@@ -448,9 +448,22 @@ func providerScopes(provider persistence.OIDCProvider) []string {
 	return scopes
 }
 
+// requireOIDCManage enforces both the permission and the instance scope. Provider configuration
+// is a global object, so a node-scoped administrator cannot change it even though the role holds
+// the permission.
+func requireOIDCManage(actx app.AuthContext) error {
+	if err := app.RequirePermission(actx, domain.PermissionOIDCManage); err != nil {
+		return err
+	}
+	if !domain.HasInstanceScope(actx.Scopes()) {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "provider configuration requires instance scope")
+	}
+	return nil
+}
+
 // ListProviders is the administrator view.
 func (s *Service) ListProviders(ctx context.Context, actx app.AuthContext) ([]app.OIDCProvider, error) {
-	if err := app.RequirePermission(actx, domain.PermissionOIDCManage); err != nil {
+	if err := requireOIDCManage(actx); err != nil {
 		return nil, err
 	}
 	providers, err := s.store.Auth().ListOIDCProviders(ctx)
@@ -466,7 +479,7 @@ func (s *Service) ListProviders(ctx context.Context, actx app.AuthContext) ([]ap
 
 // CreateProvider adds a disabled provider.
 func (s *Service) CreateProvider(ctx context.Context, actx app.AuthContext, input app.OIDCProviderInput) (app.OIDCProvider, error) {
-	if err := app.RequirePermission(actx, domain.PermissionOIDCManage); err != nil {
+	if err := requireOIDCManage(actx); err != nil {
 		return app.OIDCProvider{}, err
 	}
 	if err := app.RequireFreshMFA(actx, s.now()); err != nil {
@@ -553,7 +566,7 @@ func (s *Service) UpdateProvider(
 	providerID string,
 	input app.OIDCProviderInput,
 ) (app.OIDCProvider, error) {
-	if err := app.RequirePermission(actx, domain.PermissionOIDCManage); err != nil {
+	if err := requireOIDCManage(actx); err != nil {
 		return app.OIDCProvider{}, err
 	}
 	if err := app.RequireFreshMFA(actx, s.now()); err != nil {
@@ -604,7 +617,7 @@ func (s *Service) UpdateProvider(
 
 // DeleteProvider removes a configuration only when nothing is linked to it.
 func (s *Service) DeleteProvider(ctx context.Context, actx app.AuthContext, providerID string) error {
-	if err := app.RequirePermission(actx, domain.PermissionOIDCManage); err != nil {
+	if err := requireOIDCManage(actx); err != nil {
 		return err
 	}
 	if err := app.RequireFreshMFA(actx, s.now()); err != nil {
@@ -630,7 +643,7 @@ func (s *Service) DeleteProvider(ctx context.Context, actx app.AuthContext, prov
 
 // TestProvider runs discovery and endpoint validation without exposing the secret.
 func (s *Service) TestProvider(ctx context.Context, actx app.AuthContext, providerID string) (app.OIDCProviderTestResult, error) {
-	if err := app.RequirePermission(actx, domain.PermissionOIDCManage); err != nil {
+	if err := requireOIDCManage(actx); err != nil {
 		return app.OIDCProviderTestResult{}, err
 	}
 	provider, err := s.store.Auth().GetOIDCProvider(ctx, providerID)

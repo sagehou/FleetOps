@@ -404,6 +404,7 @@ func run(args []string, stdout io.Writer) error {
 		Nodes:          nodeService,
 		Sessions:       service,
 		AgentAuth:      agentService,
+		Denials:        service,
 		Info:           mcp.ServerInfo{Name: "fleetops", Version: buildinfo.Current().Version},
 		PublicOrigin:   *publicOrigin,
 		AllowedOrigins: splitList(*mcpAllowedOrigins),
@@ -469,6 +470,7 @@ func run(args []string, stdout io.Writer) error {
 		Policies:     policyService,
 		AgentConfig:  policyService,
 		MCP:          mcpHandler,
+		Denials:      service,
 	})
 	if err != nil {
 		return fmt.Errorf("build HTTP adapter: %w", err)

@@ -23,9 +23,9 @@ func TestRolePermissionMatrix(t *testing.T) {
 		{domain.RoleOperator, domain.PermissionOIDCManage, false},
 		{domain.RoleViewer, domain.PermissionFleetRead, true},
 		{domain.RoleViewer, domain.PermissionFleetOperate, false},
-		{domain.RoleViewer, domain.PermissionFleetMetricsRead, false},
-		{domain.RoleOperator, domain.PermissionFleetMetricsRead, true},
-		{domain.RoleOwner, domain.PermissionFleetMetricsRead, true},
+		{domain.RoleViewer, domain.PermissionNodesMetricsRead, false},
+		{domain.RoleOperator, domain.PermissionNodesMetricsRead, true},
+		{domain.RoleOwner, domain.PermissionNodesMetricsRead, true},
 	}
 	for _, testCase := range cases {
 		if got := domain.RoleAllows(testCase.role, testCase.permission); got != testCase.allowed {

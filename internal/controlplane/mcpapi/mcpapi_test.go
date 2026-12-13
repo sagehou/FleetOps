@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/app"
@@ -27,80 +28,121 @@ func (unusedSessions) Authenticate(context.Context, string, string) (app.AuthCon
 	return app.AuthContext{}, errors.New("no session is used in this test")
 }
 
-// humanActor builds a human caller with the given scopes.
-func humanActor(role domain.Role, scopes ...domain.ResourceScope) app.Actor {
-	return app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-1"},
-		Role:      role,
-		Scopes:    scopes,
-	}
+// denialRecord is one refusal captured from the production authorizer.
+type denialRecord struct {
+	target []domain.ResourceScope
+	reason string
 }
 
-// agentActor builds an Agent bound to one node.
-func agentActor(nodeID string) app.Actor {
-	owner := domain.UserID("user-1")
-	return app.Actor{
-		Principal:    domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-1"},
-		OwningUserID: &owner,
-		Scopes:       []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
-	}
+// denialRecorder captures authorizer refusals for a wiring assertion.
+type denialRecorder struct {
+	mu      sync.Mutex
+	denials []denialRecord
 }
 
-// TestAuthorizerProjection proves the baseline authorization projection allows visibility
-// only where the actor's role and scopes justify it, and that every allow still defers the
-// concrete node decision to the application service.
-func TestAuthorizerProjection(t *testing.T) {
+// RecordDenial implements app.DenialRecorder.
+func (r *denialRecorder) RecordDenial(_ context.Context, actor app.Actor, target []domain.ResourceScope, reason string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.denials = append(r.denials, denialRecord{
+		target: append([]domain.ResourceScope(nil), target...),
+		reason: reason,
+	})
+	return nil
+}
+
+// countReason returns how many refusals carried the stable reason.
+func (r *denialRecorder) countReason(reason string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	for _, denial := range r.denials {
+		if denial.reason == reason {
+			count++
+		}
+	}
+	return count
+}
+
+// hasTargetReason reports whether a refusal named the target scope and reason.
+func (r *denialRecorder) hasTargetReason(scopeType domain.ScopeType, id, reason string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, denial := range r.denials {
+		if denial.reason != reason {
+			continue
+		}
+		for _, scope := range denial.target {
+			if scope.Type == scopeType && scope.ID == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// restrictedSessions authenticates one viewer with an explicit permission set.
+type restrictedSessions struct{ permissions []domain.Permission }
+
+// Authenticate implements the session port.
+func (s restrictedSessions) Authenticate(context.Context, string, string) (app.AuthContext, error) {
+	return app.AuthContext{User: domain.User{
+		ID:          domain.UserID("restricted-1"),
+		Username:    "restricted",
+		Role:        domain.RoleViewer,
+		Permissions: s.permissions,
+		Scopes:      []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "node-a"}},
+	}}, nil
+}
+
+// TestPermissionAuthorizerIsWired proves the product assembly constructs the RBAC
+// authorizer, not a catalogue-only projection: a caller without mcp.read sees no tool, every
+// concrete read is refused, and the refusal reaches the shared denial recorder.
+func TestPermissionAuthorizerIsWired(t *testing.T) {
 	t.Parallel()
 
-	ownNode := domain.NodeID("node-1")
-	otherNode := domain.NodeID("node-2")
-	instanceScoped := humanActor(domain.RoleOwner, domain.InstanceScope())
-	nodeScoped := humanActor(domain.RoleViewer, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: ownNode})
-	viewerInstance := humanActor(domain.RoleViewer, domain.InstanceScope())
-	groupScoped := humanActor(domain.RoleViewer, domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: "group-1"})
-	roleOnly := humanActor(domain.RoleViewer)
-	agent := agentActor(ownNode)
-	authorizer := Authorizer{}
+	nodeA, err := domain.HydrateNode("node-a", contract.NodeStatusActive, "Node A")
+	if err != nil {
+		t.Fatalf("hydrate node-a: %v", err)
+	}
+	recorder := &denialRecorder{}
+	handler, err := New(Config{
+		Nodes:    viewerNodes{nodes: []domain.Node{*nodeA}},
+		Sessions: restrictedSessions{permissions: []domain.Permission{domain.PermissionNodesRead}},
+		Denials:  recorder,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
 
-	cases := []struct {
-		name   string
-		actor  app.Actor
-		target mcp.Target
-		want   bool
-	}{
-		{name: "instance lists", actor: instanceScoped, target: mcp.Target{Action: mcp.ActionListNodes}, want: true},
-		{name: "instance reads any node", actor: instanceScoped, target: mcp.Target{Action: mcp.ActionReadNode, NodeID: &otherNode}, want: true},
-		{name: "instance sees the template", actor: instanceScoped, target: mcp.Target{Action: mcp.ActionReadNode}, want: true},
-		{name: "node scope lists", actor: nodeScoped, target: mcp.Target{Action: mcp.ActionListNodes}, want: true},
-		{name: "node scope reads its node", actor: nodeScoped, target: mcp.Target{Action: mcp.ActionReadNode, NodeID: &ownNode}, want: true},
-		{name: "node scope cannot read another node", actor: nodeScoped, target: mcp.Target{Action: mcp.ActionReadNode, NodeID: &otherNode}, want: false},
-		{name: "metrics use the same node scope", actor: nodeScoped, target: mcp.Target{Action: mcp.ActionReadNodeMetrics, NodeID: &otherNode}, want: false},
-		{name: "owner reads metrics", actor: instanceScoped, target: mcp.Target{Action: mcp.ActionReadNodeMetrics, NodeID: &ownNode}, want: true},
-		{name: "viewer without metrics permission is denied", actor: viewerInstance, target: mcp.Target{Action: mcp.ActionReadNodeMetrics, NodeID: &ownNode}, want: false},
-		{name: "agent has no metrics permission", actor: agent, target: mcp.Target{Action: mcp.ActionReadNodeMetrics, NodeID: &ownNode}, want: false},
-		{name: "group scope defers membership", actor: groupScoped, target: mcp.Target{Action: mcp.ActionReadNode, NodeID: &otherNode}, want: true},
-		{name: "role without a scope cannot read a node", actor: roleOnly, target: mcp.Target{Action: mcp.ActionReadNode, NodeID: &ownNode}, want: false},
-		{name: "role without a scope can list its empty fleet", actor: roleOnly, target: mcp.Target{Action: mcp.ActionListNodes}, want: true},
-		{name: "agent reads its own node", actor: agent, target: mcp.Target{Action: mcp.ActionReadNode, NodeID: &ownNode}, want: true},
-		{name: "agent cannot read another node", actor: agent, target: mcp.Target{Action: mcp.ActionReadNode, NodeID: &otherNode}, want: false},
-		{name: "anonymous is denied", actor: app.Actor{}, target: mcp.Target{Action: mcp.ActionListNodes}, want: false},
-		{name: "unknown action is denied", actor: instanceScoped, target: mcp.Target{Action: mcp.Action("nodes.delete")}, want: false},
+	status, envelope := mcpPost(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, map[string]string{
+		"Mcp-Method":           "tools/list",
+		"MCP-Protocol-Version": "2026-07-28",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("tools/list status = %d (%+v)", status, envelope)
+	}
+	result, _ := envelope["result"].(map[string]any)
+	if tools, _ := result["tools"].([]any); len(tools) != 0 {
+		t.Fatalf("a caller without mcp.read saw %d tools, want 0", len(tools))
 	}
 
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-			decision, err := authorizer.Authorize(context.Background(), testCase.actor, testCase.target)
-			if err != nil {
-				t.Fatalf("Authorize: %v", err)
-			}
-			if decision.Allowed != testCase.want {
-				t.Errorf("allowed = %v, want %v (reason %q)", decision.Allowed, testCase.want, decision.Reason)
-			}
-			if !decision.Allowed && decision.Reason == "" {
-				t.Error("a denial carries no stable reason code")
-			}
-		})
+	status, envelope = mcpPost(t, server, `{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"fleetops://nodes/node-a"}}`, map[string]string{
+		"Mcp-Method":           "resources/read",
+		"Mcp-Name":             "fleetops://nodes/node-a",
+		"MCP-Protocol-Version": "2026-07-28",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("resources/read status = %d, want 400 (%+v)", status, envelope)
+	}
+	rpcError, _ := envelope["error"].(map[string]any)
+	if rpcError["code"] != float64(-32602) {
+		t.Errorf("resources/read error = %v, want -32602", rpcError["code"])
+	}
+	if count := recorder.countReason("mcp_read_not_granted"); count == 0 {
+		t.Fatal("the missing mcp.read refusal did not reach the denial recorder")
 	}
 }
 
@@ -207,9 +249,11 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hydrate node-b: %v", err)
 	}
+	recorder := &denialRecorder{}
 	handler, err := New(Config{
 		Nodes:    viewerNodes{nodes: []domain.Node{*nodeA, *nodeB}},
 		Sessions: viewerSessions{},
+		Denials:  recorder,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -236,6 +280,7 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 		}
 	}
 
+	metricsDenials := recorder.countReason("permission_not_granted")
 	status, envelope = mcpPost(t, server, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fleetops_get_node_metrics","arguments":{"node_id":"node-a"}}}`, map[string]string{
 		"Mcp-Method":           "tools/call",
 		"Mcp-Name":             "fleetops_get_node_metrics",
@@ -247,6 +292,9 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 	rpcError, _ := envelope["error"].(map[string]any)
 	if rpcError["code"] != float64(-32602) {
 		t.Errorf("metrics tools/call error = %v, want -32602", rpcError["code"])
+	}
+	if after := recorder.countReason("permission_not_granted"); after <= metricsDenials {
+		t.Error("the metrics refusal did not reach the denial recorder")
 	}
 
 	status, envelope = mcpPost(t, server, `{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"fleetops://nodes/node-b"}}`, map[string]string{
@@ -260,6 +308,9 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 	rpcError, _ = envelope["error"].(map[string]any)
 	if rpcError["code"] != float64(-32602) {
 		t.Errorf("out-of-scope resources/read error = %v, want -32602", rpcError["code"])
+	}
+	if !recorder.hasTargetReason(contract.ScopeTypeNode, "node-b", "scope_not_granted") {
+		t.Error("the out-of-scope refusal did not name the target node in the denial recorder")
 	}
 
 	status, envelope = mcpPost(t, server, `{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"fleetops://nodes/node-a"}}`, map[string]string{
