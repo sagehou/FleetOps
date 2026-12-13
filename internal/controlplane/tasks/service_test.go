@@ -1364,6 +1364,37 @@ func TestRevokingAnAgentCancelsItsClaimedTask(t *testing.T) {
 	}
 }
 
+// TestRevokingAnAgentCancelsItsApprovedTask covers the pending-before-claim half: an approved task
+// that directly targets the revoked Agent's node has no other active Agent that could claim it, so
+// it is cancelled instead of being stranded until its TTL.
+func TestRevokingAnAgentCancelsItsApprovedTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("read submitted task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusApproved {
+		t.Fatalf("submitted task status = %q, want approved before a claim", stored.Status())
+	}
+	agents := newAgentService(t, h)
+	if _, err := agents.RevokeAgent(context.Background(), operator(), domain.AgentIdentityID(testAgentID), "operator", "test"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	stored, err = h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("read task after revoke: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusCancelled {
+		t.Fatalf("an approved task on the revoked Agent's node must be cancelled, got %q", stored.Status())
+	}
+	if stored.CancellationRequested == nil {
+		t.Fatalf("the cancellation instant was not recorded")
+	}
+}
+
 // TestRevokingAnAgentStopsItsRunningTask covers the running half: the task moves to `cancelling`,
 // not `cancelled`, because only the Agent that is executing can confirm a safe checkpoint.
 func TestRevokingAnAgentStopsItsRunningTask(t *testing.T) {

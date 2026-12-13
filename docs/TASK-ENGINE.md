@@ -278,9 +278,11 @@ leak a row's existence.
 Permission revocation (security invariant 8) is wired through `RevokeAgent`: it calls
 `CancelOnPermissionRevocation` and refuses to revoke an identity when that dependency is absent.
 A `claimed` task is cancelled immediately (`permission_revoked -> cancelled`); a `running` task moves
-to `cancelling` (`permission_revoked -> cancelling`) and is confirmed by the Agent. The selection is
-by lease owner: an `approved` task is not bound to an Agent yet, so cancelling every approved task
-for the node would stop work another Agent could still execute.
+to `cancelling` (`permission_revoked -> cancelling`) and is confirmed by the Agent. An `approved`
+task is not bound to an Agent before a claim, but a task that directly targets the revoked Agent's
+node is cancelled too: enrollment allows one active identity per node, so no other active Agent can
+claim it and leaving it would only strand it until the TTL. Approved tasks targeting a node group or
+the whole instance are left claimable by another node's Agent.
 
 ## Operational limits
 

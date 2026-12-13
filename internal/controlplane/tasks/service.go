@@ -1566,20 +1566,37 @@ func (s *Service) expireTask(ctx context.Context, task domain.Task, now domain.T
 // tasks immediately and moves running ones to a cooperative stop. It is idempotent, because a
 // revocation may be replayed by an operator or by a retried account edit.
 //
-// The selection is by lease owner. An `approved` task is not bound to an Agent yet - the claim is
-// what binds it - so it is not selected here. Cancelling every approved task that targets the
-// Agent's node would stop work another Agent on that node could still execute; that is a policy
-// change, not a revocation. What is unambiguously the revoked Agent's work is its lease: a
-// `claimed` task is cancelled immediately, and a `running` one moves to `cancelling` so the Agent
-// can stop at a safe checkpoint and confirm.
+// The selection has two halves:
+//
+//   - leased work is selected by lease owner, which is unambiguously this Agent's: a `claimed`
+//     task is cancelled immediately, and a `running` one moves to `cancelling` so the Agent can
+//     stop at a safe checkpoint and confirm;
+//   - an `approved` task is not bound to an Agent yet, but a task that *directly targets the
+//     revoked Agent's node* has no other active Agent that could claim it - the enrollment rule
+//     allows one active identity per node - so leaving it claimable would only strand it until its
+//     TTL. Those tasks are cancelled too, but only ones that already existed when the identity was
+//     revoked: a task approved later may belong to a replacement Agent on the same node. Group- and
+//     instance-targeted approved tasks are left alone: another node's Agent may still execute them.
 func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID domain.AgentIdentityID, reason string) (int, error) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "permission_revoked"
 	}
+	agent, err := s.store.Agents().GetAgentIdentity(ctx, agentID)
+	if err != nil {
+		return 0, mapStoreError(err)
+	}
+	nodeID := agent.NodeID
 	now := s.Now()
+	// A replay must not cancel work that a replacement Agent created after the original
+	// revocation. When the identity carries its revocation instant, that is the cut-off; a direct
+	// call against an active identity has no earlier cut-off than now.
+	createdBefore := now
+	if agent.RevokedAt != nil {
+		createdBefore = *agent.RevokedAt
+	}
 	cancelled := 0
-	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		page, err := repos.Tasks().ListTasks(ctx, persistence.TaskFilter{
+	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		leased, err := repos.Tasks().ListTasks(ctx, persistence.TaskFilter{
 			Statuses: []domain.TaskStatus{
 				contract.TaskStatusClaimed,
 				contract.TaskStatusRunning,
@@ -1589,10 +1606,25 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 		if err != nil {
 			return err
 		}
-		for _, task := range page.Items {
+		for _, task := range leased.Items {
 			if task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != agentID {
 				continue
 			}
+			if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
+				return err
+			}
+			cancelled++
+		}
+
+		approved, err := repos.Tasks().ListTasks(ctx, persistence.TaskFilter{
+			Statuses: []domain.TaskStatus{contract.TaskStatusApproved},
+			NodeID:   &nodeID,
+			To:       &createdBefore,
+		}, persistence.Page{Limit: persistence.MaxPageLimit})
+		if err != nil {
+			return err
+		}
+		for _, task := range approved.Items {
 			if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
 				return err
 			}

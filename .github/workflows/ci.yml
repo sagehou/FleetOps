@@ -577,7 +577,7 @@ jobs:
             exit 1
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 63
+          test "${count}" -ge 64
 
       - name: Upload Task Engine reports
         if: always()
