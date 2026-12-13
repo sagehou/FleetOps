@@ -37,17 +37,45 @@ func (s *Service) AuthenticateAgentRequest(ctx context.Context, request *http.Re
 		}
 		return app.Actor{}, fmt.Errorf("read Agent identity: %w", err)
 	}
-	if !agent.IsActive() {
+	// A rotation_required identity may still authenticate its own rotation request. Every
+	// operation handler re-checks the lifecycle state it requires; authentication alone grants
+	// nothing.
+	if !agent.IsActive() && agent.Status() != contract.AgentIdentityStatusRotationRequired {
 		return app.Actor{}, ErrInvalidToken
 	}
-	publicKey, _, err := identity.ParsePublicKeyBase64(agent.KeyAlgorithm, agent.PublicKey)
-	if err != nil {
-		return app.Actor{}, fmt.Errorf("parse registered Agent public key: %w", err)
-	}
 	now := s.now()
-	// The adapter reads the body once and passes the same bytes it will decode. Verifying a
-	// different payload than the one a handler acts on would make the signature decorative.
-	if err := identity.VerifyRequest(publicKey, request, body, now); err != nil {
+	keys, err := s.store.Agents().ListAgentIdentityKeys(ctx, agent.ID)
+	if err != nil {
+		return app.Actor{}, fmt.Errorf("read Agent key history: %w", err)
+	}
+	if len(keys) == 0 {
+		// Forward compatibility for a row enrolled before the key-history migration.
+		keys = []domain.AgentIdentityKey{{
+			AgentID:     agent.ID,
+			Fingerprint: agent.PublicKeyFingerprint,
+			Algorithm:   agent.KeyAlgorithm,
+			PublicKey:   agent.PublicKey,
+			Status:      domain.AgentKeyStatusActive,
+			CreatedAt:   agent.KeyCreatedAt,
+		}}
+	}
+	verified := false
+	for _, key := range keys {
+		if !key.IsVerifiableAt(now) || !key.WasCreatedAtOrBefore(now) {
+			continue
+		}
+		publicKey, parseErr := decodeAgentKey(key)
+		if parseErr != nil {
+			continue
+		}
+		// The adapter reads the body once and passes the same bytes it will decode. Verifying a
+		// different payload than the one a handler acts on would make the signature decorative.
+		if verifyErr := identity.VerifyRequest(publicKey, request, body, now); verifyErr == nil {
+			verified = true
+			break
+		}
+	}
+	if !verified {
 		return app.Actor{}, ErrInvalidToken
 	}
 	nonce := strings.TrimSpace(request.Header.Get(identity.HeaderNonce))

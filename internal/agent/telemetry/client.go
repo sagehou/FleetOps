@@ -14,6 +14,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/identity"
 )
 
 // Delivery errors. They are stable sentinels so the batching manager can decide between a
@@ -66,9 +67,12 @@ type HTTPConfig struct {
 	BaseURL string
 	// Signer is required. There is deliberately no unauthenticated mode.
 	Signer Signer
-	// Client is optional. The default client follows no redirects and verifies TLS with the
-	// system roots.
+	// Client is optional. The default client follows no redirects, verifies TLS with the
+	// system roots and applies TLSMode to the handshake.
 	Client *http.Client
+	// TLSMode selects strict or fallback post-quantum TLS policy for the default client.
+	// Empty uses the documented default. A caller-supplied Client is left untouched.
+	TLSMode string
 	// AllowInsecureHTTP permits a plain-HTTP base URL. It exists for loopback test servers;
 	// a production configuration should leave it false.
 	AllowInsecureHTTP bool
@@ -112,8 +116,22 @@ func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
 	}
 	client := config.Client
 	if client == nil {
+		mode, modeErr := identity.ParseTLSMode(config.TLSMode)
+		if modeErr != nil {
+			return nil, modeErr
+		}
+		tlsConfig, tlsErr := (identity.TLSPolicy{Mode: mode}).ClientConfig()
+		if tlsErr != nil {
+			return nil, fmt.Errorf("build TLS policy: %w", tlsErr)
+		}
 		client = &http.Client{
 			Timeout: DefaultRequestTimeout,
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				TLSClientConfig:       tlsConfig,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: DefaultRequestTimeout,
+			},
 			// A redirect must never replay a signed request to another host.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -218,6 +236,58 @@ func (c *HTTPClient) FetchConfig(ctx context.Context, etag string) (generated.Ag
 		snapshot.ETAG = headerETag
 	}
 	return snapshot, false, nil
+}
+
+// RotateCredential submits a proof-of-possession key rotation.
+//
+// The request is signed by the current transport key and carries the separately signed rotation
+// proof in its body. A redirect is refused by the client, and the response is bounded like every
+// other Agent acknowledgement.
+func (c *HTTPClient) RotateCredential(ctx context.Context, agentID string, body generated.CredentialRotationRequest,
+	idempotencyKey string) (generated.CredentialRotationResult, error) {
+	var result generated.CredentialRotationResult
+	if strings.TrimSpace(agentID) == "" {
+		return result, fmt.Errorf("%w: agent id is required", ErrPermanent)
+	}
+	if strings.TrimSpace(idempotencyKey) == "" {
+		return result, fmt.Errorf("%w: idempotency key is required", ErrPermanent)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return result, fmt.Errorf("%w: encode rotation request: %w", ErrPermanent, err)
+	}
+	if int64(len(raw)) > c.maxRequest {
+		return result, fmt.Errorf("%w: %d bytes, limit is %d", ErrPayloadTooLarge, len(raw), c.maxRequest)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		c.baseURL+"/api/v1/agents/"+url.PathEscape(agentID)+"/rotate-credential", bytes.NewReader(raw))
+	if err != nil {
+		return result, fmt.Errorf("build rotation request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Idempotency-Key", idempotencyKey)
+	if err := c.signer.Sign(ctx, request, raw); err != nil {
+		return result, fmt.Errorf("sign rotation request: %w", err)
+	}
+	response, err := c.client.Do(request)
+	if err != nil {
+		return result, fmt.Errorf("%w: %w", ErrRetryable, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return result, classifyStatus(response.StatusCode)
+	}
+	if length := response.ContentLength; length > c.maxResponse {
+		return result, fmt.Errorf("%w: response is %d bytes, limit is %d", ErrPermanent, length, c.maxResponse)
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, c.maxResponse)).Decode(&result); err != nil {
+		return result, fmt.Errorf("%w: decode rotation response: %w", ErrPermanent, err)
+	}
+	if result.Agent.ID == "" || result.SupersededFingerprint == "" || result.OverlapUntil.IsZero() {
+		return result, fmt.Errorf("%w: rotation response is incomplete", ErrPermanent)
+	}
+	return result, nil
 }
 
 // Uploader is the transport contract the batching manager depends on.

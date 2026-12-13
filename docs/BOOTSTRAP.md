@@ -17,12 +17,13 @@ cryptographic key lifecycle. Normative sources remain Issue #1, `docs/ARCHITECTU
   expired token cannot be revoked.
 - The Agent generates an ML-DSA-65 key locally, keeps the private seed in a 0600 file, and sends
   only the public key. The Control Plane stores the public key, a SHA-256 fingerprint and the
-  owning user; the identity row reserves an mTLS certificate fingerprint for #30.
+  owning user; the identity row reserves an mTLS certificate fingerprint for the later mTLS path.
 - Re-running enrollment keeps the existing identity and key and does not consume another token.
 
-Not delivered here: stable signed-operation authorization for mutating operations, hybrid TLS
-policy and automatic key rotation. Those belong to #30. `RotateCredential` therefore returns
-`dependency_unavailable` rather than implementing a second identity scheme.
+Issue #30 completes the post-enrollment lifecycle: signed operation authorization, automatic key
+rotation with a short dual-key overlap, immediate key revocation and the strict/fallback hybrid TLS
+policy. See [IDENTITY.md](IDENTITY.md). mTLS client certificates, hardware-backed keys and
+attestation remain later work.
 
 Issue #16 adds the first consumer of the enrolled key: the Agent signs its telemetry,
 inventory and configuration requests. The OpenAPI `agentSignature` scheme fixes the covered
@@ -31,8 +32,9 @@ current transport uses `X-FleetOps-Agent-Id`, `X-FleetOps-Agent-Timestamp`,
 `X-FleetOps-Agent-Nonce` and `X-FleetOps-Agent-Signature`; the Control Plane verifies the
 signature against the stored public key, requires an active identity and rejects a replayed
 nonce inside a five-minute window. This transport is deliberately narrow: it grants only the
-Agent's own node-scoped telemetry and configuration reads. #30 may rename the headers or
-replace the nonce window without changing enrollment or the key format.
+Agent's own node-scoped telemetry and configuration reads. #30 keeps the header names and
+verifies against the active or overlapping key history without changing enrollment or the key
+format.
 
 ## Token handling invariants
 
@@ -135,19 +137,19 @@ enrollment.
 
 ## Identity and #30 boundary
 
-| Concern | This Issue (default) | #30 replacement |
+| Concern | Current implementation | Later work |
 |---|---|---|
-| Algorithm | ML-DSA-65 via Go `crypto/mldsa` | May add hardware/sealed key providers behind `identity.Provider` |
-| Private key | 0600 file in the Agent data directory | mTLS/TPM/KMS-backed key lifecycle |
-| Public metadata | `agent_identities.public_key`, fingerprint, `agent_identity_keys` history | Same rows, extended with attestation and rotation metadata |
-| Reserved field | `agent_identities.mtls_certificate_fingerprint` | Written by the hybrid mTLS path |
-| Signed authorization | `identity.SignedAuthorization` + `Signer`/`MLDSA65Verifier` | #30 owns canonicalization/rotation policy and wires it to task operations |
-| Rotation | `RotateCredential` returns `dependency_unavailable` | Implemented by #30 with proof of possession and overlap |
+| Algorithm | ML-DSA-65 via Go `crypto/mldsa` | Hardware/sealed key providers behind `identity.Provider` |
+| Private key | 0600 file in the Agent data directory, atomically rotated with a pending key | TPM/KMS-backed key lifecycle |
+| Public metadata | `agent_identities.public_key`, fingerprint, `agent_identity_keys` history and overlap deadline | Attestation and mTLS certificate metadata |
+| Reserved field | `agent_identities.mtls_certificate_fingerprint` | Written by the later mTLS path |
+| Signed authorization | `identity.SignedAuthorization` + `Signer`/`MLDSA65Verifier`, verified by `agents.Service.VerifySignedAuthorization` | Consumed by the plan/approval/task pipeline (#42/#43/#20) |
+| Rotation | `RotateCredential` with proof of possession and a five-minute overlap | — |
 
 No component implements Ed25519, a token-only device identity or a second private-key store.
-The enrollment payload already has `key_algorithm` and `public_key`, so #30 can change the key
-provider without changing the API. The extra public-key columns are additive and ignored by the
-REST DTO, which continues to expose only the non-secret fingerprint.
+The enrollment payload already has `key_algorithm` and `public_key`, so a future key provider can
+change behind the same API. The extra public-key columns are additive and ignored by the REST DTO,
+which continues to expose only the non-secret fingerprint.
 
 ## Verification
 

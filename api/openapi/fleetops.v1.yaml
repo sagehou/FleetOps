@@ -1704,6 +1704,10 @@ paths:
         The Agent proves possession of its current key and submits a new public key. The
         previous key remains valid only until `overlap_until`, then it is rejected. Private
         keys never leave the Agent and are never sent to the Control Plane.
+      security:
+        - agentSignature: []
+        - sessionCookie: []
+        - bearerAuth: []
       parameters:
         - $ref: './components/common.yaml#/parameters/IdempotencyKey'
         - $ref: './components/common.yaml#/parameters/RequestId'

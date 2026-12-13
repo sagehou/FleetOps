@@ -146,7 +146,7 @@ successful retry.
 
 | Gap | Owner | Evidence in the report |
 |---|---|---|
-| Signed operation authorization, key rotation, hybrid mTLS | #30 | the request-signing seam is proven; the full lifecycle is blocked and not claimed |
+| mTLS client certificates and attestation | #30 follow-up | signed operation authorization, rotation, key history and hybrid TLS policy are proven by the `identity` gate; mTLS is not claimed |
 | Full resource-scope authorization matrix | #31 | the acceptance uses an instance-scoped owner; scope resolution is not claimed |
 | Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
 | MCP 2026-07-28 transport over the product binary | #34 | landed; `mcp/product-transport` drives the real binary and is the MCP transport evidence, not this enrollment slice |
@@ -156,9 +156,9 @@ successful retry.
 
 The acceptance report has two explicit sections — **Accepted (verified)** and **Not covered
 (blocked / later Issues)** — so a green run cannot be read as "the whole product is
-finished". **Issue #16 must remain open until #30, #31 and #33 land**; #34 now supplies the MCP
-transport over the product binary, and its first-enrollment chain is a compatibility test,
-not a substitute for those deliverables.
+finished". **Issue #16 must remain open until #31 and #33 land**; #30 and #34 are
+delivered, and the first-enrollment chain is a compatibility test, not a substitute for those
+deliverables.
 
 ## Adding a case
 
