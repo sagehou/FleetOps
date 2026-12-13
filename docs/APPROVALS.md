@@ -1,0 +1,197 @@
+# Dry Run Plans, Risk and Approval
+
+Owner: Issue #25. The frozen shapes remain owned by Issue #3
+(`api/openapi/components/operations.yaml`), task execution by Issue #20, impact-graph content by
+#42 and Unknown/override reconciliation by #43.
+
+This page explains how the plan-first workflow satisfies the security invariants: every operation
+is classified, fingerprinted, approved by the right person with fresh MFA, bound to exactly one
+execution and audited in the same transaction as its state change.
+
+## Position in the pipeline
+
+```
+create (validate -> risk -> impact snapshot -> fingerprint -> proposed)
+   ├── low:             approval_not_required -> approved
+   └── medium+:         pending approval
+                              approve -> approved / reject -> rejected
+                              expire  -> expired / revoke -> invalidated
+approved + unexpired + unbound + fingerprint matches -> submit -> task
+```
+
+The Task Engine's submission rule is unchanged: a task is created only from an approved plan, and
+the task carries the plan fingerprint and approval id. The contract's `awaiting_approval` task
+state remains supported for a later task-first flow (#43); the plan-first route never creates a
+task before the decision, so it does not enter that state.
+
+## Risk classification
+
+Risk is computed from declared operation verbs, the target set and the frozen impact snapshot. An
+adapter cannot supply a risk level. An operation whose verb is not declared is refused, so a new
+operation cannot inherit a permissive default merely by being named.
+
+| Operation class | Example verbs | Floor |
+|---|---|---|
+| `read` | `get`, `list`, `inspect`, `status`, `query`, `diff`, `discover`, `logs`, `metrics` | low |
+| `operate` | `start`, `stop`, `restart`, `reload`, `enable`, `disable`, `sync` | medium |
+| `deploy` | `install`, `update`, `upgrade`, `pull`, `deploy`, `apply`, `configure`, `migrate` | high |
+| `admin` | `delete`, `remove`, `purge`, `prune`, `reboot`, `shutdown`, `wipe` | critical |
+
+Documented escalations raise the highest class by one level, capped at critical:
+
+- a `node_group` or `instance` target (broad blast radius);
+- more than five targets;
+- an operation with no declared reverse action (`migrate`, destructive verbs);
+- an impact snapshot that hit its depth limit;
+- more than 50 directly changed resources.
+
+`requires_approval` is true for medium, high and critical. Approval windows are contract data:
+low 24h, medium 2h, high 30m, critical 15m. A low-risk plan is approved by policy
+(`approval_not_required`); it still expires with its window.
+
+The assessment returns stable reason codes (`base_operation_class`, `broad_target_scope`,
+`many_targets`, `irreversible_operation`, `impact_depth_limit_reached`, `large_direct_impact`) so a
+screen and the audit chain can explain the level rather than showing an unexplained label.
+
+## The fingerprint is the binding
+
+An approval is granted for a plan **fingerprint**, not a plan id or a text description. The
+fingerprint is a SHA-256 digest of canonical content:
+
+- task type, risk, `requires_approval`, `dry_run_only`;
+- targets, sorted by scope type and id;
+- steps in execution order, each with id, operation, sorted dependencies, failure policy, parameter
+  hash, declared parameter names and declared reversibility;
+- the impact snapshot's resource sets and blocked relationships, with each list sorted. The
+  snapshot's `captured_at` is provenance and is deliberately excluded.
+
+Excluded from the fingerprint: plan id, lifecycle status, approval/task binding, creation/expiry
+instants and creator. Those are provenance, not content. That exclusion is what lets a retry with
+the same `Idempotency-Key` reproduce the same fingerprint while a changed parameter, target,
+operation or impact snapshot produces a different one.
+
+Each step's parameter hash is a SHA-256 digest of the canonicalized **effective** parameters. The
+plan-level `parameters` map supplies defaults and each step's map overrides them. Raw values are
+never stored on the plan, the task, an audit event or a log: only the digest and the parameter
+names travel with the plan.
+
+`PlanFingerprint` is implemented in `internal/domain/risk.go` with a hand-written canonical encoder.
+The domain package is not allowed to import `encoding/json` (see `internal/domain/layering_test.go`),
+and a local encoder makes "same content, same fingerprint" independent of a library's map ordering.
+
+## Approval decisions
+
+A decision requires all of the following; any refusal is a stable problem code:
+
+| Check | Failure |
+|---|---|
+| caller holds `plans.approve` | `permission_denied` |
+| caller is a human principal | `permission_denied` |
+| caller's scopes cover every plan target | `permission_denied` |
+| fresh MFA in the authenticated session | `step_up_required` |
+| approval row and plan row fingerprints agree | `plan_fingerprint_mismatch` |
+| client's `expected_fingerprint`, when supplied, matches | `plan_fingerprint_mismatch` |
+| approval is still `pending` and inside its window | `approval_expired` / state conflict |
+| plan is still `proposed` | `plan_not_executable` |
+
+Fresh MFA is five minutes (`domain.StepUpWindow`). The adapter copies `session.MFAAt` into the
+actor's `StepUpAt`; the service rechecks it against its own clock. A client cannot manufacture the
+instant. The request's `step_up_method` is recorded as evidence; the authoritative security fact is
+the session's MFA instant, because the session records when MFA happened but not which factor was
+used.
+
+**Self-approval** is allowed only when the requester also holds `plans.approve` (the Owner/Admin
+presets) and has fresh MFA. The decision is marked `self_approved` on the approval row and in audit.
+A requester without approval authority cannot self-approve; self-approval is a permission, not an
+alternative to one. An Agent never holds a human permission, so AI/MCP can propose a plan but
+cannot approve it.
+
+A plan is also the **confirmation batch**: one decision binds every step and target in the
+fingerprint. There is no per-step approval that could be reused for a different combination.
+
+A repeated identical decision returns the stored approval (retry-safe). The opposite decision, a
+decision after expiry and a decision on a revoked approval are conflicts; no terminal approval is
+silently rewritten.
+
+## Expiry, rejection and revocation
+
+- **Expiry.** The sweeper (`internal/controlplane/tasks/sweeper.go`) calls `ExpireDuePlans` every
+  interval. Pending approvals and unbound proposed/approved plans become `expired`; a bound plan is
+  left to the task TTL sweep so two sweeps cannot move the same work. A decision attempted after
+  the window lazily records the same expiry and returns `approval_expired`.
+- **Rejection.** A reject decision moves the approval to `rejected` and the plan to `rejected`; the
+  plan can never be submitted.
+- **Revocation.** `RevokeApproval` moves a `granted` approval to `revoked` and its plan to
+  `invalidated`. It is refused once the plan is bound to a task; the task surface is then the way to
+  stop execution. The frozen contract has no revocation endpoint, so the service operation is the
+  interface an adapter or a permission-revocation hook calls; no competing REST path is invented.
+- **Plan content changes.** Content is immutable at the schema level (base migration 0001's
+  `plans_content_immutable` trigger). A material change requires a new plan; the old approval cannot
+  be transferred.
+
+## Audit
+
+Every accepted plan/approval decision is appended through the Issue #33 hash chain in the same
+transaction as the state change. A database write that cannot be audited does not commit.
+
+| Action | When |
+|---|---|
+| `plan.created` | a Dry Run produced a plan |
+| `approval.requested` | a medium/high/critical plan created its pending approval |
+| `approval.granted` | an approve decision succeeded |
+| `approval.rejected` | a reject decision succeeded |
+| `approval.expired` | the window closed (decision attempt or sweep) |
+| `approval.revoked` | a granted approval was withdrawn |
+| `plan.expired` | a plan window closed |
+| `plan.invalidated` | a plan was invalidated by revocation |
+| `approval.failed` | a decision was refused for a fingerprint mismatch or a terminal/undecidable state (`denied`) |
+
+The detail carries identifiers, risk, fingerprint, operation class, risk reasons, decision,
+`self_approved`, `step_up_method` and the bounded decision/revocation reason — never parameter
+values or plan content.
+
+## Persistence
+
+Migration `0015_plan_approval_workflow.sql` adds only:
+
+- `plans.idempotency_key` and its per-creator partial unique index;
+- a partial unique index allowing at most one `pending` approval per plan;
+- the expiry indexes for approvals and plans.
+
+The `plans` and `approvals` tables themselves are the base schema. Plan content columns are
+immutable; `status`, `approval_id` and `task_id` are the only mutable fields, and every write is a
+compare-and-set on the state the caller observed.
+
+## REST surface
+
+The frozen paths are mounted in `internal/controlplane/httpapi/plan_handlers.go`:
+
+- `POST /api/v1/plans` — create a Dry Run plan; `Idempotency-Key` optional;
+- `GET /api/v1/plans/{planId}` — read one plan after scope authorization;
+- `POST /api/v1/plans/{planId}/approval` — approve or reject.
+
+`POST /api/v1/tasks` remains the only execution-binding route and requires an approved, unexpired,
+unbound plan plus the matching fingerprint.
+
+## Verification
+
+`make approval-verify` runs the risk matrix, fingerprint stability, idempotency, fresh-MFA,
+self-approval, scope, parameter-change, rejection, expiry, revocation and audit tests against the
+real SQLite store and the real audit chain. CI runs it as the `approval` job and asserts the named
+list, so a renamed or removed acceptance test fails the gate instead of shrinking it. See
+`docs/CI-REQUIRED-CHECKS.md`.
+
+## Limits and remaining work
+
+- **Impact content.** Resource Graph traversal (#40/#41) is not implemented, so the impact snapshot
+  is an explicit empty snapshot with its capture instant. It is still part of the canonical content,
+  so #42 can populate it without changing the fingerprint rule or the approval binding.
+- **Resource-scope targets.** The current scope check covers node, node-group and instance targets.
+  A plan targeting a `resource` waits for the Resource Graph scope semantics (#40/#41); it is
+  refused rather than treated as covered.
+- **Task-first `awaiting_approval`.** A task-first request path belongs to #43. The approval service
+  already advances a task in that state if one exists, but the plan-first route never creates one.
+- **Emergency override and Unknown reconciliation.** Still #43; the declared service methods refuse
+  with `dependency_unavailable`.
+- **Step-up factor evidence.** The session stores the MFA instant, not the factor. The request's
+  declared method is recorded; the freshness check is the security boundary.

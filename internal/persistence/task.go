@@ -146,6 +146,9 @@ type PlanStepRecord struct {
 	DependsOn      []string
 	FailurePolicy  domain.TaskStepFailurePolicy
 	ParametersHash string
+	// Reversible records whether the operation declares an approved rollback path. It is part of
+	// the plan fingerprint, so a plan cannot become irreversible after approval.
+	Reversible bool
 	// Parameters are the declared parameter *names* of the step. Values are never stored: the
 	// hash binds them to the approval. They exist so a claim can validate the step's parameter
 	// schema against the operation that will run it.
@@ -172,6 +175,10 @@ type StoredPlan struct {
 	ExpiresAt        domain.Timestamp
 	ApprovalID       *domain.ApprovalID
 	TaskID           *domain.TaskID
+	Impact           domain.ImpactSnapshot
+	// IdempotencyKey is the caller key that created the plan. It is empty for plans written by a
+	// caller that did not supply one.
+	IdempotencyKey string
 }
 
 // TaskRepository stores the durable task state machine, its leases, attempts and cancellation ledger.

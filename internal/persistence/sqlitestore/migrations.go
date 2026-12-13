@@ -24,6 +24,7 @@
 //	migrations/discovery/ 0012_discovery_lifecycle.sql           (Issue #17)
 //	migrations/discovery/ 0013_discovery_availability.sql        (Issue #17)
 //	migrations/tasks/     0014_task_engine.sql                   (Issue #20)
+//	migrations/tasks/     0015_plan_approval_workflow.sql         (Issue #25)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
