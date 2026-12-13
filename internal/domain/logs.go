@@ -125,7 +125,7 @@ type NormalizedLogQuery struct {
 // unbounded range.
 func (q LogQuery) Normalize(now Timestamp) (NormalizedLogQuery, error) {
 	now = now.UTC()
-	source := contract.LogSourceKind(q.Source)
+	source := q.Source
 	if !IsKnownLogSourceKind(source) {
 		return NormalizedLogQuery{}, fmt.Errorf("%w: the source kind is not declared", ErrLogQueryInvalid)
 	}

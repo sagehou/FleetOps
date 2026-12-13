@@ -47,7 +47,7 @@ func (s *Server) handleQueryLogs(w http.ResponseWriter, r *http.Request, actx ap
 		return
 	}
 	result, err := s.cfg.Logs.Query(r.Context(), actx.Actor(domain.TransportREST),
-		domain.NodeID(r.PathValue("nodeId")), input)
+		r.PathValue("nodeId"), input)
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -71,7 +71,7 @@ func (s *Server) handleStreamLogs(w http.ResponseWriter, r *http.Request, actx a
 		return
 	}
 	handle, err := s.cfg.Logs.Stream(r.Context(), actx.Actor(domain.TransportWeb),
-		domain.NodeID(r.PathValue("nodeId")), input)
+		r.PathValue("nodeId"), input)
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -140,7 +140,7 @@ func writeLogFrame(conn *websocketConn, frame generated.LogStreamFrame) bool {
 // handleListLogSources returns the registered file sources of one node.
 func (s *Server) handleListLogSources(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	sources, err := s.cfg.Logs.ListSources(r.Context(), actx.Actor(domain.TransportREST),
-		domain.NodeID(r.PathValue("nodeId")))
+		r.PathValue("nodeId"))
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -173,7 +173,7 @@ func (s *Server) handleCreateLogSource(w http.ResponseWriter, r *http.Request, a
 		displayName = *request.DisplayName
 	}
 	result, err := s.cfg.Logs.CreateSource(r.Context(), actx.Actor(domain.TransportREST),
-		domain.NodeID(r.PathValue("nodeId")), app.LogSourceCreateInput{
+		r.PathValue("nodeId"), app.LogSourceCreateInput{
 			Kind:           domain.LogSourceKind(request.Kind),
 			Target:         request.Target,
 			DisplayName:    displayName,
@@ -196,7 +196,7 @@ func (s *Server) handleDeleteLogSource(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if err := s.cfg.Logs.DeleteSource(r.Context(), actx.Actor(domain.TransportREST),
-		domain.NodeID(r.PathValue("nodeId")), r.PathValue("sourceId"), r.Header.Get(idempotencyKeyHeader)); err != nil {
+		r.PathValue("nodeId"), r.PathValue("sourceId"), r.Header.Get(idempotencyKeyHeader)); err != nil {
 		problem(w, r, err)
 		return
 	}

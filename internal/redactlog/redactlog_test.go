@@ -32,7 +32,6 @@ func TestScrubRemovesCredentialShapes(t *testing.T) {
 		{name: "cookie header", input: "Cookie: session=" + token, leak: token},
 	}
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			got, redacted := scrubber.Scrub(testCase.input)

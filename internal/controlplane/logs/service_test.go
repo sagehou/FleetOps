@@ -74,7 +74,7 @@ func (c *manualClock) Advance(duration time.Duration) {
 // and audited, not merely accepted.
 func TestQueryReturnsABoundedRedactedExcerpt(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, human, agent, audit := newTestService(t, nil)
+	service, nodeID, human, agent, audit := newTestService(t, nil)
 	secret := "tok" + "en_live_" + "0123456789abcdef"
 
 	resultCh, errCh := startQuery(t, service, human, nodeID, app.LogQueryInput{
@@ -123,7 +123,7 @@ func TestQueryReturnsABoundedRedactedExcerpt(t *testing.T) {
 // returned code is the documented forbidden code.
 func TestQueryRejectsANodeOutsideTheCallersScope(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, human, _, _ := newTestService(t, nil)
+	service, nodeID, human, _, _ := newTestService(t, nil)
 	human.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeIDB}}
 	_, err := service.Query(context.Background(), human, nodeID, app.LogQueryInput{
 		Source: contract.LogSourceKindDocker,
@@ -140,7 +140,7 @@ func TestQueryRejectsANodeOutsideTheCallersScope(t *testing.T) {
 // instead of being silently clamped.
 func TestQueryRefusesARequestAboveTheCeiling(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, human, _, _ := newTestService(t, nil)
+	service, nodeID, human, _, _ := newTestService(t, nil)
 	_, err := service.Query(context.Background(), human, nodeID, app.LogQueryInput{
 		Source: contract.LogSourceKindDocker,
 		Target: "nginx",
@@ -156,7 +156,7 @@ func TestQueryRefusesARequestAboveTheCeiling(t *testing.T) {
 // stable dependency-unavailable code.
 func TestQueryTimesOutWithoutAnAgent(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, human, _, audit := newTestService(t, func(config *Config) {
+	service, nodeID, human, _, audit := newTestService(t, func(config *Config) {
 		config.QueryTimeout = 50 * time.Millisecond
 	})
 	_, err := service.Query(context.Background(), human, nodeID, app.LogQueryInput{
@@ -179,7 +179,7 @@ func TestQueryTimesOutWithoutAnAgent(t *testing.T) {
 // TestAuditFailureFailsAQueryClosed proves a read that cannot be audited is not returned.
 func TestAuditFailureFailsAQueryClosed(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, human, agent, audit := newTestService(t, nil)
+	service, nodeID, human, agent, audit := newTestService(t, nil)
 	audit.err = errors.New("audit unavailable")
 	resultCh, errCh := startQuery(t, service, human, nodeID, app.LogQueryInput{
 		Source: contract.LogSourceKindDocker,
@@ -210,7 +210,7 @@ func TestAuditFailureFailsAQueryClosed(t *testing.T) {
 // enforced and a disconnect frees the slot immediately.
 func TestStreamLimitReturnsRateLimitedAndCloseReleases(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, human, _, _ := newTestService(t, nil)
+	service, nodeID, human, _, _ := newTestService(t, nil)
 	input := app.LogQueryInput{Source: contract.LogSourceKindDocker, Target: "nginx", Lines: 10}
 	first, err := service.Stream(context.Background(), human, nodeID, input)
 	if err != nil {
@@ -239,7 +239,7 @@ func TestStreamLimitReturnsRateLimitedAndCloseReleases(t *testing.T) {
 // than handed to an Agent that was never granted the capability.
 func TestClaimRefusesAnAgentWithoutTheLogCapability(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, _, agent, _ := newTestService(t, nil)
+	service, nodeID, _, agent, _ := newTestService(t, nil)
 	now := time.Now().UTC()
 	if _, err := service.relay.create(testUserID, testAgentID, nodeID, contract.LogSourceKindDocker,
 		"nginx", 10, 4096, now, now, false, now); err != nil {
@@ -261,7 +261,7 @@ func TestClaimRefusesAnAgentWithoutTheLogCapability(t *testing.T) {
 // registration and the Agent receives the registered relative path.
 func TestSourceRegistrationIsIdempotentAndResolvesThePath(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, human, agent, audit := newTestService(t, nil)
+	service, nodeID, human, agent, audit := newTestService(t, nil)
 	input := app.LogSourceCreateInput{
 		Kind:           contract.LogSourceKindFile,
 		Target:         "nginx/access.log",
@@ -311,7 +311,7 @@ func TestSourceRegistrationIsIdempotentAndResolvesThePath(t *testing.T) {
 // TestSubmitChunkIsIdempotent proves a retried sequence does not duplicate a line.
 func TestSubmitChunkIsIdempotent(t *testing.T) {
 	t.Parallel()
-	service, _, nodeID, human, agent, _ := newTestService(t, nil)
+	service, nodeID, human, agent, _ := newTestService(t, nil)
 	resultCh, errCh := startQuery(t, service, human, nodeID, app.LogQueryInput{
 		Source: contract.LogSourceKindDocker,
 		Target: "nginx",
@@ -343,7 +343,7 @@ func TestSubmitChunkIsIdempotent(t *testing.T) {
 func TestStreamLeaseIsRenewedByAnEmptyChunk(t *testing.T) {
 	t.Parallel()
 	clock := &manualClock{now: time.Now().UTC()}
-	service, _, nodeID, human, agent, _ := newTestService(t, func(config *Config) {
+	service, nodeID, human, agent, _ := newTestService(t, func(config *Config) {
 		config.Lease = time.Second
 		config.Clock = clock
 	})
@@ -387,7 +387,7 @@ func TestStreamLeaseIsRenewedByAnEmptyChunk(t *testing.T) {
 const redactlogPlaceholder = "[REDACTED]"
 
 // newTestService builds an isolated store, a node, an active Agent and a service.
-func newTestService(t *testing.T, mutate func(*Config)) (*Service, *sqlitestore.Store, domain.NodeID, app.Actor, app.Actor, *recordingAudit) {
+func newTestService(t *testing.T, mutate func(*Config)) (*Service, domain.NodeID, app.Actor, app.Actor, *recordingAudit) {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
@@ -469,7 +469,7 @@ func newTestService(t *testing.T, mutate func(*Config)) (*Service, *sqlitestore.
 		t.Fatalf("build service: %v", err)
 	}
 	t.Cleanup(service.Close)
-	return service, store, node.ID, human, agentActor, audit
+	return service, node.ID, human, agentActor, audit
 }
 
 // startQuery runs a query in the background and returns its result channels.

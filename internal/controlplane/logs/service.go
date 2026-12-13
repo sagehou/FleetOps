@@ -347,7 +347,7 @@ func (s *Service) CreateSource(ctx context.Context, actor app.Actor, nodeID doma
 	if strings.TrimSpace(input.IdempotencyKey) == "" {
 		return app.IdempotentResult[domain.LogSource]{}, app.NewAuthError(app.AuthCodeIdempotencyKeyRequired, "an Idempotency-Key header is required")
 	}
-	kind := contract.LogSourceKind(input.Kind)
+	kind := input.Kind
 	if kind != contract.LogSourceKindFile {
 		return app.IdempotentResult[domain.LogSource]{}, invalid("only a file source can be registered")
 	}
@@ -495,6 +495,9 @@ func (s *Service) ClaimLogRequest(ctx context.Context, actor app.Actor) (*domain
 // SubmitLogChunk is the Agent delivery surface.
 func (s *Service) SubmitLogChunk(ctx context.Context, actor app.Actor, requestID string,
 	input app.LogChunkInput) (app.LogChunkAck, error) {
+	if err := ctx.Err(); err != nil {
+		return app.LogChunkAck{}, err
+	}
 	if actor.Principal.Kind != contract.PrincipalKindAgent {
 		return app.LogChunkAck{}, app.NewAuthError(app.AuthCodePermissionDenied, "only an Agent can deliver log chunks")
 	}
@@ -540,7 +543,7 @@ func (s *Service) SubmitLogChunk(ctx context.Context, actor app.Actor, requestID
 
 	prepared := make([]domain.LogLine, 0, len(input.Lines))
 	for _, line := range input.Lines {
-		streamName := contract.LogStreamName(line.Stream)
+		streamName := line.Stream
 		if !knownStreamName(streamName) {
 			return app.LogChunkAck{}, invalid("a line carries an undeclared stream name")
 		}
@@ -619,7 +622,7 @@ func (s *Service) normalize(ctx context.Context, node domain.Node, input app.Log
 
 // resolveNode loads a node and authorizes the caller's scope against it.
 func (s *Service) resolveNode(ctx context.Context, actor app.Actor, nodeID domain.NodeID) (domain.Node, error) {
-	nodeID = domain.NodeID(strings.TrimSpace(string(nodeID)))
+	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" {
 		return domain.Node{}, invalid("a node id is required")
 	}

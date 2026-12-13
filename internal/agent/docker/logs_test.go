@@ -28,10 +28,10 @@ func TestDockerLogReadDemultiplexesStdoutAndStderr(t *testing.T) {
 	t.Parallel()
 	version := []byte(`{"Version":"27.3.1","ApiVersion":"1.44","Os":"linux","Arch":"amd64"}`)
 	fixture, client := newFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v1.44/version":
+		switch r.URL.Path {
+		case "/v1.44/version":
 			writeJSON(w, version)
-		case r.URL.Path == "/v1.44/containers/nginx-1/logs":
+		case "/v1.44/containers/nginx-1/logs":
 			w.Header().Set("Content-Type", "application/vnd.docker.raw-stream")
 			_, _ = w.Write(dockerLogFrame(1, "2026-12-13T09:00:00.000000001Z started\n"))
 			_, _ = w.Write(dockerLogFrame(2, "2026-12-13T09:00:01.000000001Z warning\n"))
@@ -102,7 +102,7 @@ func TestDockerLogReadRejectsANonIdentifierTarget(t *testing.T) {
 // empty log.
 func TestDockerLogReadMapsAnEngineRefusal(t *testing.T) {
 	t.Parallel()
-	_, client := newFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
+	_, client := newFixtureServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	})
 	runtime, err := docker.NewRuntimeWithClient(client)
@@ -124,10 +124,10 @@ func TestDockerLogReadStopsWhenTheEmitterDoes(t *testing.T) {
 	t.Parallel()
 	version := []byte(`{"Version":"27.3.1","ApiVersion":"1.44","Os":"linux","Arch":"amd64"}`)
 	_, client := newFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v1.44/version":
+		switch r.URL.Path {
+		case "/v1.44/version":
 			writeJSON(w, version)
-		case r.URL.Path == "/v1.44/containers/nginx-1/logs":
+		case "/v1.44/containers/nginx-1/logs":
 			_, _ = w.Write(dockerLogFrame(1, "2026-12-13T09:00:00.000000001Z one\n2026-12-13T09:00:01.000000001Z two\n"))
 		default:
 			http.NotFound(w, r)
@@ -152,10 +152,10 @@ func TestDockerLogReadHandlesAQuietFollowUntilTheContextEnds(t *testing.T) {
 	t.Parallel()
 	version := []byte(`{"Version":"27.3.1","ApiVersion":"1.44","Os":"linux","Arch":"amd64"}`)
 	_, client := newFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v1.44/version":
+		switch r.URL.Path {
+		case "/v1.44/version":
 			writeJSON(w, version)
-		case r.URL.Path == "/v1.44/containers/nginx-1/logs":
+		case "/v1.44/containers/nginx-1/logs":
 			w.Header().Set("Content-Type", "application/vnd.docker.raw-stream")
 			_, _ = w.Write(dockerLogFrame(1, "2026-12-13T09:00:00.000000001Z started\n"))
 			// Keep the response open until the client cancels; the test's context does that.

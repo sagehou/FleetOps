@@ -80,7 +80,7 @@ func (a *Adapter) Read(ctx context.Context, request adapters.LogReadRequest, emi
 	}
 	unit := strings.TrimSpace(request.Target)
 	if err := domain.ValidateLogTarget(contract.LogSourceKindJournal, unit); err != nil {
-		return fmt.Errorf("%w: %v", adapters.ErrDenied, err)
+		return fmt.Errorf("%w: %w", adapters.ErrDenied, err)
 	}
 	lines := request.Lines
 	if lines <= 0 {

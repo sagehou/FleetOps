@@ -274,7 +274,7 @@ func openRegular(full string) (*os.File, os.FileInfo, error) {
 	info, err := file.Stat()
 	if err != nil {
 		_ = file.Close()
-		return nil, nil, fmt.Errorf("%w: stat log file: %v", adapters.ErrQueryFailed, err)
+		return nil, nil, fmt.Errorf("%w: stat log file: %w", adapters.ErrQueryFailed, err)
 	}
 	if !info.Mode().IsRegular() {
 		_ = file.Close()
