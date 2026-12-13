@@ -102,22 +102,44 @@ func AsAuthError(err error) (*AuthError, bool) {
 // CSRFSecret is server-side material used to derive the per-session CSRF token. It is never
 // serialized and never placed in a response body.
 type AuthContext struct {
-	User       domain.User
-	Session    domain.Session
-	CSRFSecret string
+	User    domain.User
+	Session domain.Session
+	// EffectiveScopes is the authenticated account's resource scope after nested node-group
+	// expansion. The User value keeps the stored grants for display and audit; authorization
+	// uses this resolved set so a parent-group grant covers descendants without exposing the
+	// expansion as part of the account record.
+	EffectiveScopes []domain.ResourceScope
+	CSRFSecret      string
+}
+
+// Scopes returns the effective authorization scopes, falling back to the stored user scopes
+// for a context assembled by a test or a pre-#31 caller.
+func (a AuthContext) Scopes() []domain.ResourceScope {
+	if a.EffectiveScopes != nil {
+		return a.EffectiveScopes
+	}
+	return a.User.Scopes
 }
 
 // Actor converts the context into the shared authorization input.
+//
+// The permission set is populated even when it is empty: a non-nil empty slice is the
+// fail-closed answer for a resolved account, not permission to fall back to a role.
 func (a AuthContext) Actor(transport domain.TransportKind) Actor {
+	permissions := a.User.Permissions
+	if permissions == nil {
+		permissions = domain.PermissionsForRole(a.User.Role)
+	}
 	return Actor{
 		Principal: domain.Principal{
 			Kind:        domain.PrincipalKindUser,
 			ID:          a.User.ID,
 			DisplayName: a.User.Username,
 		},
-		Role:      a.User.Role,
-		Scopes:    a.User.Scopes,
-		Transport: transport,
+		Role:        a.User.Role,
+		Permissions: permissions,
+		Scopes:      a.Scopes(),
+		Transport:   transport,
 	}
 }
 

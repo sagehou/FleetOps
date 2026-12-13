@@ -9,7 +9,8 @@
 # Issue #3 owns the contract targets (contracts-*); Issue #53 owns the integration harness
 # targets (integration, harness-verify); Issue #57 owns the i18n targets (i18n-*); Issue #15
 # owns the notification targets (notifications-*). Everything else is repository-wide.
-# Issue #4 owns the persistence targets (persistence-*); Issue #8 owns go-auth-conformance.
+# Issue #4 owns the persistence targets (persistence-*); Issue #8 owns go-auth-conformance;
+# Issue #31 owns the RBAC targets (rbac-*).
 
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -43,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify audit-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification, identity and audit gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification, identity, audit and RBAC gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -357,6 +358,30 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./internal/auth/... ./internal/domain/... \
 		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
+
+## --- RBAC, resource scopes and Agent ceilings (Issue #31) --------------------
+#
+# The evidence is runtime authorization behaviour: the preset matrix, custom-role union and
+# no-escalation, nested-group scope expansion, scoped pagination, the Agent ceiling, immediate
+# permission reduction, deactivation revocation, MCP re-checking and denial audit. Every test uses
+# temporary SQLite directories or in-process actors, so the gate needs no service or privilege.
+
+RBAC_DIR ?= $(DIST_DIR)/rbac
+RBAC_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/controlplane/authsvc/... ./internal/controlplane/agents/... ./internal/controlplane/nodes/... ./internal/controlplane/policy/... ./internal/controlplane/telemetry/... ./internal/controlplane/notify/... ./internal/controlplane/httpapi/... ./internal/mcp/... ./internal/harness/fixtures/... ./internal/persistence/sqlitestore/...
+RBAC_TEST_PATTERN := TestPermissionCatalogueMatchesDocumentedMatrix|TestPresetRoleMatrix|TestCustomRoleNoEscalation|TestAgentPermissionCeiling|TestScopeProjectsNestedGroups|TestViewerCannotExportEvidence|TestRBACCustomRolePersistence|TestRBACAgentGrantsAndOwnerRevocation|TestCustomRolePersistenceAndEffectivePermissions|TestPermissionReductionAppliesImmediately|TestUserDisableRevokesAgentsAndScopes|TestDenialAuditIsRecorded|TestMCPPermissionAuthorizerEnforcesMatrix|TestListNodesFiltersByScopeBeforePagination|TestAgentSnapshotDoesNotBroadenOnOwnerIncrease|TestAuthorizationMatrixDecisions|TestUnresolvedAgentCapabilityFailsClosed|TestAgentRouteDenialWritesAuditEvent
+
+.PHONY: rbac-test
+rbac-test: ## Run RBAC, scope, Agent-ceiling and denial-audit tests
+	mkdir -p $(RBAC_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic 		-coverprofile=$(RBAC_DIR)/coverage.out 		-coverpkg=./internal/domain/...,./internal/controlplane/authsvc/...,./internal/controlplane/agents/...,./internal/controlplane/nodes/...,./internal/mcp/... 		-run '$(RBAC_TEST_PATTERN)' $(RBAC_PACKAGES) 2>&1 | tee $(RBAC_DIR)/test.log
+
+.PHONY: rbac-coverage
+rbac-coverage: ## Report RBAC package coverage from the last run
+	@if [ -s $(RBAC_DIR)/coverage.out ]; then 		$(GO) tool cover -func=$(RBAC_DIR)/coverage.out | tail -n 1; 	else 		echo "no coverage profile; run make rbac-test first"; exit 1; 	fi
+
+.PHONY: rbac-verify
+rbac-verify: rbac-test rbac-coverage ## Run the RBAC gate and assert named evidence
+	@count=0; for test in TestPermissionCatalogueMatchesDocumentedMatrix TestPresetRoleMatrix TestCustomRoleNoEscalation TestAgentPermissionCeiling TestScopeProjectsNestedGroups TestViewerCannotExportEvidence TestRBACCustomRolePersistence TestRBACAgentGrantsAndOwnerRevocation TestCustomRolePersistenceAndEffectivePermissions TestPermissionReductionAppliesImmediately TestUserDisableRevokesAgentsAndScopes TestDenialAuditIsRecorded TestMCPPermissionAuthorizerEnforcesMatrix TestListNodesFiltersByScopeBeforePagination TestAgentSnapshotDoesNotBroadenOnOwnerIncrease TestAuthorizationMatrixDecisions TestUnresolvedAgentCapabilityFailsClosed TestAgentRouteDenialWritesAuditEvent; do 		grep -q -- "--- PASS: $$test" $(RBAC_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; 		count=$$((count + 1)); 	done; 	echo "rbac: $$count named acceptance tests ran and passed"
 
 .PHONY: go-build
 go-build: ## Build the host binaries into $(GOBIN_DIR)

@@ -246,7 +246,7 @@ func (s *Server) readResource(ctx context.Context, actor app.Actor, uri string) 
 	}
 	nodeID := ref.NodeID
 
-	decision, err := s.authorizeNode(ctx, actor, nodeID, ActionReadNode)
+	decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionReadNode)
 	if err != nil {
 		failure := internalFailure()
 		return nil, failure

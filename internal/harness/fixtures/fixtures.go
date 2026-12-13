@@ -203,6 +203,12 @@ type Principal struct {
 	Role string
 	// Owner is the human user an Agent belongs to. Empty for humans.
 	Owner string
+	// OwnerScopes is the owning account's resource scope. It is only set for Agents and
+	// drives the ceiling intersection in the matrix decision.
+	OwnerScopes []string
+	// OwnerDisabled models a deactivated owning account. An Agent of a disabled account
+	// is denied even if its own scope still names the resource.
+	OwnerDisabled bool
 	// Scopes are the resource scopes granted to the principal.
 	Scopes []string
 }
@@ -265,7 +271,8 @@ func AuthorizationMatrix() []AuthzCase {
 			Name: "agent-cannot-exceed-owner-scope",
 			Principal: Principal{
 				ID: "agent-1", Kind: Agent, Role: "operator", Owner: "user-operator",
-				Scopes: []string{"node:a", "node:b"},
+				OwnerScopes: []string{"node:a"},
+				Scopes:      []string{"node:a", "node:b"},
 			},
 			Action:    "resource.read",
 			Resource:  "node:b",
@@ -277,7 +284,8 @@ func AuthorizationMatrix() []AuthzCase {
 			Name: "agent-inherits-owner-read-scope",
 			Principal: Principal{
 				ID: "agent-2", Kind: Agent, Role: "operator", Owner: "user-operator",
-				Scopes: []string{"node:a"},
+				OwnerScopes: []string{"node:a"},
+				Scopes:      []string{"node:a"},
 			},
 			Action:    "resource.read",
 			Resource:  "node:a",
@@ -289,7 +297,9 @@ func AuthorizationMatrix() []AuthzCase {
 			Name: "deactivated-user-agent-is-denied",
 			Principal: Principal{
 				ID: "agent-3", Kind: Agent, Role: "operator", Owner: "user-deactivated",
-				Scopes: []string{"node:a"},
+				OwnerScopes:   []string{"node:a"},
+				OwnerDisabled: true,
+				Scopes:        []string{"node:a"},
 			},
 			Action:    "resource.read",
 			Resource:  "node:a",
@@ -310,7 +320,8 @@ func AuthorizationMatrix() []AuthzCase {
 			Name: "agent-graph-visibility-requires-both-endpoints",
 			Principal: Principal{
 				ID: "agent-4", Kind: Agent, Role: "operator", Owner: "user-operator",
-				Scopes: []string{"node:a"},
+				OwnerScopes: []string{"node:a"},
+				Scopes:      []string{"node:a"},
 			},
 			Action:    "graph.relationship.read",
 			Resource:  "node:a->node:b",

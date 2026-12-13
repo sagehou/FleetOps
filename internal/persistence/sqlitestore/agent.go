@@ -229,7 +229,7 @@ func (a *agentRepo) GetAgentIdentity(ctx context.Context, id domain.AgentIdentit
 // loadCapabilities reads the granted capabilities of one identity, with their scope and constraints.
 func loadCapabilities(ctx context.Context, handle dbTX, id domain.AgentIdentityID) ([]domain.AgentCapability, error) {
 	rows, err := handle.QueryContext(ctx,
-		"SELECT kind, scopes, constraints FROM agent_capabilities WHERE agent_id = ? ORDER BY kind", id)
+		"SELECT kind, scopes, constraints FROM agent_capabilities WHERE agent_id = ? AND status = 'granted' ORDER BY kind", id)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -322,6 +322,44 @@ func (a *agentRepo) RevokeAgentKeys(ctx context.Context, id domain.AgentIdentity
 			formatTime(now), id)
 		return err
 	})
+}
+
+// RevokeAgentsForOwner revokes every identity owned by the account.
+//
+// Account deactivation is a system action, so it does not go through the identity state machine
+// one row at a time: every non-revoked identity becomes revoked and every key is revoked in the
+// same transaction. The number of identities changed is returned for the audit detail.
+func (a *agentRepo) RevokeAgentsForOwner(ctx context.Context, ownerID domain.UserID, reason string, now domain.Timestamp) (int, error) {
+	if ownerID == "" {
+		return 0, fmt.Errorf("%w: owner user id is required", persistence.ErrInvalidRecord)
+	}
+	if now.IsZero() {
+		now = a.r.store.clock.Now()
+	}
+	revoked := 0
+	err := a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_identity_keys
+			SET status = 'revoked', revoked_at = ?
+			WHERE status <> 'revoked' AND agent_id IN (
+				SELECT id FROM agent_identities WHERE owning_user_id = ?
+			)`, formatTime(now), ownerID); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE agent_identities
+			SET status = 'revoked', revoked_at = ?, updated_at = ?, revocation_reason = ?
+			WHERE owning_user_id = ? AND status <> 'revoked'`,
+			formatTime(now), formatTime(now), reason, ownerID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		revoked = int(count)
+		return nil
+	})
+	return revoked, err
 }
 
 // ListAgentIdentityKeys returns the key history of one identity, oldest first.
@@ -488,6 +526,31 @@ func (a *agentRepo) ListAgentIdentities(ctx context.Context, filter persistence.
 	if filter.NodeID != nil {
 		query.WriteString(" AND node_id = ?")
 		args = append(args, *filter.NodeID)
+	}
+	if !filter.Unrestricted && (filter.Scoped || len(filter.AllowedNodeIDs) > 0 || len(filter.AllowedGroupIDs) > 0) {
+		switch {
+		case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0:
+			query.WriteString(" AND 0 = 1")
+		default:
+			query.WriteString(" AND (")
+			if len(filter.AllowedNodeIDs) > 0 {
+				query.WriteString("node_id IN (" + placeholders(len(filter.AllowedNodeIDs)) + ")")
+				for _, nodeID := range filter.AllowedNodeIDs {
+					args = append(args, nodeID)
+				}
+			}
+			if len(filter.AllowedGroupIDs) > 0 {
+				if len(filter.AllowedNodeIDs) > 0 {
+					query.WriteString(" OR ")
+				}
+				query.WriteString("node_id IN (SELECT id FROM nodes WHERE node_group_id IN (" +
+					placeholders(len(filter.AllowedGroupIDs)) + "))")
+				for _, groupID := range filter.AllowedGroupIDs {
+					args = append(args, groupID)
+				}
+			}
+			query.WriteString(")")
+		}
 	}
 	comparison, direction := orderDirection(page.Descending)
 	if cursorKey != "" {

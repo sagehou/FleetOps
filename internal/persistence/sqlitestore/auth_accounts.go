@@ -342,9 +342,9 @@ func (a *authRepo) GetAuthorization(ctx context.Context, userID string) (persist
 	if err := rows.Err(); err != nil {
 		return persistence.Authorization{}, mapError(err)
 	}
-	if len(authorization.Scopes) == 0 {
-		authorization.Scopes = []domain.ResourceScope{domain.InstanceScope()}
-	}
+	// No rows is a valid, fail-closed answer. An account that was deactivated has its scopes
+	// removed and must not silently regain instance-wide access from a read default. Accounts
+	// created by setup, administration or OIDC provisioning always write an explicit scope.
 	return authorization, nil
 }
 

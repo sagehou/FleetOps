@@ -9,8 +9,9 @@ import (
 // TestAuthorizationNegativeMatrix is the acceptance check for the multi-user and
 // multi-Agent authorization matrix.
 //
-// The matrix itself is a shared fixture, so this case already validates its shape
-// and records every decision it will assert. Executing the decisions needs #31.
+// It validates the shape and executes every row through the shared domain decision. The
+// focused RBAC job runs the same evaluator in internal/harness/fixtures, so this case can
+// never be skipped while still counting as coverage.
 func TestAuthorizationNegativeMatrix(t *testing.T) {
 	c := newCase(t, "evidence-export-matrix", "authz", "#31", "identity.7",
 		"the multi-user and multi-Agent authorization matrix is structurally complete and denial-heavy")
@@ -42,7 +43,16 @@ func TestAuthorizationNegativeMatrix(t *testing.T) {
 	c.Require(deny > allow, "matrix has %d deny and %d allow rows; it must be denial-heavy", deny, allow)
 	c.Step("matrix has %d rows (%d deny, %d allow)", len(matrix), deny, allow)
 
-	c.Skip("pending #31: the authorizer is not merged, so the matrix is validated but not executed")
+	executed := 0
+	for _, row := range matrix {
+		decision, reason := fixtures.DecideAuthorization(row)
+		c.Require(decision == row.Expected,
+			"row %s: decision = %s (reason %q), want %s", row.Name, decision, reason, row.Expected)
+		executed++
+	}
+	c.Detail("executed", executed)
+	c.Step("executed %d matrix decisions against the shared RBAC evaluator", executed)
+	c.Pass()
 }
 
 // TestDuplicateTaskSubmissionReturnsOriginal covers execution invariant 7 with

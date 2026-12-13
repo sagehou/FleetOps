@@ -67,7 +67,16 @@ func (s *Service) Authenticate(ctx context.Context, token, origin string) (app.A
 		if !user.IsActive() {
 			return app.SessionExpired("the account is not active")
 		}
-		actx = app.AuthContext{User: user, Session: session.Domain(), CSRFSecret: session.CSRFSecret}
+		effectiveScopes, scopeErr := resolveEffectiveScopes(ctx, repos, user.Scopes)
+		if scopeErr != nil {
+			return scopeErr
+		}
+		actx = app.AuthContext{
+			User:            user,
+			Session:         session.Domain(),
+			EffectiveScopes: effectiveScopes,
+			CSRFSecret:      session.CSRFSecret,
+		}
 		return nil
 	})
 	if err != nil {

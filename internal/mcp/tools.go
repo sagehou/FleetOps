@@ -426,7 +426,7 @@ func (s *Server) toolGetNodeStatus(ctx context.Context, actor app.Actor, argumen
 		return nil, failure
 	}
 
-	decision, err := s.authorizeNode(ctx, actor, nodeID, ActionReadNode)
+	decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionReadNode)
 	if err != nil {
 		return serviceFailure(err), nil
 	}
@@ -449,7 +449,7 @@ func (s *Server) toolGetNodeMetrics(ctx context.Context, actor app.Actor, argume
 		return nil, failure
 	}
 
-	decision, err := s.authorizeNode(ctx, actor, nodeID, ActionReadNodeMetrics)
+	decision, err := s.authorizeNode(ctx, actor, nodeID, nil, ActionReadNodeMetrics)
 	if err != nil {
 		return serviceFailure(err), nil
 	}

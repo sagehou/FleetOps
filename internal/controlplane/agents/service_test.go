@@ -87,6 +87,12 @@ func newFixture(t *testing.T) *fixture {
 	}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
+	if err := store.Auth().SetRole(ctx, userID, domain.RoleOwner, userID, clock.Now()); err != nil {
+		t.Fatalf("create user role: %v", err)
+	}
+	if err := store.Auth().SetScopes(ctx, userID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		t.Fatalf("create user scope: %v", err)
+	}
 	nodeID := createNode(t, store, clock, "33333333-3333-4333-8333-333333333331", "node-one")
 	otherID := createNode(t, store, clock, "33333333-3333-4333-8333-333333333332", "node-two")
 	return &fixture{

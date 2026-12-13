@@ -58,6 +58,14 @@ func TestEnrollmentBootstrap(t *testing.T) {
 		c.Fail("create user: %v", err)
 		return
 	}
+	if err := store.Auth().SetRole(ctx, userID, domain.RoleOwner, userID, domain.SystemClock{}.Now()); err != nil {
+		c.Fail("create user role: %v", err)
+		return
+	}
+	if err := store.Auth().SetScopes(ctx, userID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		c.Fail("create user scope: %v", err)
+		return
+	}
 	node, err := domain.NewNode(nodeID, "harness-node", domain.SystemClock{}.Now())
 	if err != nil {
 		c.Fail("build node: %v", err)

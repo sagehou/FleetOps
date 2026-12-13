@@ -124,9 +124,15 @@ type EventFilter struct {
 	NodeID     *domain.NodeID
 	From       *domain.Timestamp
 	To         *domain.Timestamp
-	// AllowedNodeIDs restricts the read to these nodes. It is the authorization set, not a
-	// display filter, so the service never widens it after resolving the caller's scopes.
-	AllowedNodeIDs []domain.NodeID
+	// Unrestricted is true only for an instance-scoped caller. The remaining fields are the
+	// authorization set, not a display filter, so the service never widens them after resolving
+	// the caller's scopes. Group ids are resolved in SQL through the node table.
+	// Scoped marks the authorization set as authoritative. An unscoped filter is the storage
+	// layer's internal "no caller scope" query; the application service always sets Scoped.
+	Scoped              bool
+	Unrestricted        bool
+	AllowedNodeIDs      []domain.NodeID
+	AllowedNodeGroupIDs []domain.NodeGroupID
 }
 
 // EventPage is one page of events.

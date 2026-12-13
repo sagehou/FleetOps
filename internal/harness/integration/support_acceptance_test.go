@@ -412,7 +412,7 @@ func (r *acceptanceReport) write(path string) error {
 	builder.WriteString("## Not covered (blocked / later Issues)\n\n")
 	builder.WriteString("| item | owner | why it is not claimed here |\n| --- | --- | --- |\n")
 	builder.WriteString("| Signed operation authorization, key rotation, hybrid mTLS | #30 | the Issue has not started; this slice only proves the enrolled request-signing seam |\n")
-	builder.WriteString("| Full resource-scope authorization matrix | #31 | the Issue has not started; the slice uses an instance-scoped owner |\n")
+	builder.WriteString("| Full resource-scope authorization matrix | #31 | executed by `TestAuthorizationNegativeMatrix`; the shared evaluator also runs in the `rbac` job |\n")
 	builder.WriteString("| Signed audit checkpoints and external anchoring | #33 | the Issue has not started; auth writes only the interim linked chain |\n")
 	builder.WriteString("| MCP 2026-07-28 transport over the product binary | #34 | the Issue has not started; only the #14 library/contract consistency tests run, never a binary MCP transport |\n")
 	builder.WriteString("| Metrics read API | #3/#32 | the frozen contract has no node-metrics read route; ingestion is proven in SQLite instead |\n")
