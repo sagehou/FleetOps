@@ -30,7 +30,9 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/agent/docker"
+	"github.com/sagehou/FleetOps/internal/agent/files"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/drift"
 	"github.com/sagehou/FleetOps/internal/host/execrun"
 	"github.com/sagehou/FleetOps/internal/host/systemd"
 	"github.com/sagehou/FleetOps/internal/i18n"
@@ -83,6 +85,19 @@ func run(args []string, stdout io.Writer) error {
 			"`nginx.*,certbot.timer`; empty disables systemd inventory because an unbounded scan "+
 			"is deliberately not expressible")
 	systemdLimit := fs.Int("systemd-limit", 64, "maximum systemd units one collection may return")
+	driftFiles := fs.String("drift-files", "",
+		"comma-separated absolute paths whose configuration the Agent may fingerprint; empty "+
+			"disables file collection")
+	driftContent := fs.String("drift-file-content", "",
+		"comma-separated subset of -drift-files allowed to produce a bounded redacted text diff")
+	driftWindow := fs.Duration("drift-window", agent.DefaultDriftWindow,
+		"how long an unplanned configuration change must persist before it is announced")
+	driftThreshold := fs.Int("drift-threshold", agent.DefaultDriftThreshold,
+		"minimum observations of an unplanned configuration change before it is announced")
+	driftMaxLines := fs.Int("drift-max-diff-lines", drift.MaxDiffLines,
+		"maximum content lines in one configuration diff")
+	driftMaxBytes := fs.Int("drift-max-diff-bytes", drift.MaxDiffBytes,
+		"maximum encoded content bytes in one configuration diff")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -101,6 +116,23 @@ func run(args []string, stdout io.Writer) error {
 	locale, err := i18n.ResolveLocale(*lang, os.Getenv, nil)
 	if err != nil {
 		return err
+	}
+	driftRegistrations, err := files.ParseRegistrations(splitCommaList(*driftFiles),
+		splitCommaList(*driftContent))
+	if err != nil {
+		return fmt.Errorf("parse drift file registration: %w", err)
+	}
+	if *driftWindow <= 0 {
+		return fmt.Errorf("drift window must be positive, got %s", *driftWindow)
+	}
+	if *driftThreshold < 1 {
+		return fmt.Errorf("drift threshold must be at least 1, got %d", *driftThreshold)
+	}
+	if *driftMaxLines < 1 {
+		return fmt.Errorf("drift max diff lines must be at least 1, got %d", *driftMaxLines)
+	}
+	if *driftMaxBytes < 1 {
+		return fmt.Errorf("drift max diff bytes must be at least 1, got %d", *driftMaxBytes)
 	}
 
 	if *showVersion {
@@ -138,6 +170,11 @@ func run(args []string, stdout io.Writer) error {
 		Logger:            logger,
 		Host:              host,
 		SystemdScope:      scope,
+		DriftFiles:        driftRegistrations,
+		DriftWindow:       *driftWindow,
+		DriftThreshold:    *driftThreshold,
+		DriftMaxDiffLines: *driftMaxLines,
+		DriftMaxDiffBytes: *driftMaxBytes,
 		ServerURL:         *server,
 		AllowInsecureHTTP: *allowInsecureHTTP,
 		TLSMode:           *tlsMode,
@@ -161,7 +198,10 @@ func run(args []string, stdout io.Writer) error {
 // Empty entries are dropped so a trailing comma does not look like an empty pattern, which the
 // adapter would reject. The result is unordered: the adapter de-duplicates and validates, so this
 // function does not need to become a second registration parser.
-func splitPatterns(raw string) []string {
+func splitPatterns(raw string) []string { return splitCommaList(raw) }
+
+// splitCommaList parses a comma-separated flag value.
+func splitCommaList(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}

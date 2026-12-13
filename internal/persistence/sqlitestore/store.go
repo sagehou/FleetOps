@@ -181,6 +181,11 @@ func (s *Store) Discovery() persistence.DiscoveryRepository {
 	return &discoveryRepo{r: &repos{store: s}}
 }
 
+// Drift returns the configuration-drift projection repository (#22).
+func (s *Store) Drift() persistence.DriftRepository {
+	return &driftRepo{r: &repos{store: s}}
+}
+
 // Notifications returns the notification queue and its attempt ledger.
 func (s *Store) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: &repos{store: s}}
@@ -482,6 +487,7 @@ func (r *repos) Agents() persistence.AgentRepository           { return &agentRe
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
 func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
 func (r *repos) Discovery() persistence.DiscoveryRepository    { return &discoveryRepo{r: r} }
+func (r *repos) Drift() persistence.DriftRepository            { return &driftRepo{r: r} }
 func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}

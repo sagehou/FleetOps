@@ -95,6 +95,10 @@ type Repositories interface {
 	// about a discovered Compose project separately from the observed resources, so a newer
 	// observation can never overwrite an operator's choice.
 	Discovery() DiscoveryRepository
+	// Drift is the current configuration-drift projection owned by Issue #22. History stays in
+	// the events table; this repository answers "what is different right now" under the caller's
+	// scope.
+	Drift() DriftRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
 	// Auth is the additive authentication surface owned by Issue #8. It is separate from

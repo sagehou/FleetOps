@@ -154,6 +154,49 @@ CREATE TABLE IF NOT EXISTS agent_discovery_project (
     PRIMARY KEY (node_id, project)
 );
 `,
+
+	// Level 7 (Issue #22): configuration fingerprints and the debounced drift episodes.
+	//
+	// The baseline is the last confirmed configuration. A pending episode survives a restart so
+	// an announced drift is not announced again and a window that had almost elapsed is not
+	// reset by a process restart. The JSON payloads are bounded by the collector before they
+	// reach this table; the CHECK is the storage-level guard that a malformed value cannot be
+	// read back as a different shape.
+	`
+CREATE TABLE IF NOT EXISTS agent_drift_baseline (
+    kind             TEXT    NOT NULL,
+    resource_key     TEXT    NOT NULL,
+    digest           TEXT    NOT NULL,
+    updated_at       TEXT    NOT NULL,
+    fingerprint_json TEXT    NOT NULL
+        CHECK (json_valid(fingerprint_json) AND json_type(fingerprint_json) = 'object'),
+    PRIMARY KEY (kind, resource_key),
+    CHECK (length(resource_key) BETWEEN 1 AND 512),
+    CHECK (length(digest) BETWEEN 1 AND 128)
+);
+
+CREATE TABLE IF NOT EXISTS agent_drift_pending (
+    kind         TEXT    NOT NULL,
+    resource_key TEXT    NOT NULL,
+    diff_digest  TEXT    NOT NULL,
+    first_seen   TEXT    NOT NULL,
+    last_seen    TEXT    NOT NULL,
+    alerted      INTEGER NOT NULL DEFAULT 0 CHECK (alerted IN (0, 1)),
+    pending_json TEXT    NOT NULL
+        CHECK (json_valid(pending_json) AND json_type(pending_json) = 'object'),
+    PRIMARY KEY (kind, resource_key),
+    CHECK (length(resource_key) BETWEEN 1 AND 512),
+    CHECK (length(diff_digest) BETWEEN 1 AND 128),
+    CHECK (length(first_seen) >= 20 AND substr(first_seen, -1) = 'Z'),
+    CHECK (length(last_seen) >= 20 AND substr(last_seen, -1) = 'Z')
+);
+
+CREATE TABLE IF NOT EXISTS agent_drift_kind (
+    kind           TEXT NOT NULL PRIMARY KEY,
+    initialized_at TEXT NOT NULL,
+    CHECK (length(initialized_at) >= 20 AND substr(initialized_at, -1) = 'Z')
+);
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

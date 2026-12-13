@@ -386,6 +386,33 @@ type DiscoveryService interface {
 	ListCollectors(ctx context.Context, actor Actor, node domain.NodeID) ([]domain.CollectorStatus, error)
 }
 
+// DriftService owns the configuration-drift read surface (#22).
+//
+// The Agent detects drift and reports it as an event; this service reads the Control Plane's
+// projection of those events under the caller's scope. There is no method that can create or
+// resolve drift here: an expected rollout is adopted on the node, and an operator confirmation is
+// a future plan/approval action (#25), not a read-side mutation.
+type DriftService interface {
+	// ListDrifts returns one page of current drift records.
+	ListDrifts(ctx context.Context, actor Actor, filter DriftFilter, page PageRequest) (ListResult[domain.DriftRecord], error)
+	// SummarizeDrifts returns counts grouped by kind, state and classification.
+	SummarizeDrifts(ctx context.Context, actor Actor, filter DriftFilter) ([]domain.DriftSummary, error)
+	// GetDrift returns one resource's current drift record.
+	GetDrift(ctx context.Context, actor Actor, nodeID domain.NodeID, kind string, resourceKey string) (domain.DriftRecord, error)
+}
+
+// DriftFilter is the declared configuration-drift list filter.
+//
+// There is no free-form query language: each field is a closed set or an exact identifier, so a
+// filter cannot become an injection surface.
+type DriftFilter struct {
+	NodeID          *domain.NodeID
+	Kinds           []string
+	States          []domain.DriftState
+	Classifications []string
+	ResourceKey     string
+}
+
 // EventFilter is the declared event list filter.
 type EventFilter struct {
 	Severities []domain.Severity
@@ -739,6 +766,7 @@ type Services struct {
 	Agents         AgentService
 	Telemetry      TelemetryService
 	Discovery      DiscoveryService
+	Drift          DriftService
 	Heartbeat      HeartbeatService
 	Notify         NotificationService
 	Policies       PolicyService

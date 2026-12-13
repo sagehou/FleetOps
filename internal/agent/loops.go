@@ -95,6 +95,14 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
+			// Configuration fingerprints run at start so the first complete observation becomes
+			// the baseline immediately. No event is produced by that first observation; only a
+			// later change can be drift.
+			Name:       config.LoopDrift,
+			Job:        runtime.driftJob(),
+			RunOnStart: true,
+		},
+		{
 			Name: config.LoopEvent,
 			Job:  runtime.eventJob(),
 		},
@@ -234,6 +242,20 @@ func (r *Runtime) systemdJob() scheduler.Job {
 		}
 		r.reportSystemdCapability()
 		return nil
+	}
+}
+
+// driftJob observes configuration fingerprints and publishes due drift events.
+//
+// Every collector contributes a complete or incomplete observation; a host condition is not a
+// loop failure. The engine itself bounds the work to the registered scope and content limits.
+func (r *Runtime) driftJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("configuration drift skipped: telemetry is disabled")
+			return nil
+		}
+		return r.telemetryManager.CollectDrift(ctx)
 	}
 }
 
