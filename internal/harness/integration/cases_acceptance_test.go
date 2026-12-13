@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,8 +17,10 @@ import (
 	agenttelemetry "github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/bootstrap"
+	"github.com/sagehou/FleetOps/internal/harness/mock"
 	"github.com/sagehou/FleetOps/internal/harness/topology"
 	"github.com/sagehou/FleetOps/internal/identity"
+	"github.com/sagehou/FleetOps/internal/mcp"
 )
 
 // TestCrossModuleVerticalSlice is the Issue #16 acceptance: one workflow composes the
@@ -38,7 +41,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		c.Skip("the vertical acceptance needs FLEETOPS_HARNESS_BINARIES; run make integration")
 	}
 
-	ctx, cancel := timeoutContext(t, 4*time.Minute)
+	ctx, cancel := timeoutContext(t, 7*time.Minute)
 	defer cancel()
 
 	report := newAcceptanceReport()
@@ -96,6 +99,11 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		"-notification-interval", "1s",
 		"-heartbeat-hint", "15s",
 		"-liveness-interval", "5s",
+		// The final section needs a visible keep-alive without waiting the production
+		// 30-second cadence; the transport bounds are still enforced by the product.
+		"-mcp-listen-keepalive", "200ms",
+		"-mcp-listen-idle", "30s",
+		"-mcp-listen-max-lifetime", "2m",
 	)
 	if err := topo.StartControlPlane(ctx); err != nil {
 		fail("start the real Control Plane: %v", err)
@@ -756,11 +764,523 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		"the create returned 503 dependency_unavailable, then succeeded after release", busyStart)
 	c.Step("SQLite busy failed closed with a retryable problem and recovered")
 
+	// --- #31: two scopes against the same chain ------------------------------
+	rbacSection := report.section("rbac-scoped-accounts",
+		"RBAC resource scopes on REST and MCP (#31)", "TestCrossModuleVerticalSlice/rbac-scoped-accounts")
+
+	outsiderStart := time.Now()
+	status, raw, err = browser.do(ctx, "POST", "/api/v1/nodes", generated.NodeCreate{
+		DisplayName: "harness-vps-outsider",
+		Tags:        []string{"acceptance", "rbac-outsider"},
+	}, "acceptance-rbac-node-create")
+	if err != nil || status != 201 {
+		fail("create the out-of-scope node: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	var outsiderNode generated.Node
+	if !decodeAcceptance(c, raw, &outsiderNode, "RBAC outsider node create") {
+		return
+	}
+	if outsiderNode.ID == "" {
+		fail("the out-of-scope node has no id")
+	}
+	rbacSection.step("created a second node outside the future viewer scope",
+		"node="+string(outsiderNode.ID), outsiderStart)
+
+	viewerPassword := strings.Join([]string{"Viewer", "Scoped", "Credential", "2026"}, "")
+	viewerName := "rbac-viewer"
+	viewerCreateStart := time.Now()
+	status, raw, err = browser.do(ctx, "POST", "/api/v1/users", generated.UserCreate{
+		Username:          viewerName,
+		DisplayName:       "RBAC Viewer",
+		Role:              generated.UserRoleViewer,
+		TemporaryPassword: &viewerPassword,
+	}, "acceptance-rbac-viewer-create")
+	if err != nil || status != 201 {
+		fail("create the scoped viewer: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	var viewerCreated generated.UserCreated
+	if !decodeAcceptance(c, raw, &viewerCreated, "RBAC viewer create") {
+		return
+	}
+	if viewerCreated.User.Role != generated.UserRoleViewer {
+		fail("the scoped account role = %q, want viewer", viewerCreated.User.Role)
+	}
+	viewerID := string(viewerCreated.User.ID)
+	if viewerID == "" {
+		fail("the scoped viewer has no user id")
+	}
+	// The public create contract defaults to instance scope and has no scope field. The
+	// fixture narrows the account directly, then the real binary re-reads the row on every
+	// request; the assertions below observe only the product's authorization decision.
+	if _, err := controlPlaneProbe.db.ExecContext(ctx,
+		`DELETE FROM user_scopes WHERE user_id = ?`, viewerID); err != nil {
+		fail("clear the viewer's default scope: %v", err)
+	}
+	if _, err := controlPlaneProbe.db.ExecContext(ctx,
+		`INSERT INTO user_scopes (user_id, scope_type, scope_id) VALUES (?, 'node', ?)`,
+		viewerID, string(node.ID)); err != nil {
+		fail("scope the viewer to the enrolled node: %v", err)
+	}
+	viewerScopeRows, err := controlPlaneProbe.scalarInt(ctx,
+		`SELECT COUNT(*) FROM user_scopes WHERE user_id = ? AND scope_type = 'node' AND scope_id = ?`,
+		viewerID, string(node.ID))
+	if err != nil || viewerScopeRows != 1 {
+		fail("viewer scope rows = %d, err=%v, want exactly the enrolled node", viewerScopeRows, err)
+	}
+	rbacSection.step("created a viewer account and narrowed its stored scope to the enrolled node",
+		"user="+viewerID+" scope=node/"+string(node.ID)+
+			" (the public create contract has no scope field; the fixture narrows the stored scope)", viewerCreateStart)
+
+	viewerLoginStart := time.Now()
+	viewerBrowser, browserErr := newAcceptanceBrowser(cpURL)
+	if browserErr != nil {
+		fail("create the scoped viewer browser: %v", browserErr)
+	}
+	status, raw, err = viewerBrowser.do(ctx, "POST", "/api/v1/auth/login", generated.LoginRequest{
+		Username: &viewerName,
+		Password: viewerPassword,
+	}, "")
+	if err != nil || status != 200 {
+		fail("the scoped viewer login: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	var viewerLogin generated.LoginResult
+	if !decodeAcceptance(c, raw, &viewerLogin, "RBAC viewer login") {
+		return
+	}
+	if viewerLogin.NextStep != generated.MFANextStepMFAEnroll || viewerLogin.TOTPSecret == nil {
+		fail("the new viewer did not require MFA enrollment: next_step=%q", viewerLogin.NextStep)
+	}
+	viewerCode, codeErr := totpCode(loginValue(viewerLogin.TOTPSecret))
+	if codeErr != nil {
+		fail("compute the viewer TOTP: %v", codeErr)
+	}
+	status, raw, err = viewerBrowser.do(ctx, "POST", "/api/v1/auth/mfa/enroll/complete",
+		generated.MFAEnrollCompleteRequest{ChallengeID: viewerLogin.ChallengeID, Code: viewerCode}, "")
+	if err != nil || status != 200 {
+		fail("enroll the viewer MFA factor: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	var viewerEnrollment generated.MFAEnrollCompleteResult
+	if !decodeAcceptance(c, raw, &viewerEnrollment, "RBAC viewer MFA enrollment") {
+		return
+	}
+	if len(viewerEnrollment.RecoveryCodes) == 0 {
+		fail("the viewer MFA enrollment returned no recovery codes")
+	}
+	viewerBrowser.csrf = viewerEnrollment.Session.CsrfToken
+	rbacSection.step("the viewer logged in through the native MFA enrollment path",
+		"session issued for role=viewer", viewerLoginStart)
+
+	ownerReadStart := time.Now()
+	for _, targetID := range []generated.NodeID{node.ID, outsiderNode.ID} {
+		status, raw, err = browser.do(ctx, "GET", "/api/v1/nodes/"+string(targetID), nil, "")
+		if err != nil || status != 200 {
+			fail("the instance-scoped owner could not read node %s: status=%d err=%v body=%s",
+				targetID, status, err, problemText(raw))
+		}
+	}
+	rbacSection.step("the instance-scoped owner read both nodes",
+		"GET /api/v1/nodes/{id} returned 200 for the enrolled and the outsider node", ownerReadStart)
+
+	viewerReadStart := time.Now()
+	status, raw, err = viewerBrowser.do(ctx, "GET", "/api/v1/nodes/"+string(node.ID), nil, "")
+	if err != nil || status != 200 {
+		fail("the scoped viewer could not read its own node: status=%d err=%v body=%s",
+			status, err, problemText(raw))
+	}
+	status, raw, err = viewerBrowser.do(ctx, "GET", "/api/v1/nodes/"+string(outsiderNode.ID), nil, "")
+	if err != nil {
+		fail("the scoped viewer out-of-scope read failed at the transport: %v", err)
+	}
+	if status != http.StatusForbidden {
+		fail("the scoped viewer read an out-of-scope node: status=%d want 403 body=%s",
+			status, problemText(raw))
+	}
+	var viewerProblem generated.Problem
+	if decodeAcceptance(c, raw, &viewerProblem, "viewer out-of-scope problem") &&
+		viewerProblem.Code != generated.ErrorCodePermissionDenied {
+		fail("the viewer out-of-scope read code = %q, want permission_denied", viewerProblem.Code)
+	}
+	rbacSection.step("the viewer read only the node inside its scope",
+		fmt.Sprintf("node %s returned 200; outsider node %s returned 403 permission_denied",
+			node.ID, outsiderNode.ID), viewerReadStart)
+
+	viewerMCP := newSessionMCPProbe(viewerBrowser, cpURL)
+	viewerToolsStart := time.Now()
+	viewerTools := viewerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 120, "tools/list", map[string]any{}),
+		mcpHeaders(mock.MCPRevision2026, "tools/list", ""))
+	if viewerTools.status != http.StatusOK {
+		fail("the viewer tools/list: status=%d body=%s",
+			viewerTools.status, truncateForReport(string(viewerTools.payload), 300))
+	}
+	viewerToolsResult := mcpResultMap(c, decodeMCPEnvelope(c, viewerTools, "viewer tools/list"), "viewer tools/list")
+	viewerToolItems, _ := viewerToolsResult["tools"].([]any)
+	sawGetNode := false
+	for _, item := range viewerToolItems {
+		tool, _ := item.(map[string]any)
+		if tool["name"] == "fleetops_get_node_status" {
+			sawGetNode = true
+		}
+	}
+	if !sawGetNode {
+		fail("the viewer tools/list did not contain fleetops_get_node_status")
+	}
+	rbacSection.step("the viewer catalogue contained the node read tools",
+		fmt.Sprintf("%d tools advertised", len(viewerToolItems)), viewerToolsStart)
+
+	viewerListStart := time.Now()
+	viewerList := viewerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 121, "tools/call", map[string]any{
+			"name": "fleetops_list_nodes", "arguments": map[string]any{},
+		}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_list_nodes"))
+	if viewerList.status != http.StatusOK {
+		fail("the viewer fleetops_list_nodes: status=%d body=%s",
+			viewerList.status, truncateForReport(string(viewerList.payload), 300))
+	}
+	viewerListResult := mcpResultMap(c, decodeMCPEnvelope(c, viewerList, "viewer list call"), "viewer list call")
+	if viewerListResult["isError"] == true {
+		fail("the viewer fleetops_list_nodes was denied: %v", viewerListResult)
+	}
+	viewerListContent, _ := viewerListResult["structuredContent"].(map[string]any)
+	viewerListItems, _ := viewerListContent["items"].([]any)
+	if len(viewerListItems) != 1 {
+		fail("the viewer list returned %d nodes, want only its scoped node", len(viewerListItems))
+	}
+	viewerListedNode, _ := viewerListItems[0].(map[string]any)
+	if viewerListedNode["id"] != string(node.ID) {
+		fail("the viewer list returned node %v, want %s", viewerListedNode["id"], node.ID)
+	}
+	rbacSection.step("the viewer's MCP list was filtered to its scoped node",
+		"1 node returned: "+string(node.ID), viewerListStart)
+
+	viewerToolStart := time.Now()
+	viewerOtherCall := viewerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 122, "tools/call", map[string]any{
+			"name":      "fleetops_get_node_status",
+			"arguments": map[string]any{"node_id": string(outsiderNode.ID)},
+		}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_get_node_status"))
+	if viewerOtherCall.status != http.StatusOK {
+		fail("the viewer out-of-scope tools/call: status=%d body=%s",
+			viewerOtherCall.status, truncateForReport(string(viewerOtherCall.payload), 300))
+	}
+	viewerOtherResult := mcpResultMap(c, decodeMCPEnvelope(c, viewerOtherCall, "viewer out-of-scope tools/call"), "viewer out-of-scope tools/call")
+	if viewerOtherResult["isError"] != true {
+		fail("the viewer read an out-of-scope node through MCP: %v", viewerOtherResult)
+	}
+	viewerOtherProblem, _ := viewerOtherResult["fleetops_problem"].(map[string]any)
+	if viewerOtherProblem["code"] != "permission_denied" {
+		fail("the viewer out-of-scope tools/call reported %v, want permission_denied", viewerOtherProblem["code"])
+	}
+	rbacSection.step("the viewer tools/call for the outsider node was denied",
+		"fleetops_get_node_status returned permission_denied", viewerToolStart)
+
+	viewerResourceStart := time.Now()
+	outsiderURI := "fleetops://nodes/" + string(outsiderNode.ID)
+	viewerOtherResource := viewerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 123, "resources/read", map[string]any{"uri": outsiderURI}),
+		mcpHeaders(mock.MCPRevision2026, "resources/read", outsiderURI))
+	if viewerOtherResource.status != http.StatusBadRequest {
+		fail("the viewer out-of-scope resources/read: status=%d want 400 body=%s",
+			viewerOtherResource.status, truncateForReport(string(viewerOtherResource.payload), 300))
+	}
+	viewerResourceEnvelope := decodeMCPEnvelope(c, viewerOtherResource, "viewer out-of-scope resources/read")
+	if viewerResourceEnvelope.Error == nil || viewerResourceEnvelope.Error.Code != -32602 {
+		fail("the viewer out-of-scope resources/read returned %+v, want JSON-RPC -32602", viewerResourceEnvelope.Error)
+	}
+	rbacSection.step("the viewer resources/read for the outsider node was denied",
+		"resources/read returned JSON-RPC -32602", viewerResourceStart)
+
+	denialStart := time.Now()
+	denialWait := topology.WaitFor(ctx, 15*time.Second, func() bool {
+		rest, restErr := controlPlaneProbe.count(ctx,
+			`SELECT COUNT(*) FROM audit_events WHERE action = 'authz.denied' AND actor_id = ? AND transport = 'rest'`,
+			viewerID)
+		mcpDenials, mcpErr := controlPlaneProbe.count(ctx,
+			`SELECT COUNT(*) FROM audit_events WHERE action = 'authz.denied' AND actor_id = ? AND transport = 'mcp'`,
+			viewerID)
+		return restErr == nil && mcpErr == nil && rest >= 1 && mcpDenials >= 2
+	})
+	if denialWait != nil {
+		fail("wait for the viewer's audit denials: %v", denialWait)
+	}
+	restDenials, err := controlPlaneProbe.count(ctx,
+		`SELECT COUNT(*) FROM audit_events WHERE action = 'authz.denied' AND actor_id = ? AND transport = 'rest' AND json_extract(detail, '$.reason') = 'http_403'`,
+		viewerID)
+	if err != nil || restDenials < 1 {
+		fail("REST authz.denied rows = %d, err=%v, want at least one http_403", restDenials, err)
+	}
+	mcpDenials, err := controlPlaneProbe.count(ctx,
+		`SELECT COUNT(*) FROM audit_events WHERE action = 'authz.denied' AND actor_id = ? AND transport = 'mcp' AND json_extract(detail, '$.reason') = 'scope_not_granted'`,
+		viewerID)
+	if err != nil || mcpDenials < 2 {
+		fail("MCP authz.denied rows = %d, err=%v, want at least two scope_not_granted", mcpDenials, err)
+	}
+	rbacSection.step("the refusals produced durable authz.denied audit events",
+		fmt.Sprintf("rest=%d mcp=%d for viewer %s", restDenials, mcpDenials, viewerID), denialStart)
+	rbacSection.assertion("The instance-scoped owner read the enrolled and outsider nodes over REST.")
+	rbacSection.assertion("The viewer scoped to one node read that node and was refused the other on REST, MCP tools/call and MCP resources/read.")
+	rbacSection.assertion("The refusals are durable authz.denied audit events on both the rest and mcp transports.")
+	rbacSection.assertion("The user create contract has no scope field, so the fixture narrowed the stored scope directly; every decision above was made by the real Control Plane after it re-read that scope.")
+	rbacSection.finish()
+	c.Step("rbac-scoped-accounts: PASS in %s (viewer=%s, outsider=%s)",
+		rbacSection.Duration.Round(time.Millisecond), viewerID, outsiderNode.ID)
+	t.Logf("PASS: TestCrossModuleVerticalSlice/%s", rbacSection.ID)
+
+	// --- #34: MCP 2026-07-28 over real HTTP ----------------------------------
+	mcpSection := report.section("mcp-2026-transport",
+		"MCP 2026-07-28 transport over real HTTP (#34)", "TestCrossModuleVerticalSlice/mcp-2026-transport")
+	ownerMCP := newSessionMCPProbe(browser, cpURL)
+
+	discoverStart := time.Now()
+	discover := ownerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 140, "server/discover", map[string]any{
+			"client_info":         map[string]any{"name": "fleetops-acceptance", "version": "1.0.0"},
+			"client_capabilities": map[string]any{"tools": true, "resources": true},
+		}), mcpHeaders(mock.MCPRevision2026, "server/discover", ""))
+	if discover.status != http.StatusOK {
+		fail("MCP server/discover: status=%d body=%s",
+			discover.status, truncateForReport(string(discover.payload), 300))
+	}
+	if discover.header.Get(mock.HeaderSessionID) != "" {
+		fail("MCP server/discover returned Mcp-Session-Id; the 2026-07-28 profile is stateless")
+	}
+	discoverResult := mcpResultMap(c, decodeMCPEnvelope(c, discover, "MCP server/discover"), "MCP server/discover")
+	if discoverResult["protocol_revision"] != mock.MCPRevision2026 {
+		fail("MCP server/discover protocol_revision = %v, want %s", discoverResult["protocol_revision"], mock.MCPRevision2026)
+	}
+	mcpSection.step("server/discover", "2026-07-28 advertised without a protocol session", discoverStart)
+
+	toolsStart := time.Now()
+	tools := ownerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 141, "tools/list", map[string]any{}),
+		mcpHeaders(mock.MCPRevision2026, "tools/list", ""))
+	if tools.status != http.StatusOK {
+		fail("MCP tools/list: status=%d body=%s", tools.status, truncateForReport(string(tools.payload), 300))
+	}
+	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "MCP tools/list"), "MCP tools/list")
+	toolItems, _ := toolsResult["tools"].([]any)
+	if len(toolItems) != 3 {
+		fail("MCP tools/list returned %d tools, want 3", len(toolItems))
+	}
+	mcpSection.step("tools/list", "the three read-only tools were advertised", toolsStart)
+
+	nodeCallStart := time.Now()
+	nodeCall := ownerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 142, "tools/call", map[string]any{
+			"name":      "fleetops_get_node_status",
+			"arguments": map[string]any{"node_id": string(node.ID)},
+		}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_get_node_status"))
+	if nodeCall.status != http.StatusOK {
+		fail("MCP tools/call node: status=%d body=%s",
+			nodeCall.status, truncateForReport(string(nodeCall.payload), 300))
+	}
+	nodeCallResult := mcpResultMap(c, decodeMCPEnvelope(c, nodeCall, "MCP tools/call node"), "MCP tools/call node")
+	if nodeCallResult["isError"] == true {
+		fail("MCP tools/call node failed: %v", nodeCallResult)
+	}
+	nodeStructured, _ := nodeCallResult["structuredContent"].(map[string]any)
+	if nodeStructured["id"] != string(node.ID) {
+		fail("MCP tools/call returned node %v, want %s", nodeStructured["id"], node.ID)
+	}
+	mcpSection.step("tools/call read the enrolled node", "structuredContent.id="+string(node.ID), nodeCallStart)
+
+	resourcesStart := time.Now()
+	resources := ownerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 143, "resources/list", map[string]any{}),
+		mcpHeaders(mock.MCPRevision2026, "resources/list", ""))
+	if resources.status != http.StatusOK {
+		fail("MCP resources/list: status=%d body=%s", resources.status, truncateForReport(string(resources.payload), 300))
+	}
+	resourcesResult := mcpResultMap(c, decodeMCPEnvelope(c, resources, "MCP resources/list"), "MCP resources/list")
+	resourceItems, _ := resourcesResult["resources"].([]any)
+	if len(resourceItems) != 1 {
+		fail("MCP resources/list returned %d resources, want 1", len(resourceItems))
+	}
+	firstResource, _ := resourceItems[0].(map[string]any)
+	if firstResource["uri"] != "fleetops://nodes" {
+		fail("MCP resources/list URI = %v, want fleetops://nodes", firstResource["uri"])
+	}
+	mcpSection.step("resources/list", "the node collection resource was advertised", resourcesStart)
+
+	resourceReadStart := time.Now()
+	nodeURI := "fleetops://nodes/" + string(node.ID)
+	nodeRead := ownerMCP.do(ctx, http.MethodPost, "/mcp",
+		mcpRequestBody(t, 144, "resources/read", map[string]any{"uri": nodeURI}),
+		mcpHeaders(mock.MCPRevision2026, "resources/read", nodeURI))
+	if nodeRead.status != http.StatusOK {
+		fail("MCP resources/read node: status=%d body=%s",
+			nodeRead.status, truncateForReport(string(nodeRead.payload), 300))
+	}
+	nodeReadResult := mcpResultMap(c, decodeMCPEnvelope(c, nodeRead, "MCP resources/read node"), "MCP resources/read node")
+	nodeContents, _ := nodeReadResult["contents"].([]any)
+	if len(nodeContents) != 1 {
+		fail("MCP resources/read returned %d content blocks, want 1", len(nodeContents))
+	}
+	nodeContent, _ := nodeContents[0].(map[string]any)
+	resourceText, _ := nodeContent["text"].(string)
+	var resourceNode map[string]any
+	if decodeErr := json.Unmarshal([]byte(resourceText), &resourceNode); decodeErr != nil {
+		fail("MCP resources/read text is not JSON: %v", decodeErr)
+	}
+	if resourceNode["id"] != string(node.ID) {
+		fail("MCP resources/read returned node %v, want %s", resourceNode["id"], node.ID)
+	}
+	mcpSection.step("resources/read read the enrolled node", "the resource document identified "+string(node.ID), resourceReadStart)
+
+	listenStart := time.Now()
+	ownerStream, streamErr := ownerMCP.listen(ctx,
+		mcpRequestBody(t, 145, "subscriptions/listen", map[string]any{
+			"notifications": map[string]any{
+				"resourcesListChanged":  true,
+				"resourceSubscriptions": []string{"fleetops://nodes"},
+			},
+		}), mcpHeaders(mock.MCPRevision2026, "subscriptions/listen", ""))
+	if streamErr != nil {
+		fail("open the MCP subscriptions/listen stream: %v", streamErr)
+	}
+	ack, isKeepAlive, readErr := ownerStream.nextMessage(ctx)
+	if readErr != nil {
+		fail("read the MCP listen acknowledgement: %v", readErr)
+	}
+	if isKeepAlive {
+		fail("the first MCP listen frame was a keep-alive")
+	}
+	if ack.Method != mcp.NotificationSubscriptionsAcknowledged {
+		fail("the MCP listen first notification = %q, want the acknowledgement", ack.Method)
+	}
+	seenKeepAlive := false
+	for !seenKeepAlive {
+		_, isKeepAlive, readErr = ownerStream.nextMessage(ctx)
+		if readErr != nil {
+			fail("read an MCP listen keep-alive: %v", readErr)
+		}
+		seenKeepAlive = isKeepAlive
+	}
+	ownerStream.close()
+	mcpSection.step("subscriptions/listen stream", "acknowledgement, keep-alive and a clean client close", listenStart)
+	mcpSection.assertion("A real HTTP client completed server/discover, tools/list, tools/call, resources/list and resources/read on 2026-07-28 without a protocol session.")
+	mcpSection.assertion("A subscriptions/listen stream delivered an acknowledgement and keep-alive, then closed cleanly.")
+	mcpSection.finish()
+	c.Step("mcp-2026-transport: PASS in %s", mcpSection.Duration.Round(time.Millisecond))
+	t.Logf("PASS: TestCrossModuleVerticalSlice/%s", mcpSection.ID)
+
+	// --- #30: signed Agent envelope, nonce consumption and revocation --------
+	identitySection := report.section("identity-signed-authorization",
+		"Signed Agent authorization envelope (#30)", "TestCrossModuleVerticalSlice/identity-signed-authorization")
+	if err := topo.Agent.Stop(); err != nil {
+		fail("stop the Agent before the revocation proof: %v", err)
+	}
+
+	signedHeartbeat := func() (*http.Request, []byte, error) {
+		body, marshalErr := json.Marshal(generated.HeartbeatRequest{
+			AgentID:        generated.AgentIdentityID(agentID),
+			SentAt:         time.Now().UTC(),
+			AgentVersion:   "acceptance-replay",
+			ConfigRevision: revision,
+		})
+		if marshalErr != nil {
+			return nil, nil, marshalErr
+		}
+		request, requestErr := http.NewRequestWithContext(ctx, http.MethodPost,
+			cpURL+"/api/v1/agent/heartbeat", bytes.NewReader(body))
+		if requestErr != nil {
+			return nil, nil, requestErr
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(identity.HeaderAgentID, agentID)
+		if signErr := identity.SignRequest(key, request, body, time.Now()); signErr != nil {
+			return nil, nil, signErr
+		}
+		return request, body, nil
+	}
+	sendSigned := func(source *http.Request, body []byte) (int, []byte, error) {
+		request, requestErr := http.NewRequestWithContext(ctx, source.Method, source.URL.String(), bytes.NewReader(body))
+		if requestErr != nil {
+			return 0, nil, requestErr
+		}
+		request.Header = source.Header.Clone()
+		client := &http.Client{Timeout: 10 * time.Second}
+		response, doErr := client.Do(request)
+		if doErr != nil {
+			return 0, nil, doErr
+		}
+		defer func() { _ = response.Body.Close() }()
+		payload, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		return response.StatusCode, payload, readErr
+	}
+
+	nonceStart := time.Now()
+	replayRequest, replayBody, err := signedHeartbeat()
+	if err != nil {
+		fail("sign the replay heartbeat: %v", err)
+	}
+	firstSignedStatus, firstSignedRaw, err := sendSigned(replayRequest, replayBody)
+	if err != nil || firstSignedStatus != http.StatusOK {
+		fail("the first signed heartbeat: status=%d err=%v body=%s",
+			firstSignedStatus, err, problemText(firstSignedRaw))
+	}
+	signedReplayStatus, signedReplayRaw, err := sendSigned(replayRequest, replayBody)
+	if err != nil {
+		fail("the replayed signed heartbeat failed at the transport: %v", err)
+	}
+	if signedReplayStatus != http.StatusUnauthorized {
+		fail("the same signed nonce was accepted twice: status=%d body=%s",
+			signedReplayStatus, problemText(signedReplayRaw))
+	}
+	var signedReplayProblem generated.Problem
+	if decodeAcceptance(c, signedReplayRaw, &signedReplayProblem, "signed replay problem") &&
+		signedReplayProblem.Code != generated.ErrorCodeUnauthenticated {
+		fail("the signed replay code = %q, want unauthenticated", signedReplayProblem.Code)
+	}
+	identitySection.step("consumed the signed request nonce",
+		"the first heartbeat returned 200; the identical nonce replay returned 401", nonceStart)
+
+	revokeStart := time.Now()
+	status, raw, err = browser.do(ctx, "POST", "/api/v1/agents/"+agentID+"/revoke",
+		generated.AgentRevocationRequest{ReasonCode: "harness_revocation"}, "acceptance-agent-revoke")
+	if err != nil || status != http.StatusOK {
+		fail("revoke the enrolled Agent: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	revokedAt := time.Now()
+	freshRequest, freshBody, err := signedHeartbeat()
+	if err != nil {
+		fail("sign the post-revocation heartbeat: %v", err)
+	}
+	revokedStatus, revokedRaw, err := sendSigned(freshRequest, freshBody)
+	if err != nil {
+		fail("the post-revocation signed heartbeat failed at the transport: %v", err)
+	}
+	if revokedStatus != http.StatusUnauthorized {
+		fail("a revoked Agent was still accepted: status=%d body=%s",
+			revokedStatus, problemText(revokedRaw))
+	}
+	revokedElapsed := time.Since(revokedAt)
+	if revokedElapsed > 5*time.Second {
+		fail("revocation took %s to take effect, want an immediate refusal", revokedElapsed)
+	}
+	status, raw, err = browser.do(ctx, "GET", "/api/v1/agents/"+agentID, nil, "")
+	if err != nil || status != http.StatusOK {
+		fail("read the revoked Agent: status=%d err=%v body=%s", status, err, problemText(raw))
+	}
+	var revokedAgent generated.AgentIdentity
+	if !decodeAcceptance(c, raw, &revokedAgent, "revoked Agent read") {
+		return
+	}
+	if revokedAgent.Status != generated.AgentIdentityStatusRevoked {
+		fail("the Agent status = %q, want revoked", revokedAgent.Status)
+	}
+	identitySection.step("revoked the Agent and refused its next signed request",
+		fmt.Sprintf("status=revoked, next heartbeat returned 401 within %s", revokedElapsed.Round(time.Millisecond)), revokeStart)
+	identitySection.assertion("A signed heartbeat was accepted by the real Control Plane and its nonce was consumed exactly once.")
+	identitySection.assertion("Replaying the same nonce returned 401 instead of being accepted again.")
+	identitySection.assertion("Revoking the Agent identity refused the next signed request immediately, without waiting for the request window to expire.")
+	identitySection.finish()
+	c.Step("identity-signed-authorization: PASS in %s (revocation latency %s)",
+		identitySection.Duration.Round(time.Millisecond), revokedElapsed.Round(time.Millisecond))
+	t.Logf("PASS: TestCrossModuleVerticalSlice/%s", identitySection.ID)
+
 	// --- local CLI recovery, session revocation and MFA reset ----------------
 	resetStart := time.Now()
-	if err := topo.Agent.Stop(); err != nil {
-		fail("stop the Agent before local recovery: %v", err)
-	}
 	if err := topo.ControlPlane.Stop(); err != nil {
 		fail("stop the Control Plane before local recovery: %v", err)
 	}
@@ -844,12 +1364,159 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		"sessions, TOTP and recovery codes were revoked; the new credential enrolled a new factor", resetStart)
 	c.Step("local CLI reset revoked old sessions/factors and the new credential completed MFA enrollment")
 
+	// --- #33: verify the retained chain and locate a real tamper -------------
+	auditSection := report.section("audit-hash-chain",
+		"Audit hash chain, signed checkpoint and tamper localization (#33)", "TestCrossModuleVerticalSlice/audit-hash-chain")
+	if err := topo.ControlPlane.Stop(); err != nil {
+		fail("stop the Control Plane before audit verification: %v", err)
+	}
+	controlPlaneBinary := filepath.Join(binaries, "fleetops-controlplane")
+
+	checkpointStart := time.Now()
+	checkpointStdout, checkpointStderr, checkpointErr := runControlPlaneCommand(ctx,
+		controlPlaneBinary, topo.ControlPlaneDataDir(), "--audit-checkpoint-now")
+	if checkpointErr != nil {
+		fail("create the signed audit checkpoint: %v stderr=%s stdout=%s",
+			checkpointErr, checkpointStderr, checkpointStdout)
+	}
+	var checkpoint struct {
+		ID       string
+		Sequence int64
+	}
+	if err := json.Unmarshal(lastJSONLine(checkpointStdout), &checkpoint); err != nil {
+		fail("decode the audit checkpoint: %v (output: %s)", err, truncateForReport(checkpointStdout, 300))
+	}
+	if checkpoint.ID == "" || checkpoint.Sequence < 1 {
+		fail("the audit checkpoint is incomplete: id=%q sequence=%d", checkpoint.ID, checkpoint.Sequence)
+	}
+	auditSection.step("created a signed checkpoint over the retained chain",
+		fmt.Sprintf("checkpoint=%s sequence=%d", checkpoint.ID, checkpoint.Sequence), checkpointStart)
+
+	verifyStart := time.Now()
+	verifyStdout, verifyStderr, verifyErr := runControlPlaneCommand(ctx,
+		controlPlaneBinary, topo.ControlPlaneDataDir(), "--verify-audit")
+	if verifyErr != nil {
+		fail("verify the audit chain: %v stderr=%s stdout=%s",
+			verifyErr, verifyStderr, truncateForReport(verifyStdout, 300))
+	}
+	var verified struct {
+		Status             string `json:"status"`
+		CheckedEvents      int    `json:"checked_events"`
+		CheckpointsChecked int    `json:"checkpoints_checked"`
+		LastCheckpointID   string `json:"last_checkpoint_id"`
+	}
+	if err := json.Unmarshal(lastJSONLine(verifyStdout), &verified); err != nil {
+		fail("decode the audit verification report: %v (output: %s)", err, truncateForReport(verifyStdout, 300))
+	}
+	if verified.Status != "verified" {
+		fail("the audit chain status = %q, want verified", verified.Status)
+	}
+	if verified.CheckedEvents < 1 {
+		fail("the audit verification recomputed %d events, want at least 1", verified.CheckedEvents)
+	}
+	if verified.CheckpointsChecked < 1 || verified.LastCheckpointID == "" {
+		fail("the audit verification checked %d checkpoints (last=%q), want at least one signed checkpoint",
+			verified.CheckpointsChecked, verified.LastCheckpointID)
+	}
+	auditSection.step("verified the real chain with the product binary",
+		fmt.Sprintf("status=verified events=%d checkpoints=%d last_checkpoint=%s",
+			verified.CheckedEvents, verified.CheckpointsChecked, verified.LastCheckpointID), verifyStart)
+
+	tamperStart := time.Now()
+	copyDir := filepath.Join(topo.ScratchDir(), "audit-tampered")
+	if err := os.MkdirAll(copyDir, 0o700); err != nil {
+		fail("create the audit copy directory: %v", err)
+	}
+	copyPath := filepath.Join(copyDir, "fleetops.db")
+	quotedCopyPath := strings.ReplaceAll(copyPath, "'", "''")
+	if _, err := controlPlaneProbe.db.ExecContext(ctx, "VACUUM INTO '"+quotedCopyPath+"'"); err != nil {
+		fail("copy the audit database with VACUUM INTO: %v", err)
+	}
+	checkpointKey, err := os.ReadFile(filepath.Join(topo.ControlPlaneDataDir(), identity.AuditKeyFileName))
+	if err != nil {
+		fail("read the checkpoint key for the copy: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(copyDir, identity.AuditKeyFileName), checkpointKey, 0o600); err != nil {
+		fail("write the checkpoint key to the copy: %v", err)
+	}
+	tamperedProbe, err := newSQLiteProbe(copyPath)
+	if err != nil {
+		fail("open the copied audit database: %v", err)
+	}
+	maxSequence, err := tamperedProbe.scalarInt(ctx, `SELECT MAX(sequence) FROM audit_events`)
+	if err != nil || maxSequence < 1 {
+		fail("read the copied audit head: sequence=%d err=%v", maxSequence, err)
+	}
+	tamperSequence := maxSequence / 2
+	if tamperSequence < 1 {
+		tamperSequence = 1
+	}
+	if _, err := tamperedProbe.db.ExecContext(ctx, `DROP TRIGGER IF EXISTS audit_events_no_update`); err != nil {
+		fail("drop the append-only guard on the forensic copy: %v", err)
+	}
+	if _, err := tamperedProbe.db.ExecContext(ctx,
+		`UPDATE audit_events SET detail = '{"tampered":"acceptance"}' WHERE sequence = ?`, tamperSequence); err != nil {
+		fail("tamper with audit sequence %d: %v", tamperSequence, err)
+	}
+	if err := tamperedProbe.close(); err != nil {
+		fail("close the tampered audit copy: %v", err)
+	}
+
+	tamperedStdout, tamperedStderr, tamperedErr := runControlPlaneCommand(ctx,
+		controlPlaneBinary, copyDir, "--verify-audit")
+	if tamperedErr == nil {
+		fail("verify-audit accepted a tampered database (stdout: %s)",
+			truncateForReport(tamperedStdout, 300))
+	}
+	var tampered struct {
+		Status      string `json:"status"`
+		FirstBroken *struct {
+			Sequence int64  `json:"sequence"`
+			Reason   string `json:"reason"`
+		} `json:"first_broken"`
+	}
+	if err := json.Unmarshal(lastJSONLine(tamperedStdout), &tampered); err != nil {
+		fail("decode the tampered verification report: %v (stderr: %s)",
+			err, truncateForReport(tamperedStderr, 300))
+	}
+	if tampered.Status != "broken" {
+		fail("the tampered audit status = %q, want broken", tampered.Status)
+	}
+	if tampered.FirstBroken == nil {
+		fail("the tampered verification did not report first_broken")
+	}
+	if tampered.FirstBroken.Sequence != int64(tamperSequence) {
+		fail("the tampered verification located sequence %d, want %d",
+			tampered.FirstBroken.Sequence, tamperSequence)
+	}
+	if tampered.FirstBroken.Reason != "hash_mismatch" {
+		fail("the tampered verification reason = %q, want hash_mismatch", tampered.FirstBroken.Reason)
+	}
+	auditSection.step("tampered with one real record in an offline copy",
+		fmt.Sprintf("sequence=%d was located as the first break (hash_mismatch)", tamperSequence), tamperStart)
+	auditSection.assertion("The real control-plane binary verified the retained chain as `verified` with at least one signed checkpoint.")
+	auditSection.assertion(fmt.Sprintf("A modified record at sequence %d in a real database copy was reported broken at that exact sequence with reason `hash_mismatch`.", tamperSequence))
+	auditSection.finish()
+	c.Step("audit-hash-chain: PASS in %s (checkpoint=%s tamper_sequence=%d)",
+		auditSection.Duration.Round(time.Millisecond), checkpoint.ID, tamperSequence)
+	t.Logf("PASS: TestCrossModuleVerticalSlice/%s", auditSection.ID)
+
 	report.Details["node_id"] = string(node.ID)
 	report.Details["agent_id"] = agentID
 	report.Details["policy_id"] = policy.ID
 	report.Details["metric_samples"] = fmt.Sprintf("%d", samples)
 	report.Details["inventory_snapshots"] = fmt.Sprintf("%d", inventoryCount)
 	report.Details["gotify_title"] = notificationTitle
+	report.Details["outsider_node_id"] = string(outsiderNode.ID)
+	report.Details["scoped_viewer_id"] = viewerID
+	report.Details["viewer_rest_denials"] = fmt.Sprintf("%d", restDenials)
+	report.Details["viewer_mcp_denials"] = fmt.Sprintf("%d", mcpDenials)
+	report.Details["audit_status"] = verified.Status
+	report.Details["audit_checked_events"] = fmt.Sprintf("%d", verified.CheckedEvents)
+	report.Details["audit_checkpoints_checked"] = fmt.Sprintf("%d", verified.CheckpointsChecked)
+	report.Details["audit_checkpoint_id"] = checkpoint.ID
+	report.Details["audit_tamper_sequence"] = fmt.Sprintf("%d", tamperSequence)
+	report.Details["audit_tamper_reason"] = tampered.FirstBroken.Reason
 	report.Status = "passed"
 	report.Failure = ""
 	c.Detail("node", node.ID)
@@ -858,6 +1525,10 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	c.Detail("metricSamples", samples)
 	c.Detail("inventorySnapshots", inventoryCount)
 	c.Detail("gotifyTitle", notificationTitle)
+	c.Detail("outsiderNode", outsiderNode.ID)
+	c.Detail("scopedViewer", viewerID)
+	c.Detail("auditCheckpoint", checkpoint.ID)
+	c.Detail("auditTamperSequence", tamperSequence)
 	c.Pass()
 }
 
@@ -900,11 +1571,12 @@ func loginValue(value *string) string {
 
 // acceptanceReportJSON is the machine-readable companion of report.md.
 type acceptanceReportJSON struct {
-	Status   string            `json:"status"`
-	Started  time.Time         `json:"started"`
-	Steps    []acceptanceStep  `json:"steps"`
-	Versions map[string]any    `json:"versions"`
-	Details  map[string]string `json:"details,omitempty"`
+	Status   string               `json:"status"`
+	Started  time.Time            `json:"started"`
+	Steps    []acceptanceStep     `json:"steps"`
+	Sections []*acceptanceSection `json:"sections"`
+	Versions map[string]any       `json:"versions"`
+	Details  map[string]string    `json:"details,omitempty"`
 }
 
 func writeAcceptanceJSON(path string, report *acceptanceReport) error {
@@ -916,6 +1588,7 @@ func writeAcceptanceJSON(path string, report *acceptanceReport) error {
 		Status:   report.Status,
 		Started:  report.Started,
 		Steps:    report.Steps,
+		Sections: report.Sections,
 		Versions: versions,
 		Details:  report.Details,
 	}
