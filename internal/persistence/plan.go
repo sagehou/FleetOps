@@ -6,7 +6,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain"
 )
 
-// Dry Run plans and approvals (Issue #25).
+// PlanRepository stores Dry Run plans and approvals (Issue #25).
 //
 // The plan and approval rows share the task aggregate: a plan exists to be approved and bound to
 // exactly one execution task, so the repository lives beside TaskRepository and the task engine's

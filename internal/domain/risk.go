@@ -413,7 +413,7 @@ type canonicalBlockedRelationship struct {
 func canonicalScopes(scopes []ResourceScope) []canonicalScope {
 	out := make([]canonicalScope, 0, len(scopes))
 	for _, scope := range scopes {
-		out = append(out, canonicalScope{Type: scope.Type, ID: scope.ID})
+		out = append(out, canonicalScope(scope))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Type != out[j].Type {
@@ -510,9 +510,9 @@ func writeImpact(b *strings.Builder, impact ImpactSnapshot) {
 			b.WriteString(",")
 		}
 		b.WriteString(`{"from":`)
-		writeJSONString(b, string(relationship.From))
+		writeJSONString(b, relationship.From)
 		b.WriteString(`,"to":`)
-		writeJSONString(b, string(relationship.To))
+		writeJSONString(b, relationship.To)
 		b.WriteString(`,"type":`)
 		writeJSONString(b, string(relationship.RelationshipType))
 		b.WriteString(`,"visibility":`)
@@ -530,7 +530,7 @@ func writeImpacted(b *strings.Builder, resources []canonicalImpactedResource) {
 			b.WriteString(",")
 		}
 		b.WriteString(`{"resource_id":`)
-		writeJSONString(b, string(resource.ResourceID))
+		writeJSONString(b, resource.ResourceID)
 		b.WriteString(`,"kind":`)
 		writeJSONString(b, string(resource.Kind))
 		b.WriteString(`,"confidence":`)
@@ -540,7 +540,7 @@ func writeImpacted(b *strings.Builder, resources []canonicalImpactedResource) {
 			if j > 0 {
 				b.WriteString(",")
 			}
-			writeJSONString(b, string(id))
+			writeJSONString(b, id)
 		}
 		b.WriteString("]}")
 	}

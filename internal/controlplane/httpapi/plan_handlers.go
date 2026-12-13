@@ -43,7 +43,7 @@ func (s *Server) handleCreatePlan(w http.ResponseWriter, r *http.Request, actx a
 // handleGetPlan returns one plan after service-side scope authorization.
 func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	plan, err := s.cfg.Plans.GetPlan(r.Context(), actx.Actor(domain.TransportREST),
-		domain.PlanID(r.PathValue("planId")))
+		r.PathValue("planId"))
 	if err != nil {
 		problem(w, r, serviceError(err))
 		return
@@ -82,7 +82,7 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request, ac
 	actor.StepUpMethod = domain.StepUpMethod(request.StepUpMethod)
 	actor.StepUpAt = actx.Session.MFAAt
 	approval, err := s.cfg.Plans.DecideApproval(r.Context(), actor,
-		domain.PlanID(r.PathValue("planId")), domain.DecisionRequest{
+		r.PathValue("planId"), domain.DecisionRequest{
 			Approve:             approve,
 			Reason:              optionalString(request.Reason),
 			ExpectedFingerprint: optionalString(request.ExpectedFingerprint),

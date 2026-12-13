@@ -172,10 +172,11 @@ func (p *planRepo) CreateApproval(ctx context.Context, approval domain.Approval)
 			 requested_at, expires_at, decided_by_kind, decided_by_id, decided_at,
 			 decision_reason, step_up_method, step_up_at, self_approved, emergency_override,
 			 created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, NULL, 0, 'null', ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'null', ?, ?)`,
 			approval.ID, approval.PlanID, approval.PlanFingerprint, string(approval.Risk),
 			string(approval.Status()), string(approval.RequestedBy.Kind), approval.RequestedBy.ID,
 			formatTime(approval.RequestedAt), formatTime(approval.ExpiresAt),
+			nil, nil, nil, "", nil, nil,
 			formatTime(approval.RequestedAt), formatTime(approval.RequestedAt))
 		return err
 	})
@@ -315,7 +316,7 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 		return persistence.StoredPlan{}, err
 	}
 	plan := persistence.StoredPlan{
-		ID:               domain.PlanID(id),
+		ID:               id,
 		TaskType:         taskType,
 		Risk:             domain.RiskLevel(risk),
 		Status:           domain.PlanStatus(status),
@@ -331,11 +332,11 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 		IdempotencyKey:   idempotencyKey.String,
 	}
 	if approvalID.Valid && approvalID.String != "" {
-		value := domain.ApprovalID(approvalID.String)
+		value := approvalID.String
 		plan.ApprovalID = &value
 	}
 	if taskID.Valid && taskID.String != "" {
-		value := domain.TaskID(taskID.String)
+		value := taskID.String
 		plan.TaskID = &value
 	}
 	return plan, nil
@@ -403,8 +404,8 @@ func scanStoredApproval(scanner interface{ Scan(...any) error }) (persistence.St
 		return persistence.StoredApproval{}, err
 	}
 	approval := persistence.StoredApproval{
-		ID:              domain.ApprovalID(id),
-		PlanID:          domain.PlanID(planID),
+		ID:              id,
+		PlanID:          planID,
 		PlanFingerprint: planFingerprint,
 		Risk:            domain.RiskLevel(risk),
 		Status:          domain.ApprovalStatus(status),
@@ -630,9 +631,7 @@ type resourceRelationshipJSON struct {
 
 func nonNilResourceIDs(ids []domain.ResourceID) []string {
 	out := make([]string, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, string(id))
-	}
+	out = append(out, ids...)
 	return out
 }
 

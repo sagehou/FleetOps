@@ -218,7 +218,7 @@ func (s *Service) GetPlan(ctx context.Context, actor app.Actor, id domain.PlanID
 	if !actor.Can(domain.PermissionPlansRead) {
 		return domain.Plan{}, app.NewAuthError(app.AuthCodePermissionDenied, "the account cannot read plans")
 	}
-	if strings.TrimSpace(string(id)) == "" {
+	if strings.TrimSpace(id) == "" {
 		return domain.Plan{}, validationError("plan_id", "a plan id is required")
 	}
 	stored, err := s.store.Plans().GetPlan(ctx, id)
@@ -260,7 +260,7 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 	if len(reason) > maxApprovalReason {
 		return domain.Approval{}, validationError("reason", "the decision reason must be at most 512 characters")
 	}
-	if strings.TrimSpace(string(planID)) == "" {
+	if strings.TrimSpace(planID) == "" {
 		return domain.Approval{}, validationError("plan_id", "a plan id is required")
 	}
 
