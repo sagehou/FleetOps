@@ -34,10 +34,14 @@ These invariants apply to every interface: Web, REST, MCP, CLI, Agent, backgroun
 4. Known passwords, tokens and private keys are always redacted.
 5. Source provenance does not imply source truth.
 6. Evidence package core audit data must be complete and pass integrity checks or export is blocked.
-7. Partial optional evidence is allowed only with explicit missing source/reason/time metadata.
-8. ZIP SHA-256 verifies package bytes against the supplied digest; it is not a digital signature and does not prove signer identity.
-9. Unscanned ordinary binary attachments are excluded from MCP/normal ZIP; password-protected archives are the explicit exception and are included unchanged with Unscanned status after policy confirmation.
-10. Malware-positive attachments are quarantined and never exported.
+7. Audit records are append-only and hash-chained. An audit write commits in the same transaction as the state change it describes, and no module writes audit rows around the chain.
+8. Audit checkpoints are signed with a key purpose and file separate from Agent identity and TLS keys. A wrong key or altered checkpoint fails closed.
+9. Retention removes only complete checkpointed prefixes and records an explainable boundary; it never deletes a row out of the middle of the chain.
+10. An external anchor failure leaves the local audit record and checkpoint durable; it is reported, not silently ignored.
+11. Partial optional evidence is allowed only with explicit missing source/reason/time metadata.
+12. ZIP SHA-256 verifies package bytes against the supplied digest; it is not a digital signature and does not prove signer identity.
+13. Unscanned ordinary binary attachments are excluded from MCP/normal ZIP; password-protected archives are the explicit exception and are included unchanged with Unscanned status after policy confirmation.
+14. Malware-positive attachments are quarantined and never exported.
 
 ## Persistence and delivery
 

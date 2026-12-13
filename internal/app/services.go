@@ -558,6 +558,29 @@ type AuditService interface {
 	ListAuditEvents(ctx context.Context, actor Actor, filter AuditFilter, page PageRequest) (ListResult[domain.AuditEvent], error)
 }
 
+// AuditIntegrityService exposes the hash-chain, signed-checkpoint and retention operations.
+//
+// It is separate from AuditService so a module that only appends an audit record does not have
+// to implement checkpoint creation in a fake. The concrete service implements both interfaces.
+type AuditIntegrityService interface {
+	// CreateCheckpoint signs the current chain head. It is idempotent for an unchanged head.
+	CreateCheckpoint(ctx context.Context, actor Actor) (domain.AuditCheckpoint, error)
+	// VerifyChain recomputes the retained chain and every checkpoint signature.
+	VerifyChain(ctx context.Context, actor Actor, options AuditVerificationOptions) (domain.AuditVerificationReport, error)
+	// SweepRetention removes complete checkpointed segments whose categories have expired.
+	SweepRetention(ctx context.Context, actor Actor, now domain.Timestamp) (domain.AuditRetentionResult, error)
+}
+
+// AuditVerificationOptions narrows a read-only verification run.
+type AuditVerificationOptions struct {
+	// VerifyAnchors asks the configured anchor to re-check every receipt.
+	VerifyAnchors bool
+	// MaxEvents bounds how many records a single run recomputes. Zero means the service
+	// default; a request larger than the hard cap is clamped. Reaching the cap is reported
+	// as truncated, never as a broken chain.
+	MaxEvents int
+}
+
 // AuditFilter is the declared audit list filter.
 type AuditFilter struct {
 	Action  *string
@@ -668,20 +691,21 @@ type RoleService interface {
 // An adapter receives this value and nothing else. Handing an adapter the storage handle or
 // the router would let it reimplement rules, which is exactly what this boundary prevents.
 type Services struct {
-	Profile     ProfileService
-	Nodes       NodeService
-	NodeGroups  NodeGroupService
-	Agents      AgentService
-	Telemetry   TelemetryService
-	Heartbeat   HeartbeatService
-	Notify      NotificationService
-	Policies    PolicyService
-	AgentConfig AgentConfigService
-	Tasks       TaskService
-	Plans       PlanService
-	Audit       AuditService
-	Evidence    EvidenceService
-	MCP         McpService
-	Health      HealthService
-	Roles       RoleService
+	Profile        ProfileService
+	Nodes          NodeService
+	NodeGroups     NodeGroupService
+	Agents         AgentService
+	Telemetry      TelemetryService
+	Heartbeat      HeartbeatService
+	Notify         NotificationService
+	Policies       PolicyService
+	AgentConfig    AgentConfigService
+	Tasks          TaskService
+	Plans          PlanService
+	Audit          AuditService
+	AuditIntegrity AuditIntegrityService
+	Evidence       EvidenceService
+	MCP            McpService
+	Health         HealthService
+	Roles          RoleService
 }

@@ -49,6 +49,27 @@ type Config struct {
 	OIDC auth.OIDCClient
 	// Logger receives operational lines. It never receives a credential, token or claim.
 	Logger *slog.Logger
+	// Audit records authentication events inside the caller's transaction. The zero value
+	// uses the chained persistence writer directly; production wiring injects the audit
+	// application service so checkpoint policy and redaction are shared with every module.
+	Audit AuditRecorder
+}
+
+// AuditRecorder appends one audit event inside an existing write transaction.
+//
+// The persistence repository is passed rather than a store so the event commits with the
+// authentication state change. The concrete controlplane audit service implements this
+// method in addition to app.AuditService.
+type AuditRecorder interface {
+	RecordTx(ctx context.Context, repos persistence.Repositories, event domain.AuditEvent) (domain.AuditEvent, error)
+}
+
+// repositoryAuditRecorder is the fail-safe default: it still uses the chained repository,
+// only without the application-level checkpoint hook.
+type repositoryAuditRecorder struct{}
+
+func (repositoryAuditRecorder) RecordTx(ctx context.Context, repos persistence.Repositories, event domain.AuditEvent) (domain.AuditEvent, error) {
+	return repos.Audit().AppendAuditEvent(ctx, event)
 }
 
 // Service implements app.SetupService, app.AuthService and app.OIDCService.
@@ -58,6 +79,7 @@ type Service struct {
 	hasher  auth.PasswordHasher
 	limiter *auth.Limiter
 	logger  *slog.Logger
+	audit   AuditRecorder
 
 	dummyOnce sync.Once
 	dummyHash string
@@ -104,12 +126,16 @@ func New(store persistence.Store, cfg Config) (*Service, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
+	if cfg.Audit == nil {
+		cfg.Audit = repositoryAuditRecorder{}
+	}
 	return &Service{
 		store:   store,
 		cfg:     cfg,
 		hasher:  cfg.Hasher,
 		limiter: cfg.Limiter,
 		logger:  cfg.Logger,
+		audit:   cfg.Audit,
 	}, nil
 }
 
@@ -428,7 +454,7 @@ func (s *Service) appendAudit(
 		},
 		Detail: detail,
 	}
-	_, err := repos.Auth().AppendAuditEvent(ctx, event)
+	_, err := s.audit.RecordTx(ctx, repos, event)
 	return err
 }
 

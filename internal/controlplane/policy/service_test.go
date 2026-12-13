@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/identity"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
@@ -25,6 +27,11 @@ func (f *fakeAudit) Record(_ context.Context, event domain.AuditEvent) (domain.A
 	}
 	f.events = append(f.events, event)
 	return event, nil
+}
+
+// RecordTx implements policy.AuditTxRecorder.
+func (f *fakeAudit) RecordTx(ctx context.Context, _ persistence.Repositories, event domain.AuditEvent) (domain.AuditEvent, error) {
+	return f.Record(ctx, event)
 }
 
 // ListAuditEvents implements app.AuditService.
@@ -334,6 +341,91 @@ func TestCollectionPolicyAuditRecordsEveryAcceptedChange(t *testing.T) {
 	}
 	if len(audit.events) != 2 {
 		t.Errorf("a rejected create produced audit event count %d, want 2", len(audit.events))
+	}
+}
+
+type failingAuditTx struct{}
+
+func (failingAuditTx) RecordTx(context.Context, persistence.Repositories, domain.AuditEvent) (domain.AuditEvent, error) {
+	return domain.AuditEvent{}, errors.New("audit unavailable")
+}
+
+// TestCollectionPolicyAuditIsTransactional proves the accepted change and its audit record
+// are one unit: both are visible on success, a rejected business write produces no event, and
+// an audit failure rolls the policy mutation back.
+func TestCollectionPolicyAuditIsTransactional(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	seedPolicyUser(t, store)
+	pair, err := (identity.MLDSA65Provider{}).Generate()
+	if err != nil {
+		t.Fatalf("generate audit key: %v", err)
+	}
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{
+		Store:    store,
+		Signer:   identity.PurposeSigner{Key: pair, Purpose: identity.SigningContextAuditCheckpoint},
+		Verifier: identity.PurposeVerifier{Purpose: identity.SigningContextAuditCheckpoint, KeyID: pair.Fingerprint},
+		Clock:    testClock{now: testNow},
+	})
+	if err != nil {
+		t.Fatalf("build audit service: %v", err)
+	}
+	service, err := policy.New(policy.Config{
+		Repository: store.Policies(),
+		Nodes:      store.Nodes(),
+		Groups:     store.NodeGroups(),
+		Agents:     store.Agents(),
+		Audit:      auditService,
+		AuditTx:    auditService,
+		Tx:         store,
+		Clock:      testClock{now: testNow},
+	})
+	if err != nil {
+		t.Fatalf("build policy service: %v", err)
+	}
+	actor := adminActor()
+	created := createPolicy(t, service, actor, policyInput("idem-tx-001", "tx-global",
+		contract.CollectionPolicyScopeGlobal, nil, 60))
+	events, err := store.Audit().AuditRecords(ctx, 1, 10)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("created policy audit records = %d, %v; want 1", len(events), err)
+	}
+
+	// A rejected business write must not append an audit event.
+	duplicate := policyInput("idem-tx-002", "tx-global", contract.CollectionPolicyScopeGlobal, nil, 60)
+	if _, err := service.CreateCollectionPolicy(ctx, actor, duplicate); !errors.Is(err, policy.ErrConflict) {
+		t.Fatalf("duplicate create error = %v, want ErrConflict", err)
+	}
+	if events, err = store.Audit().AuditRecords(ctx, 1, 10); err != nil || len(events) != 1 {
+		t.Fatalf("duplicate create audit records = %d, %v; want 1", len(events), err)
+	}
+
+	// An audit failure must roll the policy revision back instead of committing it alone.
+	failing, err := policy.New(policy.Config{
+		Repository: store.Policies(),
+		Nodes:      store.Nodes(),
+		Groups:     store.NodeGroups(),
+		Agents:     store.Agents(),
+		AuditTx:    failingAuditTx{},
+		Tx:         store,
+		Clock:      testClock{now: testNow},
+	})
+	if err != nil {
+		t.Fatalf("build failing policy service: %v", err)
+	}
+	revisedInput := policyInput("idem-tx-003", "tx-global", contract.CollectionPolicyScopeGlobal, nil, 30)
+	if _, err := failing.ReviseCollectionPolicy(ctx, actor, created.ID, revisedInput); err == nil {
+		t.Fatal("revise succeeded despite audit failure")
+	}
+	stored, err := store.Policies().GetCollectionPolicy(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("read rolled-back policy: %v", err)
+	}
+	if stored.Revision != 1 {
+		t.Fatalf("rolled-back policy revision = %d, want 1", stored.Revision)
+	}
+	if events, err = store.Audit().AuditRecords(ctx, 1, 10); err != nil || len(events) != 1 {
+		t.Fatalf("audit failure left %d audit records, %v; want 1", len(events), err)
 	}
 }
 

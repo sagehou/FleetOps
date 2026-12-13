@@ -51,7 +51,7 @@ func (s *Service) RecordDenial(ctx context.Context, actor app.Actor, target []do
 		},
 		Detail: map[string]any{"reason": reason},
 	}
-	_, err := s.store.Auth().AppendAuditEvent(ctx, event)
+	_, err := s.cfg.Audit.RecordTx(ctx, s.store.Repositories(), event)
 	return mapStoreError(err)
 }
 

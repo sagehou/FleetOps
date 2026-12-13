@@ -1,4 +1,4 @@
--- 0010_rbac.sql
+-- 0011_rbac.sql
 --
 -- Multi-user RBAC, custom roles and resource-scope grants (Issue #31).
 --

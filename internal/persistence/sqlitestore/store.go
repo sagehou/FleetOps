@@ -144,6 +144,9 @@ func (s *Store) Auth() persistence.AuthRepository { return &authRepo{r: &repos{s
 // RBAC returns the custom-role and Agent-grant repository.
 func (s *Store) RBAC() persistence.RBACRepository { return &rbacRepo{r: &repos{store: s}} }
 
+// Audit returns the append-only audit chain repository.
+func (s *Store) Audit() persistence.AuditRepository { return &auditRepo{r: &repos{store: s}} }
+
 // Profiles returns the profile preference repository.
 func (s *Store) Profiles() persistence.ProfileRepository { return &profileRepo{r: &repos{store: s}} }
 
@@ -466,6 +469,7 @@ var _ persistence.Repositories = (*repos)(nil)
 func (r *repos) Users() persistence.UserRepository             { return &userRepo{r: r} }
 func (r *repos) Auth() persistence.AuthRepository              { return &authRepo{r: r} }
 func (r *repos) RBAC() persistence.RBACRepository              { return &rbacRepo{r: r} }
+func (r *repos) Audit() persistence.AuditRepository            { return &auditRepo{r: r} }
 func (r *repos) Profiles() persistence.ProfileRepository       { return &profileRepo{r: r} }
 func (r *repos) NodeGroups() persistence.NodeGroupRepository   { return &nodeGroupRepo{r: r} }
 func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRepo{r: r} }

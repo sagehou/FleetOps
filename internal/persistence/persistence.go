@@ -37,6 +37,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/sagehou/FleetOps/internal/audit"
 	"github.com/sagehou/FleetOps/internal/domain"
 )
 
@@ -100,6 +101,82 @@ type Repositories interface {
 	// account role bindings and the explicit Agent permission/scope snapshots without changing
 	// the Issue #8 role and scope tables.
 	RBAC() RBACRepository
+	// Audit is the append-only audit chain and its signed checkpoints. Every module
+	// records through this repository or the AuditService; there is no second writer.
+	Audit() AuditRepository
+}
+
+// AuditEventFilter is a declared audit list filter.
+type AuditEventFilter struct {
+	Action  *string
+	Outcome *domain.AuditOutcome
+	TaskID  *domain.TaskID
+	From    *domain.Timestamp
+	To      *domain.Timestamp
+}
+
+// AuditEventPage is one page of audit events.
+type AuditEventPage struct {
+	Items      []domain.AuditEvent
+	NextCursor string
+	HasMore    bool
+}
+
+// AuditHead is the committed chain head plus the legacy cutover.
+//
+// HeadSequence is zero only for a database that has never chained an event. Legacy
+// records at or below LegacyThroughSequence are preserved but were written before the
+// canonical v2 encoding.
+type AuditHead struct {
+	NextSequence          int64
+	HeadSequence          int64
+	HeadHash              string
+	LegacyThroughSequence int64
+	LegacyHeadHash        string
+	// FirstRecordedAt is the collection time of the oldest retained event. It anchors the
+	// interval trigger before the first checkpoint exists; zero means no retained event.
+	FirstRecordedAt domain.Timestamp
+}
+
+// AuditRepository stores the append-only audit chain, signed checkpoints, anchor
+// receipts and explainable retention segments.
+type AuditRepository interface {
+	// AppendAuditEvent assigns the next sequence and chain hash inside the caller's
+	// write transaction. The caller must run it in Store.WriteTx with the state change it
+	// describes, so an audit record cannot exist without its business change.
+	AppendAuditEvent(ctx context.Context, event domain.AuditEvent) (domain.AuditEvent, error)
+	// GetAuditEvent returns one retained event by sequence.
+	GetAuditEvent(ctx context.Context, sequence int64) (domain.AuditEvent, error)
+	// ListAuditEvents returns a cursor page. The cursor is the last sequence.
+	ListAuditEvents(ctx context.Context, filter AuditEventFilter, page Page) (AuditEventPage, error)
+	// AuditRecords returns raw retained records in ascending sequence order. Raw strings
+	// are returned so a verifier can recompute the hash over exactly the stored bytes.
+	AuditRecords(ctx context.Context, fromSequence int64, limit int) ([]audit.Record, error)
+	// AuditHead returns the committed head and the legacy cutover.
+	AuditHead(ctx context.Context) (AuditHead, error)
+
+	// LatestCheckpoint returns the newest signed checkpoint, including anchor receipts.
+	LatestCheckpoint(ctx context.Context) (domain.AuditCheckpoint, error)
+	// GetCheckpoint returns one checkpoint by id.
+	GetCheckpoint(ctx context.Context, id string) (domain.AuditCheckpoint, error)
+	// ListCheckpoints returns signed checkpoints ordered by sequence ascending.
+	ListCheckpoints(ctx context.Context, afterSequence int64, limit int) ([]domain.AuditCheckpoint, error)
+	// InsertCheckpoint persists one signed checkpoint. Checkpoints are immutable.
+	InsertCheckpoint(ctx context.Context, checkpoint domain.AuditCheckpoint) error
+
+	// SaveAnchor inserts or updates the receipt for one checkpoint and anchor name.
+	SaveAnchor(ctx context.Context, receipt domain.AuditAnchorReceipt) error
+	// ListAnchors returns every anchor receipt for a checkpoint.
+	ListAnchors(ctx context.Context, checkpointID string) ([]domain.AuditAnchorReceipt, error)
+
+	// InsertRetentionSegment records an explainable removed prefix. It must be written
+	// before DeleteAuditRange in the same transaction; the delete trigger requires it.
+	InsertRetentionSegment(ctx context.Context, segment domain.AuditRetentionSegment) error
+	// ListRetentionSegments returns segments ordered by last deleted sequence.
+	ListRetentionSegments(ctx context.Context) ([]domain.AuditRetentionSegment, error)
+	// DeleteAuditRange removes a complete checkpointed segment. The schema accepts the
+	// delete only while a matching retention segment exists.
+	DeleteAuditRange(ctx context.Context, firstSequence, lastSequence int64) (int64, error)
 }
 
 // Repositories this package deliberately does not declare yet.
@@ -121,12 +198,11 @@ type Repositories interface {
 //	collection_policy_revisions      #11
 //	tasks, task_steps                #20
 //	plans, approvals                 #25/#42/#43
-//	audit_events                     #33 (append-only triggers are in 0001 and tested here)
 //	exports, export_manifests        #44-#49
 //
-// Two properties of those tables are already enforced by the schema and covered by Issue #4 tests,
-// so an owning Issue inherits them rather than re-implementing them: audit_events rejects UPDATE and
-// DELETE through triggers, and plans reject any change to their content columns.
+// Audit storage is no longer in this deferred list: Issue #33 added AuditRepository and migration
+// 0009. The schema still enforces the append-only and checkpoint-immutability triggers, and plans
+// still reject any change to their content columns.
 
 // Store is the complete persistence surface of the Control Plane.
 //

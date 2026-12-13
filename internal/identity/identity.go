@@ -32,8 +32,8 @@ import (
 const AlgorithmMLDSA65 = contract.AgentKeyAlgorithmMLDsaX65
 
 // signingContext separates an ML-DSA signature made for authorization from a signature
-// made for any other purpose. The same context must be supplied when verifying.
-const signingContext = "fleetops-signed-authorization-v1"
+// made for any other purpose. Issue #33 reuses this value as SigningContextAuthorization.
+const signingContext = SigningContextAuthorization
 
 // Errors callers map to a stable validation response.
 var (

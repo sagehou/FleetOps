@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify rbac-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification and RBAC gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification, identity, audit and RBAC gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -136,6 +136,50 @@ identity-verify: go-identity-conformance ## Run the Issue #30 gate
 	@for test in TestMLDSA65SignVerifyAndFingerprint TestFileStoreIsExclusiveAndModeRestricted TestKeyRotationKeepsOldKeyOnlyInsideOverlap TestKeyRotationOverlapAcceptsOldKeyThenRejectsAfterWindow TestRotationIdempotencyReplaysAndRejectsADifferentKey TestAuthorizationNonceReplayIsRejected TestSignedAuthorizationRejectsExpiredAndTamperedBindings TestRevocationRejectsSignaturesImmediately TestPrivateKeyMaterialIsNotSerializable TestRotationProofBindsNewKeyAndRejectsTampering TestTLSStrictRequiresHybridAndFallbackReportsClassical TestTLSFallbackAcceptsTLS12ButStrictDoesNot TestTLSVerificationCannotBeDisabled TestKeyEventsAreAuditedWithoutPrivateMaterial; do \
 		grep -q -- "--- PASS: $$test" $(IDENTITY_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 	done
+
+## --- audit integrity (Issue #33) -------------------------------------------
+#
+# The evidence is runtime behaviour: canonical hash recomputation, tamper/deletion/reorder
+# detection, concurrent append serialization, signed-checkpoint verification with an
+# explicitly wrong key, anchor failure isolation, category retention over checkpointed
+# segments, and redaction before persistence. Every test uses a temporary SQLite directory,
+# a temporary signing key and no external service.
+
+AUDIT_DIR ?= $(DIST_DIR)/audit
+AUDIT_PACKAGES := ./internal/audit/... ./internal/controlplane/audit/... ./internal/identity/...
+
+.PHONY: go-audit-conformance
+go-audit-conformance: ## Run audit-chain, checkpoint, anchor and retention tests
+	mkdir -p $(AUDIT_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(AUDIT_DIR)/coverage.out \
+		-coverpkg=./internal/audit/...,./internal/controlplane/audit/...,./internal/identity/... \
+		$(AUDIT_PACKAGES) 2>&1 | tee $(AUDIT_DIR)/test.log
+
+.PHONY: audit-verify
+audit-verify: go-audit-conformance ## Run the audit integrity gate
+	# Named evidence: a test that silently stopped running must not look green.
+	@for test in \
+		TestAuditVerifierDetectsTamperedRecord \
+		TestAuditVerifierDetectsDeletedRecord \
+		TestAuditVerifierDetectsInsertedRecord \
+		TestAuditVerifierDetectsReorderedRecords \
+		TestAuditConcurrentAppendsDoNotForkChain \
+		TestAuditCheckpointPolicyTriggers \
+		TestAuditVerificationReportsTruncation \
+		TestAuditCheckpointSignatureVerifiesOfflineAndRejectsWrongKey \
+		TestAuditCheckpointRowTamperIsDetected \
+		TestAuditRetentionDeletesOnlyWholeCheckpointedSegments \
+		TestAuditAnchorFailureNeverLosesLocalAudit \
+		TestAuditFileAnchorWritesAndOfflineVerify \
+		TestAuditRedactionRemovesSecretsBeforePersistence \
+		TestAuditChainVerifierDetectsInsertDeleteReorderAndTamper \
+		TestAuditCheckpointChainRejectsReorderedCheckpoint \
+		TestAuditRedactionRecordsPathsNotValues \
+		TestPurposeSignatureIsDomainSeparated; do \
+		grep -q -- "--- PASS: $$test" $(AUDIT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+	done
+
 
 ## --- persistence (Issue #4) ------------------------------------------------
 #

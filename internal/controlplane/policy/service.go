@@ -64,6 +64,11 @@ type Config struct {
 	// present every accepted change is recorded; the immutable revision row (author plus
 	// change summary) remains the durable audit trail either way.
 	Audit app.AuditService
+	// AuditTx is the transaction-scoped writer. When both AuditTx and Tx are set, the policy
+	// mutation and its audit record commit or roll back together.
+	AuditTx AuditTxRecorder
+	// Tx runs a mutation and its audit record in one write transaction.
+	Tx TransactionRunner
 	// Clock supplies timestamps. A nil clock uses the system clock in UTC.
 	Clock domain.Clock
 	// HeartbeatInterval is the heartbeat cadence returned in an Agent snapshot. Zero uses the
@@ -92,6 +97,8 @@ type Service struct {
 	groups            persistence.NodeGroupRepository
 	agents            persistence.AgentRepository
 	audit             app.AuditService
+	auditTx           AuditTxRecorder
+	tx                TransactionRunner
 	clock             domain.Clock
 	heartbeatInterval domain.Seconds
 	taskPollInterval  *domain.Seconds
@@ -104,6 +111,16 @@ var (
 	_ app.AgentConfigService = (*Service)(nil)
 )
 
+// AuditTxRecorder appends one audit event inside the caller's write transaction.
+type AuditTxRecorder interface {
+	RecordTx(ctx context.Context, repos persistence.Repositories, event domain.AuditEvent) (domain.AuditEvent, error)
+}
+
+// TransactionRunner runs one policy mutation in a write transaction.
+type TransactionRunner interface {
+	WriteTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error
+}
+
 // New validates the configuration and returns a policy service.
 func New(config Config) (*Service, error) {
 	switch {
@@ -115,6 +132,8 @@ func New(config Config) (*Service, error) {
 		return nil, errors.New("node group repository is required")
 	case config.Agents == nil:
 		return nil, errors.New("agent repository is required")
+	case config.AuditTx != nil && config.Tx == nil:
+		return nil, errors.New("policy transaction runner is required with an audit tx recorder")
 	}
 	clock := config.Clock
 	if clock == nil {
@@ -156,6 +175,8 @@ func New(config Config) (*Service, error) {
 		groups:            config.Groups,
 		agents:            config.Agents,
 		audit:             config.Audit,
+		auditTx:           config.AuditTx,
+		tx:                config.Tx,
 		clock:             clock,
 		heartbeatInterval: heartbeat,
 		taskPollInterval:  config.TaskPollInterval,
@@ -247,7 +268,7 @@ func (s *Service) CreateCollectionPolicy(ctx context.Context, actor app.Actor, i
 	now := s.now()
 	policy := s.newPolicy(actor, content, policyID, revisionID, 1, now, now)
 
-	result, err := s.repository.CreateCollectionPolicy(ctx, persistence.PolicyCreateRequest{
+	request := persistence.PolicyCreateRequest{
 		Policy:        policy,
 		ChangeSummary: changeSummaryForCreate(),
 		Idempotency: &persistence.PolicyIdempotency{
@@ -255,12 +276,25 @@ func (s *Service) CreateCollectionPolicy(ctx context.Context, actor app.Actor, i
 			Key:         input.IdempotencyKey,
 			RequestHash: requestHash,
 		},
-	})
+	}
+	var result persistence.PolicyCreateResult
+	if s.auditTx != nil && s.tx != nil {
+		err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+			var createErr error
+			result, createErr = repos.Policies().CreateCollectionPolicy(ctx, request)
+			if createErr != nil || result.Replayed {
+				return createErr
+			}
+			return s.recordAuditTx(ctx, repos, actor, "collection_policy.created", result.Policy, changeSummaryForCreate())
+		})
+	} else {
+		result, err = s.repository.CreateCollectionPolicy(ctx, request)
+		if err == nil && !result.Replayed {
+			s.recordAudit(ctx, actor, "collection_policy.created", result.Policy, changeSummaryForCreate())
+		}
+	}
 	if err != nil {
 		return app.IdempotentResult[domain.CollectionPolicy]{}, mapPolicyError(err)
-	}
-	if !result.Replayed {
-		s.recordAudit(ctx, actor, "collection_policy.created", result.Policy, changeSummaryForCreate())
 	}
 	return app.IdempotentResult[domain.CollectionPolicy]{
 		Value:    result.Policy,
@@ -306,15 +340,30 @@ func (s *Service) ReviseCollectionPolicy(ctx context.Context, actor app.Actor, i
 	now := s.now()
 	policy := s.newPolicy(actor, content, current.ID, revisionID, current.Revision+1, current.CreatedAt, now)
 
-	revised, err := s.repository.ReviseCollectionPolicy(ctx, persistence.PolicyReviseRequest{
+	request := persistence.PolicyReviseRequest{
 		Policy:           policy,
 		ExpectedRevision: current.Revision,
 		ChangeSummary:    summary,
-	})
+	}
+	var revised domain.CollectionPolicy
+	if s.auditTx != nil && s.tx != nil {
+		err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+			var reviseErr error
+			revised, reviseErr = repos.Policies().ReviseCollectionPolicy(ctx, request)
+			if reviseErr != nil {
+				return reviseErr
+			}
+			return s.recordAuditTx(ctx, repos, actor, "collection_policy.revised", revised, summary)
+		})
+	} else {
+		revised, err = s.repository.ReviseCollectionPolicy(ctx, request)
+		if err == nil {
+			s.recordAudit(ctx, actor, "collection_policy.revised", revised, summary)
+		}
+	}
 	if err != nil {
 		return domain.CollectionPolicy{}, mapPolicyError(err)
 	}
-	s.recordAudit(ctx, actor, "collection_policy.revised", revised, summary)
 	return revised, nil
 }
 
