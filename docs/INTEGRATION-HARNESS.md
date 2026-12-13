@@ -100,12 +100,25 @@ SQLite databases, the mock Gotify endpoint and a temporary data root:
 7. Assert the committed result: heartbeat, metric samples, inventory snapshot,
    `node.enrolled` event, the Agent's accepted configuration revision, the Gotify delivery,
    and the node/Agent/effective-policy/event REST readbacks.
+8. Run the four final integration sections against the same live chain:
+   - `identity-signed-authorization` (#30): the first signed heartbeat is accepted, the same
+     nonce is refused on replay, and revoking the Agent refuses the next signed request.
+   - `rbac-scoped-accounts` (#31): an instance-scoped owner reads both nodes while a viewer
+     scoped to one node is refused the other over REST, MCP `tools/call` and MCP
+     `resources/read`; each refusal must leave an `authz.denied` audit event.
+   - `mcp-2026-transport` (#34): a real HTTP client runs `server/discover`, `tools/list`,
+     `tools/call`, `resources/list`, `resources/read` and a `subscriptions/listen` stream
+     with an acknowledgement and keep-alive.
+   - `audit-hash-chain` (#33): `--verify-audit` reports a verified chain with a signed
+     checkpoint, then a modified record in a real database copy is located as the first
+     broken sequence.
 
-The case writes `acceptance/report.md` (human-readable steps, durations, binary versions and
-the runnable commands) and `acceptance/report.json` next to the harness JUnit and summary.
-GitHub Actions uploads them as the `acceptance-report` artifact and appends the Markdown to
-the job summary. The `integration-harness` artifact still contains the same files, so a
-failed run is diagnosable even if the dedicated upload step is skipped.
+The case writes `acceptance/report.md` (four labelled sections, full-pipeline steps,
+durations, binary versions and the runnable commands) and `acceptance/report.json` next to
+the harness JUnit and summary. GitHub Actions uploads them as the `acceptance-report`
+artifact and appends the Markdown to the job summary. The `integration-harness` artifact
+still contains the same files, so a failed run is diagnosable even if the dedicated upload
+step is skipped.
 
 There is deliberately no fixed sleep in the case. Every asynchronous effect is a bounded
 poll for a predicate: a committed row, a mock delivery or an HTTP response. A timeout names
