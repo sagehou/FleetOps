@@ -13,6 +13,7 @@ This is an index, not a competing specification. Normative product details are i
 | ADR-0007 | Immutable evidence snapshots; Web AES-256 ZIP; MCP Strict ZIP; ZIP-wide SHA-256 | Accepted |
 | ADR-0008 | RestFleet/vps-backup/restic-gateway retain backup execution and repository ownership | Accepted |
 | ADR-0009 | Ordinary ZIP private temp directory (0700/0600) + host/volume encryption in production; no second app encryption/KMS | Accepted |
+| ADR-0010 | Add the missing operator-cancellation edges to the frozen TaskLifecycle; no state added, none removed | Accepted (Issue #20) |
 
 ## Engineering validation before release
 

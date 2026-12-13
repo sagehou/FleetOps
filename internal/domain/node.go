@@ -255,6 +255,12 @@ type TaskStep struct {
 	Operation     string
 	DependsOn     []string
 	FailurePolicy TaskStepFailurePolicy
+	// ParametersHash binds the step to the plan parameters that were approved. It is the plan
+	// step's hash, copied at task creation; the values themselves are never stored.
+	ParametersHash string
+	// Parameters are the declared parameter *names* of the step, never their values. They exist
+	// so a claim can validate the step's parameter schema against the operation that will run it.
+	Parameters    []string
 	StartedAt     *Timestamp
 	FinishedAt    *Timestamp
 	Checkpoint    map[string]any

@@ -64,7 +64,7 @@ func TestAgentSnapshotDoesNotBroadenOnOwnerIncrease(t *testing.T) {
 		[]domain.Permission{domain.PermissionNodesRead}, userID, now); err != nil {
 		t.Fatalf("set Agent snapshot: %v", err)
 	}
-	service, err := agents.New(agents.Config{Store: store})
+	service, err := agents.New(agents.Config{Store: store, TaskRevoker: &stubTaskRevoker{}})
 	if err != nil {
 		t.Fatalf("build service: %v", err)
 	}

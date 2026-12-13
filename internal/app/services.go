@@ -570,10 +570,10 @@ type TaskService interface {
 	GetTask(ctx context.Context, actor Actor, id domain.TaskID) (domain.Task, error)
 	// CancelTask stops a task at a safe checkpoint. A terminal task fails with
 	// ErrTaskNotCancellable instead of being silently ignored.
-	CancelTask(ctx context.Context, actor Actor, id domain.TaskID, reason CancellationReason) (domain.Task, error)
+	CancelTask(ctx context.Context, actor Actor, id domain.TaskID, reason CancellationReason) (TaskCancellation, error)
 	// ClaimTask is the Agent long poll. An expired lease returns the task to a claimable
 	// state; it never marks a task failed.
-	ClaimTask(ctx context.Context, actor Actor, input ClaimInput) (ListResult[domain.Task], error)
+	ClaimTask(ctx context.Context, actor Actor, input ClaimInput) (TaskClaim, error)
 	// ReportTaskProgress persists best-effort progress so polling stays authoritative.
 	ReportTaskProgress(ctx context.Context, actor Actor, report TaskProgress) (domain.Task, error)
 	// ReportTaskResult records an idempotent result. A late or duplicate report never
@@ -622,6 +622,55 @@ type TaskResultReport struct {
 	Result     domain.TaskResult
 	Steps      []domain.TaskStep
 	ReportedAt domain.Timestamp
+}
+
+// TaskClaim is the outcome of one Agent claim.
+//
+// An empty Task with a zero ServerTime means the long poll elapsed. Refusals counts the candidates
+// that were considered and refused, keyed by the stable claim reason, so an Agent that keeps
+// polling against work it can never run produces a diagnosable log instead of silence.
+type TaskClaim struct {
+	Task        *domain.Task
+	ServerTime  domain.Timestamp
+	Attempt     int
+	LeaseExpiry domain.Timestamp
+	Refusals    map[string]int
+}
+
+// TaskCancellation is the recorded decision for one cancellation request.
+type TaskCancellation struct {
+	Task            domain.Task
+	StopRequestedAt *domain.Timestamp
+	AlreadyInEffect bool
+}
+
+// TaskEngineService is the operational surface of the durable task engine.
+//
+// It is separate from TaskService on purpose: TaskService is the frozen contract's read/control
+// surface, while these methods exist for the scheduler, the Agent transport and dashboards that
+// need lease, attempt and bounded-log visibility without redefining task states.
+type TaskEngineService interface {
+	// ExpireLeases returns every task whose lease lapsed to a claimable or terminal state.
+	ExpireLeases(ctx context.Context, now domain.Timestamp) ([]domain.Task, error)
+	// ExpireDueTasks moves tasks past their TTL to expired.
+	ExpireDueTasks(ctx context.Context, now domain.Timestamp) ([]domain.Task, error)
+	// CancelOnPermissionRevocation cancels or stops every task an Agent holds.
+	CancelOnPermissionRevocation(ctx context.Context, agentID domain.AgentIdentityID, reason string) (int, error)
+	// StartExecution moves a claimed task to running.
+	StartExecution(ctx context.Context, actor Actor, id domain.TaskID, attempt int) (domain.Task, error)
+	// TaskAttempts returns the lease history of one task.
+	TaskAttempts(ctx context.Context, actor Actor, id domain.TaskID) ([]TaskAttempt, error)
+	// Now reports the service clock so a scheduler passes one instant to a sweep.
+	Now() domain.Timestamp
+}
+
+// TaskAttempt is one stored claim record exposed to operators.
+type TaskAttempt struct {
+	Attempt        int
+	AgentID        domain.AgentIdentityID
+	ClaimedAt      domain.Timestamp
+	LeaseExpiresAt domain.Timestamp
+	FinishedAt     *domain.Timestamp
 }
 
 // PlanService owns Dry Run plans and approvals.
