@@ -56,6 +56,14 @@ const (
 	DefaultEventInterval = 30 * time.Second
 	// DefaultHealthInterval is the fallback local health evaluation cadence.
 	DefaultHealthInterval = 60 * time.Second
+	// DefaultSystemdInterval is the fallback systemd inventory cadence.
+	//
+	// The contract carries no per-collector cadence (#18 records this as a documented
+	// deferral), so it is a local default of 15 minutes: often enough for a failed unit or a
+	// missed timer to be visible while an operator is still looking, rarely enough that an
+	// unchanged host produces almost no new evidence. The policy control for this collector
+	// is the `systemd` category gate, not this constant.
+	DefaultSystemdInterval = 15 * time.Minute
 	// DefaultConfigSyncInterval is the fallback cadence of the configuration sync loop.
 	// A heartbeat acknowledgement that reports config_changed triggers an immediate sync;
 	// this timer is the safety net for a missed hint or a long reconnect.
@@ -103,6 +111,11 @@ const (
 	MinHealthInterval = 10 * time.Second
 	// MaxHealthInterval is the longest accepted local health cadence.
 	MaxHealthInterval = 10 * time.Minute
+
+	// MinSystemdInterval is the shortest accepted systemd inventory cadence.
+	MinSystemdInterval = 30 * time.Second
+	// MaxSystemdInterval is the longest accepted systemd inventory cadence.
+	MaxSystemdInterval = 24 * time.Hour
 )
 
 // Jitter bounds, expressed as a fraction of the base interval. Issue #10
@@ -177,6 +190,7 @@ type Revision struct {
 	CollectionInterval  time.Duration
 	UploadInterval      time.Duration
 	InventoryInterval   time.Duration
+	SystemdInterval     time.Duration
 	EventInterval       time.Duration
 	HealthInterval      time.Duration
 	JitterFraction      float64
@@ -204,6 +218,7 @@ func DefaultRevision(now time.Time) Revision {
 		CollectionInterval: DefaultCollectionInterval,
 		UploadInterval:     DefaultUploadInterval,
 		InventoryInterval:  DefaultInventoryInterval,
+		SystemdInterval:    DefaultSystemdInterval,
 		EventInterval:      DefaultEventInterval,
 		HealthInterval:     DefaultHealthInterval,
 		JitterFraction:     DefaultJitter,
@@ -233,6 +248,7 @@ func (r Revision) bounds() []intervalBound {
 		{"collection_interval", r.CollectionInterval, MinCollectionInterval, MaxCollectionInterval},
 		{"upload_interval", r.UploadInterval, MinUploadInterval, MaxUploadInterval},
 		{"inventory_interval", r.InventoryInterval, MinInventoryInterval, MaxInventoryInterval},
+		{"systemd_interval", r.SystemdInterval, MinSystemdInterval, MaxSystemdInterval},
 		{"event_interval", r.EventInterval, MinEventInterval, MaxEventInterval},
 		{"health_interval", r.HealthInterval, MinHealthInterval, MaxHealthInterval},
 	}
@@ -339,6 +355,9 @@ func (r Revision) WithDefaults() Revision {
 	if r.InventoryInterval == 0 {
 		r.InventoryInterval = DefaultInventoryInterval
 	}
+	if r.SystemdInterval == 0 {
+		r.SystemdInterval = DefaultSystemdInterval
+	}
 	if r.EventInterval == 0 {
 		r.EventInterval = DefaultEventInterval
 	}
@@ -372,6 +391,8 @@ func (r Revision) Interval(loop string) time.Duration {
 		return r.UploadInterval
 	case LoopInventory:
 		return r.InventoryInterval
+	case LoopSystemd:
+		return r.SystemdInterval
 	case LoopEvent:
 		return r.EventInterval
 	case LoopTaskPoll:
@@ -489,6 +510,9 @@ const LoopUpload = "upload"
 // LoopInventory is the independent full-inventory loop.
 const LoopInventory = "inventory"
 
+// LoopSystemd is the independent systemd inventory loop.
+const LoopSystemd = "systemd"
+
 // LoopEvent is the independent event delivery loop.
 const LoopEvent = "event"
 
@@ -511,6 +535,7 @@ func AllLoops() []string {
 		LoopCollection,
 		LoopUpload,
 		LoopInventory,
+		LoopSystemd,
 		LoopEvent,
 		LoopTaskPoll,
 		LoopHealth,

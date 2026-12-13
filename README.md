@@ -48,6 +48,12 @@ event and inventory reports; `internal/controlplane/telemetry` applies the serve
 deduplicates replays. Read [docs/TELEMETRY.md](docs/TELEMETRY.md) for the defaults, the idempotency
 keys, the liveness thresholds and what another Issue owns.
 
+The Agent collects systemd Services and Timers read-only, inside an operator-registered unit
+scope, and reports four distinct availability states so "this host has no services" is never
+confused with "this process may not look". Read
+[docs/SYSTEMD-INVENTORY.md](docs/SYSTEMD-INVENTORY.md) for the scope rules, the state taxonomy and
+what another Issue owns.
+
 ## Persistence
 
 `internal/persistence` is the storage contract and `internal/persistence/sqlitestore` is the SQLite

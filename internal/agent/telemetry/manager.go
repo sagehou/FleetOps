@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -63,6 +64,9 @@ type Config struct {
 	Metrics adapters.MetricsSource
 	// OS reads static platform identity for inventory. A nil source disables inventory.
 	OS adapters.OSHost
+	// Systemd collects the registered systemd unit scope. A nil collector disables systemd
+	// inventory; the capability accounting then reports it as absent.
+	Systemd *collector.SystemdCollector
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// Rand returns a value in [0,1) for retry jitter. A nil function uses the
@@ -93,6 +97,12 @@ type Manager struct {
 	mu           sync.Mutex
 	pending      []generated.MetricSample
 	pendingBytes int
+	// systemd is the most recent availability report. It is kept here rather than in a
+	// collector so health, inventory and the metric path all read the same observation.
+	systemd *SystemdState
+	// systemdLogged deduplicates the availability log so a permanently restricted
+	// container logs once instead of every cycle.
+	systemdLogged string
 }
 
 // NewManager validates the configuration and returns a manager.
@@ -299,6 +309,16 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 				ObservedAt: now,
 			},
 		}},
+	}
+
+	// The systemd units are collected after the node identity so an unavailable collector
+	// yields an incomplete snapshot rather than no snapshot: losing the platform record
+	// because a container cannot read the host's service manager would be a worse outcome
+	// than reporting the host without its units.
+	if units, incomplete := m.systemdResources(ctx, now); incomplete {
+		report.Incomplete = &incomplete
+	} else if len(units) > 0 {
+		report.Resources = append(report.Resources, generatedResources(units)...)
 	}
 
 	payload, err := json.Marshal(report)

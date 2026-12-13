@@ -66,6 +66,16 @@ type TelemetryRepository interface {
 	// authorization set; an empty set is unrestricted only because the service produces it
 	// after confirming an instance-wide scope.
 	ListEvents(ctx context.Context, filter EventFilter, page Page) (EventPage, error)
+
+	// ListResources returns one cursor page of current resources.
+	//
+	// This is a read-back port, not the Resource Graph. Issue #40 owns graph storage,
+	// provenance reconciliation and the typed relationship queries; #41 owns impact analysis.
+	// Until they land, Issue #18 needs one narrow answer — "what did this node report for this
+	// resource kind" — so the collected inventory is verifiable instead of write-only. The
+	// method is deliberately limited to the current snapshot: no relationships, no history and
+	// no cross-node traversal, so it cannot grow into a second graph API by accident.
+	ListResources(ctx context.Context, filter ResourceFilter, page Page) (ResourcePage, error)
 }
 
 // AgentBinding is the stored link between an Agent identity and its node.
@@ -138,6 +148,30 @@ type EventFilter struct {
 // EventPage is one page of events.
 type EventPage struct {
 	Items      []domain.Event
+	NextCursor string
+	HasMore    bool
+}
+
+// ResourceFilter is the declared resource list filter at the storage boundary.
+//
+// It mirrors EventFilter: the scope fields are an authorization set, not a display filter, so
+// the service never widens them after resolving the caller's scopes. A resource with no node is
+// only visible to an instance-scoped caller, because there is no node scope that could cover it.
+type ResourceFilter struct {
+	// Kinds restricts the read to declared resource kinds.
+	Kinds []domain.ResourceKind
+	// NodeID restricts the read to one node.
+	NodeID *domain.NodeID
+	// Scoped marks the authorization set as authoritative.
+	Scoped              bool
+	Unrestricted        bool
+	AllowedNodeIDs      []domain.NodeID
+	AllowedNodeGroupIDs []domain.NodeGroupID
+}
+
+// ResourcePage is one page of resources.
+type ResourcePage struct {
+	Items      []domain.Resource
 	NextCursor string
 	HasMore    bool
 }
