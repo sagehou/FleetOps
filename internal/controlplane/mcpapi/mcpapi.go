@@ -38,6 +38,11 @@ type Config struct {
 	AllowedHosts   []string
 	// MaxBodyBytes bounds one MCP request body.
 	MaxBodyBytes int64
+	// Listen bounds and feeds the subscriptions/listen response streams.
+	Listen mcphttp.ListenConfig
+	// AgentStatus reports whether an Agent identity is still active. The transport
+	// consults it on each listen keep-alive so revocation ends the stream.
+	AgentStatus mcphttp.AgentStatus
 	// Logger receives operational lines. It never receives a credential or a body.
 	Logger *slog.Logger
 }
@@ -75,6 +80,8 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 		AllowedOrigins: cfg.AllowedOrigins,
 		AllowedHosts:   cfg.AllowedHosts,
 		MaxBodyBytes:   cfg.MaxBodyBytes,
+		Listen:         cfg.Listen,
+		AgentStatus:    cfg.AgentStatus,
 		Logger:         cfg.Logger,
 	})
 	if err != nil {
@@ -108,11 +115,28 @@ func (Authorizer) Authorize(_ context.Context, actor app.Actor, target mcp.Targe
 			return allowed(), nil
 		}
 		return denied("scope_not_granted"), nil
-	case mcp.ActionReadNode, mcp.ActionReadNodeMetrics:
+	case mcp.ActionReadNode:
 		if target.NodeID == nil {
 			// A caller that may read at least one node class may see the template and the
 			// catalogue entry. This is visibility, not a grant: every concrete read is
 			// checked again.
+			if mayReadFleet(actor) {
+				return allowed(), nil
+			}
+			return denied("scope_not_granted"), nil
+		}
+		if mayReadNode(actor, *target.NodeID) {
+			return allowed(), nil
+		}
+		return denied("scope_not_granted"), nil
+	case mcp.ActionReadNodeMetrics:
+		// Metrics are a separate capability from node health, so a caller that may see a
+		// node is not automatically allowed to read its telemetry. #31 owns the full RBAC
+		// matrix; the baseline permission is the seam it replaces.
+		if !actor.Can(domain.PermissionFleetMetricsRead) {
+			return denied("metrics_not_granted"), nil
+		}
+		if target.NodeID == nil {
 			if mayReadFleet(actor) {
 				return allowed(), nil
 			}

@@ -27,6 +27,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
@@ -74,6 +75,10 @@ func run(args []string, stdout io.Writer) error {
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
+	mcpListenKeepAlive := fs.Duration("mcp-listen-keepalive", 30*time.Second, "interval between MCP subscription stream keep-alive comments")
+	mcpListenIdle := fs.Duration("mcp-listen-idle", 30*time.Minute, "idle timeout of an MCP subscription stream")
+	mcpListenMaxLifetime := fs.Duration("mcp-listen-max-lifetime", time.Hour, "maximum lifetime of an MCP subscription stream")
+	mcpListenMaxStreams := fs.Int("mcp-listen-max-streams", 128, "maximum concurrent MCP subscription streams")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -133,6 +138,9 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *mcpMaxBodyBytes <= 0 {
 		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
+	}
+	if *mcpListenKeepAlive <= 0 || *mcpListenIdle <= 0 || *mcpListenMaxLifetime <= 0 || *mcpListenMaxStreams <= 0 {
+		return errors.New("MCP listen keep-alive, idle, maximum lifetime and maximum streams must all be positive")
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -247,7 +255,20 @@ func run(args []string, stdout io.Writer) error {
 		AllowedOrigins: splitList(*mcpAllowedOrigins),
 		AllowedHosts:   splitList(*mcpAllowedHosts),
 		MaxBodyBytes:   *mcpMaxBodyBytes,
-		Logger:         logger,
+		Listen: mcphttp.ListenConfig{
+			KeepAlive:   *mcpListenKeepAlive,
+			IdleTimeout: *mcpListenIdle,
+			MaxLifetime: *mcpListenMaxLifetime,
+			MaxStreams:  *mcpListenMaxStreams,
+		},
+		AgentStatus: func(ctx context.Context, agentID string) (bool, error) {
+			identity, identityErr := store.Agents().GetAgentIdentity(ctx, agentID)
+			if identityErr != nil {
+				return false, identityErr
+			}
+			return identity.IsActive(), nil
+		},
+		Logger: logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build MCP transport: %w", err)

@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -72,6 +73,7 @@ const (
 	codeOriginRejected     = string(contract.MCPRequestRejectionCodeOriginRejected)
 	codeUnauthenticated    = app.AuthCodeUnauthenticated
 	codeValidationFailed   = app.AuthCodeValidationFailed
+	codeInternalError      = app.AuthCodeInternal
 	codePayloadTooLarge    = "payload_too_large"
 	codeUnsupportedMedia   = "unsupported_media_type"
 	codeNotFound           = app.AuthCodeNotFound
@@ -120,6 +122,12 @@ type Config struct {
 	EndpointPath string
 	// MaxBodyBytes bounds one request body. Defaults to 1 MiB.
 	MaxBodyBytes int64
+	// Listen configures the long-lived subscriptions/listen response stream.
+	Listen ListenConfig
+	// AgentStatus reports whether an Agent identity is still active. It is consulted on
+	// each keep-alive so revoking an Agent ends its streams promptly. Nil disables the
+	// Agent revalidation (no status source is available).
+	AgentStatus AgentStatus
 	// Logger receives operational lines. It never receives a credential or a body.
 	Logger *slog.Logger
 }
@@ -130,6 +138,10 @@ type Handler struct {
 	publicOrigin string
 	origins      map[string]bool
 	hosts        map[string]bool
+
+	listenMu          sync.Mutex
+	listenActive      int
+	listenByPrincipal map[string]int
 }
 
 // New validates and builds the endpoint.
@@ -146,13 +158,19 @@ func New(cfg Config) (*Handler, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
+	cfg.Listen = cfg.Listen.withDefaults()
 	if cfg.EndpointPath == "" {
 		cfg.EndpointPath = defaultEndpointPath
 	}
 	if !strings.HasPrefix(cfg.EndpointPath, "/") || strings.HasSuffix(cfg.EndpointPath, "/") {
 		return nil, fmt.Errorf("mcphttp: endpoint path %q must start with / and must not end with /", cfg.EndpointPath)
 	}
-	handler := &Handler{cfg: cfg, origins: make(map[string]bool), hosts: make(map[string]bool)}
+	handler := &Handler{
+		cfg:               cfg,
+		origins:           make(map[string]bool),
+		hosts:             make(map[string]bool),
+		listenByPrincipal: make(map[string]int),
+	}
 	if cfg.PublicOrigin != "" {
 		origin, err := canonicalOrigin(cfg.PublicOrigin)
 		if err != nil {
@@ -348,6 +366,10 @@ func (h *Handler) handleStateless(w http.ResponseWriter, r *http.Request, reques
 	if reply.Status == http.StatusOK || reply.Status == 0 {
 		w.Header().Set(headerMethod, method)
 	}
+	if reply.Stream != nil {
+		h.serveListen(w, r, requestID, actor, reply.Stream)
+		return
+	}
 	h.writeReply(w, reply)
 }
 
@@ -533,7 +555,7 @@ func (h *Handler) checkOrigin(r *http.Request) *rejection {
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		return originRejected("cross-site requests are not accepted")
 	}
-	if !h.hostAllowed(r.Host) {
+	if !h.hostAllowed(r) {
 		return originRejected("the request Host is not accepted by this endpoint")
 	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -559,8 +581,8 @@ func (h *Handler) checkOrigin(r *http.Request) *rejection {
 }
 
 // hostAllowed reports whether Host is a value this endpoint answers for.
-func (h *Handler) hostAllowed(raw string) bool {
-	host, err := canonicalHost(raw)
+func (h *Handler) hostAllowed(r *http.Request) bool {
+	host, err := canonicalHost(r.Host)
 	if err != nil {
 		return false
 	}
@@ -582,7 +604,28 @@ func (h *Handler) hostAllowed(raw string) bool {
 	if strings.EqualFold(name, "localhost") {
 		return true
 	}
-	return net.ParseIP(name) != nil
+	ip := net.ParseIP(strings.Trim(name, "[]"))
+	if ip == nil {
+		return false
+	}
+	// DNS-rebinding guard for an IP literal: the Host must name the address this server is
+	// actually bound to. A page on an attacker-controlled name cannot make a victim's
+	// browser send a Host that matches a different local interface. A request context
+	// without a local address (a hand-built test request) keeps the literal check only,
+	// because net/http always supplies the bound address for a served connection.
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok {
+		return true
+	}
+	localHost, _, splitErr := net.SplitHostPort(local.String())
+	if splitErr != nil {
+		localHost = local.String()
+	}
+	localIP := net.ParseIP(strings.Trim(localHost, "[]"))
+	if localIP == nil || localIP.IsUnspecified() {
+		return true
+	}
+	return ip.Equal(localIP)
 }
 
 // requestOrigin is the origin a browser session is bound to.

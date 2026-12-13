@@ -55,8 +55,11 @@ func (s *stubSessions) Authenticate(_ context.Context, token, origin string) (ap
 	if s.err != nil {
 		return app.AuthContext{}, s.err
 	}
-	if token != "session-token" || origin != s.origin {
+	if token != "session-token" {
 		return app.AuthContext{}, errors.New("invalid session")
+	}
+	if s.origin != "" && origin != s.origin {
+		return app.AuthContext{}, errors.New("the session is bound to another origin")
 	}
 	user := s.user
 	if user.ID == "" {

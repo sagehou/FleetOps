@@ -65,6 +65,9 @@ const (
 	MethodResourcesList      = generated.MCPMethod("resources/list")
 	MethodResourcesRead      = generated.MCPMethod("resources/read")
 	MethodResourcesTemplates = generated.MCPMethod("resources/templates/list")
+	// MethodSubscriptionsListen opens the 2026-07-28 long-lived notification stream. The
+	// core validates and authorizes the filter; the transport writes the stream.
+	MethodSubscriptionsListen = generated.MCPMethod("subscriptions/listen")
 )
 
 // supportedMethods is the complete set this server implements. A method outside it is
@@ -77,6 +80,7 @@ var supportedMethods = []generated.MCPMethod{
 	MethodResourcesList,
 	MethodResourcesRead,
 	MethodResourcesTemplates,
+	MethodSubscriptionsListen,
 }
 
 // namedMethods require the Mcp-Name routing header, because they address one named
@@ -115,6 +119,10 @@ type Reply struct {
 	Status int
 	// Body is the JSON-RPC response, or nil for an accepted notification (202).
 	Body *ResponseBody
+	// Stream, when non-nil, tells the transport to keep the response open as an SSE stream.
+	// The core writes no HTTP and keeps no connection state; the transport owns keep-alives,
+	// lease bounds and the graceful close.
+	Stream *Stream
 }
 
 // ResponseBody is a JSON-RPC 2.0 response object.

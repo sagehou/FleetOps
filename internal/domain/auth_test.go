@@ -23,6 +23,9 @@ func TestRolePermissionMatrix(t *testing.T) {
 		{domain.RoleOperator, domain.PermissionOIDCManage, false},
 		{domain.RoleViewer, domain.PermissionFleetRead, true},
 		{domain.RoleViewer, domain.PermissionFleetOperate, false},
+		{domain.RoleViewer, domain.PermissionFleetMetricsRead, false},
+		{domain.RoleOperator, domain.PermissionFleetMetricsRead, true},
+		{domain.RoleOwner, domain.PermissionFleetMetricsRead, true},
 	}
 	for _, testCase := range cases {
 		if got := domain.RoleAllows(testCase.role, testCase.permission); got != testCase.allowed {
@@ -146,8 +149,8 @@ func TestUserValidation(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	user := domain.User{
-		ID: "11111111-1111-4111-8111-111111111111", Username: "owner", Role: domain.RoleOwner,
-		Status: domain.UserStatusActive, Scopes: []domain.ResourceScope{domain.InstanceScope()},
+		ID:        "11111111-1111-4111-8111-111111111111", Username: "owner", Role: domain.RoleOwner,
+		Status:    domain.UserStatusActive, Scopes: []domain.ResourceScope{domain.InstanceScope()},
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := user.Validate(); err != nil {
