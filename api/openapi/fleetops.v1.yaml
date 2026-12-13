@@ -69,6 +69,8 @@ tags:
     description: Optional external identity provider configuration.
   - name: mcp
     description: MCP 2026-07-28 request metadata and application subscription leases.
+  - name: logs
+    description: Bounded, redacted log excerpts and restricted live log streams.
 x-fleetops-versioning:
   current: v1
   path_version: /api/v1
@@ -3217,6 +3219,573 @@ paths:
               schema:
                 $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
 
+  /api/v1/nodes/{nodeId}/logs/query:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    post:
+      operationId: queryNodeLogs
+      tags: [logs]
+      summary: Read a bounded, redacted log excerpt from one node
+      description: Reads Docker container logs, a journal unit or a pre-registered file through the node's Agent. The service enforces the line, byte, time-window and concurrency ceilings, redacts credential shapes and records an audit event. Content is never stored in SQLite.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogQueryRequest'
+      responses:
+        '200':
+          description: The bounded, redacted excerpt. A truncated excerpt remains a successful response.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogQueryResult'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/nodes/{nodeId}/logs/stream:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+      - name: source
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/LogSourceKind'
+      - name: target
+        in: query
+        schema:
+          type: string
+          maxLength: 256
+      - name: source_id
+        in: query
+        schema:
+          type: string
+          maxLength: 64
+      - name: lines
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+      - name: since
+        in: query
+        schema:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+      - name: until
+        in: query
+        schema:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+    get:
+      operationId: streamNodeLogs
+      tags: [logs]
+      summary: Open a restricted live log stream
+      description: Upgrades to WebSocket. The first frame is a keepalive, line frames carry redacted entries, and an end frame closes a completed stream. The stream ends at the lease deadline, when the client disconnects or when the node's Agent stops sending. A browser session cookie authenticates the upgrade.
+      responses:
+        '101':
+          description: The WebSocket upgrade accepted. Frames use the LogStreamFrame schema.
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+
+  /api/v1/nodes/{nodeId}/log-sources:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    get:
+      operationId: listNodeLogSources
+      tags: [logs]
+      summary: List one node's registered log sources
+      description: Returns the file sources an operator registered. Docker and journal sources are addressed by their observed target and are not registered here.
+      responses:
+        '200':
+          description: Registered sources, ordered by display name and id.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogSourceList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: createNodeLogSource
+      tags: [logs]
+      summary: Register a log file for bounded reading
+      description: Registers a path relative to the Agent's configured log root. Absolute paths, traversal segments, symlinks and unregistered files are refused. Registration requires nodes.write; reading requires logs.read.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogSourceCreateRequest'
+      responses:
+        '200':
+          description: The registered source. A replay returns the existing source.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: './components/common.yaml#/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogSource'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/log-sources/{sourceId}:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+      - name: sourceId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+    delete:
+      operationId: deleteNodeLogSource
+      tags: [logs]
+      summary: Remove a registered log file
+      description: Deletes the registration. An in-flight query that already leased the source is allowed to finish; the path is no longer readable for new queries.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: The registration was removed.
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agent/log-requests/claim:
+    post:
+      operationId: claimAgentLogRequest
+      tags: [agents]
+      summary: Claim one on-demand log request
+      description: Long-poll-free claim. The signed Agent identity is authoritative; an Agent may claim only a request addressed to it and its node. An empty answer is 204, never an error.
+      security:
+        - agentSignature: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '200':
+          description: One leased log request.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentLogRequest'
+        '204':
+          description: No request is pending.
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/agent/log-requests/{requestId}/chunks:
+    parameters:
+      - name: requestId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+    post:
+      operationId: submitAgentLogChunk
+      tags: [agents]
+      summary: Deliver one bounded log chunk for a leased request
+      description: The sequence is idempotent. A chunk that arrives after the lease expired, the client disconnected or the deadline passed is refused with 410 and the Agent must stop reading. An empty chunk renews the lease and keeps a quiet live stream open.
+      security:
+        - agentSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentLogChunkRequest'
+      responses:
+        '200':
+          description: The chunk was accepted, or the request was already canceled.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentLogChunkAck'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '413':
+          $ref: './components/common.yaml#/responses/PayloadTooLarge'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+
+  /api/v1/agents/{agentId}/credentials:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+    get:
+      operationId: listAgentCredentials
+      tags: [agents]
+      summary: List an Agent's MCP credentials
+      description: |
+        Returns credential metadata only. No response contains a static token, client secret or
+        access token. The current secret fingerprint is a non-reversible digest prefix.
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Credential metadata.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredentialList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: createAgentCredential
+      tags: [agents]
+      summary: Issue a static token or OAuth client
+      description: |
+        The plaintext secret is returned exactly once. The server stores only its SHA-256 digest.
+        A static token is usable as a bearer value immediately; an OAuth client must exchange its
+        client id and secret at `POST /api/v1/oauth/token` for a 30-minute opaque access token.
+        Exactly one expiry form may be supplied; the default is 90 days.
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/AgentCredentialCreate'
+      responses:
+        '201':
+          description: Credential issued and its plaintext secret shown once.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredentialIssued'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}/credentials/{credentialId}/rotate:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+      - name: credentialId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: rotateAgentCredentialSecret
+      tags: [agents]
+      summary: Rotate a credential secret
+      description: |
+        A static token's previous value stops working immediately. An OAuth client secret keeps a
+        short dual-secret overlap so a running client can refresh without a gap; the response
+        reports its end in `previous_secret_expires_at`. The new plaintext is shown once.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      responses:
+        '200':
+          description: New secret shown once.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredentialIssued'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/agents/{agentId}/credentials/{credentialId}/revoke:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/AgentIdentityId'
+      - name: credentialId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: revokeAgentCredential
+      tags: [agents]
+      summary: Revoke a credential immediately
+      description: |
+        Revocation is terminal and effective on the next request. Every static token, client
+        secret and issued access token attached to the credential stops authenticating at once.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/AgentCredentialRevoke'
+      responses:
+        '200':
+          description: Revoked credential metadata.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredential'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/oauth/token:
+    post:
+      operationId: issueOAuthAccessToken
+      tags: [agents]
+      summary: Exchange OAuth client credentials for an opaque access token
+      description: |
+        OAuth 2.0 Client Credentials grant. The access token is opaque, valid for 30 minutes and
+        resolved online on every request. Natural expiry blocks new requests but does not cancel
+        an already accepted Task. The client secret may be sent in the form body or an HTTP Basic
+        header; it is never accepted in the URL.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/OAuthClientCredentialsRequest'
+          application/json:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/OAuthClientCredentialsRequest'
+      responses:
+        '200':
+          description: Short-lived opaque access token.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            Pragma:
+              description: Always `no-cache`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/OAuthAccessToken'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/oauth/rotate:
+    post:
+      operationId: rotateOAuthClientSecret
+      tags: [agents]
+      summary: Rotate an OAuth client secret using the current secret
+      description: |
+        The current client secret proves possession, so an automation client may rotate itself
+        without a human session. The previous secret remains valid only inside the bounded
+        overlap window reported in `previous_secret_expires_at`; after that instant it is
+        rejected. The new secret is shown once and stored only as a hash.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/OAuthClientCredentialsRequest'
+          application/json:
+            schema:
+              $ref: './components/credentials.yaml#/schemas/OAuthClientCredentialsRequest'
+      responses:
+        '200':
+          description: New client secret shown once.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+            Pragma:
+              description: Always `no-cache`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: './components/credentials.yaml#/schemas/AgentCredentialIssued'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '429':
+          $ref: './components/common.yaml#/responses/TooManyRequests'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+
 components:
   securitySchemes:
     sessionCookie:
@@ -3616,3 +4185,239 @@ components:
             $ref: './components/mcp.yaml#/schemas/SubscriptionLease'
         page_info:
           $ref: './components/common.yaml#/schemas/PageInfo'
+
+    LogSourceKind:
+      type: string
+      description: The three log sources a node may read. Docker and journal targets are observed identifiers; file targets are pre-registered paths.
+      enum: [docker, journal, file]
+      x-fleetops-extensible: true
+
+    LogStreamName:
+      type: string
+      description: The output stream a line came from. It is a stable machine value, never a localized label.
+      enum: [stdout, stderr, journal, file]
+      x-fleetops-extensible: true
+
+    LogLine:
+      type: object
+      description: One redacted log line. A line that exceeded the per-line bound is marked truncated and carries only the retained prefix.
+      required: [stream, message]
+      additionalProperties: false
+      properties:
+        timestamp:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+        stream:
+          $ref: '#/components/schemas/LogStreamName'
+        message:
+          type: string
+          maxLength: 8192
+        truncated:
+          type: boolean
+          default: false
+
+    LogQueryRequest:
+      type: object
+      description: A bounded log query. The service enforces a line, byte and time-window ceiling regardless of the requested values.
+      required: [source, lines]
+      additionalProperties: false
+      properties:
+        source:
+          $ref: '#/components/schemas/LogSourceKind'
+        target:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Container id or name for docker, unit name for journal, or the registered file target when source_id is supplied.
+        source_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Registered file source identifier. Required when source is file and rejected for every other source.
+        lines:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        since:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+        until:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+        follow:
+          type: boolean
+          default: false
+          description: Live delivery. Only the stream endpoint accepts true.
+        max_bytes:
+          type: integer
+          minimum: 1024
+          maximum: 262144
+
+    LogQueryResult:
+      type: object
+      description: The bounded, redacted result of one log query. Truncation is a normal success, not an error.
+      required: [node_id, source, lines, truncated, bytes, started_at, ended_at]
+      additionalProperties: false
+      properties:
+        node_id:
+          $ref: './components/common.yaml#/schemas/NodeId'
+        source:
+          $ref: '#/components/schemas/LogSourceKind'
+        target:
+          type: string
+          maxLength: 256
+        lines:
+          type: array
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/LogLine'
+        truncated:
+          type: boolean
+        bytes:
+          type: integer
+          minimum: 0
+        started_at:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+        ended_at:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+
+    LogSource:
+      type: object
+      description: One registered file source. The target is relative to the Agent's configured log root and is never an absolute path.
+      required: [id, node_id, kind, target, display_name, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        node_id:
+          $ref: './components/common.yaml#/schemas/NodeId'
+        kind:
+          $ref: '#/components/schemas/LogSourceKind'
+        target:
+          type: string
+          maxLength: 512
+        display_name:
+          type: string
+          maxLength: 128
+        created_by:
+          $ref: './components/common.yaml#/schemas/UserId'
+        created_at:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+
+    LogSourceCreateRequest:
+      type: object
+      description: A new registered file source. Only the file kind is registrable; Docker and journal targets come from observed inventory.
+      required: [kind, target]
+      additionalProperties: false
+      properties:
+        kind:
+          $ref: '#/components/schemas/LogSourceKind'
+        target:
+          type: string
+          minLength: 1
+          maxLength: 512
+        display_name:
+          type: string
+          maxLength: 128
+
+    LogSourceList:
+      type: object
+      description: The registered file sources of one node.
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/LogSource'
+
+    AgentLogRequest:
+      type: object
+      description: One leased read request delivered to the owning Agent. The Agent clamps the line and byte bounds to its accepted local limits.
+      required: [request_id, node_id, source, target, lines, since, until, follow, max_bytes, deadline]
+      additionalProperties: false
+      properties:
+        request_id:
+          type: string
+          maxLength: 64
+        node_id:
+          $ref: './components/common.yaml#/schemas/NodeId'
+        source:
+          $ref: '#/components/schemas/LogSourceKind'
+        target:
+          type: string
+          maxLength: 512
+        lines:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        since:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+        until:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+        follow:
+          type: boolean
+        max_bytes:
+          type: integer
+          minimum: 1024
+          maximum: 262144
+        deadline:
+          $ref: './components/common.yaml#/schemas/Timestamp'
+
+    AgentLogChunkRequest:
+      type: object
+      description: One idempotent chunk from an Agent. An empty chunk renews the lease and keeps a quiet stream open.
+      required: [sequence, done]
+      additionalProperties: false
+      properties:
+        sequence:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        lines:
+          type: array
+          maxItems: 128
+          items:
+            $ref: '#/components/schemas/LogLine'
+        done:
+          type: boolean
+        truncated:
+          type: boolean
+        reason:
+          type: string
+          maxLength: 64
+        failure:
+          type: string
+          maxLength: 64
+          description: A stable failure code. Empty means the read ended normally.
+
+    AgentLogChunkAck:
+      type: object
+      description: The control-plane answer to one chunk. canceled ends the Agent's read immediately.
+      required: [accepted, canceled]
+      additionalProperties: false
+      properties:
+        accepted:
+          type: boolean
+        canceled:
+          type: boolean
+        retry_after_seconds:
+          type: integer
+          minimum: 0
+          maximum: 300
+
+    LogStreamFrame:
+      type: object
+      description: One WebSocket frame. Line frames carry redacted content; keepalive frames prove the stream is alive without content; end closes a completed stream; error closes after a stable reason code.
+      required: [type]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum: [line, keepalive, end, error]
+        line:
+          $ref: '#/components/schemas/LogLine'
+        reason:
+          type: string
+          maxLength: 128
+        truncated:
+          type: boolean

@@ -95,6 +95,9 @@ type Repositories interface {
 	// about a discovered Compose project separately from the observed resources, so a newer
 	// observation can never overwrite an operator's choice.
 	Discovery() DiscoveryRepository
+	// Logs is the additive surface owned by Issue #19. It stores only the registered file
+	// sources; log content is never persisted.
+	Logs() LogRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
 	// Auth is the additive authentication surface owned by Issue #8. It is separate from
@@ -105,6 +108,9 @@ type Repositories interface {
 	// account role bindings and the explicit Agent permission/scope snapshots without changing
 	// the Issue #8 role and scope tables.
 	RBAC() RBACRepository
+	// Credentials stores MCP Agent credentials, static tokens and OAuth client records. It
+	// never stores a plaintext value: every secret row is a SHA-256 digest.
+	Credentials() CredentialRepository
 	// Audit is the append-only audit chain and its signed checkpoints. Every module
 	// records through this repository or the AuditService; there is no second writer.
 	Audit() AuditRepository

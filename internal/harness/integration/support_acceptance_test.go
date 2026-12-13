@@ -528,7 +528,7 @@ func (r *acceptanceReport) write(path string) error {
 	builder.WriteString("| Real VPS or physical ARM hardware | none | explicitly non-blocking; QEMU, loopback and synthetic fixtures are the required evidence |\n")
 	builder.WriteString("| WebAuthn/passkeys | #8 follow-up | TOTP is the shipped second factor |\n")
 	builder.WriteString("| MCP Tasks and MRTR methods | #36 | the read-only #34 surface does not serve `tasks/*`; this slice does not claim it |\n")
-	builder.WriteString("| MCP rate limits and static bearer tokens | #35/#37 | the transport explicitly refuses static bearer tokens today; quotas are not implemented |\n")
+	builder.WriteString("| MCP rate limits and static bearer tokens | #37 | this slice does not issue or present a credential; the dedicated `credentials` job proves the static/OAuth lifecycle and quotas |\n")
 	builder.WriteString("| Metrics read API | #3/#32 | the frozen contract has no node-metrics read route; ingestion is proven in SQLite instead |\n\n")
 	builder.WriteString("**Issue #16 can be closed now.** #30, #31, #33 and #34 are merged and this run proves the first full chain uses all four. The remaining rows are separate Issues and do not block #16.\n\n")
 
@@ -555,7 +555,7 @@ func (r *acceptanceReport) write(path string) error {
 
 	builder.WriteString("## Not covered by this issue\n\n")
 	builder.WriteString("- A headless browser driving the rendered Web wizard or console DOM. The case drives the exact JSON endpoints the Web client calls, and the Web unit/e2e tests cover the DOM path.\n")
-	builder.WriteString("- MCP Tasks/MRTR (#36), MCP rate limits and static bearer tokens (#35/#37). The read-only 2026-07-28 methods this case exercises are served; the absent methods are not simulated.\n")
+	builder.WriteString("- MCP Tasks/MRTR (#36) and credential presentation (#37). The read-only 2026-07-28 methods this case exercises are served; the absent methods are not simulated. Credential lifecycle and quotas are covered by the `credentials` job.\n")
 	builder.WriteString("- Metrics read API. The frozen contract has no node-metrics read endpoint yet (#3/#32); the case proves ingestion in SQLite instead of inventing one.\n")
 	builder.WriteString("- WebAuthn/passkeys, Agent extension points owned by #36, adaptive sampling (#32), Task Engine (#20), approval/plan execution (#25/#42/#43) and evidence export (#44–#49).\n")
 	builder.WriteString("- A real VPS, production credential or physical ARM hardware. None is required by design.\n")

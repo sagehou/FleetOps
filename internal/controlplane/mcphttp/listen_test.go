@@ -560,3 +560,75 @@ func bufferingProxy(upstream *httptest.Server, observed *atomic.Value) http.Hand
 		_, _ = io.Copy(w, response.Body)
 	})
 }
+
+// TestConcurrentListenStreamsRespectTheLimit proves the stream ceiling is atomic under a burst:
+// exactly MaxStreams requests receive 200 and the rest receive the stable 429 rejection.
+func TestConcurrentListenStreamsRespectTheLimit(t *testing.T) {
+	t.Parallel()
+
+	const maxStreams = 4
+	const attempts = 16
+	handler := streamHandler(t, nil, ListenConfig{
+		KeepAlive:   time.Hour,
+		IdleTimeout: time.Minute,
+		MaxLifetime: time.Hour,
+		MaxStreams:  maxStreams,
+	}, Config{})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	statuses := make(chan int, attempts)
+	release := make(chan struct{})
+	var wait sync.WaitGroup
+	for i := 0; i < attempts; i++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			request, err := http.NewRequest(http.MethodPost, server.URL+"/mcp", strings.NewReader(listenRequestBody))
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			request.Header.Set("Content-Type", "application/json")
+			for name, value := range listenHeaders() {
+				request.Header.Set(name, value)
+			}
+			request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "session-token"})
+			response, err := server.Client().Do(request)
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			statuses <- response.StatusCode
+			if response.StatusCode == http.StatusOK {
+				<-release
+			}
+			_ = response.Body.Close()
+		}()
+	}
+	success := 0
+	limited := 0
+	for i := 0; i < attempts; i++ {
+		select {
+		case status := <-statuses:
+			switch status {
+			case http.StatusOK:
+				success++
+			case http.StatusTooManyRequests:
+				limited++
+			default:
+				t.Fatalf("unexpected stream status %d", status)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for stream attempts")
+		}
+	}
+	close(release)
+	wait.Wait()
+	if success != maxStreams {
+		t.Fatalf("successful streams = %d, want %d", success, maxStreams)
+	}
+	if limited != attempts-maxStreams {
+		t.Fatalf("limited streams = %d, want %d", limited, attempts-maxStreams)
+	}
+}

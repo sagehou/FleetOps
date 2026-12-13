@@ -487,6 +487,9 @@ type Host struct {
 	Packages PackageManager
 	Files    Filesystem
 	Metrics  MetricsSource
+	// LogSource reads bounded log excerpts. It is a composite the process entrypoint builds
+	// from the Docker, journal and file adapters; a missing source makes the log loop idle.
+	LogSource LogSource
 }
 
 // Available reports which capabilities are present.
@@ -498,6 +501,7 @@ func (h Host) Available() map[string]bool {
 		CapabilityPackages: h.Packages != nil,
 		CapabilityFiles:    h.Files != nil,
 		CapabilityMetrics:  h.Metrics != nil,
+		CapabilityLogs:     h.LogSource != nil,
 	}
 }
 
@@ -515,4 +519,6 @@ const (
 	CapabilityFiles = "files"
 	// CapabilityMetrics is host resource-metric sampling.
 	CapabilityMetrics = "metrics"
+	// CapabilityLogs is bounded on-demand log reading.
+	CapabilityLogs = "logs"
 )

@@ -37,6 +37,26 @@
       "extensible": false
     },
     {
+      "schema": "AgentCredentialKind",
+      "go_type": "AgentCredentialKind",
+      "ts_type": "AgentCredentialKind",
+      "values": [
+        "static_token",
+        "oauth_client"
+      ],
+      "extensible": false
+    },
+    {
+      "schema": "AgentCredentialStatus",
+      "go_type": "AgentCredentialStatus",
+      "ts_type": "AgentCredentialStatus",
+      "values": [
+        "active",
+        "revoked"
+      ],
+      "extensible": false
+    },
+    {
       "schema": "AgentIdentityStatus",
       "go_type": "AgentIdentityStatus",
       "ts_type": "AgentIdentityStatus",
@@ -158,6 +178,9 @@
         "setup_required",
         "setup_closed",
         "oidc_failed",
+        "invalid_client",
+        "invalid_grant",
+        "unsupported_grant_type",
         "plan_fingerprint_mismatch",
         "plan_not_executable",
         "task_not_cancellable",
@@ -254,6 +277,29 @@
         "stale"
       ],
       "extensible": false
+    },
+    {
+      "schema": "LogSourceKind",
+      "go_type": "LogSourceKind",
+      "ts_type": "LogSourceKind",
+      "values": [
+        "docker",
+        "journal",
+        "file"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "LogStreamName",
+      "go_type": "LogStreamName",
+      "ts_type": "LogStreamName",
+      "values": [
+        "stdout",
+        "stderr",
+        "journal",
+        "file"
+      ],
+      "extensible": true
     },
     {
       "schema": "ManifestEntryStatus",
@@ -2014,6 +2060,21 @@
       ]
     },
     {
+      "operation_id": "claimAgentLogRequest",
+      "method": "POST",
+      "path": "/api/v1/agent/log-requests/claim",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "422",
+        "429",
+        "503"
+      ]
+    },
+    {
       "operation_id": "claimAgentTask",
       "method": "POST",
       "path": "/api/v1/agent/tasks/claim",
@@ -2098,6 +2159,22 @@
       ]
     },
     {
+      "operation_id": "createAgentCredential",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/credentials",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "createCollectionPolicy",
       "method": "POST",
       "path": "/api/v1/collection-policies",
@@ -2160,6 +2237,22 @@
       ]
     },
     {
+      "operation_id": "createNodeLogSource",
+      "method": "POST",
+      "path": "/api/v1/nodes/{nodeId}/log-sources",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "createOidcProvider",
       "method": "POST",
       "path": "/api/v1/oidc-providers",
@@ -2212,6 +2305,21 @@
       "deprecated": false,
       "problem_statuses": [
         "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "deleteNodeLogSource",
+      "method": "DELETE",
+      "path": "/api/v1/nodes/{nodeId}/log-sources/{sourceId}",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
         "401",
         "403",
         "404",
@@ -2457,9 +2565,36 @@
       ]
     },
     {
+      "operation_id": "issueOAuthAccessToken",
+      "method": "POST",
+      "path": "/api/v1/oauth/token",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listAgentCapabilities",
       "method": "GET",
       "path": "/api/v1/agents/{agentId}/capabilities",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listAgentCredentials",
+      "method": "GET",
+      "path": "/api/v1/agents/{agentId}/credentials",
       "tag": "agents",
       "deprecated": false,
       "problem_statuses": [
@@ -2607,6 +2742,19 @@
       ]
     },
     {
+      "operation_id": "listNodeLogSources",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/log-sources",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listNodes",
       "method": "GET",
       "path": "/api/v1/nodes",
@@ -2681,6 +2829,23 @@
         "403",
         "422",
         "500"
+      ]
+    },
+    {
+      "operation_id": "queryNodeLogs",
+      "method": "POST",
+      "path": "/api/v1/nodes/{nodeId}/logs/query",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "429",
+        "503"
       ]
     },
     {
@@ -2791,6 +2956,21 @@
       ]
     },
     {
+      "operation_id": "revokeAgentCredential",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/credentials/{credentialId}/revoke",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "revokeAuthSession",
       "method": "DELETE",
       "path": "/api/v1/auth/sessions/{sessionId}",
@@ -2832,6 +3012,68 @@
         "409",
         "422",
         "500"
+      ]
+    },
+    {
+      "operation_id": "rotateAgentCredentialSecret",
+      "method": "POST",
+      "path": "/api/v1/agents/{agentId}/credentials/{credentialId}/rotate",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "rotateOAuthClientSecret",
+      "method": "POST",
+      "path": "/api/v1/oauth/rotate",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "422",
+        "429",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "streamNodeLogs",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/logs/stream",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "429"
+      ]
+    },
+    {
+      "operation_id": "submitAgentLogChunk",
+      "method": "POST",
+      "path": "/api/v1/agent/log-requests/{requestId}/chunks",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "429"
       ]
     },
     {
