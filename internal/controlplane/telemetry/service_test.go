@@ -629,7 +629,7 @@ func TestBaselineResetRequestIsScopedAndDelivered(t *testing.T) {
 
 	ctx := context.Background()
 	f := newFixture(t, nil)
-	nodeScope := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: string(f.nodeID)}
+	nodeScope := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: f.nodeID}
 	admin := app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: f.userID},
 		Role:      domain.RoleAdmin,
@@ -702,7 +702,7 @@ func TestRetentionCategoriesExpireIndependently(t *testing.T) {
 	if _, err := f.store.Telemetry().ApplyMetricBatch(ctx, rawBatch, old); err != nil {
 		t.Fatalf("apply raw batch: %v", err)
 	}
-	min, max, avg, last := 1.0, 1.0, 1.0, 1.0
+	minimum, maximum, average, last := 1.0, 1.0, 1.0, 1.0
 	aggregateBatch := domain.MetricBatch{
 		BatchID: "retention-agg", NodeID: f.nodeID, AgentID: f.agentID,
 		Tier:    contract.UploadTierNormal,
@@ -710,7 +710,7 @@ func TestRetentionCategoriesExpireIndependently(t *testing.T) {
 		Aggregates: []domain.MetricAggregate{{
 			SeriesKey: "system.cpu.usage_percent", Kind: contract.MetricKindGauge,
 			Unit: contract.MetricUnitPercent, WindowStart: older, WindowEnd: older,
-			SampleCount: 1, Min: &min, Max: &max, Avg: &avg, Last: &last,
+			SampleCount: 1, Min: &minimum, Max: &maximum, Avg: &average, Last: &last,
 		}},
 	}
 	if _, err := f.store.Telemetry().ApplyMetricBatch(ctx, aggregateBatch, older); err != nil {

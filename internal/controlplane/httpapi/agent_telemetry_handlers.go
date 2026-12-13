@@ -199,7 +199,7 @@ func (s *Server) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 // baselines. It uses the existing nodes.write permission and node scope; the Agent applies the
 // reset when the token reaches it on the configuration response.
 func (s *Server) handleResetBaselines(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	nodeID := domain.NodeID(r.PathValue("nodeId"))
+	nodeID := r.PathValue("nodeId")
 	if _, err := s.cfg.Telemetry.RequestBaselineReset(r.Context(),
 		actx.Actor(domain.TransportREST), nodeID); err != nil {
 		problem(w, r, serviceError(err))

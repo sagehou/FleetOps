@@ -955,7 +955,7 @@ func (t *telemetryRepo) NodeGroupID(ctx context.Context, nodeID domain.NodeID) (
 	if !group.Valid {
 		return "", nil
 	}
-	return domain.NodeGroupID(group.String), nil
+	return group.String, nil
 }
 
 // DeleteMetricSamplesBefore removes raw samples older than cutoff.

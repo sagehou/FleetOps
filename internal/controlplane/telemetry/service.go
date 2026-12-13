@@ -415,7 +415,7 @@ func (s *Service) RequestBaselineReset(ctx context.Context, actor app.Actor, nod
 // asked for a reset, and the Agent compares the token it last applied rather than assuming
 // every response is new.
 func (s *Service) BaselineResetToken(ctx context.Context, actor app.Actor) (string, error) {
-	agentID := domain.AgentIdentityID(actor.Principal.ID)
+	agentID := actor.Principal.ID
 	binding, err := s.authorizeAgent(ctx, actor, agentID)
 	if err != nil {
 		return "", err
