@@ -470,3 +470,39 @@ func TestRunOnStartRunsImmediately(t *testing.T) {
 		}
 	})
 }
+
+// TestAdaptiveCadenceOverrideTakesEffect proves a Spec.Cadence function is re-read before
+// every wait, which is how the telemetry tier changes sampling and upload frequency without
+// restarting a loop.
+func TestAdaptiveCadenceOverrideTakesEffect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := newStubConfig()
+		counter := &counter{}
+		var mu sync.Mutex
+		cadence := 60 * time.Second
+		runner := newRunner(t, cfg, []scheduler.Spec{{
+			Name:       "adaptive",
+			Job:        counter.job(),
+			RunOnStart: true,
+			Cadence: func(config.Revision) time.Duration {
+				mu.Lock()
+				defer mu.Unlock()
+				return cadence
+			},
+		}})
+		start(t, runner)
+
+		synctest.Sleep(time.Second)
+		if got := counter.count(); got != 1 {
+			t.Fatalf("runs after start = %d, want 1", got)
+		}
+		mu.Lock()
+		cadence = 5 * time.Second
+		mu.Unlock()
+		runner.NotifyConfigChanged()
+		synctest.Sleep(5 * time.Second)
+		if got := counter.count(); got != 2 {
+			t.Fatalf("runs after the 5s cadence = %d, want 2", got)
+		}
+	})
+}

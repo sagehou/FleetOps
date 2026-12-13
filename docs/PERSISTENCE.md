@@ -112,6 +112,7 @@ internal/persistence/sqlitestore/migrations/
   credentials/   0017_mcp_credentials.sql
   resourcegraph/ 0018_resource_graph.sql
   drift/         0019_config_drift.sql
+  adaptive/      0020_metric_aggregates.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -144,8 +145,8 @@ internal/persistence/sqlitestore/migrations/
 | 0017 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped |
 | 0018 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
 | 0019 | #22 configuration-drift projection | shipped |
-| 0020+ | next feature Issue | append in a new directory |
-
+| 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
+| 0021+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

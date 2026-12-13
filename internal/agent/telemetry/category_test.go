@@ -52,7 +52,12 @@ func TestMetricSamplesHonourEnabledCategories(t *testing.T) {
 		t.Fatalf("upload without a policy: %v", err)
 	}
 	batches = f.up.metricCalls()
-	if len(batches) != 1 || len(batches[0].Samples) != 13 {
-		t.Errorf("ungated samples = %d, want the full 13", len(batches[0].Samples))
+	samples := 0
+	for _, batch := range batches {
+		samples += len(batch.Samples)
+	}
+	if len(batches) != 2 || samples != 13 {
+		t.Errorf("ungated samples = %d across %d batches, want the full 13 in 2 batches",
+			samples, len(batches))
 	}
 }
