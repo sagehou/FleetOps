@@ -62,7 +62,7 @@ func TestListNodesFiltersByScopeBeforePagination(t *testing.T) {
 
 func createGroup(t *testing.T, store *sqlitestore.Store, id, name string, parent *domain.NodeGroupID) domain.NodeGroupID {
 	t.Helper()
-	group, err := domain.NewNodeGroup(domain.NodeGroupID(id), name, time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC))
+	group, err := domain.NewNodeGroup(id, name, time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("build node group: %v", err)
 	}
@@ -73,9 +73,9 @@ func createGroup(t *testing.T, store *sqlitestore.Store, id, name string, parent
 	return group.ID
 }
 
-func createNode(t *testing.T, store *sqlitestore.Store, id, name string, group *domain.NodeGroupID) domain.NodeID {
+func createNode(t *testing.T, store *sqlitestore.Store, id, name string, group *domain.NodeGroupID) {
 	t.Helper()
-	node, err := domain.NewNode(domain.NodeID(id), name, time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC))
+	node, err := domain.NewNode(id, name, time.Date(2026, 7, 8, 9, 10, 11, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("build node: %v", err)
 	}
@@ -83,5 +83,4 @@ func createNode(t *testing.T, store *sqlitestore.Store, id, name string, group *
 	if err := store.Nodes().CreateNode(context.Background(), *node); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	return node.ID
 }

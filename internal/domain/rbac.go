@@ -421,11 +421,11 @@ func NodeScopeProjects(scopes []ResourceScope) NodeScopeGrant {
 		switch scope.Type {
 		case contract.ScopeTypeNode:
 			if scope.ID != "" {
-				nodes[NodeID(scope.ID)] = struct{}{}
+				nodes[scope.ID] = struct{}{}
 			}
 		case contract.ScopeTypeNodeGroup:
 			if scope.ID != "" {
-				groups[NodeGroupID(scope.ID)] = struct{}{}
+				groups[scope.ID] = struct{}{}
 			}
 		default:
 			// Instance is handled above. A resource or unknown scope does not identify a node.

@@ -18,8 +18,8 @@
 //	migrations/policy/    0006_collection_policy_sync.sql        (Issue #11)
 //	migrations/auth/      0007_auth.sql                          (Issue #8)
 //	migrations/bootstrap/ 0008_bootstrap_enrollment.sql           (Issue #9)
-//	migrations/rbac/      0010_rbac.sql                           (Issue #31)
 //	migrations/identity/  0009_identity_key_lifecycle.sql         (Issue #30)
+//	migrations/rbac/      0010_rbac.sql                           (Issue #31)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -50,8 +50,8 @@ var migrationRoots = []string{
 	"migrations/policy",
 	"migrations/auth",
 	"migrations/bootstrap",
-	"migrations/rbac",
 	"migrations/identity",
+	"migrations/rbac",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

@@ -212,7 +212,7 @@ func (s *Service) scopesWithin(ctx context.Context, ceiling, scopes []domain.Res
 		case contract.ScopeTypeInstance:
 			return false, nil
 		case contract.ScopeTypeNode:
-			node, err := s.store.Nodes().GetNode(ctx, domain.NodeID(scope.ID))
+			node, err := s.store.Nodes().GetNode(ctx, scope.ID)
 			if err != nil {
 				if errors.Is(err, persistence.ErrNotFound) {
 					return false, nil
@@ -262,7 +262,7 @@ func (s *Service) expandOwnerScopes(ctx context.Context, scopes []domain.Resourc
 			add(scope)
 			continue
 		}
-		descendants, err := s.store.NodeGroups().ListDescendantGroupIDs(ctx, domain.NodeGroupID(scope.ID))
+		descendants, err := s.store.NodeGroups().ListDescendantGroupIDs(ctx, scope.ID)
 		if err != nil {
 			if errors.Is(err, persistence.ErrNotFound) {
 				continue
@@ -270,7 +270,7 @@ func (s *Service) expandOwnerScopes(ctx context.Context, scopes []domain.Resourc
 			return nil, fmt.Errorf("expand owning user group scope: %w", err)
 		}
 		for _, groupID := range descendants {
-			add(domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: string(groupID)})
+			add(domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: groupID})
 		}
 	}
 	return expanded, nil

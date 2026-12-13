@@ -313,7 +313,7 @@ func resolveEffectiveScopes(ctx context.Context, repos persistence.Repositories,
 			add(scope)
 			continue
 		}
-		descendants, err := repos.NodeGroups().ListDescendantGroupIDs(ctx, domain.NodeGroupID(scope.ID))
+		descendants, err := repos.NodeGroups().ListDescendantGroupIDs(ctx, scope.ID)
 		if err != nil {
 			if errors.Is(err, persistence.ErrNotFound) {
 				continue
@@ -321,7 +321,7 @@ func resolveEffectiveScopes(ctx context.Context, repos persistence.Repositories,
 			return nil, err
 		}
 		for _, groupID := range descendants {
-			add(domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: string(groupID)})
+			add(domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: groupID})
 		}
 	}
 	sort.Slice(resolved, func(i, j int) bool {

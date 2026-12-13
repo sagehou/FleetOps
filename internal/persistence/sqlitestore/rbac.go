@@ -81,7 +81,7 @@ func (r *rbacRepo) CreateCustomRole(ctx context.Context, role domain.CustomRole)
 			`INSERT INTO rbac_custom_roles
 			 (id, name, description, created_by, created_at, updated_at, archived_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			role.ID, role.Name, role.Description, nullableString(string(role.CreatedBy)),
+			role.ID, role.Name, role.Description, nullableString(role.CreatedBy),
 			formatTime(role.CreatedAt), formatTime(role.UpdatedAt), formatTimePtr(role.ArchivedAt))
 		if err != nil {
 			return err
@@ -230,7 +230,7 @@ func (r *rbacRepo) SetUserCustomRoles(
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO rbac_user_role_bindings (user_id, role_id, granted_at, granted_by)
 				 VALUES (?, ?, ?, ?)`,
-				userID, roleID, formatTime(at), nullableString(string(grantedBy))); err != nil {
+				userID, roleID, formatTime(at), nullableString(grantedBy)); err != nil {
 				return err
 			}
 		}
@@ -293,7 +293,7 @@ func (r *rbacRepo) SetAgentPermissionGrants(
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO rbac_agent_permission_grants (agent_id, permission, granted_at, granted_by)
 				 VALUES (?, ?, ?, ?)`,
-				agentID, string(permission), formatTime(at), nullableString(string(grantedBy))); err != nil {
+				agentID, string(permission), formatTime(at), nullableString(grantedBy)); err != nil {
 				return err
 			}
 		}
@@ -303,7 +303,7 @@ func (r *rbacRepo) SetAgentPermissionGrants(
 			 ON CONFLICT (agent_id) DO UPDATE SET
 			   snapshotted_at = excluded.snapshotted_at,
 			   granted_by = excluded.granted_by`,
-			agentID, formatTime(at), nullableString(string(grantedBy)))
+			agentID, formatTime(at), nullableString(grantedBy))
 		return err
 	})
 }
@@ -378,7 +378,7 @@ func (r *rbacRepo) SetAgentScopeGrants(
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO rbac_agent_scope_grants
 				 (agent_id, scope_type, scope_id, granted_at, granted_by) VALUES (?, ?, ?, ?, ?)`,
-				agentID, string(scope.Type), scope.ID, formatTime(at), nullableString(string(grantedBy))); err != nil {
+				agentID, string(scope.Type), scope.ID, formatTime(at), nullableString(grantedBy)); err != nil {
 				return err
 			}
 		}

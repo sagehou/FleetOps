@@ -29,7 +29,7 @@ func (s *Service) RecordDenial(ctx context.Context, actor app.Actor, target []do
 		OwningUserID:  actor.OwningUserID,
 	}
 	if actor.Principal.Kind == contract.PrincipalKindAgent {
-		agentID := domain.AgentIdentityID(actor.Principal.ID)
+		agentID := actor.Principal.ID
 		auditActor.AgentID = &agentID
 	}
 	event := domain.AuditEvent{

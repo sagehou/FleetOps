@@ -7,7 +7,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain"
 )
 
-// RBAC persistence (Issue #31).
+// RBACRepository persists custom roles, account bindings and Agent grant snapshots (Issue #31).
 //
 // The preset role and account resource scopes stay on the Issue #8 tables (`user_roles`,
 // `user_scopes`). This repository owns the additive parts: custom role definitions, the account

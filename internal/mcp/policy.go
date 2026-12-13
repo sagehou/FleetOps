@@ -80,13 +80,13 @@ func (a *PermissionAuthorizer) refuse(ctx context.Context, actor app.Actor, targ
 	if a.Denials != nil {
 		scopes := make([]domain.ResourceScope, 0, 3)
 		if target.NodeID != nil {
-			scopes = append(scopes, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: string(*target.NodeID)})
+			scopes = append(scopes, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: *target.NodeID})
 		}
 		if target.NodeGroupID != nil {
-			scopes = append(scopes, domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: string(*target.NodeGroupID)})
+			scopes = append(scopes, domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: *target.NodeGroupID})
 		}
 		if target.ResourceID != nil {
-			scopes = append(scopes, domain.ResourceScope{Type: contract.ScopeTypeResource, ID: string(*target.ResourceID)})
+			scopes = append(scopes, domain.ResourceScope{Type: contract.ScopeTypeResource, ID: *target.ResourceID})
 		}
 		if err := a.Denials.RecordDenial(ctx, actor, scopes, reason); err != nil {
 			return Decision{Allowed: false, Reason: reason}, err

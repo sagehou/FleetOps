@@ -411,7 +411,7 @@ func scopeCoversTarget(ctx context.Context, repos persistence.Repositories, acto
 		case contract.ScopeTypeInstance:
 			return false, nil
 		case contract.ScopeTypeNode:
-			node, err := repos.Nodes().GetNode(ctx, domain.NodeID(want.ID))
+			node, err := repos.Nodes().GetNode(ctx, want.ID)
 			if err != nil {
 				if errors.Is(err, persistence.ErrNotFound) {
 					return false, nil
