@@ -184,7 +184,7 @@ func TestBaselineResetRouteDrivesAgentRelearn(t *testing.T) {
 		t.Fatalf("rebuild http server: %v", err)
 	}
 	resetResult := doRequest(t, server, http.MethodPost,
-		"/api/v1/nodes/"+string(nodeID)+"/telemetry/baselines/reset",
+		"/api/v1/nodes/"+nodeID+"/telemetry/baselines/reset",
 		nil, map[string]string{"fleetops_session": owner.sessionCookie}, testOrigin, owner.csrf)
 	if resetResult.status != http.StatusAccepted {
 		t.Fatalf("reset status = %d: %s", resetResult.status, resetResult.body)
