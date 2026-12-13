@@ -583,7 +583,7 @@ RESOURCEGRAPH_PACKAGES := ./internal/domain/... ./internal/agent/discovery/... .
 # The store package is included for the graph repository, but the whole persistence suite has
 # its own `persistence` job. The filter keeps this gate focused on the Issue #40 evidence and
 # avoids turning an unrelated migration-concurrency test into a second required run.
-RESOURCEGRAPH_TEST_RUN ?= TestRelationship|TestGraph|TestConflict|TestContainerRebuild|TestCompleteSnapshots|TestLateSnapshot|TestTombstone|TestAdmin|TestFullGraph|TestResolveConflict|TestHigherPriority|TestSamePriority|TestDeriveReports|TestInventoryApplies|TestInventoryReports|TestRediscovered|TestRemovedRelationship|TestFunctionalTarget
+RESOURCEGRAPH_TEST_RUN ?= TestRelationship|TestGraph|TestConflict|TestContainerRebuild|TestCompleteSnapshots|TestLateSnapshot|TestTombstone|TestAdmin|TestFullGraph|TestResolveConflict|TestHigherPriority|TestSamePriority|TestDeriveReports|TestInventoryApplies|TestInventoryReports|TestRediscovered|TestRemovedRelationship|TestFunctionalTarget|TestCollector|TestOffline|TestUnavailableCollector
 
 .PHONY: resourcegraph-test
 resourcegraph-test: ## Run Resource Graph precedence, conflict, lifecycle and tombstone tests

@@ -595,22 +595,32 @@ ON CONFLICT (node_id, collector) DO UPDATE SET
 			}
 		}
 
-		// A complete snapshot is the only evidence that an auto-discovered edge or resource is
-		// gone. An incomplete report (a collector failed) or a late report must not age or remove
-		// anything: that would turn an unreadable host, or an Agent that is simply offline, into
-		// a deletion.
-		if applied && !report.Incomplete {
-			removedEdges, ageErr := ageMissingRelationshipsTx(ctx, tx, report.NodeID,
-				seenRelationships, receivedAt, policy)
-			if ageErr != nil {
-				return ageErr
-			}
-			result.RemovedRelationships = removedEdges
-			removedResources, tombstoneErr := tombstoneMissingResourcesTx(ctx, tx, report, receivedAt)
+		// Missing detection is per collector, not per snapshot. A resource is eligible only
+		// when the collector that owns its kind actually ran and reported `available`; an
+		// unconfigured, unavailable or failed collector contributes no status (or a non-available
+		// one) and therefore cannot delete or age its own resources. Resource tombstones use
+		// this evidence even when another collector failed, because the complete collector's
+		// list is still authoritative for its kinds.
+		//
+		// Relationship aging stays behind the snapshot-level `Incomplete` guard as well: the
+		// Agent truncates the relationship list as a whole, and a truncated list cannot be used
+		// to infer that an omitted edge is gone. A late snapshot is never evidence.
+		completeCollectors := domain.CompleteCollectors(report.Collectors)
+		if applied {
+			removedResources, tombstoneErr := tombstoneMissingResourcesTx(
+				ctx, tx, report, receivedAt, completeCollectors)
 			if tombstoneErr != nil {
 				return tombstoneErr
 			}
 			result.RemovedResources = removedResources
+			if !report.Incomplete {
+				removedEdges, ageErr := ageMissingRelationshipsTx(ctx, tx, report.NodeID,
+					seenRelationships, receivedAt, policy, completeCollectors)
+				if ageErr != nil {
+					return ageErr
+				}
+				result.RemovedRelationships = removedEdges
+			}
 		}
 
 		// Reported platform and clock state describe the snapshot's collection instant. A

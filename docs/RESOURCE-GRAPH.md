@@ -143,17 +143,49 @@ stale      --rediscovered--> active
 - A new Agent edge is `unverified`. An Agent cannot confirm one; `active` is reached by
   rediscovery from `stale`, and an administrator correction is recorded as `source = admin` with
   a confirmation instant.
-- A **complete** snapshot from the online Agent is the only evidence that an edge is missing.
-  The first miss moves an `active` edge to `unverified`; the configured repeated-miss threshold
-  moves it to `stale`; after the grace period it becomes `removed`.
-- An **incomplete** snapshot (a collector failed) never ages anything, and an offline Agent sends
-  no snapshot at all. Neither can be mistaken for a deletion.
+- A **complete** snapshot from the online Agent, with the owning collector reporting
+  `available`, is the only evidence that an edge is missing. The first miss moves an `active`
+  edge to `unverified`; the configured repeated-miss threshold moves it to `stale`; after the
+  grace period it becomes `removed`.
+- An **offline** Agent sends no snapshot: nothing is deleted or aged while it is offline. When
+  complete evidence resumes, missing edges follow the repeated-miss/grace sequence above; they
+  are not removed immediately.
+- An **incomplete** snapshot never ages relationships. Resource tombstones use the per-collector
+  rule below, so a collector that failed cannot delete another collector's resources.
 - An edge whose endpoint resource was tombstoned is not part of the active graph, even while its
   own row is still unverified/stale; `IncludeRemoved` or `GetRelationship` reaches the history.
 - `removed` is terminal for an auto-discovered edge. An explicit operation declaration or
   administrator correction may restore the value; history keeps the removal.
 - Administrator and operation-executor edges are never aged. Absence is not evidence against an
   explicit declaration or a human decision.
+
+## Collector completeness
+
+Missing detection is per collector, not per snapshot. A resource or edge is eligible only when
+the collector that owns it **ran** and reported `available`:
+
+| Resource kind | Owner |
+|---|---|
+| `container`, `compose_project`, `compose_service` | `docker` |
+| `systemd_unit` | `systemd` |
+| `node`, `node_group`, `package`, `volume`, `task`, `export` | no discovery collector; never auto-tombstoned here |
+
+A collector that was not configured, did not run, or reported any non-available state
+(`not_installed`, `permission_denied`, `restricted`, `unsupported_version`, `query_failed`)
+declares nothing about absence. Its resources keep their last value, and its edges are not aged.
+This is what makes the supported defaults safe: an Agent with no `-systemd-units` reports no
+systemd collector, and an Agent without a Docker adapter reports no Docker collector; neither can
+turn an empty list into a tombstone.
+
+An edge is owned when exactly one endpoint kind belongs to a collector, or when both endpoints
+belong to the same collector. A mixed or node-only edge has no single observer and is never aged
+by a collector's silence.
+
+The snapshot-level `incomplete` flag remains an additional guard for relationship aging, because
+the Agent truncates the whole relationship list at the contract cap and a truncated list cannot
+prove an omitted edge is gone. Resource tombstones use the per-collector evidence directly: a
+complete collector's list is authoritative for its own kinds even when another collector failed.
+A late snapshot is never evidence.
 
 Defaults: repeated-miss threshold `2`, grace period `24h`. Both are bounded by
 `domain.RelationshipPolicy`; the telemetry service validates the configured values at startup.

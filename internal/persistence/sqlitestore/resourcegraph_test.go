@@ -85,6 +85,11 @@ func graphInventory(batchID string, nodeID domain.NodeID, agentID domain.AgentId
 		Platform:      domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
 		Resources:     resources,
 		Relationships: relationships,
+		Collectors: []domain.CollectorStatus{{
+			Collector:  domain.CollectorDocker,
+			State:      string(contract.CollectorAvailabilityAvailable),
+			ObservedAt: observedAt,
+		}},
 	}
 }
 

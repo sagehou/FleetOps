@@ -217,32 +217,55 @@ func (m *Manager) systemdSamples(inventory collector.SystemdInventory) ([]genera
 // A non-available collection contributes nothing and marks the snapshot incomplete instead.
 // Contributing an empty list would publish "this node has no units", which is exactly the false
 // claim the four availability states exist to prevent.
-func (m *Manager) systemdResources(ctx context.Context, collectedAt domain.Timestamp) ([]domain.Resource, []domain.RelationshipObservation, bool) {
+func (m *Manager) systemdResources(ctx context.Context, collectedAt domain.Timestamp) ([]domain.Resource, []domain.RelationshipObservation, []generated.CollectorStatus, bool) {
 	if m.config.Systemd == nil {
-		return nil, nil, false
+		// An unconfigured collector did not run. It contributes no status, so the Control
+		// Plane must not read its absence as an empty host or age its resources.
+		return nil, nil, nil, false
 	}
 	inventory, err := m.config.Systemd.Collect(ctx)
 	if err != nil {
 		// A cancelled context is the caller's decision, not an incomplete host. Reporting it as
 		// incomplete would mark a shutdown as a partial snapshot.
 		if ctx.Err() != nil {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 		m.logger.Warn("systemd inventory collection failed", slog.String("error", err.Error()))
-		return nil, nil, true
+		return nil, nil, []generated.CollectorStatus{
+			collectorFailureForError(CollectorNameSystemd, err, collectedAt),
+		}, true
 	}
 	state := SystemdState{State: inventory.State, Detail: inventory.Detail, Units: len(inventory.Units)}
 	m.mu.Lock()
 	m.systemd = &state
 	m.mu.Unlock()
+	status := systemdCollectorStatus(inventory, collectedAt)
 	if !inventory.Available() {
 		// No units are contributed, and the snapshot is marked incomplete so a reader does not
 		// mistake an unanswerable collector for a bare host.
-		return nil, nil, true
+		return nil, nil, []generated.CollectorStatus{status}, true
 	}
 	return inventory.Resources(m.config.NodeID, collectedAt),
-		inventory.Relationships(m.config.NodeID, collectedAt), false
+		inventory.Relationships(m.config.NodeID, collectedAt),
+		[]generated.CollectorStatus{status}, false
 }
+
+// systemdCollectorStatus renders the systemd collector's availability for the snapshot.
+func systemdCollectorStatus(inventory collector.SystemdInventory,
+	collectedAt domain.Timestamp) generated.CollectorStatus {
+	observedAt := inventory.CollectedAt
+	if observedAt.IsZero() {
+		observedAt = collectedAt
+	}
+	return generated.CollectorStatus{
+		Collector:  CollectorNameSystemd,
+		State:      collectorAvailability(inventory.State),
+		ObservedAt: timestampPointer(observedAt.UTC()),
+	}
+}
+
+// CollectorNameSystemd is the stable collector name for systemd inventory.
+const CollectorNameSystemd = domain.CollectorSystemd
 
 // generatedRelationships converts domain relationship observations into the contract wire shape.
 //

@@ -100,6 +100,13 @@ the container list is unknown, and the inventory snapshot is sent with `incomple
 Control Plane never reads an unreadable host as an empty one. A failed discovery never fails the
 process: the node resource is still real and is still reported.
 
+Issue #40 keys missing detection on this same state: only a Docker collector reported
+`available` may tombstone a container/Compose resource or age its edges. An unavailable Docker
+collector keeps the previous graph values. A program with no Docker adapter at all reports no
+collector entry, which likewise claims nothing and never deletes Docker resources. If the
+capability probe succeeded but the container read failed, the collector is reported as
+`query_failed` rather than `available`, so a partial read cannot age the graph.
+
 ### Where the state is reported
 
 The state is carried in the snapshot's `collectors` array, one entry per attempted collector,

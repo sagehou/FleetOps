@@ -1260,33 +1260,42 @@ func splitConflictCursor(cursor string) (detectedAt, id string, ok bool) {
 }
 
 // ageMissingRelationshipsTx advances every auto-discovered edge of one node that a complete
-// snapshot did not contain.
+// observation from its owning collector did not contain.
 //
-// It is called inside the inventory transaction only for a complete, newest snapshot. An
-// incomplete report and an offline Agent (no report at all) never reach this function, which is
-// what keeps a collector failure from being recorded as a removal.
+// It is called inside the inventory transaction only for a newest snapshot that is not globally
+// incomplete, and it additionally requires the owning collector to have reported `available`.
+// An incomplete report, an unconfigured collector and an offline Agent (no report at all) never
+// age an edge, which is what keeps a missing observation from being recorded as a deletion.
 func ageMissingRelationshipsTx(ctx context.Context, tx dbTX, nodeID domain.NodeID,
 	seen map[domain.RelationshipKey]struct{}, now domain.Timestamp,
-	policy domain.RelationshipPolicy) (int, error) {
+	policy domain.RelationshipPolicy, complete map[string]struct{}) (int, error) {
 	query := `
 SELECT r.from_resource_id, r.to_resource_id, r.relationship_type, r.source, r.visibility,
        r.confidence, r.observed_at, r.last_seen_at, r.confirmed_at, r.confirmed_by,
-       r.revision, r.miss_count, r.updated_at
+       r.revision, r.miss_count, r.updated_at, f.kind, t.kind
   FROM resource_relationships r
   JOIN resources f ON f.id = r.from_resource_id
+  JOIN resources t ON t.id = r.to_resource_id
  WHERE f.node_id = ? AND r.source = 'agent_discovery' AND r.visibility <> 'removed'`
 	rows, err := tx.QueryContext(ctx, query, nodeID)
 	if err != nil {
 		return 0, fmt.Errorf("read node relationships for aging: %w", err)
 	}
-	var current []domain.Relationship
+	type agedRelationship struct {
+		relationship domain.Relationship
+		fromKind     domain.ResourceKind
+		toKind       domain.ResourceKind
+	}
+	var current []agedRelationship
 	for rows.Next() {
-		relationship, scanErr := scanRelationship(rows)
+		relationship, fromKind, toKind, scanErr := scanRelationshipWithKinds(rows)
 		if scanErr != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("scan node relationship for aging: %w", scanErr)
 		}
-		current = append(current, relationship)
+		current = append(current, agedRelationship{
+			relationship: relationship, fromKind: fromKind, toKind: toKind,
+		})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -1297,18 +1306,29 @@ SELECT r.from_resource_id, r.to_resource_id, r.relationship_type, r.source, r.vi
 	}
 
 	removed := 0
-	for _, relationship := range current {
-		if _, observed := seen[relationship.Key()]; observed {
+	for _, item := range current {
+		owner, owned := domain.CollectorForRelationshipKinds(item.fromKind, item.toKind)
+		if !owned {
+			// Node-only edges and mixed-collector edges have no single observer. Absence of a
+			// relationship is not evidence against either collector.
 			continue
 		}
-		next, changed, missErr := domain.ApplyRelationshipMiss(relationship, now, policy)
+		if _, collectorComplete := complete[owner]; !collectorComplete {
+			// The collector did not run, or did not declare a complete read. Its silence is
+			// not a deletion.
+			continue
+		}
+		if _, observed := seen[item.relationship.Key()]; observed {
+			continue
+		}
+		next, changed, missErr := domain.ApplyRelationshipMiss(item.relationship, now, policy)
 		if missErr != nil {
 			return 0, fmt.Errorf("age relationship: %w", missErr)
 		}
 		if !changed {
 			continue
 		}
-		if err := updateRelationshipTx(ctx, tx, relationship, next, now, "missing"); err != nil {
+		if err := updateRelationshipTx(ctx, tx, item.relationship, next, now, "missing"); err != nil {
 			return 0, err
 		}
 		if next.Visibility == domain.RelationshipVisibilityRemoved {
@@ -1318,30 +1338,109 @@ SELECT r.from_resource_id, r.to_resource_id, r.relationship_type, r.source, r.vi
 	return removed, nil
 }
 
-// tombstoneMissingResourcesTx retires auto-discovered resources a complete snapshot no longer
-// contains. The resources row and its stable ID are retained; reading the old ID returns the
-// tombstone and never redirects to a replacement identity.
+// scanRelationshipWithKinds reads one relationship projection plus the endpoint resource kinds.
+//
+// The endpoint kinds decide whether the edge belongs to Docker/Compose discovery, systemd or no
+// collector at all. They are read in the same query as the edge so aging cannot race a resource
+// kind change between two statements.
+func scanRelationshipWithKinds(row scanRow) (domain.Relationship, domain.ResourceKind,
+	domain.ResourceKind, error) {
+	var (
+		relationship domain.Relationship
+		kind         string
+		source       string
+		visibility   string
+		observedAt   string
+		lastSeenAt   string
+		confirmedAt  sql.NullString
+		updatedAt    string
+		fromKind     string
+		toKind       string
+	)
+	if err := row.Scan(
+		&relationship.FromResourceID, &relationship.ToResourceID, &kind, &source, &visibility,
+		&relationship.Confidence, &observedAt, &lastSeenAt, &confirmedAt,
+		&relationship.ConfirmedBy, &relationship.Revision, &relationship.MissCount, &updatedAt,
+		&fromKind, &toKind,
+	); err != nil {
+		return domain.Relationship{}, "", "", err
+	}
+	parsedType, err := contract.ParseRelationshipType(kind)
+	if err != nil {
+		return domain.Relationship{}, "", "", fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	parsedSource, err := contract.ParseRelationshipSource(source)
+	if err != nil {
+		return domain.Relationship{}, "", "", fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	parsedVisibility, err := contract.ParseResourceVisibility(visibility)
+	if err != nil {
+		return domain.Relationship{}, "", "", fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	parsedFromKind, err := contract.ParseResourceKind(fromKind)
+	if err != nil {
+		return domain.Relationship{}, "", "", fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	parsedToKind, err := contract.ParseResourceKind(toKind)
+	if err != nil {
+		return domain.Relationship{}, "", "", fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	relationship.Type = parsedType
+	relationship.Source = parsedSource
+	relationship.Visibility = parsedVisibility
+	if relationship.ObservedAt, err = parseTime(observedAt); err != nil {
+		return domain.Relationship{}, "", "", err
+	}
+	if relationship.LastSeenAt, err = parseTime(lastSeenAt); err != nil {
+		return domain.Relationship{}, "", "", err
+	}
+	if relationship.UpdatedAt, err = parseTime(updatedAt); err != nil {
+		return domain.Relationship{}, "", "", err
+	}
+	confirmed, err := parseTimePtr(confirmedAt)
+	if err != nil {
+		return domain.Relationship{}, "", "", err
+	}
+	relationship.ConfirmedAt = confirmed
+	return relationship, parsedFromKind, parsedToKind, nil
+}
+
+// tombstoneMissingResourcesTx retires auto-discovered resources that their owning collector no
+// longer reports. The collector must have run and declared `available`; an unconfigured,
+// unavailable or failed collector is not evidence of absence. The resources row and its stable
+// ID are retained; reading the old ID returns the tombstone and never redirects to a replacement
+// identity.
 func tombstoneMissingResourcesTx(ctx context.Context, tx dbTX, report domain.InventoryReport,
-	now domain.Timestamp) (int, error) {
+	now domain.Timestamp, complete map[string]struct{}) (int, error) {
 	seen := make(map[domain.ResourceID]struct{}, len(report.Resources))
 	for _, resource := range report.Resources {
 		seen[resource.ID] = struct{}{}
 	}
 	rows, err := tx.QueryContext(ctx, `
-SELECT id FROM resources
+SELECT id, kind FROM resources
  WHERE node_id = ? AND provenance_source = 'agent_discovery' AND visibility <> 'removed'`,
 		report.NodeID)
 	if err != nil {
 		return 0, fmt.Errorf("read resources for tombstoning: %w", err)
 	}
-	var ids []domain.ResourceID
+	type missingResource struct {
+		id   domain.ResourceID
+		kind domain.ResourceKind
+	}
+	var missing []missingResource
 	for rows.Next() {
 		var id domain.ResourceID
-		if scanErr := rows.Scan(&id); scanErr != nil {
+		var kind string
+		if scanErr := rows.Scan(&id, &kind); scanErr != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("scan resource for tombstoning: %w", scanErr)
 		}
-		ids = append(ids, id)
+		parsedKind, parseErr := contract.ParseResourceKind(kind)
+		if parseErr != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("%w: %w", persistence.ErrCorrupt, parseErr)
+		}
+		missing = append(missing, missingResource{id: id, kind: parsedKind})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -1352,12 +1451,21 @@ SELECT id FROM resources
 	}
 
 	removed := 0
-	for _, id := range ids {
-		if _, observed := seen[id]; observed {
+	for _, resource := range missing {
+		if _, observed := seen[resource.id]; observed {
+			continue
+		}
+		owner, owned := domain.CollectorForResourceKind(resource.kind)
+		if !owned {
+			// The node identity and kinds owned by another lifecycle are never tombstoned by
+			// a collector's absence.
+			continue
+		}
+		if _, collectorComplete := complete[owner]; !collectorComplete {
 			continue
 		}
 		inserted, tombstoneErr := tombstoneResourceTx(ctx, tx, domain.ResourceTombstone{
-			ResourceID:   id,
+			ResourceID:   resource.id,
 			State:        domain.TombstoneRemoved,
 			Reason:       "not_observed",
 			TombstonedAt: now.UTC(),
@@ -1371,8 +1479,6 @@ SELECT id FROM resources
 	}
 	return removed, nil
 }
-
-// GetConflict returns one candidate by id.
 func (g *resourceGraphRepo) GetConflict(ctx context.Context,
 	conflictID string) (domain.RelationshipConflict, error) {
 	if conflictID == "" {

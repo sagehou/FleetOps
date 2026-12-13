@@ -349,7 +349,9 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 	// yields an incomplete snapshot rather than no snapshot: losing the platform record
 	// because a container cannot read the host's service manager would be a worse outcome
 	// than reporting the host without its units.
-	if units, unitRelationships, incomplete := m.systemdResources(ctx, now); incomplete {
+	units, unitRelationships, systemdCollectors, incomplete := m.systemdResources(ctx, now)
+	report.Collectors = append(report.Collectors, systemdCollectors...)
+	if incomplete {
 		// Either collector being unreadable makes the snapshot partial. This must not clear a
 		// flag Docker already set: the two collectors are independent, and overwriting the
 		// value would turn "could not read Docker" into "complete" as soon as systemd succeeded.

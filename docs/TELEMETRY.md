@@ -111,9 +111,11 @@ acknowledgement would claim a server confirmation that never happened.
 An inventory snapshot is stored as history even when it arrives after a newer one. Current
 resource values are protected by a per-source-priority and observation-time comparison, so a
 late snapshot cannot overwrite a newer observation and an Agent cannot overwrite an
-administrator correction. A partial (`incomplete = true`) snapshot never ages relationships or
-tombstones resources: a collector failure is not a deletion. A complete, newest snapshot is the
-only evidence that an auto-discovered resource or relationship is gone; Issue #40 owns that
+administrator correction. Missing detection is per collector: only a collector that ran and
+reported `available` may tombstone its own resource kinds, and an unconfigured, unavailable or
+failed collector keeps the previous graph values. Relationship aging additionally requires the
+snapshot not be `incomplete`, because the Agent truncates the whole relationship list at the
+contract cap. An offline Agent sends no snapshot and changes nothing. Issue #40 owns that
 decision and the tombstone. See [RESOURCE-GRAPH.md](RESOURCE-GRAPH.md).
 
 ## Liveness

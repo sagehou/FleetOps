@@ -1395,6 +1395,11 @@ jobs:
             TestConflictResolutionIsAuditedAndUpdatesTheEffectiveEdge
             TestAdminCorrectionWinsOverDiscoveryAndOperation
             TestResolveConflictRejectsAnOutOfScopeEndpoint
+            TestCollectorCompletenessRequiresARunAndAvailableRead
+            TestCollectorOwnershipMapsResourceKinds
+            TestCollectorOwnershipMapsRelationshipEndpoints
+            TestUnavailableCollectorKeepsItsResources
+            TestOfflineAgentDoesNotDeleteAndAgesByGrace
           )
           log=dist/resourcegraph/test.log
           missing=0

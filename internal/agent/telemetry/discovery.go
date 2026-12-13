@@ -79,10 +79,51 @@ func (m *Manager) collectDiscovery(ctx context.Context, now time.Time) (discover
 		Incomplete: result.Incomplete || !readable,
 	}
 	if discoverErr != nil {
+		// The capability probe may have succeeded while the container read failed. The
+		// collector did not produce a complete list, so it must not be reported `available`;
+		// otherwise the Control Plane could age Docker resources from a partial read.
+		contribution.Collectors = []generated.CollectorStatus{
+			collectorFailure(CollectorNameDocker, now),
+		}
 		contribution.Incomplete = true
 		return contribution, discoverErr
 	}
 	return contribution, nil
+}
+
+// collectorFailure renders a collector that ran but could not produce a complete read.
+func collectorFailure(name string, now time.Time) generated.CollectorStatus {
+	return collectorFailureWithState(name,
+		generated.CollectorAvailability(contract.CollectorAvailabilityQueryFailed), now)
+}
+
+// collectorFailureWithState renders a rejected collector read with its operator-facing reason.
+func collectorFailureWithState(name string, state generated.CollectorAvailability,
+	now time.Time) generated.CollectorStatus {
+	return generated.CollectorStatus{
+		Collector:  name,
+		State:      state,
+		ObservedAt: timestampPointer(now.UTC()),
+	}
+}
+
+// collectorFailureForError maps a collector error onto the declared availability vocabulary.
+//
+// A host without the collector and an account that may not read it are different operator
+// actions, so they are not collapsed into query_failed.
+func collectorFailureForError(name string, err error, now time.Time) generated.CollectorStatus {
+	state := generated.CollectorAvailability(contract.CollectorAvailabilityQueryFailed)
+	switch {
+	case errors.Is(err, adapters.ErrCapabilityUnavailable):
+		state = generated.CollectorAvailability(contract.CollectorAvailabilityNotInstalled)
+	case errors.Is(err, adapters.ErrCapabilityRestricted):
+		state = generated.CollectorAvailability(contract.CollectorAvailabilityRestricted)
+	case errors.Is(err, adapters.ErrPermissionDenied):
+		state = generated.CollectorAvailability(contract.CollectorAvailabilityPermissionDenied)
+	case errors.Is(err, adapters.ErrUnsupportedVersion):
+		state = generated.CollectorAvailability(contract.CollectorAvailabilityUnsupportedVersion)
+	}
+	return collectorFailureWithState(name, state, now)
 }
 
 // collectorStatus renders one capability observation as a contract value.
@@ -135,7 +176,7 @@ func collectorAvailability(state adapters.CapabilityState) generated.CollectorAv
 // CollectorNameDocker is the stable collector name for Docker discovery.
 //
 // It is a machine identifier on the wire, never a localized label.
-const CollectorNameDocker = "docker"
+const CollectorNameDocker = domain.CollectorDocker
 
 // timestampPointer returns a pointer to a copy of value.
 //

@@ -60,9 +60,11 @@ The state reaches three places, so an operator can read it wherever they look:
   detail such as `systemd_restricted`;
 - the Agent's structured log, once per transition — a permanently restricted container logs
   once rather than every cadence;
-- the inventory snapshot: a non-available collector marks the snapshot `incomplete` and
-  contributes no unit resource, which is how "we could not ask" stays distinguishable from
-  "there are none" after persistence.
+- the inventory snapshot: a non-available collector is reported as the `systemd` collector
+  state, marks the snapshot `incomplete` and contributes no unit resource, which is how "we
+  could not ask" stays distinguishable from "there are none" after persistence. An
+  unconfigured collector reports no status at all, so Issue #40 does not treat its silence as
+  evidence that units disappeared.
 
 ## The scope boundary
 
@@ -87,7 +89,10 @@ than request-controlled:
 fleetops-agent -systemd-units 'nginx.*,certbot.timer' -systemd-limit 64
 ```
 
-An empty `-systemd-units` registers no collector at all rather than an unbounded one.
+An empty `-systemd-units` registers no collector at all rather than an unbounded one. The
+inventory snapshot then carries no `systemd` collector status; the Resource Graph therefore
+never ages or tombstones a previously reported unit merely because this host configuration does
+not collect them.
 
 ## Nothing sensitive is collected
 
