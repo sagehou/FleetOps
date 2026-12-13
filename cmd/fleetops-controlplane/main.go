@@ -464,6 +464,10 @@ func run(args []string, stdout io.Writer) error {
 
 	// The Task Engine is constructed after the audit service: every state change it accepts is
 	// chained in the same transaction, so a task change that cannot be audited does not commit.
+	// The event broker feeds the MCP subscription channel; it is best-effort and never blocks a
+	// committed state change.
+	taskEvents := tasks.NewBroker(128)
+	defer taskEvents.Close()
 	taskService, err := tasks.New(tasks.Config{
 		Store:         store,
 		AuditTx:       auditService,
@@ -472,6 +476,7 @@ func run(args []string, stdout io.Writer) error {
 		LeaseDuration: *taskLease,
 		TaskTTL:       *taskTTL,
 		Logger:        logger,
+		Events:        taskEvents,
 	})
 	if err != nil {
 		return fmt.Errorf("build task engine: %w", err)
@@ -557,6 +562,8 @@ func run(args []string, stdout io.Writer) error {
 	}
 	mcpHandler, err := mcpapi.New(mcpapi.Config{
 		Nodes:          nodeService,
+		Tasks:          taskService,
+		TaskEvents:     taskEvents,
 		Sessions:       service,
 		AgentAuth:      agentService,
 		BearerAuth:     credentialService,
@@ -580,7 +587,8 @@ func run(args []string, stdout io.Writer) error {
 			}
 			return identity.IsActive(), nil
 		},
-		Logger: logger,
+		AgentRefresh: agentService.ResolveAgentActor,
+		Logger:       logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build MCP transport: %w", err)
