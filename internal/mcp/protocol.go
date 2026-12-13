@@ -65,7 +65,6 @@ const (
 	MethodResourcesList      = generated.MCPMethod("resources/list")
 	MethodResourcesRead      = generated.MCPMethod("resources/read")
 	MethodResourcesTemplates = generated.MCPMethod("resources/templates/list")
-
 	// MethodSubscriptionsListen opens the 2026-07-28 long-lived notification stream. The
 	// core validates and authorizes the filter; the transport writes the stream.
 	MethodSubscriptionsListen = generated.MCPMethod("subscriptions/listen")

@@ -149,15 +149,16 @@ successful retry.
 | mTLS client certificates and attestation | #30 follow-up | signed operation authorization, rotation, key history and hybrid TLS policy are proven by the `identity` gate; mTLS is not claimed |
 | Full resource-scope authorization matrix execution | #31 | `TestAuthorizationNegativeMatrix` executes every row and is no longer skipped; the `rbac` job runs the same shared evaluator in `internal/harness/fixtures` |
 | Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
-| MCP 2026-07-28 transport over the product binary | #34 | only #14 library/contract consistency tests run; no MCP binary transport claim |
+| MCP 2026-07-28 transport over the product binary | #34 | landed; `mcp/product-transport` drives the real binary and is the MCP transport evidence, not this enrollment slice |
 | Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |
 | WebAuthn/passkeys | #8 follow-up | TOTP and recovery codes are the shipped second factors |
 | Task Engine, approvals, evidence export, adaptive sampling | #20/#25/#32/#42–#49 | later product slices |
 
 The acceptance report has two explicit sections — **Accepted (verified)** and **Not covered
 (blocked / later Issues)** — so a green run cannot be read as "the whole product is
-finished". **Issue #16 must remain open until #31, #33 and #34 land; #30 is delivered**; its first
-enrollment chain is then a compatibility test, not a substitute for those deliverables.
+finished". **Issue #16 must remain open until #31 and #33 land**; #30 and #34 are
+delivered, and the first-enrollment chain is a compatibility test, not a substitute for those
+deliverables.
 
 ## Adding a case
 
@@ -208,6 +209,30 @@ Covered by the current vectors: the 2026 stateless profile, its mandatory
 `Mcp-Method` header, the optional `Mcp-Name`, rejection of a leaked protocol
 session, the isolated 2025 compatibility session, and refusal of the deprecated
 HTTP+SSE transport.
+
+`mcp/product-transport` (Issue #34) replays the same vocabulary against the real
+`fleetops-controlplane`: a browser session and a signed enrolled Agent identity drive
+`server/discover`, `tools/list`, `tools/call`, `resources/list` and `resources/read`, then the
+negative cases (unauthenticated, missing routing metadata, unknown method, wrong revision,
+oversized body, foreign Origin, legacy HTTP+SSE) and the 2025-11-25 handshake, session
+requirement and termination. The Agent's catalogue is visible while every node read is
+denied and identical for an unknown and an unauthorized node, so "list filtering is not
+authorization" is asserted rather than described.
+
+It also drives the 2026-07-28 listen channel over real HTTP: an owner stream and a signed
+Agent stream receive `notifications/subscriptions/acknowledged` with the request id as
+`subscriptionId`, the Agent stream stays open through a keep-alive, a reconnect opens a new
+stream with a new id, and revoking the Agent identity ends the stream with the graceful JSON-RPC
+result. Package tests add the buffering-proxy, host-bound-address, lease-limit and viewer
+metrics-separation cases.
+
+### Focused runs
+
+`FLEETOPS_HARNESS_CASE_FILTER` lets a job that owns one slice run only its named cases
+(the `mcp` job does this through `make mcp-conformance`). In a focused run `TestMain`
+verifies exactly the selected catalogue ids and deliberately does not publish threat-model
+coverage, because a subset cannot prove the full registry. The required `integration` job
+never sets the filter, so it always runs and verifies the complete catalogue.
 
 ## Threat-model regression
 
@@ -272,7 +297,7 @@ report as well.
 |---|---|---|
 | Web console DOM driven by a headless browser | #6/#16 follow-up | the setup and console JSON workflow is proven; DOM behaviour stays with the Web tests |
 | Metrics read endpoint | #3/#32 | the case proves ingestion in SQLite rather than inventing an unapproved route |
-| MCP transport mounted in the product binary | #34 | the MCP surface and mock remain separately tested |
+
 | Task/approval/evidence chain after enrollment | #20/#25/#42–#49 | not part of the first-enrollment vertical slice |
 
 - It does not define a competing authorization model. The matrix is a shared fixture; the
@@ -284,12 +309,3 @@ report as well.
 No required check here needs a real VPS, a production credential, physical ARM
 hardware or a manual step. The `cross-build` job already proves both architectures
 under QEMU; the harness runs on an ordinary GitHub-hosted runner.
-
-## MCP listen channel
-
-`mcp/product-transport` also drives the 2026-07-28 listen channel over real HTTP: an owner
-stream and a signed Agent stream receive `notifications/subscriptions/acknowledged` with the
-request id as `subscriptionId`, the Agent stream stays open through a keep-alive, a reconnect
-opens a new stream with a new id, and revoking the Agent identity ends the stream with the
-graceful JSON-RPC result. Package tests add the buffering-proxy, host-bound-address, lease-limit
-and viewer metrics-separation cases.

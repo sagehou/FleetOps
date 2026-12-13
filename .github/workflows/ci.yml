@@ -149,6 +149,12 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
+  # ---------------------------------------------------------------------------
+  # MCP transport (Issue #34): the stateless 2026-07-28 endpoint, the isolated
+  # 2025-11-25 compatibility adapter, the RBAC authorizer and denial audit, and
+  # the product-binary acceptance case. A dedicated job keeps the protocol evidence
+  # a named required check instead of a log line inside `go`.
+  # ---------------------------------------------------------------------------
   mcp:
     name: mcp
     runs-on: ubuntu-latest
@@ -192,6 +198,7 @@ jobs:
             TestOriginAndHostAreValidated
             TestCompatibilityInitializeAndSessionFlow
             TestSessionIsRequiredAndBoundToPrincipal
+            TestPermissionAuthorizerIsWired
             TestMCPPermissionAuthorizerEnforcesMatrix
             TestSubscriptionsListenBuildsAcknowledgedStream
             TestListenStreamAcknowledgesAndEmitsEvents

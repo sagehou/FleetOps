@@ -201,9 +201,10 @@ func (s *Server) routes() {
 	}
 	if s.cfg.MCP != nil {
 		// The MCP endpoint authenticates every request itself (browser session or signed
-		// Agent request) and must not pass through the REST session middleware. The /sse
-		// paths stay mounted so the deprecated transport is refused with a stable answer
-		// instead of falling through to the Web handler.
+		// Agent request) and enforces Origin/Host before dispatch, so it is not wrapped in
+		// the REST session middleware. The /sse paths stay mounted so the deprecated
+		// HTTP+SSE transport is refused explicitly instead of falling through to the Web
+		// handler and returning a page.
 		s.mux.Handle("/mcp", s.cfg.MCP)
 		s.mux.Handle("/mcp/", s.cfg.MCP)
 		s.mux.Handle("/sse", s.cfg.MCP)

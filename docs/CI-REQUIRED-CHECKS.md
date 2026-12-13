@@ -9,6 +9,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | Check name | Purpose | Fails when |
 |---|---|---|
 | `go` | module tidiness, `gofmt`, `go vet`, `golangci-lint`, unit tests with `-race`, coverage, host build and run | any formatting, lint, vet or test problem; `go.mod` not tidy |
+| `mcp` | MCP transport: the stateless 2026-07-28 endpoint (routing metadata, no protocol session), the isolated 2025-11-25 compatibility handshake, Origin/Host enforcement (including the bound-address rebinding rule), body limits, the listen SSE channel (acknowledgement, keep-alive, lease bounds, revocation, reconnect, buffering proxy), the RBAC authorizer and denial audit, and the `mcp/product-transport` case against the real binaries | a protocol, compatibility, stream, authorization-negative or transport test fails, or a named MCP acceptance test did not run |
 | `auth` | setup token single use and concurrent completion, mandatory MFA, session issuance and revocation, TOTP and recovery-code replay, CSRF/origin enforcement, authorization negatives, and OIDC state/nonce/PKCE/issuer/audience/signature/expiry negatives | a setup, MFA, session, replay/revocation, authorization-negative or OIDC-negative test fails |
 | `audit` | canonical audit hash chain, signed checkpoints with correct and wrong ML-DSA-65 keys, tamper/deletion/reorder/insertion detection, concurrent append serialization, external-anchor failure isolation, category retention over checkpointed segments, and pre-persistence redaction | a chain, checkpoint signature, anchor, retention or redaction test fails; or a named acceptance test did not run |
 | `rbac` | declared permission matrix and documentation, executable negative matrix, custom-role union/no-escalation, nested group scope expansion, scoped pagination, Agent permission ceiling and snapshot, immediate permission reduction, deactivation revocation, unresolved-grant fail-closed, Agent-route denial audit and MCP decision tests | a matrix, scope, ceiling, revocation, pagination, fail-closed or denial-audit test fails; a named acceptance test did not run |
@@ -19,8 +20,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `bootstrap` | One-time node-bound enrollment: hash-only token storage, atomic consumption, replay, expiry, concurrent redemption, reissue, revocation, re-enrollment, public-key validation, Agent key-store and preflight tests, plus the versioned-artifact checksum path | a token lifecycle, authorization, key-store or checksum test fails; a named acceptance test did not run |
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, the mocked-API end-to-end flow, production build | any lint, format, type or test failure, the mocked flow fails, or coverage below 80% |
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
-| `mcp` | MCP transport: stateless 2026-07-28 endpoint, isolated 2025-11-25 handshake, Origin/Host, body limits, listen SSE channel (ack, keep-alive, lease, revocation, reconnect, buffering proxy), authorization-negative cases and the `mcp/product-transport` real-binary case | a protocol, stream, authorization-negative or transport test fails, or a named MCP acceptance test did not run |
-| `integration` | harness unit tests, then the disposable topology: real binaries, mock OIDC/Gotify/Healthchecks/MCP, separate databases, fault injection, MCP cross-revision conformance and the threat-model registry | a harness case fails, the case catalogue and the reported cases disagree, or a registered secret reaches an artifact |
+| `integration` | harness unit tests, then the disposable topology: real binaries, mock OIDC/Gotify/Healthchecks/MCP, separate databases, fault injection, MCP cross-revision conformance (including the product-binary case) and the threat-model registry | a harness case fails, the case catalogue and the reported cases disagree, or a registered secret reaches an artifact |
 | `security` | gitleaks on the working tree and full history, `govulncheck`, `npm audit --audit-level=high`, `go mod verify` | a secret is found, a high/critical advisory affects the module or Web dependencies, or module checksums fail |
 | `workflow-lint` | actionlint over `.github/workflows/**` | a workflow has a syntax, expression or shell error |
 | `contracts` | OpenAPI 3.1 lint, reproducible bundle, generated Go/TypeScript/JSON drift, Go contract tests with `-race`, TypeScript contract tests, isolated type-check of the generated client | the document is invalid, a committed generated artefact is stale, or any contract test or type check fails |
@@ -32,6 +32,15 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 behaviour (migrations, locking, restart, backup/restore, injected faults), not a compile result, and
 because it uploads a separate artifact set. The SQLite driver is pure Go, so the job needs no
 service, container or privilege and stays inside the GitHub-hosted-runner rule.
+
+`mcp` is separate because protocol conformance is runtime behaviour: a header the server
+accepts, a session the stateless core must refuse, an Origin the endpoint must reject and a
+real binary serving `server/discover` cannot be proved by compilation. Its package tests use
+`httptest`, and its acceptance case starts the real `fleetops-controlplane`, enrolls a real
+Agent and drives the same wire vocabulary as the shared conformance fixtures. The focused
+harness run sets `FLEETOPS_HARNESS_CASE_FILTER`, so it verifies its named cases without
+publishing threat-model coverage from a subset; the `integration` job still runs the full
+catalogue.
 
 `auth` runs its own job so the Issue #8 evidence is a named check rather than a log line inside
 `go`. It runs the same tests `go-test` already executes, with per-test verbose output, and uploads

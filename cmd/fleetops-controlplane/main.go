@@ -69,13 +69,6 @@ func run(args []string, stdout io.Writer) error {
 	webDir := fs.String("web-dir", "", "built Web application directory (default: ./web/dist when present)")
 	publicOrigin := fs.String("public-origin", "", "browser-visible origin; set it behind a reverse proxy so session binding is stable")
 	secureCookies := fs.Bool("secure-cookies", true, "set Secure on cookies; disable only for plain-HTTP development")
-	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
-	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
-	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
-	mcpListenKeepAlive := fs.Duration("mcp-listen-keepalive", 30*time.Second, "interval between MCP subscription stream keep-alive comments")
-	mcpListenIdle := fs.Duration("mcp-listen-idle", 30*time.Minute, "idle timeout of an MCP subscription stream")
-	mcpListenMaxLifetime := fs.Duration("mcp-listen-max-lifetime", time.Hour, "maximum lifetime of an MCP subscription stream")
-	mcpListenMaxStreams := fs.Int("mcp-listen-max-streams", 128, "maximum concurrent MCP subscription streams")
 	regenerateToken := fs.Bool("regenerate-setup-token", false, "issue a fresh local setup token and exit")
 	sessionIdle := fs.Duration("session-idle", 0, "global idle session lifetime (default 30m)")
 	sessionAbsolute := fs.Duration("session-absolute", 0, "global absolute session lifetime (default 12h)")
@@ -85,6 +78,13 @@ func run(args []string, stdout io.Writer) error {
 	gotifyTokenFile := fs.String("gotify-token-file", "", "file holding the Gotify application token (mode 0600)")
 	allowInsecureGotify := fs.Bool("allow-insecure-gotify", false, "allow a loopback plain-HTTP Gotify URL (integration harness only)")
 	notificationInterval := fs.Duration("notification-interval", 30*time.Second, "cadence of the notification delivery pass")
+	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
+	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
+	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
+	mcpListenKeepAlive := fs.Duration("mcp-listen-keepalive", 30*time.Second, "interval between MCP subscription stream keep-alive comments")
+	mcpListenIdle := fs.Duration("mcp-listen-idle", 30*time.Minute, "idle timeout of an MCP subscription stream")
+	mcpListenMaxLifetime := fs.Duration("mcp-listen-max-lifetime", time.Hour, "maximum lifetime of an MCP subscription stream")
+	mcpListenMaxStreams := fs.Int("mcp-listen-max-streams", 128, "maximum concurrent MCP subscription streams")
 	auditCheckpointEvents := fs.Int64("audit-checkpoint-events", 1000, "create a signed audit checkpoint after this many events (0 disables the count trigger)")
 	auditCheckpointInterval := fs.Duration("audit-checkpoint-interval", 24*time.Hour, "maximum age of an audit checkpoint (0 disables the interval trigger)")
 	auditAnchorFile := fs.String("audit-anchor-file", "", "optional 0600 append-only file that mirrors signed audit checkpoints")
@@ -152,12 +152,6 @@ func run(args []string, stdout io.Writer) error {
 	if *notificationInterval <= 0 {
 		return fmt.Errorf("notification interval must be positive, got %s", *notificationInterval)
 	}
-	if *mcpMaxBodyBytes <= 0 {
-		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
-	}
-	if *mcpListenKeepAlive <= 0 || *mcpListenIdle <= 0 || *mcpListenMaxLifetime <= 0 || *mcpListenMaxStreams <= 0 {
-		return errors.New("MCP listen timings and stream bound must be positive")
-	}
 	if *verifyAudit && *auditCheckpointNow {
 		return errors.New("--verify-audit and --audit-checkpoint-now are mutually exclusive")
 	}
@@ -190,6 +184,12 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *dataDir == "" {
 		return errors.New("data directory is required")
+	}
+	if *mcpMaxBodyBytes <= 0 {
+		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
+	}
+	if *mcpListenKeepAlive <= 0 || *mcpListenIdle <= 0 || *mcpListenMaxLifetime <= 0 || *mcpListenMaxStreams <= 0 {
+		return errors.New("MCP listen keep-alive, idle, maximum lifetime and maximum streams must all be positive")
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -400,6 +400,34 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
+	mcpHandler, err := mcpapi.New(mcpapi.Config{
+		Nodes:          nodeService,
+		Sessions:       service,
+		AgentAuth:      agentService,
+		Denials:        service,
+		Info:           mcp.ServerInfo{Name: "fleetops", Version: buildinfo.Current().Version},
+		PublicOrigin:   *publicOrigin,
+		AllowedOrigins: splitList(*mcpAllowedOrigins),
+		AllowedHosts:   splitList(*mcpAllowedHosts),
+		MaxBodyBytes:   *mcpMaxBodyBytes,
+		Listen: mcphttp.ListenConfig{
+			KeepAlive:   *mcpListenKeepAlive,
+			IdleTimeout: *mcpListenIdle,
+			MaxLifetime: *mcpListenMaxLifetime,
+			MaxStreams:  *mcpListenMaxStreams,
+		},
+		AgentStatus: func(ctx context.Context, agentID string) (bool, error) {
+			identity, identityErr := store.Agents().GetAgentIdentity(ctx, agentID)
+			if identityErr != nil {
+				return false, identityErr
+			}
+			return identity.IsActive(), nil
+		},
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build MCP transport: %w", err)
+	}
 	var notificationService *notify.Service
 	if *gotifyURL != "" {
 		if *gotifyTokenFile == "" {
@@ -424,35 +452,6 @@ func run(args []string, stdout io.Writer) error {
 		logger.Info("notification delivery enabled", slog.Duration("interval", *notificationInterval))
 	} else {
 		logger.Info("notification delivery disabled: no Gotify URL configured")
-	}
-
-	mcpHandler, err := mcpapi.New(mcpapi.Config{
-		Nodes:          nodeService,
-		Sessions:       service,
-		AgentAuth:      agentService,
-		Info:           mcp.ServerInfo{Name: "fleetops", Version: buildinfo.Current().Version},
-		PublicOrigin:   *publicOrigin,
-		AllowedOrigins: splitList(*mcpAllowedOrigins),
-		AllowedHosts:   splitList(*mcpAllowedHosts),
-		MaxBodyBytes:   *mcpMaxBodyBytes,
-		Listen: mcphttp.ListenConfig{
-			KeepAlive:   *mcpListenKeepAlive,
-			IdleTimeout: *mcpListenIdle,
-			MaxLifetime: *mcpListenMaxLifetime,
-			MaxStreams:  *mcpListenMaxStreams,
-		},
-		AgentStatus: func(ctx context.Context, agentID string) (bool, error) {
-			identity, identityErr := store.Agents().GetAgentIdentity(ctx, agentID)
-			if identityErr != nil {
-				return false, identityErr
-			}
-			return identity.IsActive(), nil
-		},
-		Denials: service,
-		Logger:  logger,
-	})
-	if err != nil {
-		return fmt.Errorf("build MCP transport: %w", err)
 	}
 
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{

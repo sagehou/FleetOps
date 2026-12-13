@@ -258,6 +258,11 @@ construction: the deprecated transport must not be reintroduced through a featur
 | `McpServerCapabilities`, `McpTasksExtensionSupport`, `McpRateLimitHint` | Capability, Tasks-extension and rate-limit advertisement |
 | `McpTransportProblem` | Transport-level rejection body for the `/mcp` operation; its `x-fleetops-problem-code-map` names the REST-visible `Problem.code` and status for every transport code |
 
+The `/mcp` operation documents the Streamable HTTP transport itself: a JSON-RPC response for
+ordinary requests and a `text/event-stream` response for `subscriptions/listen`. The stream is
+a transport channel; the lease that bounds it is application state, and notification content
+belongs to #36.
+
 `McpServerDiscoverResult` has no `session_id` field, and none may be added: negotiation is per
 request. The Tasks extension advertises only `tasks/get`, `tasks/cancel` and `tasks/update`; the
 pre-2026 `tasks/result` and `tasks/list` methods are not listed.
@@ -277,8 +282,7 @@ transport state. The two coexist because they answer different questions:
   separate event and audit systems.
 
 So "stateless" is a property of the protocol, and a lease is a property of the application. #34
-owns the transport adapter and the `subscriptions/listen` channel; #36 owns the Tasks extension
-and the notification content producers. Both consume these shapes.
+owns the transport adapter, #36 owns the Tasks/subscription behaviour; both consume these shapes.
 
 ## Human authentication surface (Issue #8)
 
@@ -306,7 +310,7 @@ another external-identity key.
 | #33 | `AuditEvent`, `RedactionRecord`, `AuditIntegrity` | add a mutable audit path |
 | #40, #41 | `Resource`, `ResourceRelationship`, `ImpactSnapshot` | invent relationship types |
 | #44–#49 | `Export`, `ExportStatus`, `EvidenceManifest`, `PackageIntegrity`, `LegalHold`, `Sensitivity`, `RedactionProfile` | change redaction profiles, add per-file hashes, or invent a second export lifecycle |
-| #34, #36 | `McpRequestMetadata`, header parameters, `McpServerDiscoverResult`, `SubscriptionLease` | add a protocol session, re-add `Mcp-Session-Id`, or list pre-2026 task methods |
+| #34, #36 | `McpRequestMetadata`, header parameters, `McpServerDiscoverResult`, `McpTransportProblem`, `SubscriptionLease` | add a protocol session, re-add `Mcp-Session-Id`, or list pre-2026 task methods |
 | #57, #6, #8, #12 | `LocalePreference`, `ProfilePreferences`, capabilities | hard-code a locale list or infer language from IP |
 
 ## Changing the contract

@@ -265,10 +265,12 @@ func (s *Server) discover(request envelope) (any, *protocolFailure) {
 			Resources: resourceCapability{Subscribe: false, ListChanged: false},
 		},
 		Transports: []contract.MCPTransport{contract.MCPTransportStreamableHTTP},
-		// The contract pins this to `true` (`const: true` in mcp.yaml): the #34 transport
-		// serves the `subscriptions/listen` channel and bounds each stream with an
-		// application-level lease, without implying a protocol session. #36 supplies the
-		// notification content producers behind the `ListenSource` seam.
+		// The contract pins this to `true` (`const: true` in mcp.yaml): FleetOps does provide
+		// long-lived change notifications through application-level subscription leases, and
+		// the flag says that without implying a protocol session. This build does not yet
+		// serve `subscriptions/listen` — #36 owns that adapter — and the gap is recorded in
+		// docs/MCP-READONLY.md rather than papered over by returning `false` here, which would
+		// contradict a frozen contract from inside one implementation PR.
 		SubscriptionLeasesSupported: true,
 		RequestMetadata:             requestMetadata(request, params),
 		Instructions: "Read-only FleetOps surface. Every call is authorized server-side from " +

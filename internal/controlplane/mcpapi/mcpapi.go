@@ -26,6 +26,8 @@ type Config struct {
 	Sessions mcphttp.SessionAuthenticator
 	// AgentAuth authenticates a signed Agent request.
 	AgentAuth mcphttp.AgentAuthenticator
+	// Denials records a redacted audit event when the MCP authorizer refuses a call.
+	Denials app.DenialRecorder
 	// Info is the server identity build version reported by discovery.
 	Info mcp.ServerInfo
 	// PublicOrigin is the browser-visible origin, forwarded from the Control Plane flag.
@@ -40,8 +42,6 @@ type Config struct {
 	// AgentStatus reports whether an Agent identity is still active. The transport
 	// consults it on each listen keep-alive so revocation ends the stream.
 	AgentStatus mcphttp.AgentStatus
-	// Denials records redacted audit events for refused MCP authorization decisions.
-	Denials app.DenialRecorder
 	// Logger receives operational lines. It never receives a credential or a body.
 	Logger *slog.Logger
 }
