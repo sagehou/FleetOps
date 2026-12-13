@@ -1020,10 +1020,10 @@ func TestPreviousAttemptUnknownClosesAReissuedTask(t *testing.T) {
 	// The Agent reports the attempt that actually started as unknown, while the Control Plane's
 	// newest attempt is still claimed and has not started.
 	stored, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
-		TaskID:     task.ID,
-		AgentID:    testAgentID,
-		Attempt:    first.Attempt,
-		Result:     domain.TaskResult{
+		TaskID:  task.ID,
+		AgentID: testAgentID,
+		Attempt: first.Attempt,
+		Result: domain.TaskResult{
 			Outcome:     domain.TaskOutcomeUnknown,
 			ExitSummary: map[string]any{"reason_code": "previous_attempt_unknown"},
 		},
