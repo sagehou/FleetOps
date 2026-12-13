@@ -56,7 +56,7 @@ func TestAgentSnapshotDoesNotBroadenOnOwnerIncrease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build Agent: %v", err)
 	}
-	agent.Capabilities = []domain.AgentCapability{{Kind: domain.AgentCapabilityKindMetrics}}
+	agent.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindMetrics}}
 	if err := store.Agents().CreateAgentIdentity(ctx, *agent, userID); err != nil {
 		t.Fatalf("create Agent: %v", err)
 	}

@@ -37,7 +37,7 @@ func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
 		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-1"},
 		OwningUserID:   ptrTo(domain.UserID("user-viewer")),
 		Permissions:    []domain.Permission{domain.PermissionMCPRead, domain.PermissionNodesRead},
-		Capabilities:   []domain.AgentCapabilityKind{domain.AgentCapabilityKindInventory},
+		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindInventory},
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
 	}

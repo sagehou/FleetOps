@@ -523,20 +523,20 @@ func IntersectScopes(granted, ceiling []ResourceScope) []ResourceScope {
 // capability never becomes a permission the owner does not hold.
 func AgentCapabilityPermissions(kind AgentCapabilityKind) []Permission {
 	switch kind {
-	case AgentCapabilityKindInventory:
+	case contract.AgentCapabilityKindInventory:
 		return []Permission{PermissionFleetRead, PermissionMCPRead, PermissionNodesRead, PermissionResourcesRead}
-	case AgentCapabilityKindMetrics:
+	case contract.AgentCapabilityKindMetrics:
 		return []Permission{PermissionMCPRead, PermissionTelemetryRead, PermissionNodesMetricsRead}
-	case AgentCapabilityKindEvents:
+	case contract.AgentCapabilityKindEvents:
 		return []Permission{PermissionEventsRead, PermissionMCPRead}
-	case AgentCapabilityKindConfigSnapshot:
+	case contract.AgentCapabilityKindConfigSnapshot:
 		return []Permission{PermissionMCPRead, PermissionPoliciesRead}
-	case AgentCapabilityKindLogQuery, AgentCapabilityKindLogStream:
+	case contract.AgentCapabilityKindLogQuery, contract.AgentCapabilityKindLogStream:
 		return []Permission{PermissionLogsRead, PermissionMCPRead}
-	case AgentCapabilityKindDockerDiscovery, AgentCapabilityKindDockerLifecycle,
-		AgentCapabilityKindComposeDiscovery, AgentCapabilityKindSystemdDiscovery,
-		AgentCapabilityKindSystemdLifecycle, AgentCapabilityKindPackageDiscovery,
-		AgentCapabilityKindPackageUpgrade, AgentCapabilityKindBackupOrchestration:
+	case contract.AgentCapabilityKindDockerDiscovery, contract.AgentCapabilityKindDockerLifecycle,
+		contract.AgentCapabilityKindComposeDiscovery, contract.AgentCapabilityKindSystemdDiscovery,
+		contract.AgentCapabilityKindSystemdLifecycle, contract.AgentCapabilityKindPackageDiscovery,
+		contract.AgentCapabilityKindPackageUpgrade, contract.AgentCapabilityKindBackupOrchestration:
 		return []Permission{PermissionResourcesRead}
 	default:
 		return nil

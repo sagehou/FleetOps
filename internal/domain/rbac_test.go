@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // TestPermissionCatalogueMatchesDocumentedMatrix keeps docs/RBAC.md generated from the same
@@ -117,8 +118,8 @@ func TestAgentPermissionCeiling(t *testing.T) {
 	}
 	granted := []domain.Permission{domain.PermissionAuditRead, domain.PermissionTelemetryRead}
 	effective := domain.AgentEffectivePermissions(owner, granted, []domain.AgentCapabilityKind{
-		domain.AgentCapabilityKindInventory,
-		domain.AgentCapabilityKindMetrics,
+		contract.AgentCapabilityKindInventory,
+		contract.AgentCapabilityKindMetrics,
 	})
 	want := []domain.Permission{
 		domain.PermissionFleetRead,
