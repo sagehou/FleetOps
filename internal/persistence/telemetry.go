@@ -52,10 +52,17 @@ type TelemetryRepository interface {
 	// earlier delivery did.
 	ApplyEventReport(ctx context.Context, report domain.EventReport, receivedAt domain.Timestamp) (EventReportResult, error)
 
-	// ApplyInventoryReport stores one snapshot and the resources it observed. A replayed
-	// batch is a Duplicate. An older snapshot that arrives after a newer one is retained as
-	// history but does not overwrite current resource values.
-	ApplyInventoryReport(ctx context.Context, report domain.InventoryReport, receivedAt domain.Timestamp) (InventoryReportResult, error)
+	// ApplyInventoryReport stores one snapshot, the resources it observed and its typed
+	// relationships in one transaction. A replayed batch is a Duplicate. An older snapshot that
+	// arrives after a newer one is retained as history but does not overwrite current values and
+	// never ages the graph.
+	//
+	// A complete snapshot ages auto-discovered relationships that were not observed and
+	// tombstones auto-discovered resources that disappeared. An incomplete snapshot only adds
+	// evidence: a collector failure must never look like a deletion. The policy bounds the
+	// repeated-miss count and the grace period.
+	ApplyInventoryReport(ctx context.Context, report domain.InventoryReport,
+		receivedAt domain.Timestamp, policy domain.RelationshipPolicy) (InventoryReportResult, error)
 
 	// RecordEvent stores one system-generated event. Agent reports go through
 	// ApplyEventReport; this entry point exists for events the Control Plane itself
@@ -152,8 +159,17 @@ type EventReportResult struct {
 type InventoryReportResult struct {
 	Duplicate bool
 	// Applied is false when the snapshot was older than the stored current inventory.
-	Applied   bool
+	Applied bool
+	// Resources is how many resources the snapshot contained.
 	Resources int
+	// Relationships is how many effective edges the snapshot applied or refreshed.
+	Relationships int
+	// Conflicts is how many same-priority candidates the snapshot opened or refreshed.
+	Conflicts int
+	// RemovedResources is how many auto-discovered resources this complete snapshot tombstoned.
+	RemovedResources int
+	// RemovedRelationships is how many auto-discovered edges this complete snapshot removed.
+	RemovedRelationships int
 }
 
 // EventFilter is the declared event list filter at the storage boundary.

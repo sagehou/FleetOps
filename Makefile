@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify docker-verify systemd-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, Docker discovery, systemd, notification, identity, audit, RBAC, MCP and Task Engine gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -281,11 +281,74 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestRevokingAnAgentCancelsItsApprovedTask \
 		TestRevokingAnAgentCancelsItsClaimedTask \
 		TestRevokingAnAgentStopsItsRunningTask \
-		TestTaskRoutesAreMountedAndReachTheEngine; do \
+		TestTaskRoutesAreMountedAndReachTheEngine \
+		TestAcceptedTaskSurvivesCredentialExpiry; do \
 		grep -q -- "--- PASS: $$test" $(TASKS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
 	echo "tasks: $$count named acceptance tests ran and passed"
+
+
+## --- approval (Issue #25) --------------------------------------------------
+#
+# The approval gate is separate from `tasks` because its evidence is the decision matrix, not the
+# queue: risk grading, fingerprint binding, fresh MFA, self-approval authority, expiry, rejection,
+# revocation and the audit chain. Every test runs against the real SQLite store and the real audit
+# service, so a granted approval that was not chained fails the job rather than passing on a mock.
+#
+# The named list below is asserted exactly as the other feature gates do: a renamed or removed test
+# fails `approval-verify` instead of quietly shrinking the evidence.
+
+APPROVAL_DIR ?= $(DIST_DIR)/approval
+APPROVAL_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
+APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestPlanRoutesCreateApproveAndSubmit
+
+.PHONY: approval-test
+approval-test: ## Run the risk, plan, approval and audit tests
+	mkdir -p $(APPROVAL_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(APPROVAL_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/tasks/...,./internal/domain/...,./internal/persistence/sqlitestore/... \
+		-run '$(APPROVAL_TEST_PATTERN)' $(APPROVAL_PACKAGES) 2>&1 | tee $(APPROVAL_DIR)/test.log
+
+.PHONY: approval-coverage
+approval-coverage: ## Report approval coverage from the last run
+	@if [ -s $(APPROVAL_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(APPROVAL_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make approval-test first"; exit 1; \
+	fi
+
+.PHONY: approval-verify
+approval-verify: approval-test approval-coverage ## Run the approval gate and assert named evidence
+	@count=0; for test in \
+		TestAssessRiskMatrix \
+		TestAssessRiskImpactEscalation \
+		TestAssessRiskRefusesUnknownOperations \
+		TestPlanFingerprintBindsMaterialContent \
+		TestHashParametersIsCanonical \
+		TestApprovalRequiresFreshStepUp \
+		TestApprovalRejectsFingerprintMismatch \
+		TestApprovalExpiresByRisk \
+		TestAgentCannotApprove \
+		TestPlanRiskGradingAndApprovalRequirement \
+		TestPlanRiskEscalationUsesTargetScope \
+		TestPlanCreateIsIdempotentAndFingerprintBound \
+		TestApprovalRequiresAuthorityScopeAndFreshMFA \
+		TestApprovalGrantsOnceAndIsAudited \
+		TestSelfApprovalWithoutAuthorityIsRefused \
+		TestSelfApprovalIsRecorded \
+		TestParameterChangeInvalidatesTheDecision \
+		TestRejectionEndsThePlan \
+		TestApprovalExpiryAndSweep \
+		TestRevocationInvalidatesThePlan \
+		TestPlanScopeAndUnknownOperationAreRefused \
+		TestPlanAndApprovalArePersisted \
+		TestPlanRoutesCreateApproveAndSubmit; do \
+		grep -q -- "--- PASS: $$test" $(APPROVAL_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "approval: $$count named acceptance tests ran and passed"
 
 
 ## --- persistence (Issue #4) ------------------------------------------------
@@ -528,6 +591,198 @@ systemd-verify: systemd-test systemd-readback-test systemd-coverage ## Run the s
 
 
 
+## --- Resource Graph (Issue #40) ------------------------------------------
+#
+# The graph gate covers the pure precedence/conflict/lifecycle rules, the typed edges derived by
+# Docker and systemd discovery, the inventory-path reconciliation against a real SQLite store and
+# the authorized read/adjudication service. Nothing here needs a Docker daemon, a live systemd, a
+# VPS or a privileged runner: the store uses a temporary directory and the collectors use
+# fixtures.
+
+RESOURCEGRAPH_DIR ?= $(DIST_DIR)/resourcegraph
+RESOURCEGRAPH_PACKAGES := ./internal/domain/... ./internal/agent/discovery/... ./internal/agent/collector/... ./internal/agent/telemetry/... ./internal/controlplane/resourcegraph/... ./internal/controlplane/telemetry/... ./internal/persistence/sqlitestore/...
+# The store package is included for the graph repository, but the whole persistence suite has
+# its own `persistence` job. The filter keeps this gate focused on the Issue #40 evidence and
+# avoids turning an unrelated migration-concurrency test into a second required run.
+RESOURCEGRAPH_TEST_RUN ?= TestRelationship|TestGraph|TestConflict|TestContainerRebuild|TestCompleteSnapshots|TestLateSnapshot|TestTombstone|TestAdmin|TestFullGraph|TestResolveConflict|TestHigherPriority|TestSamePriority|TestDeriveReports|TestInventoryApplies|TestInventoryReports|TestRediscovered|TestRemovedRelationship|TestFunctionalTarget|TestCollector|TestOffline|TestUnavailableCollector
+
+.PHONY: resourcegraph-test
+resourcegraph-test: ## Run Resource Graph precedence, conflict, lifecycle and tombstone tests
+	mkdir -p $(RESOURCEGRAPH_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(RESOURCEGRAPH_DIR)/coverage.out \
+		-run '$(RESOURCEGRAPH_TEST_RUN)' \
+		$(RESOURCEGRAPH_PACKAGES) 2>&1 | tee $(RESOURCEGRAPH_DIR)/test.log
+
+.PHONY: resourcegraph-test-repeat
+resourcegraph-test-repeat: ## Re-run the identity, conflict, aging and tombstone tests
+	mkdir -p $(RESOURCEGRAPH_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(RESOURCEGRAPH_TEST_RUN)' \
+		$(RESOURCEGRAPH_PACKAGES) 2>&1 | tee $(RESOURCEGRAPH_DIR)/repeat.log
+
+.PHONY: resourcegraph-coverage
+resourcegraph-coverage: ## Report Resource Graph coverage from the last run
+	@if [ -s $(RESOURCEGRAPH_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(RESOURCEGRAPH_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make resourcegraph-test first"; exit 1; \
+	fi
+
+.PHONY: resourcegraph-verify
+resourcegraph-verify: resourcegraph-test resourcegraph-test-repeat resourcegraph-coverage ## Run the Resource Graph gate
+
+## --- Bounded logs (Issue #19) ---------------------------------------------
+#
+# The log gate covers the three sources (Docker, journal, registered file), the path and
+# symlink refusals, the line/byte/window ceilings, redaction, the in-memory relay lease, the
+# WebSocket frames and the audit record. Every host adapter is driven through a fake runner
+# or an httptest transport, so the gate needs no Docker socket, no journald and no systemd.
+
+LOGS_DIR ?= $(DIST_DIR)/logs
+LOGS_PACKAGES := ./internal/domain/... ./internal/redactlog/... ./internal/agent/... ./internal/host/journal/... ./internal/controlplane/logs/... ./internal/controlplane/httpapi/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-agent/... ./cmd/fleetops-controlplane/...
+# The filter keeps this job from becoming a second copy of the persistence and HTTP auth
+# suites. Every acceptance name is present in the run, and the verify target asserts each one.
+LOGS_TEST_RUN ?= TestNormalizeLogQuery|TestValidateLogTarget|TestIsKnownLogSourceKind|TestScrub|TestTruncate|TestLogSourceRegistration|TestLogSourceRejects|TestQueryReturns|TestQueryRejects|TestQueryRefuses|TestQueryTimesOut|TestAuditFailure|TestStreamLimit|TestClaimRefuses|TestSourceRegistration|TestSubmitChunk|TestStreamLease|TestHTTPLog|TestDockerLog|TestJournalRead|TestFileSource|TestMultiSource|TestPoller
+
+.PHONY: logs-test
+logs-test: ## Run the bounded log source, relay, HTTP and redaction tests
+	mkdir -p $(LOGS_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(LOGS_DIR)/coverage.out \
+		-run '$(LOGS_TEST_RUN)' \
+		$(LOGS_PACKAGES) 2>&1 | tee $(LOGS_DIR)/test.log
+
+.PHONY: logs-test-repeat
+logs-test-repeat: ## Re-run the stream, lease and poller tests to catch flakiness
+	mkdir -p $(LOGS_DIR)
+	$(GO) test -race -v -count=3 -timeout 10m \
+		-run 'TestStreamLease|TestStreamLimit|TestSubmitChunk|TestPoller|TestHTTPLogStream' \
+		$(LOGS_PACKAGES) 2>&1 | tee $(LOGS_DIR)/repeat.log
+
+.PHONY: logs-coverage
+logs-coverage: ## Report bounded-log coverage from the last run
+	@if [ -s $(LOGS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(LOGS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make logs-test first"; exit 1; \
+	fi
+
+.PHONY: logs-verify
+logs-verify: logs-test logs-test-repeat logs-coverage ## Run the bounded log gate
+	@count=0; for test in \
+		TestNormalizeLogQueryAppliesTheDocumentedDefaults \
+		TestNormalizeLogQueryRefusesEveryUnboundedShape \
+		TestValidateLogTargetRejectsTraversalAndUnsafeShapes \
+		TestIsKnownLogSourceKindIsTotal \
+		TestScrubRemovesCredentialShapes \
+		TestScrubLeavesOrdinaryText \
+		TestTruncateKeepsUTF8 \
+		TestLogSourceRegistrationIsScopedAndIdempotent \
+		TestLogSourceRejectsAPathShapeThatCouldEscape \
+		TestQueryReturnsABoundedRedactedExcerpt \
+		TestQueryRejectsANodeOutsideTheCallersScope \
+		TestQueryRefusesARequestAboveTheCeiling \
+		TestQueryTimesOutWithoutAnAgent \
+		TestAuditFailureFailsAQueryClosed \
+		TestStreamLimitReturnsRateLimitedAndCloseReleases \
+		TestClaimRefusesAnAgentWithoutTheLogCapability \
+		TestSourceRegistrationIsIdempotentAndResolvesThePath \
+		TestSubmitChunkIsIdempotent \
+		TestStreamLeaseIsRenewedByAnEmptyChunk \
+		TestHTTPLogQueryReturnsTheRedactedResult \
+		TestHTTPLogStreamDeliversKeepAliveLineAndEnd \
+		TestHTTPLogStreamDenialIsAudited \
+		TestHTTPLogStreamRequiresAnUpgrade \
+		TestDockerLogReadDemultiplexesStdoutAndStderr \
+		TestDockerLogReadRejectsANonIdentifierTarget \
+		TestDockerLogReadMapsAnEngineRefusal \
+		TestDockerLogReadStopsWhenTheEmitterDoes \
+		TestDockerLogReadHandlesAQuietFollowUntilTheContextEnds \
+		TestJournalReadParsesJSONLines \
+		TestJournalReadFollowUsesACursor \
+		TestJournalReadRejectsANonUnitTarget \
+		TestJournalReadMapsARunnerFailure \
+		TestFileSourceReadsTheRegisteredTail \
+		TestFileSourceRejectsTraversalAndSymlink \
+		TestFileSourceFollowStopsOnCancellation \
+		TestMultiSourceRoutesAndRefusesAnAbsentAdapter \
+		TestPollerRedactsAndCompletesARequest \
+		TestPollerReportsASourceFailure \
+		TestPollerStopsWhenTheControlPlaneCancels; do \
+		grep -q -- "--- PASS: $$test" $(LOGS_DIR)/test.log $(LOGS_DIR)/repeat.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "logs: $$count named acceptance tests ran and passed"
+
+
+## --- configuration drift (Issue #22) --------------------------------------
+#
+# The drift gate exercises fingerprint stability, structured add/remove/modify/permission
+# changes, sensitive-value redaction, the debounce window, restart consistency and the
+# Control Plane's projection/read-back. Everything uses package-level fixtures and temporary
+# files; no Docker daemon, systemd host or privileged runner is involved.
+
+DRIFT_DIR ?= $(DIST_DIR)/drift
+DRIFT_PACKAGES := ./internal/drift/... ./internal/agent/files/... ./internal/agent/state/... ./internal/agent/telemetry/... ./internal/agent ./cmd/fleetops-agent/...
+DRIFT_READBACK_PACKAGES := ./internal/persistence/sqlitestore ./internal/controlplane/drift ./internal/controlplane/telemetry
+DRIFT_READBACK_RUN ?= TestDriftProjection|TestDriftList|TestDriftService|TestDriftEventRoutes
+
+.PHONY: drift-test
+drift-test: ## Run fingerprint, diff, redaction, debounce and Agent persistence tests
+	mkdir -p $(DRIFT_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(DRIFT_DIR)/coverage.out \
+		$(DRIFT_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/test.log
+
+.PHONY: drift-test-repeat
+drift-test-repeat: ## Re-run the identity, debounce and restart tests with the race detector
+	mkdir -p $(DRIFT_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestFingerprint|TestDiff|TestDebounce|TestEngine|TestRecovery|TestExpected|TestFirstObservation|TestContentDiff|TestSensitive|TestRegistered|TestFileFingerprint|TestDriftStore|TestDriftProjection|TestDriftList' \
+		$(DRIFT_PACKAGES) $(DRIFT_READBACK_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/repeat.log
+
+.PHONY: drift-readback-test
+drift-readback-test: ## Run the Control Plane projection and authorized read-back tests
+	mkdir -p $(DRIFT_DIR)
+	$(GO) test -race -count=1 -v -timeout 10m \
+		-run '$(DRIFT_READBACK_RUN)' \
+		$(DRIFT_READBACK_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/readback.log
+
+.PHONY: drift-coverage
+drift-coverage: ## Report configuration-drift coverage from the last run
+	@if [ -s $(DRIFT_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(DRIFT_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make drift-test first"; exit 1; \
+	fi
+
+.PHONY: drift-verify
+drift-verify: drift-test drift-readback-test drift-coverage ## Run the Issue #22 gate
+	@count=0; for test in \
+		TestFingerprintIsOrderAndObservationTimestampIndependent \
+		TestDebounceWindowAndThresholdSuppressAFlappingChange \
+		TestRecoveryClearsAnAnnouncedDriftExactlyOnce \
+		TestEngineRestartDoesNotReannounceAnEpisode \
+		TestSensitiveValuesNeverReachADiffOrPayload \
+		TestSensitiveFileIsHashedButItsContentIsNeverKept \
+		TestRegisteredSymlinkIsRefusedAndDoesNotLookDeleted \
+		TestLargeFileIsMetadataOnly \
+		TestDriftStoreSurvivesRestart \
+		TestDriftEventIsDeliveredThroughTheEventPipeline \
+		TestDriftProjectionStoresAndReadsBackTheStructuredDiff \
+		TestDriftServiceIsDenyByDefault; do \
+		grep -qh -- "--- PASS: $$test" $(DRIFT_DIR)/*.log || \
+			{ echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "drift: $$count named acceptance tests ran and passed"
+
+
+
 ## --- collection policy (Issue #11) ---------------------------------------
 #
 # The policy gate exercises runtime behaviour, not just types: three-tier resolution with
@@ -672,6 +927,86 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
 
+## --- MCP Tasks, MRTR and task subscriptions (Issue #36) ---------------------
+#
+# The evidence is protocol and engine behaviour, not a compile check: the Tasks extension maps
+# every durable state, cancellation reaches the Task Engine and its audit chain, MRTR asks for
+# one non-sensitive input and resumes, progress survives polling, the listen source delivers
+# post-commit task changes, and the 2025 compatibility adapter refuses the 2026-only methods.
+
+MCPTASKS_DIR ?= $(DIST_DIR)/mcptasks
+MCPTASKS_PACKAGES := ./internal/mcp/... ./internal/controlplane/tasks/... ./internal/controlplane/mcpapi/... ./internal/controlplane/mcpcompat/... ./internal/controlplane/mcphttp/...
+
+.PHONY: mcptasks-test
+mcptasks-test: ## Run the MCP Tasks, MRTR, progress and subscription tests
+	mkdir -p $(MCPTASKS_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(MCPTASKS_DIR)/coverage.out \
+		$(MCPTASKS_PACKAGES) 2>&1 | tee $(MCPTASKS_DIR)/test.log
+
+.PHONY: mcptasks-coverage
+mcptasks-coverage: ## Report MCP Tasks coverage from the last run
+	@if [ -s $(MCPTASKS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(MCPTASKS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make mcptasks-test first"; exit 1; \
+	fi
+
+.PHONY: mcptasks-verify
+mcptasks-verify: mcptasks-test mcptasks-coverage ## Run the MCP Tasks gate and assert named evidence
+	@count=0; for test in \
+		TestTasksGetMapsEveryEngineState \
+		TestTasksGetMapsEveryEngineStateOverTheWire \
+		TestUnknownTaskIsNotReportedAsFailed \
+		TestAwaitingApprovalIsNotMRTR \
+		TestMRTRApprovalBoundary \
+		TestMRTRInputRequestCannotNameASecret \
+		TestMRTRStateIsSignedAndBound \
+		TestTasksExtensionRequiresClientCapability \
+		TestTasksExtensionIsAdvertised \
+		TestTasksGetRefusesCallerWithoutTaskPermission \
+		TestTasksGetRecordsAServiceScopeDenial \
+		TestTasksGetRequiresNameHeaderAgreement \
+		TestTasksCancelReachesTheTaskService \
+		TestTasksCancelIsIdempotentForTerminalTask \
+		TestTasksUpdateOnlyAcknowledges \
+		TestFallbackTaskToolsUseTheSameEngine \
+		TestTaskMethodsSpendTheRightRateClass \
+		TestEncodedCancelToolSpendsWriteQuota \
+		TestCompatibilityCancelToolSpendsWriteQuota \
+		TestTaskViewCarriesProgress \
+		TestMRTRReturnsInputRequiredThenCompletes \
+		TestMRTRRequiresElicitationCapability \
+		TestMRTRDeclineDoesNotExecute \
+		TestMRTRRejectsTamperedState \
+		TestMRTRRejectsAnotherActor \
+		TestMRTRRejectsExpiredState \
+		TestMRTRStateIsBoundToTheOriginalArguments \
+		TestSubscriptionsListenAcceptsTaskSubscription \
+		TestSubscriptionsListenRejectsUnreadableTask \
+		TestSubscriptionsListenRequiresTheTasksCapability \
+		TestListenTaskEventFilter \
+		TestTaskEventBrokerDeliversLifecycleAndProgress \
+		TestTaskEventBrokerPublishesCancellation \
+		TestTaskEventBrokerDoesNotBlockTheEngine \
+		TestTaskEventBrokerDropsWhenTheSubscriberIsSlow \
+		TestTaskEventBrokerClosesWithTheStream \
+		TestTaskListenSourceDeliversThePollableView \
+		TestTaskListenSourceDropsUnsubscribedAndInvisible \
+		TestTaskListenSourceCoalescesTheLatestState \
+		TestTaskListenSourceUsesTheRefreshedActor \
+		TestTaskListenSourceClosesWithTheStream \
+		TestRevalidateListenActorUsesCurrentPermissions \
+		TestTaskMethodsRecordAuthzDenied \
+		TestTasksCancelReachesTheTaskEngineAndAudits \
+		TestTasksGetReadsThePersistedProgress \
+		TestTasksUnknownOutcomeSurvivesPolling \
+		TestTasksMethodsAreRefusedOnThe2025Profile; do \
+		grep -q -- "--- PASS: $$test" $(MCPTASKS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "mcptasks: $$count named acceptance tests ran and passed"
+
 ## --- RBAC, resource scopes and Agent ceilings (Issue #31) --------------------
 #
 # The evidence is runtime authorization behaviour: the preset matrix, custom-role union and
@@ -714,6 +1049,42 @@ cross-build: ## Cross-build every Go binary for linux/amd64 and linux/arm64 into
 				$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $$out ./cmd/$$b
 		done
 	done
+
+## --- MCP Agent credentials and rate limits (Issue #37) ----------------------
+#
+# The evidence is runtime behaviour: static-token and OAuth lifecycle, hash-only storage,
+# rotation overlap, immediate revocation, permission reduction, expiry reminders, the
+# bounded global/per-principal limiter, the client-side refresh/backoff path and the MCP
+# transport's bearer branch. Every test uses temporary SQLite directories or httptest, so
+# the gate needs no service, container, real issuer or production credential.
+
+CREDENTIALS_DIR ?= $(DIST_DIR)/credentials
+CREDENTIALS_PACKAGES := ./internal/controlplane/credentials/... ./internal/controlplane/ratelimit/... ./internal/credclient/... ./internal/credential/... ./internal/controlplane/mcpcompat/... ./internal/controlplane/mcphttp/... ./internal/controlplane/httpapi/...
+CREDENTIALS_TESTS := TestStaticTokenLifecycleAndHashOnlyStorage TestOAuthClientCredentialsIssuesShortLivedOpaqueTokens TestOAuthSecretRotationKeepsBoundedDualSecretOverlap TestClientSecretRotationKeepsIssuedAccessTokens TestOAuthClientCredentialIsIssuerBound TestAutomaticOAuthSecretRotationUsesOverlap TestOAuthClientCanRotateItsOwnSecret TestRevocationAndPermissionReductionApplyOnTheNextRequest TestPermissionIncreaseDoesNotWidenAnAgentCredential TestStaticTokenExpiryAndReminder TestCredentialOperationsRequireManagementPermissionAndScope TestBearerFailureAndAuditDoNotContainThePresentedValue TestPermanentCredentialNeverExpires TestCustomExpiryIsHonored TestCredentialAuditDetailIsStructured TestConcurrentRevocationAndAuthentication TestConcurrentCreationDoesNotExceedThePerAgentBound TestReadAndWriteBudgetsAreSeparate TestBurstThenRetryAfter TestPerPrincipalIsolation TestOwnerBypassesOrdinaryQuotaButNotSystemOverload TestGlobalQuotaAppliesAcrossPrincipals TestBucketMapIsBounded TestUnknownRateClassIsRejected TestConcurrentBurstIsExact TestClientCredentialsObtainsAndRefreshesAutomatically TestClientCredentialsRetriesRetryableFailureAndHonoursRetryAfter TestClientCredentialsDoesNotRetryInvalidClient TestClientCredentialsKeepsTheSecretOutOfTheURL TestClientCredentialsRequiresHTTPSByDefault TestClientCredentialsRotatesSecretAutomatically TestStaticToken TestTokenEndpointErrorBodyIsNotEchoed TestFileStoreProtectsSecrets TestFileStoreRejectsTraversalAndSymlinks TestEnvStoreIsReadOnly TestMemoryStore TestBearerAuthenticationResolvesTheAgentPrincipal TestBearerAuthenticationFailureIsRejectedWithoutEcho TestNonBearerAuthorizationIsRejected TestCompatibilityInitializeIsRateLimited TestCompatibilityTranslatedRequestDoesNotDoubleChargeTheQuota TestCompatibilityTransportRateLimitIsEnforced TestConcurrentListenStreamsRespectTheLimit TestOAuthRotateHandlerReturnsTheNewSecretOnce
+
+.PHONY: credentials-test
+credentials-test: ## Run credential, limiter, client and bearer-transport tests
+	mkdir -p $(CREDENTIALS_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(CREDENTIALS_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/credentials/...,./internal/controlplane/ratelimit/...,./internal/credclient/...,./internal/credential/...,./internal/controlplane/mcpcompat/...,./internal/controlplane/mcphttp/... \
+		$(CREDENTIALS_PACKAGES) 2>&1 | tee $(CREDENTIALS_DIR)/test.log
+
+.PHONY: credentials-coverage
+credentials-coverage: ## Report credential package coverage from the last run
+	@if [ -s $(CREDENTIALS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(CREDENTIALS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make credentials-test first"; exit 1; \
+	fi
+
+.PHONY: credentials-verify
+credentials-verify: credentials-test credentials-coverage ## Run the credential gate and assert named evidence
+	@count=0; for test in $(CREDENTIALS_TESTS); do \
+		grep -q -- "--- PASS: $$test" $(CREDENTIALS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "credentials: $$count named acceptance tests ran and passed"
 
 ## --- Web -------------------------------------------------------------------
 

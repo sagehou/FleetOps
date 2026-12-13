@@ -75,6 +75,9 @@ type Client struct {
 	maxResponseBytes int64
 	now              func() time.Time
 	http             *http.Client
+	// streamHTTP has no overall timeout: a followed log stream is bounded by its request
+	// context, not by the short request deadline used for JSON calls.
+	streamHTTP *http.Client
 }
 
 // New validates the configuration and returns a client.
@@ -134,6 +137,13 @@ func New(config Config) (*Client, error) {
 			Transport: transport,
 			Timeout:   timeout,
 			// A redirect would move the request off the pinned socket path.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		streamHTTP: &http.Client{
+			Transport: transport,
+			// No Timeout: the request context carries the log request's deadline.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -199,6 +209,32 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, target 
 		return fmt.Errorf("%w: decode Engine response: %w", ErrQuery, err)
 	}
 	return nil
+}
+
+// getStream issues one read-only streaming GET and returns the body.
+//
+// The caller owns the body and must close it. The response is not buffered because a
+// followed log stream has no natural end; bounding is the caller's job through the request
+// context and the line/byte limits it applies while reading.
+func (c *Client) getStream(ctx context.Context, path string, query url.Values) (io.ReadCloser, error) {
+	endpoint := c.baseURL + path
+	if len(query) > 0 {
+		endpoint += "?" + query.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build docker log request: %w", err)
+	}
+	request.Header.Set("Accept", "application/vnd.docker.raw-stream")
+	response, err := c.streamHTTP.Do(request)
+	if err != nil {
+		return nil, classifyTransportError(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		return nil, classifyStatus(response.StatusCode)
+	}
+	return response.Body, nil
 }
 
 // classifyStatus maps an Engine HTTP status onto a distinct unavailable state.

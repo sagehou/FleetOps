@@ -59,6 +59,7 @@ type harness struct {
 	store  *sqlitestore.Store
 	engine *tasks.Service
 	clock  *testClock
+	events *tasks.Broker
 }
 
 // newHarness opens a migrated store and wires the real audit service and Task Engine.
@@ -66,6 +67,12 @@ type harness struct {
 // Nothing is faked: the audit chain is the production one, so "the state change and its audit
 // record commit together" is exercised against the component that enforces it.
 func newHarness(t *testing.T) *harness {
+	t.Helper()
+	return newHarnessWith(t, nil)
+}
+
+// newHarnessWith builds the same real engine with a test-specific configuration.
+func newHarnessWith(t *testing.T, configure func(*tasks.Config)) *harness {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
@@ -86,17 +93,24 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatalf("build audit service: %v", err)
 	}
-	engine, err := tasks.New(tasks.Config{
+	events := tasks.NewBroker(64)
+	t.Cleanup(events.Close)
+	cfg := tasks.Config{
 		Store:   store,
 		AuditTx: auditService,
 		Tx:      store,
 		ReadTx:  store,
 		Clock:   clock,
-	})
+		Events:  events,
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	engine, err := tasks.New(cfg)
 	if err != nil {
 		t.Fatalf("build task engine: %v", err)
 	}
-	h := &harness{store: store, engine: engine, clock: clock}
+	h := &harness{store: store, engine: engine, clock: clock, events: events}
 	h.seed(t)
 	return h
 }

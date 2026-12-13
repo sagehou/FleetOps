@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"sort"
 	"sync"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/drift"
 	"github.com/sagehou/FleetOps/internal/idgen"
 )
 
@@ -86,6 +88,9 @@ type Config struct {
 	// human confirmation survives a restart and is reported on the next snapshot. A nil store
 	// keeps the decisions only for the lifetime of a Projects cache.
 	ProjectDecisions ProjectDecisionStore
+	// Drift enables configuration fingerprints and drift detection (#22). A nil value disables
+	// the drift loop; the fingerprint kinds that have no source are simply not observed.
+	Drift *DriftSettings
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// Rand returns a value in [0,1) for retry jitter. A nil function uses the
@@ -139,6 +144,8 @@ type Manager struct {
 	// systemdLogged deduplicates the availability log so a permanently restricted
 	// container logs once instead of every cycle.
 	systemdLogged string
+	// drift is the configuration fingerprint engine. It is nil when drift is not configured.
+	drift *drift.Engine
 }
 
 // NewManager validates the configuration and returns a manager.
@@ -213,6 +220,24 @@ func NewManager(config Config) (*Manager, error) {
 			maxAge:    baselineMaxAgeFor(active, config.BaselineMaxAge),
 			coldStart: config.ColdStartSamples,
 		}),
+	}
+	if config.Drift != nil {
+		if config.Drift.Store == nil {
+			return nil, errors.New("drift settings require a store")
+		}
+		engine, err := drift.New(drift.Config{
+			NodeID:       config.NodeID,
+			Store:        config.Drift.Store,
+			Window:       config.Drift.Window,
+			Threshold:    config.Drift.Threshold,
+			MaxDiffLines: config.Drift.MaxDiffLines,
+			MaxDiffBytes: config.Drift.MaxDiffBytes,
+			Now:          config.Now,
+		})
+		if err != nil {
+			return nil, err
+		}
+		manager.drift = engine
 	}
 	return manager, nil
 }
@@ -353,7 +378,6 @@ func (m *Manager) notifyCadence() {
 	if notify != nil {
 		notify()
 	}
-}
 
 // Collect samples the host and appends the samples to the bounded metric buffer.
 //
@@ -621,6 +645,7 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 			slog.String("reason", discoveryReason(discoveryErr)))
 	}
 	resources = append(resources, discovered.Resources...)
+	relationships := append([]domain.RelationshipObservation(nil), discovered.Relationships...)
 
 	report := generated.InventoryReport{
 		BatchID:         generated.BatchID(batchID),
@@ -634,22 +659,45 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 			Architecture:   stringPointer(info.Arch),
 			Virtualization: stringPointer(virtualization),
 		},
-		Resources:  resources,
-		Collectors: discovered.Collectors,
-		Incomplete: boolPointer(discovered.Incomplete),
+		Resources:     resources,
+		Relationships: generatedRelationships(relationships),
+		Collectors:    discovered.Collectors,
+		Incomplete:    boolPointer(discovered.Incomplete),
 	}
 
 	// The systemd units are collected after the node identity so an unavailable collector
 	// yields an incomplete snapshot rather than no snapshot: losing the platform record
 	// because a container cannot read the host's service manager would be a worse outcome
 	// than reporting the host without its units.
-	if units, incomplete := m.systemdResources(ctx, now); incomplete {
+	units, unitRelationships, systemdCollectors, incomplete := m.systemdResources(ctx, now)
+	report.Collectors = append(report.Collectors, systemdCollectors...)
+	if incomplete {
 		// Either collector being unreadable makes the snapshot partial. This must not clear a
 		// flag Docker already set: the two collectors are independent, and overwriting the
 		// value would turn "could not read Docker" into "complete" as soon as systemd succeeded.
 		report.Incomplete = boolPointer(true)
 	} else if len(units) > 0 {
 		report.Resources = append(report.Resources, generatedResources(units)...)
+		report.Relationships = append(report.Relationships,
+			generatedRelationships(unitRelationships)...)
+	}
+
+	// The contract bounds one snapshot at 20000 relationships. Truncation is safe only if the
+	// Control Plane knows the snapshot is partial: otherwise the omitted edges would be aged as
+	// missing. Sorting first makes the retained subset deterministic across collection order.
+	sort.Slice(report.Relationships, func(i, j int) bool {
+		left, right := report.Relationships[i], report.Relationships[j]
+		if left.FromResourceID != right.FromResourceID {
+			return left.FromResourceID < right.FromResourceID
+		}
+		if left.RelationshipType != right.RelationshipType {
+			return left.RelationshipType < right.RelationshipType
+		}
+		return left.ToResourceID < right.ToResourceID
+	})
+	if len(report.Relationships) > domain.MaxInventoryRelationships {
+		report.Relationships = report.Relationships[:domain.MaxInventoryRelationships]
+		report.Incomplete = boolPointer(true)
 	}
 
 	payload, err := json.Marshal(report)

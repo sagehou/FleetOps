@@ -18,7 +18,8 @@ import (
 //  2. The Authorizer narrows visibility and pre-checks a call. It exists because tool and
 //     resource *catalogues* are not application entities: nothing in internal/app lists
 //     "which tools may this Agent see". #8 (authentication) and #31 (RBAC) will supply the
-//     real implementation, and #37 will feed it the Agent's effective permissions.
+//     real implementation; #37 feeds it the Agent's effective permissions through the
+//     bearer credential path.
 //
 // The direction of trust is one-way: this package may hide more than the application
 // service allows, never less. A denial here is final; an allow here only means "continue to
@@ -41,6 +42,12 @@ const (
 	// ActionReadNodeMetrics asks whether one node's metric history may be read. It is
 	// separate from ActionReadNode because a role may see health without seeing telemetry.
 	ActionReadNodeMetrics Action = "nodes.metrics.read"
+	// ActionReadTask asks whether durable tasks may be read. It gates the Tasks extension
+	// read path, the fallback task query tool and the task status subscription.
+	ActionReadTask Action = "tasks.read"
+	// ActionOperateTask asks whether a durable task may be cancelled. It is separate from
+	// ActionReadTask because a role may observe work without being allowed to stop it.
+	ActionOperateTask Action = "tasks.operate"
 )
 
 // Target identifies what a decision is about.
@@ -51,6 +58,7 @@ type Target struct {
 	NodeID      *domain.NodeID
 	NodeGroupID *domain.NodeGroupID
 	ResourceID  *domain.ResourceID
+	TaskID      *domain.TaskID
 	Action      Action
 }
 
@@ -113,8 +121,8 @@ type LimitDecision struct {
 // RateLimiter enforces global and per-Agent quotas.
 //
 // #37 owns the policy: limits, burst sizes, read/write separation, Retry-After values and
-// the Owner/Admin exemption. This port exists so the call path is already unified and the
-// policy can be installed without touching tool code or inventing numbers here.
+// the Owner/Admin exemption. The production binary installs its bounded limiter; this port
+// keeps the call path independent of the policy implementation.
 type RateLimiter interface {
 	// Allow spends one request of the given class for this actor.
 	Allow(ctx context.Context, actor app.Actor, class RateClass) (LimitDecision, error)

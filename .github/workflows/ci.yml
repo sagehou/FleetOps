@@ -324,6 +324,68 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # MCP Agent credentials and rate limits (Issue #37): static-token and OAuth
+  # client-credentials lifecycle, hash-only storage, secret rotation overlap,
+  # immediate revocation, owner-disable and permission-reduction re-checks, expiry
+  # reminders, bounded global/per-principal quotas, the client refresh/backoff path
+  # and the MCP transport bearer branch.
+  #
+  # Every case uses temporary SQLite directories or httptest. No real issuer,
+  # production credential, container or VPS is involved.
+  # ---------------------------------------------------------------------------
+  credentials:
+    name: credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Credential, token, rotation, revocation, reminder and quota tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make credentials-verify
+
+      - name: Credential coverage summary
+        if: always()
+        run: |
+          if [ -s dist/credentials/coverage.out ]; then
+            {
+              echo '### Credential coverage'
+              echo '```text'
+              go tool cover -func=dist/credentials/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named credential acceptance test ran
+        run: |
+          set -euo pipefail
+          count=$(grep -c -- '--- PASS: Test' dist/credentials/test.log)
+          echo "credentials: ${count} named acceptance tests passed"
+          test "$count" -ge 45
+
+      - name: Upload credential reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: credentials-reports
+          path: dist/credentials/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Bootstrap and enrollment (Issue #9): one-time node-bound tokens, hash-only
   # storage, atomic consumption, expiry/replay/cross-node/concurrent/revocation
   # negatives, public-key validation and the Agent key store.
@@ -586,6 +648,146 @@ jobs:
         with:
           name: tasks-reports
           path: dist/tasks/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # MCP Tasks (Issue #36): the Tasks extension over the durable engine, MRTR,
+  # progress pass-through, the task subscription source and the 2025 refusal.
+  #
+  # The evidence is protocol and engine behaviour, not a compile check: every
+  # engine state maps to an extension status, cancellation reaches the real Task
+  # Engine and its audit chain, MRTR asks for one non-sensitive input and resumes,
+  # progress survives polling, and the listen source delivers post-commit changes.
+  # ---------------------------------------------------------------------------
+  mcptasks:
+    name: mcptasks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: MCP Tasks, MRTR, progress and subscription tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p dist/mcptasks
+          make mcptasks-verify 2>&1 | tee dist/mcptasks/verify.log
+
+      - name: Assert every named acceptance test ran
+        # The Makefile asserts each name; this step re-reads the count so a shortened
+        # list is visible in the job log and cannot quietly shrink the gate.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^mcptasks: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/mcptasks/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "mcptasks: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 47
+
+      - name: MCP Tasks coverage summary
+        if: always()
+        run: |
+          if [ -s dist/mcptasks/coverage.out ]; then
+            {
+              echo '### MCP Tasks coverage'
+              echo '```text'
+              go tool cover -func=dist/mcptasks/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload MCP Tasks reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcptasks-reports
+          path: dist/mcptasks/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Approval (Issue #25): risk grading, immutable plan fingerprints, fresh-MFA
+  # decisions, self-approval authority, fingerprint binding, expiry, rejection,
+  # revocation and the audit trail.
+  #
+  # This is a separate check because its evidence is the decision matrix against
+  # the real SQLite store and the real audit chain, not a compile result. It uses
+  # temporary directories and in-process actors, so no VPS, credential or
+  # privileged runner is involved.
+  # ---------------------------------------------------------------------------
+  approval:
+    name: approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Risk, plan, approval and audit tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p dist/approval
+          make approval-verify 2>&1 | tee dist/approval/verify.log
+
+      - name: Approval coverage summary
+        if: always()
+        run: |
+          if [ -s dist/approval/coverage.out ]; then
+            {
+              echo '### Approval coverage'
+              echo '```text'
+              go tool cover -func=dist/approval/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # `approval-verify` greps each acceptance name and prints the count it verified.
+        # This step re-reads that number so a shortened list is visible and a renamed test
+        # fails here instead of quietly shrinking the gate.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^approval: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/approval/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the approval acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "approval: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 23
+
+      - name: Upload approval reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: approval-reports
+          path: dist/approval/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -1196,6 +1398,421 @@ jobs:
         with:
           name: systemd-reports
           path: dist/systemd/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Resource Graph (Issue #40): typed directed edges, source precedence,
+  # same-priority conflict candidates, the Unverified/Stale/Removed presence
+  # lifecycle and stable-identity tombstones. The suite uses a temporary SQLite
+  # directory, recorded Docker/systemd fixtures and in-process actors, so it
+  # needs no daemon, VPS or privileged runner. The named-test assertion treats a
+  # skipped test as missing.
+  # ---------------------------------------------------------------------------
+  resourcegraph:
+    name: resourcegraph
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/resourcegraph
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "docker_binary=$(command -v docker || echo none)"
+            echo "systemd_runtime_dir=$([ -d /run/systemd/system ] && echo present || echo absent)"
+          } | tee dist/resourcegraph/build-metadata.txt
+
+      - name: Domain, discovery, ingestion and tombstone tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make resourcegraph-test
+
+      - name: Repeat identity, conflict and aging tests
+        # A single pass is not evidence that precedence is stable or that an older
+        # snapshot cannot age the graph. The repeat run exercises the same cases
+        # with the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make resourcegraph-test-repeat
+
+      - name: Resource Graph coverage summary
+        if: always()
+        run: |
+          if [ -s dist/resourcegraph/coverage.out ]; then
+            {
+              echo '### Resource Graph coverage'
+              echo '```text'
+              go tool cover -func=dist/resourcegraph/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves every item.
+        # A skipped test is treated as missing, so "skipped = passed" cannot happen here.
+        run: |
+          set -euo pipefail
+          required=(
+            TestRelationshipTypesDirectionsAndSourcePriorityAreDeclared
+            TestHigherPrioritySourceReplacesALowerPriorityRelationship
+            TestSamePriorityConflictKeepsTheEffectiveEdgeAndRecordsTheCandidate
+            TestSamePriorityOlderObservationIsIgnored
+            TestRelationshipMissLifecycleFollowsTheDeclaredStateMachine
+            TestAdminConfirmedAndExplicitRelationshipsAreNotAutoCleaned
+            TestRediscoveredStaleRelationshipReturnsToTheActiveGraph
+            TestRemovedRelationshipIsTerminal
+            TestRelationshipObservationRejectsUndeclaredOrImpossibleValues
+            TestTombstoneStatesAreDeclaredAndValidated
+            TestDeriveReportsTypedDirectedRelationships
+            TestRelationshipIdentitySurvivesRenameAndRebuild
+            TestRelationshipSetIsSortedAndDeduplicated
+            TestInventoryAppliesAgentRelationshipsAndRefusesAuthority
+            TestRelationshipPriorityKeepsHigherSourceAndRecordsHistory
+            TestSamePriorityConflictKeepsEffectiveEdgeAndCreatesCandidate
+            TestCompleteSnapshotsAgeRelationshipsAndIncompleteDoNot
+            TestAdminConfirmedRelationshipSurvivesMissingSnapshots
+            TestContainerRebuildTombstonesTheOldIdentity
+            TestLateSnapshotDoesNotChangeRelationships
+            TestRelationshipReadRequiresBothEndpointsInScope
+            TestTombstoneStatesCoverArchivedAndTerminated
+            TestRelationshipEndpointMustBeObserved
+            TestFullGraphReturnsEveryEdgeButTheAuthorizedViewFiltersBothEndpoints
+            TestGraphReadIsDenyByDefault
+            TestConflictResolutionIsAuditedAndUpdatesTheEffectiveEdge
+            TestAdminCorrectionWinsOverDiscoveryAndOperation
+            TestResolveConflictRejectsAnOutOfScopeEndpoint
+            TestCollectorCompletenessRequiresARunAndAvailableRead
+            TestCollectorOwnershipMapsResourceKinds
+            TestCollectorOwnershipMapsRelationshipEndpoints
+            TestUnavailableCollectorKeepsItsResources
+            TestCollectorUnconfiguredKeepsSystemdResources
+            TestOfflineAgentDoesNotDeleteAndAgesByGrace
+          )
+          log=dist/resourcegraph/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload Resource Graph reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resourcegraph-reports
+          path: dist/resourcegraph/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+
+  # ---------------------------------------------------------------------------
+  # Bounded logs (Issue #19): three sources, path/symlink refusals, line/byte/window
+  # ceilings, redaction, the in-memory lease, WebSocket frames and the audit record.
+  # Engine and journald are fakes/httptest doubles, so the job needs no Docker socket,
+  # no journald and no privileged runner.
+  # ---------------------------------------------------------------------------
+  logs:
+    name: logs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/logs
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "host_journald=$(command -v journalctl || echo absent)"
+          } | tee dist/logs/build-metadata.txt
+
+      - name: Bounded log tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make logs-test
+
+      - name: Repeat the stream, lease and poller tests with the race detector
+        shell: bash
+        run: |
+          set -o pipefail
+          make logs-test-repeat
+
+      - name: Log coverage summary
+        if: always()
+        run: |
+          if [ -s dist/logs/coverage.out ]; then
+            {
+              echo '### bounded log coverage'
+              echo '```text'
+              go tool cover -func=dist/logs/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        run: |
+          set -euo pipefail
+          required=(
+            TestNormalizeLogQueryAppliesTheDocumentedDefaults
+            TestNormalizeLogQueryRefusesEveryUnboundedShape
+            TestValidateLogTargetRejectsTraversalAndUnsafeShapes
+            TestIsKnownLogSourceKindIsTotal
+            TestScrubRemovesCredentialShapes
+            TestScrubLeavesOrdinaryText
+            TestTruncateKeepsUTF8
+            TestLogSourceRegistrationIsScopedAndIdempotent
+            TestLogSourceRejectsAPathShapeThatCouldEscape
+            TestQueryReturnsABoundedRedactedExcerpt
+            TestQueryRejectsANodeOutsideTheCallersScope
+            TestQueryRefusesARequestAboveTheCeiling
+            TestQueryTimesOutWithoutAnAgent
+            TestAuditFailureFailsAQueryClosed
+            TestStreamLimitReturnsRateLimitedAndCloseReleases
+            TestClaimRefusesAnAgentWithoutTheLogCapability
+            TestSourceRegistrationIsIdempotentAndResolvesThePath
+            TestSubmitChunkIsIdempotent
+            TestStreamLeaseIsRenewedByAnEmptyChunk
+            TestHTTPLogQueryReturnsTheRedactedResult
+            TestHTTPLogStreamDeliversKeepAliveLineAndEnd
+            TestHTTPLogStreamDenialIsAudited
+            TestHTTPLogStreamRequiresAnUpgrade
+            TestDockerLogReadDemultiplexesStdoutAndStderr
+            TestDockerLogReadRejectsANonIdentifierTarget
+            TestDockerLogReadMapsAnEngineRefusal
+            TestDockerLogReadStopsWhenTheEmitterDoes
+            TestDockerLogReadHandlesAQuietFollowUntilTheContextEnds
+            TestJournalReadParsesJSONLines
+            TestJournalReadFollowUsesACursor
+            TestJournalReadRejectsANonUnitTarget
+            TestJournalReadMapsARunnerFailure
+            TestFileSourceReadsTheRegisteredTail
+            TestFileSourceRejectsTraversalAndSymlink
+            TestFileSourceFollowStopsOnCancellation
+            TestMultiSourceRoutesAndRefusesAnAbsentAdapter
+            TestPollerRedactsAndCompletesARequest
+            TestPollerReportsASourceFailure
+            TestPollerStopsWhenTheControlPlaneCancels
+          )
+          failing=0
+          skipped=()
+          missing=()
+          for name in "${required[@]}"; do
+            if grep -qh -- "--- SKIP: ${name}" dist/logs/*.log; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -qh -- "--- PASS: ${name}" dist/logs/*.log; then
+              missing+=("${name}")
+              failing=1
+            fi
+          done
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          if [ "$failing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests passed"
+
+      - name: Upload log reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-reports
+          path: dist/logs/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Configuration fingerprints and drift (Issue #22): canonical, order-independent
+  # fingerprints for Docker, Compose, systemd and registered files; structured
+  # add/remove/modify/permission diffs; redaction proven against real secret
+  # fixtures; the debounce window; restart consistency; and the Control Plane's
+  # projection and authorized read-back. Every fixture is a temporary file tree,
+  # a recorded adapter fake or an in-process SQLite database, so no Docker daemon,
+  # systemd host or privileged runner is involved.
+  # ---------------------------------------------------------------------------
+  drift:
+    name: drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/drift
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/drift/build-metadata.txt
+
+      - name: Fingerprint, diff, redaction, debounce and persistence tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-test
+
+      - name: Repeat the identity, debounce and restart tests with the race detector
+        # A single green pass is not evidence that a baseline is stable or that a restart
+        # cannot reannounce an episode.
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-test-repeat
+
+      - name: Control Plane projection and authorized read-back tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-readback-test
+
+      - name: Configuration drift coverage summary
+        if: always()
+        run: |
+          if [ -s dist/drift/coverage.out ]; then
+            {
+              echo '### Configuration drift coverage'
+              echo '```text'
+              go tool cover -func=dist/drift/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # A skipped test proves nothing about the behaviour it names, so a SKIP is a hard
+        # failure alongside a missing PASS.
+        run: |
+          set -euo pipefail
+          required=(
+            TestFingerprintIsOrderAndObservationTimestampIndependent
+            TestDiffClassifiesAddedRemovedAndModified
+            TestPermissionOnlyChangeIsClassified
+            TestSensitiveValuesNeverReachADiffOrPayload
+            TestCredentialTableRowsAreRedacted
+            TestContentDiffIsStructuredRedactedAndBounded
+            TestPrivateKeyLineIsRedacted
+            TestPayloadParsingRejectsAnotherVersionAndWrongShapes
+            TestFirstObservationEstablishesBaselineWithoutDrift
+            TestDebounceWindowAndThresholdSuppressAFlappingChange
+            TestRecoveryClearsAnAnnouncedDriftExactlyOnce
+            TestEngineRestartDoesNotReannounceAnEpisode
+            TestExpectedChangeIsAdoptedWithoutDebounce
+            TestAnIncompleteObservationNeverInfersRemoval
+            TestConfirmAdoptsTheCurrentChangeWithoutAnAlert
+            TestFileFingerprintReportsMetadataAndStableHash
+            TestSensitiveFileIsHashedButItsContentIsNeverKept
+            TestCredentialTableFilesAreHashedButNeverDiffed
+            TestKnownCredentialTablePathsAreSensitive
+            TestRegisteredSymlinkIsRefusedAndDoesNotLookDeleted
+            TestRegistrationRejectsTraversalAndRelativePaths
+            TestLargeFileIsMetadataOnly
+            TestBinaryFileDoesNotProduceAContentDiff
+            TestCollectorReportsAMissingFileByOmission
+            TestDriftStoreSurvivesRestart
+            TestDriftStoreIsIdempotentAndReplacesValues
+            TestDriftFingerprintsIgnoreRuntimeStateAndContainerOrder
+            TestComposeServiceFingerprintIsOrderIndependent
+            TestDriftEventIsDeliveredThroughTheEventPipeline
+            TestUnavailableDockerCollectorDoesNotReportRemovals
+            TestSystemdFingerprintIgnoresRuntimeStateAndTimestamps
+            TestAgentConfigFingerprintTreatsRevisionAsExpected
+            TestDriftProjectionStoresAndReadsBackTheStructuredDiff
+            TestDriftProjectionIsIdempotentAndAggregatesByResource
+            TestDriftProjectionClearsOnRecovery
+            TestDriftProjectionRefusesAMalformedPayload
+            TestDriftListAppliesTheNodeScopeBeforePaging
+            TestDriftServiceReadsBackUnderTheCallersScope
+            TestDriftServiceIsDenyByDefault
+            TestDriftServiceRefusesANodeOutsideTheScope
+            TestDriftServiceRefusesUndeclaredFilterValues
+            TestDriftEventRoutesToTheNotificationPipeline
+          )
+          failing=0
+          skipped=()
+          missing=()
+          for name in "${required[@]}"; do
+            if grep -qh -- "--- SKIP: ${name}" dist/drift/*.log; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -qh -- "--- PASS: ${name}" dist/drift/*.log; then
+              missing+=("${name}")
+              failing=1
+            fi
+          done
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          if [ "$failing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests passed"
+
+      - name: Upload configuration drift reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drift-reports
+          path: dist/drift/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -2072,16 +2689,22 @@ jobs:
       - mcp
       - auth
       - rbac
+      - credentials
       - audit
       - persistence
       - telemetry
       - docker
       - systemd
+      - resourcegraph
+      - drift
+      - logs
       - policy
       - notifications
       - bootstrap
       - identity
       - tasks
+      - mcptasks
+      - approval
       - web
       - cross-build
       - integration
@@ -2098,16 +2721,22 @@ jobs:
         mcp=${{ needs.mcp.result }}
         auth=${{ needs.auth.result }}
         rbac=${{ needs.rbac.result }}
+        credentials=${{ needs.credentials.result }}
         audit=${{ needs.audit.result }}
         persistence=${{ needs.persistence.result }}
         telemetry=${{ needs.telemetry.result }}
         docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}
+        resourcegraph=${{ needs.resourcegraph.result }}
+        drift=${{ needs.drift.result }}
+        logs=${{ needs.logs.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}
         tasks=${{ needs.tasks.result }}
+        mcptasks=${{ needs.mcptasks.result }}
+        approval=${{ needs.approval.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}

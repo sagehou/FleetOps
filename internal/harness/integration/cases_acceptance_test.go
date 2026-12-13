@@ -487,8 +487,11 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	if err != nil {
 		fail("wait for metric samples: %v (rows=%d)", err, samples)
 	}
+	// The topology's Agent upload cadence is 60 seconds. A 30-second wait is shorter than one
+	// scheduled upload and turns a slow runner into a false failure; allow two full upload
+	// cycles before declaring the inventory missing.
 	inventoryCount, err := waitForCount(ctx, controlPlaneProbe,
-		`SELECT COUNT(*) FROM inventory_snapshots WHERE agent_id = ?`, 30*time.Second, agentID)
+		`SELECT COUNT(*) FROM inventory_snapshots WHERE agent_id = ?`, 2*time.Minute, agentID)
 	if err != nil {
 		fail("wait for an inventory snapshot: %v (rows=%d)", err, inventoryCount)
 	}
@@ -501,6 +504,66 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		fmt.Sprintf("metric_samples=%d inventory_snapshots=%d node.enrolled=%d", samples, inventoryCount, eventCount), metricStart)
 	c.Step("persisted %d metric samples, %d inventory snapshot and %d node.enrolled event",
 		samples, inventoryCount, eventCount)
+
+	// --- Control Plane drift projection and authorized read-back --------------
+	// The Agent's drift pipeline is covered by the drift job. This case proves the production
+	// Control Plane constructs the read service and serves it over the real HTTP binary: seed
+	// the projection through the same SQLite schema ingestion writes, then read it back as the
+	// owner through the real route.
+	driftReadStart := time.Now()
+	driftPayload := `{"fingerprint_version":"fleetops.config-fingerprint/v1","resource_kind":"file",` +
+		`"resource_key":"/etc/hosts","change_type":"modified","classification":"unplanned_change",` +
+		`"severity":"warning","fields":[{"field":"sha256","change":"modified",` +
+		`"before":"sha256:before","after":"sha256:after"}]}`
+	// The projection stores the product's fixed nine-digit UTC layout. RFC3339Nano omits
+	// trailing zeros, which would make the read fail only on some clock samples.
+	driftNow := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	if _, err := controlPlaneProbe.db.ExecContext(ctx,
+		`INSERT INTO config_drift (node_id, resource_kind, resource_key, display_name, state,
+			change_type, classification, severity, fingerprint_version, diff_digest,
+			field_count, occurrence_count, first_detected_at, last_detected_at, payload, received_at)
+		 VALUES (?, 'file', '/etc/hosts', 'hosts file', 'active', 'modified', 'unplanned_change',
+			'warning', 'fleetops.config-fingerprint/v1', 'sha256:acceptance', 1, 1, ?, ?, ?, ?)`,
+		string(node.ID), driftNow, driftNow, driftPayload, driftNow); err != nil {
+		fail("seed the Control Plane drift projection: %v", err)
+		return
+	}
+	status, raw, err = browser.do(ctx, "GET", "/api/v1/nodes/"+string(node.ID)+"/drift", nil, "")
+	if err != nil || status != 200 {
+		fail("read configuration drift: status=%d err=%v body=%s", status, err, problemText(raw))
+		return
+	}
+	var driftListing struct {
+		Items []struct {
+			ResourceKey string         `json:"resource_key"`
+			State       string         `json:"state"`
+			Payload     map[string]any `json:"payload"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &driftListing); err != nil {
+		fail("decode the drift listing: %v", err)
+		return
+	}
+	foundDrift := false
+	for _, item := range driftListing.Items {
+		if item.ResourceKey != "/etc/hosts" {
+			continue
+		}
+		foundDrift = true
+		if item.State != "active" {
+			fail("drift state = %q, want active", item.State)
+		}
+		if item.Payload["classification"] != "unplanned_change" {
+			fail("drift payload classification = %v", item.Payload["classification"])
+		}
+	}
+	if !foundDrift {
+		fail("the authorized drift read did not return /etc/hosts: %s", problemText(raw))
+		return
+	}
+	report.step("read the Control Plane drift projection through the real HTTP binary",
+		"authorized owner read returned /etc/hosts", driftReadStart)
+	c.Step("read the persisted drift projection through the production drift service")
 
 	// --- duplicate delivery ------------------------------------------------
 	dedupStart := time.Now()
@@ -1059,10 +1122,10 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	}
 	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "MCP tools/list"), "MCP tools/list")
 	toolItems, _ := toolsResult["tools"].([]any)
-	if len(toolItems) != 3 {
-		fail("MCP tools/list returned %d tools, want 3", len(toolItems))
+	if len(toolItems) != 5 {
+		fail("MCP tools/list returned %d tools, want 5 (three reads plus the two task fallbacks)", len(toolItems))
 	}
-	mcpSection.step("tools/list", "the three read-only tools were advertised", toolsStart)
+	mcpSection.step("tools/list", "the three read-only tools and the two task fallback tools were advertised", toolsStart)
 
 	nodeCallStart := time.Now()
 	nodeCall := ownerMCP.do(ctx, http.MethodPost, "/mcp",

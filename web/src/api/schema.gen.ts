@@ -58,6 +58,105 @@ export interface AgentConfigSnapshot {
 }
 
 /**
+ * Credential metadata. No field contains a presented value: `fingerprint` is a short,
+ * non-reversible digest prefix used for display and audit. The current plaintext is returned
+ * exactly once by the create or rotate response.
+ */
+export interface AgentCredential {
+  /**
+   * Stable credential UUID.
+   */
+  id: string;
+  agent_id: AgentIdentityId;
+  kind: AgentCredentialKind;
+  name: string;
+  status: AgentCredentialStatus;
+  /**
+   * OAuth client identifier. Public, not a secret. Present only for an oauth_client.
+   */
+  client_id?: string | undefined;
+  /**
+   * FleetOps issuer this OAuth client is bound to. A token request must name the same
+   * issuer; a mismatch is rejected as `invalid_client`. Static tokens omit it.
+   */
+  issuer?: string | undefined;
+  expires_at?: Timestamp | undefined;
+  created_by?: UserId | undefined;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  revoked_at?: Timestamp | undefined;
+  /**
+   * Stable reason code, not free-form operator text.
+   */
+  revocation_reason?: string | undefined;
+  secret_rotated_at?: Timestamp | undefined;
+  reminded_at?: Timestamp | undefined;
+  /**
+   * Short digest prefix of the current secret. Not a credential.
+   */
+  fingerprint?: string | undefined;
+}
+
+/**
+ * Create a static token or OAuth client. Exactly one expiry form is allowed: a preset
+ * `expires_in_days`, a custom `expires_at`, or `permanent: true`. When none is supplied the
+ * documented default is 90 days.
+ */
+export interface AgentCredentialCreate {
+  kind: AgentCredentialKind;
+  name: string;
+  /**
+   * OAuth issuer binding. Omitted means the instance issuer. A static token must omit it.
+   */
+  issuer?: string | undefined;
+  expires_in_days?: 30 | 90 | 180 | 365 | undefined;
+  expires_at?: Timestamp | undefined;
+  permanent?: boolean | undefined;
+}
+
+/**
+ * One-time secret presentation. The server keeps only a hash; this response is the only time
+ * the plaintext is readable. `previous_secret_expires_at` is set only for an OAuth client
+ * rotation and bounds the old secret's overlap window.
+ */
+export interface AgentCredentialIssued {
+  credential: AgentCredential;
+  secret: string;
+  /**
+   * OAuth client identifier, present only for an oauth_client.
+   */
+  client_id?: string | undefined;
+  previous_secret_expires_at?: Timestamp | undefined;
+}
+
+/**
+ * Credential kind. A static token is a bearer value with a configured expiry or no expiry;
+ * an OAuth client exchanges its secret for a short-lived opaque access token. The client
+ * secret itself is never accepted as a bearer token.
+ */
+export type AgentCredentialKind = "static_token" | "oauth_client";
+
+/**
+ * Credentials attached to one Agent, newest first.
+ */
+export interface AgentCredentialList {
+  items: AgentCredential[];
+}
+
+/**
+ * Optional revocation reason. The service supplies `operator_revoked` when omitted.
+ */
+export interface AgentCredentialRevoke {
+  reason?: string | undefined;
+}
+
+/**
+ * Credential lifecycle. Revocation is terminal and effective on the next request; expiry is
+ * derived from `expires_at` and does not require a background sweep.
+ */
+export type AgentCredentialStatus = "active" | "revoked";
+
+/**
  * Device-specific Agent identity. The private key never leaves the Agent and is
  * never part of any API payload. The Control Plane stores only public key material
  * and salted fingerprints.
@@ -115,6 +214,46 @@ export type AgentIdentityStatus = "pending_enrollment" | "active" | "rotation_re
  * Algorithm compliance is not a FIPS module certification; never advertise it as one.
  */
 export type AgentKeyAlgorithm = "ml-dsa-65";
+
+/**
+ * The control-plane answer to one chunk. canceled ends the Agent's read immediately.
+ */
+export interface AgentLogChunkAck {
+  accepted: boolean;
+  canceled: boolean;
+  retry_after_seconds?: number | undefined;
+}
+
+/**
+ * One idempotent chunk from an Agent. An empty chunk renews the lease and keeps a quiet stream open.
+ */
+export interface AgentLogChunkRequest {
+  sequence: number;
+  lines?: LogLine[] | undefined;
+  done: boolean;
+  truncated?: boolean | undefined;
+  reason?: string | undefined;
+  /**
+   * A stable failure code. Empty means the read ended normally.
+   */
+  failure?: string | undefined;
+}
+
+/**
+ * One leased read request delivered to the owning Agent. The Agent clamps the line and byte bounds to its accepted local limits.
+ */
+export interface AgentLogRequest {
+  request_id: string;
+  node_id: NodeId;
+  source: LogSourceKind;
+  target: string;
+  lines: number;
+  since: Timestamp;
+  until: Timestamp;
+  follow: boolean;
+  max_bytes: number;
+  deadline: Timestamp;
+}
 
 /**
  * Revocation payload. The reason is a stable code plus optional note.
@@ -643,7 +782,7 @@ export type EnrollmentStatus = "issued" | "consumed" | "expired" | "revoked";
  * API v1. Clients localize from this code; `Problem.detail` is a safe English
  * message and must not be shown verbatim when a localized catalog entry exists.
  */
-export type ErrorCode = "validation_failed" | "unauthenticated" | "permission_denied" | "not_found" | "conflict" | "idempotency_conflict" | "idempotency_key_required" | "rate_limited" | "payload_too_large" | "unsupported_media_type" | "version_unsupported" | "state_transition_rejected" | "approval_required" | "approval_expired" | "mfa_required" | "mfa_invalid" | "session_expired" | "step_up_required" | "setup_required" | "setup_closed" | "oidc_failed" | "plan_fingerprint_mismatch" | "plan_not_executable" | "task_not_cancellable" | "task_unknown_outcome" | "precondition_failed" | "dependency_unavailable" | "internal_error";
+export type ErrorCode = "validation_failed" | "unauthenticated" | "permission_denied" | "not_found" | "conflict" | "idempotency_conflict" | "idempotency_key_required" | "rate_limited" | "payload_too_large" | "unsupported_media_type" | "version_unsupported" | "state_transition_rejected" | "approval_required" | "approval_expired" | "mfa_required" | "mfa_invalid" | "session_expired" | "step_up_required" | "setup_required" | "setup_closed" | "oidc_failed" | "invalid_client" | "invalid_grant" | "unsupported_grant_type" | "plan_fingerprint_mismatch" | "plan_not_executable" | "task_not_cancellable" | "task_unknown_outcome" | "precondition_failed" | "dependency_unavailable" | "internal_error";
 
 /**
  * Durable event. Event bodies carry structured, language-neutral payloads and point at
@@ -1120,6 +1259,102 @@ export interface LinkedIdentityList {
 export type LocalePreference = string;
 
 /**
+ * One redacted log line. A line that exceeded the per-line bound is marked truncated and carries only the retained prefix.
+ */
+export interface LogLine {
+  timestamp?: Timestamp | undefined;
+  stream: LogStreamName;
+  message: string;
+  truncated?: boolean | undefined;
+}
+
+/**
+ * A bounded log query. The service enforces a line, byte and time-window ceiling regardless of the requested values.
+ */
+export interface LogQueryRequest {
+  source: LogSourceKind;
+  /**
+   * Container id or name for docker, unit name for journal, or the registered file target when source_id is supplied.
+   */
+  target?: string | undefined;
+  /**
+   * Registered file source identifier. Required when source is file and rejected for every other source.
+   */
+  source_id?: string | undefined;
+  lines: number;
+  since?: Timestamp | undefined;
+  until?: Timestamp | undefined;
+  /**
+   * Live delivery. Only the stream endpoint accepts true.
+   */
+  follow?: boolean | undefined;
+  max_bytes?: number | undefined;
+}
+
+/**
+ * The bounded, redacted result of one log query. Truncation is a normal success, not an error.
+ */
+export interface LogQueryResult {
+  node_id: NodeId;
+  source: LogSourceKind;
+  target?: string | undefined;
+  lines: LogLine[];
+  truncated: boolean;
+  bytes: number;
+  started_at: Timestamp;
+  ended_at: Timestamp;
+}
+
+/**
+ * One registered file source. The target is relative to the Agent's configured log root and is never an absolute path.
+ */
+export interface LogSource {
+  id: string;
+  node_id: NodeId;
+  kind: LogSourceKind;
+  target: string;
+  display_name: string;
+  created_by?: UserId | undefined;
+  created_at: Timestamp;
+}
+
+/**
+ * A new registered file source. Only the file kind is registrable; Docker and journal targets come from observed inventory.
+ */
+export interface LogSourceCreateRequest {
+  kind: LogSourceKind;
+  target: string;
+  display_name?: string | undefined;
+}
+
+/**
+ * The three log sources a node may read. Docker and journal targets are observed identifiers; file targets are pre-registered paths.
+ */
+export type LogSourceKind = "docker" | "journal" | "file";
+
+/**
+ * The registered file sources of one node.
+ */
+export interface LogSourceList {
+  items: LogSource[];
+}
+
+/**
+ * One WebSocket frame. Line frames carry redacted content; keepalive frames prove the stream is alive without content; end closes a completed stream; error closes after a stable reason code.
+ */
+export interface LogStreamFrame {
+  type: "line" | "keepalive" | "end" | "error";
+  line?: LogLine | undefined;
+  reason?: string | undefined;
+  truncated?: boolean | undefined;
+}
+
+/**
+ * The output stream a line came from. It is a stable machine value, never a localized label.
+ */
+export type LogStreamName = "stdout" | "stderr" | "journal" | "file";
+
+/**
  * Native credential login. Exactly one of `username` or `email` identifies the account;
  * supplying both or neither is rejected with `validation_failed`. Email is compared
  * trimmed and case-insensitively; if legacy data contains more than one account with that
@@ -1236,6 +1471,13 @@ export interface McpClientCapabilities {
    * Support for `subscriptions/listen` streams.
    */
   subscriptions?: boolean | undefined;
+  /**
+   * Optional MCP extensions the client declares per request. This is the 2026-07-28
+   * wire spelling; the named `tasks_extension` and `mrtr` flags above are the FleetOps
+   * contract spelling of the same declarations. A server must read capabilities from the
+   * request, never remember them from a prior request.
+   */
+  extensions?: Record<string, unknown> | undefined;
 }
 
 /**
@@ -1331,6 +1573,13 @@ export interface McpServerCapabilities {
    * Input-required results; the client retries with input responses.
    */
   mrtr?: boolean | undefined;
+  /**
+   * Optional MCP extensions this server supports, keyed by extension identifier. The
+   * Tasks extension is advertised under `io.modelcontextprotocol/tasks` when the Task
+   * Engine is wired; `tasks_extension` carries the same claim in the FleetOps contract
+   * spelling. A deployment without an engine advertises neither.
+   */
+  extensions?: Record<string, unknown> | undefined;
 }
 
 /**
@@ -1719,6 +1968,32 @@ export interface NodeUpdate {
   node_group_id?: string | null | undefined;
   tags?: string[] | undefined;
   collection_policy_id?: string | null | undefined;
+}
+
+/**
+ * Short-lived opaque access token. `expires_in` is seconds; the token is a bearer value and
+ * must never be stored in ordinary configuration or a Skill file.
+ */
+export interface OAuthAccessToken {
+  access_token: string;
+  token_type: "Bearer";
+  expires_in: number;
+}
+
+/**
+ * OAuth 2.0 Client Credentials grant. Sent as `application/x-www-form-urlencoded` per RFC
+ * 6749 or, for FleetOps clients, as this JSON shape. The secret belongs in the body or an
+ * HTTP Basic header, never in a URL.
+ */
+export interface OAuthClientCredentialsRequest {
+  grant_type: "client_credentials";
+  /**
+   * FleetOps issuer the client credential was created for. The token endpoint refuses a
+   * credential presented under a different issuer.
+   */
+  issuer: string;
+  client_id: string;
+  client_secret: string;
 }
 
 /**
@@ -3061,20 +3336,24 @@ export type ApiOperationId =
   | "callMcpTransport"
   | "cancelTask"
   | "changeAuthPassword"
+  | "claimAgentLogRequest"
   | "claimAgentTask"
   | "completeAuthSetup"
   | "completeFirstMfaEnrollment"
   | "completeMfaChallenge"
   | "completeOidcAuthorization"
   | "confirmTotpEnrollment"
+  | "createAgentCredential"
   | "createCollectionPolicy"
   | "createEnrollment"
   | "createNode"
   | "createNodeGroup"
+  | "createNodeLogSource"
   | "createOidcProvider"
   | "createPlan"
   | "createUser"
   | "decidePlanApproval"
+  | "deleteNodeLogSource"
   | "deleteOidcProvider"
   | "discoverMcpServer"
   | "getAgent"
@@ -3094,7 +3373,9 @@ export type ApiOperationId =
   | "getReadiness"
   | "getTask"
   | "getVersion"
+  | "issueOAuthAccessToken"
   | "listAgentCapabilities"
+  | "listAgentCredentials"
   | "listAgents"
   | "listAuditEvents"
   | "listAuthSessions"
@@ -3106,12 +3387,14 @@ export type ApiOperationId =
   | "listLinkedOidcIdentities"
   | "listNodeCollectors"
   | "listNodeGroups"
+  | "listNodeLogSources"
   | "listNodes"
   | "listOidcProviders"
   | "listSubscriptionLeases"
   | "listTasks"
   | "listUsers"
   | "logoutAuthSession"
+  | "queryNodeLogs"
   | "regenerateRecoveryCodes"
   | "reportTaskProgress"
   | "reportTaskResult"
@@ -3120,9 +3403,14 @@ export type ApiOperationId =
   | "retireNode"
   | "reviseCollectionPolicy"
   | "revokeAgent"
+  | "revokeAgentCredential"
   | "revokeAuthSession"
   | "revokeEnrollment"
   | "rotateAgentCredential"
+  | "rotateAgentCredentialSecret"
+  | "rotateOAuthClientSecret"
+  | "streamNodeLogs"
+  | "submitAgentLogChunk"
   | "submitEnrollment"
   | "submitEvents"
   | "submitHeartbeat"
@@ -3154,20 +3442,24 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "callMcpTransport", method: "POST", path: "/mcp", tag: "mcp", deprecated: false },
   { operationId: "cancelTask", method: "POST", path: "/api/v1/tasks/{taskId}/cancel", tag: "operations", deprecated: false },
   { operationId: "changeAuthPassword", method: "POST", path: "/api/v1/auth/credential", tag: "auth", deprecated: false },
+  { operationId: "claimAgentLogRequest", method: "POST", path: "/api/v1/agent/log-requests/claim", tag: "agents", deprecated: false },
   { operationId: "claimAgentTask", method: "POST", path: "/api/v1/agent/tasks/claim", tag: "operations", deprecated: false },
   { operationId: "completeAuthSetup", method: "POST", path: "/api/v1/auth/setup/complete", tag: "auth", deprecated: false },
   { operationId: "completeFirstMfaEnrollment", method: "POST", path: "/api/v1/auth/mfa/enroll/complete", tag: "auth", deprecated: false },
   { operationId: "completeMfaChallenge", method: "POST", path: "/api/v1/auth/mfa/verify", tag: "auth", deprecated: false },
   { operationId: "completeOidcAuthorization", method: "GET", path: "/api/v1/auth/oidc/callback", tag: "auth", deprecated: false },
   { operationId: "confirmTotpEnrollment", method: "POST", path: "/api/v1/auth/mfa/totp/confirm", tag: "auth", deprecated: false },
+  { operationId: "createAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/credentials", tag: "agents", deprecated: false },
   { operationId: "createCollectionPolicy", method: "POST", path: "/api/v1/collection-policies", tag: "telemetry", deprecated: false },
   { operationId: "createEnrollment", method: "POST", path: "/api/v1/agents/enrollments", tag: "agents", deprecated: false },
   { operationId: "createNode", method: "POST", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "createNodeGroup", method: "POST", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
+  { operationId: "createNodeLogSource", method: "POST", path: "/api/v1/nodes/{nodeId}/log-sources", tag: "logs", deprecated: false },
   { operationId: "createOidcProvider", method: "POST", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
   { operationId: "createPlan", method: "POST", path: "/api/v1/plans", tag: "operations", deprecated: false },
   { operationId: "createUser", method: "POST", path: "/api/v1/users", tag: "users", deprecated: false },
   { operationId: "decidePlanApproval", method: "POST", path: "/api/v1/plans/{planId}/approval", tag: "operations", deprecated: false },
+  { operationId: "deleteNodeLogSource", method: "DELETE", path: "/api/v1/nodes/{nodeId}/log-sources/{sourceId}", tag: "logs", deprecated: false },
   { operationId: "deleteOidcProvider", method: "DELETE", path: "/api/v1/oidc-providers/{providerId}", tag: "oidc-providers", deprecated: false },
   { operationId: "discoverMcpServer", method: "POST", path: "/api/v1/mcp/discover", tag: "mcp", deprecated: false },
   { operationId: "getAgent", method: "GET", path: "/api/v1/agents/{agentId}", tag: "agents", deprecated: false },
@@ -3187,7 +3479,9 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "getReadiness", method: "GET", path: "/api/v1/health/ready", tag: "meta", deprecated: false },
   { operationId: "getTask", method: "GET", path: "/api/v1/tasks/{taskId}", tag: "operations", deprecated: false },
   { operationId: "getVersion", method: "GET", path: "/api/v1/version", tag: "meta", deprecated: false },
+  { operationId: "issueOAuthAccessToken", method: "POST", path: "/api/v1/oauth/token", tag: "agents", deprecated: false },
   { operationId: "listAgentCapabilities", method: "GET", path: "/api/v1/agents/{agentId}/capabilities", tag: "agents", deprecated: false },
+  { operationId: "listAgentCredentials", method: "GET", path: "/api/v1/agents/{agentId}/credentials", tag: "agents", deprecated: false },
   { operationId: "listAgents", method: "GET", path: "/api/v1/agents", tag: "agents", deprecated: false },
   { operationId: "listAuditEvents", method: "GET", path: "/api/v1/audit-events", tag: "operations", deprecated: false },
   { operationId: "listAuthSessions", method: "GET", path: "/api/v1/auth/sessions", tag: "auth", deprecated: false },
@@ -3199,12 +3493,14 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listLinkedOidcIdentities", method: "GET", path: "/api/v1/auth/oidc/links", tag: "auth", deprecated: false },
   { operationId: "listNodeCollectors", method: "GET", path: "/api/v1/nodes/{nodeId}/collectors", tag: "nodes", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
+  { operationId: "listNodeLogSources", method: "GET", path: "/api/v1/nodes/{nodeId}/log-sources", tag: "logs", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "listOidcProviders", method: "GET", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
   { operationId: "listSubscriptionLeases", method: "GET", path: "/api/v1/mcp/subscription-leases", tag: "mcp", deprecated: false },
   { operationId: "listTasks", method: "GET", path: "/api/v1/tasks", tag: "operations", deprecated: false },
   { operationId: "listUsers", method: "GET", path: "/api/v1/users", tag: "users", deprecated: false },
   { operationId: "logoutAuthSession", method: "POST", path: "/api/v1/auth/logout", tag: "auth", deprecated: false },
+  { operationId: "queryNodeLogs", method: "POST", path: "/api/v1/nodes/{nodeId}/logs/query", tag: "logs", deprecated: false },
   { operationId: "regenerateRecoveryCodes", method: "POST", path: "/api/v1/auth/recovery-codes", tag: "auth", deprecated: false },
   { operationId: "reportTaskProgress", method: "POST", path: "/api/v1/agent/tasks/{taskId}/progress", tag: "operations", deprecated: false },
   { operationId: "reportTaskResult", method: "POST", path: "/api/v1/agent/tasks/{taskId}/result", tag: "operations", deprecated: false },
@@ -3213,9 +3509,14 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "retireNode", method: "DELETE", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "reviseCollectionPolicy", method: "PUT", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
   { operationId: "revokeAgent", method: "POST", path: "/api/v1/agents/{agentId}/revoke", tag: "agents", deprecated: false },
+  { operationId: "revokeAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/credentials/{credentialId}/revoke", tag: "agents", deprecated: false },
   { operationId: "revokeAuthSession", method: "DELETE", path: "/api/v1/auth/sessions/{sessionId}", tag: "auth", deprecated: false },
   { operationId: "revokeEnrollment", method: "POST", path: "/api/v1/agents/enrollments/{enrollmentId}/revoke", tag: "agents", deprecated: false },
   { operationId: "rotateAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/rotate-credential", tag: "agents", deprecated: false },
+  { operationId: "rotateAgentCredentialSecret", method: "POST", path: "/api/v1/agents/{agentId}/credentials/{credentialId}/rotate", tag: "agents", deprecated: false },
+  { operationId: "rotateOAuthClientSecret", method: "POST", path: "/api/v1/oauth/rotate", tag: "agents", deprecated: false },
+  { operationId: "streamNodeLogs", method: "GET", path: "/api/v1/nodes/{nodeId}/logs/stream", tag: "logs", deprecated: false },
+  { operationId: "submitAgentLogChunk", method: "POST", path: "/api/v1/agent/log-requests/{requestId}/chunks", tag: "agents", deprecated: false },
   { operationId: "submitEnrollment", method: "POST", path: "/api/v1/agent/enroll", tag: "agents", deprecated: false },
   { operationId: "submitEvents", method: "POST", path: "/api/v1/agent/events", tag: "telemetry", deprecated: false },
   { operationId: "submitHeartbeat", method: "POST", path: "/api/v1/agent/heartbeat", tag: "agents", deprecated: false },

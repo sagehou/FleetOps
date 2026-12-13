@@ -66,6 +66,7 @@ project baseline and the contract.
 | Severe-anomaly initial upload | 1 minute | `config.DefaultSevereUploadInterval` |
 | Full inventory | 24 hours | `config.DefaultInventoryInterval` |
 | systemd inventory | 15 minutes | `config.DefaultSystemdInterval` (see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md)) |
+| configuration fingerprint | 5 minutes | `config.DefaultDriftInterval` (see [CONFIGURATION-DRIFT.md](CONFIGURATION-DRIFT.md)) |
 | Event flush | 30 seconds | `config.DefaultEventInterval` |
 | Jitter | ±10% | `config.DefaultJitter` |
 | Offline buffer retention | 7 days | `config.DefaultOfflineBufferRetention` |
@@ -187,7 +188,7 @@ labelled series stays raw: `MetricBatchItem` has no labels field, so folding two
 two interfaces into one series-key rollup would be ambiguous. This is a documented contract
 limitation, not a second identity scheme; a future additive contract field can remove it.
 
-The Control Plane stores each rollup in `metric_aggregates` (migration `adaptive/0015`) inside the same
+The Control Plane stores each rollup in `metric_aggregates` (migration `adaptive/0020`) inside the same
 transaction as its batch. A replayed batch is recognised by `batch_id` before any aggregate row
 is written, so a retry cannot double-count. The table indexes `(node_id, series_key, window_end)`
 for the future read/analysis route; this Issue does not invent that API.
@@ -235,10 +236,14 @@ leaves the ready queue, stays inside the bounded buffer as evidence, is counted 
 acknowledgement would claim a server confirmation that never happened.
 
 An inventory snapshot is stored as history even when it arrives after a newer one. Current
-resource values are protected by a per-resource observation-time comparison, so a late
-snapshot cannot overwrite a newer observation. A partial (`incomplete = true`) snapshot never
-deletes previously known resources; nothing in this Issue deletes resources, because removal
-is a Resource Graph decision (#40/#41).
+resource values are protected by a per-source-priority and observation-time comparison, so a
+late snapshot cannot overwrite a newer observation and an Agent cannot overwrite an
+administrator correction. Missing detection is per collector: only a collector that ran and
+reported `available` may tombstone its own resource kinds, and an unconfigured, unavailable or
+failed collector keeps the previous graph values. Relationship aging additionally requires the
+snapshot not be `incomplete`, because the Agent truncates the whole relationship list at the
+contract cap. An offline Agent sends no snapshot and changes nothing. Issue #40 owns that
+decision and the tombstone. See [RESOURCE-GRAPH.md](RESOURCE-GRAPH.md).
 
 ## Liveness
 

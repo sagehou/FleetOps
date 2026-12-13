@@ -79,6 +79,96 @@ type AgentConfigSnapshot struct {
 	Limits                   *AgentRuntimeLimits       `json:"limits,omitempty"`
 }
 
+// AgentCredential is the generated Go form of the `AgentCredential` schema.
+// Credential metadata. No field contains a presented value: `fingerprint` is a short,
+// non-reversible digest prefix used for display and audit. The current plaintext is returned
+// exactly once by the create or rotate response.
+type AgentCredential struct {
+	// Stable credential UUID.
+	// OAuth client identifier. Public, not a secret. Present only for an oauth_client.
+	// FleetOps issuer this OAuth client is bound to. A token request must name the same
+	// issuer; a mismatch is rejected as `invalid_client`. Static tokens omit it.
+	// Stable reason code, not free-form operator text.
+	// Short digest prefix of the current secret. Not a credential.
+	ID               string                `json:"id"`
+	AgentID          AgentIdentityID       `json:"agent_id"`
+	Kind             AgentCredentialKind   `json:"kind"`
+	Name             string                `json:"name"`
+	Status           AgentCredentialStatus `json:"status"`
+	ClientID         *string               `json:"client_id,omitempty"`
+	Issuer           *string               `json:"issuer,omitempty"`
+	ExpiresAt        *Timestamp            `json:"expires_at,omitempty"`
+	CreatedBy        *UserID               `json:"created_by,omitempty"`
+	CreatedAt        Timestamp             `json:"created_at"`
+	UpdatedAt        Timestamp             `json:"updated_at"`
+	RevokedAt        *Timestamp            `json:"revoked_at,omitempty"`
+	RevocationReason *string               `json:"revocation_reason,omitempty"`
+	SecretRotatedAt  *Timestamp            `json:"secret_rotated_at,omitempty"`
+	RemindedAt       *Timestamp            `json:"reminded_at,omitempty"`
+	Fingerprint      *string               `json:"fingerprint,omitempty"`
+}
+
+// AgentCredentialCreate is the generated Go form of the `AgentCredentialCreate` schema.
+// Create a static token or OAuth client. Exactly one expiry form is allowed: a preset
+// `expires_in_days`, a custom `expires_at`, or `permanent: true`. When none is supplied the
+// documented default is 90 days.
+type AgentCredentialCreate struct {
+	// OAuth issuer binding. Omitted means the instance issuer. A static token must omit it.
+	Kind          AgentCredentialKind `json:"kind"`
+	Name          string              `json:"name"`
+	Issuer        *string             `json:"issuer,omitempty"`
+	ExpiresInDays *int64              `json:"expires_in_days,omitempty"`
+	ExpiresAt     *Timestamp          `json:"expires_at,omitempty"`
+	Permanent     *bool               `json:"permanent,omitempty"`
+}
+
+// AgentCredentialIssued is the generated Go form of the `AgentCredentialIssued` schema.
+// One-time secret presentation. The server keeps only a hash; this response is the only time
+// the plaintext is readable. `previous_secret_expires_at` is set only for an OAuth client
+// rotation and bounds the old secret's overlap window.
+type AgentCredentialIssued struct {
+	// OAuth client identifier, present only for an oauth_client.
+	Credential              AgentCredential `json:"credential"`
+	Secret                  string          `json:"secret"`
+	ClientID                *string         `json:"client_id,omitempty"`
+	PreviousSecretExpiresAt *Timestamp      `json:"previous_secret_expires_at,omitempty"`
+}
+
+// AgentCredentialKind is the generated Go form of the `AgentCredentialKind` enum.
+// Credential kind. A static token is a bearer value with a configured expiry or no expiry;
+// an OAuth client exchanges its secret for a short-lived opaque access token. The client
+// secret itself is never accepted as a bearer token.
+type AgentCredentialKind string
+
+// Allowed values for the generated enum.
+const (
+	AgentCredentialKindStaticToken AgentCredentialKind = "static_token"
+	AgentCredentialKindOauthClient AgentCredentialKind = "oauth_client"
+)
+
+// AgentCredentialList is the generated Go form of the `AgentCredentialList` schema.
+// Credentials attached to one Agent, newest first.
+type AgentCredentialList struct {
+	Items []AgentCredential `json:"items"`
+}
+
+// AgentCredentialRevoke is the generated Go form of the `AgentCredentialRevoke` schema.
+// Optional revocation reason. The service supplies `operator_revoked` when omitted.
+type AgentCredentialRevoke struct {
+	Reason *string `json:"reason,omitempty"`
+}
+
+// AgentCredentialStatus is the generated Go form of the `AgentCredentialStatus` enum.
+// Credential lifecycle. Revocation is terminal and effective on the next request; expiry is
+// derived from `expires_at` and does not require a background sweep.
+type AgentCredentialStatus string
+
+// Allowed values for the generated enum.
+const (
+	AgentCredentialStatusActive  AgentCredentialStatus = "active"
+	AgentCredentialStatusRevoked AgentCredentialStatus = "revoked"
+)
+
 // AgentIdentity is the generated Go form of the `AgentIdentity` schema.
 // Device-specific Agent identity. The private key never leaves the Agent and is
 // never part of any API payload. The Control Plane stores only public key material
@@ -140,6 +230,41 @@ type AgentKeyAlgorithm string
 const (
 	AgentKeyAlgorithmMLDsaX65 AgentKeyAlgorithm = "ml-dsa-65"
 )
+
+// AgentLogChunkAck is the generated Go form of the `AgentLogChunkAck` schema.
+// The control-plane answer to one chunk. canceled ends the Agent's read immediately.
+type AgentLogChunkAck struct {
+	Accepted          bool   `json:"accepted"`
+	Canceled          bool   `json:"canceled"`
+	RetryAfterSeconds *int64 `json:"retry_after_seconds,omitempty"`
+}
+
+// AgentLogChunkRequest is the generated Go form of the `AgentLogChunkRequest` schema.
+// One idempotent chunk from an Agent. An empty chunk renews the lease and keeps a quiet stream open.
+type AgentLogChunkRequest struct {
+	// A stable failure code. Empty means the read ended normally.
+	Sequence  int64     `json:"sequence"`
+	Lines     []LogLine `json:"lines,omitempty"`
+	Done      bool      `json:"done"`
+	Truncated *bool     `json:"truncated,omitempty"`
+	Reason    *string   `json:"reason,omitempty"`
+	Failure   *string   `json:"failure,omitempty"`
+}
+
+// AgentLogRequest is the generated Go form of the `AgentLogRequest` schema.
+// One leased read request delivered to the owning Agent. The Agent clamps the line and byte bounds to its accepted local limits.
+type AgentLogRequest struct {
+	RequestID string        `json:"request_id"`
+	NodeID    NodeID        `json:"node_id"`
+	Source    LogSourceKind `json:"source"`
+	Target    string        `json:"target"`
+	Lines     int64         `json:"lines"`
+	Since     Timestamp     `json:"since"`
+	Until     Timestamp     `json:"until"`
+	Follow    bool          `json:"follow"`
+	MaxBytes  int64         `json:"max_bytes"`
+	Deadline  Timestamp     `json:"deadline"`
+}
 
 // AgentRevocationRequest is the generated Go form of the `AgentRevocationRequest` schema.
 // Revocation payload. The reason is a stable code plus optional note.
@@ -653,6 +778,9 @@ const (
 	ErrorCodeSetupRequired           ErrorCode = "setup_required"
 	ErrorCodeSetupClosed             ErrorCode = "setup_closed"
 	ErrorCodeOidcFailed              ErrorCode = "oidc_failed"
+	ErrorCodeInvalidClient           ErrorCode = "invalid_client"
+	ErrorCodeInvalidGrant            ErrorCode = "invalid_grant"
+	ErrorCodeUnsupportedGrantType    ErrorCode = "unsupported_grant_type"
 	ErrorCodePlanFingerprintMismatch ErrorCode = "plan_fingerprint_mismatch"
 	ErrorCodePlanNotExecutable       ErrorCode = "plan_not_executable"
 	ErrorCodeTaskNotCancellable      ErrorCode = "task_not_cancellable"
@@ -1111,6 +1239,102 @@ type LinkedIdentityList struct {
 // require a contract or client release.
 type LocalePreference string
 
+// LogLine is the generated Go form of the `LogLine` schema.
+// One redacted log line. A line that exceeded the per-line bound is marked truncated and carries only the retained prefix.
+type LogLine struct {
+	Timestamp *Timestamp    `json:"timestamp,omitempty"`
+	Stream    LogStreamName `json:"stream"`
+	Message   string        `json:"message"`
+	Truncated *bool         `json:"truncated,omitempty"`
+}
+
+// LogQueryRequest is the generated Go form of the `LogQueryRequest` schema.
+// A bounded log query. The service enforces a line, byte and time-window ceiling regardless of the requested values.
+type LogQueryRequest struct {
+	// Container id or name for docker, unit name for journal, or the registered file target when source_id is supplied.
+	// Registered file source identifier. Required when source is file and rejected for every other source.
+	// Live delivery. Only the stream endpoint accepts true.
+	Source   LogSourceKind `json:"source"`
+	Target   *string       `json:"target,omitempty"`
+	SourceID *string       `json:"source_id,omitempty"`
+	Lines    int64         `json:"lines"`
+	Since    *Timestamp    `json:"since,omitempty"`
+	Until    *Timestamp    `json:"until,omitempty"`
+	Follow   *bool         `json:"follow,omitempty"`
+	MaxBytes *int64        `json:"max_bytes,omitempty"`
+}
+
+// LogQueryResult is the generated Go form of the `LogQueryResult` schema.
+// The bounded, redacted result of one log query. Truncation is a normal success, not an error.
+type LogQueryResult struct {
+	NodeID    NodeID        `json:"node_id"`
+	Source    LogSourceKind `json:"source"`
+	Target    *string       `json:"target,omitempty"`
+	Lines     []LogLine     `json:"lines"`
+	Truncated bool          `json:"truncated"`
+	Bytes     int64         `json:"bytes"`
+	StartedAt Timestamp     `json:"started_at"`
+	EndedAt   Timestamp     `json:"ended_at"`
+}
+
+// LogSource is the generated Go form of the `LogSource` schema.
+// One registered file source. The target is relative to the Agent's configured log root and is never an absolute path.
+type LogSource struct {
+	ID          string        `json:"id"`
+	NodeID      NodeID        `json:"node_id"`
+	Kind        LogSourceKind `json:"kind"`
+	Target      string        `json:"target"`
+	DisplayName string        `json:"display_name"`
+	CreatedBy   *UserID       `json:"created_by,omitempty"`
+	CreatedAt   Timestamp     `json:"created_at"`
+}
+
+// LogSourceCreateRequest is the generated Go form of the `LogSourceCreateRequest` schema.
+// A new registered file source. Only the file kind is registrable; Docker and journal targets come from observed inventory.
+type LogSourceCreateRequest struct {
+	Kind        LogSourceKind `json:"kind"`
+	Target      string        `json:"target"`
+	DisplayName *string       `json:"display_name,omitempty"`
+}
+
+// LogSourceKind is the generated Go form of the `LogSourceKind` enum.
+// The three log sources a node may read. Docker and journal targets are observed identifiers; file targets are pre-registered paths.
+type LogSourceKind string
+
+// Allowed values for the generated enum.
+const (
+	LogSourceKindDocker  LogSourceKind = "docker"
+	LogSourceKindJournal LogSourceKind = "journal"
+	LogSourceKindFile    LogSourceKind = "file"
+)
+
+// LogSourceList is the generated Go form of the `LogSourceList` schema.
+// The registered file sources of one node.
+type LogSourceList struct {
+	Items []LogSource `json:"items"`
+}
+
+// LogStreamFrame is the generated Go form of the `LogStreamFrame` schema.
+// One WebSocket frame. Line frames carry redacted content; keepalive frames prove the stream is alive without content; end closes a completed stream; error closes after a stable reason code.
+type LogStreamFrame struct {
+	Type      string   `json:"type"`
+	Line      *LogLine `json:"line,omitempty"`
+	Reason    *string  `json:"reason,omitempty"`
+	Truncated *bool    `json:"truncated,omitempty"`
+}
+
+// LogStreamName is the generated Go form of the `LogStreamName` enum.
+// The output stream a line came from. It is a stable machine value, never a localized label.
+type LogStreamName string
+
+// Allowed values for the generated enum.
+const (
+	LogStreamNameStdout  LogStreamName = "stdout"
+	LogStreamNameStderr  LogStreamName = "stderr"
+	LogStreamNameJournal LogStreamName = "journal"
+	LogStreamNameFile    LogStreamName = "file"
+)
+
 // LoginRequest is the generated Go form of the `LoginRequest` schema.
 // Native credential login. Exactly one of `username` or `email` identifies the account;
 // supplying both or neither is rejected with `validation_failed`. Email is compared
@@ -1202,13 +1426,18 @@ type MCPClientCapabilities struct {
 	// Support for the `io.modelcontextprotocol/tasks` extension.
 	// Support for multi round-trip requests (input-required results).
 	// Support for `subscriptions/listen` streams.
-	Tools          *bool `json:"tools,omitempty"`
-	Resources      *bool `json:"resources,omitempty"`
-	Prompts        *bool `json:"prompts,omitempty"`
-	Completions    *bool `json:"completions,omitempty"`
-	TasksExtension *bool `json:"tasks_extension,omitempty"`
-	Mrtr           *bool `json:"mrtr,omitempty"`
-	Subscriptions  *bool `json:"subscriptions,omitempty"`
+	// Optional MCP extensions the client declares per request. This is the 2026-07-28
+	// wire spelling; the named `tasks_extension` and `mrtr` flags above are the FleetOps
+	// contract spelling of the same declarations. A server must read capabilities from the
+	// request, never remember them from a prior request.
+	Tools          *bool          `json:"tools,omitempty"`
+	Resources      *bool          `json:"resources,omitempty"`
+	Prompts        *bool          `json:"prompts,omitempty"`
+	Completions    *bool          `json:"completions,omitempty"`
+	TasksExtension *bool          `json:"tasks_extension,omitempty"`
+	Mrtr           *bool          `json:"mrtr,omitempty"`
+	Subscriptions  *bool          `json:"subscriptions,omitempty"`
+	Extensions     map[string]any `json:"extensions,omitempty"`
 }
 
 // MCPClientInfo is the generated Go form of the `McpClientInfo` schema.
@@ -1298,6 +1527,10 @@ const (
 // Agent; the advertisement never widens access.
 type MCPServerCapabilities struct {
 	// Input-required results; the client retries with input responses.
+	// Optional MCP extensions this server supports, keyed by extension identifier. The
+	// Tasks extension is advertised under `io.modelcontextprotocol/tasks` when the Task
+	// Engine is wired; `tasks_extension` carries the same claim in the FleetOps contract
+	// spelling. A deployment without an engine advertises neither.
 	Tools             *bool                     `json:"tools,omitempty"`
 	Resources         *bool                     `json:"resources,omitempty"`
 	ResourceTemplates *bool                     `json:"resource_templates,omitempty"`
@@ -1305,6 +1538,7 @@ type MCPServerCapabilities struct {
 	Completions       *bool                     `json:"completions,omitempty"`
 	TasksExtension    *MCPTasksExtensionSupport `json:"tasks_extension,omitempty"`
 	Mrtr              *bool                     `json:"mrtr,omitempty"`
+	Extensions        map[string]any            `json:"extensions,omitempty"`
 }
 
 // MCPServerDiscoverRequest is the generated Go form of the `McpServerDiscoverRequest` schema.
@@ -1679,6 +1913,28 @@ type NodeUpdate struct {
 	NodeGroupID        string   `json:"node_group_id,omitempty"`
 	Tags               []string `json:"tags,omitempty"`
 	CollectionPolicyID string   `json:"collection_policy_id,omitempty"`
+}
+
+// OAuthAccessToken is the generated Go form of the `OAuthAccessToken` schema.
+// Short-lived opaque access token. `expires_in` is seconds; the token is a bearer value and
+// must never be stored in ordinary configuration or a Skill file.
+type OAuthAccessToken struct {
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	ExpiresIn   int64  `json:"expires_in"`
+}
+
+// OAuthClientCredentialsRequest is the generated Go form of the `OAuthClientCredentialsRequest` schema.
+// OAuth 2.0 Client Credentials grant. Sent as `application/x-www-form-urlencoded` per RFC
+// 6749 or, for FleetOps clients, as this JSON shape. The secret belongs in the body or an
+// HTTP Basic header, never in a URL.
+type OAuthClientCredentialsRequest struct {
+	// FleetOps issuer the client credential was created for. The token endpoint refuses a
+	// credential presented under a different issuer.
+	GrantType    string `json:"grant_type"`
+	Issuer       string `json:"issuer"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
 }
 
 // OidcAuthorizeRequest is the generated Go form of the `OidcAuthorizeRequest` schema.

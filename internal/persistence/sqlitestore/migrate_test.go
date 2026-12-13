@@ -389,6 +389,12 @@ func TestMigrationConcurrency(t *testing.T) {
 	appliedCount := make(map[int64]int)
 	var succeeded, busy int
 	for result := range outcomes {
+		// A run that loses the lock after committing a prefix still owns those committed
+		// versions. Count them before classifying the outcome; otherwise a later racer that
+		// observes the prefix already applied would make the evidence disappear.
+		for _, version := range result.applied {
+			appliedCount[version]++
+		}
 		if result.err != nil {
 			// Losing the lock is a legitimate outcome, but it must be reported as contention rather
 			// than swallowed, and it must not leave anything behind.
@@ -399,9 +405,6 @@ func TestMigrationConcurrency(t *testing.T) {
 			continue
 		}
 		succeeded++
-		for _, version := range result.applied {
-			appliedCount[version]++
-		}
 	}
 	if succeeded == 0 {
 		t.Fatalf("no racer migrated: %d reported busy", busy)

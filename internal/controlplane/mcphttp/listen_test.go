@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/mcp"
 )
 
@@ -228,6 +230,7 @@ func streamHandler(t *testing.T, source ListenSource, config ListenConfig, extra
 		cfg.Sessions = nil
 	}
 	cfg.AgentStatus = extra.AgentStatus
+	cfg.AgentRefresh = extra.AgentRefresh
 	handler, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -395,6 +398,38 @@ func TestListenStreamThroughBufferingProxy(t *testing.T) {
 	}
 }
 
+// TestRevalidateListenActorUsesCurrentPermissions proves the stream's principal is
+// re-resolved, not merely checked for liveness, so a narrowed session applies to events.
+func TestRevalidateListenActorUsesCurrentPermissions(t *testing.T) {
+	t.Parallel()
+
+	sessions := &stubSessions{user: domain.User{ID: "user-1", Username: "user", Role: domain.RoleOwner}}
+	handler := &Handler{cfg: Config{Sessions: sessions}}
+	request := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", nil)
+	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "session-token"})
+	initial := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-1"},
+		Role:      domain.RoleOwner,
+	}
+
+	refreshed, err := handler.revalidateListenActor(context.Background(), request, initial)
+	if err != nil {
+		t.Fatalf("revalidate owner: %v", err)
+	}
+	if refreshed.Role != domain.RoleOwner {
+		t.Fatalf("role = %q, want owner", refreshed.Role)
+	}
+
+	sessions.user.Role = domain.RoleViewer
+	refreshed, err = handler.revalidateListenActor(context.Background(), request, initial)
+	if err != nil {
+		t.Fatalf("revalidate viewer: %v", err)
+	}
+	if refreshed.Role != domain.RoleViewer {
+		t.Fatalf("role = %q, want the refreshed viewer role", refreshed.Role)
+	}
+}
+
 // TestListenRevocationEndsStream proves a revoked Agent identity ends its open stream at the
 // next keep-alive.
 func TestListenRevocationEndsStream(t *testing.T) {
@@ -559,4 +594,76 @@ func bufferingProxy(upstream *httptest.Server, observed *atomic.Value) http.Hand
 		}
 		_, _ = io.Copy(w, response.Body)
 	})
+}
+
+// TestConcurrentListenStreamsRespectTheLimit proves the stream ceiling is atomic under a burst:
+// exactly MaxStreams requests receive 200 and the rest receive the stable 429 rejection.
+func TestConcurrentListenStreamsRespectTheLimit(t *testing.T) {
+	t.Parallel()
+
+	const maxStreams = 4
+	const attempts = 16
+	handler := streamHandler(t, nil, ListenConfig{
+		KeepAlive:   time.Hour,
+		IdleTimeout: time.Minute,
+		MaxLifetime: time.Hour,
+		MaxStreams:  maxStreams,
+	}, Config{})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	statuses := make(chan int, attempts)
+	release := make(chan struct{})
+	var wait sync.WaitGroup
+	for i := 0; i < attempts; i++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			request, err := http.NewRequest(http.MethodPost, server.URL+"/mcp", strings.NewReader(listenRequestBody))
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			request.Header.Set("Content-Type", "application/json")
+			for name, value := range listenHeaders() {
+				request.Header.Set(name, value)
+			}
+			request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "session-token"})
+			response, err := server.Client().Do(request)
+			if err != nil {
+				statuses <- 0
+				return
+			}
+			statuses <- response.StatusCode
+			if response.StatusCode == http.StatusOK {
+				<-release
+			}
+			_ = response.Body.Close()
+		}()
+	}
+	success := 0
+	limited := 0
+	for i := 0; i < attempts; i++ {
+		select {
+		case status := <-statuses:
+			switch status {
+			case http.StatusOK:
+				success++
+			case http.StatusTooManyRequests:
+				limited++
+			default:
+				t.Fatalf("unexpected stream status %d", status)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for stream attempts")
+		}
+	}
+	close(release)
+	wait.Wait()
+	if success != maxStreams {
+		t.Fatalf("successful streams = %d, want %d", success, maxStreams)
+	}
+	if limited != attempts-maxStreams {
+		t.Fatalf("limited streams = %d, want %d", limited, attempts-maxStreams)
+	}
 }

@@ -65,6 +65,14 @@ const (
 	// unchanged host produces almost no new evidence. The policy control for this collector
 	// is the `systemd` category gate, not this constant.
 	DefaultSystemdInterval = 15 * time.Minute
+	// DefaultDriftInterval is the configuration-fingerprint cadence (#22).
+	//
+	// The contract carries no per-collector cadence, so this is a local default. It is shorter
+	// than the inventory cadence because drift is a change question, and it is longer than the
+	// metric cadence because a fingerprint reads every registered file. The debounce window is a
+	// separate setting, so changing this cadence does not silently change how quickly an operator
+	// is told about a sustained change.
+	DefaultDriftInterval = 5 * time.Minute
 	// DefaultConfigSyncInterval is the fallback cadence of the configuration sync loop.
 	// A heartbeat acknowledgement that reports config_changed triggers an immediate sync;
 	// this timer is the safety net for a missed hint or a long reconnect.
@@ -507,6 +515,8 @@ func (r Revision) Interval(loop string) time.Duration {
 		return r.InventoryInterval
 	case LoopSystemd:
 		return r.SystemdInterval
+	case LoopDrift:
+		return DefaultDriftInterval
 	case LoopEvent:
 		return r.EventInterval
 	case LoopTaskPoll:
@@ -674,6 +684,9 @@ const LoopInventory = "inventory"
 // LoopSystemd is the independent systemd inventory loop.
 const LoopSystemd = "systemd"
 
+// LoopDrift is the independent configuration-fingerprint loop (#22).
+const LoopDrift = "drift"
+
 // LoopEvent is the independent event delivery loop.
 const LoopEvent = "event"
 
@@ -697,6 +710,7 @@ func AllLoops() []string {
 		LoopUpload,
 		LoopInventory,
 		LoopSystemd,
+		LoopDrift,
 		LoopEvent,
 		LoopTaskPoll,
 		LoopHealth,

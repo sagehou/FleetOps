@@ -154,6 +154,10 @@ func TestEnumUnionsMatchContract(t *testing.T) {
 		"ResourceVisibility":    toStrings(contract.ResourceVisibilityValues),
 		"RelationshipType":      toStrings(contract.RelationshipTypeValues),
 		"RelationshipSource":    toStrings(contract.RelationshipSourceValues),
+		// Issue #19 log vocabularies. They are contract-owned so the Agent, REST and
+		// WebSocket surfaces cannot drift from each other.
+		"LogSourceKind":         toStrings(contract.LogSourceKindValues),
+		"LogStreamName":         toStrings(contract.LogStreamNameValues),
 		"CollectionPolicyScope": toStrings(contract.CollectionPolicyScopeValues),
 		"Sensitivity":           toStrings(contract.SensitivityValues),
 		"RedactionProfile":      toStrings(contract.RedactionProfileValues),
@@ -175,6 +179,9 @@ func TestEnumUnionsMatchContract(t *testing.T) {
 		"McpProtocolRevision":     toStrings(contract.MCPProtocolRevisionValues),
 		"McpTransport":            toStrings(contract.MCPTransportValues),
 		"McpRequestRejectionCode": toStrings(contract.MCPRequestRejectionCodeValues),
+		// Issue #37 MCP Agent credential vocabularies.
+		"AgentCredentialKind":   toStrings(contract.AgentCredentialKindValues),
+		"AgentCredentialStatus": toStrings(contract.AgentCredentialStatusValues),
 	}
 
 	manifestBySchema := make(map[string]manifestEnum, len(manifest.Enums))

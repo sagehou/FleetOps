@@ -95,6 +95,13 @@ type Repositories interface {
 	// about a discovered Compose project separately from the observed resources, so a newer
 	// observation can never overwrite an operator's choice.
 	Discovery() DiscoveryRepository
+	// Drift is the current configuration-drift projection owned by Issue #22. History stays in
+	// the events table; this repository answers "what is different right now" under the caller's
+	// scope.
+	Drift() DriftRepository
+	// Logs is the additive surface owned by Issue #19. It stores only the registered file
+	// sources; log content is never persisted.
+	Logs() LogRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
 	// Auth is the additive authentication surface owned by Issue #8. It is separate from
@@ -105,6 +112,9 @@ type Repositories interface {
 	// account role bindings and the explicit Agent permission/scope snapshots without changing
 	// the Issue #8 role and scope tables.
 	RBAC() RBACRepository
+	// Credentials stores MCP Agent credentials, static tokens and OAuth client records. It
+	// never stores a plaintext value: every secret row is a SHA-256 digest.
+	Credentials() CredentialRepository
 	// Audit is the append-only audit chain and its signed checkpoints. Every module
 	// records through this repository or the AuditService; there is no second writer.
 	Audit() AuditRepository
@@ -113,6 +123,15 @@ type Repositories interface {
 	// existed since 0001; this repository is what makes it the queue's source of truth instead
 	// of an in-memory list.
 	Tasks() TaskRepository
+	// ResourceGraph is the additive surface owned by Issue #40: typed directed edges with
+	// provenance, same-priority conflict candidates and resource tombstones. Inventory
+	// ingestion writes edges through this repository in the snapshot transaction; graph reads
+	// and administrator adjudication use it directly.
+	ResourceGraph() ResourceGraphRepository
+	// Plans is the additive surface owned by Issue #25: immutable Dry Run plans, their approval
+	// rows and the approval lifecycle. It shares the tasks aggregate because a plan exists to be
+	// approved and bound to exactly one execution task.
+	Plans() PlanRepository
 }
 
 // AuditEventFilter is a declared audit list filter.
@@ -205,13 +224,12 @@ type AuditRepository interface {
 //	notification_*                   #15 (notification delivery, migration 0005)
 //	collection_policies,
 //	collection_policy_revisions      #11
-//	plans, approvals                 #25/#42/#43
 //	exports, export_manifests        #44-#49
 //
 // Task storage is no longer in this deferred list: Issue #20 added TaskRepository and migration
 // 0014. Audit storage is no longer in it either: Issue #33 added AuditRepository and migration
-// 0009. The schema still enforces the append-only and checkpoint-immutability triggers, and plans
-// still reject any change to their content columns.
+// 0009. Plan and approval storage is also implemented: Issue #25 added PlanRepository, and the
+// schema still enforces plan content immutability and append-only audit records.
 
 // Store is the complete persistence surface of the Control Plane.
 //

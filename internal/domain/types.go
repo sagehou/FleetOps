@@ -48,6 +48,9 @@ type NodeGroupID = string
 // AgentIdentityID is the stable Agent identity.
 type AgentIdentityID = string
 
+// CredentialID is the stable MCP Agent credential identity.
+type CredentialID = string
+
 // EnrollmentID is a one-time enrollment record.
 type EnrollmentID = string
 

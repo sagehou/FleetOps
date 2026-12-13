@@ -163,6 +163,9 @@ type Config struct {
 	TaskTTL time.Duration
 	// Logger receives operational lines. It never receives task parameters, log text or secrets.
 	Logger *slog.Logger
+	// Events receives post-commit task changes for the MCP subscription channel. Nil is valid:
+	// polling remains the authoritative observation path.
+	Events EventSink
 }
 
 // Service implements app.TaskService and app.PlanService.
@@ -182,6 +185,7 @@ type Service struct {
 	maxAttempt time.Duration
 	taskTTL    time.Duration
 	logger     *slog.Logger
+	events     EventSink
 }
 
 var (
@@ -244,6 +248,7 @@ func New(config Config) (*Service, error) {
 		maxAttempt: maxAttempt,
 		taskTTL:    taskTTL,
 		logger:     logger,
+		events:     config.Events,
 	}, nil
 }
 
@@ -507,6 +512,7 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	if err != nil {
 		return app.IdempotentResult[domain.Task]{}, mapStoreError(err)
 	}
+	s.publish(stored)
 	return app.IdempotentResult[domain.Task]{Value: stored}, nil
 }
 
@@ -602,59 +608,6 @@ func approveNewTask(task *domain.Task, requiresApproval bool, now domain.Timesta
 		return fmt.Errorf("grant approval: %w", err)
 	}
 	return nil
-}
-
-// DecideApproval is owned by #43. It is declared here as a refusal so an adapter that wires the
-// plan surface cannot accidentally treat a missing implementation as an approval.
-func (s *Service) DecideApproval(context.Context, app.Actor, domain.PlanID, domain.DecisionRequest) (domain.Approval, error) {
-	return domain.Approval{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
-		"approval decisions are not implemented in the Task Engine; Issue #43 owns them")
-}
-
-// CreatePlan is owned by #25/#42. It refuses explicitly instead of inventing a Dry Run.
-func (s *Service) CreatePlan(context.Context, app.Actor, app.PlanInput) (app.IdempotentResult[domain.Plan], error) {
-	return app.IdempotentResult[domain.Plan]{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
-		"Dry Run planning is not implemented in the Task Engine; Issues #25 and #42 own it")
-}
-
-// GetPlan returns the stored plan projection.
-func (s *Service) GetPlan(ctx context.Context, actor app.Actor, id domain.PlanID) (domain.Plan, error) {
-	if err := requireRead(actor); err != nil {
-		return domain.Plan{}, err
-	}
-	stored, err := s.store.Tasks().GetStoredPlan(ctx, id)
-	if err != nil {
-		return domain.Plan{}, mapStoreError(err)
-	}
-	return planFromStorage(stored)
-}
-
-// planFromStorage maps the storage projection onto the domain plan.
-func planFromStorage(stored persistence.StoredPlan) (domain.Plan, error) {
-	plan, err := domain.HydratePlan(stored.ID, stored.Status, stored.TaskType, stored.Risk, stored.Fingerprint)
-	if err != nil {
-		return domain.Plan{}, err
-	}
-	plan.Targets = stored.Targets
-	plan.RequiresApproval = stored.RequiresApproval
-	plan.DryRunOnly = stored.DryRunOnly
-	plan.CreatedBy = stored.CreatedBy
-	plan.CreatedAt = stored.CreatedAt
-	plan.ExpiresAt = stored.ExpiresAt
-	plan.ApprovalID = stored.ApprovalID
-	plan.TaskID = stored.TaskID
-	steps := make([]domain.PlanStep, 0, len(stored.Steps))
-	for _, step := range stored.Steps {
-		steps = append(steps, domain.PlanStep{
-			StepID:         step.StepID,
-			Operation:      step.Operation,
-			DependsOn:      step.DependsOn,
-			FailurePolicy:  step.FailurePolicy,
-			ParametersHash: step.ParametersHash,
-		})
-	}
-	plan.Steps = steps
-	return *plan, nil
 }
 
 // ReconcileUnknown is owned by #43. It is declared as a refusal for the same reason as
@@ -767,6 +720,7 @@ func (s *Service) CancelTask(ctx context.Context, actor app.Actor, id domain.Tas
 	if err != nil {
 		return app.TaskCancellation{}, mapStoreError(err)
 	}
+	s.publish(result.Task)
 	return result, nil
 }
 
@@ -924,6 +878,7 @@ func (s *Service) grantClaim(ctx context.Context, actor app.Actor, task domain.T
 	if err != nil {
 		return domain.Task{}, err
 	}
+	s.publish(granted)
 	return granted, nil
 }
 
@@ -1036,6 +991,7 @@ func (s *Service) ReportTaskProgress(ctx context.Context, actor app.Actor, repor
 			task = started
 		}
 	}
+	s.publish(task)
 	return task, nil
 }
 
@@ -1120,6 +1076,7 @@ func (s *Service) StartExecution(ctx context.Context, actor app.Actor, id domain
 	if err != nil {
 		return domain.Task{}, mapStoreError(err)
 	}
+	s.publish(result)
 	return result, nil
 }
 
@@ -1290,6 +1247,7 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 	if err != nil {
 		return domain.Task{}, mapStoreError(err)
 	}
+	s.publish(stored)
 	return stored, nil
 }
 
@@ -1533,6 +1491,7 @@ func (s *Service) expireBatch(
 		switch {
 		case applyErr == nil:
 			expired = append(expired, updated)
+			s.publish(updated)
 		case errors.Is(applyErr, persistence.ErrConflict):
 			// Another writer moved it between the read and the update; the next pass sees the
 			// new state.
@@ -1626,6 +1585,7 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 		createdBefore = *agent.RevokedAt
 	}
 	cancelled := 0
+	changed := make([]domain.Task, 0, 4)
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		leased, err := repos.Tasks().ListTasks(ctx, persistence.TaskFilter{
 			Statuses: []domain.TaskStatus{
@@ -1644,6 +1604,7 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 			if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
 				return err
 			}
+			changed = append(changed, task)
 			cancelled++
 		}
 
@@ -1659,12 +1620,16 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 			if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
 				return err
 			}
+			changed = append(changed, task)
 			cancelled++
 		}
 		return nil
 	})
 	if err != nil {
 		return cancelled, mapStoreError(err)
+	}
+	for _, task := range changed {
+		s.publish(task)
 	}
 	return cancelled, nil
 }

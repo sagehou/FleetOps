@@ -337,7 +337,7 @@ func (s *Server) readNodeCollection(ctx context.Context, actor app.Actor, ref re
 // unknownResource builds the rejection for a resource that cannot be read by this caller.
 func unknownResource(uri string, reason string) *protocolFailure {
 	failure := invalidParams(fmt.Sprintf("resource %q is not available", uri))
-	failure.err.Data.InvalidParams = []generated.InvalidParam{{
+	failure.problem().InvalidParams = []generated.InvalidParam{{
 		Name:     "uri",
 		Code:     invalidParamUnsupportedValue,
 		Expected: ptr(reason),

@@ -1101,6 +1101,7 @@ func decodePlanSteps(raw string) ([]persistence.PlanStepRecord, error) {
 		DependsOn      []string `json:"depends_on"`
 		FailurePolicy  string   `json:"failure_policy"`
 		ParametersHash string   `json:"parameters_hash"`
+		Reversible     bool     `json:"reversible"`
 		// Parameters is optional in the stored plan JSON: a plan written before #20 carries only
 		// the hash, which the claim treats as "no declared parameter names" rather than as valid.
 		Parameters []string `json:"parameters"`
@@ -1116,6 +1117,7 @@ func decodePlanSteps(raw string) ([]persistence.PlanStepRecord, error) {
 			DependsOn:      entry.DependsOn,
 			FailurePolicy:  domain.TaskStepFailurePolicy(entry.FailurePolicy),
 			ParametersHash: entry.ParametersHash,
+			Reversible:     entry.Reversible,
 			Parameters:     entry.Parameters,
 		})
 	}

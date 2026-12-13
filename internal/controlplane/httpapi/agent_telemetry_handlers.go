@@ -311,11 +311,12 @@ func domainEventReport(report generated.EventReport) domain.EventReport {
 
 func domainInventoryReport(report generated.InventoryReport) domain.InventoryReport {
 	out := domain.InventoryReport{
-		BatchID:     domain.BatchID(report.BatchID),
-		NodeID:      domain.NodeID(report.NodeID),
-		AgentID:     domain.AgentIdentityID(report.AgentIdentityID),
-		CollectedAt: report.CollectedAt,
-		Resources:   make([]domain.Resource, 0, len(report.Resources)),
+		BatchID:       domain.BatchID(report.BatchID),
+		NodeID:        domain.NodeID(report.NodeID),
+		AgentID:       domain.AgentIdentityID(report.AgentIdentityID),
+		CollectedAt:   report.CollectedAt,
+		Resources:     make([]domain.Resource, 0, len(report.Resources)),
+		Relationships: make([]domain.RelationshipObservation, 0, len(report.Relationships)),
 	}
 	if report.Platform != nil {
 		out.Platform = domain.PlatformInfo{
@@ -365,6 +366,33 @@ func domainInventoryReport(report generated.InventoryReport) domain.InventoryRep
 			mapped.DiscoveryState = domain.DiscoveryState(*resource.DiscoveryState)
 		}
 		out.Resources = append(out.Resources, mapped)
+	}
+	for _, relationship := range report.Relationships {
+		source := domain.RelationshipSource(relationship.Source)
+		if source == "" {
+			source = domain.RelationshipSourceAgentDiscovery
+		}
+		visibility := domain.ResourceVisibility(relationship.Visibility)
+		if visibility == "" {
+			visibility = domain.RelationshipVisibilityUnverified
+		}
+		observedAt := report.CollectedAt
+		if relationship.ObservedAt != nil {
+			observedAt = *relationship.ObservedAt
+		}
+		confidence := float64(0)
+		if relationship.Confidence != nil {
+			confidence = *relationship.Confidence
+		}
+		out.Relationships = append(out.Relationships, domain.RelationshipObservation{
+			FromResourceID: domain.ResourceID(relationship.FromResourceID),
+			ToResourceID:   domain.ResourceID(relationship.ToResourceID),
+			Type:           domain.RelationshipType(relationship.RelationshipType),
+			Source:         source,
+			Visibility:     visibility,
+			Confidence:     confidence,
+			ObservedAt:     observedAt,
+		})
 	}
 	for _, collector := range report.Collectors {
 		out.Collectors = append(out.Collectors, domain.CollectorStatus{

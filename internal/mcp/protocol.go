@@ -68,6 +68,16 @@ const (
 	// MethodSubscriptionsListen opens the 2026-07-28 long-lived notification stream. The
 	// core validates and authorizes the filter; the transport writes the stream.
 	MethodSubscriptionsListen = generated.MCPMethod("subscriptions/listen")
+	// MethodTasksGet reads one durable task. The 2026-07-28 Tasks extension replaces the
+	// pre-2026 `tasks/result` and `tasks/list` methods with `tasks/get`, `tasks/cancel` and
+	// `tasks/update`; the FleetOps Task Engine remains the source of truth.
+	MethodTasksGet = generated.MCPMethod("tasks/get")
+	// MethodTasksCancel requests a cooperative cancel through the same Task Engine the REST
+	// surface uses.
+	MethodTasksCancel = generated.MCPMethod("tasks/cancel")
+	// MethodTasksUpdate acknowledges MRTR input for a task. FleetOps never maps an approval
+	// to this method: approval requires independent MFA outside MCP.
+	MethodTasksUpdate = generated.MCPMethod("tasks/update")
 )
 
 // supportedMethods is the complete set this server implements. A method outside it is
@@ -81,13 +91,30 @@ var supportedMethods = []generated.MCPMethod{
 	MethodResourcesRead,
 	MethodResourcesTemplates,
 	MethodSubscriptionsListen,
+	MethodTasksGet,
+	MethodTasksCancel,
+	MethodTasksUpdate,
 }
 
 // namedMethods require the Mcp-Name routing header, because they address one named
 // capability. The remaining methods address no single name and carry an empty header.
+//
+// On the 2026-07-28 Streamable HTTP profile the Tasks methods carry the task id in Mcp-Name,
+// so an intermediary can route a task request to the instance holding that task.
 var namedMethods = []generated.MCPMethod{
 	MethodToolsCall,
 	MethodResourcesRead,
+	MethodTasksGet,
+	MethodTasksCancel,
+	MethodTasksUpdate,
+}
+
+// taskMethods are the Tasks-extension methods. They share the taskId/Mcp-Name agreement rule
+// and the per-request extension capability gate.
+var taskMethods = []generated.MCPMethod{
+	MethodTasksGet,
+	MethodTasksCancel,
+	MethodTasksUpdate,
 }
 
 // Call is one MCP request as the transport received it.
@@ -107,6 +134,10 @@ type Call struct {
 	Name string
 	// Body is the raw JSON-RPC request.
 	Body []byte
+	// SkipRateLimit is set by an adapter that already spent the request's quota before
+	// translating it onto this core. It prevents one compatibility request from consuming two
+	// buckets while keeping every other caller on the normal path.
+	SkipRateLimit bool
 }
 
 // Reply is what the transport must send back.
@@ -138,9 +169,12 @@ type ResponseBody struct {
 // Data carries the same stable problem document REST returns, so one client error table
 // covers both interfaces and no adapter has to parse an English sentence.
 type RPCError struct {
-	Code    int                `json:"code"`
-	Message string             `json:"message"`
-	Data    *generated.Problem `json:"data,omitempty"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	// Data is the stable problem document REST returns for an ordinary rejection. A
+	// protocol-level extension rejection may carry its own shape, for example the
+	// `requiredCapabilities` object of a missing client capability (-32021).
+	Data any `json:"data,omitempty"`
 }
 
 // JSON-RPC and MCP error codes used by this surface.
@@ -157,8 +191,9 @@ const (
 	codeMethodNotFound             = -32601
 	codeInvalidParams              = -32602
 	codeInternalError              = -32603
-	codeRateLimited                = -32000 // implementation-defined; #37 owns the policy
+	codeRateLimited                = -32000 // implementation-defined; #37 installs the policy
 	codeHeaderMismatch             = -32020
+	codeMissingClientCapability    = -32021
 	codeUnsupportedProtocolVersion = -32022
 )
 
@@ -192,10 +227,20 @@ type protocolFailure struct {
 // It runs once, in the single place that renders a rejection, so every problem a client
 // receives is correlatable with the server's record of the same request.
 func (f *protocolFailure) withRequestID(id generated.RequestID) *protocolFailure {
-	if f.err.Data != nil && f.err.Data.RequestID == "" {
-		f.err.Data.RequestID = id
+	if problem := f.problem(); problem != nil && problem.RequestID == "" {
+		problem.RequestID = id
 	}
 	return f
+}
+
+// problem returns the shared Problem document carried by an ordinary rejection, or nil for a
+// protocol-level extension rejection with its own data shape.
+func (f *protocolFailure) problem() *generated.Problem {
+	if f == nil || f.err.Data == nil {
+		return nil
+	}
+	problem, _ := f.err.Data.(*generated.Problem)
+	return problem
 }
 
 // reply renders the failure as a transport reply.
@@ -271,6 +316,16 @@ func methodRequiresName(method generated.MCPMethod) bool {
 	return false
 }
 
+// isTaskMethod reports whether the method belongs to the Tasks extension.
+func isTaskMethod(method generated.MCPMethod) bool {
+	for _, candidate := range taskMethods {
+		if candidate == method {
+			return true
+		}
+	}
+	return false
+}
+
 // parseEnvelope decodes the JSON-RPC request body.
 //
 // Unknown top-level fields are rejected: a JSON-RPC request has exactly four, and silently
@@ -327,9 +382,20 @@ func resolveName(call Call, request envelope, method generated.MCPMethod) (strin
 	if decoded == "" {
 		return "", headerMismatch(routingHeaderName, "Mcp-Name header is required for "+string(method))
 	}
-	bodyName, err := nameFromParams(request.Params)
-	if err != nil {
-		return "", invalidParams(err.Error())
+	bodyName := ""
+	if isTaskMethod(method) {
+		// The Tasks extension routes on the task id: the header must equal params.taskId,
+		// so a proxy cannot route a request to one task while the body names another.
+		taskID, idErr := taskIDFromParams(request.Params)
+		if idErr != nil {
+			return "", invalidParams(idErr.Error())
+		}
+		bodyName = taskID
+	} else {
+		bodyName, err = nameFromParams(request.Params)
+		if err != nil {
+			return "", invalidParams(err.Error())
+		}
 	}
 	if bodyName != decoded {
 		return "", headerMismatch(routingHeaderName, fmt.Sprintf("Mcp-Name header value %q does not match body value %q", decoded, bodyName))

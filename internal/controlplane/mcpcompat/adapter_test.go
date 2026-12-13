@@ -2,8 +2,10 @@ package mcpcompat
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -321,5 +323,162 @@ func TestSessionIDsAreUnguessable(t *testing.T) {
 	second := openedSession(t, adapter, actor)
 	if strings.EqualFold(first, second) || len(first) < 32 || len(second) < 32 {
 		t.Fatalf("session ids are too short or repeat: %q / %q", first, second)
+	}
+}
+
+// TestTasksMethodsAreRefusedOnThe2025Profile proves the Tasks extension is 2026-only.
+//
+// A 2025 client may declare anything at initialize; the adapter still refuses the extension
+// methods with -32601 and never reaches the stateless core.
+func TestTasksMethodsAreRefusedOnThe2025Profile(t *testing.T) {
+	t.Parallel()
+
+	adapter, core := newAdapter(t, Config{})
+	actor := humanActor("user-1")
+	session := openedSession(t, adapter, actor)
+
+	for _, method := range []string{"tasks/get", "tasks/cancel", "tasks/update"} {
+		body := []byte(`{"jsonrpc":"2.0","id":3,"method":"` + method + `","params":{"taskId":"task-1"}}`)
+		result := adapter.Handle(context.Background(), actor, body, session, "request-tasks")
+		if result.Status != 404 || result.Body == nil || result.Body.Error == nil {
+			t.Fatalf("%s: result = %+v, want 404 with a JSON-RPC error", method, result)
+		}
+		if result.Body.Error.Code != -32601 {
+			t.Errorf("%s: error code = %d, want -32601", method, result.Body.Error.Code)
+		}
+	}
+	if len(core.calls) != 0 {
+		t.Errorf("the 2025 adapter forwarded a tasks method to the core: %+v", core.calls)
+	}
+}
+
+// quotaLimiter returns a fixed decision and records calls.
+type quotaLimiter struct {
+	allowed bool
+	retry   int
+	calls   int
+}
+
+// Allow implements mcp.RateLimiter.
+func (q *quotaLimiter) Allow(context.Context, app.Actor, mcp.RateClass) (mcp.LimitDecision, error) {
+	q.calls++
+	return mcp.LimitDecision{Allowed: q.allowed, RetryAfterSeconds: q.retry}, nil
+}
+
+// classLimiter records the class of every request and can deny one class.
+type classLimiter struct {
+	mu      sync.Mutex
+	classes []mcp.RateClass
+	deny    mcp.RateClass
+	retry   int
+}
+
+// Allow implements mcp.RateLimiter.
+func (l *classLimiter) Allow(_ context.Context, _ app.Actor, class mcp.RateClass) (mcp.LimitDecision, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.classes = append(l.classes, class)
+	if class == l.deny {
+		return mcp.LimitDecision{Allowed: false, RetryAfterSeconds: l.retry}, nil
+	}
+	return mcp.LimitDecision{Allowed: true}, nil
+}
+
+// cancelToolCallRequest builds a 2025 tools/call for the fallback cancel tool.
+func cancelToolCallRequest(t *testing.T, name string) []byte {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      name,
+			"arguments": map[string]any{"task_id": "task-1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal cancel request: %v", err)
+	}
+	return body
+}
+
+// TestCompatibilityCancelToolSpendsWriteQuota proves the 2025 compatibility path cannot
+// smuggle the mutating fallback tool into the read budget. The limiter allows reads and denies
+// writes, so a plain or base64-sentinel cancel call must be refused with 429 before the core.
+func TestCompatibilityCancelToolSpendsWriteQuota(t *testing.T) {
+	t.Parallel()
+
+	encoded := "=?base64?" + base64.StdEncoding.EncodeToString([]byte(mcp.ToolCancelTask)) + "?="
+	for label, name := range map[string]string{"plain": mcp.ToolCancelTask, "encoded": encoded} {
+		t.Run(label, func(t *testing.T) {
+			limiter := &classLimiter{deny: mcp.RateClassWrite, retry: 9}
+			adapter, core := newAdapter(t, Config{RateLimiter: limiter})
+			actor := humanActor("user-1")
+			session := openedSession(t, adapter, actor)
+
+			result := adapter.Handle(context.Background(), actor, cancelToolCallRequest(t, name), session, "request-cancel")
+			if result.Status != 429 || result.Rejection != codeRateLimited {
+				t.Fatalf("cancel = %+v, want 429 %s", result, codeRateLimited)
+			}
+			if result.RetryAfterSeconds != 9 {
+				t.Fatalf("Retry-After = %d, want 9", result.RetryAfterSeconds)
+			}
+			if len(core.calls) != 0 {
+				t.Fatalf("a write-denied cancel reached the core: %+v", core.calls)
+			}
+			if len(limiter.classes) != 2 || limiter.classes[0] != mcp.RateClassRead || limiter.classes[1] != mcp.RateClassWrite {
+				t.Fatalf("classes = %v, want [read write]", limiter.classes)
+			}
+		})
+	}
+}
+
+// TestCompatibilityInitializeIsRateLimited proves the 2025-11-25 handshake is not a quota
+// bypass: an over-quota old client receives 429 rate_limited before a session is opened.
+func TestCompatibilityInitializeIsRateLimited(t *testing.T) {
+	t.Parallel()
+
+	limiter := &quotaLimiter{allowed: false, retry: 7}
+	adapter, core := newAdapter(t, Config{RateLimiter: limiter})
+	result := adapter.Handle(context.Background(), humanActor("user-1"),
+		initializeRequest("2025-11-25"), "", "request-init")
+	if result.Status != 429 || result.Rejection != codeRateLimited {
+		t.Fatalf("initialize = %+v, want 429 %s", result, codeRateLimited)
+	}
+	if result.RetryAfterSeconds != 7 {
+		t.Fatalf("Retry-After = %d, want 7", result.RetryAfterSeconds)
+	}
+	if result.Session != "" {
+		t.Fatal("a rate-limited initialize opened a session")
+	}
+	if len(core.calls) != 0 {
+		t.Fatalf("a rate-limited request reached the core (%d calls)", len(core.calls))
+	}
+	if limiter.calls != 1 {
+		t.Fatalf("limiter calls = %d, want 1", limiter.calls)
+	}
+}
+
+// TestCompatibilityTranslatedRequestDoesNotDoubleChargeTheQuota proves the adapter spends the
+// quota once and tells the core not to spend it again for the translated call.
+func TestCompatibilityTranslatedRequestDoesNotDoubleChargeTheQuota(t *testing.T) {
+	t.Parallel()
+
+	limiter := &quotaLimiter{allowed: true}
+	adapter, core := newAdapter(t, Config{RateLimiter: limiter})
+	actor := humanActor("user-1")
+	session := openedSession(t, adapter, actor)
+	result := adapter.Handle(context.Background(), actor, toolsListRequest(), session, "request-tools")
+	if result.Status != 200 {
+		t.Fatalf("tools/list = %d, want 200", result.Status)
+	}
+	if limiter.calls != 2 {
+		t.Fatalf("limiter calls = %d, want 2 (initialize + tools/list)", limiter.calls)
+	}
+	if len(core.calls) != 1 {
+		t.Fatalf("core calls = %d, want 1", len(core.calls))
+	}
+	if !core.calls[0].SkipRateLimit {
+		t.Fatal("the translated core call would spend the same quota a second time")
 	}
 }

@@ -144,11 +144,19 @@ func (s *Store) Auth() persistence.AuthRepository { return &authRepo{r: &repos{s
 // RBAC returns the custom-role and Agent-grant repository.
 func (s *Store) RBAC() persistence.RBACRepository { return &rbacRepo{r: &repos{store: s}} }
 
+// Credentials returns the MCP Agent credential repository.
+func (s *Store) Credentials() persistence.CredentialRepository {
+	return &credentialRepo{r: &repos{store: s}}
+}
+
 // Audit returns the append-only audit chain repository.
 func (s *Store) Audit() persistence.AuditRepository { return &auditRepo{r: &repos{store: s}} }
 
 // Tasks returns the durable task state machine, its leases, attempts and cancellation ledger.
 func (s *Store) Tasks() persistence.TaskRepository { return &taskRepo{r: &repos{store: s}} }
+
+// Plans returns the Dry Run plan and approval repository.
+func (s *Store) Plans() persistence.PlanRepository { return &planRepo{r: &repos{store: s}} }
 
 // Profiles returns the profile preference repository.
 func (s *Store) Profiles() persistence.ProfileRepository { return &profileRepo{r: &repos{store: s}} }
@@ -179,9 +187,24 @@ func (s *Store) Telemetry() persistence.TelemetryRepository {
 	return &telemetryRepo{r: &repos{store: s}}
 }
 
+// ResourceGraph returns the typed relationship and tombstone repository.
+func (s *Store) ResourceGraph() persistence.ResourceGraphRepository {
+	return &resourceGraphRepo{r: &repos{store: s}}
+}
+
 // Discovery returns the discovery decision store owned by Issue #17.
 func (s *Store) Discovery() persistence.DiscoveryRepository {
 	return &discoveryRepo{r: &repos{store: s}}
+}
+
+// Drift returns the configuration-drift projection repository (#22).
+func (s *Store) Drift() persistence.DriftRepository {
+	return &driftRepo{r: &repos{store: s}}
+}
+
+// Logs returns the registered-file allowlist owned by Issue #19.
+func (s *Store) Logs() persistence.LogRepository {
+	return &logsRepo{r: &repos{store: s}}
 }
 
 // Notifications returns the notification queue and its attempt ledger.
@@ -282,15 +305,17 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 	applied, err := s.migrations.Apply(ctx, s.db.Writer(), migrate.Options{
 		Logger: s.logf,
 	})
+	// Applied, not Pending: under concurrency another process may have recorded a version while this
+	// one waited for the write lock, and reporting it as ours would overstate what this call did.
+	// Record the committed prefix even when the run ends in ErrBusy: those versions are durable,
+	// and a caller that retries must not lose them from its accounting.
+	for _, migration := range applied.Applied {
+		result.Applied = append(result.Applied, migration.Version)
+	}
 	if err != nil {
 		return result, fmt.Errorf("%w: %w", persistence.ErrMigrationFailed, mapError(err))
 	}
 	result.BackupPath = backupPath
-	// Applied, not Pending: under concurrency another process may have recorded a version while this
-	// one waited for the write lock, and reporting it as ours would overstate what this call did.
-	for _, migration := range applied.Applied {
-		result.Applied = append(result.Applied, migration.Version)
-	}
 	// Nothing applied by this call means nothing was applied, even though the plan had pending work
 	// when it was computed. Reporting a migration that this process did not perform would be a lie
 	// that a caller could mistake for "my upgrade ran".
@@ -477,6 +502,7 @@ var _ persistence.Repositories = (*repos)(nil)
 func (r *repos) Users() persistence.UserRepository             { return &userRepo{r: r} }
 func (r *repos) Auth() persistence.AuthRepository              { return &authRepo{r: r} }
 func (r *repos) RBAC() persistence.RBACRepository              { return &rbacRepo{r: r} }
+func (r *repos) Credentials() persistence.CredentialRepository { return &credentialRepo{r: r} }
 func (r *repos) Audit() persistence.AuditRepository            { return &auditRepo{r: r} }
 func (r *repos) Profiles() persistence.ProfileRepository       { return &profileRepo{r: r} }
 func (r *repos) NodeGroups() persistence.NodeGroupRepository   { return &nodeGroupRepo{r: r} }
@@ -485,11 +511,17 @@ func (r *repos) Agents() persistence.AgentRepository           { return &agentRe
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
 func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
 func (r *repos) Discovery() persistence.DiscoveryRepository    { return &discoveryRepo{r: r} }
+func (r *repos) Drift() persistence.DriftRepository            { return &driftRepo{r: r} }
+func (r *repos) Logs() persistence.LogRepository               { return &logsRepo{r: r} }
 func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
 }
 func (r *repos) Tasks() persistence.TaskRepository { return &taskRepo{r: r} }
+func (r *repos) ResourceGraph() persistence.ResourceGraphRepository {
+	return &resourceGraphRepo{r: r}
+}
+func (r *repos) Plans() persistence.PlanRepository { return &planRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {

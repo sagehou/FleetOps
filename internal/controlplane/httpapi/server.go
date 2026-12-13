@@ -6,6 +6,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"log/slog"
@@ -60,10 +61,20 @@ type Config struct {
 	Telemetry app.TelemetryService
 	// Discovery is the Issue #17 discovery-decision surface. It is optional so an adapter
 	// without it simply does not mount the discovery routes.
-	Discovery   app.DiscoveryService
+	Discovery app.DiscoveryService
+	// Services is the production application bundle. The drift read route uses its
+	// Drift member; the individual fields below remain for adapters built before the
+	// bundle existed.
+	Services app.Services
+	// Logs is the Issue #19 bounded log surface. It is optional so an adapter without it
+	// keeps working; when set, the human and Agent log routes are mounted.
+	Logs        app.LogService
 	Heartbeat   app.HeartbeatService
 	Policies    app.PolicyService
 	AgentConfig app.AgentConfigService
+	// Credentials owns MCP Agent credential lifecycle and OAuth client-credentials exchange
+	// (#37). Nil leaves the credential routes unmounted.
+	Credentials app.CredentialService
 	// MCP is the Streamable HTTP MCP endpoint (#34). It owns its own authentication,
 	// version negotiation and error rendering, so it is mounted as-is instead of behind
 	// the REST session middleware. Nil leaves the endpoint unmounted.
@@ -185,8 +196,22 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/telemetry/baselines/reset",
 			s.mutating(s.handleResetBaselines))
 	}
+	if s.cfg.Logs != nil {
+		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/logs/query", s.authenticated(s.handleQueryLogs))
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/logs/stream", s.authenticated(s.handleStreamLogs))
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/log-sources", s.authenticated(s.handleListLogSources))
+		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/log-sources", s.mutating(s.handleCreateLogSource))
+		s.mux.HandleFunc("DELETE /api/v1/nodes/{nodeId}/log-sources/{sourceId}", s.mutating(s.handleDeleteLogSource))
+	}
+	if s.cfg.Logs != nil && s.cfg.AgentAuth != nil {
+		s.mux.HandleFunc("POST /api/v1/agent/log-requests/claim", s.agentAudited(s.handleClaimLogRequest))
+		s.mux.HandleFunc("POST /api/v1/agent/log-requests/{requestId}/chunks", s.agentAudited(s.handleSubmitLogChunk))
+	}
 	if s.cfg.Discovery != nil {
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/collectors", s.authenticated(s.handleListNodeCollectors))
+		if s.cfg.Services.Drift != nil {
+			s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/drift", s.authenticated(s.handleListDrift))
+		}
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery", s.authenticated(s.handleListDiscoveryDecisions))
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery/{project}", s.authenticated(s.handleGetDiscoveryDecision))
 		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/discovery/{project}/transitions", s.mutating(s.handleTransitionDiscovery))
@@ -216,6 +241,14 @@ func (s *Server) routes() {
 		// non-browser client with no Origin header.
 		s.mux.HandleFunc("POST /api/v1/agent/enroll", s.public(s.handleSubmitEnrollment))
 	}
+	if s.cfg.Credentials != nil {
+		s.mux.HandleFunc("GET /api/v1/agents/{agentId}/credentials", s.authenticated(s.handleListAgentCredentials))
+		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/credentials", s.mutating(s.handleCreateAgentCredential))
+		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/credentials/{credentialId}/rotate", s.mutating(s.handleRotateAgentCredential))
+		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/credentials/{credentialId}/revoke", s.mutating(s.handleRevokeAgentCredential))
+		s.mux.HandleFunc("POST /api/v1/oauth/token", s.public(s.handleOAuthToken))
+		s.mux.HandleFunc("POST /api/v1/oauth/rotate", s.public(s.handleOAuthRotate))
+	}
 	if s.cfg.Tasks != nil {
 		s.mux.HandleFunc("GET /api/v1/tasks", s.authenticated(s.handleListTasks))
 		s.mux.HandleFunc("GET /api/v1/tasks/{taskId}", s.authenticated(s.handleGetTask))
@@ -223,6 +256,11 @@ func (s *Server) routes() {
 	}
 	if s.cfg.Plans != nil {
 		s.mux.HandleFunc("POST /api/v1/tasks", s.mutating(s.handleSubmitTask))
+		// Dry Run plan and approval surface (#25). The plan is created before a task, so these
+		// routes exist even when the task surface is not mounted.
+		s.mux.HandleFunc("POST /api/v1/plans", s.mutating(s.handleCreatePlan))
+		s.mux.HandleFunc("GET /api/v1/plans/{planId}", s.authenticated(s.handleGetPlan))
+		s.mux.HandleFunc("POST /api/v1/plans/{planId}/approval", s.mutating(s.handleDecideApproval))
 	}
 	if s.cfg.Tasks != nil && s.cfg.AgentAuth != nil {
 		// The Agent task surface authenticates the request signature inside the handler, exactly
@@ -359,6 +397,22 @@ func (r *statusRecorder) Write(data []byte) (int, error) {
 	}
 	return r.ResponseWriter.Write(data)
 }
+
+// Hijack forwards the WebSocket upgrade to the wrapped writer.
+//
+// The log stream endpoint is mounted behind the authenticated wrapper, which needs the
+// status code for denial auditing. A wrapper without Hijack would make the upgrade fail with
+// a generic 500 even though authentication and authorization succeeded.
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := r.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("the response writer does not support hijacking")
+	}
+	return hijacker.Hijack()
+}
+
+// Unwrap exposes the wrapped writer to http.ResponseController.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) mutating(next func(http.ResponseWriter, *http.Request, app.AuthContext)) http.HandlerFunc {
 	return s.authenticated(func(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {

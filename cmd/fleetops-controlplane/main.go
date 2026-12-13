@@ -29,13 +29,17 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
+	"github.com/sagehou/FleetOps/internal/controlplane/credentials"
 	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
+	controldrift "github.com/sagehou/FleetOps/internal/controlplane/drift"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
+	"github.com/sagehou/FleetOps/internal/controlplane/ratelimit"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -91,6 +95,29 @@ func run(args []string, stdout io.Writer) error {
 	mcpListenIdle := fs.Duration("mcp-listen-idle", 30*time.Minute, "idle timeout of an MCP subscription stream")
 	mcpListenMaxLifetime := fs.Duration("mcp-listen-max-lifetime", time.Hour, "maximum lifetime of an MCP subscription stream")
 	mcpListenMaxStreams := fs.Int("mcp-listen-max-streams", 128, "maximum concurrent MCP subscription streams")
+	mcpRatePreset := fs.String("mcp-rate-preset", "medium", "MCP quota preset: low, medium, high or custom")
+	mcpRateReadRPM := fs.Int("mcp-rate-read-rpm", 0, "override per-principal MCP read requests per minute (0 uses the preset)")
+	mcpRateReadBurst := fs.Int("mcp-rate-read-burst", 0, "override per-principal MCP read burst (0 uses the preset)")
+	mcpRateWriteRPM := fs.Int("mcp-rate-write-rpm", 0, "override per-principal MCP write requests per minute (0 uses the preset)")
+	mcpRateWriteBurst := fs.Int("mcp-rate-write-burst", 0, "override per-principal MCP write burst (0 uses the preset)")
+	mcpRateGlobalReadRPM := fs.Int("mcp-rate-global-read-rpm", 0, "override instance MCP read requests per minute (0 uses the preset)")
+	mcpRateGlobalReadBurst := fs.Int("mcp-rate-global-read-burst", 0, "override instance MCP read burst (0 uses the preset)")
+	mcpRateGlobalWriteRPM := fs.Int("mcp-rate-global-write-rpm", 0, "override instance MCP write requests per minute (0 uses the preset)")
+	mcpRateGlobalWriteBurst := fs.Int("mcp-rate-global-write-burst", 0, "override instance MCP write burst (0 uses the preset)")
+	mcpRateSystemReadRPM := fs.Int("mcp-rate-system-read-rpm", 0, "override MCP system-overload read requests per minute (0 uses the preset)")
+	mcpRateSystemReadBurst := fs.Int("mcp-rate-system-read-burst", 0, "override MCP system-overload read burst (0 uses the preset)")
+	mcpRateSystemWriteRPM := fs.Int("mcp-rate-system-write-rpm", 0, "override MCP system-overload write requests per minute (0 uses the preset)")
+	mcpRateSystemWriteBurst := fs.Int("mcp-rate-system-write-burst", 0, "override MCP system-overload write burst (0 uses the preset)")
+	mcpRateMaxBuckets := fs.Int("mcp-rate-max-buckets", 4096, "maximum live MCP quota buckets")
+	mcpAccessTokenTTL := fs.Duration("mcp-access-token-ttl", 30*time.Minute, "lifetime of an OAuth client-credentials access token")
+	mcpClientSecretOverlap := fs.Duration("mcp-client-secret-overlap", time.Hour, "overlap window for a rotated OAuth client secret")
+	mcpClientSecretRotationInterval := fs.Duration("mcp-client-secret-rotation-interval", 30*24*time.Hour, "maximum age of an OAuth client secret before the automatic rotation pass")
+	mcpClientSecretRotationCheck := fs.Duration("mcp-client-secret-rotation-check", time.Hour, "automatic OAuth client secret rotation pass cadence (0 disables)")
+	mcpClientSecretRotationDir := fs.String("mcp-client-secret-rotation-dir", "", "protected directory receiving automatically rotated client secrets (enables server-side auto rotation)")
+	mcpCredentialReminderWindow := fs.Duration("mcp-credential-reminder-window", 7*24*time.Hour, "how long before expiry a credential reminder is emitted")
+	mcpCredentialReminderInterval := fs.Duration("mcp-credential-reminder-interval", time.Hour, "credential expiry reminder cadence (0 disables background reminders)")
+	mcpMaxCredentialsPerAgent := fs.Int("mcp-max-credentials-per-agent", 20, "maximum credentials one Agent may hold")
+	mcpIssuer := fs.String("mcp-issuer", "", "issuer bound to OAuth client credentials (default: --public-origin, then fleetops)")
 	auditCheckpointEvents := fs.Int64("audit-checkpoint-events", 1000, "create a signed audit checkpoint after this many events (0 disables the count trigger)")
 	auditCheckpointInterval := fs.Duration("audit-checkpoint-interval", 24*time.Hour, "maximum age of an audit checkpoint (0 disables the interval trigger)")
 	auditAnchorFile := fs.String("audit-anchor-file", "", "optional 0600 append-only file that mirrors signed audit checkpoints")
@@ -208,6 +235,21 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *mcpListenKeepAlive <= 0 || *mcpListenIdle <= 0 || *mcpListenMaxLifetime <= 0 || *mcpListenMaxStreams <= 0 {
 		return errors.New("MCP listen keep-alive, idle, maximum lifetime and maximum streams must all be positive")
+	}
+	if *mcpRateMaxBuckets < 16 {
+		return errors.New("MCP rate-limit bucket bound must be at least 16")
+	}
+	if *mcpCredentialReminderInterval < 0 {
+		return errors.New("MCP credential reminder interval must not be negative")
+	}
+	if *mcpMaxCredentialsPerAgent < 1 || *mcpMaxCredentialsPerAgent > 100 {
+		return errors.New("MCP maximum credentials per Agent must be between 1 and 100")
+	}
+	if *mcpClientSecretRotationCheck < 0 {
+		return errors.New("MCP client-secret rotation check interval must not be negative")
+	}
+	if *mcpClientSecretRotationDir != "" && *mcpClientSecretRotationCheck == 0 {
+		return errors.New("MCP client-secret rotation delivery requires a positive check interval")
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -372,6 +414,7 @@ func run(args []string, stdout io.Writer) error {
 		// decide anything on the Agent's behalf.
 		Decisions: store.Discovery(),
 		Retention: retention,
+		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)
@@ -423,6 +466,10 @@ func run(args []string, stdout io.Writer) error {
 
 	// The Task Engine is constructed after the audit service: every state change it accepts is
 	// chained in the same transaction, so a task change that cannot be audited does not commit.
+	// The event broker feeds the MCP subscription channel; it is best-effort and never blocks a
+	// committed state change.
+	taskEvents := tasks.NewBroker(128)
+	defer taskEvents.Close()
 	taskService, err := tasks.New(tasks.Config{
 		Store:         store,
 		AuditTx:       auditService,
@@ -431,6 +478,7 @@ func run(args []string, stdout io.Writer) error {
 		LeaseDuration: *taskLease,
 		TaskTTL:       *taskTTL,
 		Logger:        logger,
+		Events:        taskEvents,
 	})
 	if err != nil {
 		return fmt.Errorf("build task engine: %w", err)
@@ -456,10 +504,76 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build discovery service: %w", err)
 	}
+	driftService, err := controldrift.New(controldrift.Config{Store: store})
+	if err != nil {
+		return fmt.Errorf("build configuration drift service: %w", err)
+	}
+	logService, err := controllogs.New(controllogs.Config{
+		Store:  store,
+		Audit:  auditService,
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build log service: %w", err)
+	}
+	defer logService.Close()
+	issuer := strings.TrimSpace(*mcpIssuer)
+	if issuer == "" {
+		issuer = strings.TrimSpace(*publicOrigin)
+	}
+	if issuer == "" {
+		issuer = "fleetops"
+	}
+	var rotationSink credentials.RotationSink
+	if *mcpClientSecretRotationDir != "" {
+		fileSink, sinkErr := credentials.NewFileRotationSink(*mcpClientSecretRotationDir)
+		if sinkErr != nil {
+			return fmt.Errorf("build client-secret rotation sink: %w", sinkErr)
+		}
+		rotationSink = fileSink
+	}
+	credentialService, err := credentials.New(credentials.Config{
+		Store:                  store,
+		Agents:                 agentService,
+		Issuer:                 issuer,
+		AccessTokenTTL:         *mcpAccessTokenTTL,
+		ClientSecretOverlap:    *mcpClientSecretOverlap,
+		ReminderWindow:         *mcpCredentialReminderWindow,
+		MaxCredentialsPerAgent: *mcpMaxCredentialsPerAgent,
+		RotationInterval:       *mcpClientSecretRotationInterval,
+		Rotations:              rotationSink,
+		Logger:                 logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build MCP credential service: %w", err)
+	}
+	if *mcpCredentialReminderInterval > 0 {
+		go runCredentialReminderLoop(ctx, credentialService, *mcpCredentialReminderInterval, *mcpCredentialReminderWindow, logger)
+	}
+	if rotationSink != nil && *mcpClientSecretRotationCheck > 0 {
+		go runCredentialRotationLoop(ctx, credentialService, *mcpClientSecretRotationCheck, logger)
+	}
+	rateLimiter, err := ratelimit.New(ratelimit.Config{
+		Preset:      ratelimit.Preset(*mcpRatePreset),
+		Read:        ratelimit.Limits{PerMinute: *mcpRateReadRPM, Burst: *mcpRateReadBurst},
+		Write:       ratelimit.Limits{PerMinute: *mcpRateWriteRPM, Burst: *mcpRateWriteBurst},
+		GlobalRead:  ratelimit.Limits{PerMinute: *mcpRateGlobalReadRPM, Burst: *mcpRateGlobalReadBurst},
+		GlobalWrite: ratelimit.Limits{PerMinute: *mcpRateGlobalWriteRPM, Burst: *mcpRateGlobalWriteBurst},
+		SystemRead:  ratelimit.Limits{PerMinute: *mcpRateSystemReadRPM, Burst: *mcpRateSystemReadBurst},
+		SystemWrite: ratelimit.Limits{PerMinute: *mcpRateSystemWriteRPM, Burst: *mcpRateSystemWriteBurst},
+		MaxBuckets:  *mcpRateMaxBuckets,
+	})
+	if err != nil {
+		return fmt.Errorf("build MCP rate limiter: %w", err)
+	}
 	mcpHandler, err := mcpapi.New(mcpapi.Config{
 		Nodes:          nodeService,
+		Tasks:          taskService,
+		TaskEvents:     taskEvents,
 		Sessions:       service,
 		AgentAuth:      agentService,
+		BearerAuth:     credentialService,
+		RateLimiter:    rateLimiter,
 		Denials:        service,
 		Info:           mcp.ServerInfo{Name: "fleetops", Version: buildinfo.Current().Version},
 		PublicOrigin:   *publicOrigin,
@@ -479,7 +593,8 @@ func run(args []string, stdout io.Writer) error {
 			}
 			return identity.IsActive(), nil
 		},
-		Logger: logger,
+		AgentRefresh: agentService.ResolveAgentActor,
+		Logger:       logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build MCP transport: %w", err)
@@ -510,7 +625,25 @@ func run(args []string, stdout io.Writer) error {
 		logger.Info("notification delivery disabled: no Gotify URL configured")
 	}
 
+	applicationServices := app.Services{
+		Nodes:       nodeService,
+		Agents:      agentService,
+		Telemetry:   heartbeats,
+		Discovery:   discoveryService,
+		Drift:       driftService,
+		Logs:        logService,
+		Heartbeat:   heartbeats,
+		Policies:    policyService,
+		AgentConfig: policyService,
+		Tasks:       taskService,
+		Plans:       taskService,
+		Audit:       auditService,
+	}
+	if notificationService != nil {
+		applicationServices.Notify = notificationService
+	}
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
+		Services:      applicationServices,
 		PublicOrigin:  *publicOrigin,
 		SecureCookies: *secureCookies,
 		WebDir:        *webDir,
@@ -523,6 +656,7 @@ func run(args []string, stdout io.Writer) error {
 		AgentAuth:    agentService,
 		Telemetry:    heartbeats,
 		Discovery:    discoveryService,
+		Logs:         logService,
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,
@@ -530,6 +664,7 @@ func run(args []string, stdout io.Writer) error {
 		Plans:        taskService,
 		TaskEngine:   taskService,
 		MCP:          mcpHandler,
+		Credentials:  credentialService,
 		Denials:      service,
 	})
 	if err != nil {
@@ -562,6 +697,48 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
 	return nil
+}
+
+// runCredentialRotationLoop calls the timed automatic rotation pass until the process stops.
+func runCredentialRotationLoop(ctx context.Context, service *credentials.Service, interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			rotated, err := service.AutoRotateDue(ctx, now.UTC())
+			if err != nil {
+				logger.Warn("credential rotation pass failed", "error", err)
+				continue
+			}
+			if rotated > 0 {
+				logger.Info("credentials rotated automatically", "count", rotated)
+			}
+		}
+	}
+}
+
+// runCredentialReminderLoop emits expiry warnings until the process stops.
+func runCredentialReminderLoop(ctx context.Context, service *credentials.Service, interval, window time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			reminded, err := service.RemindExpiring(ctx, now.UTC())
+			if err != nil {
+				logger.Warn("credential reminder pass failed", "error", err)
+				continue
+			}
+			if reminded > 0 {
+				logger.Info("credential expiry reminders emitted", "count", reminded, "window", window.String())
+			}
+		}
+	}
 }
 
 // splitList splits a comma-separated flag value, dropping empty entries.

@@ -58,6 +58,8 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 		ToolListNodes:      true,
 		ToolGetNodeStatus:  true,
 		ToolGetNodeMetrics: true,
+		ToolGetTask:        true,
+		ToolCancelTask:     true,
 	}
 	names := make([]string, 0, len(dispatched))
 	for _, descriptor := range catalogue() {
@@ -75,15 +77,34 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 	}
 }
 
-// TestEveryToolIsReadOnly proves no tool in the catalogue can mutate state.
+// TestToolAnnotationsMatchTheirEffect proves the advisory annotations do not claim a different
+// effect from the handler.
 //
-// The check is on the declared annotations and on there being no write path in this package:
-// the guarantee is the absence of a mutating handler, and the annotation is what a client is
-// told.
-func TestEveryToolIsReadOnly(t *testing.T) {
+// The read tools must stay read-only. The only mutating tool is the task cancellation fallback,
+// which is destructive (it stops accepted work) and idempotent (a repeated cancel is
+// acknowledged without a second transition).
+func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 	t.Parallel()
 
 	for _, descriptor := range catalogue() {
+		if descriptor.Annotations.Title == "" {
+			t.Errorf("%s has no title", descriptor.Name)
+		}
+		if descriptor.Annotations.OpenWorldHint {
+			t.Errorf("%s declares openWorldHint, so it claims to reach beyond the fleet", descriptor.Name)
+		}
+		if descriptor.Name == ToolCancelTask {
+			if descriptor.Annotations.ReadOnlyHint {
+				t.Errorf("%s declares readOnlyHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s does not declare destructiveHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s does not declare idempotentHint", descriptor.Name)
+			}
+			continue
+		}
 		if !descriptor.Annotations.ReadOnlyHint {
 			t.Errorf("%s does not declare readOnlyHint", descriptor.Name)
 		}
@@ -92,12 +113,6 @@ func TestEveryToolIsReadOnly(t *testing.T) {
 		}
 		if !descriptor.Annotations.IdempotentHint {
 			t.Errorf("%s does not declare idempotentHint", descriptor.Name)
-		}
-		if descriptor.Annotations.OpenWorldHint {
-			t.Errorf("%s declares openWorldHint, so it claims to reach beyond the fleet", descriptor.Name)
-		}
-		if descriptor.Annotations.Title == "" {
-			t.Errorf("%s has no title", descriptor.Name)
 		}
 	}
 }

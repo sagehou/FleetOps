@@ -44,9 +44,12 @@ type Actor struct {
 	// Scopes are the caller's effective authorization scopes. Group scopes are expanded to
 	// their descendant groups before the actor reaches a service.
 	Scopes []domain.ResourceScope
-	// StepUpMethod records fresh MFA evidence for the current request, required for
-	// approval and other sensitive decisions.
-	StepUpMethod    domain.StepUpMethod
+	// StepUpMethod records the second factor the authenticated session presented for this
+	// request. It is required for approval and other sensitive decisions.
+	StepUpMethod domain.StepUpMethod
+	// StepUpAt is when that factor was verified. The service checks it against its own clock
+	// and the contract's freshness window, so a client cannot claim a fresh step-up.
+	StepUpAt        domain.Timestamp
 	Transport       domain.TransportKind
 	RequestID       domain.RequestID
 	AcceptedLocales []string
@@ -393,6 +396,114 @@ type DiscoveryService interface {
 	ListCollectors(ctx context.Context, actor Actor, node domain.NodeID) ([]domain.CollectorStatus, error)
 }
 
+// DriftService owns the configuration-drift read surface (#22).
+//
+// The Agent detects drift and reports it as an event; this service reads the Control Plane's
+// projection of those events under the caller's scope. There is no method that can create or
+// resolve drift here: an expected rollout is adopted on the node, and an operator confirmation is
+// a future plan/approval action (#25), not a read-side mutation.
+type DriftService interface {
+	// ListDrifts returns one page of current drift records.
+	ListDrifts(ctx context.Context, actor Actor, filter DriftFilter, page PageRequest) (ListResult[domain.DriftRecord], error)
+	// SummarizeDrifts returns counts grouped by kind, state and classification.
+	SummarizeDrifts(ctx context.Context, actor Actor, filter DriftFilter) ([]domain.DriftSummary, error)
+	// GetDrift returns one resource's current drift record.
+	GetDrift(ctx context.Context, actor Actor, nodeID domain.NodeID, kind string, resourceKey string) (domain.DriftRecord, error)
+}
+
+// DriftFilter is the declared configuration-drift list filter.
+//
+// There is no free-form query language: each field is a closed set or an exact identifier, so a
+// filter cannot become an injection surface.
+type DriftFilter struct {
+	NodeID          *domain.NodeID
+	Kinds           []string
+	States          []domain.DriftState
+	Classifications []string
+	ResourceKey     string
+}
+
+// LogService owns bounded log access (Issue #19).
+//
+// A query is an interactive read, never a collection stream. The service authorizes the node
+// scope, enforces the line, byte, time-window, lease and concurrency bounds, redacts credential
+// shapes and records an audit event. Content is held only in memory for the life of the
+// request and is never written to SQLite.
+type LogService interface {
+	// Query returns one bounded excerpt.
+	Query(ctx context.Context, actor Actor, nodeID domain.NodeID, input LogQueryInput) (domain.LogResult, error)
+	// Stream opens a live bounded stream. The caller must Close it; a client disconnect is
+	// what ends the underlying Agent read.
+	Stream(ctx context.Context, actor Actor, nodeID domain.NodeID, input LogQueryInput) (LogStream, error)
+	// ListSources returns the registered file sources of one node.
+	ListSources(ctx context.Context, actor Actor, nodeID domain.NodeID) ([]domain.LogSource, error)
+	// CreateSource registers a file path. Registration is a write and requires nodes.write.
+	CreateSource(ctx context.Context, actor Actor, nodeID domain.NodeID, input LogSourceCreateInput) (IdempotentResult[domain.LogSource], error)
+	// DeleteSource removes a registration.
+	DeleteSource(ctx context.Context, actor Actor, nodeID domain.NodeID, sourceID string, idempotencyKey string) error
+	// ClaimLogRequest is the Agent surface. The authenticated Agent is the only principal
+	// allowed to claim work, and only work addressed to it.
+	ClaimLogRequest(ctx context.Context, actor Actor) (*domain.LogRequest, error)
+	// SubmitLogChunk delivers one idempotent chunk. canceled tells the Agent to stop reading.
+	SubmitLogChunk(ctx context.Context, actor Actor, requestID string, input LogChunkInput) (LogChunkAck, error)
+}
+
+// LogQueryInput is one adapter request after decoding.
+type LogQueryInput struct {
+	Source   domain.LogSourceKind
+	Target   string
+	SourceID string
+	Lines    int
+	Since    *domain.Timestamp
+	Until    *domain.Timestamp
+	MaxBytes int
+}
+
+// LogSourceCreateInput registers one file path.
+type LogSourceCreateInput struct {
+	Kind           domain.LogSourceKind
+	Target         string
+	DisplayName    string
+	IdempotencyKey string
+}
+
+// LogChunkInput is one Agent delivery.
+type LogChunkInput struct {
+	Sequence  int64
+	Lines     []domain.LogLine
+	Done      bool
+	Truncated bool
+	Reason    string
+	// Failure is a stable code when the Agent could not read the source. Empty means the
+	// read ended normally.
+	Failure string
+}
+
+// LogChunkAck tells the Agent whether to continue.
+type LogChunkAck struct {
+	Accepted   bool
+	Canceled   bool
+	RetryAfter domain.Seconds
+}
+
+// LogStream is one live stream handle.
+//
+// Lines is closed when the stream ends; Err reports why after Done is closed. Close is
+// idempotent and releases the per-principal slot and the Agent lease immediately, which is
+// the difference between "the browser closed the tab" and "the Agent keeps reading until the
+// maximum lifetime".
+type LogStream interface {
+	Lines() <-chan domain.LogLine
+	Done() <-chan struct{}
+	// Err reports why the stream ended. A nil error means it completed normally.
+	Err() error
+	// Truncated reports whether a line, byte or time bound ended the stream early.
+	Truncated() bool
+	// Reason is a stable, content-free close reason for a WebSocket error frame.
+	Reason() string
+	Close()
+}
+
 // EventFilter is the declared event list filter.
 type EventFilter struct {
 	Severities []domain.Severity
@@ -619,6 +730,10 @@ type PlanService interface {
 	// GrantEmergencyOverride applies the one-time Owner override to a Critical plan blocked by
 	// uncertain relationships, bound to the exact plan and fingerprint.
 	GrantEmergencyOverride(ctx context.Context, actor Actor, planID domain.PlanID, override domain.EmergencyOverride) (domain.Approval, error)
+	// RevokeApproval withdraws a granted approval before its plan is bound to an execution. The
+	// plan is invalidated and the revocation is audited; a bound plan must be cancelled through
+	// the task surface instead.
+	RevokeApproval(ctx context.Context, actor Actor, planID domain.PlanID, reason string) (domain.Approval, error)
 }
 
 // PlanInput is a Dry Run request with fixed typed operations.
@@ -795,6 +910,8 @@ type Services struct {
 	Agents         AgentService
 	Telemetry      TelemetryService
 	Discovery      DiscoveryService
+	Drift          DriftService
+	Logs           LogService
 	Heartbeat      HeartbeatService
 	Notify         NotificationService
 	Policies       PolicyService
@@ -807,4 +924,61 @@ type Services struct {
 	MCP            McpService
 	Health         HealthService
 	Roles          RoleService
+}
+
+// ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).
+//
+// Inventory ingestion writes observations through persistence; this service is the authorized
+// entry point for reading the graph, correcting an edge and resolving a same-priority conflict.
+// The frozen contract publishes no resource-graph route yet (#3/#41 own that surface), so the
+// service is deliberately not mounted by an adapter; when the route lands it is a thin mapping
+// over these methods rather than a second implementation.
+//
+// FullGraph is the Control Plane's internal view and has no actor. It must never be reachable
+// from an adapter: the authorized List method is the only caller-facing read.
+type ResourceGraphService interface {
+	// ListRelationships returns one page of edges visible to the caller. Both endpoints must be
+	// in scope; an edge whose target is outside the caller's scope is omitted, not redacted.
+	ListRelationships(ctx context.Context, actor Actor, filter ResourceGraphFilter, page PageRequest) (ListResult[domain.Relationship], error)
+
+	// ListConflicts returns the same-priority candidates awaiting an administrator.
+	ListConflicts(ctx context.Context, actor Actor, filter RelationshipConflictFilter, page PageRequest) (ListResult[domain.RelationshipConflict], error)
+
+	// ResolveConflict confirms or rejects one candidate. Confirming replaces the effective target
+	// and records the administrator as the source; the state change and audit event commit
+	// together.
+	ResolveConflict(ctx context.Context, actor Actor, conflictID string, approve bool) (domain.RelationshipConflict, error)
+
+	// RecordAdminRelationship creates or confirms one edge with administrator authority. The
+	// source is forced to admin, so the result cannot be overwritten by a later Agent report and
+	// is never auto-cleaned.
+	RecordAdminRelationship(ctx context.Context, actor Actor, observation domain.RelationshipObservation) (domain.Relationship, error)
+
+	// RecordOperationRelationships records explicit edges declared by an operation executor.
+	// Only an internal service principal may call it; an Agent cannot promote its observation to
+	// this authority.
+	RecordOperationRelationships(ctx context.Context, actor Actor, observations []domain.RelationshipObservation) ([]domain.Relationship, error)
+
+	// FullGraph returns the complete stored graph with no caller filtering. It exists for Control
+	// Plane internals (impact analysis, plan fingerprints) and for tests that prove the authorized
+	// view is narrower.
+	FullGraph(ctx context.Context, filter ResourceGraphFilter, page PageRequest) (ListResult[domain.Relationship], error)
+}
+
+// ResourceGraphFilter narrows a graph read. Its fields are contract identifiers, never free text.
+type ResourceGraphFilter struct {
+	Types          []domain.RelationshipType
+	Sources        []domain.RelationshipSource
+	Visibilities   []domain.ResourceVisibility
+	FromResourceID *domain.ResourceID
+	ToResourceID   *domain.ResourceID
+	NodeID         *domain.NodeID
+	IncludeRemoved bool
+}
+
+// RelationshipConflictFilter narrows the administrator's conflict queue.
+type RelationshipConflictFilter struct {
+	// States defaults to open candidates when empty.
+	States []domain.RelationshipConflictState
+	NodeID *domain.NodeID
 }

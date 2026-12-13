@@ -28,11 +28,13 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 6. Read [Human authentication](docs/AUTH.md) before touching the setup wizard, login, MFA, sessions or OIDC.
 7. Read [Bootstrap and Agent enrollment](docs/BOOTSTRAP.md) before touching node registration, identity keys or the `enroll` command.
 8. Read [Agent identity and TLS policy](docs/IDENTITY.md) before touching key rotation, signed operation authorization or the TLS mode.
-8. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work, then the
-   [read-only MCP surface](docs/MCP-READONLY.md) for what is implemented.
-9. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.
-10. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
-11. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
+9. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work, then the
+   [read-only MCP surface](docs/MCP-READONLY.md) and
+   [MCP Agent credentials](docs/MCP-CREDENTIALS.md) for what is implemented.
+10. Read [Bounded logs](docs/LOGS.md) before touching log query, streaming or redaction.
+11. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.
+12. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
+13. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
 
 ## Shared contracts
 
@@ -53,6 +55,11 @@ scope, and reports four distinct availability states so "this host has no servic
 confused with "this process may not look". Read
 [docs/SYSTEMD-INVENTORY.md](docs/SYSTEMD-INVENTORY.md) for the scope rules, the state taxonomy and
 what another Issue owns.
+
+The Resource Graph stores typed directed edges with source precedence, same-priority conflict
+candidates, a presence lifecycle and stable-identity tombstones. Read
+[docs/RESOURCE-GRAPH.md](docs/RESOURCE-GRAPH.md) for identity keys, provenance rules and the
+authorization boundary between the internal full graph and the caller-facing view.
 
 ## Persistence
 
