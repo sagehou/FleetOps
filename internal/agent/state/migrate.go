@@ -127,7 +127,18 @@ ALTER TABLE agent_identity ADD COLUMN public_key_fingerprint TEXT NOT NULL DEFAU
 ALTER TABLE agent_identity ADD COLUMN machine_id_hash TEXT NOT NULL DEFAULT '';
 `,
 
-	// Level 5 (Issue #17): the discovery state the Control Plane decided per Compose project.
+	// Level 5 (Issue #18): the systemd inventory loop's cadence.
+	//
+	// The contract carries no per-collector cadence, so the value is local. Existing rows are
+	// backfilled with the documented 15-minute default, which is exactly what an upgraded
+	// Agent would use on its first start: an upgrade must not require a config sync before the
+	// loop can be scheduled.
+	`
+ALTER TABLE agent_config_revision
+	ADD COLUMN systemd_interval_seconds INTEGER NOT NULL DEFAULT 900;
+`,
+
+	// Level 6 (Issue #17): the discovery state the Control Plane decided per Compose project.
 	//
 	// The Control Plane is the only writer; this table is the node's durable copy of its
 	// decision, delivered in the inventory acknowledgement. It exists so a restart reports the
@@ -142,6 +153,7 @@ CREATE TABLE IF NOT EXISTS agent_discovery_project (
     updated_at  TEXT NOT NULL,
     PRIMARY KEY (node_id, project)
 );
+`,
 `,
 }
 

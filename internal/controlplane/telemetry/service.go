@@ -696,3 +696,69 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 	}
 	return nil
 }
+
+// ListResources returns one page of the current resource inventory for an authorized caller.
+//
+// Issue #18 collects systemd units into the inventory snapshot; this is the read half, so the
+// collected data is verifiable instead of write-only. The method is the single entry point for
+// REST, MCP and the CLI, which is what keeps authorization from being reimplemented per
+// transport.
+//
+// Scope is applied in the storage query before the page is cut, so an inaccessible resource can
+// never consume a page slot or expose a cursor boundary. A node filter outside the caller's
+// scope is refused rather than silently narrowed: a narrowed answer would look like an empty
+// node instead of a denied read.
+func (s *Service) ListResources(ctx context.Context, actor app.Actor, filter app.ResourceFilter, page app.PageRequest) (app.ListResult[domain.Resource], error) {
+	if actor.Principal.IsAgent() || actor.Principal.ID == "" {
+		// Discovery output is read by humans. An Agent that wants its own report back already
+		// has it locally; giving it a read path would be a second, untested authorization edge.
+		return app.ListResult[domain.Resource]{}, ErrForbidden
+	}
+	if !actor.Can(domain.PermissionResourcesRead) {
+		return app.ListResult[domain.Resource]{}, ErrForbidden
+	}
+	scope := actor.NodeScope()
+	if scope.Empty() {
+		return app.ListResult[domain.Resource]{}, ErrForbidden
+	}
+	if filter.NodeID != nil && !scope.Unrestricted && len(scope.GroupIDs) == 0 &&
+		!containsNode(scope.NodeIDs, *filter.NodeID) {
+		return app.ListResult[domain.Resource]{}, ErrForbidden
+	}
+	for _, kind := range filter.Kinds {
+		if _, err := contract.ParseResourceKind(string(kind)); err != nil {
+			return app.ListResult[domain.Resource]{}, fmt.Errorf("%w: %w", ErrInvalidReport, err)
+		}
+	}
+	descending, err := sortDescending(page.Order)
+	if err != nil {
+		return app.ListResult[domain.Resource]{}, err
+	}
+	result, err := s.repository.ListResources(ctx, persistence.ResourceFilter{
+		Kinds:               filter.Kinds,
+		NodeID:              filter.NodeID,
+		Scoped:              true,
+		Unrestricted:        scope.Unrestricted,
+		AllowedNodeIDs:      scope.NodeIDs,
+		AllowedNodeGroupIDs: scope.GroupIDs,
+	}, persistence.Page{
+		Cursor:     page.Cursor,
+		Limit:      page.Limit,
+		Descending: descending,
+	})
+	if err != nil {
+		return app.ListResult[domain.Resource]{}, fmt.Errorf("list resources: %w", err)
+	}
+	limit := page.Limit
+	if limit <= 0 {
+		limit = persistence.DefaultPageLimit
+	}
+	return app.ListResult[domain.Resource]{
+		Items: result.Items,
+		Page: app.Page{
+			NextCursor: result.NextCursor,
+			HasMore:    result.HasMore,
+			Limit:      limit,
+		},
+	}, nil
+}

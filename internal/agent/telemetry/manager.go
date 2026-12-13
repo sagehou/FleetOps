@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/discovery"
 	"github.com/sagehou/FleetOps/internal/agent/state"
@@ -68,6 +69,9 @@ type Config struct {
 	// not do discovery, which is different from a host where Docker is absent: an absent
 	// Engine reports a state, a nil source reports nothing at all.
 	Docker DockerDiscovery
+	// Systemd collects the registered systemd unit scope. A nil collector disables systemd
+	// inventory; the capability accounting then reports it as absent.
+	Systemd *collector.SystemdCollector
 	// Projects is the discovery lifecycle decision per Compose project, as the Control Plane
 	// last decided it. A nil cache treats every project as `discovered`; it can never make a
 	// project managed on its own.
@@ -106,6 +110,12 @@ type Manager struct {
 	mu           sync.Mutex
 	pending      []generated.MetricSample
 	pendingBytes int
+	// systemd is the most recent availability report. It is kept here rather than in a
+	// collector so health, inventory and the metric path all read the same observation.
+	systemd *SystemdState
+	// systemdLogged deduplicates the availability log so a permanently restricted
+	// container logs once instead of every cycle.
+	systemdLogged string
 }
 
 // NewManager validates the configuration and returns a manager.
@@ -330,6 +340,19 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 		Resources:  resources,
 		Collectors: discovered.Collectors,
 		Incomplete: boolPointer(discovered.Incomplete),
+	}
+
+	// The systemd units are collected after the node identity so an unavailable collector
+	// yields an incomplete snapshot rather than no snapshot: losing the platform record
+	// because a container cannot read the host's service manager would be a worse outcome
+	// than reporting the host without its units.
+	if units, incomplete := m.systemdResources(ctx, now); incomplete {
+		// Either collector being unreadable makes the snapshot partial. This must not clear a
+		// flag Docker already set: the two collectors are independent, and overwriting the
+		// value would turn "could not read Docker" into "complete" as soon as systemd succeeded.
+		report.Incomplete = boolPointer(true)
+	} else if len(units) > 0 {
+		report.Resources = append(report.Resources, generatedResources(units)...)
 	}
 
 	payload, err := json.Marshal(report)

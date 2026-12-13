@@ -28,7 +28,7 @@ Deliberately **not** delivered, because another Issue owns it:
 |---|---|
 | Adaptive sampling tiers, aggregation and anomaly detection | #32 |
 | Docker/Compose discovery | #17 |
-| systemd inventory | #18 |
+| Full systemd management (start, stop, enable) | #54 — read-only inventory is delivered, see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
 | Bounded log query and streaming | #19 |
 | Task execution and task polling protocol | #20 |
 | Privileged helper operations | #52 |
@@ -82,9 +82,11 @@ never enough, and shutdown never deletes unacknowledged rows.
 
 ## Scheduler
 
-Seven loops are scheduled independently: `heartbeat`, `collection`, `upload`,
-`inventory`, `event`, `task_poll`, `health`. There is no shared ticker; a slow
-collection cycle cannot delay a heartbeat.
+The loops are scheduled independently: `heartbeat`, `collection`, `upload`,
+`inventory`, `systemd`, `event`, `task_poll`, `health`, plus `config` and `identity` when
+their transports exist. There is no shared ticker; a slow collection cycle cannot delay a
+heartbeat. The `systemd` loop (#18) is a registered-scope snapshot on its own cadence; see
+[SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md).
 
 - The cadence is read from the accepted revision before every tick, so a new revision
   changes the next wait without a restart.

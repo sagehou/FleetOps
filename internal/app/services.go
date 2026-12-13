@@ -329,6 +329,22 @@ type TelemetryService interface {
 	SubmitEvents(ctx context.Context, actor Actor, report domain.EventReport) (domain.EventReportAck, error)
 	SubmitInventory(ctx context.Context, actor Actor, report domain.InventoryReport) (domain.InventoryAck, error)
 	ListEvents(ctx context.Context, actor Actor, filter EventFilter, page PageRequest) (ListResult[domain.Event], error)
+	// ListResources reads back the current resource inventory an Agent reported.
+	//
+	// It is the authorized read half of discovery: REST, MCP and the CLI call this one method,
+	// so a node's collected systemd units are verifiable without a second implementation per
+	// transport. The scope check is a service-side predicate, never a filter an adapter applies.
+	//
+	// This is not the Resource Graph (#40/#41). It answers "what does the current snapshot say
+	// this node has" and exposes no relationships; graph queries stay with their owner.
+	ListResources(ctx context.Context, actor Actor, filter ResourceFilter, page PageRequest) (ListResult[domain.Resource], error)
+}
+
+// ResourceFilter is the declared resource list filter.
+type ResourceFilter struct {
+	// Kinds restricts the read to declared resource kinds, for example systemd_unit.
+	Kinds  []domain.ResourceKind
+	NodeID *domain.NodeID
 }
 
 // HeartbeatService owns Agent liveness ingestion and the missing-heartbeat sweep.

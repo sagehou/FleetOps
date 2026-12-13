@@ -17,12 +17,14 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/health"
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/identity"
 )
@@ -46,8 +48,12 @@ type Options struct {
 	// Logger receives structured output. It is required.
 	Logger *slog.Logger
 	// Host supplies the typed capability adapters. A zero Host means every
-	// capability is unavailable, which is normal until #17/#18 land.
+	// capability is unavailable, which is normal on a host that provides none.
 	Host adapters.Host
+	// SystemdScope is the registered unit-name scope for the systemd inventory (#18).
+	// An empty scope disables the collector: an unbounded "every unit on this host" read is
+	// deliberately not expressible, so a missing registration collects nothing.
+	SystemdScope adapters.UnitScope
 	// Uploader delivers telemetry to the Control Plane. It is optional: an Agent that is
 	// not enrolled (#9) or has no signed transport yet (#30) starts with telemetry
 	// disabled instead of inventing an unauthenticated channel. When it is set, telemetry
@@ -483,6 +489,7 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 		Metrics:          options.Host.Metrics,
 		OS:               options.Host.OS,
 		Docker:           dockerDiscoveryFor(options.Host.Docker),
+		Systemd:          systemdCollector(options, identity.NodeID),
 		Projects:         projectStates,
 		ProjectDecisions: projectStates,
 		Now:              options.Now,
@@ -520,6 +527,31 @@ func (d dockerRuntimeDiscovery) Discover(ctx context.Context) ([]adapters.Contai
 // Capability implements telemetry.DockerDiscovery.
 func (d dockerRuntimeDiscovery) Capability(ctx context.Context) adapters.DockerCapability {
 	return d.runtime.Capability(ctx)
+}
+
+// systemdCollector builds the systemd inventory collector for the registered scope.
+//
+// It returns nil when either the host adapter or the registration is missing, which the
+// manager reports as an unavailable capability rather than as an empty unit list. A
+// construction failure is also reported as nil and logged: an unusable unit pattern is an
+// operator mistake in one collector, and it must not stop the heartbeat, the metrics or the
+// inventory of the platform itself.
+func systemdCollector(options Options, nodeID domain.NodeID) *collector.SystemdCollector {
+	if options.Host.Systemd == nil || len(options.SystemdScope.Patterns) == 0 {
+		return nil
+	}
+	built, err := collector.NewSystemdCollector(collector.SystemdConfig{
+		Units: options.Host.Systemd,
+		Scope: options.SystemdScope,
+		Now:   options.Now,
+	})
+	if err != nil {
+		options.Logger.Warn("systemd inventory disabled: unusable unit scope",
+			slog.String("error", err.Error()),
+			slog.String("node_id", nodeID))
+		return nil
+	}
+	return built
 }
 
 // clockFunc adapts a Now function into the scheduler's Clock.

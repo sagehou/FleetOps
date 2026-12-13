@@ -29,6 +29,10 @@ type Report struct {
 	Config *Component
 	// Outbox reports the bounded offline buffer occupancy.
 	Outbox *Component
+	// Capabilities reports host capability availability by name. A capability the host
+	// cannot provide is reported with the reason it could not be read, so "this node runs
+	// no services" is distinguishable from "this Agent may not look".
+	Capabilities map[string]Component
 	// Loops reports scheduler loops that have failed recently.
 	Loops []LoopHealth
 }
@@ -58,11 +62,12 @@ type Tracker struct {
 	startedAt time.Time
 	now       func() time.Time
 
-	mu       sync.RWMutex
-	database *Component
-	config   *Component
-	outbox   *Component
-	loops    []LoopHealth
+	mu           sync.RWMutex
+	database     *Component
+	config       *Component
+	outbox       *Component
+	capabilities map[string]Component
+	loops        []LoopHealth
 }
 
 // NewTracker starts a tracker for a process that began at startedAt.
@@ -94,6 +99,19 @@ func (t *Tracker) setComponent(target **Component, state contract.HealthState, d
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	*target = &Component{State: state, Detail: detail, CheckedAt: t.now().UTC()}
+}
+
+// SetCapability records one host capability's availability.
+//
+// The detail is a stable machine code and never command output: a capability probe can fail
+// with text from an external tool, and the health report is served to a probe.
+func (t *Tracker) SetCapability(name string, state contract.HealthState, detail string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.capabilities == nil {
+		t.capabilities = make(map[string]Component)
+	}
+	t.capabilities[name] = Component{State: state, Detail: detail, CheckedAt: t.now().UTC()}
 }
 
 // SetLoops replaces the loop snapshot.
@@ -141,15 +159,28 @@ func (t *Tracker) Readiness() Report {
 	}
 
 	return Report{
-		State:     state,
-		CheckedAt: t.now().UTC(),
-		Version:   t.version,
-		Uptime:    t.now().Sub(t.startedAt),
-		Database:  t.database,
-		Config:    t.config,
-		Outbox:    t.outbox,
-		Loops:     append([]LoopHealth(nil), t.loops...),
+		State:        state,
+		CheckedAt:    t.now().UTC(),
+		Version:      t.version,
+		Uptime:       t.now().Sub(t.startedAt),
+		Database:     t.database,
+		Config:       t.config,
+		Outbox:       t.outbox,
+		Loops:        append([]LoopHealth(nil), t.loops...),
+		Capabilities: copyCapabilities(t.capabilities),
 	}
+}
+
+// copyCapabilities returns a defensive copy of the capability snapshot.
+func copyCapabilities(capabilities map[string]Component) map[string]Component {
+	if len(capabilities) == 0 {
+		return nil
+	}
+	copied := make(map[string]Component, len(capabilities))
+	for name, component := range capabilities {
+		copied[name] = component
+	}
+	return copied
 }
 
 // worst returns the more severe of two states.

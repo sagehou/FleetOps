@@ -16,6 +16,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `persistence` | SQLite migration from empty and from an older version, migration concurrency, restart, WAL checkpoint, online backup and isolated restore verification, corruption and disk-full injection, plus a repeat run of the concurrency-sensitive tests | a migration, concurrency, restart, backup/restore, corruption or disk-full test fails; the runner workspace is not a local filesystem; or a named acceptance test did not run |
 | `telemetry` | Heartbeat and inventory ingestion, metric batching, duplicate delivery, network-fault classification, the seven-day offline boundary, the 15m/30m liveness sweep and the collector, plus a repeated duplicate/fault run | a persistence, idempotency, retry, liveness or payload-limit test fails; a named acceptance test did not run |
 | `docker` | Docker and Compose discovery: recorded Engine parsing, the three unavailable states, the operator-only discovery lifecycle, sensitive-field exclusion, stable resource identity and idempotent reporting on the inventory path | a parsing, state, lifecycle, sensitive-field, identity or idempotency test fails, a named acceptance test did not run, or a skipped test stood in for a pass |
+| `systemd` | The read-only systemd adapter (fixed argv, parser against the real `us+utc` timestamp form, registered-scope boundary, unit limit and output bound), the four availability states, the policy category gate, `systemd_unit` inventory reporting with stable identities and non-empty trigger instants, the incomplete-snapshot rule, the independent loop cadence and the authorized resource read-back, plus a repeated scope/parser/state run | a scope, parser, state-mapping, trigger, gate, reporting, cadence or read-back test fails; a named acceptance test did not run **or was skipped**; or a test constructs the production command runner |
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
 | `notifications` | Event routing, episode deduplication/aggregation, recovery notices, bounded retry, queue expiry, localized/redacted text, the attempt ledger, migration 0005 and the Gotify adapter against the shared mock, plus a repeated duplicate/retry run | an aggregation, recovery, retry, expiry, redaction, authorization or adapter test fails; a named acceptance test did not run |
 | `bootstrap` | One-time node-bound enrollment: hash-only token storage, atomic consumption, replay, expiry, concurrent redemption, reissue, revocation, re-enrollment, public-key validation, Agent key-store and preflight tests, plus the versioned-artifact checksum path | a token lifecycle, authorization, key-store or checksum test fails; a named acceptance test did not run |
@@ -69,9 +70,17 @@ runner does not have. Every test uses a recorded `docker inspect` document and a
 transport that reaches the real decoding, status-classification and identity code, so the job
 needs no Docker daemon, no socket and no privileged runner. The read-only property is proven
 twice: reflection over the adapter interfaces rejects a mutating method, and the recorded
-requests are asserted to be GETs against non-mutating endpoints. The three unavailable states
-are distinguished in the evidence rather than collapsed into one, because "Docker is absent",
-"this account cannot read it" and "a proxy restricted it" call for different operator action.
+requests are asserted to be GETs against non-mutating endpoints. The six availability states are
+distinguished in the evidence rather than collapsed into one, because "Docker is absent", "this
+account cannot read it" and "a proxy restricted it" call for different operator action.
+
+`systemd` is separate because the collector's guarantees are behavioural, not typed: "no
+unbounded scan" is proved by refusing an unregistered pattern before any host access, "nothing
+sensitive is collected" is proved on the request argv rather than on a filter after the fact, and
+the four availability states are proved per condition. The adapter takes an injectable runner and
+every test supplies a fixture, so the job needs no live service manager, no privilege and no real
+VPS; it asserts that the runner has no systemd precisely so a future dependency on one is caught.
+See [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md).
 
 `policy` is separate for the same reason: inheritance, compare-and-set revisions, a conditional Agent
 fetch and the "last accepted configuration survives every failure" rule are runtime behaviour. It uses

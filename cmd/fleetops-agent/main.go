@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +29,8 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/agent/docker"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
+	"github.com/sagehou/FleetOps/internal/host/execrun"
+	"github.com/sagehou/FleetOps/internal/host/systemd"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/identity"
 	"github.com/sagehou/FleetOps/internal/logging"
@@ -73,6 +76,11 @@ func run(args []string, stdout io.Writer) error {
 	allowInsecureHTTP := fs.Bool("allow-insecure-http", false, "allow a loopback plain-HTTP Control Plane URL (integration harness only)")
 	tlsMode := fs.String("tls-mode", string(identity.DefaultTLSMode), "TLS policy: strict (require X25519MLKEM768) or fallback (hybrid preferred)")
 	check := fs.Bool("check", false, "open local state, print a health report as JSON and exit")
+	systemdUnits := fs.String("systemd-units", "",
+		"comma-separated unit-name patterns the Agent may collect, for example "+
+			"`nginx.*,certbot.timer`; empty disables systemd inventory because an unbounded scan "+
+			"is deliberately not expressible")
+	systemdLimit := fs.Int("systemd-limit", 64, "maximum systemd units one collection may return")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -118,7 +126,8 @@ func run(args []string, stdout io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	host, err := systemHost(hostOptions{})
+	scope := adapters.UnitScope{Patterns: splitPatterns(*systemdUnits), Limit: *systemdLimit}
+	host, err := systemHost(scope, hostOptions{})
 	if err != nil {
 		return err
 	}
@@ -126,6 +135,7 @@ func run(args []string, stdout io.Writer) error {
 		DataDir:           *dataDir,
 		Logger:            logger,
 		Host:              host,
+		SystemdScope:      scope,
 		ServerURL:         *server,
 		AllowInsecureHTTP: *allowInsecureHTTP,
 		TLSMode:           *tlsMode,
@@ -144,6 +154,27 @@ func run(args []string, stdout io.Writer) error {
 	return nil
 }
 
+// splitPatterns parses the comma-separated unit-pattern flag.
+//
+// Empty entries are dropped so a trailing comma does not look like an empty pattern, which the
+// adapter would reject. The result is unordered: the adapter de-duplicates and validates, so this
+// function does not need to become a second registration parser.
+func splitPatterns(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	patterns := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		patterns = append(patterns, trimmed)
+	}
+	return patterns
+}
+
 // systemHost builds the read-only host adapters the runtime uses.
 //
 // The procfs collector is both the metrics source and the platform-identity source. It opens
@@ -157,23 +188,49 @@ func run(args []string, stdout io.Writer) error {
 // Docker from a host whose containers were never read. Constructing the adapter reads
 // nothing; the socket is probed on the first collection and the client can only issue GET
 // requests, so a host without an Engine simply reports `not_installed`.
-func systemHost(options hostOptions) (adapters.Host, error) {
+//
+// The systemd adapter (#18) is attached only when a unit scope was registered: an unbounded
+// "every unit on this host" read is not expressible, so no scope means no collector.
+func systemHost(scope adapters.UnitScope, options hostOptions) (adapters.Host, error) {
 	source, err := collector.NewProcCollector(collector.Config{})
 	if err != nil {
 		return adapters.Host{}, fmt.Errorf("build procfs collector: %w", err)
 	}
+	host := adapters.Host{OS: source, Metrics: source}
 
+	// Docker discovery is attached even when no Engine exists: the state is reported, not the
+	// adapter omitted.
 	socketPath := options.DockerSocketPath
 	if socketPath == "" {
 		socketPath = docker.DefaultSocketPath
 	}
-	runtime, err := docker.NewRuntime(docker.Config{SocketPath: socketPath})
+	dockerRuntime, err := docker.NewRuntime(docker.Config{SocketPath: socketPath})
 	if err != nil {
 		return adapters.Host{}, fmt.Errorf("build docker adapter: %w", err)
 	}
-	// A host without an Engine is not a build failure and not an absent capability: the
-	// adapter reports `not_installed` from Capability, which is what reaches the Control Plane.
-	return adapters.Host{OS: source, Metrics: source, Docker: runtime}, nil
+	host.Docker = dockerRuntime
+
+	if len(scope.Patterns) == 0 {
+		// No registered scope means no systemd collector at all: an unbounded "every unit on this
+		// host" read is not expressible, and an adapter with no scope would fail at construction.
+		return host, nil
+	}
+	// The production runner is the only component in the Agent that executes a process. It is
+	// wired here, at the process entrypoint, so the read-only core keeps no execution surface.
+	runner, err := execrun.New(execrun.DefaultBinary)
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build systemd command runner: %w", err)
+	}
+	units, err := systemd.New(systemd.Config{
+		Runner:   runner,
+		Patterns: scope.Patterns,
+		Limit:    scope.Limit,
+	})
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build systemd adapter: %w", err)
+	}
+	host.Systemd = units
+	return host, nil
 }
 
 // hostOptions carries the deployment choices the host adapters need.

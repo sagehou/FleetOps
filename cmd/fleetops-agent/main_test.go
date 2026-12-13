@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/host/systemd"
 	"github.com/sagehou/FleetOps/internal/i18n"
 )
 
@@ -164,7 +165,7 @@ func TestRunCheckFailsOnUnusableDataDir(t *testing.T) {
 func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	t.Parallel()
 
-	host, err := systemHost(hostOptions{})
+	host, err := systemHost(adapters.UnitScope{}, hostOptions{})
 	if err != nil {
 		t.Fatalf("build system host: %v", err)
 	}
@@ -174,6 +175,9 @@ func TestSystemHostProvidesMetricsAndPlatform(t *testing.T) {
 	}
 	if !available[adapters.CapabilityOS] {
 		t.Error("the system host has no platform-identity source")
+	}
+	if available[adapters.CapabilitySystemd] {
+		t.Error("the system host advertises systemd collection with no registered unit scope")
 	}
 }
 
@@ -188,7 +192,7 @@ func TestSystemHostReportsDockerWhenNoSocketExists(t *testing.T) {
 	t.Parallel()
 
 	missing := filepath.Join(t.TempDir(), "absent.sock")
-	host, err := systemHost(hostOptions{DockerSocketPath: missing})
+	host, err := systemHost(adapters.UnitScope{}, hostOptions{DockerSocketPath: missing})
 	if err != nil {
 		t.Fatalf("a host without Docker must still build: %v", err)
 	}
@@ -218,15 +222,15 @@ func TestSystemHostAttachesDockerWhenSocketExists(t *testing.T) {
 		t.Fatalf("create placeholder socket: %v", err)
 	}
 
-	host, err := systemHost(hostOptions{DockerSocketPath: socket})
+	host, err := systemHost(adapters.UnitScope{}, hostOptions{DockerSocketPath: socket})
 	if err != nil {
 		t.Fatalf("build system host: %v", err)
 	}
 	if !host.Available()[adapters.CapabilityDocker] {
 		t.Fatal("the docker capability must be present when the socket exists")
 	}
-	// A regular file is not a listening socket, so the dial fails as "connection refused" —
-	// a state distinct from `not_installed`, which is the whole point of the taxonomy.
+	// A regular file is not a listening socket, so the dial fails with its own error — a state
+	// distinct from `not_installed`, which is the whole point of the taxonomy.
 	capability := host.Docker.Capability(context.Background())
 	if capability.State == adapters.DockerStateAvailable {
 		t.Errorf("state = %q, want an unavailable state for a non-socket path", capability.State)
@@ -236,6 +240,32 @@ func TestSystemHostAttachesDockerWhenSocketExists(t *testing.T) {
 	}
 }
 
+// TestSystemHostRegistersSystemdOnlyForAKnownScope proves the execution surface is reachable
+// only through an explicit registration: with no patterns there is no systemd adapter at all,
+// and with a pattern the adapter exists but stays read-only.
+func TestSystemHostRegistersSystemdOnlyForAKnownScope(t *testing.T) {
+	t.Parallel()
+
+	host, err := systemHost(adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 8}, hostOptions{})
+	if err != nil {
+		t.Fatalf("build system host: %v", err)
+	}
+	if !host.Available()[adapters.CapabilitySystemd] {
+		t.Fatal("a registered unit scope did not register the systemd adapter")
+	}
+	if _, err := systemd.New(systemd.Config{
+		Runner:   stubRunner{},
+		Patterns: []string{"*"},
+	}); err == nil {
+		t.Error("the adapter accepted a catch-all pattern, which would be an unbounded scan")
+	}
+}
+
+// stubRunner satisfies the adapter's runner contract for construction-only assertions.
+type stubRunner struct{}
+
+// Run implements systemd.Runner without executing anything.
+func (stubRunner) Run(context.Context, []string) ([]byte, error) { return nil, nil }
 // TestRunHasNoCommandFlag guards the "no arbitrary shell" property at the CLI
 // surface: there is no flag that runs a command.
 func TestRunHasNoCommandFlag(t *testing.T) {

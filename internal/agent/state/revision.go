@@ -38,7 +38,7 @@ func (s *RevisionStore) LoadRevision(ctx context.Context) (config.StoredRevision
 SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
        heartbeat_interval_seconds, task_poll_interval_seconds,
        collection_interval_seconds, upload_interval_seconds,
-       inventory_interval_seconds, event_interval_seconds,
+       inventory_interval_seconds, systemd_interval_seconds, event_interval_seconds,
        health_interval_seconds, jitter_fraction,
        offline_retention_seconds, offline_buffer_max_bytes,
        max_log_lines_per_request, enabled_capabilities, enabled_categories
@@ -63,6 +63,7 @@ SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
 		&stored.CollectionIntervalSec,
 		&stored.UploadIntervalSec,
 		&stored.InventoryIntervalSec,
+		&stored.SystemdIntervalSec,
 		&stored.EventIntervalSec,
 		&stored.HealthIntervalSec,
 		&stored.JitterFraction,
@@ -124,11 +125,11 @@ INSERT INTO agent_config_revision (
     singleton, revision, etag, generated_at, accepted_at,
     heartbeat_interval_seconds, task_poll_interval_seconds,
     collection_interval_seconds, upload_interval_seconds,
-    inventory_interval_seconds, event_interval_seconds,
+    inventory_interval_seconds, systemd_interval_seconds, event_interval_seconds,
     health_interval_seconds, jitter_fraction,
     offline_retention_seconds, offline_buffer_max_bytes,
     max_log_lines_per_request, enabled_capabilities, enabled_categories
-) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (singleton) DO UPDATE SET
     revision = excluded.revision,
     etag = excluded.etag,
@@ -139,6 +140,7 @@ ON CONFLICT (singleton) DO UPDATE SET
     collection_interval_seconds = excluded.collection_interval_seconds,
     upload_interval_seconds = excluded.upload_interval_seconds,
     inventory_interval_seconds = excluded.inventory_interval_seconds,
+    systemd_interval_seconds = excluded.systemd_interval_seconds,
     event_interval_seconds = excluded.event_interval_seconds,
     health_interval_seconds = excluded.health_interval_seconds,
     jitter_fraction = excluded.jitter_fraction,
@@ -164,6 +166,7 @@ ON CONFLICT (singleton) DO UPDATE SET
 		revision.CollectionIntervalSec,
 		revision.UploadIntervalSec,
 		revision.InventoryIntervalSec,
+		revision.SystemdIntervalSec,
 		revision.EventIntervalSec,
 		revision.HealthIntervalSec,
 		revision.JitterFraction,

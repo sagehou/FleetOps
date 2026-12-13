@@ -44,6 +44,7 @@ type StoredRevision struct {
 	CollectionIntervalSec int64
 	UploadIntervalSec     int64
 	InventoryIntervalSec  int64
+	SystemdIntervalSec    int64
 	EventIntervalSec      int64
 	HealthIntervalSec     int64
 	JitterFraction        float64
@@ -67,6 +68,7 @@ func (r Revision) ToStored() StoredRevision {
 		CollectionIntervalSec: wholeSeconds(r.CollectionInterval),
 		UploadIntervalSec:     wholeSeconds(r.UploadInterval),
 		InventoryIntervalSec:  wholeSeconds(r.InventoryInterval),
+		SystemdIntervalSec:    wholeSeconds(r.SystemdInterval),
 		EventIntervalSec:      wholeSeconds(r.EventInterval),
 		HealthIntervalSec:     wholeSeconds(r.HealthInterval),
 		JitterFraction:        r.JitterFraction,
@@ -90,6 +92,7 @@ func (s StoredRevision) ToRevision() Revision {
 		CollectionInterval: seconds(s.CollectionIntervalSec),
 		UploadInterval:     seconds(s.UploadIntervalSec),
 		InventoryInterval:  seconds(s.InventoryIntervalSec),
+		SystemdInterval:    seconds(s.SystemdIntervalSec),
 		EventInterval:      seconds(s.EventIntervalSec),
 		HealthInterval:     seconds(s.HealthIntervalSec),
 		JitterFraction:     s.JitterFraction,
