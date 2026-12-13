@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -17,7 +18,10 @@ import (
 type KeySigner struct {
 	AgentID string
 	Key     identity.KeyPair
-	Now     func() time.Time
+	// Provider resolves the current active key when set. A rotation loop updates the key file
+	// without rebuilding the transport, so the next request signs with the new key.
+	Provider func() (identity.KeyPair, error)
+	Now      func() time.Time
 }
 
 // Sign implements Signer.
@@ -29,8 +33,16 @@ func (s KeySigner) Sign(_ context.Context, request *http.Request, body []byte) e
 	if s.Now != nil {
 		now = s.Now
 	}
+	key := s.Key
+	if s.Provider != nil {
+		resolved, err := s.Provider()
+		if err != nil {
+			return fmt.Errorf("load current Agent key: %w", err)
+		}
+		key = resolved
+	}
 	request.Header.Set(identity.HeaderAgentID, strings.TrimSpace(s.AgentID))
-	return identity.SignRequest(s.Key, request, body, now())
+	return identity.SignRequest(key, request, body, now())
 }
 
 var _ Signer = KeySigner{}

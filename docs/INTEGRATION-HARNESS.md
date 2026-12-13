@@ -146,7 +146,7 @@ successful retry.
 
 | Gap | Owner | Evidence in the report |
 |---|---|---|
-| Signed operation authorization, key rotation, hybrid mTLS | #30 | the request-signing seam is proven; the full lifecycle is blocked and not claimed |
+| mTLS client certificates and attestation | #30 follow-up | signed operation authorization, rotation, key history and hybrid TLS policy are proven by the `identity` gate; mTLS is not claimed |
 | Full resource-scope authorization matrix execution | #31 | the matrix shape is fixture-checked here; decision execution lives in the `rbac` job's domain and `PermissionAuthorizer` tests |
 | Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
 | MCP 2026-07-28 transport over the product binary | #34 | only #14 library/contract consistency tests run; no MCP binary transport claim |
@@ -156,7 +156,7 @@ successful retry.
 
 The acceptance report has two explicit sections — **Accepted (verified)** and **Not covered
 (blocked / later Issues)** — so a green run cannot be read as "the whole product is
-finished". **Issue #16 must remain open until #30, #31, #33 and #34 land**; its first
+finished". **Issue #16 must remain open until #31, #33 and #34 land; #30 is delivered**; its first
 enrollment chain is then a compatibility test, not a substitute for those deliverables.
 
 ## Adding a case

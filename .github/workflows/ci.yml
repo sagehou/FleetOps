@@ -291,6 +291,70 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Post-quantum identity and signed authorization (Issue #30): ML-DSA-65 key
+  # rotation with a dual-key overlap, immediate revocation, durable nonce replay
+  # rejection, signed-operation binding failures, audit events without private
+  # material, and strict/fallback hybrid TLS negotiation.
+  #
+  # The TLS tests start local httptest servers with controlled curve preferences
+  # and temporary certificates. No real proxy, VPS or production key is used.
+  # ---------------------------------------------------------------------------
+  identity:
+    name: identity
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/identity
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "openssl=$(openssl version 2>/dev/null || echo unavailable)"
+          } | tee dist/identity/build-metadata.txt
+
+      - name: Identity, rotation, replay, revocation and TLS-policy tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make identity-verify
+
+      - name: Identity coverage summary
+        if: always()
+        run: |
+          if [ -s dist/identity/coverage.out ]; then
+            {
+              echo '### Identity coverage'
+              echo '```text'
+              go tool cover -func=dist/identity/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload identity reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: identity-reports
+          path: dist/identity/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Persistence (Issue #4): migrations, concurrency, restart, WAL lifecycle and
   # backup/restore verification.
   #
@@ -1422,6 +1486,7 @@ jobs:
       - policy
       - notifications
       - bootstrap
+      - identity
       - web
       - cross-build
       - integration
@@ -1442,6 +1507,7 @@ jobs:
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}
         bootstrap=${{ needs.bootstrap.result }}
+        identity=${{ needs.identity.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}

@@ -66,6 +66,12 @@ type Options struct {
 	// harness. Production Agents stay on HTTPS; the client still refuses a non-loopback
 	// plain-HTTP URL.
 	AllowInsecureHTTP bool
+	// TLSMode selects strict or fallback post-quantum TLS policy. Empty uses the documented
+	// default. Certificate verification is never configurable.
+	TLSMode string
+	// Rotation enables automatic Agent key rotation when its Client is set. The runtime fills
+	// the identity identifiers from durable state when it builds the signed transport.
+	Rotation *RotationOptions
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// ShutdownTimeout bounds the ordered shutdown. Zero uses DefaultShutdownTimeout.
@@ -75,6 +81,7 @@ type Options struct {
 // Runtime is one running Agent.
 type Runtime struct {
 	logger           *slog.Logger
+	dataDir          string
 	db               *state.DB
 	outbox           *state.Outbox
 	store            *config.Store
@@ -83,6 +90,7 @@ type Runtime struct {
 	host             adapters.Host
 	telemetryManager *telemetry.Manager
 	configSyncer     *config.Syncer
+	rotation         *RotationOptions
 	timeout          time.Duration
 	now              func() time.Time
 
@@ -110,6 +118,17 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	if options.ShutdownTimeout <= 0 {
 		options.ShutdownTimeout = DefaultShutdownTimeout
 	}
+	if options.Rotation != nil {
+		if options.Rotation.Interval <= 0 {
+			options.Rotation.Interval = DefaultRotationInterval
+		}
+		if options.Rotation.Overlap <= 0 {
+			options.Rotation.Overlap = identity.DefaultKeyOverlap
+		}
+		if options.Rotation.Overlap > identity.MaxKeyOverlap {
+			return nil, fmt.Errorf("agent key overlap exceeds %v", identity.MaxKeyOverlap)
+		}
+	}
 
 	db, err := state.Open(ctx, options.DataDir)
 	if err != nil {
@@ -120,6 +139,16 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	if err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if options.Rotation != nil && options.Rotation.Client != nil &&
+		(options.Rotation.AgentID == "" || options.Rotation.NodeID == "") {
+		stored, loadErr := state.NewIdentityStore(db).Load(ctx)
+		if loadErr != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("load agent identity for key rotation: %w", loadErr)
+		}
+		options.Rotation.AgentID = stored.AgentIdentityID
+		options.Rotation.NodeID = stored.NodeID
 	}
 
 	tracker := health.NewTracker(buildinfo.Current().Version, options.Now())
@@ -174,6 +203,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 
 	runtime := &Runtime{
 		logger:           options.Logger,
+		dataDir:          options.DataDir,
 		db:               db,
 		outbox:           outbox,
 		store:            configStore,
@@ -181,6 +211,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		host:             options.Host,
 		telemetryManager: manager,
 		configSyncer:     configSyncer,
+		rotation:         options.Rotation,
 		timeout:          options.ShutdownTimeout,
 		now:              options.Now,
 	}
@@ -382,13 +413,18 @@ func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Op
 		}
 		return options, nil
 	}
-	key, err := identity.NewFileStore(options.DataDir).Load()
-	if err != nil {
+	keyStore := identity.NewFileStore(options.DataDir)
+	if _, err := keyStore.Load(); err != nil {
 		return options, fmt.Errorf("load agent identity key for transport: %w", err)
 	}
 	client, err := telemetry.NewHTTPClient(telemetry.HTTPConfig{
-		BaseURL:           server,
-		Signer:            telemetry.KeySigner{AgentID: stored.AgentIdentityID, Key: key, Now: options.Now},
+		BaseURL: server,
+		Signer: telemetry.KeySigner{
+			AgentID:  stored.AgentIdentityID,
+			Provider: keyStore.Load,
+			Now:      options.Now,
+		},
+		TLSMode:           options.TLSMode,
 		AllowInsecureHTTP: options.AllowInsecureHTTP,
 	})
 	if err != nil {
@@ -399,6 +435,13 @@ func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Op
 	}
 	if options.Fetcher == nil {
 		options.Fetcher = client
+	}
+	if options.Rotation == nil {
+		options.Rotation = &RotationOptions{
+			Client:  client,
+			AgentID: stored.AgentIdentityID,
+			NodeID:  stored.NodeID,
+		}
 	}
 	return options, nil
 }

@@ -183,6 +183,11 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/agents/{agentId}", s.authenticated(s.handleGetAgent))
 		s.mux.HandleFunc("GET /api/v1/agents/{agentId}/capabilities", s.authenticated(s.handleListAgentCapabilities))
 		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/revoke", s.mutating(s.handleRevokeAgent))
+		if s.cfg.AgentAuth != nil {
+			// Rotation is initiated by the Agent itself. The proof-of-possession signature is
+			// in the body; the request signature authenticates the transport identity.
+			s.mux.HandleFunc("POST /api/v1/agents/{agentId}/rotate-credential", s.handleAgentCredentialRotation)
+		}
 		s.mux.HandleFunc("POST /api/v1/agents/enrollments", s.mutating(s.handleCreateEnrollment))
 		s.mux.HandleFunc("POST /api/v1/agents/enrollments/{enrollmentId}/revoke", s.mutating(s.handleRevokeEnrollment))
 		// Agent-facing enrollment is authenticated by the bootstrap token, never by a

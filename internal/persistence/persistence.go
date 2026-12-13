@@ -451,13 +451,33 @@ type AgentRepository interface {
 	// HasActiveAgentForNode reports whether a node already has an identity that is not
 	// revoked. Re-enrollment creates a new identity only after the previous one is revoked.
 	HasActiveAgentForNode(ctx context.Context, nodeID domain.NodeID) (bool, error)
-	// RevokeAgentKeys marks every active key of an identity revoked. It is called in the
-	// same transaction as the identity revocation so a stale key cannot remain active.
+	// RevokeAgentKeys marks every key of an identity that is not already revoked as revoked.
+	// It is called in the same transaction as the identity revocation so a superseded key in
+	// its rotation overlap window cannot keep verifying signatures after revocation.
 	RevokeAgentKeys(ctx context.Context, id domain.AgentIdentityID, now domain.Timestamp) error
 	// RevokeAgentsForOwner immediately revokes every non-revoked identity owned by the account
 	// and every still-active key. It is the system action for account deactivation: re-enabling
 	// the account later does not restore these identities, so an administrator must reauthorize.
 	RevokeAgentsForOwner(ctx context.Context, ownerID domain.UserID, reason string, now domain.Timestamp) (int, error)
+	// ListAgentIdentityKeys returns the immutable public key history of one identity. The
+	// verifier uses it to accept a superseded key only inside its overlap window.
+	ListAgentIdentityKeys(ctx context.Context, id domain.AgentIdentityID) ([]domain.AgentIdentityKey, error)
+	// RotateAgentIdentityKey atomically supersedes the expected active key, inserts the new
+	// active key and advances the identity row. It fails with ErrConflict when another writer
+	// already rotated the identity instead of silently keeping two active keys.
+	RotateAgentIdentityKey(ctx context.Context, id domain.AgentIdentityID, expectedFingerprint string,
+		newKey domain.AgentIdentityKey, overlapUntil domain.Timestamp) error
+	// ConsumeAuthorizationNonce records one signed-authorization nonce for an Agent. It
+	// returns false when the nonce was already recorded and not yet expired, which is the
+	// durable replay check shared by every Control Plane request handler.
+	ConsumeAuthorizationNonce(ctx context.Context, id domain.AgentIdentityID, nonce string,
+		now, expiresAt domain.Timestamp) (bool, error)
+	// GetAgentKeyRotation returns the accepted rotation for an Idempotency-Key, or
+	// ErrNotFound when the key has not been used.
+	GetAgentKeyRotation(ctx context.Context, id domain.AgentIdentityID, idempotencyKey string) (domain.AgentKeyRotation, error)
+	// CreateAgentKeyRotation records the accepted rotation in the same transaction as the key
+	// change. A duplicate (agent, idempotency key) is a conflict.
+	CreateAgentKeyRotation(ctx context.Context, rotation domain.AgentKeyRotation) error
 }
 
 // AgentFilter is the declared Agent list filter.

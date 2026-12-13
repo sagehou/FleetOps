@@ -305,7 +305,10 @@ func (a *agentRepo) HasActiveAgentForNode(ctx context.Context, nodeID domain.Nod
 	return count > 0, nil
 }
 
-// RevokeAgentKeys marks every active key of an identity revoked.
+// RevokeAgentKeys marks every key of an identity that is not already revoked as revoked.
+//
+// A superseded key inside its overlap window is included: revocation is immediate and must not
+// leave an old key able to verify a signature until its overlap expires.
 func (a *agentRepo) RevokeAgentKeys(ctx context.Context, id domain.AgentIdentityID, now domain.Timestamp) error {
 	if id == "" {
 		return fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
@@ -315,7 +318,7 @@ func (a *agentRepo) RevokeAgentKeys(ctx context.Context, id domain.AgentIdentity
 	}
 	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		_, err := tx.ExecContext(ctx, `UPDATE agent_identity_keys
-			SET status = 'revoked', revoked_at = ? WHERE agent_id = ? AND status = 'active'`,
+			SET status = 'revoked', revoked_at = ? WHERE agent_id = ? AND status <> 'revoked'`,
 			formatTime(now), id)
 		return err
 	})
@@ -324,8 +327,8 @@ func (a *agentRepo) RevokeAgentKeys(ctx context.Context, id domain.AgentIdentity
 // RevokeAgentsForOwner revokes every identity owned by the account.
 //
 // Account deactivation is a system action, so it does not go through the identity state machine
-// one row at a time: every non-revoked identity becomes revoked and every active key is revoked in
-// the same transaction. The number of identities changed is returned for the audit detail.
+// one row at a time: every non-revoked identity becomes revoked and every key is revoked in the
+// same transaction. The number of identities changed is returned for the audit detail.
 func (a *agentRepo) RevokeAgentsForOwner(ctx context.Context, ownerID domain.UserID, reason string, now domain.Timestamp) (int, error) {
 	if ownerID == "" {
 		return 0, fmt.Errorf("%w: owner user id is required", persistence.ErrInvalidRecord)
@@ -357,6 +360,148 @@ func (a *agentRepo) RevokeAgentsForOwner(ctx context.Context, ownerID domain.Use
 		return nil
 	})
 	return revoked, err
+}
+
+// ListAgentIdentityKeys returns the key history of one identity, oldest first.
+func (a *agentRepo) ListAgentIdentityKeys(ctx context.Context, id domain.AgentIdentityID) ([]domain.AgentIdentityKey, error) {
+	if id == "" {
+		return nil, fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
+	}
+	rows, err := a.r.read().QueryContext(ctx, `SELECT fingerprint, algorithm, public_key, status,
+			created_at, superseded_at, revoked_at, overlap_until
+		FROM agent_identity_keys WHERE agent_id = ? ORDER BY created_at, fingerprint`, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var keys []domain.AgentIdentityKey
+	for rows.Next() {
+		var (
+			key          domain.AgentIdentityKey
+			algorithm    string
+			status       string
+			createdAt    string
+			supersededAt sql.NullString
+			revokedAt    sql.NullString
+			overlapUntil sql.NullString
+		)
+		if err := rows.Scan(&key.Fingerprint, &algorithm, &key.PublicKey, &status,
+			&createdAt, &supersededAt, &revokedAt, &overlapUntil); err != nil {
+			return nil, mapError(err)
+		}
+		key.AgentID = id
+		key.Algorithm = domain.AgentKeyAlgorithm(algorithm)
+		key.Status = domain.AgentKeyStatus(status)
+		parsedCreated, parseErr := parseTime(createdAt)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		key.CreatedAt = parsedCreated
+		if key.SupersededAt, parseErr = parseTimePtr(supersededAt); parseErr != nil {
+			return nil, parseErr
+		}
+		if key.RevokedAt, parseErr = parseTimePtr(revokedAt); parseErr != nil {
+			return nil, parseErr
+		}
+		if key.OverlapUntil, parseErr = parseTimePtr(overlapUntil); parseErr != nil {
+			return nil, parseErr
+		}
+		if err := key.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: invalid agent key history: %w", persistence.ErrCorrupt, err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return keys, nil
+}
+
+// RotateAgentIdentityKey atomically supersedes the expected active key and inserts the new one.
+//
+// The compare-and-set on expectedFingerprint is the concurrency guard: two Agents or two
+// operators racing the same rotation produce exactly one winner, and the loser sees a conflict
+// instead of leaving two active keys in the history.
+func (a *agentRepo) RotateAgentIdentityKey(ctx context.Context, id domain.AgentIdentityID,
+	expectedFingerprint string, newKey domain.AgentIdentityKey, overlapUntil domain.Timestamp) error {
+	if id == "" || expectedFingerprint == "" {
+		return fmt.Errorf("%w: agent identity and expected key fingerprint are required", persistence.ErrInvalidRecord)
+	}
+	if newKey.AgentID != id || newKey.Status != domain.AgentKeyStatusActive || newKey.Fingerprint == "" {
+		return fmt.Errorf("%w: a rotation requires a new active key for the same identity", persistence.ErrInvalidRecord)
+	}
+	if newKey.CreatedAt.IsZero() {
+		newKey.CreatedAt = a.r.store.clock.Now()
+	}
+	if overlapUntil.IsZero() || !overlapUntil.After(newKey.CreatedAt) {
+		return fmt.Errorf("%w: the overlap window must end after the new key is created", persistence.ErrInvalidRecord)
+	}
+	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx, `UPDATE agent_identity_keys
+			SET status = 'superseded', superseded_at = ?, overlap_until = ?
+			WHERE agent_id = ? AND fingerprint = ? AND status = 'active'`,
+			formatTime(newKey.CreatedAt), formatTime(overlapUntil), id, expectedFingerprint)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			return fmt.Errorf("%w: the expected active key is no longer active", persistence.ErrConflict)
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO agent_identity_keys
+			(agent_id, fingerprint, algorithm, public_key, status, created_at, overlap_until)
+			VALUES (?, ?, ?, ?, 'active', ?, NULL)`,
+			id, newKey.Fingerprint, string(newKey.Algorithm), newKey.PublicKey, formatTime(newKey.CreatedAt))
+		return err
+	})
+}
+
+// ConsumeAuthorizationNonce records one nonce and reports whether it was new.
+//
+// The insert is the replay check. Expired rows for the same identity are pruned first, so the
+// table stays bounded by the authorization window rather than growing with request volume.
+func (a *agentRepo) ConsumeAuthorizationNonce(ctx context.Context, id domain.AgentIdentityID,
+	nonce string, now, expiresAt domain.Timestamp) (bool, error) {
+	if id == "" {
+		return false, fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
+	}
+	if len(nonce) < 16 || len(nonce) > 128 {
+		return false, fmt.Errorf("%w: authorization nonce length is invalid", persistence.ErrInvalidRecord)
+	}
+	if now.IsZero() {
+		now = a.r.store.clock.Now()
+	}
+	if expiresAt.IsZero() || !expiresAt.After(now) {
+		return false, fmt.Errorf("%w: authorization nonce expiry is in the past", persistence.ErrInvalidRecord)
+	}
+	accepted := false
+	err := a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM agent_authorization_nonces WHERE agent_id = ? AND expires_at <= ?`,
+			id, formatTime(now)); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `INSERT INTO agent_authorization_nonces
+			(agent_id, nonce, expires_at, created_at) VALUES (?, ?, ?, ?)
+			ON CONFLICT (agent_id, nonce) DO NOTHING`,
+			id, nonce, formatTime(expiresAt), formatTime(now))
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		accepted = affected == 1
+		return nil
+	})
+	if err != nil {
+		return false, mapError(err)
+	}
+	return accepted, nil
 }
 
 // ListAgentIdentities returns one page of identities.
@@ -474,4 +619,56 @@ func (a *agentRepo) CountAgentIdentitiesByStatus(ctx context.Context) (map[domai
 		return nil, mapError(err)
 	}
 	return counts, nil
+}
+
+// GetAgentKeyRotation returns the accepted rotation for one Idempotency-Key.
+func (a *agentRepo) GetAgentKeyRotation(ctx context.Context, id domain.AgentIdentityID,
+	idempotencyKey string) (domain.AgentKeyRotation, error) {
+	if id == "" || idempotencyKey == "" {
+		return domain.AgentKeyRotation{}, fmt.Errorf("%w: agent identity and idempotency key are required", persistence.ErrInvalidRecord)
+	}
+	var (
+		rotation     domain.AgentKeyRotation
+		overlapUntil string
+		createdAt    string
+	)
+	err := a.r.read().QueryRowContext(ctx, `SELECT new_fingerprint, superseded_fingerprint,
+			overlap_until, created_at FROM agent_key_rotations
+		WHERE agent_id = ? AND idempotency_key = ?`, id, idempotencyKey).Scan(
+		&rotation.NewFingerprint, &rotation.SupersededFingerprint, &overlapUntil, &createdAt)
+	if err != nil {
+		return domain.AgentKeyRotation{}, mapError(err)
+	}
+	rotation.AgentID = id
+	rotation.IdempotencyKey = idempotencyKey
+	parsed, err := parseTime(overlapUntil)
+	if err != nil {
+		return domain.AgentKeyRotation{}, err
+	}
+	rotation.OverlapUntil = parsed
+	parsed, err = parseTime(createdAt)
+	if err != nil {
+		return domain.AgentKeyRotation{}, err
+	}
+	rotation.CreatedAt = parsed
+	if err := rotation.Validate(); err != nil {
+		return domain.AgentKeyRotation{}, fmt.Errorf("%w: invalid key rotation record: %w", persistence.ErrCorrupt, err)
+	}
+	return rotation, nil
+}
+
+// CreateAgentKeyRotation records an accepted rotation. The composite primary key is the
+// concurrency guard for two requests that somehow reached the write path with the same key.
+func (a *agentRepo) CreateAgentKeyRotation(ctx context.Context, rotation domain.AgentKeyRotation) error {
+	if err := rotation.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
+	}
+	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO agent_key_rotations
+			(agent_id, idempotency_key, new_fingerprint, superseded_fingerprint, overlap_until, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			rotation.AgentID, rotation.IdempotencyKey, rotation.NewFingerprint,
+			rotation.SupersededFingerprint, formatTime(rotation.OverlapUntil), formatTime(rotation.CreatedAt))
+		return err
+	})
 }

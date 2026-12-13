@@ -36,7 +36,7 @@ Deliberately **not** delivered:
 
 | Concern | Owner |
 |---|---|
-| Full key rotation, attestation and hybrid mTLS | #30 (the transport uses the identity #9 enrolled; the nonce window is in-process, not a shared revocation store) |
+| Hardware-backed keys, attestation and mTLS client certificates | #30 follow-up (rotation, key history, signed operation authorization and hybrid TLS policy are delivered; see [IDENTITY.md](IDENTITY.md)) |
 | Metrics read endpoint | #3/#32 (the contract has no node-metrics read route yet) |
 | Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
 | Adaptive sampling tiers, aggregation and Median/MAD detection | #32 |

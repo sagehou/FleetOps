@@ -51,7 +51,7 @@ func realAfter(ctx context.Context, d time.Duration) <-chan time.Time {
 // query). A placeholder therefore exercises the wiring and the local dependency of
 // each loop without inventing a transport that a later Issue owns.
 func buildSpecs(runtime *Runtime) []scheduler.Spec {
-	return []scheduler.Spec{
+	specs := []scheduler.Spec{
 		{
 			Name:       config.LoopHeartbeat,
 			Job:        runtime.heartbeatJob(),
@@ -99,6 +99,16 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			Job:  runtime.healthJob(),
 		},
 	}
+	if runtime.rotation != nil && runtime.rotation.Client != nil {
+		// The first tick resumes a rotation that was prepared before a restart. The loop is
+		// scheduled only when a rotation client exists, so an unenrolled Agent has no key work.
+		specs = append(specs, scheduler.Spec{
+			Name:       config.LoopIdentity,
+			Job:        runtime.rotationJob(),
+			RunOnStart: true,
+		})
+	}
+	return specs
 }
 
 // placeholderJob records that a loop ran but has no work in this Issue.

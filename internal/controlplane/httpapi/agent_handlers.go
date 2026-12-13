@@ -263,6 +263,43 @@ func (s *Server) handleRevokeAgent(w http.ResponseWriter, r *http.Request, actx 
 	writeJSON(w, http.StatusOK, apiAgent(result.Value))
 }
 
+// handleAgentCredentialRotation accepts an Agent-initiated key rotation after the Agent
+// request signature authenticated the transport and the body carried proof of possession.
+func (s *Server) handleAgentCredentialRotation(w http.ResponseWriter, r *http.Request) {
+	actor, raw, ok := s.agentBody(w, r, true)
+	if !ok {
+		return
+	}
+	var request generated.CredentialRotationRequest
+	if err := decodeBody(raw, &request); err != nil {
+		problem(w, r, err)
+		return
+	}
+	var requestedAt domain.Timestamp
+	if request.RequestedRotationAt != nil {
+		requestedAt = *request.RequestedRotationAt
+	}
+	result, err := s.cfg.Agents.RotateCredential(r.Context(), actor, r.PathValue("agentId"), app.CredentialRotation{
+		CurrentKeySignature: request.CurrentKeySignature,
+		NewPublicKey:        request.NewPublicKey,
+		NewKeyAlgorithm:     domain.AgentKeyAlgorithm(request.NewKeyAlgorithm),
+		RequestedRotationAt: requestedAt,
+		IdempotencyKey:      r.Header.Get(idempotencyKeyHeader),
+	})
+	if err != nil {
+		problem(w, r, serviceError(err))
+		return
+	}
+	if result.Replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+	}
+	writeJSON(w, http.StatusOK, generated.CredentialRotationResult{
+		Agent:                 apiAgent(result.Value.Agent),
+		SupersededFingerprint: result.Value.SupersededFingerprint,
+		OverlapUntil:          result.Value.OverlapUntil,
+	})
+}
+
 // handleRevokeEnrollment revokes an unused bootstrap token.
 func (s *Server) handleRevokeEnrollment(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	enrollment, err := s.cfg.Agents.RevokeEnrollment(r.Context(), actx.Actor(domain.TransportREST),
