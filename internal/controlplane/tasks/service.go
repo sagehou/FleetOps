@@ -1207,7 +1207,7 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 			}
 			owned := false
 			for _, attempt := range attempts {
-				if attempt.Attempt == report.Attempt && string(attempt.AgentID) == actor.Principal.ID {
+				if attempt.Attempt == report.Attempt && attempt.AgentID == actor.Principal.ID {
 					owned = true
 					break
 				}
