@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification, identity, audit, RBAC and MCP gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify systemd-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, systemd, notification, identity, audit, RBAC and MCP gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -261,6 +261,57 @@ telemetry-coverage: ## Report telemetry coverage from the last run
 
 .PHONY: telemetry-verify
 telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
+
+## --- systemd inventory (Issue #18) ----------------------------------------
+#
+# The systemd gate exercises the read-only adapter, the parser, the registered scope boundary,
+# the four availability states, the policy category gate, the inventory reporting path and the
+# authorized read-back. Nothing here needs a privileged runner or a live systemd: the adapter
+# takes an injectable runner, so every case is a fixture. The package list is deliberately
+# narrow so this gate does not duplicate the whole telemetry or persistence suite.
+
+SYSTEMD_DIR ?= $(DIST_DIR)/systemd
+SYSTEMD_PACKAGES := ./internal/host/... ./internal/agent/collector/... ./internal/agent/telemetry/... ./internal/agent/adapters/... ./internal/agent ./cmd/fleetops-agent
+
+.PHONY: systemd-test
+systemd-test: ## Run the systemd adapter, scope, state and reporting tests
+	mkdir -p $(SYSTEMD_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(SYSTEMD_DIR)/coverage.out \
+		$(SYSTEMD_PACKAGES) 2>&1 | tee $(SYSTEMD_DIR)/test.log
+
+.PHONY: systemd-test-repeat
+systemd-test-repeat: ## Re-run the scope, parser and state tests with the race detector
+	mkdir -p $(SYSTEMD_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestListUnits|TestNewRejectsAnUnboundedRegistration|TestParseShowOutput|TestParseUnitList|TestSystemdCollector|TestSystemdCollection|TestSystemdSamples|TestSystemdInventory|TestSystemdState|TestCapabilityStatesAreDistinct|TestSystemdAdapterStaysReadOnly' \
+		$(SYSTEMD_PACKAGES) 2>&1 | tee $(SYSTEMD_DIR)/repeat.log
+
+# The read-back tests live next to the code they exercise: the storage query in
+# internal/persistence/sqlitestore and the authorized service in internal/controlplane/telemetry.
+# Only the resource tests run here, not those whole suites: the persistence and telemetry jobs
+# own them, and running a full suite twice contends for the same locked databases.
+SYSTEMD_READBACK_PACKAGES := ./internal/controlplane/telemetry ./internal/persistence/sqlitestore
+SYSTEMD_READBACK_RUN ?= TestListResources|TestInventoryDeduplicatesAndRespectsCollectionOrder
+
+.PHONY: systemd-readback-test
+systemd-readback-test: ## Run the authorized resource read-back tests
+	mkdir -p $(SYSTEMD_DIR)
+	$(GO) test -race -count=1 -v -timeout 10m \
+		-run '$(SYSTEMD_READBACK_RUN)' \
+		$(SYSTEMD_READBACK_PACKAGES) 2>&1 | tee $(SYSTEMD_DIR)/readback.log
+
+.PHONY: systemd-coverage
+systemd-coverage: ## Report systemd coverage from the last run
+	@if [ -s $(SYSTEMD_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(SYSTEMD_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make systemd-test first"; exit 1; \
+	fi
+
+.PHONY: systemd-verify
+systemd-verify: systemd-test systemd-readback-test systemd-coverage ## Run the systemd gate
 
 ## --- collection policy (Issue #11) ---------------------------------------
 #

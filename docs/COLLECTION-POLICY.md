@@ -28,7 +28,7 @@ Not delivered here:
 | Mounting `GET /api/v1/agent/config` and the policy REST routes; Agent request authentication | #9, #30 |
 | Policy UI | #12 |
 | Hash-chained audit persistence | #33 |
-| Per-collector cadences for Docker, systemd, package updates, certificates and logs | #17, #18, #19, #32 |
+| Per-collector cadences for Docker, systemd, package updates, certificates and logs | #17, #19, #32 (systemd's local default and category gate are recorded in [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md)) |
 | Adaptive sampling tiers, baseline learning and Median/MAD detection | #32 |
 | Node-group membership edits triggering a configuration revision | #9 (node service) |
 
@@ -49,6 +49,12 @@ model: a Docker or systemd cadence cannot be represented without a contract chan
 category gate is therefore what a policy controls for those collectors; their own scheduling
 belongs to the Issues that add them. A future per-category cadence block requires an approved
 contract change, not an undeclared field.
+
+Issue #18 followed this rule for systemd: the `systemd` category in `categories` enables or
+disables its samples, and its loop runs on a documented local default because no contract field
+carries a per-collector cadence. It did not add a field to `CollectionPolicy`; when a
+per-category cadence block is approved, the Agent reads it there instead of the constant. The
+details are in [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md).
 
 ## Tiers and precedence
 

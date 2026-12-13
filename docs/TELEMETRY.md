@@ -43,6 +43,7 @@ Deliberately **not** delivered:
 | Long-term retention and pruning of metric history | #28 |
 | Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
+| systemd Service and Timer inventory | Delivered by #18; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
 
 ## Defaults
 
@@ -56,6 +57,7 @@ project baseline and the contract.
 | Normal sampling | 60 seconds | `config.DefaultCollectionInterval` |
 | Normal batch upload | 15 minutes | `config.DefaultUploadInterval` |
 | Full inventory | 24 hours | `config.DefaultInventoryInterval` |
+| systemd inventory | 15 minutes | `config.DefaultSystemdInterval` (see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md)) |
 | Event flush | 30 seconds | `config.DefaultEventInterval` |
 | Jitter | ±10% | `config.DefaultJitter` |
 | Offline buffer retention | 7 days | `config.DefaultOfflineBufferRetention` |
@@ -93,6 +95,7 @@ Delivery is at-least-once, so every write path is keyed:
 | Metric sample | `(agent_id, sample_id)` primary key | ignored and counted in `rejected_samples` |
 | Event | `event_id` globally | ignored; every id in the report is acknowledged |
 | Inventory | `batch_id` in `inventory_snapshots` | acknowledged as a duplicate; current inventory is not rewritten |
+| systemd unit resource | stable `(node, unit name)` identity in `resources` | the newer observation replaces the row; a late snapshot cannot overwrite it |
 
 A metric or event batch is one transaction. An acknowledgement is returned only after the
 commit, which is what makes it the Agent's licence to delete its local copy. The Agent never

@@ -126,6 +126,17 @@ ALTER TABLE agent_identity ADD COLUMN server_url TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_identity ADD COLUMN public_key_fingerprint TEXT NOT NULL DEFAULT '';
 ALTER TABLE agent_identity ADD COLUMN machine_id_hash TEXT NOT NULL DEFAULT '';
 `,
+
+	// Level 5 (Issue #18): the systemd inventory loop's cadence.
+	//
+	// The contract carries no per-collector cadence, so the value is local. Existing rows are
+	// backfilled with the documented 15-minute default, which is exactly what an upgraded
+	// Agent would use on its first start: an upgrade must not require a config sync before the
+	// loop can be scheduled.
+	`
+ALTER TABLE agent_config_revision
+	ADD COLUMN systemd_interval_seconds INTEGER NOT NULL DEFAULT 900;
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.
