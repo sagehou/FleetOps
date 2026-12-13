@@ -1,4 +1,4 @@
--- 0019_resource_graph.sql
+-- 0016_resource_graph.sql
 --
 -- Issue #40 owns stable Resource Graph storage: typed directed relationships with provenance,
 -- same-priority conflict candidates and resource tombstones. Issue #17 already stores the

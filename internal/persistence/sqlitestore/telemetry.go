@@ -452,16 +452,14 @@ VALUES (?, ?, ?, 0, ?)`,
 				return err
 			}
 			if stored {
-				// The package projection is written in the same transaction as its event, so a
-				// stored event always has a current-state row and a replayed event cannot create a
-				// second snapshot.
-				if err := applyPackageUpdateProjection(ctx, tx, event, receivedAt); err != nil {
+				// Each projection is written in the same transaction as its event, so a
+				// stored event always has a current-state row and a replayed event cannot
+				// advance an episode twice or create a second snapshot. Each projection
+				// ignores event types it does not own.
+				if err := applyDriftProjection(ctx, tx, event, receivedAt); err != nil {
 					return err
 				}
-				// The drift projection is written in the same transaction as its event, so a
-				// stored event always has a current-state row and a replayed event cannot
-				// advance an episode twice.
-				if err := applyDriftProjection(ctx, tx, event, receivedAt); err != nil {
+				if err := applyPackageUpdateProjection(ctx, tx, event, receivedAt); err != nil {
 					return err
 				}
 				inserted++

@@ -23,8 +23,8 @@ Delivered:
 - `internal/controlplane/telemetry` — application-service ingestion for heartbeats, metric
   batches, events, aggregates and inventory, plus the missing-heartbeat sweep and the
   `Sweeper` that runs it on a fixed cadence.
-  It also reports package-update resources, the versioned event and aggregate metrics (see
-  [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md)).
+- `internal/agent/telemetry/packages.go` — Issue #24's read-only package-update event, inventory
+  resources and aggregate metrics (see [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md)).
 - `internal/persistence/sqlitestore/telemetry.go` and migration `0003` — the Control Plane
   repository and its liveness tables.
 - `HeartbeatService` in `internal/app` — the application surface adapters call.
@@ -69,8 +69,8 @@ project baseline and the contract.
 | Severe-anomaly initial upload | 1 minute | `config.DefaultSevereUploadInterval` |
 | Full inventory | 24 hours | `config.DefaultInventoryInterval` |
 | systemd inventory | 15 minutes | `config.DefaultSystemdInterval` (see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md)) |
-| Package update detection | 6 hours | `config.DefaultPackagesInterval` (see [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md)) |
 | configuration fingerprint | 5 minutes | `config.DefaultDriftInterval` (see [CONFIGURATION-DRIFT.md](CONFIGURATION-DRIFT.md)) |
+| Package update detection | 6 hours | `config.DefaultPackagesInterval` (see [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md)) |
 | Event flush | 30 seconds | `config.DefaultEventInterval` |
 | Jitter | ±10% | `config.DefaultJitter` |
 | Offline buffer retention | 7 days | `config.DefaultOfflineBufferRetention` |
@@ -192,7 +192,7 @@ labelled series stays raw: `MetricBatchItem` has no labels field, so folding two
 two interfaces into one series-key rollup would be ambiguous. This is a documented contract
 limitation, not a second identity scheme; a future additive contract field can remove it.
 
-The Control Plane stores each rollup in `metric_aggregates` (migration `adaptive/0016`) inside the same
+The Control Plane stores each rollup in `metric_aggregates` (migration `adaptive/0020`) inside the same
 transaction as its batch. A replayed batch is recognised by `batch_id` before any aggregate row
 is written, so a retry cannot double-count. The table indexes `(node_id, series_key, window_end)`
 for the future read/analysis route; this Issue does not invent that API.

@@ -99,18 +99,18 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
-			// Package detection is a read-only cache simulation. It runs at start so a freshly
-			// enrolled node shows its update state without waiting six hours.
-			Name:       config.LoopPackages,
-			Job:        runtime.packagesJob(),
-			RunOnStart: true,
-		},
-		{
 			// Configuration fingerprints run at start so the first complete observation becomes
 			// the baseline immediately. No event is produced by that first observation; only a
 			// later change can be drift.
 			Name:       config.LoopDrift,
 			Job:        runtime.driftJob(),
+			RunOnStart: true,
+		},
+		{
+			// Package detection is a read-only cache simulation. It runs at start so a freshly
+			// enrolled node shows its update state without waiting six hours.
+			Name:       config.LoopPackages,
+			Job:        runtime.packagesJob(),
 			RunOnStart: true,
 		},
 		{
@@ -291,6 +291,20 @@ func (r *Runtime) systemdJob() scheduler.Job {
 	}
 }
 
+// driftJob observes configuration fingerprints and publishes due drift events.
+//
+// Every collector contributes a complete or incomplete observation; a host condition is not a
+// loop failure. The engine itself bounds the work to the registered scope and content limits.
+func (r *Runtime) driftJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("configuration drift skipped: telemetry is disabled")
+			return nil
+		}
+		return r.telemetryManager.CollectDrift(ctx)
+	}
+}
+
 // packagesJob detects available package upgrades and publishes the event.
 //
 // A host without a supported manager, a restricted container, a permission refusal and a
@@ -329,20 +343,6 @@ func (r *Runtime) reportPackagesCapability() {
 		return
 	}
 	r.health.SetCapability(adapters.CapabilityPackages, capabilityHealthState(state.State), state.Detail)
-}
-
-// driftJob observes configuration fingerprints and publishes due drift events.
-//
-// Every collector contributes a complete or incomplete observation; a host condition is not a
-// loop failure. The engine itself bounds the work to the registered scope and content limits.
-func (r *Runtime) driftJob() scheduler.Job {
-	return func(ctx context.Context) error {
-		if r.telemetryManager == nil {
-			r.logger.Debug("configuration drift skipped: telemetry is disabled")
-			return nil
-		}
-		return r.telemetryManager.CollectDrift(ctx)
-	}
 }
 
 // reportSystemdCapability publishes the last systemd observation to the health report.

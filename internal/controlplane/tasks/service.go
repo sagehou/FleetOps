@@ -1825,7 +1825,10 @@ func (s *Service) actorHasScopesFor(ctx context.Context, actor app.Actor, target
 			}
 		case contract.ScopeTypeResource:
 			nodeID, groupID, ok := s.resourceNode(ctx, target.ID)
-			if !ok || !scope.AllowsNode(nodeID, groupID) {
+			if !ok {
+				return false
+			}
+			if !scope.AllowsNode(nodeID, groupID) {
 				return false
 			}
 		default:

@@ -147,6 +147,8 @@ type Manager struct {
 	// systemdLogged deduplicates the availability log so a permanently restricted
 	// container logs once instead of every cycle.
 	systemdLogged string
+	// drift is the configuration fingerprint engine. It is nil when drift is not configured.
+	drift *drift.Engine
 	// packageInventory is the most recent detection, shared by health, inventory and the
 	// package loop so one collection answer is used everywhere.
 	packageInventory *collector.PackageInventory
@@ -154,8 +156,6 @@ type Manager struct {
 	packageState *PackageState
 	// packageLogged deduplicates the availability log.
 	packageLogged string
-	// drift is the configuration fingerprint engine. It is nil when drift is not configured.
-	drift *drift.Engine
 }
 
 // NewManager validates the configuration and returns a manager.

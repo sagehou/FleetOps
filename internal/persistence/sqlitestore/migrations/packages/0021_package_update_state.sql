@@ -1,8 +1,8 @@
--- 0020_package_update_state.sql
+-- 0021_package_update_state.sql
 --
 -- Issue #24 detects available Linux package upgrades on the Agent and reports the snapshot as a
--- `package.updates_detected` event. This migration follows the base's 0019 resource-graph
--- migration. This migration does two additive things:
+-- `package.updates_detected` event. 0016-0020 belong to #19, #37, #40, #22 and #32, so this
+-- migration takes the next free number, 0021. It does two additive things:
 --
 --   1. rebuilds the `events` table so its declared type CHECK accepts the new additive event
 --      type. SQLite cannot alter a CHECK constraint in place, so the table is recreated with the

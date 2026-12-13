@@ -108,12 +108,12 @@ internal/persistence/sqlitestore/migrations/
   discovery/     0013_discovery_availability.sql
   tasks/         0014_task_engine.sql
   tasks/         0015_plan_approval_workflow.sql
-  adaptive/      0016_metric_aggregates.sql
-  logs/          0017_log_sources.sql
-  credentials/   0018_mcp_credentials.sql
-  resourcegraph/ 0019_resource_graph.sql
-  packages/      0020_package_update_state.sql
-  drift/         0021_config_drift.sql
+  logs/          0016_log_sources.sql
+  credentials/   0017_mcp_credentials.sql
+  resourcegraph/ 0018_resource_graph.sql
+  drift/         0019_config_drift.sql
+  adaptive/      0020_metric_aggregates.sql
+  packages/      0021_package_update_state.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -142,12 +142,12 @@ internal/persistence/sqlitestore/migrations/
 | 0013 | #17 discovery availability | shipped |
 | 0014 | #20 task attempts, cancellation ledger, step parameter schema and queue indexes | shipped |
 | 0015 | #25 plan idempotency, one-pending-approval rule and expiry indexes | shipped |
-| 0016 | #32 aggregated metric rollups and the baseline-reset token | shipped |
-| 0017 | #19 registered log file allowlist | shipped |
-| 0018 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped |
-| 0019 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
-| 0020 | #24 package-update current-state projection and additive event type | shipped |
-| 0021 | #22 configuration-drift projection | shipped |
+| 0016 | #19 registered log file allowlist | shipped |
+| 0017 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped |
+| 0018 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
+| 0019 | #22 configuration-drift projection | shipped |
+| 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
+| 0021 | #24 package-update current-state projection and additive event type | shipped |
 | 0022+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
@@ -224,17 +224,16 @@ Issue adds only its repository:
 | Tables | Owning Issue |
 |---|---|
 | `metric_batches`, `metric_samples`, `event_batches`, `events`, `inventory_snapshots`, `resources` | #10, #40/#41 |
-| `resource_relationships`, `resource_relationship_history`, `resource_relationship_conflicts`, `resource_tombstones` (migration 0019) | #40 |
+| `resource_relationships`, `resource_relationship_history`, `resource_relationship_conflicts`, `resource_tombstones` (migration 0018) | #40 |
 | `collection_policies`, `collection_policy_revisions` (repository in `0006`) | #11 |
 | `tasks`, `task_steps` (repository in `0014`, plus `task_attempts`, `task_cancellations`) | #20 |
 | `plans`, `approvals` (repository and migration 0015 in #25; impact content in #42) | #25/#42/#43 |
 | `audit_events` (append-only triggers live in 0001), `audit_chain_state`, `audit_checkpoints`, `audit_checkpoint_anchors`, `audit_retention_segments` (migration 0010) | #33 |
 | `exports`, `export_manifests` | #44–#49 |
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
-| `log_sources` (migration 0017) | #19 |
-| `mcp_credentials`, `mcp_credential_secrets` (migration 0018) | #37 |
-| `resource_relationships`, `resource_relationship_candidates`, `resource_relationship_history`, `resource_tombstones`, `collector_ownership` (migration 0019) | #40 |
-| `package_update_state` (migration 0020) | #24 |
+| `log_sources` (migration 0016) | #19 |
+| `mcp_credentials`, `mcp_credential_secrets` (migration 0017) | #37 |
+| `package_update_state` (migration 0021) | #24 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,

@@ -100,11 +100,6 @@ type TelemetryRepository interface {
 	// DeleteTaskResultsBefore clears the result payload of finished tasks older than cutoff.
 	// The task row itself is audit evidence and is never deleted here.
 	DeleteTaskResultsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
-	// GetResource returns one current resource by ID.
-	//
-	// It resolves a resource target to its node for authorization and execution. It does not
-	// expose relationships or history; those remain #40/#41's graph queries.
-	GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error)
 
 	// ListResources returns one cursor page of current resources.
 	//
@@ -115,6 +110,14 @@ type TelemetryRepository interface {
 	// method is deliberately limited to the current snapshot: no relationships, no history and
 	// no cross-node traversal, so it cannot grow into a second graph API by accident.
 	ListResources(ctx context.Context, filter ResourceFilter, page Page) (ResourcePage, error)
+
+	// GetResource returns one current resource by its stable identity.
+	//
+	// Issue #21 needs this narrow lookup to authorize a plan target and to resolve which node an
+	// operation addresses. It is the same current-snapshot row ListResources reads, not a graph
+	// query, and a missing row is reported as ErrNotFound rather than as an empty resource: an
+	// operation must never be planned against an object nobody observed.
+	GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error)
 }
 
 // AgentBinding is the stored link between an Agent identity and its node.

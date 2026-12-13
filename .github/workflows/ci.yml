@@ -1599,6 +1599,7 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
+
   # ---------------------------------------------------------------------------
   # Package updates (Issue #24): fixed-argv apt/dnf detection on the local metadata
   # cache, the four availability states plus lock/metadata/timeout/output details, the
@@ -2947,8 +2948,8 @@ jobs:
       - docker
       - systemd
       - resourcegraph
-      - packages
       - drift
+      - packages
       - logs
       - policy
       - notifications
@@ -2981,8 +2982,8 @@ jobs:
         docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}
         resourcegraph=${{ needs.resourcegraph.result }}
-        packages=${{ needs.packages.result }}
         drift=${{ needs.drift.result }}
+        packages=${{ needs.packages.result }}
         logs=${{ needs.logs.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}

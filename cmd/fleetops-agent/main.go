@@ -88,7 +88,6 @@ func run(args []string, stdout io.Writer) error {
 			"`nginx.*,certbot.timer`; empty disables systemd inventory because an unbounded scan "+
 			"is deliberately not expressible")
 	systemdLimit := fs.Int("systemd-limit", 64, "maximum systemd units one collection may return")
-	packageLimit := fs.Int("package-limit", 500, "maximum package updates one detection cycle may return")
 	dockerOperations := fs.Bool("docker-operations", false,
 		"enable the fixed Docker container start/stop/restart adapter (Issue #21)")
 	systemdOperations := fs.Bool("systemd-operations", false,
@@ -112,6 +111,7 @@ func run(args []string, stdout io.Writer) error {
 		"maximum content lines in one configuration diff")
 	driftMaxBytes := fs.Int("drift-max-diff-bytes", drift.MaxDiffBytes,
 		"maximum encoded content bytes in one configuration diff")
+	packageLimit := fs.Int("package-limit", 500, "maximum package updates one detection cycle may return")
 	logRoot := fs.String("log-root", "/var/log",
 		"root directory for registered log files; registrations are relative to it and "+
 			"absolute paths, traversal and symlinks are refused")
@@ -196,12 +196,12 @@ func run(args []string, stdout io.Writer) error {
 		Logger:                    logger,
 		Host:                      host,
 		SystemdScope:              scope,
-		PackageLimit:              *packageLimit,
 		DriftFiles:                driftRegistrations,
 		DriftWindow:               *driftWindow,
 		DriftThreshold:            *driftThreshold,
 		DriftMaxDiffLines:         *driftMaxLines,
 		DriftMaxDiffBytes:         *driftMaxBytes,
+		PackageLimit:              *packageLimit,
 		ServerURL:                 *server,
 		AllowInsecureHTTP:         *allowInsecureHTTP,
 		TLSMode:                   *tlsMode,

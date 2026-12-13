@@ -1,4 +1,4 @@
--- 0018_mcp_credentials.sql
+-- 0017_mcp_credentials.sql
 --
 -- MCP Agent credentials, static bearer tokens and OAuth client-credentials records (Issue #37).
 --

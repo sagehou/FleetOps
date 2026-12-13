@@ -22,8 +22,9 @@ Delivered:
   upgrade-plan builder.
 - `internal/controlplane/packages` — the authorized service that reads the projection and calls
   #25's `CreatePlan`; it does not run a package manager or approve its own plan.
-- `internal/persistence/sqlitestore/migrations/packages/0020_package_update_state.sql` — the
-  current-state projection and the additive event-type CHECK.
+- `internal/persistence/sqlitestore/migrations/packages/0021_package_update_state.sql` — the
+  current-state projection and the additive event-type CHECK. 0016-0020 belong to #19, #37, #40,
+  #22 and #32, so this Issue takes the next free number.
 - `config.LoopPackages` — an independent six-hour local cadence; the first cycle runs at start.
 
 Deliberately **not** delivered:
@@ -184,7 +185,7 @@ service never approves, submits or executes it.
 
 ## Persistence and read-back
 
-Migration `0020_package_update_state.sql` adds `package_update_state`, keyed by node, with the
+Migration `0021_package_update_state.sql` adds `package_update_state`, keyed by node, with the
 availability, manager/distribution, counts, reboot/disk evidence, the validated payload and the
 receive instant. It also rebuilds the `events` table's CHECK constraint to accept the additive
 `package.updates_detected` type; SQLite cannot alter a CHECK in place, so the table is recreated
@@ -194,7 +195,10 @@ type is removed and no row changes meaning.
 Read-back is service-only: `app.PackageService.GetPackageUpdates` applies the human
 `resources.read` permission and node scope, and `CreateUpgradePlan` applies `plans.create` plus the
 node scope. The frozen contract publishes no package route, so no competing REST path is invented;
-when #3/#35 publish one, the handler is a thin adapter over these methods.
+when #3/#35 publish one, the handler is a thin adapter over these methods. The Control Plane
+constructs this service at startup and injects it into `app.Services` in
+`cmd/fleetops-controlplane/main.go`, so a future adapter receives the production bundle rather
+than a second implementation.
 
 ## Configuration
 
@@ -212,5 +216,7 @@ the first cycle at start. The adapter's command timeout is 30 seconds and its st
 package-service tests against the real SQLite store and the real #25 plan service. The adapter
 takes an injectable runner and every test supplies a fixture; no test constructs the production
 runner or executes a real package manager. CI runs the `packages` job and asserts the named
-acceptance tests, so a renamed or removed test fails the gate. See
-[CI-REQUIRED-CHECKS.md](CI-REQUIRED-CHECKS.md).
+acceptance tests, so a renamed or removed test fails the gate. The integration suite also runs
+`TestPackageUpdateReadAndPlan` against the real Control Plane binary: a signed package report is
+ingested, the projection is read through the production service, and the #25 upgrade plan is
+created. See [CI-REQUIRED-CHECKS.md](CI-REQUIRED-CHECKS.md).

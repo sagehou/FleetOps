@@ -24,7 +24,7 @@ short-lived request, the Agent claims it, reads the bounded source and uploads i
 chunks. The request registry is in memory: a query is an interactive read, not a collection
 stream, and log content never enters SQLite.
 
-The only persisted log-related state is `log_sources`, migration `0017_log_sources.sql`.
+The only persisted log-related state is `log_sources`, migration `0016_log_sources.sql`.
 It stores a relative path, who registered it and when; it has no column for content.
 
 ## Bounds

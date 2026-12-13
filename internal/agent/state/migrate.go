@@ -172,27 +172,7 @@ ALTER TABLE agent_task ADD COLUMN previous_attempt INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS agent_task_state ON agent_task (state);
 `,
 
-	// Level 8 (Issue #32): adaptive sampling, upload backoff and the anomaly detector policy.
-	//
-	// Existing rows are backfilled with the documented baseline, which is exactly what an
-	// upgraded Agent uses on its first start: an upgrade must not need a config sync before
-	// the adaptive state machine can schedule a sample.
-	`
-ALTER TABLE agent_config_revision
-	ADD COLUMN sampling_anomaly_seconds INTEGER NOT NULL DEFAULT 15;
-ALTER TABLE agent_config_revision
-	ADD COLUMN sampling_severe_seconds INTEGER NOT NULL DEFAULT 5;
-ALTER TABLE agent_config_revision
-	ADD COLUMN upload_anomaly_seconds INTEGER NOT NULL DEFAULT 300;
-ALTER TABLE agent_config_revision
-	ADD COLUMN upload_severe_initial_seconds INTEGER NOT NULL DEFAULT 60;
-ALTER TABLE agent_config_revision
-	ADD COLUMN critical_events_immediate INTEGER NOT NULL DEFAULT 1;
-ALTER TABLE agent_config_revision
-	ADD COLUMN anomaly_policy TEXT NOT NULL DEFAULT '{"Enabled":true,"WindowSamples":1440,"LearningPausedDuringAnomaly":true,"MADMultiplierWarning":3,"MADMultiplierCritical":6,"ConsecutiveConfirmationSamples":3,"RecoveryThresholdRatio":0.6}';
-`,
-
-	// Level 9 (Issue #22): configuration fingerprints and the debounced drift episodes.
+	// Level 8 (Issue #22): configuration fingerprints and the debounced drift episodes.
 	//
 	// The baseline is the last confirmed configuration. A pending episode survives a restart so
 	// an announced drift is not announced again and a window that had almost elapsed is not
@@ -233,6 +213,26 @@ CREATE TABLE IF NOT EXISTS agent_drift_kind (
     initialized_at TEXT NOT NULL,
     CHECK (length(initialized_at) >= 20 AND substr(initialized_at, -1) = 'Z')
 );
+`,
+
+	// Level 9 (Issue #32): adaptive sampling, upload backoff and the anomaly detector policy.
+	//
+	// Existing rows are backfilled with the documented baseline, which is exactly what an
+	// upgraded Agent uses on its first start: an upgrade must not need a config sync before
+	// the adaptive state machine can schedule a sample.
+	`
+ALTER TABLE agent_config_revision
+	ADD COLUMN sampling_anomaly_seconds INTEGER NOT NULL DEFAULT 15;
+ALTER TABLE agent_config_revision
+	ADD COLUMN sampling_severe_seconds INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE agent_config_revision
+	ADD COLUMN upload_anomaly_seconds INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE agent_config_revision
+	ADD COLUMN upload_severe_initial_seconds INTEGER NOT NULL DEFAULT 60;
+ALTER TABLE agent_config_revision
+	ADD COLUMN critical_events_immediate INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE agent_config_revision
+	ADD COLUMN anomaly_policy TEXT NOT NULL DEFAULT '{"Enabled":true,"WindowSamples":1440,"LearningPausedDuringAnomaly":true,"MADMultiplierWarning":3,"MADMultiplierCritical":6,"ConsecutiveConfirmationSamples":3,"RecoveryThresholdRatio":0.6}';
 `,
 }
 

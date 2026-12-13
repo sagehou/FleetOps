@@ -213,7 +213,7 @@ fail-closed answer.
 
 ## Storage and migrations
 
-Migration `0019_resource_graph.sql` is additive:
+Migration `0018_resource_graph.sql` is additive:
 
 | Table | Purpose |
 |---|---|

@@ -65,9 +65,6 @@ type Options struct {
 	// An empty scope disables the collector: an unbounded "every unit on this host" read is
 	// deliberately not expressible, so a missing registration collects nothing.
 	SystemdScope adapters.UnitScope
-	// PackageLimit caps one package-update detection cycle (#24). Zero uses the collector
-	// default; the adapter applies its own registered bound as well.
-	PackageLimit int
 	// DriftFiles are the operator-registered files whose configuration is fingerprinted (#22).
 	// Empty disables file collection; Docker, systemd and the Agent's own configuration are
 	// still fingerprinted when their adapters exist.
@@ -80,6 +77,9 @@ type Options struct {
 	// defaults.
 	DriftMaxDiffLines int
 	DriftMaxDiffBytes int
+	// PackageLimit caps one package-update detection cycle (#24). Zero uses the collector
+	// default; the adapter applies its own registered bound as well.
+	PackageLimit int
 	// Uploader delivers telemetry to the Control Plane. It is optional: an Agent that is
 	// not enrolled (#9) or has no signed transport yet (#30) starts with telemetry
 	// disabled instead of inventing an unauthenticated channel. When it is set, telemetry
