@@ -768,6 +768,31 @@ type PlanService interface {
 	RevokeApproval(ctx context.Context, actor Actor, planID domain.PlanID, reason string) (domain.Approval, error)
 }
 
+// PackageService owns package-update state and upgrade plan generation (#24).
+//
+// Detection happens on the Agent; this service reads the Control Plane's current projection and
+// turns it into a #25 plan. It never executes a package command and never approves its own plan:
+// the plan carries the normal risk/approval requirements.
+type PackageService interface {
+	// GetPackageUpdates returns the current package-update state for one node.
+	GetPackageUpdates(ctx context.Context, actor Actor, nodeID domain.NodeID) (domain.PackageUpdateState, error)
+	// CreateUpgradePlan converts the current snapshot into an immutable plan. The plan's package
+	// targets resolve against the inventory snapshot and its step binds the exact package set.
+	CreateUpgradePlan(ctx context.Context, actor Actor, input PackagePlanInput) (IdempotentResult[domain.Plan], error)
+}
+
+// PackagePlanInput selects the updates one upgrade plan covers.
+type PackagePlanInput struct {
+	// NodeID is required.
+	NodeID domain.NodeID
+	// SecurityOnly restricts the plan to security updates.
+	SecurityOnly bool
+	// PackageNames, when non-empty, restricts the plan to these exact package names.
+	PackageNames []string
+	// IdempotencyKey makes a retried create return the original plan.
+	IdempotencyKey string
+}
+
 // PlanInput is a Dry Run request with fixed typed operations.
 type PlanInput struct {
 	TaskType       string
@@ -775,6 +800,10 @@ type PlanInput struct {
 	Steps          []PlanStepInput
 	Parameters     map[string]any
 	IdempotencyKey string
+	// Impact is the frozen Dry Run snapshot the plan is built from. Nil means an explicit empty
+	// snapshot (the pre-#42 behaviour). A package plan supplies the package/node impact it
+	// observed; the snapshot is content-bound by the fingerprint.
+	Impact *domain.ImpactSnapshot
 }
 
 // PlanStepInput is one declarative step request.
@@ -950,6 +979,7 @@ type Services struct {
 	AgentConfig    AgentConfigService
 	Tasks          TaskService
 	Plans          PlanService
+	Packages       PackageService
 	Operations     OperationService
 	Audit          AuditService
 	AuditIntegrity AuditIntegrityService

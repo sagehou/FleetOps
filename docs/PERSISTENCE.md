@@ -113,6 +113,7 @@ internal/persistence/sqlitestore/migrations/
   resourcegraph/ 0018_resource_graph.sql
   drift/         0019_config_drift.sql
   adaptive/      0020_metric_aggregates.sql
+  packages/      0021_package_update_state.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -146,7 +147,8 @@ internal/persistence/sqlitestore/migrations/
 | 0018 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
 | 0019 | #22 configuration-drift projection | shipped |
 | 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
-| 0021+ | next feature Issue | append in a new directory |
+| 0021 | #24 package-update current-state projection and additive event type | shipped |
+| 0022+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -231,6 +233,7 @@ Issue adds only its repository:
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
 | `log_sources` (migration 0016) | #19 |
 | `mcp_credentials`, `mcp_credential_secrets` (migration 0017) | #37 |
+| `package_update_state` (migration 0021) | #24 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,

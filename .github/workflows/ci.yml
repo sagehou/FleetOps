@@ -1601,6 +1601,187 @@ jobs:
 
 
   # ---------------------------------------------------------------------------
+  # Package updates (Issue #24): fixed-argv apt/dnf detection on the local metadata
+  # cache, the four availability states plus lock/metadata/timeout/output details, the
+  # versioned event payload, package resources, the Control Plane projection and the
+  # pure #25 plan builder. Every adapter test injects a runner, so the job needs no
+  # package manager and never upgrades the runner's host.
+  # ---------------------------------------------------------------------------
+  packages:
+    name: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/packages
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "apt_get=$(command -v apt-get || echo absent)"
+            echo "dnf=$(command -v dnf || echo absent)"
+            echo "rpm=$(command -v rpm || echo absent)"
+          } | tee dist/packages/build-metadata.txt
+
+      - name: Assert no test constructs the production package runner
+        # The adapter's whole point is an injected runner. A test that constructed the
+        # production runner would start depending on the hosted runner's package manager.
+        run: |
+          set -euo pipefail
+          if grep -rn --include='*_test.go' 'NewPackageRunner' . ; then
+            echo "::error title=Test uses the production package runner::a test must inject a fixture runner"
+            exit 1
+          fi
+          if grep -rn --include='*_test.go' -E '^[[:space:]]*(import[[:space:]]+)?"os/exec"'               internal/host/packages internal/agent cmd/fleetops-agent ; then
+            echo "::error title=Test imports os/exec::the package suite must not run a command"
+            exit 1
+          fi
+          echo "no test constructs the production runner or imports os/exec"
+
+      - name: Adapter, parser, collector, event and plan-builder tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make packages-test
+
+      - name: Repeat the parser, state and plan tests with the race detector
+        shell: bash
+        run: |
+          set -o pipefail
+          make packages-test-repeat
+
+      - name: Projection, event-validation and package-plan service tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make packages-service-test
+
+      - name: Package update coverage summary
+        if: always()
+        run: |
+          if [ -s dist/packages/coverage.out ]; then
+            {
+              echo '### Package update coverage'
+              echo '```text'
+              go tool cover -func=dist/packages/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves each item.
+        # This fails when a test is renamed or removed, so the checklist cannot go stale.
+        run: |
+          set -euo pipefail
+          required=(
+            TestParseOSReleaseReadsIDVersionAndLike
+            TestParseOSReleaseRefusesAMissingID
+            TestParseAptSimulationReadsCurrentCandidateAndSecurity
+            TestParseAptSimulationRejectsMalformedAndDuplicateRows
+            TestParseDNFCheckUpdateReadsCandidateAndRepository
+            TestParseDNFCheckUpdateRejectsADuplicatePackage
+            TestParseRPMInstalledFillsTheCurrentVersion
+            TestParseDNFUpdateInfoReadsOnlySecurityAdvisories
+            TestDetectUpdatesAptUsesOnlyFixedArgv
+            TestDetectUpdatesDNFTreatsExit100AsUpdates
+            TestDetectUpdatesDistinguishesHostStates
+            TestDetectUpdatesMarksAnUnknownDistributionUnsupported
+            TestDetectUpdatesReadsRebootRequiredAndDisk
+            TestDetectUpdatesNeverRunsAWriteCommand
+            TestPackageCollectorReportsNormalizedUpdates
+            TestPackageCollectorDistinguishesTheFourStates
+            TestPackageCollectorDistinguishesEmptyFromFailure
+            TestPackageCollectorMarksAnUnsupportedDistribution
+            TestPackageCollectorRejectsInvalidAndDuplicateUpdates
+            TestPackageCollectorHonoursLimitAndTruncation
+            TestPackageCollectorResourcesUseStableIdentity
+            TestPackageCollectorStopsOnCancellation
+            TestPackageCollectionPublishesTheVersionedEvent
+            TestPackageInventoryReportsResourcesAndCollectorStatus
+            TestPackageInventoryIsIncompleteWhenUnavailable
+            TestPackageMetricsReportAggregates
+            TestPackageStateIsExposedForHealth
+            TestPackageCollectionUsesOneDetectionForInventoryAndEvent
+            TestPackagesLoopHasItsOwnCadence
+            TestRuntimeReportsPackageCapabilityInHealth
+            TestParsePayloadReadsTheVersionedSnapshot
+            TestParsePayloadRefusesMalformedSnapshots
+            TestBuildUpgradePlanIsDeterministicAndBindsTheBatch
+            TestBuildUpgradePlanMapsKernelAndRebootToImpact
+            TestBuildUpgradePlanEscalatesALargeBatchThroughTargets
+            TestBuildUpgradePlanRefusesUnsupportedAndUnavailableStates
+            TestPackageResourceIdentityIsStable
+            TestClassifyPackageSeparatesKernelDriverAndFirmware
+            TestPackageRunnerRejectsAProgramOutsideTheAllowlist
+            TestPackageRunnerRejectsNULInAnArgument
+            TestClassifyPackageStderrSeparatesHostConditions
+            TestSanitizePackageDetailRedactsCredentials
+            TestGetPackageUpdatesReadsTheCurrentState
+            TestGetPackageUpdatesIsDeniedForAnAgent
+            TestCreateUpgradePlanBuildsTheBoundPackagePlan
+            TestCreateUpgradePlanRefusesStaleUnsupportedAndEmptyStates
+            TestCreateUpgradePlanRequiresACurrentInventoryResource
+            TestCreateUpgradePlanRequiresASnapshot
+            TestCreateUpgradePlanRequiresPlanPermission
+            TestCreateUpgradePlanRejectsANodeOutsideScope
+            TestCreateUpgradePlanIsIdempotentForTheSameKey
+            TestCreateUpgradePlanHonoursSecurityOnly
+            TestValidateEventReportAcceptsAPackageSnapshot
+            TestValidateEventReportRefusesAnInvalidPackageSnapshot
+            TestPackageUpdateStateRoundTrips
+            TestPackageMigrationPreservesExistingEvents
+            TestPackageProjectionIsIdempotentAndKeepsTheNewestObservation
+            TestPackageProjectionRefusesAnInvalidPayload
+          )
+          failing=0
+          skipped=()
+          missing=()
+          for name in "${required[@]}"; do
+            if grep -qh -- "--- SKIP: ${name}" dist/packages/*.log; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -qh -- "--- PASS: ${name}" dist/packages/*.log; then
+              missing+=("${name}")
+              failing=1
+            fi
+          done
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          if [ "$failing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests passed"
+
+      - name: Upload package update reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-reports
+          path: dist/packages/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Bounded logs (Issue #19): three sources, path/symlink refusals, line/byte/window
   # ceilings, redaction, the in-memory lease, WebSocket frames and the audit record.
   # Engine and journald are fakes/httptest doubles, so the job needs no Docker socket,
@@ -2768,6 +2949,7 @@ jobs:
       - systemd
       - resourcegraph
       - drift
+      - packages
       - logs
       - policy
       - notifications
@@ -2801,6 +2983,7 @@ jobs:
         systemd=${{ needs.systemd.result }}
         resourcegraph=${{ needs.resourcegraph.result }}
         drift=${{ needs.drift.result }}
+        packages=${{ needs.packages.result }}
         logs=${{ needs.logs.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}

@@ -39,6 +39,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
 	operationService "github.com/sagehou/FleetOps/internal/controlplane/operations"
+	controppackages "github.com/sagehou/FleetOps/internal/controlplane/packages"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/controlplane/ratelimit"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
@@ -518,6 +519,16 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build configuration drift service: %w", err)
 	}
+	packageService, err := controppackages.New(controppackages.Config{
+		Store:   store,
+		Plans:   taskService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build package update service: %w", err)
+	}
+	logger.Info("package update service enabled")
 	logService, err := controllogs.New(controllogs.Config{
 		Store:  store,
 		Audit:  auditService,
@@ -642,6 +653,7 @@ func run(args []string, stdout io.Writer) error {
 		Telemetry:   heartbeats,
 		Discovery:   discoveryService,
 		Drift:       driftService,
+		Packages:    packageService,
 		Logs:        logService,
 		Heartbeat:   heartbeats,
 		Policies:    policyService,
@@ -649,6 +661,9 @@ func run(args []string, stdout io.Writer) error {
 		Tasks:       taskService,
 		Plans:       taskService,
 		Audit:       auditService,
+	}
+	if applicationServices.Packages == nil {
+		return errors.New("package update service is not wired into the application services")
 	}
 	if notificationService != nil {
 		applicationServices.Notify = notificationService
