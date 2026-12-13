@@ -1,8 +1,10 @@
-# FleetOps Read-Only MCP Surface
+# FleetOps MCP Surface: read tools and task control
 
-Implementation note for Issue #14. The normative protocol behaviour is
-[MCP protocol profile](MCP-2026-07-28.md); this page records what the read-only surface
-builds today, what it deliberately does not build, and where later Issues plug in.
+Implementation note for Issues #14, #34 and #36. The normative protocol behaviour is
+[MCP protocol profile](MCP-2026-07-28.md); this page records what the surface builds today,
+what it deliberately does not build, and where later Issues plug in. The original read-only
+core gained the Tasks extension and a cooperative cancellation fallback in #36; the
+append-only observation tools are still read-only by construction.
 
 ## Scope
 
@@ -30,11 +32,14 @@ package imports neither `net/http` nor `database/sql`, and a boundary test enfor
 | `resources/list` | The caller's permission-filtered concrete resources. |
 | `resources/templates/list` | The node resource template. |
 | `resources/read` | Reads the node collection or one node. |
-| `subscriptions/listen` | Validates and authorizes the filter and returns a stream plan. The transport (#34) writes the SSE stream; notification content producers remain #36's. |
+| `subscriptions/listen` | Validates and authorizes the filter and returns a stream plan. The transport (#34) writes the SSE stream; #36 supplies task status/progress content. |
+| `tasks/get` | Returns the Tasks-extension view of one durable task. |
+| `tasks/cancel` | Requests a cooperative cancellation through the Task Engine. |
+| `tasks/update` | Authorizes a task and returns the extension's empty acknowledgement (MRTR seam). |
 
 Anything else is rejected with `-32601` before a handler runs, so an unimplemented capability
-is never answered with an empty result. That includes the Tasks methods (#36), prompts and
-completion (#35), and every deprecated method.
+is never answered with an empty result. That includes prompts and completion (#35) and every
+deprecated method. The Tasks methods are 2026-07-28 only and are refused by the 2025 adapter.
 
 ### Discovery contract
 
@@ -50,9 +55,9 @@ completion (#35), and every deprecated method.
   `instructions`.
 - `subscription_leases_supported` is `true`, because the contract pins it with `const: true`.
   FleetOps does provide long-lived change notifications as application-level leases; the
-  `subscriptions/listen` channel is implemented by the transport (#34); the notification
-  content producers remain #36's. A conformance test asserts the flag follows the contract,
-  so it cannot be flipped back inside an implementation PR.
+  `subscriptions/listen` channel is implemented by the transport (#34) and task content by
+  #36. A conformance test asserts the flag follows the contract, so it cannot be flipped back
+  inside an implementation PR.
 
 Two shape notes, recorded so downstream Issues copy the right one:
 
@@ -71,10 +76,14 @@ Two shape notes, recorded so downstream Issues copy the right one:
 | `fleetops_list_nodes` | `nodes.list` | `app.NodeService.ListNodes` |
 | `fleetops_get_node_status` | `nodes.read` | `app.NodeService.GetNode` |
 | `fleetops_get_node_metrics` | `nodes.metrics.read` | `NodeMetricsReader` (see gaps) |
+| `fleetops_get_task` | `tasks.read` | `app.TaskService.GetTask` (fallback when the extension is absent) |
+| `fleetops_cancel_task` | `tasks.operate` | `app.TaskService.CancelTask` (fallback cancellation) |
 
-All three are annotated `readOnlyHint: true`, `destructiveHint: false`,
-`idempotentHint: true` and `openWorldHint: false`. Annotations are advisory; the guarantee is
-that no mutating handler exists in the package and the catalogue is not extensible at runtime.
+The observation tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
+`idempotentHint: true` and `openWorldHint: false`. `fleetops_cancel_task` is the one mutating
+tool: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`. Annotations are
+advisory; the guarantee is the handler set and server-side authorization. The two task tools
+are advertised only when the Task Engine is wired.
 
 Arguments are validated against the declared set, and an undeclared argument is rejected
 rather than ignored: a caller that misspells a filter must not receive the unfiltered fleet
@@ -125,7 +134,8 @@ scheme case normalize to the canonical URI, which is what a result echoes back.
 
 Resources are read-only. There is no subscribe or watch; live updates arrive through the
 `subscriptions/listen` stream. This package validates and authorizes the filter and returns a
-stream plan; the transport writes the stream and #36 supplies the notification content.
+stream plan; the transport writes the stream and #36 supplies task status/progress content
+(see [MCP-TASKS.md](MCP-TASKS.md)).
 
 ## Authorization chain
 
@@ -176,6 +186,11 @@ before the data layer is touched, so a denied call cannot confirm existence by t
 | Metric points | 500 | Bounds one call. |
 | Default metric window | 1 h | The omitted endpoint is derived from the one the caller gave, so `{"to": T}` serves the hour before `T`, not the hour before *now*. |
 | Timestamp format | RFC 3339 with a mandatory `Z` | A local offset is refused rather than converted: once a reader assumes UTC, an offset is a different instant than it looks. |
+| Task id | 128 characters | Bounded before it reaches storage. |
+| Task reason | 64 / 512 characters | Stable code plus bounded operator note; never approval. |
+| Task subscriptions | 128 per stream | Shared with resource subscriptions, matching the lease contract. |
+| MRTR state | 10 minutes | A signed, caller/tool/argument-bound request state. |
+| Task poll interval | 5000 ms | Advertised cadence; polling is authoritative, not a deadline. |
 
 ## Integration points still open
 
@@ -187,27 +202,28 @@ competing contract.
 | #8 | Real credential resolution beyond sessions and signed Agent requests | Sessions and signed Agent requests are resolved by #8; a static bearer token is refused explicitly (#37). The MCP surface constructs `mcp.PermissionAuthorizer` in `internal/controlplane/mcpapi`. |
 | #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
-| #36 | Notification content for `subscriptions/listen` (Tasks, MRTR, progress, resource change producers). | The channel is implemented by #34: the core authorizes the filter and returns a stream plan, and the transport writes the acknowledgement, keep-alives, events and graceful close. Without a content source the channel is quiet after the acknowledgement. |
-| #36 | The Tasks extension (`tasks/get`, `tasks/cancel`, `tasks/update`) | Rejected with `-32601` and not advertised in `server/discover`, so a client cannot believe the extension is available. |
-| #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |
+| #37 | Rate limiting policy | `Unlimited` is the placeholder. The Tasks methods already spend the `read`/`write` class the policy will enforce; no threshold is invented. |
 | #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |
 
-The #34 row is closed: `internal/controlplane/mcphttp` mounts the transport, keeps this
-package free of `net/http`, and serves the 2025-11-25 profile through the isolated
-`internal/controlplane/mcpcompat` adapter. The library still returns a status plus the
-JSON-RPC body; it never learns that HTTP exists.
+The #34 and #36 rows are closed: `internal/controlplane/mcphttp` mounts the transport, keeps
+this package free of `net/http`, and serves the 2025-11-25 profile through the isolated
+`internal/controlplane/mcpcompat` adapter. `internal/controlplane/mcpapi` feeds the task
+subscription source from the Task Engine's post-commit broker. The library still returns a
+status plus the JSON-RPC body; it never learns that HTTP exists.
 
 #31 is wired: `internal/controlplane/mcpapi` constructs `mcp.PermissionAuthorizer`, so an
-MCP call must hold `mcp.read` plus the action's permission (`nodes.read` or
-`nodes.metrics.read`) inside the resolved node scope. A refusal is recorded through the shared
-denial recorder, and the application service still authorizes the concrete node.
+MCP call must hold `mcp.read` plus the action's permission (`nodes.read`,
+`nodes.metrics.read`, `tasks.read` or `tasks.operate`) inside the resolved scope. A refusal is
+recorded through the shared denial recorder, and the application service still authorizes the
+concrete node or task.
 
 ## What this surface refuses to do
 
 - Implement a second HTTP stack, a session store or a cache.
 - Parse a token, cookie or OIDC assertion.
 - Read storage directly, or bypass application-service scope filtering.
-- Write, transition, approve, cancel or retire anything.
+- Transition, approve or retire anything. The only mutation is cooperative task cancellation
+  through `app.TaskService`; it cannot approve, reconcile or execute a plan.
 - Return a truncated page, a fabricated scope or a tool whose data source is missing but which
   reports "no data".
 - Log or return a secret, a `password`, a private key or an environment value.
@@ -227,4 +243,13 @@ runs the same packages as part of the whole module.
 | `internal/controlplane/mcpcompat` | The isolated 2025-11-25 handshake, session requirement/bounds, method translation and termination. |
 | `internal/controlplane/mcpapi` | Assembly, construction of `mcp.PermissionAuthorizer` with the shared denial recorder, and end-to-end refusal evidence. |
 | `policy_authorizer_test.go` | The production RBAC authorizer: `mcp.read`, the per-action permission, resolved scope and the Agent owning-user rule. |
+| `tasks_test.go`, `tasks_internal_test.go` | The Tasks extension gate, state mapping, cancellation mapping, fallback tools, rate class and progress view. |
+| `mrtr_test.go` | Input-required, signed/expiring request state, decline, caller/tool/argument binding and the approval/secret boundary. |
+| `listen_tasks_test.go` | Task filter authorization, acknowledgement and event filtering. |
+| `internal/controlplane/tasks/events_test.go` | Post-commit task events, bounded delivery and stream teardown. |
+| `internal/controlplane/mcpapi/tasklisten_test.go` | Task event translation and per-event re-authorization. |
 | `mcp/product-transport` (integration harness) | The real binary plus a real HTTP client: discovery, tools, resources, authorization negatives and both revisions. |
+
+The `mcptasks` job runs the #36 named acceptance list (`make mcptasks-verify`): state mapping,
+real-engine cancellation and audit, MRTR, progress, subscription delivery and the 2025 refusal.
+See [MCP-TASKS.md](MCP-TASKS.md).

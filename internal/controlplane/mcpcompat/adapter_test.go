@@ -323,3 +323,29 @@ func TestSessionIDsAreUnguessable(t *testing.T) {
 		t.Fatalf("session ids are too short or repeat: %q / %q", first, second)
 	}
 }
+
+// TestTasksMethodsAreRefusedOnThe2025Profile proves the Tasks extension is 2026-only.
+//
+// A 2025 client may declare anything at initialize; the adapter still refuses the extension
+// methods with -32601 and never reaches the stateless core.
+func TestTasksMethodsAreRefusedOnThe2025Profile(t *testing.T) {
+	t.Parallel()
+
+	adapter, core := newAdapter(t, Config{})
+	actor := humanActor("user-1")
+	session := openedSession(t, adapter, actor)
+
+	for _, method := range []string{"tasks/get", "tasks/cancel", "tasks/update"} {
+		body := []byte(`{"jsonrpc":"2.0","id":3,"method":"` + method + `","params":{"taskId":"task-1"}}`)
+		result := adapter.Handle(context.Background(), actor, body, session, "request-tasks")
+		if result.Status != 404 || result.Body == nil || result.Body.Error == nil {
+			t.Fatalf("%s: result = %+v, want 404 with a JSON-RPC error", method, result)
+		}
+		if result.Body.Error.Code != -32601 {
+			t.Errorf("%s: error code = %d, want -32601", method, result.Body.Error.Code)
+		}
+	}
+	if len(core.calls) != 0 {
+		t.Errorf("the 2025 adapter forwarded a tasks method to the core: %+v", core.calls)
+	}
+}

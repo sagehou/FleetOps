@@ -413,8 +413,10 @@ func (h *Handler) writeReply(w http.ResponseWriter, reply mcp.Reply) {
 		w.WriteHeader(status)
 		return
 	}
-	if status == http.StatusTooManyRequests && reply.Body.Error != nil && reply.Body.Error.Data != nil && reply.Body.Error.Data.RetryAfterSeconds != nil {
-		w.Header().Set("Retry-After", strconv.FormatInt(*reply.Body.Error.Data.RetryAfterSeconds, 10))
+	if status == http.StatusTooManyRequests && reply.Body.Error != nil {
+		if problem, ok := reply.Body.Error.Data.(*generated.Problem); ok && problem.RetryAfterSeconds != nil {
+			w.Header().Set("Retry-After", strconv.FormatInt(*problem.RetryAfterSeconds, 10))
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	encoder := json.NewEncoder(w)
@@ -733,7 +735,7 @@ func isCompatibilityInitialize(body []byte) bool {
 // header is absent.
 func methodRequiresName(method string) bool {
 	switch method {
-	case "tools/call", "resources/read", "prompts/get":
+	case "tools/call", "resources/read", "prompts/get", "tasks/get", "tasks/cancel", "tasks/update":
 		return true
 	default:
 		return false

@@ -11449,6 +11449,11 @@
             "type": "boolean",
             "default": false,
             "description": "Support for `subscriptions/listen` streams."
+          },
+          "extensions": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Optional MCP extensions the client declares per request. This is the 2026-07-28\nwire spelling; the named `tasks_extension` and `mrtr` flags above are the FleetOps\ncontract spelling of the same declarations. A server must read capabilities from the\nrequest, never remember them from a prior request.\n"
           }
         }
       },
@@ -11562,6 +11567,11 @@
             "type": "boolean",
             "default": true,
             "description": "Input-required results; the client retries with input responses."
+          },
+          "extensions": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Optional MCP extensions this server supports, keyed by extension identifier. The\nTasks extension is advertised under `io.modelcontextprotocol/tasks` when the Task\nEngine is wired; `tasks_extension` carries the same claim in the FleetOps contract\nspelling. A deployment without an engine advertises neither.\n"
           }
         }
       },

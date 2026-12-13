@@ -108,7 +108,7 @@ func TestDiscoveryPublishesNoSession(t *testing.T) {
 		t.Error("capabilities does not advertise resources")
 	}
 	// The contract pins this to `true` (`const: true` in mcp.yaml). The #34 transport serves
-	// the listen channel; #36 owns the notification content producers.
+	// the listen channel; #36 supplies task notifications on it.
 	if result["subscription_leases_supported"] != true {
 		t.Errorf("subscription_leases_supported = %v, want true as the contract pins it", result["subscription_leases_supported"])
 	}

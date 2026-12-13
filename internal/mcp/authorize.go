@@ -41,6 +41,12 @@ const (
 	// ActionReadNodeMetrics asks whether one node's metric history may be read. It is
 	// separate from ActionReadNode because a role may see health without seeing telemetry.
 	ActionReadNodeMetrics Action = "nodes.metrics.read"
+	// ActionReadTask asks whether durable tasks may be read. It gates the Tasks extension
+	// read path, the fallback task query tool and the task status subscription.
+	ActionReadTask Action = "tasks.read"
+	// ActionOperateTask asks whether a durable task may be cancelled. It is separate from
+	// ActionReadTask because a role may observe work without being allowed to stop it.
+	ActionOperateTask Action = "tasks.operate"
 )
 
 // Target identifies what a decision is about.
@@ -51,6 +57,7 @@ type Target struct {
 	NodeID      *domain.NodeID
 	NodeGroupID *domain.NodeGroupID
 	ResourceID  *domain.ResourceID
+	TaskID      *domain.TaskID
 	Action      Action
 }
 

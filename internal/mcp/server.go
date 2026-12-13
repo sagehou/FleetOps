@@ -3,17 +3,19 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
-// Server is the read-only MCP surface for revision 2026-07-28.
+// Server is the MCP core for revision 2026-07-28.
 //
 // It holds no per-caller state, no session and no cache: every Handle call re-authenticates
 // through the actor the transport supplied, re-authorizes through the Authorizer and the
@@ -24,6 +26,9 @@ type Server struct {
 	authorizer Authorizer
 	limiter    RateLimiter
 	metrics    NodeMetricsReader
+	denials    app.DenialRecorder
+	now        func() time.Time
+	stateKey   [32]byte
 	info       ServerInfo
 }
 
@@ -49,17 +54,23 @@ type Config struct {
 	// Metrics is the node metric read port. When nil the metric tool stays advertised but
 	// reports a stable `dependency_unavailable` result instead of inventing a data source.
 	Metrics NodeMetricsReader
+	// Denials records a redacted audit event when a task-scoped service refusal is converted
+	// into an MCP error. The catalogue authorizer records its own refusals; this recorder is
+	// for the per-task scope decision the Task Engine makes.
+	Denials app.DenialRecorder
+	// Now overrides the clock used for task TTL and status views. Production leaves it nil.
+	Now func() time.Time
 	// Info is the server identity. Empty fields fall back to documented defaults.
 	Info ServerInfo
 }
 
-// NewServer validates and builds a read-only MCP server.
+// NewServer validates and builds an MCP server.
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Authorizer == nil {
 		return nil, errors.New("mcp: an Authorizer is required; there is no default decision")
 	}
 	if cfg.Services.Nodes == nil {
-		return nil, errors.New("mcp: NodeService is required for the read-only surface")
+		return nil, errors.New("mcp: NodeService is required for the node tools and resources")
 	}
 	limiter := cfg.RateLimiter
 	if limiter == nil {
@@ -72,11 +83,22 @@ func NewServer(cfg Config) (*Server, error) {
 	if info.Version == "" {
 		info.Version = "dev"
 	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	var stateKey [32]byte
+	if _, err := rand.Read(stateKey[:]); err != nil {
+		return nil, fmt.Errorf("mcp: generate MRTR state key: %w", err)
+	}
 	return &Server{
 		services:   cfg.Services,
 		authorizer: cfg.Authorizer,
 		limiter:    limiter,
 		metrics:    cfg.Metrics,
+		denials:    cfg.Denials,
+		now:        now,
+		stateKey:   stateKey,
 		info:       info,
 	}, nil
 }
@@ -119,7 +141,7 @@ func (s *Server) Handle(ctx context.Context, call Call) Reply {
 		return reject(methodNotFound(headerMethod), nil)
 	}
 
-	decision, err := s.limiter.Allow(ctx, call.Actor, RateClassRead)
+	decision, err := s.limiter.Allow(ctx, call.Actor, rateClassFor(headerMethod, call.Name))
 	if err != nil {
 		return reject(internalFailure(), nil)
 	}
@@ -175,7 +197,7 @@ func requireAgentCeiling(actor app.Actor) *protocolFailure {
 	}
 	if actor.OwningUserID == nil || *actor.OwningUserID == "" {
 		failure := invalidRequest("an Agent actor must carry its owning user")
-		failure.err.Data.Detail = ptr("the permission ceiling of an Agent is defined by its owning user")
+		failure.problem().Detail = ptr("the permission ceiling of an Agent is defined by its owning user")
 		return failure
 	}
 	return nil
@@ -198,10 +220,31 @@ func (s *Server) dispatch(ctx context.Context, actor app.Actor, method generated
 		return s.listResourceTemplates(ctx, actor, request.Params)
 	case MethodSubscriptionsListen:
 		return s.listen(ctx, actor, request)
+	case MethodTasksGet:
+		return s.taskGet(ctx, actor, request.Params)
+	case MethodTasksCancel:
+		return s.taskCancel(ctx, actor, request.Params)
+	case MethodTasksUpdate:
+		return s.taskUpdate(ctx, actor, request.Params)
 	default:
 		failure := methodNotFound(method)
 		return nil, failure
 	}
+}
+
+// rateClassFor selects the quota class before the body is parsed.
+//
+// `tasks/cancel` and the fallback cancel tool spend write quota; every other method on this
+// surface is read. #37 owns the actual limits; this decision only ensures a write cannot hide
+// in the read budget once the policy exists.
+func rateClassFor(method generated.MCPMethod, name string) RateClass {
+	if method == MethodTasksCancel {
+		return RateClassWrite
+	}
+	if method == MethodToolsCall && name == ToolCancelTask {
+		return RateClassWrite
+	}
+	return RateClassRead
 }
 
 // requireRequestID rejects a message without an `id`.
@@ -230,6 +273,9 @@ type discoverParams struct {
 	PreferredRevision  string          `json:"preferred_protocol_revision"`
 }
 
+// tasksAvailable reports whether this deployment wired the Task Engine.
+func (s *Server) tasksAvailable() bool { return s.services.Tasks != nil }
+
 // discover answers `server/discover`, the stateless replacement for the removed initialize
 // handshake.
 //
@@ -249,6 +295,19 @@ func (s *Server) discover(request envelope) (any, *protocolFailure) {
 	}
 
 	revisions := []contract.MCPProtocolRevision{Revision20260728}
+	capabilities := discoverCapabilities{
+		Tools:     capabilityEntry{ListChanged: false},
+		Resources: resourceCapability{Subscribe: false, ListChanged: false},
+		Mrtr:      true,
+	}
+	if s.tasksAvailable() {
+		// Advertise both the 2026-07-28 extension map (what a wire client reads) and the
+		// FleetOps contract shape (what the REST/CLI adapters read). They describe one
+		// capability set and a test asserts they agree.
+		tasks := tasksCapability()
+		capabilities.Extensions = map[string]any{tasksExtensionID: map[string]any{}}
+		capabilities.TasksExtension = &tasks
+	}
 	return discoverResult{
 		ResultType:         resultTypeComplete,
 		TTLMillis:          listTTLMillis,
@@ -260,21 +319,16 @@ func (s *Server) discover(request envelope) (any, *protocolFailure) {
 		// wire field is what an MCP client reads, and neither may drift.
 		SupportedVersions: []string{string(Revision20260728)},
 		ServerInfo:        generated.MCPServerInfo{Name: s.info.Name, Version: s.info.Version},
-		Capabilities: discoverCapabilities{
-			Tools:     capabilityEntry{ListChanged: false},
-			Resources: resourceCapability{Subscribe: false, ListChanged: false},
-		},
-		Transports: []contract.MCPTransport{contract.MCPTransportStreamableHTTP},
-		// The contract pins this to `true` (`const: true` in mcp.yaml): FleetOps does provide
-		// long-lived change notifications through application-level subscription leases, and
-		// the flag says that without implying a protocol session. This build does not yet
-		// serve `subscriptions/listen` — #36 owns that adapter — and the gap is recorded in
-		// docs/MCP-READONLY.md rather than papered over by returning `false` here, which would
-		// contradict a frozen contract from inside one implementation PR.
+		Capabilities:      capabilities,
+		Transports:        []contract.MCPTransport{contract.MCPTransportStreamableHTTP},
+		// The contract pins this to `true` (`const: true` in mcp.yaml): FleetOps provides
+		// long-lived change notifications through the application-level leases #34 bounds.
+		// The lease is not a protocol session: the transport keeps no session state and a
+		// reconnect opens a new stream.
 		SubscriptionLeasesSupported: true,
 		RequestMetadata:             requestMetadata(request, params),
-		Instructions: "Read-only FleetOps surface. Every call is authorized server-side from " +
-			"the calling Agent's effective permissions; tool lists are filtered per caller and " +
+		Instructions: "FleetOps MCP surface. Every call is authorized server-side from the " +
+			"calling Agent's effective permissions; tool lists are filtered per caller and " +
 			"are not authorization.",
 	}, nil
 }
@@ -304,7 +358,7 @@ func parseDiscoverParams(raw json.RawMessage) (discoverParams, *protocolFailure)
 	}
 	if len(invalid) > 0 {
 		failure := invalidParams("the discover request is missing required members")
-		failure.err.Data.InvalidParams = invalid
+		failure.problem().InvalidParams = invalid
 		return discoverParams{}, failure
 	}
 	return params, nil
@@ -363,12 +417,15 @@ type discoverResult struct {
 // discoverCapabilities advertises only what this surface implements.
 //
 // Everything unimplemented is absent rather than advertised-then-refused: no prompts or
-// completion (#35), no tasks extension (#36), no logging, sampling or roots (removed in
-// 2026-07-28). A client that reads this document must not be able to believe it can call
-// something this server answers with `-32601`.
+// completion (#35), no logging, sampling or roots (removed in 2026-07-28). The Tasks
+// extension is advertised only when the Task Engine port is wired, and it carries both the
+// wire `extensions` map and the FleetOps contract shape.
 type discoverCapabilities struct {
-	Tools     capabilityEntry    `json:"tools"`
-	Resources resourceCapability `json:"resources"`
+	Tools          capabilityEntry                     `json:"tools"`
+	Resources      resourceCapability                  `json:"resources"`
+	Mrtr           bool                                `json:"mrtr"`
+	Extensions     map[string]any                      `json:"extensions,omitempty"`
+	TasksExtension *generated.MCPTasksExtensionSupport `json:"tasks_extension,omitempty"`
 }
 
 // capabilityEntry is a minimal capability advertisement.

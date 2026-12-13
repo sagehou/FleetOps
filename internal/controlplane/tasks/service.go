@@ -163,6 +163,9 @@ type Config struct {
 	TaskTTL time.Duration
 	// Logger receives operational lines. It never receives task parameters, log text or secrets.
 	Logger *slog.Logger
+	// Events receives post-commit task changes for the MCP subscription channel. Nil is valid:
+	// polling remains the authoritative observation path.
+	Events EventSink
 }
 
 // Service implements app.TaskService and app.PlanService.
@@ -182,6 +185,7 @@ type Service struct {
 	maxAttempt time.Duration
 	taskTTL    time.Duration
 	logger     *slog.Logger
+	events     EventSink
 }
 
 var (
@@ -244,6 +248,7 @@ func New(config Config) (*Service, error) {
 		maxAttempt: maxAttempt,
 		taskTTL:    taskTTL,
 		logger:     logger,
+		events:     config.Events,
 	}, nil
 }
 
@@ -507,6 +512,7 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	if err != nil {
 		return app.IdempotentResult[domain.Task]{}, mapStoreError(err)
 	}
+	s.publish(stored)
 	return app.IdempotentResult[domain.Task]{Value: stored}, nil
 }
 
@@ -767,6 +773,7 @@ func (s *Service) CancelTask(ctx context.Context, actor app.Actor, id domain.Tas
 	if err != nil {
 		return app.TaskCancellation{}, mapStoreError(err)
 	}
+	s.publish(result.Task)
 	return result, nil
 }
 
@@ -924,6 +931,7 @@ func (s *Service) grantClaim(ctx context.Context, actor app.Actor, task domain.T
 	if err != nil {
 		return domain.Task{}, err
 	}
+	s.publish(granted)
 	return granted, nil
 }
 
@@ -1036,6 +1044,7 @@ func (s *Service) ReportTaskProgress(ctx context.Context, actor app.Actor, repor
 			task = started
 		}
 	}
+	s.publish(task)
 	return task, nil
 }
 
@@ -1120,6 +1129,7 @@ func (s *Service) StartExecution(ctx context.Context, actor app.Actor, id domain
 	if err != nil {
 		return domain.Task{}, mapStoreError(err)
 	}
+	s.publish(result)
 	return result, nil
 }
 
@@ -1290,6 +1300,7 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 	if err != nil {
 		return domain.Task{}, mapStoreError(err)
 	}
+	s.publish(stored)
 	return stored, nil
 }
 
@@ -1533,6 +1544,7 @@ func (s *Service) expireBatch(
 		switch {
 		case applyErr == nil:
 			expired = append(expired, updated)
+			s.publish(updated)
 		case errors.Is(applyErr, persistence.ErrConflict):
 			// Another writer moved it between the read and the update; the next pass sees the
 			// new state.
@@ -1626,6 +1638,7 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 		createdBefore = *agent.RevokedAt
 	}
 	cancelled := 0
+	changed := make([]domain.Task, 0, 4)
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		leased, err := repos.Tasks().ListTasks(ctx, persistence.TaskFilter{
 			Statuses: []domain.TaskStatus{
@@ -1644,6 +1657,7 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 			if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
 				return err
 			}
+			changed = append(changed, task)
 			cancelled++
 		}
 
@@ -1659,12 +1673,16 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 			if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
 				return err
 			}
+			changed = append(changed, task)
 			cancelled++
 		}
 		return nil
 	})
 	if err != nil {
 		return cancelled, mapStoreError(err)
+	}
+	for _, task := range changed {
+		s.publish(task)
 	}
 	return cancelled, nil
 }

@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/domain"
 )
 
 // The `subscriptions/listen` request and its response stream plan.
@@ -33,6 +35,11 @@ const (
 	NotificationResourcesUpdated = "notifications/resources/updated"
 	// NotificationResourcesListChanged reports the visible resource list changed.
 	NotificationResourcesListChanged = "notifications/resources/list_changed"
+	// NotificationTasks reports one durable task changed state or progress. It is the
+	// Tasks-extension notification from SEP-2663: the payload is a complete DetailedTask,
+	// identical to what tasks/get would return, so a dropped notification is recovered by
+	// the next poll.
+	NotificationTasks = "notifications/tasks"
 	// NotificationToolsListChanged reports the visible tool list changed.
 	NotificationToolsListChanged = "notifications/tools/list_changed"
 	// NotificationPromptsListChanged is accepted for completeness but never acknowledged:
@@ -53,6 +60,9 @@ type NotificationFilter struct {
 	PromptsListChanged    bool     `json:"promptsListChanged,omitempty"`
 	ResourcesListChanged  bool     `json:"resourcesListChanged,omitempty"`
 	ResourceSubscriptions []string `json:"resourceSubscriptions,omitempty"`
+	// TaskIDs names the tasks this stream observes through notifications/tasks. Every id was
+	// authorized when the stream opened, and every event is re-authorized before delivery.
+	TaskIDs []string `json:"taskIds,omitempty"`
 }
 
 // Stream is the plan for one `subscriptions/listen` response stream.
@@ -91,6 +101,7 @@ type listenFilter struct {
 	PromptsListChanged    bool     `json:"promptsListChanged"`
 	ResourcesListChanged  bool     `json:"resourcesListChanged"`
 	ResourceSubscriptions []string `json:"resourceSubscriptions"`
+	TaskIDs               []string `json:"taskIds"`
 }
 
 // listen builds the response-stream plan for one request.
@@ -123,6 +134,14 @@ func (s *Server) listen(ctx context.Context, actor app.Actor, request envelope) 
 		return nil, failure
 	}
 	accepted.ResourceSubscriptions = subscriptions
+	taskIDs, failure := s.authorizeListenTasks(ctx, actor, request.Params, filter.TaskIDs)
+	if failure != nil {
+		return nil, failure
+	}
+	accepted.TaskIDs = taskIDs
+	if len(accepted.ResourceSubscriptions)+len(accepted.TaskIDs) > maxListenSubscriptions {
+		return nil, listenTooManySubscriptions()
+	}
 
 	return &Stream{
 		RequestID:    request.ID,
@@ -155,15 +174,23 @@ func parseListenFilter(raw json.RawMessage) (listenFilter, *protocolFailure) {
 		return listenFilter{}, invalidParams("the notifications filter is not valid: " + err.Error())
 	}
 	if len(filter.ResourceSubscriptions) > maxListenSubscriptions {
-		failure := invalidParams(fmt.Sprintf("at most %d resource subscriptions are allowed", maxListenSubscriptions))
-		failure.err.Data.InvalidParams = []generated.InvalidParam{{
-			Name:     "notifications.resourceSubscriptions",
-			Code:     invalidParamUnsupportedValue,
-			Expected: ptr(fmt.Sprintf("at most %d", maxListenSubscriptions)),
-		}}
-		return listenFilter{}, failure
+		return listenFilter{}, listenTooManySubscriptions()
+	}
+	if len(filter.TaskIDs) > maxListenSubscriptions {
+		return listenFilter{}, listenTooManySubscriptions()
 	}
 	return filter, nil
+}
+
+// listenTooManySubscriptions is the shared bound rejection for both subscription kinds.
+func listenTooManySubscriptions() *protocolFailure {
+	failure := invalidParams(fmt.Sprintf("at most %d subscriptions are allowed", maxListenSubscriptions))
+	failure.problem().InvalidParams = []generated.InvalidParam{{
+		Name:     "notifications",
+		Code:     invalidParamUnsupportedValue,
+		Expected: ptr(fmt.Sprintf("at most %d subscriptions in total", maxListenSubscriptions)),
+	}}
+	return failure
 }
 
 // acknowledgedNotification builds the first notification on the stream.
@@ -177,6 +204,9 @@ func acknowledgedNotification(requestID json.RawMessage, filter NotificationFilt
 	}
 	if len(filter.ResourceSubscriptions) > 0 {
 		accepted["resourceSubscriptions"] = filter.ResourceSubscriptions
+	}
+	if len(filter.TaskIDs) > 0 {
+		accepted["taskIds"] = filter.TaskIDs
 	}
 	return Notification{
 		JSONRPC: jsonRPCVersion,
@@ -238,8 +268,62 @@ func (s *Server) listenTargetAllowed(ctx context.Context, actor app.Actor, ref r
 // listenResourceRejected is the single rejection shared by every unreadable subscription.
 func listenResourceRejected() *protocolFailure {
 	failure := invalidParams("one or more resourceSubscriptions are not available to this caller")
-	failure.err.Data.InvalidParams = []generated.InvalidParam{{
+	failure.problem().InvalidParams = []generated.InvalidParam{{
 		Name: "notifications.resourceSubscriptions",
+		Code: invalidParamUnsupportedValue,
+	}}
+	return failure
+}
+
+// authorizeListenTasks validates and authorizes every requested task subscription.
+//
+// SEP-2663 makes task notifications an extension capability: a client that asks for them must
+// declare `io.modelcontextprotocol/tasks` on this request, even though the listen method itself
+// is core. The task engine decides the per-task rule, so a stream cannot be used to learn
+// whether a task outside the caller's scope exists. A deployment without a Task Engine refuses
+// the filter rather than promising notifications no producer can send.
+func (s *Server) authorizeListenTasks(ctx context.Context, actor app.Actor, params json.RawMessage, requested []string) ([]string, *protocolFailure) {
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	if failure := requireTasksExtension(params); failure != nil {
+		return nil, failure
+	}
+	if s.services.Tasks == nil {
+		return nil, listenTaskRejected()
+	}
+	accepted := make([]string, 0, len(requested))
+	seen := make(map[string]bool, len(requested))
+	for _, raw := range requested {
+		id := strings.TrimSpace(raw)
+		if id == "" || len(id) > maxTaskIDLength || seen[id] {
+			if seen[id] {
+				continue
+			}
+			return nil, listenTaskRejected()
+		}
+		taskID := domain.TaskID(id)
+		decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: ActionReadTask, TaskID: &taskID})
+		if err != nil {
+			return nil, internalFailure()
+		}
+		if !decision.Allowed {
+			return nil, listenTaskRejected()
+		}
+		if _, err := s.services.Tasks.GetTask(ctx, actor, taskID); err != nil {
+			return nil, listenTaskRejected()
+		}
+		seen[id] = true
+		accepted = append(accepted, id)
+	}
+	return accepted, nil
+}
+
+// listenTaskRejected is the single rejection for an unreadable task subscription.
+func listenTaskRejected() *protocolFailure {
+	failure := invalidParams("one or more taskIds are not available to this caller")
+	failure.problem().InvalidParams = []generated.InvalidParam{{
+		Name: "notifications.taskIds",
 		Code: invalidParamUnsupportedValue,
 	}}
 	return failure
@@ -265,7 +349,20 @@ func (f NotificationFilter) EventAllowed(method string, params map[string]any) b
 			}
 		}
 		return false
+	case NotificationTasks:
+		taskID, _ := params["taskId"].(string)
+		return f.TaskSubscribed(domain.TaskID(taskID))
 	default:
 		return false
 	}
+}
+
+// TaskSubscribed reports whether the stream opted in to one task's status notifications.
+func (f NotificationFilter) TaskSubscribed(taskID domain.TaskID) bool {
+	for _, subscribed := range f.TaskIDs {
+		if domain.TaskID(subscribed) == taskID {
+			return true
+		}
+	}
+	return false
 }
