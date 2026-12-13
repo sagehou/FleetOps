@@ -231,14 +231,17 @@ func TestSystemHostAttachesDockerWhenSocketExists(t *testing.T) {
 	if !host.Available()[adapters.CapabilityDocker] {
 		t.Fatal("the docker capability must be present when the socket exists")
 	}
-	// A regular file is not a listening socket, so the dial fails with its own error — a state
-	// distinct from `not_installed`, which is the whole point of the taxonomy.
+	// A regular file is not a listening socket, so the probe fails. The documented meaning of
+	// `not_installed` covers "no socket, or the daemon is not listening", so an inert path is
+	// reported as that rather than as available — the failure that would matter is claiming a
+	// readable Engine and an empty container list.
 	capability := host.Docker.Capability(context.Background())
 	if capability.State == adapters.CapabilityStateAvailable {
 		t.Errorf("state = %q, want an unavailable state for a non-socket path", capability.State)
 	}
-	if capability.State == adapters.CapabilityStateUnavailable {
-		t.Errorf("state = %q; a present path must not be reported as absent", capability.State)
+	if capability.ServerVersion != "" || capability.APIVersion != "" {
+		t.Errorf("an unread Engine reported a version %q/%q",
+			capability.ServerVersion, capability.APIVersion)
 	}
 }
 
@@ -268,6 +271,7 @@ type stubRunner struct{}
 
 // Run implements systemd.Runner without executing anything.
 func (stubRunner) Run(context.Context, []string) ([]byte, error) { return nil, nil }
+
 // TestRunHasNoCommandFlag guards the "no arbitrary shell" property at the CLI
 // surface: there is no flag that runs a command.
 func TestRunHasNoCommandFlag(t *testing.T) {

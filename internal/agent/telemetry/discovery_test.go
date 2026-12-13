@@ -259,7 +259,9 @@ func TestEveryUnavailableStateReachesTheSnapshot(t *testing.T) {
 			if collector.Collector != agenttelemetry.CollectorNameDocker {
 				t.Errorf("collector name = %q, want docker", collector.Collector)
 			}
-			if collector.State != testCase.want {
+			// Compared as strings: the contract vocabulary and the generated wire type are
+			// deliberately distinct Go types, and the assertion is about the value, not the type.
+			if string(collector.State) != string(testCase.want) {
 				t.Fatalf("state = %q, want %q", collector.State, testCase.want)
 			}
 			if report.Incomplete == nil || *report.Incomplete != testCase.wantIncom {
