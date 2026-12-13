@@ -155,19 +155,20 @@ func (s *Service) ListAgents(ctx context.Context, actor app.Actor, filter app.Ag
 			return app.ListResult[domain.AgentIdentity]{}, validationError("status", "the status filter contains an undeclared value")
 		}
 	}
+	scope := actor.NodeScope()
 	result, err := s.store.Agents().ListAgentIdentities(ctx, persistence.AgentFilter{
-		Statuses: filter.Statuses,
-		NodeID:   filter.NodeID,
+		Statuses:        filter.Statuses,
+		NodeID:          filter.NodeID,
+		Scoped:          true,
+		Unrestricted:    scope.Unrestricted,
+		AllowedNodeIDs:  scope.NodeIDs,
+		AllowedGroupIDs: scope.GroupIDs,
 	}, persistence.Page{Cursor: page.Cursor, Limit: clampLimit(page.Limit), Descending: strings.EqualFold(strings.TrimSpace(page.Order), "desc")})
 	if err != nil {
 		return app.ListResult[domain.AgentIdentity]{}, mapStoreError(err)
 	}
 	items := make([]domain.AgentIdentity, 0, len(result.Items))
-	for _, item := range result.Items {
-		if canAccessAgent(actor, item) {
-			items = append(items, item)
-		}
-	}
+	items = append(items, result.Items...)
 	return app.ListResult[domain.AgentIdentity]{
 		Items: items,
 		Page: app.Page{
@@ -187,7 +188,11 @@ func (s *Service) GetAgent(ctx context.Context, actor app.Actor, id domain.Agent
 	if err != nil {
 		return domain.AgentIdentity{}, mapStoreError(err)
 	}
-	if !canAccessAgent(actor, agent) {
+	allowed, err := s.canAccessAgent(ctx, actor, agent)
+	if err != nil {
+		return domain.AgentIdentity{}, err
+	}
+	if !allowed {
 		return domain.AgentIdentity{}, app.NewAuthError(app.AuthCodePermissionDenied, "the Agent is outside the caller's resource scope")
 	}
 	return agent, nil
@@ -195,15 +200,12 @@ func (s *Service) GetAgent(ctx context.Context, actor app.Actor, id domain.Agent
 
 // CreateEnrollment issues one node-bound bootstrap token.
 //
-// The caller must be authorized to operate the fleet and hold instance scope. Reissuing
-// revokes every still-issued token for the node in the same transaction, so there is
+// The caller must be authorized to manage Agents and cover the target node's resource scope.
+// Reissuing revokes every still-issued token for the node in the same transaction, so there is
 // never more than one usable bootstrap per node.
 func (s *Service) CreateEnrollment(ctx context.Context, actor app.Actor, input app.EnrollmentInput) (app.IdempotentResult[app.EnrollmentIssued], error) {
 	if err := requireOperate(actor); err != nil {
 		return app.IdempotentResult[app.EnrollmentIssued]{}, err
-	}
-	if !hasInstanceScope(actor) {
-		return app.IdempotentResult[app.EnrollmentIssued]{}, app.NewAuthError(app.AuthCodePermissionDenied, "issuing an enrollment requires instance scope")
 	}
 	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
 		return app.IdempotentResult[app.EnrollmentIssued]{}, err
@@ -245,6 +247,9 @@ func (s *Service) CreateEnrollment(ctx context.Context, actor app.Actor, input a
 	node, err := s.store.Nodes().GetNode(ctx, input.NodeID)
 	if err != nil {
 		return app.IdempotentResult[app.EnrollmentIssued]{}, mapStoreError(err)
+	}
+	if !domain.ScopeCoversNode(actor.Scopes, node.ID, node.NodeGroupID) {
+		return app.IdempotentResult[app.EnrollmentIssued]{}, app.NewAuthError(app.AuthCodePermissionDenied, "the node is outside the caller's resource scope")
 	}
 	if err := validateEnrollableNode(node, false); err != nil {
 		return app.IdempotentResult[app.EnrollmentIssued]{}, err
@@ -381,6 +386,21 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.EnrollmentCo
 		if createErr := repos.Agents().CreateAgentIdentity(ctx, *agent, enrollment.CreatedBy.ID); createErr != nil {
 			return createErr
 		}
+		// Snapshot the capability-derived permissions at enrollment. A later permission
+		// increase on the owning account must not silently widen this Agent; the owner's
+		// current permissions are still intersected on every request to apply reductions.
+		ownerPermissions, permErr := s.ownerPermissions(ctx, repos, enrollment.CreatedBy.ID)
+		if permErr != nil {
+			return permErr
+		}
+		bindings := make([]domain.AgentCapabilityKind, 0, len(bootstrapCapabilities))
+		for _, capability := range bootstrapCapabilities {
+			bindings = append(bindings, capability.Kind)
+		}
+		snapshot := domain.AgentEffectivePermissions(ownerPermissions, nil, bindings)
+		if grantErr := repos.RBAC().SetAgentPermissionGrants(ctx, agent.ID, snapshot, enrollment.CreatedBy.ID, now); grantErr != nil {
+			return grantErr
+		}
 		if triggerErr := agent.ApplyTrigger("enrollment_consumed", now); triggerErr != nil {
 			return triggerErr
 		}
@@ -458,7 +478,11 @@ func (s *Service) RevokeAgent(ctx context.Context, actor app.Actor, id domain.Ag
 	if err != nil {
 		return app.IdempotentResult[domain.AgentIdentity]{}, mapStoreError(err)
 	}
-	if !canAccessAgent(actor, agent) {
+	allowed, err := s.canAccessAgent(ctx, actor, agent)
+	if err != nil {
+		return app.IdempotentResult[domain.AgentIdentity]{}, err
+	}
+	if !allowed {
 		return app.IdempotentResult[domain.AgentIdentity]{}, app.NewAuthError(app.AuthCodePermissionDenied, "the Agent is outside the caller's resource scope")
 	}
 	if agent.Status() == contract.AgentIdentityStatusRevoked {
@@ -483,33 +507,216 @@ func (s *Service) RevokeAgent(ctx context.Context, actor app.Actor, id domain.Ag
 	return app.IdempotentResult[domain.AgentIdentity]{Value: agent}, nil
 }
 
-// ListCapabilities returns the granted capabilities and the effective scope.
+// ListCapabilities returns the granted capabilities and the effective grants.
+//
+// The effective permission and scope sets are recomputed from current storage. A permission
+// reduction on the owning account, or a narrowing of the Agent snapshot, is visible on the next
+// read; nothing is cached between requests.
 func (s *Service) ListCapabilities(ctx context.Context, actor app.Actor, id domain.AgentIdentityID) (app.CapabilityView, error) {
 	agent, err := s.GetAgent(ctx, actor, id)
 	if err != nil {
 		return app.CapabilityView{}, err
 	}
 	view := app.CapabilityView{
-		AgentID:        agent.ID,
-		Capabilities:   append([]domain.AgentCapability(nil), agent.Capabilities...),
-		EffectiveScope: append([]domain.ResourceScope(nil), agent.EffectiveScope...),
-		GrantedAt:      agent.CreatedAt,
+		AgentID:              agent.ID,
+		Capabilities:         append([]domain.AgentCapability(nil), agent.Capabilities...),
+		EffectivePermissions: []domain.Permission{},
+		EffectiveScope:       []domain.ResourceScope{},
+		GrantedAt:            agent.CreatedAt,
 	}
-	// The Agent ceiling is the owning user's current scope. Fetching it here means a
-	// permission reduction is reflected on the next read instead of waiting for another
-	// enrollment. If the owner cannot be read, the safe answer is the empty set.
-	if agent.OwningUserID != "" {
-		if authorization, authErr := s.store.Auth().GetAuthorization(ctx, agent.OwningUserID); authErr == nil {
-			if len(agent.EffectiveScope) == 0 {
-				view.EffectiveScope = append([]domain.ResourceScope(nil), authorization.Scopes...)
-			} else {
-				view.EffectiveScope = intersectScopes(agent.EffectiveScope, authorization.Scopes)
-			}
-		} else {
-			view.EffectiveScope = nil
-		}
+	grants, grantErr := s.agentAuthorization(ctx, agent)
+	if grantErr == nil {
+		view.EffectivePermissions = grants.permissions
+		view.EffectiveScope = grants.scopes
 	}
 	return view, nil
+}
+
+// SetGrants replaces the Agent's explicit permission and scope snapshot.
+func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.AgentIdentityID, input app.AgentGrantInput) (app.CapabilityView, error) {
+	if err := requireOperate(actor); err != nil {
+		return app.CapabilityView{}, err
+	}
+	agent, err := s.GetAgent(ctx, actor, id)
+	if err != nil {
+		return app.CapabilityView{}, err
+	}
+	if agent.Status() == contract.AgentIdentityStatusRevoked {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeConflict, "a revoked Agent cannot receive grants")
+	}
+	requested := domain.UnionPermissions(input.Permissions)
+	for _, permission := range requested {
+		if !domain.IsKnownPermission(permission) {
+			return app.CapabilityView{}, validationError("permissions", "the grant contains an undeclared permission")
+		}
+	}
+	callerPermissions := actor.Permissions
+	if callerPermissions == nil {
+		callerPermissions = domain.PermissionsForRole(actor.Role)
+	}
+	if !domain.PermissionsSubset(requested, callerPermissions) {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the Agent grant contains a permission the caller does not hold")
+	}
+	ownerPermissions, ownerScopes, err := s.owningUserGrants(ctx, agent.OwningUserID)
+	if err != nil {
+		return app.CapabilityView{}, err
+	}
+	if !domain.PermissionsSubset(requested, ownerPermissions) {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the Agent grant would exceed the owning user's permissions")
+	}
+	scopes := input.Scopes
+	if len(scopes) == 0 {
+		scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}
+	}
+	for _, scope := range scopes {
+		if _, scopeErr := domain.NewResourceScope(scope.Type, scope.ID); scopeErr != nil {
+			return app.CapabilityView{}, validationError("scopes", scopeErr.Error())
+		}
+	}
+	callerCovers, err := s.scopesWithin(ctx, actor.Scopes, scopes)
+	if err != nil {
+		return app.CapabilityView{}, err
+	}
+	if !callerCovers {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the Agent scope exceeds the caller's resource scope")
+	}
+	ownerCovers, err := s.scopesWithin(ctx, ownerScopes, scopes)
+	if err != nil {
+		return app.CapabilityView{}, err
+	}
+	if !ownerCovers {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the Agent scope is outside the owning user's resource scope")
+	}
+	effectiveScopes := append([]domain.ResourceScope(nil), scopes...)
+	now := s.now()
+	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := repos.RBAC().SetAgentPermissionGrants(ctx, agent.ID, requested, actor.Principal.ID, now); err != nil {
+			return err
+		}
+		if err := repos.RBAC().SetAgentScopeGrants(ctx, agent.ID, effectiveScopes, actor.Principal.ID, now); err != nil {
+			return err
+		}
+		return s.appendGrantsAudit(ctx, repos, actor, agent, requested, effectiveScopes)
+	})
+	if err != nil {
+		return app.CapabilityView{}, mapStoreError(err)
+	}
+	return s.ListCapabilities(ctx, actor, id)
+}
+
+// ownerPermissions returns the owning account's current effective permission set inside the
+// caller's transaction. It is used at enrollment time to snapshot the Agent ceiling.
+func (s *Service) ownerPermissions(ctx context.Context, repos persistence.Repositories, ownerID domain.UserID) ([]domain.Permission, error) {
+	owner, err := repos.Users().GetUser(ctx, ownerID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return nil, ErrInvalidToken
+		}
+		return nil, err
+	}
+	if owner.Status != persistence.UserStatusActive {
+		return nil, ErrInvalidToken
+	}
+	authorization, err := repos.Auth().GetAuthorization(ctx, ownerID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return nil, ErrInvalidToken
+		}
+		return nil, err
+	}
+	customRoles, err := repos.RBAC().ListUserCustomRoles(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	permissions := domain.PermissionsForRole(authorization.Role)
+	for _, role := range customRoles {
+		permissions = append(permissions, role.Permissions...)
+	}
+	return domain.UnionPermissions(permissions), nil
+}
+
+// owningUserGrants returns the owning account's current permissions and expanded scopes.
+func (s *Service) owningUserGrants(ctx context.Context, ownerID domain.UserID) ([]domain.Permission, []domain.ResourceScope, error) {
+	owner, err := s.store.Users().GetUser(ctx, ownerID)
+	if err != nil {
+		return nil, nil, mapStoreError(err)
+	}
+	if owner.Status != persistence.UserStatusActive {
+		return nil, nil, app.NewAuthError(app.AuthCodePermissionDenied, "the owning user is not active")
+	}
+	authorization, err := s.store.Auth().GetAuthorization(ctx, ownerID)
+	if err != nil {
+		return nil, nil, mapStoreError(err)
+	}
+	customRoles, err := s.store.RBAC().ListUserCustomRoles(ctx, ownerID)
+	if err != nil {
+		return nil, nil, mapStoreError(err)
+	}
+	permissions := domain.PermissionsForRole(authorization.Role)
+	for _, role := range customRoles {
+		permissions = append(permissions, role.Permissions...)
+	}
+	scopes, err := s.expandOwnerScopes(ctx, authorization.Scopes)
+	if err != nil {
+		return nil, nil, mapStoreError(err)
+	}
+	return domain.UnionPermissions(permissions), scopes, nil
+}
+
+// appendGrantsAudit records a grant snapshot change with the Agent identity and requested scope.
+func (s *Service) appendGrantsAudit(
+	ctx context.Context,
+	repos persistence.Repositories,
+	actor app.Actor,
+	agent domain.AgentIdentity,
+	permissions []domain.Permission,
+	scopes []domain.ResourceScope,
+) error {
+	now := s.now()
+	transport := actor.Transport
+	if transport == "" {
+		transport = domain.TransportREST
+	}
+	permissionValues := make([]string, 0, len(permissions))
+	for _, permission := range permissions {
+		permissionValues = append(permissionValues, string(permission))
+	}
+	eventID, err := s.newID()
+	if err != nil {
+		return err
+	}
+	event := domain.AuditEvent{
+		ID:         eventID,
+		OccurredAt: now,
+		RecordedAt: now,
+		Action:     domain.AuditActionAgentGrantsChanged,
+		Outcome:    domain.AuditOutcomeSuccess,
+		Actor: domain.AuditActor{
+			Principal:     actor.Principal,
+			PrincipalKind: actor.Principal.Kind,
+			OwningUserID:  actor.OwningUserID,
+		},
+		Target:      append([]domain.ResourceScope(nil), scopes...),
+		Transport:   transport,
+		Sensitivity: contract.SensitivitySensitive,
+		Redaction: domain.RedactionRecord{
+			Profile:            contract.RedactionProfileStandard,
+			RulesApplied:       []contract.RedactionRule{},
+			RedactedFields:     []string{},
+			RedactedFieldCount: 0,
+		},
+		Detail: map[string]any{
+			"agent_id":    agent.ID,
+			"permissions": permissionValues,
+			"scope_count": len(scopes),
+		},
+	}
+	_, err = repos.Auth().AppendAuditEvent(ctx, event)
+	return err
 }
 
 // RevokeEnrollment revokes an unused bootstrap token.
@@ -517,12 +724,16 @@ func (s *Service) RevokeEnrollment(ctx context.Context, actor app.Actor, id doma
 	if err := requireOperate(actor); err != nil {
 		return domain.Enrollment{}, err
 	}
-	if !hasInstanceScope(actor) {
-		return domain.Enrollment{}, app.NewAuthError(app.AuthCodePermissionDenied, "revoking an enrollment requires instance scope")
-	}
 	enrollment, err := s.store.Enrollments().GetEnrollment(ctx, id)
 	if err != nil {
 		return domain.Enrollment{}, mapStoreError(err)
+	}
+	node, nodeErr := s.store.Nodes().GetNode(ctx, enrollment.NodeID)
+	if nodeErr != nil {
+		return domain.Enrollment{}, mapStoreError(nodeErr)
+	}
+	if !domain.ScopeCoversNode(actor.Scopes, node.ID, node.NodeGroupID) {
+		return domain.Enrollment{}, app.NewAuthError(app.AuthCodePermissionDenied, "the enrollment's node is outside the caller's resource scope")
 	}
 	switch enrollment.Status() {
 	case contract.EnrollmentStatusIssued:
@@ -640,14 +851,14 @@ func enrollmentRequestHash(nodeID domain.NodeID, expiresSeconds int64, note stri
 }
 
 func requireRead(actor app.Actor) error {
-	if !actor.Can(domain.PermissionFleetRead) {
+	if !actor.Can(domain.PermissionAgentsRead) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the account cannot read fleet resources")
 	}
 	return nil
 }
 
 func requireOperate(actor app.Actor) error {
-	if !actor.Can(domain.PermissionFleetOperate) {
+	if !actor.Can(domain.PermissionAgentsManage) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the account cannot operate fleet resources")
 	}
 	return nil
@@ -662,33 +873,17 @@ func hasInstanceScope(actor app.Actor) bool {
 	return false
 }
 
-func canAccessAgent(actor app.Actor, agent domain.AgentIdentity) bool {
+// canAccessAgent resolves the node's direct group so a parent-group grant covers Agent
+// identities in descendant groups. The node row is the authority for group membership.
+func (s *Service) canAccessAgent(ctx context.Context, actor app.Actor, agent domain.AgentIdentity) (bool, error) {
 	if hasInstanceScope(actor) {
-		return true
+		return true, nil
 	}
-	for _, scope := range actor.Scopes {
-		if scope.Type == contract.ScopeTypeNode && scope.ID == agent.NodeID {
-			return true
-		}
+	node, err := s.store.Nodes().GetNode(ctx, agent.NodeID)
+	if err != nil {
+		return false, mapStoreError(err)
 	}
-	return false
-}
-
-func intersectScopes(granted, ceiling []domain.ResourceScope) []domain.ResourceScope {
-	result := make([]domain.ResourceScope, 0, len(granted))
-	for _, candidate := range granted {
-		for _, allowed := range ceiling {
-			if allowed.Type == contract.ScopeTypeInstance {
-				result = append(result, candidate)
-				break
-			}
-			if allowed.Type == candidate.Type && allowed.ID == candidate.ID {
-				result = append(result, candidate)
-				break
-			}
-		}
-	}
-	return result
+	return domain.ScopeCoversNode(actor.Scopes, node.ID, node.NodeGroupID), nil
 }
 
 func clampLimit(limit int) int {

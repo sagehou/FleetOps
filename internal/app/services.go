@@ -23,15 +23,25 @@ import (
 // filtering is not authorization.
 type Actor struct {
 	Principal domain.Principal
-	// Role is the human role behind the principal. It is empty for Agent and service
-	// principals, and every role-gated check fails closed on an empty value. Issue #31 may
-	// replace this with a resolved permission set; until then it carries the baseline role
-	// matrix from domain.RoleAllows.
+	// Role is the human preset role behind the principal. It is empty for Agent and service
+	// principals. A resolved actor also carries Permissions; Role is retained for audit and
+	// for the narrow compatibility path where a test constructs an actor with only a role.
 	Role domain.Role
+	// Permissions is the resolved effective permission set. Authentication populates it from
+	// the preset role, every assigned custom role and, for an Agent, the owning user's ceiling.
+	// A non-nil slice is authoritative; a nil slice falls back to the preset role only for a
+	// human principal.
+	Permissions []domain.Permission
+	// Capabilities is the Agent capability snapshot. It is set only for Agent principals.
+	Capabilities []domain.AgentCapabilityKind
+	// GrantsResolved records that an Agent's permission/capability set was loaded from storage.
+	// It prevents an actor assembled by an old fixture from being mistaken for a resolved grant.
+	GrantsResolved bool
 	// OwningUserID is set for Agent principals. An Agent's effective permissions can never
 	// exceed the owning user's, so every agent call is capped by this principal.
 	OwningUserID *domain.UserID
-	// Scopes are the caller's effective authorization scopes.
+	// Scopes are the caller's effective authorization scopes. Group scopes are expanded to
+	// their descendant groups before the actor reaches a service.
 	Scopes []domain.ResourceScope
 	// StepUpMethod records fresh MFA evidence for the current request, required for
 	// approval and other sensitive decisions.
@@ -41,16 +51,58 @@ type Actor struct {
 	AcceptedLocales []string
 }
 
-// Can reports whether the actor holds a baseline role permission.
+// Can reports whether the actor holds the permission.
 //
-// It is deliberately role-based and fail-closed: a principal without a declared human
-// role, including an Agent, cannot satisfy a human permission merely by presenting
-// scopes. Resource-scope intersection is a separate check the owning service performs.
+// A resolved permission set is authoritative and fail-closed: an Agent with no resolved
+// permissions, a service principal and an unknown principal kind cannot satisfy a human
+// permission merely by presenting scopes. Resource-scope intersection is a separate check.
 func (a Actor) Can(permission domain.Permission) bool {
-	if a.Principal.Kind != domain.PrincipalKindUser || !domain.IsKnownRole(a.Role) {
+	switch a.Principal.Kind {
+	case domain.PrincipalKindUser:
+		if a.Permissions != nil {
+			return domain.HasPermission(a.Permissions, permission)
+		}
+		return domain.IsKnownRole(a.Role) && domain.RoleAllows(a.Role, permission)
+	case domain.PrincipalKindAgent:
+		return a.Permissions != nil && domain.HasPermission(a.Permissions, permission)
+	default:
 		return false
 	}
-	return domain.RoleAllows(a.Role, permission)
+}
+
+// HasCapability reports whether a resolved Agent grant includes the capability.
+//
+// An unresolved actor returns true only because it predates this check; authenticated Agent
+// actors always carry a resolved capability set, and production wiring never leaves it nil.
+func (a Actor) HasCapability(kind domain.AgentCapabilityKind) bool {
+	if !a.GrantsResolved {
+		return true
+	}
+	for _, candidate := range a.Capabilities {
+		if candidate == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// HasInstanceScope reports whether the actor's effective scope is the whole instance.
+func (a Actor) HasInstanceScope() bool {
+	return domain.HasInstanceScope(a.Scopes)
+}
+
+// NodeScope returns the node-readable projection of the actor's effective scopes.
+func (a Actor) NodeScope() domain.NodeScopeGrant {
+	return domain.NodeScopeProjects(a.Scopes)
+}
+
+// DenialRecorder persists a redacted audit event for an authorization refusal.
+//
+// Services cannot import persistence, so the adapter that owns the audit store implements this
+// narrow port. The detail is a stable reason and the target scope only; it never contains a
+// credential, a request body or untrusted free text.
+type DenialRecorder interface {
+	RecordDenial(ctx context.Context, actor Actor, target []domain.ResourceScope, reason string) error
 }
 
 // PageRequest is the shared cursor pagination input.
@@ -176,6 +228,21 @@ type AgentService interface {
 	// rejected; an already-revoked record is returned idempotently.
 	RevokeEnrollment(ctx context.Context, actor Actor, id domain.EnrollmentID) (domain.Enrollment, error)
 	ListCapabilities(ctx context.Context, actor Actor, id domain.AgentIdentityID) (CapabilityView, error)
+	// SetGrants replaces the Agent's explicit permission and scope snapshot. It never widens
+	// the owning user's current ceiling and it cannot grant a permission the caller does not
+	// hold. A permission increase on the owner is reflected only when this method runs again.
+	SetGrants(ctx context.Context, actor Actor, id domain.AgentIdentityID, input AgentGrantInput) (CapabilityView, error)
+}
+
+// AgentGrantInput narrows an Agent's own permission and resource scope.
+//
+// The values are a snapshot, not a reference to a role: a later permission increase on the
+// owning account must not silently widen an existing Agent. The service intersects the requested
+// values with the caller's permissions and the owning user's current grants before storing them.
+type AgentGrantInput struct {
+	Permissions    []domain.Permission
+	Scopes         []domain.ResourceScope
+	IdempotencyKey string
 }
 
 // AgentFilter is the declared agent list filter.
@@ -227,9 +294,10 @@ type CredentialRotation struct {
 // CapabilityView is an Agent's granted capabilities plus the effective scope after the
 // owning user's ceiling applies.
 type CapabilityView struct {
-	AgentID        domain.AgentIdentityID
-	Capabilities   []domain.AgentCapability
-	EffectiveScope []domain.ResourceScope
+	AgentID              domain.AgentIdentityID
+	Capabilities         []domain.AgentCapability
+	EffectivePermissions []domain.Permission
+	EffectiveScope       []domain.ResourceScope
 	// GrantedAt is the identity's enrollment instant. The baseline capability rows do
 	// not carry a per-kind grant time yet (#31 owns that history), so the UI shows the
 	// identity creation time instead of a fabricated one.
@@ -559,6 +627,26 @@ type HealthService interface {
 	Capabilities(ctx context.Context) (domain.Capabilities, error)
 }
 
+// RoleCreateInput is one custom-role definition. The name is immutable after creation.
+type RoleCreateInput struct {
+	Name        string
+	Description string
+	Permissions []domain.Permission
+}
+
+// RoleService owns custom roles and their account assignments.
+//
+// Role definitions are instance-level configuration. Assignment is still a resource-scoped
+// action: an administrator can assign a role only to an account whose scopes they cover, and a
+// role manager can grant only permissions they already hold.
+type RoleService interface {
+	ListRoles(ctx context.Context, actx AuthContext) ([]domain.CustomRole, error)
+	CreateRole(ctx context.Context, actx AuthContext, input RoleCreateInput) (domain.CustomRole, error)
+	UpdateRole(ctx context.Context, actx AuthContext, id domain.CustomRoleID, input RoleCreateInput) (domain.CustomRole, error)
+	ArchiveRole(ctx context.Context, actx AuthContext, id domain.CustomRoleID) error
+	AssignCustomRole(ctx context.Context, actx AuthContext, userID domain.UserID, roleID domain.CustomRoleID, assigned bool) (domain.User, error)
+}
+
 // Services is the complete application surface an adapter may depend on.
 //
 // An adapter receives this value and nothing else. Handing an adapter the storage handle or
@@ -579,4 +667,5 @@ type Services struct {
 	Evidence    EvidenceService
 	MCP         McpService
 	Health      HealthService
+	Roles       RoleService
 }

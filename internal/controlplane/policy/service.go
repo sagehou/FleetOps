@@ -377,47 +377,38 @@ func (s *Service) validateTarget(ctx context.Context, content collectionContent)
 	}
 }
 
-// authorizeAdmin requires a human caller with the instance-wide scope.
+// authorizeAdmin requires the policy-management permission and the instance-wide scope.
 //
-// Role checks belong to #8 and resource-scope resolution to #31. Until they land, policy
-// administration is instance-level and deny-by-default, which is the narrowest rule that
-// cannot accidentally widen a node-scoped caller into a fleet-wide editor.
+// A scoped administrator can already manage nodes in their scope; global collection policy is
+// one shared configuration object, so changing it is an instance-level action. This is a
+// resource-scope rule, not an implicit role exemption: Owner and Admin both need the scope.
 func authorizeAdmin(actor app.Actor) error {
 	if actor.Principal.ID == "" || !actor.Principal.IsHuman() {
 		return ErrForbidden
 	}
-	for _, scope := range actor.Scopes {
-		if scope.Type == contract.ScopeTypeInstance {
-			return nil
-		}
+	if !actor.Can(domain.PermissionPoliciesManage) {
+		return ErrForbidden
 	}
-	return ErrForbidden
+	if !actor.HasInstanceScope() {
+		return ErrForbidden
+	}
+	return nil
 }
 
-// authorizeNodeRead permits an instance caller or a caller scoped to the node (or its direct
-// group). Nested group-scope expansion is #31's responsibility; this check never widens a
-// caller beyond a scope they hold.
+// authorizeNodeRead permits a caller with policy-read permission and a scope covering the node.
+// The authentication service expands a parent-group grant to its descendants, so a nested group
+// is represented by the concrete group id the node carries.
 func authorizeNodeRead(actor app.Actor, node domain.Node) error {
 	if actor.Principal.ID == "" || !actor.Principal.IsHuman() {
 		return ErrForbidden
 	}
-	for _, scope := range actor.Scopes {
-		switch scope.Type {
-		case contract.ScopeTypeInstance:
-			return nil
-		case contract.ScopeTypeNode:
-			if scope.ID == node.ID {
-				return nil
-			}
-		case contract.ScopeTypeNodeGroup:
-			if node.NodeGroupID != nil && scope.ID == *node.NodeGroupID {
-				return nil
-			}
-		case contract.ScopeTypeResource:
-			// A resource scope never widens to a node policy read.
-		}
+	if !actor.Can(domain.PermissionPoliciesRead) {
+		return ErrForbidden
 	}
-	return ErrForbidden
+	if !domain.ScopeCoversNode(actor.Scopes, node.ID, node.NodeGroupID) {
+		return ErrForbidden
+	}
+	return nil
 }
 
 // now returns the current instant in UTC.

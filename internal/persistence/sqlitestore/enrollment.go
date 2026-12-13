@@ -265,6 +265,31 @@ func (e *enrollmentRepo) RevokeIssuedForNode(ctx context.Context, nodeID domain.
 	return int(affected), nil
 }
 
+// RevokeIssuedByCreator revokes every still-issued token created by the account.
+//
+// This is the account-deactivation path: a token issued while the account was active must not
+// enroll an Agent after the account has been disabled. Consumed, expired and already-revoked rows
+// are left untouched.
+func (e *enrollmentRepo) RevokeIssuedByCreator(ctx context.Context, userID domain.UserID) (int, error) {
+	if userID == "" {
+		return 0, fmt.Errorf("%w: user id is required", persistence.ErrInvalidRecord)
+	}
+	var affected int64
+	err := e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx, `UPDATE enrollments SET status = 'revoked'
+			WHERE created_by_user_id = ? AND status = 'issued'`, userID)
+		if err != nil {
+			return err
+		}
+		affected, err = result.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return int(affected), nil
+}
+
 // RevokeEnrollment revokes one issued token and returns the resulting record.
 func (e *enrollmentRepo) RevokeEnrollment(ctx context.Context, id domain.EnrollmentID) (domain.Enrollment, error) {
 	return e.transitionIssued(ctx, id, "revoked")

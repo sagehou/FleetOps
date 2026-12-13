@@ -587,16 +587,39 @@ SELECT event_id, node_id, resource_id, task_id, type, severity,
 		query.WriteString(" AND node_id = ?")
 		args = append(args, *filter.NodeID)
 	}
-	if len(filter.AllowedNodeIDs) > 0 {
-		query.WriteString(" AND node_id IN (")
-		for index, nodeID := range filter.AllowedNodeIDs {
-			if index > 0 {
-				query.WriteString(", ")
+	if filter.Scoped && !filter.Unrestricted {
+		switch {
+		case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedNodeGroupIDs) == 0:
+			query.WriteString(" AND 0 = 1")
+		default:
+			query.WriteString(" AND (")
+			if len(filter.AllowedNodeIDs) > 0 {
+				query.WriteString("node_id IN (")
+				for index, nodeID := range filter.AllowedNodeIDs {
+					if index > 0 {
+						query.WriteString(", ")
+					}
+					query.WriteString("?")
+					args = append(args, nodeID)
+				}
+				query.WriteString(")")
 			}
-			query.WriteString("?")
-			args = append(args, nodeID)
+			if len(filter.AllowedNodeGroupIDs) > 0 {
+				if len(filter.AllowedNodeIDs) > 0 {
+					query.WriteString(" OR ")
+				}
+				query.WriteString("node_id IN (SELECT id FROM nodes WHERE node_group_id IN (")
+				for index, groupID := range filter.AllowedNodeGroupIDs {
+					if index > 0 {
+						query.WriteString(", ")
+					}
+					query.WriteString("?")
+					args = append(args, groupID)
+				}
+				query.WriteString("))")
+			}
+			query.WriteString(")")
 		}
-		query.WriteString(")")
 	}
 	if filter.From != nil {
 		query.WriteString(" AND occurred_at >= ?")

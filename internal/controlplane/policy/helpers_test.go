@@ -129,6 +129,7 @@ func adminActor() app.Actor {
 			ID:          testUserID,
 			DisplayName: "Policy Admin",
 		},
+		Role:      domain.RoleOwner,
 		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
 		Transport: domain.TransportREST,
 	}

@@ -187,7 +187,7 @@ competing contract.
 | #34 | HTTP transport, response streams, 2025-11-25 compatibility | `Handle` returns a status plus the JSON-RPC body. No `net/http` in this package. |
 | #36 | `subscriptions/listen` and the Tasks extension | Rejected with `-32601`; `subscription_leases_supported` is advertised as `false`. |
 | #37 | Rate limiting policy | `Unlimited` is the placeholder. Inventing thresholds the owner never approved would imply protection the deployment does not have. |
-| #31 | RBAC, resource scopes and the Agent permission ceiling | `ScopeAuthorizer`-style decisions live in the injected implementation, not here. |
+| #31 | RBAC, resource scopes and the Agent permission ceiling | `PermissionAuthorizer` maps each tool action to a permission and checks the target scope; the application service authorizes again. |
 | #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |
 
 ## What this surface refuses to do

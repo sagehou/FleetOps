@@ -146,6 +146,9 @@ func (s *Service) GetAgentConfig(ctx context.Context, actor app.Actor, ifNoneMat
 	if !identity.IsActive() {
 		return app.AgentConfig{}, false, ErrForbidden
 	}
+	if !actor.HasCapability(contract.AgentCapabilityKindConfigSnapshot) {
+		return app.AgentConfig{}, false, ErrForbidden
+	}
 	node, err := s.nodes.GetNode(ctx, identity.NodeID)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {

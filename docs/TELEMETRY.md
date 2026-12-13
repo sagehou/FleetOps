@@ -144,10 +144,14 @@ online --15m of silence--> unstable --30m of silence--> offline
 - Ingestion requires an Agent principal whose id equals the report's `agent_id`, an active
   identity, and a report `node_id` equal to the stored binding. A mismatch is
   `ErrForbidden`; the error deliberately does not reveal whether the identity exists.
-- Event reads require a human principal and are deny-by-default: an `instance` scope sees
-  all events, node scopes see their nodes, and every other scope — including no scope — is
-  refused until #31 resolves group and resource scopes. A node-filtered request outside the
-  caller's scope is refused rather than silently returning an empty page.
+- Event reads require `events.read` and a human principal. An `instance` scope sees all events;
+  node scopes see their nodes; a node-group scope is expanded to its descendants before the query,
+  and a `resource` scope grants no node visibility. No scope is refused. A node-filtered request
+  outside a node-only scope is refused rather than silently returning an empty page; a group-scoped
+  filter is narrowed by the same SQL predicate before the page boundary.
+- Metric batches, event reports and inventory snapshots additionally require the matching Agent
+  capability. An Agent whose resolved grant lacks that capability is refused even if the owning
+  user holds a broad role.
 - The Agent HTTP client requires a signer at construction. There is no unauthenticated mode
   and no setting that disables TLS verification; plain HTTP is only available through the
   explicit test-only `AllowInsecureHTTP` override.

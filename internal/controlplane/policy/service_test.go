@@ -353,6 +353,7 @@ func TestEffectivePolicyForNodeAuthorization(t *testing.T) {
 
 	nodeScoped := app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID},
+		Role:      domain.RoleViewer,
 		Scopes:    []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: node.ID}},
 	}
 	if _, err := service.EffectivePolicyForNode(ctx, nodeScoped, node.ID); err != nil {
@@ -363,6 +364,7 @@ func TestEffectivePolicyForNodeAuthorization(t *testing.T) {
 	}
 	groupScoped := app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID},
+		Role:      domain.RoleViewer,
 		Scopes:    []domain.ResourceScope{{Type: contract.ScopeTypeNodeGroup, ID: group.ID}},
 	}
 	if _, err := service.EffectivePolicyForNode(ctx, groupScoped, node.ID); err != nil {

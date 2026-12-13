@@ -42,7 +42,7 @@ func TestAuthorizationNegativeMatrix(t *testing.T) {
 	c.Require(deny > allow, "matrix has %d deny and %d allow rows; it must be denial-heavy", deny, allow)
 	c.Step("matrix has %d rows (%d deny, %d allow)", len(matrix), deny, allow)
 
-	c.Skip("pending #31: the authorizer is not merged, so the matrix is validated but not executed")
+	c.Skip("matrix shape is validated here; decision execution is covered by the rbac job's domain and PermissionAuthorizer tests")
 }
 
 // TestDuplicateTaskSubmissionReturnsOriginal covers execution invariant 7 with

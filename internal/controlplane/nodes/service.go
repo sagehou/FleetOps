@@ -87,20 +87,21 @@ func (s *Service) ListNodes(ctx context.Context, actor app.Actor, filter app.Nod
 			return app.ListResult[domain.Node]{}, app.NewAuthError(app.AuthCodeValidationFailed, "the status filter contains an undeclared value")
 		}
 	}
+	scope := actor.NodeScope()
 	result, err := s.store.Nodes().ListNodes(ctx, persistence.NodeFilter{
-		Statuses:    filter.Statuses,
-		NodeGroupID: filter.NodeGroupID,
-		Query:       filter.Query,
+		Statuses:        filter.Statuses,
+		NodeGroupID:     filter.NodeGroupID,
+		Query:           filter.Query,
+		Scoped:          true,
+		Unrestricted:    scope.Unrestricted,
+		AllowedNodeIDs:  scope.NodeIDs,
+		AllowedGroupIDs: scope.GroupIDs,
 	}, toPersistencePage(page))
 	if err != nil {
 		return app.ListResult[domain.Node]{}, mapStoreError(err)
 	}
 	items := make([]domain.Node, 0, len(result.Items))
-	for _, node := range result.Items {
-		if canAccessNode(actor, node) {
-			items = append(items, node)
-		}
-	}
+	items = append(items, result.Items...)
 	return app.ListResult[domain.Node]{
 		Items: items,
 		Page: app.Page{
@@ -128,11 +129,14 @@ func (s *Service) GetNode(ctx context.Context, actor app.Actor, id domain.NodeID
 
 // CreateNode creates a pending draft, idempotently per caller and key.
 func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.NodeCreateInput) (app.IdempotentResult[domain.Node], error) {
-	if err := requireOperate(actor); err != nil {
+	if err := requireWrite(actor); err != nil {
 		return app.IdempotentResult[domain.Node]{}, err
 	}
-	if !hasInstanceScope(actor) {
-		return app.IdempotentResult[domain.Node]{}, app.NewAuthError(app.AuthCodePermissionDenied, "creating a node requires instance scope")
+	scope := actor.NodeScope()
+	if !scope.Unrestricted {
+		if input.NodeGroupID == nil || !scope.AllowsNode("", input.NodeGroupID) {
+			return app.IdempotentResult[domain.Node]{}, app.NewAuthError(app.AuthCodePermissionDenied, "creating a node outside the caller's resource scope is not permitted")
+		}
 	}
 	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
 		return app.IdempotentResult[domain.Node]{}, err
@@ -217,7 +221,7 @@ func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.Nod
 
 // UpdateNodeMetadata updates only operator-editable fields.
 func (s *Service) UpdateNodeMetadata(ctx context.Context, actor app.Actor, id domain.NodeID, patch app.NodeMetadataPatch) (domain.Node, error) {
-	if err := requireOperate(actor); err != nil {
+	if err := requireWrite(actor); err != nil {
 		return domain.Node{}, err
 	}
 	node, err := s.GetNode(ctx, actor, id)
@@ -300,50 +304,28 @@ func (s *Service) RetireNode(ctx context.Context, actor app.Actor, id domain.Nod
 }
 
 func requireRead(actor app.Actor) error {
-	if !actor.Can(domain.PermissionFleetRead) {
+	if !actor.Can(domain.PermissionNodesRead) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the account cannot read fleet resources")
 	}
 	return nil
 }
 
 func requireOperate(actor app.Actor) error {
-	if !actor.Can(domain.PermissionFleetOperate) {
+	if !actor.Can(domain.PermissionNodesOperate) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the account cannot operate fleet resources")
 	}
 	return nil
 }
 
-func hasInstanceScope(actor app.Actor) bool {
-	for _, scope := range actor.Scopes {
-		if scope.Type == contract.ScopeTypeInstance {
-			return true
-		}
+func requireWrite(actor app.Actor) error {
+	if !actor.Can(domain.PermissionNodesWrite) {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "the account cannot change fleet resources")
 	}
-	return false
+	return nil
 }
 
 func canAccessNode(actor app.Actor, node domain.Node) bool {
-	if hasInstanceScope(actor) {
-		return true
-	}
-	for _, scope := range actor.Scopes {
-		switch scope.Type {
-		case contract.ScopeTypeNode:
-			if scope.ID == node.ID {
-				return true
-			}
-		case contract.ScopeTypeNodeGroup:
-			if node.NodeGroupID != nil && scope.ID == *node.NodeGroupID {
-				return true
-			}
-		case contract.ScopeTypeInstance:
-			return true
-		default:
-			// Resource scopes do not identify a node; they are resolved by #31/#40.
-			return false
-		}
-	}
-	return false
+	return domain.ScopeCoversNode(actor.Scopes, node.ID, node.NodeGroupID)
 }
 
 func toPersistencePage(page app.PageRequest) persistence.Page {

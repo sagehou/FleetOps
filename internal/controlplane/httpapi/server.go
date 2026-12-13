@@ -61,6 +61,10 @@ type Config struct {
 	Heartbeat   app.HeartbeatService
 	Policies    app.PolicyService
 	AgentConfig app.AgentConfigService
+	// Denials records a redacted audit event when an authenticated request is refused with
+	// 403. Service-level denials are recorded by the service; this covers refusals produced by
+	// the adapter (for example CSRF, origin, or a service that returned a safe 403).
+	Denials app.DenialRecorder
 }
 
 // AgentAuthenticator proves the ML-DSA-65 signature on one Agent request and returns the
@@ -246,8 +250,36 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, app
 			problem(w, r, err)
 			return
 		}
-		next(w, r, actx)
+		recorder := &statusRecorder{ResponseWriter: w}
+		next(recorder, r, actx)
+		if recorder.status == http.StatusForbidden && s.cfg.Denials != nil {
+			if auditErr := s.cfg.Denials.RecordDenial(r.Context(), actx.Actor(domain.TransportREST),
+				actx.User.Scopes, "http_403"); auditErr != nil {
+				s.cfg.Logger.Warn("authorization denial audit failed", "error", auditErr)
+			}
+		}
 	}
+}
+
+// statusRecorder preserves the status code so the adapter can audit a refusal without
+// changing the response. It deliberately does not buffer the body.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	if r.status == 0 {
+		r.status = status
+	}
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(data []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.ResponseWriter.Write(data)
 }
 
 func (s *Server) mutating(next func(http.ResponseWriter, *http.Request, app.AuthContext)) http.HandlerFunc {

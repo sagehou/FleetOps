@@ -147,7 +147,7 @@ successful retry.
 | Gap | Owner | Evidence in the report |
 |---|---|---|
 | Signed operation authorization, key rotation, hybrid mTLS | #30 | the request-signing seam is proven; the full lifecycle is blocked and not claimed |
-| Full resource-scope authorization matrix | #31 | the acceptance uses an instance-scoped owner; scope resolution is not claimed |
+| Full resource-scope authorization matrix execution | #31 | the matrix shape is fixture-checked here; decision execution lives in the `rbac` job's domain and `PermissionAuthorizer` tests |
 | Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
 | MCP 2026-07-28 transport over the product binary | #34 | only #14 library/contract consistency tests run; no MCP binary transport claim |
 | Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |
@@ -275,8 +275,9 @@ report as well.
 | MCP transport mounted in the product binary | #34 | the MCP surface and mock remain separately tested |
 | Task/approval/evidence chain after enrollment | #20/#25/#42–#49 | not part of the first-enrollment vertical slice |
 
-- It does not define a competing authorization model. The matrix is a fixture that
-  #31 executes.
+- It does not define a competing authorization model. The matrix is a shared fixture; the
+  `rbac` job executes the concrete scope, Agent-ceiling and MCP decisions against the real
+  authorizer, and this harness validates the fixture's shape.
 - It does not own the MCP transport (#34), the Task Engine (#20) or evidence export
   (#44–#49). It owns the seams they plug into.
 

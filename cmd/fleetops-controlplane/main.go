@@ -270,6 +270,7 @@ func run(args []string, stdout io.Writer) error {
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,
+		Denials:      service,
 	})
 	if err != nil {
 		return fmt.Errorf("build HTTP adapter: %w", err)

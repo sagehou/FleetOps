@@ -17,6 +17,8 @@
 //	migrations/notifications/ 0005_notification_delivery.sql     (Issue #15)
 //	migrations/policy/    0006_collection_policy_sync.sql        (Issue #11)
 //	migrations/auth/      0007_auth.sql                          (Issue #8)
+//	migrations/bootstrap/ 0008_bootstrap_enrollment.sql           (Issue #9)
+//	migrations/rbac/      0009_rbac.sql                           (Issue #31)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -33,7 +35,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -47,6 +49,7 @@ var migrationRoots = []string{
 	"migrations/policy",
 	"migrations/auth",
 	"migrations/bootstrap",
+	"migrations/rbac",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

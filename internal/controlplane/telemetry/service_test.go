@@ -128,6 +128,7 @@ func (f *fixture) agentActor() app.Actor {
 func (f *fixture) humanActor(scopes ...domain.ResourceScope) app.Actor {
 	return app.Actor{
 		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: f.userID},
+		Role:      domain.RoleViewer,
 		Scopes:    scopes,
 	}
 }
