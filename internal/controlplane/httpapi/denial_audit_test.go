@@ -82,8 +82,10 @@ func TestAgentRouteDenialWritesAuditEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build auth service: %v", err)
 	}
+	owner := domain.UserID("user-1")
 	actor := app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-1"},
+		Principal:    domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-1"},
+		OwningUserID: &owner,
 		Permissions: []domain.Permission{
 			domain.PermissionNodesRead,
 			domain.PermissionTelemetryRead,
