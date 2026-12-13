@@ -85,9 +85,11 @@ func TestTaskAttemptPersistsAcrossRestartAndLeaseChange(t *testing.T) {
 		t.Fatalf("restarted attempt = %+v, want attempt 1 already started with its instant", restarted)
 	}
 
-	// A new lease on a started row must not reset the marker. The real state machine never grants
-	// one (a running lease expires to unknown), but the conservative answer is "already started".
-	stillStarted, err := store.BeginAttempt(ctx, state.TaskAttemptClaim{
+	// A new lease advances the local attempt even when the previous one started: the Control
+	// Plane grants a new attempt for every lease, and a local number that did not follow it would
+	// be refused as stale. The started attempt is kept as previous_attempt so the loop can report
+	// it as unknown instead of running the new attempt.
+	superseded, err := store.BeginAttempt(ctx, state.TaskAttemptClaim{
 		TaskID:         startedTask,
 		LeaseExpiresAt: secondLease,
 		Now:            now.Add(2 * time.Minute),
@@ -95,8 +97,39 @@ func TestTaskAttemptPersistsAcrossRestartAndLeaseChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin new lease on started row: %v", err)
 	}
-	if stillStarted.Attempt != 1 || !stillStarted.Started() {
-		t.Fatalf("started row after a new lease = %+v, want attempt 1 still started", stillStarted)
+	if superseded.Attempt != 2 || !superseded.Superseded() || superseded.PreviousAttempt != 1 || superseded.Started() {
+		t.Fatalf("started row after a new lease = %+v, want attempt 2 superseded by attempt 1", superseded)
+	}
+
+	// Replaying the new lease is idempotent: it must not walk to attempt 3 or forget the started
+	// attempt that still has to be reported as unknown.
+	replayedSuperseded, err := store.BeginAttempt(ctx, state.TaskAttemptClaim{
+		TaskID:         startedTask,
+		LeaseExpiresAt: secondLease,
+		Now:            now.Add(3 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("replay superseded lease: %v", err)
+	}
+	if replayedSuperseded.Attempt != 2 || replayedSuperseded.PreviousAttempt != 1 || !replayedSuperseded.Superseded() {
+		t.Fatalf("replayed superseded row = %+v, want attempt 2 with previous 1", replayedSuperseded)
+	}
+
+	// Once the old attempt's unknown is accepted, the local row belongs to the new attempt and
+	// is reported/unknown, so a retry cannot execute it.
+	if err := store.MarkReported(ctx, startedTask, superseded.Attempt, "unknown"); err != nil {
+		t.Fatalf("mark superseded attempt reported: %v", err)
+	}
+	reportedSuperseded, err := store.BeginAttempt(ctx, state.TaskAttemptClaim{
+		TaskID:         startedTask,
+		LeaseExpiresAt: secondLease,
+		Now:            now.Add(4 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("read reported superseded attempt: %v", err)
+	}
+	if reportedSuperseded.Attempt != 2 || !reportedSuperseded.Reported() || reportedSuperseded.Superseded() {
+		t.Fatalf("reported superseded row = %+v, want attempt 2 reported unknown", reportedSuperseded)
 	}
 
 	// The other path: a claim that never started and whose lease expired is a new attempt.

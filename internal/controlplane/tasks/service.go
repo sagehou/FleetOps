@@ -1183,8 +1183,39 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 			return app.NewAuthError(app.AuthCodeTaskUnknownOutcome,
 				"the task outcome is unknown; reconcile it instead of reporting another result")
 		}
-		if err := verifyAttempt(repos, task.ID, report.Attempt); err != nil {
+		latest, err := repos.Tasks().LatestAttempt(ctx, task.ID)
+		if err != nil {
 			return err
+		}
+		// A previous attempt's `unknown` is accepted while the task is still `claimed`.
+		//
+		// The Agent marks its local attempt started before the first progress report, so a crash
+		// can leave the Control Plane believing the old attempt never ran. The lease then expires,
+		// the task returns to approved, and a new attempt is granted. The old attempt's unknown is
+		// the only honest evidence about the side effect; closing the task as unknown is safer
+		// than letting the new attempt run over it. A newer attempt that already started
+		// (running or cancelling) is never overwritten by a stale report.
+		previousAttemptUnknown := report.Result.Outcome == domain.TaskOutcomeUnknown &&
+			report.Attempt > 0 && report.Attempt < latest.Attempt &&
+			task.Status() == contract.TaskStatusClaimed
+		if previousAttemptUnknown {
+			// Only the Agent that actually owned the old attempt may speak for it. A replacement
+			// identity that now holds the lease must not close an attempt it never ran.
+			attempts, err := repos.Tasks().ListTaskAttempts(ctx, task.ID)
+			if err != nil {
+				return err
+			}
+			owned := false
+			for _, attempt := range attempts {
+				if attempt.Attempt == report.Attempt && string(attempt.AgentID) == actor.Principal.ID {
+					owned = true
+					break
+				}
+			}
+			previousAttemptUnknown = owned
+		}
+		if !previousAttemptUnknown && latest.Attempt != report.Attempt {
+			return domain.NewClaimError(domain.ClaimRejectedStaleAttempt, task.ID)
 		}
 		// A result implies the work ran, so a task that is still `claimed` first walks the
 		// declared `execution_started` edge. Writing the outcome from `claimed` would be an

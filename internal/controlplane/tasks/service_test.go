@@ -978,6 +978,81 @@ func TestUnknownOutcomeIsNotAFailure(t *testing.T) {
 	}
 }
 
+// TestPreviousAttemptUnknownClosesAReissuedTask covers the cross-side attempt divergence.
+//
+// The Agent marks its local attempt started before the first progress report. If it dies there,
+// the Control Plane still sees `claimed`; the lease expires, the task returns to `approved`, and a
+// new claim creates attempt 2. The old attempt's `unknown` is the only honest evidence about the
+// side effect. It must be accepted while the new attempt is still `claimed`, and the task must
+// close as `unknown` so the new attempt cannot run over it.
+func TestPreviousAttemptUnknownClosesAReissuedTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+
+	first, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	if first.Attempt != 1 {
+		t.Fatalf("first claim attempt = %d, want 1", first.Attempt)
+	}
+
+	// The lease expires before the Agent's first progress report reaches the Control Plane.
+	h.clock.Advance(2 * time.Minute)
+	expired, err := h.engine.ExpireLeases(context.Background(), h.clock.Now())
+	if err != nil {
+		t.Fatalf("expire leases: %v", err)
+	}
+	if len(expired) != 1 || expired[0].Status() != contract.TaskStatusApproved {
+		t.Fatalf("expired = %+v, want the claimed task back in approved", expired)
+	}
+
+	second, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("second claim: %v", err)
+	}
+	if second.Attempt != 2 {
+		t.Fatalf("second claim attempt = %d, want 2", second.Attempt)
+	}
+
+	// The Agent reports the attempt that actually started as unknown, while the Control Plane's
+	// newest attempt is still claimed and has not started.
+	stored, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
+		TaskID:     task.ID,
+		AgentID:    testAgentID,
+		Attempt:    first.Attempt,
+		Result:     domain.TaskResult{
+			Outcome:     domain.TaskOutcomeUnknown,
+			ExitSummary: map[string]any{"reason_code": "previous_attempt_unknown"},
+		},
+		ReportedAt: h.clock.Now(),
+	})
+	if err != nil {
+		t.Fatalf("report previous attempt unknown: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusUnknown {
+		t.Fatalf("status = %q, want unknown", stored.Status())
+	}
+	if stored.UnknownReason != "previous_attempt_unknown" {
+		t.Fatalf("unknown reason = %q, want previous_attempt_unknown", stored.UnknownReason)
+	}
+	if stored.FinishedAt != nil {
+		t.Fatalf("an unknown task must not be marked finished")
+	}
+
+	// The current attempt can no longer report a different result over the unknown.
+	if _, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
+		TaskID:  task.ID,
+		AgentID: testAgentID,
+		Attempt: second.Attempt,
+		Result:  domain.TaskResult{Outcome: domain.TaskOutcomeSucceeded},
+	}); err == nil {
+		t.Fatalf("the current attempt overwrote an unknown outcome")
+	}
+}
+
 // TestProgressStartsTheTaskAndPersistsSteps covers progress and the implicit start.
 func TestProgressStartsTheTaskAndPersistsSteps(t *testing.T) {
 	t.Parallel()

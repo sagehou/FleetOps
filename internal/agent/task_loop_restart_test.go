@@ -157,3 +157,80 @@ func TestTaskLoopConfirmsACancellationItNeverStarted(t *testing.T) {
 		t.Fatalf("reports = %+v, want one cancelled outcome", reports)
 	}
 }
+
+// TestTaskLoopReportsUnknownForASupersededAttempt covers the CP `claimed` + local `started` +
+// new lease window.
+//
+// The Agent marks its attempt started before the first progress report. If it dies there, the
+// Control Plane still sees `claimed`; the lease expires, the task returns to `approved`, and a new
+// attempt is granted. The restarted loop must not run the new attempt. It reports the attempt that
+// actually started as `unknown`, using that old attempt number, and closes its local row at the
+// new attempt so a retry cannot execute it.
+func TestTaskLoopReportsUnknownForASupersededAttempt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := newTestAttempts(t)
+	task := claimedTask()
+	firstLease := *task.LeaseExpiresAt
+
+	first, err := store.BeginAttempt(ctx, state.TaskAttemptClaim{
+		TaskID:         string(task.ID),
+		LeaseExpiresAt: firstLease,
+		Now:            time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("seed first attempt: %v", err)
+	}
+	if err := store.MarkStarted(ctx, string(task.ID), first.Attempt, time.Now().UTC()); err != nil {
+		t.Fatalf("mark first attempt started: %v", err)
+	}
+
+	// The Control Plane reissues the same task as attempt 2 while its row is still `claimed`.
+	secondLease := firstLease.Add(time.Minute)
+	task.LeaseExpiresAt = &secondLease
+	task.Status = generated.TaskStatusClaimed
+	client := &fakeTaskClient{claimResult: []generated.Task{task}}
+	executor := &fakeExecutor{outcome: string(domain.TaskOutcomeSucceeded)}
+	loop, err := NewTaskLoop(TaskLoopOptions{
+		Client:   client,
+		Executor: executor,
+		AgentID:  "44444444-4444-4444-8444-444444444444",
+		Attempts: store,
+	})
+	if err != nil {
+		t.Fatalf("build loop: %v", err)
+	}
+	if err := loop.RunOnce(ctx); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if executor.ran != 0 {
+		t.Fatalf("the new attempt executed %d times after the previous attempt had started", executor.ran)
+	}
+	reports := client.resultReports()
+	if len(reports) != 1 {
+		t.Fatalf("result reports = %d, want one unknown report", len(reports))
+	}
+	if reports[0].Attempt != first.Attempt {
+		t.Fatalf("reported attempt = %d, want the started attempt %d", reports[0].Attempt, first.Attempt)
+	}
+	if reports[0].Result.Outcome != string(domain.TaskOutcomeUnknown) {
+		t.Fatalf("outcome = %q, want unknown", reports[0].Result.Outcome)
+	}
+	if reports[0].Result.ExitSummary["reason_code"] != "previous_attempt_unknown" {
+		t.Fatalf("reason_code = %v, want previous_attempt_unknown", reports[0].Result.ExitSummary["reason_code"])
+	}
+
+	// The local row is now at the new attempt and marked unknown. A retry of the same lease must
+	// not execute it.
+	after, err := store.BeginAttempt(ctx, state.TaskAttemptClaim{
+		TaskID:         string(task.ID),
+		LeaseExpiresAt: secondLease,
+		Now:            time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("read local attempt after report: %v", err)
+	}
+	if after.Attempt != 2 || after.PreviousAttempt != first.Attempt || after.Superseded() || !after.Reported() {
+		t.Fatalf("local attempt after report = %+v, want attempt 2 reported unknown", after)
+	}
+}

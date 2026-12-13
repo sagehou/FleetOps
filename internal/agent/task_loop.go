@@ -196,20 +196,32 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 	)
 	logger.Info("task claimed")
 
+	if attempt.Superseded() && task.Status == generated.TaskStatusClaimed {
+		// The Control Plane reissued the task while the previous attempt had already started.
+		// Do not run the new attempt: report the attempt that actually began as unknown, and let
+		// the Control Plane reconcile the task. The local row stays at the new attempt so a
+		// retry cannot execute it.
+		logger.Warn("task was reissued after this Agent started the previous attempt; reporting that attempt as unknown",
+			slog.Int64("previous_attempt", attempt.PreviousAttempt))
+		return l.reportWithoutExecution(ctx, task, attempt.PreviousAttempt, attempt.Attempt,
+			string(domain.TaskOutcomeUnknown), "previous_attempt_unknown", logger)
+	}
+
 	switch task.Status {
 	case generated.TaskStatusClaimed:
 	case generated.TaskStatusRunning:
 		// The Control Plane says the work started. Never execute it again just because this
 		// process has no memory of it: the side effect may already have landed.
-		return l.reportWithoutExecution(ctx, task, attempt.Attempt,
+		return l.reportWithoutExecution(ctx, task, attempt.Attempt, attempt.Attempt,
 			string(domain.TaskOutcomeUnknown), "restart_outcome_unknown", logger)
 	case generated.TaskStatusCancelling:
-		if attempt.Started() {
-			// The attempt began, so a cancellation cannot honestly be confirmed as clean.
-			return l.reportWithoutExecution(ctx, task, attempt.Attempt,
+		if attempt.Started() || attempt.Superseded() {
+			// The attempt (or the one it superseded) began, so a cancellation cannot honestly be
+			// confirmed as clean.
+			return l.reportWithoutExecution(ctx, task, attempt.Attempt, attempt.Attempt,
 				string(domain.TaskOutcomeUnknown), "stop_unconfirmed", logger)
 		}
-		return l.reportWithoutExecution(ctx, task, attempt.Attempt,
+		return l.reportWithoutExecution(ctx, task, attempt.Attempt, attempt.Attempt,
 			string(domain.TaskOutcomeCancelled), "", logger)
 	default:
 		logger.Info("task is no longer live; not executing",
@@ -220,7 +232,7 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		// The local ledger says this attempt began or was already reported. The Control Plane
 		// still considers it live, so the only honest result is `unknown`; executing again is
 		// exactly the duplicate side effect the ledger exists to prevent.
-		return l.reportWithoutExecution(ctx, task, attempt.Attempt,
+		return l.reportWithoutExecution(ctx, task, attempt.Attempt, attempt.Attempt,
 			string(domain.TaskOutcomeUnknown), "restart_outcome_unknown", logger)
 	}
 	if err := l.options.Attempts.MarkStarted(ctx, string(task.ID), attempt.Attempt, now); err != nil {
@@ -328,27 +340,31 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 			result.ExitSummary = map[string]any{"reason_code": "stop_unconfirmed"}
 		}
 	}
-	return l.reportResult(ctx, task, attempt.Attempt, result, steps, logger)
+	return l.reportResult(ctx, task, attempt.Attempt, attempt.Attempt, result, steps, logger)
 }
 
 // reportWithoutExecution reports an outcome for an attempt the loop refuses to run.
-func (l *TaskLoop) reportWithoutExecution(ctx context.Context, task generated.Task, attempt int64, outcome, reason string, logger *slog.Logger) error {
+//
+// reportAttempt is the attempt the Control Plane must attribute the result to. localAttempt is
+// the local row the accepted result is recorded against; they differ only when a new lease
+// superseded an attempt that had already started.
+func (l *TaskLoop) reportWithoutExecution(ctx context.Context, task generated.Task, reportAttempt, localAttempt int64, outcome, reason string, logger *slog.Logger) error {
 	result := generated.TaskResult{Outcome: outcome}
 	if reason != "" {
 		result.ExitSummary = map[string]any{"reason_code": reason}
 	}
 	logger.Info("reporting a task result without re-executing the attempt", slog.String("outcome", outcome))
-	return l.reportResult(ctx, task, attempt, result, nil, logger)
+	return l.reportResult(ctx, task, reportAttempt, localAttempt, result, nil, logger)
 }
 
 // reportResult submits the result and records it locally once the Control Plane accepted it.
-func (l *TaskLoop) reportResult(ctx context.Context, task generated.Task, attempt int64, result generated.TaskResult, steps []generated.TaskStep, logger *slog.Logger) error {
+func (l *TaskLoop) reportResult(ctx context.Context, task generated.Task, reportAttempt, localAttempt int64, result generated.TaskResult, steps []generated.TaskStep, logger *slog.Logger) error {
 	result.CompletedSteps = nonNilStrings(result.CompletedSteps)
 	result.FailedSteps = nonNilStrings(result.FailedSteps)
 	report := generated.TaskResultReport{
 		TaskID:       task.ID,
 		AgentID:      generated.AgentIdentityID(l.options.AgentID),
-		Attempt:      attempt,
+		Attempt:      reportAttempt,
 		ReportedAt:   l.options.Now().UTC(),
 		Result:       result,
 		StepOutcomes: steps,
@@ -369,7 +385,7 @@ func (l *TaskLoop) reportResult(ctx context.Context, task generated.Task, attemp
 		return fmt.Errorf("report task result: %w", err)
 	}
 	logger.Info("task result accepted", slog.String("outcome", result.Outcome))
-	l.finishAttempt(ctx, string(task.ID), attempt, result.Outcome, logger)
+	l.finishAttempt(ctx, string(task.ID), localAttempt, result.Outcome, logger)
 	return nil
 }
 

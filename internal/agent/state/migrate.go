@@ -151,6 +151,7 @@ ALTER TABLE agent_config_revision
 ALTER TABLE agent_task ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE agent_task ADD COLUMN lease_expires_at TEXT;
 ALTER TABLE agent_task ADD COLUMN started_at TEXT;
+ALTER TABLE agent_task ADD COLUMN previous_attempt INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS agent_task_state ON agent_task (state);
 `,
 }

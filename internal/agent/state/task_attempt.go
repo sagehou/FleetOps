@@ -31,6 +31,10 @@ const (
 	TaskAttemptUnknown = "unknown"
 	// TaskAttemptReported means a terminal result was accepted by the Control Plane.
 	TaskAttemptReported = "reported"
+	// TaskAttemptSuperseded means the Control Plane granted a new lease while the previous
+	// attempt had already started. The new attempt must not run: the loop reports the previous
+	// attempt as unknown and lets the Control Plane reconcile the task.
+	TaskAttemptSuperseded = "superseded"
 )
 
 // ErrTaskAttemptState reports that a local attempt row is not in the state a write requires.
@@ -44,6 +48,9 @@ type TaskAttempt struct {
 	LeaseExpiresAt  time.Time
 	StartedAt       *time.Time
 	ReportedOutcome string
+	// PreviousAttempt is the attempt that actually started when a new lease superseded it.
+	// It is zero for a normal claim and for the new attempt itself.
+	PreviousAttempt int64
 }
 
 // Started reports whether execution may have begun for this attempt.
@@ -62,6 +69,13 @@ func (a TaskAttempt) Started() bool {
 // Reported reports whether a result for this attempt was already accepted locally.
 func (a TaskAttempt) Reported() bool {
 	return a.State == TaskAttemptUnknown || a.State == TaskAttemptReported
+}
+
+// Superseded reports whether a new lease arrived after this Agent had already started the
+// previous attempt. The current attempt has not run; PreviousAttempt is the attempt whose
+// outcome must be reported as unknown.
+func (a TaskAttempt) Superseded() bool {
+	return a.State == TaskAttemptSuperseded && a.PreviousAttempt > 0
 }
 
 // TaskAttemptClaim is one claim the loop is about to accept.
@@ -128,16 +142,17 @@ func (s *TaskStore) BeginAttempt(ctx context.Context, claim TaskAttemptClaim) (T
 	defer func() { _ = tx.Rollback() }()
 
 	var (
-		attempt    int64
-		state      string
-		leaseRaw   sql.NullString
-		startedRaw sql.NullString
-		resultRaw  sql.NullString
+		attempt         int64
+		state           string
+		leaseRaw        sql.NullString
+		startedRaw      sql.NullString
+		resultRaw       sql.NullString
+		previousAttempt int64
 	)
 	err = tx.QueryRowContext(ctx, `
-SELECT attempt, state, lease_expires_at, started_at, result_json
+SELECT attempt, state, lease_expires_at, started_at, result_json, previous_attempt
   FROM agent_task
- WHERE task_id = ?`, claim.TaskID).Scan(&attempt, &state, &leaseRaw, &startedRaw, &resultRaw)
+ WHERE task_id = ?`, claim.TaskID).Scan(&attempt, &state, &leaseRaw, &startedRaw, &resultRaw, &previousAttempt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		record := TaskAttempt{
@@ -149,8 +164,8 @@ SELECT attempt, state, lease_expires_at, started_at, result_json
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO agent_task (
     task_id, plan_fingerprint, state, config_revision,
-    claimed_at, updated_at, result_json, attempt, lease_expires_at, started_at
-) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)`,
+    claimed_at, updated_at, result_json, attempt, lease_expires_at, started_at, previous_attempt
+) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0)`,
 			claim.TaskID, claim.PlanFingerprint, TaskAttemptClaimed, claim.ConfigRevision,
 			FormatTime(now), FormatTime(now), record.Attempt, nullTime(record.LeaseExpiresAt)); err != nil {
 			return TaskAttempt{}, fmt.Errorf("insert task attempt: %w", err)
@@ -163,7 +178,12 @@ INSERT INTO agent_task (
 		return TaskAttempt{}, fmt.Errorf("read task attempt: %w", err)
 	}
 
-	record := TaskAttempt{TaskID: claim.TaskID, Attempt: attempt, State: state}
+	record := TaskAttempt{
+		TaskID:          claim.TaskID,
+		Attempt:         attempt,
+		State:           state,
+		PreviousAttempt: previousAttempt,
+	}
 	if leaseRaw.Valid && leaseRaw.String != "" {
 		record.LeaseExpiresAt, err = ParseTime(leaseRaw.String)
 		if err != nil {
@@ -184,21 +204,39 @@ INSERT INTO agent_task (
 		}
 	}
 
-	// A claimed row with the same lease is a replay of the claim the Agent already holds. Any
-	// other state is returned unchanged: the caller decides not to execute, it never resets a
-	// started attempt back to claimed.
-	if state == TaskAttemptClaimed && !sameInstant(record.LeaseExpiresAt, claim.LeaseExpiresAt) {
+	// Every new lease advances the local attempt, because the Control Plane grants a new attempt
+	// for every lease it hands out. The old rule - advance only from `claimed` - left the two
+	// sides diverged after a `running` attempt's lease expired and the task was reissued: the
+	// Agent reported the stale number and the Control Plane refused the result.
+	//
+	// A previous attempt that had already started is not thrown away. The new row records it in
+	// previous_attempt and moves to `superseded`, so the loop reports that attempt as unknown
+	// instead of running the new one. A further lease keeps the original started attempt.
+	if !sameInstant(record.LeaseExpiresAt, claim.LeaseExpiresAt) {
+		previous := record.PreviousAttempt
+		if record.State != TaskAttemptSuperseded || previous == 0 {
+			if record.Started() {
+				previous = record.Attempt
+			} else {
+				previous = 0
+			}
+		}
 		record.Attempt++
 		record.LeaseExpiresAt = claim.LeaseExpiresAt.UTC()
 		record.StartedAt = nil
 		record.ReportedOutcome = ""
+		record.PreviousAttempt = previous
+		record.State = TaskAttemptClaimed
+		if previous > 0 {
+			record.State = TaskAttemptSuperseded
+		}
 		if _, err := tx.ExecContext(ctx, `
 UPDATE agent_task
    SET attempt = ?, state = ?, lease_expires_at = ?, started_at = NULL,
-       result_json = NULL, config_revision = ?, claimed_at = ?, updated_at = ?
+       result_json = NULL, previous_attempt = ?, config_revision = ?, claimed_at = ?, updated_at = ?
  WHERE task_id = ?`,
-			record.Attempt, TaskAttemptClaimed, nullTime(record.LeaseExpiresAt),
-			claim.ConfigRevision, FormatTime(now), FormatTime(now), claim.TaskID); err != nil {
+			record.Attempt, record.State, nullTime(record.LeaseExpiresAt),
+			record.PreviousAttempt, claim.ConfigRevision, FormatTime(now), FormatTime(now), claim.TaskID); err != nil {
 			return TaskAttempt{}, fmt.Errorf("advance task attempt: %w", err)
 		}
 	}

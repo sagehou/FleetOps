@@ -175,8 +175,13 @@ Two keys, and they are not interchangeable:
   different plan is `idempotency_conflict`, not a silent second task.
 - **Reporting.** Results are idempotent per `(task, attempt)`. `task_attempts` is the stored
   attempt ledger, so "attempt 1" is a row rather than a number an Agent chose. A duplicate report
-  for the current attempt is acknowledged without rewriting the outcome; a report from a superseded
-  attempt is `ErrLeaseLost` (HTTP `409 state_transition_rejected`).
+  for the current attempt is acknowledged without rewriting the outcome; a plain report from a
+  superseded attempt is `ErrLeaseLost` (HTTP `409 state_transition_rejected`). The one exception is
+  an `unknown` from the attempt that actually started and was owned by the same Agent, while the
+  newer attempt is still `claimed`: the older attempt is the only evidence about that side effect,
+  so the report closes the task as `unknown` and the newer attempt cannot run over it. A replacement
+  identity cannot speak for the old attempt, and once the newer attempt has started a stale report
+  is still refused.
 
 `unknown` is terminal for *reporting*: a further plain result is refused with `task_unknown_outcome`
 until #43 reconciles it. `unknown` is not a failure and never carries a `finished_at`.
@@ -212,10 +217,18 @@ claim and attempt are still readable.
 The Agent side mirrors the rule, and adds the piece the Control Plane cannot see: the task loop
 writes a local attempt row before it calls the executor. The row moves from `claimed` to `running`
 before the side effect starts, so after a restart the loop can tell a task it never started
-(safe to run) from one this Agent already began (report `unknown`, never run again). The attempt
-number is persisted in the same row, which keeps a re-granted task reportable after a lease expiry.
-A lost lease still stops the work and drops its result; a `cancelling` response on a progress
-report stops the executor at a safe checkpoint and reports the outcome.
+(safe to run) from one this Agent already began (report `unknown`, never run again).
+
+The local attempt follows the lease, not the local state: every new lease advances the local counter
+to match the attempt the Control Plane granted. This closes the divergence where a `running` local
+row kept attempt 1 while the Control Plane reissued the task as attempt 2 — the Agent would report a
+stale number and the result could not land. When a new lease arrives after the local attempt had
+already started, the local row moves to the new attempt but remembers the old one in
+`previous_attempt`; the loop does not execute the new attempt. It reports the old attempt as
+`unknown` (reason `previous_attempt_unknown`), the Control Plane accepts it while the newer attempt
+is still `claimed`, and the task closes as `unknown` for #43 to reconcile. A lost lease still stops
+the work and drops its result; a `cancelling` response on a progress report stops the executor at a
+safe checkpoint and reports the outcome.
 
 ## Task logs are not stored yet
 
@@ -308,8 +321,11 @@ package never runs a shell.
   into `unknown`. Neither is ever reported as a success or a failure.
 - A locally started attempt is never executed twice. The local row is written before the executor
   is called; after a restart the same task is reported as `unknown` (or confirmed `cancelled` when
-  the attempt had not started). This is the Agent-side half of "restart recovery must not fabricate
-  a result".
+  the attempt had not started). When the Control Plane reissues the task with a higher attempt while
+  the local previous attempt had started, the loop reports that previous attempt as `unknown` and
+  leaves the new attempt unexecuted; it does not report the stale number against the new attempt and
+  it does not silently discard the evidence. This is the Agent-side half of "restart recovery must
+  not fabricate a result".
 - A lost lease stops the work: the loop cancels the executor's context, waits for it to return at a
   safe checkpoint (bounded by a grace period) and reports nothing. Continuing would be a real hazard
   rather than a cosmetic one — the Control Plane may already have given the task to another Agent, so
