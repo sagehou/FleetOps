@@ -275,3 +275,44 @@ func TestValidateRejectsAnIncoherentCategoryGate(t *testing.T) {
 		})
 	}
 }
+
+// resetFetcher adds the optional baseline-reset method without changing the base Fetcher.
+type resetFetcher struct {
+	*fakeFetcher
+	resetToken string
+}
+
+func (f *resetFetcher) FetchConfigWithReset(ctx context.Context, etag string) (generated.AgentConfigSnapshot, string, bool, error) {
+	snapshot, notModified, err := f.FetchConfig(ctx, etag)
+	return snapshot, f.resetToken, notModified, err
+}
+
+// TestSyncerStoresBaselineResetTokenOn304 proves the reset token travels on a conditional
+// response, where no new configuration revision is applied.
+func TestSyncerStoresBaselineResetTokenOn304(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, err := config.NewStore(ctx, &fakePersister{}, testNow)
+	if err != nil {
+		t.Fatalf("build store: %v", err)
+	}
+	fetcher := &resetFetcher{
+		fakeFetcher: &fakeFetcher{notModified: true},
+		resetToken:  "reset-9",
+	}
+	syncer, err := config.NewSyncer(store, fetcher, func() time.Time { return testNow })
+	if err != nil {
+		t.Fatalf("build syncer: %v", err)
+	}
+	result, err := syncer.Sync(ctx)
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if !result.NotModified {
+		t.Fatalf("sync result = %+v, want not modified", result)
+	}
+	if got := store.BaselineResetToken(); got != "reset-9" {
+		t.Fatalf("stored reset token = %q, want reset-9", got)
+	}
+}

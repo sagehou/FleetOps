@@ -66,6 +66,7 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			Name:       config.LoopCollection,
 			Job:        runtime.collectionJob(),
 			RunOnStart: true,
+			Cadence:    runtime.collectionCadence,
 		},
 		{
 			// The first sync runs at start so a restarted Agent picks up the newest policy
@@ -81,6 +82,7 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			Name:       config.LoopUpload,
 			Job:        runtime.uploadJob(),
 			RunOnStart: true,
+			Cadence:    runtime.uploadCadence,
 		},
 		{
 			// Inventory is a full snapshot, but the first one belongs to startup: an
@@ -181,6 +183,26 @@ func (r *Runtime) configJob() scheduler.Job {
 		}
 		return r.SyncConfig(ctx)
 	}
+}
+
+// collectionCadence reports the adaptive sampling interval.
+//
+// The scheduler asks for the cadence before every wait, so a severe anomaly switches the
+// next collection from 60s to 5s without restarting the loop. The Manager wakes the runner
+// when the tier changes; reading the value here keeps the decision in one place.
+func (r *Runtime) collectionCadence(revision config.Revision) time.Duration {
+	if r.telemetryManager != nil {
+		return r.telemetryManager.SamplingInterval()
+	}
+	return revision.CollectionInterval
+}
+
+// uploadCadence reports the adaptive upload interval.
+func (r *Runtime) uploadCadence(revision config.Revision) time.Duration {
+	if r.telemetryManager != nil {
+		return r.telemetryManager.UploadInterval()
+	}
+	return revision.UploadInterval
 }
 
 // collectionJob samples host metrics into the bounded in-memory buffer.

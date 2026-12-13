@@ -43,6 +43,9 @@ const (
 // data, important events and task results first. A lower number is more
 // important, so eviction always starts from the highest number.
 const (
+	// PriorityCriticalEvent is a critical event: it shares the highest class with a
+	// task result because losing either loses the only evidence of an outcome.
+	PriorityCriticalEvent = 0
 	// PriorityTaskResult is a task result: losing one loses the outcome of an
 	// accepted operation, so it is never evicted before anything else.
 	PriorityTaskResult = 0

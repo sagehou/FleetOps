@@ -176,11 +176,36 @@ func (s *Server) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", config.ETag)
+	if s.cfg.Telemetry != nil {
+		token, tokenErr := s.cfg.Telemetry.BaselineResetToken(r.Context(), actor)
+		if tokenErr != nil {
+			problem(w, r, serviceError(tokenErr))
+			return
+		}
+		if token != "" {
+			// The header is present on both 200 and 304: a conditional response is still a
+			// delivery opportunity, and the Agent compares the token it last applied.
+			w.Header().Set("X-FleetOps-Baseline-Reset", token)
+		}
+	}
 	if notModified {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	writeJSON(w, http.StatusOK, apiAgentConfig(config))
+}
+
+// handleResetBaselines records an administrator request to clear one node's learned anomaly
+// baselines. It uses the existing nodes.write permission and node scope; the Agent applies the
+// reset when the token reaches it on the configuration response.
+func (s *Server) handleResetBaselines(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
+	nodeID := r.PathValue("nodeId")
+	if _, err := s.cfg.Telemetry.RequestBaselineReset(r.Context(),
+		actx.Actor(domain.TransportREST), nodeID); err != nil {
+		problem(w, r, serviceError(err))
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // --- wire to domain conversions ------------------------------------------------
@@ -193,6 +218,7 @@ func domainMetricBatch(batch generated.MetricBatch) domain.MetricBatch {
 		Tier:           domain.UploadTier(batch.Tier),
 		ConfigRevision: 0,
 		Samples:        make([]domain.MetricSample, 0, len(batch.Samples)),
+		Aggregates:     make([]domain.MetricAggregate, 0, len(batch.Aggregates)),
 	}
 	if batch.ConfigRevision != nil {
 		out.ConfigRevision = *batch.ConfigRevision
@@ -217,6 +243,29 @@ func domainMetricBatch(batch generated.MetricBatch) domain.MetricBatch {
 			mapped.Labels[key] = value
 		}
 		out.Samples = append(out.Samples, mapped)
+	}
+	for _, aggregate := range batch.Aggregates {
+		mapped := domain.MetricAggregate{
+			SeriesKey:     aggregate.SeriesKey,
+			Kind:          domain.MetricKind(aggregate.Kind),
+			Unit:          domain.MetricUnit(aggregate.Unit),
+			WindowStart:   aggregate.WindowStart,
+			WindowEnd:     aggregate.WindowEnd,
+			SampleCount:   int(aggregate.SampleCount),
+			Min:           aggregate.Min,
+			Max:           aggregate.Max,
+			Avg:           aggregate.Avg,
+			Last:          aggregate.Last,
+			Delta:         aggregate.Delta,
+			RatePerSecond: aggregate.RatePerSecond,
+		}
+		if aggregate.StateValue != nil {
+			mapped.StateValue = *aggregate.StateValue
+		}
+		if aggregate.Transitions != nil {
+			mapped.Transitions = *aggregate.Transitions
+		}
+		out.Aggregates = append(out.Aggregates, mapped)
 	}
 	return out
 }

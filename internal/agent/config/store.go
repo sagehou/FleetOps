@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
@@ -35,67 +36,85 @@ var ErrNoRevision = errors.New("no accepted agent configuration revision")
 // the same fields, so the stored row stays comparable with a server payload and a
 // reviewer can check a cadence without converting nanoseconds.
 type StoredRevision struct {
-	Revision              int64
-	ETag                  string
-	GeneratedAt           time.Time
-	AcceptedAt            time.Time
-	HeartbeatIntervalSec  int64
-	TaskPollIntervalSec   int64
-	CollectionIntervalSec int64
-	UploadIntervalSec     int64
-	InventoryIntervalSec  int64
-	SystemdIntervalSec    int64
-	EventIntervalSec      int64
-	HealthIntervalSec     int64
-	JitterFraction        float64
-	OfflineRetentionSec   int64
-	OfflineBufferMaxBytes int64
-	MaxLogLinesPerRequest int
-	EnabledCapabilities   []generated.AgentCapabilityKind
-	EnabledCategories     []contract.MetricCategory
+	Revision                int64
+	ETag                    string
+	GeneratedAt             time.Time
+	AcceptedAt              time.Time
+	HeartbeatIntervalSec    int64
+	TaskPollIntervalSec     int64
+	CollectionIntervalSec   int64
+	UploadIntervalSec       int64
+	SamplingAnomalySec      int64
+	SamplingSevereSec       int64
+	UploadAnomalySec        int64
+	UploadSevereInitialSec  int64
+	CriticalEventsImmediate bool
+	Anomaly                 domain.AnomalyPolicy
+	InventoryIntervalSec    int64
+	SystemdIntervalSec      int64
+	EventIntervalSec        int64
+	HealthIntervalSec       int64
+	JitterFraction          float64
+	OfflineRetentionSec     int64
+	OfflineBufferMaxBytes   int64
+	MaxLogLinesPerRequest   int
+	EnabledCapabilities     []generated.AgentCapabilityKind
+	EnabledCategories       []contract.MetricCategory
 }
 
 // ToStored converts a revision to its persisted form, rounding durations up to
 // whole seconds so a sub-second cadence never round-trips to zero.
 func (r Revision) ToStored() StoredRevision {
 	return StoredRevision{
-		Revision:              r.Revision,
-		ETag:                  r.ETag,
-		GeneratedAt:           r.GeneratedAt.UTC(),
-		AcceptedAt:            r.AcceptedAt.UTC(),
-		HeartbeatIntervalSec:  wholeSeconds(r.HeartbeatInterval),
-		TaskPollIntervalSec:   wholeSeconds(r.TaskPollInterval),
-		CollectionIntervalSec: wholeSeconds(r.CollectionInterval),
-		UploadIntervalSec:     wholeSeconds(r.UploadInterval),
-		InventoryIntervalSec:  wholeSeconds(r.InventoryInterval),
-		SystemdIntervalSec:    wholeSeconds(r.SystemdInterval),
-		EventIntervalSec:      wholeSeconds(r.EventInterval),
-		HealthIntervalSec:     wholeSeconds(r.HealthInterval),
-		JitterFraction:        r.JitterFraction,
-		OfflineRetentionSec:   wholeSeconds(r.Limits.OfflineBufferRetention),
-		OfflineBufferMaxBytes: r.Limits.OfflineBufferMaxBytes,
-		MaxLogLinesPerRequest: r.Limits.MaxLogLinesPerRequest,
-		EnabledCapabilities:   append([]generated.AgentCapabilityKind(nil), r.EnabledCapabilities...),
-		EnabledCategories:     append([]contract.MetricCategory(nil), r.EnabledCategories...),
+		Revision:                r.Revision,
+		ETag:                    r.ETag,
+		GeneratedAt:             r.GeneratedAt.UTC(),
+		AcceptedAt:              r.AcceptedAt.UTC(),
+		HeartbeatIntervalSec:    wholeSeconds(r.HeartbeatInterval),
+		TaskPollIntervalSec:     wholeSeconds(r.TaskPollInterval),
+		CollectionIntervalSec:   wholeSeconds(r.CollectionInterval),
+		UploadIntervalSec:       wholeSeconds(r.UploadInterval),
+		SamplingAnomalySec:      wholeSeconds(r.SamplingAnomaly),
+		SamplingSevereSec:       wholeSeconds(r.SamplingSevere),
+		UploadAnomalySec:        wholeSeconds(r.UploadAnomaly),
+		UploadSevereInitialSec:  wholeSeconds(r.UploadSevereInitial),
+		CriticalEventsImmediate: r.CriticalEventsImmediate,
+		Anomaly:                 r.Anomaly,
+		InventoryIntervalSec:    wholeSeconds(r.InventoryInterval),
+		SystemdIntervalSec:      wholeSeconds(r.SystemdInterval),
+		EventIntervalSec:        wholeSeconds(r.EventInterval),
+		HealthIntervalSec:       wholeSeconds(r.HealthInterval),
+		JitterFraction:          r.JitterFraction,
+		OfflineRetentionSec:     wholeSeconds(r.Limits.OfflineBufferRetention),
+		OfflineBufferMaxBytes:   r.Limits.OfflineBufferMaxBytes,
+		MaxLogLinesPerRequest:   r.Limits.MaxLogLinesPerRequest,
+		EnabledCapabilities:     append([]generated.AgentCapabilityKind(nil), r.EnabledCapabilities...),
+		EnabledCategories:       append([]contract.MetricCategory(nil), r.EnabledCategories...),
 	}
 }
 
 // ToRevision converts a stored row back into a revision.
 func (s StoredRevision) ToRevision() Revision {
 	return Revision{
-		Revision:           s.Revision,
-		ETag:               s.ETag,
-		GeneratedAt:        s.GeneratedAt,
-		AcceptedAt:         s.AcceptedAt,
-		HeartbeatInterval:  seconds(s.HeartbeatIntervalSec),
-		TaskPollInterval:   seconds(s.TaskPollIntervalSec),
-		CollectionInterval: seconds(s.CollectionIntervalSec),
-		UploadInterval:     seconds(s.UploadIntervalSec),
-		InventoryInterval:  seconds(s.InventoryIntervalSec),
-		SystemdInterval:    seconds(s.SystemdIntervalSec),
-		EventInterval:      seconds(s.EventIntervalSec),
-		HealthInterval:     seconds(s.HealthIntervalSec),
-		JitterFraction:     s.JitterFraction,
+		Revision:                s.Revision,
+		ETag:                    s.ETag,
+		GeneratedAt:             s.GeneratedAt,
+		AcceptedAt:              s.AcceptedAt,
+		HeartbeatInterval:       seconds(s.HeartbeatIntervalSec),
+		TaskPollInterval:        seconds(s.TaskPollIntervalSec),
+		CollectionInterval:      seconds(s.CollectionIntervalSec),
+		UploadInterval:          seconds(s.UploadIntervalSec),
+		SamplingAnomaly:         seconds(s.SamplingAnomalySec),
+		SamplingSevere:          seconds(s.SamplingSevereSec),
+		UploadAnomaly:           seconds(s.UploadAnomalySec),
+		UploadSevereInitial:     seconds(s.UploadSevereInitialSec),
+		CriticalEventsImmediate: s.CriticalEventsImmediate,
+		Anomaly:                 s.Anomaly,
+		InventoryInterval:       seconds(s.InventoryIntervalSec),
+		SystemdInterval:         seconds(s.SystemdIntervalSec),
+		EventInterval:           seconds(s.EventIntervalSec),
+		HealthInterval:          seconds(s.HealthIntervalSec),
+		JitterFraction:          s.JitterFraction,
 		Limits: RuntimeLimits{
 			OfflineBufferRetention: seconds(s.OfflineRetentionSec),
 			OfflineBufferMaxBytes:  s.OfflineBufferMaxBytes,
@@ -135,6 +154,10 @@ type Store struct {
 	// contract makes the server's hint authoritative for scheduling, so it overrides the
 	// heartbeat interval without rewriting the accepted revision.
 	heartbeatHint time.Duration
+	// baselineResetToken is the last reset token delivered by the Control Plane. It is runtime
+	// state, not a policy revision: the Agent compares it with the token it last applied and
+	// clears its detector when it changes.
+	baselineResetToken string
 }
 
 // NewStore builds a store and loads the last accepted revision.
@@ -186,7 +209,7 @@ func loadAcceptedRevision(ctx context.Context, persister Persister) (Revision, e
 		return Revision{}, fmt.Errorf("load accepted configuration revision: %w", err)
 	}
 
-	revision := stored.ToRevision()
+	revision := stored.ToRevision().WithDefaults()
 	if validateErr := revision.Validate(); validateErr != nil {
 		return Revision{}, validateErr
 	}
@@ -235,6 +258,31 @@ func (s *Store) SetHeartbeatHint(hint time.Duration) bool {
 	}
 	s.heartbeatHint = clamped
 	return true
+}
+
+// SetBaselineResetToken records the latest reset token delivered by the Control Plane.
+//
+// It reports whether the token changed. An empty token is a valid "no reset requested" value
+// and replaces an older token only when the server explicitly sends it; this method does not
+// clear a token on an empty response, because absence is not a reset request.
+func (s *Store) SetBaselineResetToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.baselineResetToken == token {
+		return false
+	}
+	s.baselineResetToken = token
+	return true
+}
+
+// BaselineResetToken returns the latest reset token, or "" when none has arrived.
+func (s *Store) BaselineResetToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.baselineResetToken
 }
 
 // LastError reports why the most recent load or apply failed, or nil.

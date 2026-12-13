@@ -308,11 +308,20 @@ func TestCollectBatchesAndDeletesAfterAcknowledgement(t *testing.T) {
 		t.Fatalf("upload: %v", err)
 	}
 	batches := f.up.metricCalls()
-	if len(batches) != 1 {
-		t.Fatalf("accepted batches = %d, want 1", len(batches))
+	if len(batches) != 2 {
+		t.Fatalf("accepted batches = %d, want the aggregate and labelled-raw batches", len(batches))
 	}
-	if len(batches[0].Samples) != 13 {
-		t.Errorf("batch samples = %d, want 13", len(batches[0].Samples))
+	samples := 0
+	aggregates := 0
+	for _, batch := range batches {
+		samples += len(batch.Samples)
+		aggregates += len(batch.Aggregates)
+	}
+	if samples != 13 {
+		t.Errorf("batch samples = %d, want the 13 series representatives", samples)
+	}
+	if aggregates != 7 {
+		t.Errorf("batch aggregates = %d, want the 7 label-free series rollups", aggregates)
 	}
 	if samples, _ := f.manager.Pending(); samples != 0 {
 		t.Errorf("pending samples after upload = %d, want 0", samples)
@@ -332,7 +341,11 @@ func TestRetryReusesTheSameBatchID(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	f := newAgentFixture(t, nil)
+	f := newAgentFixture(t, func(config *agenttelemetry.Config) {
+		// Remove jitter so the two retries share one next-attempt instant and the outbox
+		// order is deterministic; the assertion is about identity, not scheduling.
+		config.Rand = func() float64 { return 0.5 }
+	})
 	f.up.setMetricError(agenttelemetry.ErrRetryable)
 	if err := f.manager.Collect(ctx); err != nil {
 		t.Fatalf("collect: %v", err)
@@ -344,8 +357,8 @@ func TestRetryReusesTheSameBatchID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("outbox stats: %v", err)
 	}
-	if stats.Items != 1 {
-		t.Fatalf("outbox items after failed delivery = %d, want 1", stats.Items)
+	if stats.Items != 2 {
+		t.Fatalf("outbox items after failed delivery = %d, want 2 (aggregate and raw)", stats.Items)
 	}
 
 	// Wait out the first backoff, then deliver successfully.
@@ -355,15 +368,16 @@ func TestRetryReusesTheSameBatchID(t *testing.T) {
 		t.Fatalf("second upload: %v", err)
 	}
 	batches := f.up.metricCalls()
-	if len(batches) != 1 {
-		t.Fatalf("accepted batches = %d, want 1", len(batches))
+	if len(batches) != 2 {
+		t.Fatalf("accepted batches = %d, want 2", len(batches))
 	}
 	tries := f.up.metricTries()
-	if len(tries) != 2 {
-		t.Fatalf("offered batches = %d, want the failed and the successful attempt", len(tries))
+	if len(tries) != 4 {
+		t.Fatalf("offered batches = %d, want two failed and two successful attempts", len(tries))
 	}
-	if tries[0].BatchID != tries[1].BatchID {
-		t.Errorf("retry used batch id %s, want the unchanged %s", tries[1].BatchID, tries[0].BatchID)
+	if tries[0].BatchID != tries[2].BatchID || tries[1].BatchID != tries[3].BatchID {
+		t.Errorf("a retry changed a batch id: %s/%s then %s/%s",
+			tries[0].BatchID, tries[1].BatchID, tries[2].BatchID, tries[3].BatchID)
 	}
 	stats, err = f.outbox.Stats(ctx)
 	if err != nil {
@@ -458,8 +472,8 @@ func TestOfflineBufferRetentionBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("evict past the window: %v", err)
 	}
-	if removed != 1 {
-		t.Fatalf("evicted %d items past seven days, want 1", removed)
+	if removed != 2 {
+		t.Fatalf("evicted %d items past seven days, want the aggregate and raw batches", removed)
 	}
 }
 
@@ -553,15 +567,15 @@ func TestPermanentRejectionIsRetainedWithoutAcknowledging(t *testing.T) {
 	}
 
 	tries := f.up.metricTries()
-	if len(tries) != 1 {
-		t.Fatalf("offered batches = %d, want 1", len(tries))
+	if len(tries) != 2 {
+		t.Fatalf("offered batches = %d, want the aggregate and raw batches", len(tries))
 	}
 	stats, err := f.outbox.Stats(ctx)
 	if err != nil {
 		t.Fatalf("outbox stats: %v", err)
 	}
-	if stats.Items != 1 || stats.Rejected != 1 {
-		t.Fatalf("outbox stats = %+v, want one retained rejected row", stats)
+	if stats.Items != 2 || stats.Rejected != 2 {
+		t.Fatalf("outbox stats = %+v, want two retained rejected rows", stats)
 	}
 	acknowledged, err := f.outbox.IsAcknowledged(ctx, state.KindMetricBatch, string(tries[0].BatchID))
 	if err != nil {
@@ -582,13 +596,13 @@ func TestPermanentRejectionIsRetainedWithoutAcknowledging(t *testing.T) {
 	if err := f.manager.Upload(ctx); err != nil {
 		t.Fatalf("second upload: %v", err)
 	}
-	if tries := f.up.metricTries(); len(tries) != 1 {
-		t.Fatalf("rejected report was retried: %d attempts", len(tries))
+	if tries := f.up.metricTries(); len(tries) != 2 {
+		t.Fatalf("rejected reports were retried: %d attempts", len(tries))
 	}
 	if stats, err = f.outbox.Stats(ctx); err != nil {
 		t.Fatalf("outbox stats after second upload: %v", err)
-	} else if stats.Items != 1 {
-		t.Fatalf("rejected row disappeared before retention: %+v", stats)
+	} else if stats.Items != 2 {
+		t.Fatalf("rejected rows disappeared before retention: %+v", stats)
 	}
 
 	// Retention is the only path that removes a rejected row.
@@ -596,8 +610,8 @@ func TestPermanentRejectionIsRetainedWithoutAcknowledging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("evict expired rejected row: %v", err)
 	}
-	if removed != 1 {
-		t.Fatalf("evicted %d rows, want the rejected row after retention", removed)
+	if removed != 2 {
+		t.Fatalf("evicted %d rows, want the rejected rows after retention", removed)
 	}
 }
 
@@ -626,15 +640,15 @@ func TestRetryDelayUsesTheRevisionJitter(t *testing.T) {
 	if err := f.manager.Upload(ctx); err != nil {
 		t.Fatalf("upload before the jittered deadline: %v", err)
 	}
-	if tries := f.up.metricTries(); len(tries) != 1 {
+	if tries := f.up.metricTries(); len(tries) != 2 {
 		t.Fatalf("retry ran before the jittered deadline: %d attempts", len(tries))
 	}
 	f.clock.Advance(time.Second)
 	if err := f.manager.Upload(ctx); err != nil {
 		t.Fatalf("upload after the jittered deadline: %v", err)
 	}
-	if tries := f.up.metricTries(); len(tries) != 2 {
-		t.Fatalf("attempts after the jittered deadline = %d, want 2", len(tries))
+	if tries := f.up.metricTries(); len(tries) != 4 {
+		t.Fatalf("attempts after the jittered deadline = %d, want 4", len(tries))
 	}
 	stats, err := f.outbox.Stats(ctx)
 	if err != nil {
@@ -754,11 +768,11 @@ func TestHTTPClientNetworkFailureKeepsTheBatchAndRetries(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if accepted != 1 {
-				t.Fatalf("accepted batches = %d, want exactly one server-side copy", accepted)
+			if accepted != 2 {
+				t.Fatalf("accepted batches = %d, want both aggregate and raw batches", accepted)
 			}
-			if requests != 2 {
-				t.Fatalf("requests = %d, want the failed attempt and the retry", requests)
+			if requests != 3 {
+				t.Fatalf("requests = %d, want the aborted aggregate, the raw batch and the aggregate retry", requests)
 			}
 		})
 	}

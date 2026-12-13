@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
@@ -116,6 +117,37 @@ const (
 	MinSystemdInterval = 30 * time.Second
 	// MaxSystemdInterval is the longest accepted systemd inventory cadence.
 	MaxSystemdInterval = 24 * time.Hour
+
+	// MinAnomalySamplingInterval is the shortest accepted anomaly sampling cadence.
+	MinAnomalySamplingInterval = 5 * time.Second
+	// MaxAnomalySamplingInterval is the longest accepted anomaly sampling cadence.
+	MaxAnomalySamplingInterval = 15 * time.Minute
+	// MinSevereSamplingInterval is the shortest accepted severe sampling cadence.
+	MinSevereSamplingInterval = 5 * time.Second
+	// MaxSevereSamplingInterval is the longest accepted severe sampling cadence.
+	MaxSevereSamplingInterval = 5 * time.Minute
+
+	// MinAnomalyUploadInterval is the shortest accepted anomaly upload cadence.
+	MinAnomalyUploadInterval = time.Minute
+	// MaxAnomalyUploadInterval is the longest accepted anomaly upload cadence.
+	MaxAnomalyUploadInterval = time.Hour
+	// MinSevereUploadInterval is the shortest accepted severe upload cadence.
+	MinSevereUploadInterval = time.Minute
+	// MaxSevereUploadInterval is the longest accepted severe upload cadence.
+	MaxSevereUploadInterval = 15 * time.Minute
+)
+
+// Adaptive defaults from the project baseline. They apply before the first accepted
+// revision and whenever a stored revision predates Issue #32.
+const (
+	// DefaultAnomalySamplingInterval is the ordinary-anomaly sampling cadence.
+	DefaultAnomalySamplingInterval = 15 * time.Second
+	// DefaultSevereSamplingInterval is the severe-anomaly sampling cadence.
+	DefaultSevereSamplingInterval = 5 * time.Second
+	// DefaultAnomalyUploadInterval is the ordinary-anomaly upload cadence.
+	DefaultAnomalyUploadInterval = 5 * time.Minute
+	// DefaultSevereUploadInterval is the first severe-anomaly upload cadence.
+	DefaultSevereUploadInterval = time.Minute
 )
 
 // Jitter bounds, expressed as a fraction of the base interval. Issue #10
@@ -181,14 +213,26 @@ func DefaultLimits() RuntimeLimits {
 // It is provenance, not the acceptance instant: a snapshot generated an hour ago
 // is still accepted now, and the two timestamps answer different questions.
 type Revision struct {
-	Revision            int64
-	ETag                string
-	GeneratedAt         time.Time
-	AcceptedAt          time.Time
-	HeartbeatInterval   time.Duration
-	TaskPollInterval    time.Duration
-	CollectionInterval  time.Duration
-	UploadInterval      time.Duration
+	Revision           int64
+	ETag               string
+	GeneratedAt        time.Time
+	AcceptedAt         time.Time
+	HeartbeatInterval  time.Duration
+	TaskPollInterval   time.Duration
+	CollectionInterval time.Duration
+	UploadInterval     time.Duration
+	// SamplingAnomaly and SamplingSevere are the anomaly-tier cadences. The normal tier is
+	// CollectionInterval, which keeps the pre-#32 field meaningful.
+	SamplingAnomaly time.Duration
+	SamplingSevere  time.Duration
+	// UploadAnomaly and UploadSevereInitial are the anomaly-tier upload cadences. Severe
+	// uploads back off from UploadSevereInitial to UploadAnomaly and then to UploadInterval.
+	UploadAnomaly       time.Duration
+	UploadSevereInitial time.Duration
+	// CriticalEventsImmediate is the policy switch for immediate critical-event delivery.
+	CriticalEventsImmediate bool
+	// Anomaly is the rolling median + MAD detector policy.
+	Anomaly             domain.AnomalyPolicy
 	InventoryInterval   time.Duration
 	SystemdInterval     time.Duration
 	EventInterval       time.Duration
@@ -210,19 +254,25 @@ type Revision struct {
 // fallbacks only: an accepted server revision always wins.
 func DefaultRevision(now time.Time) Revision {
 	return Revision{
-		Revision:           0,
-		ETag:               "",
-		AcceptedAt:         now.UTC(),
-		HeartbeatInterval:  DefaultHeartbeatInterval,
-		TaskPollInterval:   DefaultTaskPollInterval,
-		CollectionInterval: DefaultCollectionInterval,
-		UploadInterval:     DefaultUploadInterval,
-		InventoryInterval:  DefaultInventoryInterval,
-		SystemdInterval:    DefaultSystemdInterval,
-		EventInterval:      DefaultEventInterval,
-		HealthInterval:     DefaultHealthInterval,
-		JitterFraction:     DefaultJitter,
-		Limits:             DefaultLimits(),
+		Revision:                0,
+		ETag:                    "",
+		AcceptedAt:              now.UTC(),
+		HeartbeatInterval:       DefaultHeartbeatInterval,
+		TaskPollInterval:        DefaultTaskPollInterval,
+		CollectionInterval:      DefaultCollectionInterval,
+		UploadInterval:          DefaultUploadInterval,
+		SamplingAnomaly:         DefaultAnomalySamplingInterval,
+		SamplingSevere:          DefaultSevereSamplingInterval,
+		UploadAnomaly:           DefaultAnomalyUploadInterval,
+		UploadSevereInitial:     DefaultSevereUploadInterval,
+		CriticalEventsImmediate: true,
+		Anomaly:                 domain.DefaultAnomalyPolicy(),
+		InventoryInterval:       DefaultInventoryInterval,
+		SystemdInterval:         DefaultSystemdInterval,
+		EventInterval:           DefaultEventInterval,
+		HealthInterval:          DefaultHealthInterval,
+		JitterFraction:          DefaultJitter,
+		Limits:                  DefaultLimits(),
 	}
 }
 
@@ -251,6 +301,10 @@ func (r Revision) bounds() []intervalBound {
 		{"systemd_interval", r.SystemdInterval, MinSystemdInterval, MaxSystemdInterval},
 		{"event_interval", r.EventInterval, MinEventInterval, MaxEventInterval},
 		{"health_interval", r.HealthInterval, MinHealthInterval, MaxHealthInterval},
+		{"sampling_anomaly", r.SamplingAnomaly, MinAnomalySamplingInterval, MaxAnomalySamplingInterval},
+		{"sampling_severe", r.SamplingSevere, MinSevereSamplingInterval, MaxSevereSamplingInterval},
+		{"upload_anomaly", r.UploadAnomaly, MinAnomalyUploadInterval, MaxAnomalyUploadInterval},
+		{"upload_severe_initial", r.UploadSevereInitial, MinSevereUploadInterval, MaxSevereUploadInterval},
 	}
 }
 
@@ -291,6 +345,51 @@ func (r Revision) Validate() error {
 	}
 	if err := validateCategories(r.EnabledCategories); err != nil {
 		return err
+	}
+	if r.SamplingSevere > r.SamplingAnomaly || r.SamplingAnomaly > r.CollectionInterval {
+		return fmt.Errorf("%w: adaptive sampling must satisfy severe <= anomaly <= normal", ErrInvalidRevision)
+	}
+	if r.UploadSevereInitial > r.UploadAnomaly || r.UploadAnomaly > r.UploadInterval {
+		return fmt.Errorf("%w: adaptive upload must satisfy severe <= anomaly <= normal", ErrInvalidRevision)
+	}
+	if err := validateAnomalyPolicy(r.Anomaly); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateAnomalyPolicy checks the detector policy against the contract ranges. A disabled
+// zero policy is allowed: it is the stored form written before Issue #32 and WithDefaults
+// replaces it with the documented baseline.
+func validateAnomalyPolicy(policy domain.AnomalyPolicy) error {
+	if !policy.Enabled && policy.WindowSamples == 0 &&
+		policy.MADMultiplierWarning == 0 && policy.MADMultiplierCritical == 0 &&
+		policy.ConsecutiveConfirmationSamples == 0 && policy.RecoveryThresholdRatio == 0 {
+		return nil
+	}
+	if policy.WindowSamples < 30 || policy.WindowSamples > 100000 {
+		return fmt.Errorf("%w: anomaly window_samples %d is outside [30, 100000]",
+			ErrInvalidRevision, policy.WindowSamples)
+	}
+	if policy.MADMultiplierWarning < 0.5 || policy.MADMultiplierWarning > 20 {
+		return fmt.Errorf("%w: anomaly mad_multiplier_warning %.3f is outside [0.5, 20]",
+			ErrInvalidRevision, policy.MADMultiplierWarning)
+	}
+	if policy.MADMultiplierCritical < 0.5 || policy.MADMultiplierCritical > 50 {
+		return fmt.Errorf("%w: anomaly mad_multiplier_critical %.3f is outside [0.5, 50]",
+			ErrInvalidRevision, policy.MADMultiplierCritical)
+	}
+	if policy.MADMultiplierCritical <= policy.MADMultiplierWarning {
+		return fmt.Errorf("%w: anomaly critical multiplier must exceed the warning multiplier",
+			ErrInvalidRevision)
+	}
+	if policy.ConsecutiveConfirmationSamples < 1 || policy.ConsecutiveConfirmationSamples > 60 {
+		return fmt.Errorf("%w: anomaly consecutive_confirmation_samples %d is outside [1, 60]",
+			ErrInvalidRevision, policy.ConsecutiveConfirmationSamples)
+	}
+	if policy.RecoveryThresholdRatio < 0 || policy.RecoveryThresholdRatio > 1 {
+		return fmt.Errorf("%w: anomaly recovery_threshold_ratio %.3f is outside [0, 1]",
+			ErrInvalidRevision, policy.RecoveryThresholdRatio)
 	}
 	return nil
 }
@@ -351,6 +450,21 @@ func (r Revision) WithDefaults() Revision {
 	}
 	if r.UploadInterval == 0 {
 		r.UploadInterval = DefaultUploadInterval
+	}
+	if r.SamplingAnomaly == 0 {
+		r.SamplingAnomaly = DefaultAnomalySamplingInterval
+	}
+	if r.SamplingSevere == 0 {
+		r.SamplingSevere = DefaultSevereSamplingInterval
+	}
+	if r.UploadAnomaly == 0 {
+		r.UploadAnomaly = DefaultAnomalyUploadInterval
+	}
+	if r.UploadSevereInitial == 0 {
+		r.UploadSevereInitial = DefaultSevereUploadInterval
+	}
+	if r.Anomaly == (domain.AnomalyPolicy{}) {
+		r.Anomaly = domain.DefaultAnomalyPolicy()
 	}
 	if r.InventoryInterval == 0 {
 		r.InventoryInterval = DefaultInventoryInterval
@@ -462,6 +576,24 @@ func FromSnapshot(snapshot generated.AgentConfigSnapshot, now time.Time) (Revisi
 	policy := snapshot.CollectionPolicy
 	revision.CollectionInterval = seconds(policy.Sampling.NormalSeconds)
 	revision.UploadInterval = seconds(policy.Upload.NormalSeconds)
+	if policy.Sampling.AnomalySeconds > 0 {
+		revision.SamplingAnomaly = seconds(policy.Sampling.AnomalySeconds)
+	}
+	if policy.Sampling.SevereAnomalySeconds > 0 {
+		revision.SamplingSevere = seconds(policy.Sampling.SevereAnomalySeconds)
+	}
+	if policy.Upload.AnomalySeconds > 0 {
+		revision.UploadAnomaly = seconds(policy.Upload.AnomalySeconds)
+	}
+	if policy.Upload.SevereAnomalyInitialSeconds > 0 {
+		revision.UploadSevereInitial = seconds(policy.Upload.SevereAnomalyInitialSeconds)
+	}
+	if policy.Upload.CriticalEventsImmediate != nil {
+		revision.CriticalEventsImmediate = *policy.Upload.CriticalEventsImmediate
+	}
+	if policy.AnomalyDetection != nil {
+		revision.Anomaly = anomalyPolicy(*policy.AnomalyDetection, revision.Anomaly)
+	}
 	if len(policy.Categories) > 0 {
 		revision.EnabledCategories = make([]contract.MetricCategory, 0, len(policy.Categories))
 		for _, category := range policy.Categories {
@@ -486,6 +618,35 @@ func FromSnapshot(snapshot generated.AgentConfigSnapshot, now time.Time) (Revisi
 		return Revision{}, err
 	}
 	return revision, nil
+}
+
+// anomalyPolicy merges a wire policy over the documented defaults. The generated schema
+// marks every field optional, so an omitted field must keep the baseline value instead of
+// silently disabling detection or choosing zero thresholds.
+func anomalyPolicy(wire generated.AnomalyPolicy, base domain.AnomalyPolicy) domain.AnomalyPolicy {
+	out := base
+	if wire.Enabled != nil {
+		out.Enabled = *wire.Enabled
+	}
+	if wire.WindowSamples != nil {
+		out.WindowSamples = int(*wire.WindowSamples)
+	}
+	if wire.LearningPausedDuringAnomaly != nil {
+		out.LearningPausedDuringAnomaly = *wire.LearningPausedDuringAnomaly
+	}
+	if wire.MadMultiplierWarning != nil {
+		out.MADMultiplierWarning = *wire.MadMultiplierWarning
+	}
+	if wire.MadMultiplierCritical != nil {
+		out.MADMultiplierCritical = *wire.MadMultiplierCritical
+	}
+	if wire.ConsecutiveConfirmationSamples != nil {
+		out.ConsecutiveConfirmationSamples = int(*wire.ConsecutiveConfirmationSamples)
+	}
+	if wire.RecoveryThresholdRatio != nil {
+		out.RecoveryThresholdRatio = *wire.RecoveryThresholdRatio
+	}
+	return out
 }
 
 // seconds converts a contract second count into a duration.

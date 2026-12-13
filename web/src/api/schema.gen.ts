@@ -3115,6 +3115,7 @@ export type ApiOperationId =
   | "regenerateRecoveryCodes"
   | "reportTaskProgress"
   | "reportTaskResult"
+  | "resetNodeTelemetryBaselines"
   | "resetUserCredentials"
   | "retireNode"
   | "reviseCollectionPolicy"
@@ -3207,6 +3208,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "regenerateRecoveryCodes", method: "POST", path: "/api/v1/auth/recovery-codes", tag: "auth", deprecated: false },
   { operationId: "reportTaskProgress", method: "POST", path: "/api/v1/agent/tasks/{taskId}/progress", tag: "operations", deprecated: false },
   { operationId: "reportTaskResult", method: "POST", path: "/api/v1/agent/tasks/{taskId}/result", tag: "operations", deprecated: false },
+  { operationId: "resetNodeTelemetryBaselines", method: "POST", path: "/api/v1/nodes/{nodeId}/telemetry/baselines/reset", tag: "telemetry", deprecated: false },
   { operationId: "resetUserCredentials", method: "POST", path: "/api/v1/users/{userId}/reset-credentials", tag: "users", deprecated: false },
   { operationId: "retireNode", method: "DELETE", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "reviseCollectionPolicy", method: "PUT", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },

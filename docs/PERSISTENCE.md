@@ -108,6 +108,7 @@ internal/persistence/sqlitestore/migrations/
   discovery/     0013_discovery_availability.sql
   tasks/         0014_task_engine.sql
   tasks/         0015_plan_approval_workflow.sql
+  adaptive/      0016_metric_aggregates.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -136,7 +137,8 @@ internal/persistence/sqlitestore/migrations/
 | 0013 | #17 discovery availability | shipped |
 | 0014 | #20 task attempts, cancellation ledger, step parameter schema and queue indexes | shipped |
 | 0015 | #25 plan idempotency, one-pending-approval rule and expiry indexes | shipped |
-| 0016+ | next feature Issue | append in a new directory |
+| 0016 | #32 aggregated metric rollups and the baseline-reset token | shipped |
+| 0017+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

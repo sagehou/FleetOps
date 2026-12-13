@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -274,6 +275,48 @@ func TestMetricBatchReplayIsAcknowledgedWithoutDoubleCounting(t *testing.T) {
 	}
 	if batches != 1 || samples != 1 {
 		t.Errorf("batches/samples after replay = %d/%d, want 1/1", batches, samples)
+	}
+}
+
+// TestMetricBatchValidatesAggregates proves the kind-specific rollup shapes are enforced
+// before persistence, so a malformed aggregate cannot become unreadable evidence.
+func TestMetricBatchValidatesAggregates(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	minimum, maximum, average, last := 1.0, 3.0, 2.0, 3.0
+	batch := f.metricBatch("batch-aggregate", metricSample("sample-aggregate", instant()))
+	batch.Aggregates = []domain.MetricAggregate{{
+		SeriesKey:   "system.cpu.usage_percent",
+		Kind:        contract.MetricKindGauge,
+		Unit:        contract.MetricUnitPercent,
+		WindowStart: instant().Add(-time.Minute),
+		WindowEnd:   instant(),
+		SampleCount: 3,
+		Min:         &minimum,
+		Max:         &maximum,
+		Avg:         &average,
+		Last:        &last,
+	}}
+	if _, err := f.service.SubmitMetricBatch(ctx, f.agentActor(), batch); err != nil {
+		t.Fatalf("submit aggregate batch: %v", err)
+	}
+	var stored int
+	if err := f.store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM metric_aggregates`).Scan(&stored); err != nil {
+		t.Fatalf("count aggregates: %v", err)
+	}
+	if stored != 1 {
+		t.Fatalf("stored aggregates = %d, want 1", stored)
+	}
+
+	invalid := batch
+	invalid.BatchID = "batch-aggregate-invalid"
+	invalid.Aggregates = append([]domain.MetricAggregate(nil), batch.Aggregates...)
+	invalid.Aggregates[0].Min = nil
+	if _, err := f.service.SubmitMetricBatch(ctx, f.agentActor(), invalid); !errors.Is(err, controltelemetry.ErrInvalidReport) {
+		t.Fatalf("invalid aggregate returned %v, want ErrInvalidReport", err)
 	}
 }
 
@@ -576,5 +619,167 @@ func metricSample(id string, at time.Time) domain.MetricSample {
 		Unit:      contract.MetricUnitPercent,
 		Value:     1,
 		SampledAt: at,
+	}
+}
+
+// TestBaselineResetRequestIsScopedAndDelivered proves the administrator entry uses the
+// existing nodes.write permission and node scope, and that the token reaches the Agent.
+func TestBaselineResetRequestIsScopedAndDelivered(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	nodeScope := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: f.nodeID}
+	admin := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: f.userID},
+		Role:      domain.RoleAdmin,
+		Scopes:    []domain.ResourceScope{nodeScope},
+	}
+	token, err := f.service.RequestBaselineReset(ctx, admin, f.nodeID)
+	if err != nil {
+		t.Fatalf("request baseline reset: %v", err)
+	}
+	if token == "" {
+		t.Fatal("reset request returned an empty token")
+	}
+	delivered, err := f.service.BaselineResetToken(ctx, f.agentActor())
+	if err != nil {
+		t.Fatalf("read baseline reset token: %v", err)
+	}
+	if delivered != token {
+		t.Fatalf("delivered token = %q, want %q", delivered, token)
+	}
+
+	var stored string
+	if err := f.store.Database().Reader().QueryRowContext(ctx,
+		`SELECT token FROM telemetry_baseline_resets WHERE node_id = ?`, f.nodeID).Scan(&stored); err != nil {
+		t.Fatalf("read stored token: %v", err)
+	}
+	if stored != token {
+		t.Fatalf("stored token = %q, want %q", stored, token)
+	}
+
+	viewer := f.humanActor(nodeScope)
+	if _, err := f.service.RequestBaselineReset(ctx, viewer, f.nodeID); !errors.Is(err, controltelemetry.ErrForbidden) {
+		t.Fatalf("viewer reset returned %v, want ErrForbidden", err)
+	}
+	unscoped := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: f.userID},
+		Role:      domain.RoleAdmin,
+	}
+	if _, err := f.service.RequestBaselineReset(ctx, unscoped, f.nodeID); !errors.Is(err, controltelemetry.ErrForbidden) {
+		t.Fatalf("unscoped reset returned %v, want ErrForbidden", err)
+	}
+	if _, err := f.service.BaselineResetToken(ctx, admin); !errors.Is(err, controltelemetry.ErrForbidden) {
+		t.Fatalf("human token read returned %v, want ErrForbidden", err)
+	}
+}
+
+// TestRetentionCategoriesExpireIndependently proves raw samples, aggregates, events and task
+// results have separate retention cutoffs on the Control Plane.
+func TestRetentionCategoriesExpireIndependently(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil, func(config *controltelemetry.Config) {
+		config.Retention = controltelemetry.RetentionPolicy{
+			RawSamples:  time.Hour,
+			Aggregates:  3 * time.Hour,
+			Events:      time.Hour,
+			TaskResults: 4 * time.Hour,
+		}
+	})
+	now := instant()
+	old := now.Add(-2 * time.Hour)
+	older := now.Add(-4 * time.Hour)
+	recent := now.Add(-30 * time.Minute)
+
+	rawBatch := domain.MetricBatch{
+		BatchID: "retention-raw", NodeID: f.nodeID, AgentID: f.agentID,
+		Tier:    contract.UploadTierNormal,
+		Samples: []domain.MetricSample{metricSample("retention-raw-old", old)},
+	}
+	if _, err := f.store.Telemetry().ApplyMetricBatch(ctx, rawBatch, old); err != nil {
+		t.Fatalf("apply raw batch: %v", err)
+	}
+	minimum, maximum, average, last := 1.0, 1.0, 1.0, 1.0
+	aggregateBatch := domain.MetricBatch{
+		BatchID: "retention-agg", NodeID: f.nodeID, AgentID: f.agentID,
+		Tier:    contract.UploadTierNormal,
+		Samples: []domain.MetricSample{metricSample("retention-agg-sample", recent)},
+		Aggregates: []domain.MetricAggregate{{
+			SeriesKey: "system.cpu.usage_percent", Kind: contract.MetricKindGauge,
+			Unit: contract.MetricUnitPercent, WindowStart: older, WindowEnd: older,
+			SampleCount: 1, Min: &minimum, Max: &maximum, Avg: &average, Last: &last,
+		}},
+	}
+	if _, err := f.store.Telemetry().ApplyMetricBatch(ctx, aggregateBatch, older); err != nil {
+		t.Fatalf("apply aggregate batch: %v", err)
+	}
+	if err := f.store.Telemetry().RequestBaselineReset(ctx, f.nodeID, "retention-token", now, "test"); err != nil {
+		t.Fatalf("record reset token: %v", err)
+	}
+	if _, err := f.store.Telemetry().RecordEvent(ctx, domain.Event{
+		ID: "retention-event-old", Type: contract.EventTypeNodeRecovered, Severity: contract.SeverityInfo,
+		OccurredAt: old, Source: "test", Payload: map[string]any{},
+	}, old); err != nil {
+		t.Fatalf("record old event: %v", err)
+	}
+	if _, err := f.store.Telemetry().RecordEvent(ctx, domain.Event{
+		ID: "retention-event-new", Type: contract.EventTypeNodeRecovered, Severity: contract.SeverityInfo,
+		OccurredAt: recent, Source: "test", Payload: map[string]any{},
+	}, recent); err != nil {
+		t.Fatalf("record new event: %v", err)
+	}
+	taskIDs := []string{
+		"a1111111-1111-1111-1111-111111111111",
+		"b1111111-1111-1111-1111-111111111111",
+	}
+	for index, finished := range []time.Time{now.Add(-5 * time.Hour), now.Add(-3 * time.Hour)} {
+		if _, err := f.store.Database().Writer().ExecContext(ctx, `
+INSERT INTO tasks (id, type, risk, status, plan_fingerprint, created_by_kind, created_by_id,
+                   created_at, updated_at, finished_at, result_outcome, result_exit_summary)
+VALUES (?, 'test', 'low', 'succeeded', '', 'user', ?, ?, ?, ?, 'succeeded', '{}')`,
+			taskIDs[index], f.userID,
+			finished.UTC().Format(time.RFC3339Nano),
+			finished.UTC().Format(time.RFC3339Nano),
+			finished.UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatalf("insert task %d: %v", index, err)
+		}
+	}
+
+	result, err := f.service.SweepRetention(ctx, now)
+	if err != nil {
+		t.Fatalf("sweep retention: %v", err)
+	}
+	if result.RawSamples != 1 || result.Aggregates != 1 || result.Events != 1 || result.TaskResults != 1 {
+		t.Fatalf("retention result = %+v, want one row per category", result)
+	}
+
+	var rawSamples, aggregates, events int
+	for query, destination := range map[string]*int{
+		`SELECT COUNT(*) FROM metric_samples`:    &rawSamples,
+		`SELECT COUNT(*) FROM metric_aggregates`: &aggregates,
+		`SELECT COUNT(*) FROM events`:            &events,
+	} {
+		if err := f.store.Database().Reader().QueryRowContext(ctx, query).Scan(destination); err != nil {
+			t.Fatalf("count %s: %v", query, err)
+		}
+	}
+	if rawSamples != 1 || aggregates != 0 || events != 1 {
+		t.Fatalf("remaining raw/aggregate/event rows = %d/%d/%d, want 1/0/1",
+			rawSamples, aggregates, events)
+	}
+	var oldOutcome, newOutcome sql.NullString
+	if err := f.store.Database().Reader().QueryRowContext(ctx,
+		`SELECT result_outcome FROM tasks WHERE id = 'a1111111-1111-1111-1111-111111111111'`).Scan(&oldOutcome); err != nil {
+		t.Fatalf("read old task result: %v", err)
+	}
+	if err := f.store.Database().Reader().QueryRowContext(ctx,
+		`SELECT result_outcome FROM tasks WHERE id = 'b1111111-1111-1111-1111-111111111111'`).Scan(&newOutcome); err != nil {
+		t.Fatalf("read new task result: %v", err)
+	}
+	if oldOutcome.Valid || !newOutcome.Valid || newOutcome.String != "succeeded" {
+		t.Fatalf("task outcomes after retention = old %+v new %+v", oldOutcome, newOutcome)
 	}
 }

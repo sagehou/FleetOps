@@ -73,6 +73,10 @@ type Spec struct {
 	// RunOnStart runs the job once before the first interval elapses. It is set for
 	// loops whose first report should not wait a full cycle, such as a heartbeat.
 	RunOnStart bool
+	// Cadence overrides the revision-derived cadence for this loop. It exists for adaptive
+	// loops whose interval is runtime state (the sampling tier) rather than configuration.
+	// A nil function keeps the default Revision.Interval(Name) behaviour.
+	Cadence func(config.Revision) time.Duration
 }
 
 // Configuration supplies the accepted revision.
@@ -296,7 +300,7 @@ func (r *Runner) runLoop(ctx context.Context, spec Spec) {
 
 	for {
 		if !first {
-			interval := r.interval(spec.Name)
+			interval := r.interval(spec)
 			if interval <= 0 {
 				// An unscheduled loop parks instead of spinning, and still wakes on a
 				// configuration change so a later revision can enable it.
@@ -358,9 +362,14 @@ func (r *Runner) runOnce(ctx context.Context, spec Spec) error {
 	return spec.Job(runCtx)
 }
 
-// interval reads the cadence for one loop from the active revision.
-func (r *Runner) interval(loop string) time.Duration {
-	return r.options.Config.Active().Interval(loop)
+// interval reads the cadence for one loop from the active revision, unless the spec
+// declares an adaptive cadence function.
+func (r *Runner) interval(spec Spec) time.Duration {
+	revision := r.options.Config.Active()
+	if spec.Cadence != nil {
+		return spec.Cadence(revision)
+	}
+	return revision.Interval(spec.Name)
 }
 
 // nextFloat draws the next jitter sample.

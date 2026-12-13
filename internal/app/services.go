@@ -341,6 +341,13 @@ type TelemetryService interface {
 	// This is not the Resource Graph (#40/#41). It answers "what does the current snapshot say
 	// this node has" and exposes no relationships; graph queries stay with their owner.
 	ListResources(ctx context.Context, actor Actor, filter ResourceFilter, page PageRequest) (ListResult[domain.Resource], error)
+	// RequestBaselineReset records an administrator request to clear one node's learned
+	// anomaly baselines and returns the opaque token the Agent will observe. Authorization is
+	// the existing nodes.write permission plus the node's scope.
+	RequestBaselineReset(ctx context.Context, actor Actor, nodeID domain.NodeID) (string, error)
+	// BaselineResetToken returns the latest reset token for the calling Agent. The Agent
+	// configuration adapter places it on the response, including a conditional 304.
+	BaselineResetToken(ctx context.Context, actor Actor) (string, error)
 }
 
 // ResourceFilter is the declared resource list filter.
