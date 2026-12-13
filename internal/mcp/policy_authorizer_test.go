@@ -133,20 +133,20 @@ func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
 		{
 			name:   "viewer reads tasks inside the granted scope",
 			actor:  viewer,
-			target: mcp.Target{Action: mcp.ActionReadTask, TaskID: ptrTo(domain.TaskID("task-1"))},
+			target: mcp.Target{Action: mcp.ActionReadTask, TaskID: ptrTo("task-1")},
 			allow:  true,
 		},
 		{
 			name:   "viewer cannot cancel tasks",
 			actor:  viewer,
-			target: mcp.Target{Action: mcp.ActionOperateTask, TaskID: ptrTo(domain.TaskID("task-1"))},
+			target: mcp.Target{Action: mcp.ActionOperateTask, TaskID: ptrTo("task-1")},
 			allow:  false,
 			reason: "permission_not_granted",
 		},
 		{
 			name:   "operator cancels tasks",
 			actor:  operator,
-			target: mcp.Target{Action: mcp.ActionOperateTask, TaskID: ptrTo(domain.TaskID("task-1"))},
+			target: mcp.Target{Action: mcp.ActionOperateTask, TaskID: ptrTo("task-1")},
 			allow:  true,
 		},
 		{
@@ -159,7 +159,7 @@ func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
 		{
 			name:   "agent without task permission is refused",
 			actor:  agentOfViewer,
-			target: mcp.Target{Action: mcp.ActionReadTask, TaskID: ptrTo(domain.TaskID("task-1"))},
+			target: mcp.Target{Action: mcp.ActionReadTask, TaskID: ptrTo("task-1")},
 			allow:  false,
 			reason: "permission_not_granted",
 		},

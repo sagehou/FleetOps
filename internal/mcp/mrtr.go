@@ -129,7 +129,7 @@ func (s *Server) resolveToolInput(_ context.Context, actor app.Actor, descriptor
 
 // continueMRTR validates one answer and merges it into the original arguments.
 func (s *Server) continueMRTR(actor app.Actor, descriptor toolDescriptor, arguments map[string]any, call toolCallParams) (map[string]any, *toolResult, *protocolFailure) {
-	if _, err := s.verifyMRTRState(actor, descriptor.Name, arguments, call.RequestState); err != nil {
+	if err := s.verifyMRTRState(actor, descriptor.Name, arguments, call.RequestState); err != nil {
 		return nil, nil, invalidParams("requestState is invalid or expired; retry the original call")
 	}
 	raw, ok := call.InputResponses[mrtrArgumentNodeID]
@@ -194,43 +194,43 @@ func (s *Server) issueMRTRState(actor app.Actor, tool string, arguments map[stri
 }
 
 // verifyMRTRState checks the signature, age and binding of one requestState.
-func (s *Server) verifyMRTRState(actor app.Actor, tool string, arguments map[string]any, raw string) (*mrtrState, error) {
+func (s *Server) verifyMRTRState(actor app.Actor, tool string, arguments map[string]any, raw string) error {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 2 {
-		return nil, errors.New("malformed state")
+		return errors.New("malformed state")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return nil, errors.New("malformed state payload")
+		return errors.New("malformed state payload")
 	}
 	mac, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil, errors.New("malformed state signature")
+		return errors.New("malformed state signature")
 	}
 	expected := s.signState(parts[0])
 	if subtle.ConstantTimeCompare(mac, expected) != 1 {
-		return nil, errors.New("state signature mismatch")
+		return errors.New("state signature mismatch")
 	}
 	var state mrtrState
 	if err := json.Unmarshal(payload, &state); err != nil {
-		return nil, errors.New("state payload is not valid")
+		return errors.New("state payload is not valid")
 	}
 	if state.Tool != tool {
-		return nil, errors.New("state belongs to another tool")
+		return errors.New("state belongs to another tool")
 	}
 	if state.PrincipalKind != string(actor.Principal.Kind) || state.PrincipalID != actor.Principal.ID {
-		return nil, errors.New("state belongs to another caller")
+		return errors.New("state belongs to another caller")
 	}
 	issued := time.Unix(state.IssuedAt, 0).UTC()
 	now := s.now().UTC()
 	if issued.After(now.Add(time.Minute)) || now.Sub(issued) > mrtrStateTTL {
-		return nil, errors.New("state has expired")
+		return errors.New("state has expired")
 	}
 	argumentsHash, err := hashArguments(arguments)
 	if err != nil || argumentsHash != state.ArgumentsSHA256 {
-		return nil, errors.New("state does not match the original arguments")
+		return errors.New("state does not match the original arguments")
 	}
-	return &state, nil
+	return nil
 }
 
 // signState computes the HMAC-SHA256 signature over the encoded payload.

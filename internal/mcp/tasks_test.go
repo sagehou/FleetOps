@@ -23,12 +23,12 @@ func taskPermissions() map[mcp.Action][]string {
 func TestTasksExtensionRequiresClientCapability(t *testing.T) {
 	t.Parallel()
 
-	task := taskInState(t, "task-1", contract.TaskStatusApproved)
+	task := taskInState(t, contract.TaskStatusApproved)
 	tasks := newFakeTaskService(t, task)
 	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	reply := server.Handle(context.Background(), taskRequestWithoutCapability(actor, "tasks/get", "task-1"))
+	reply := server.Handle(context.Background(), taskRequestWithoutCapability(actor, "tasks/get"))
 	if reply.Status != 400 {
 		t.Fatalf("status = %d, want 400", reply.Status)
 	}
@@ -133,11 +133,11 @@ func TestTasksGetMapsEveryEngineStateOverTheWire(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(string(testCase.state), func(t *testing.T) {
-			task := taskInState(t, "task-1", testCase.state)
+			task := taskInState(t, testCase.state)
 			server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()},
 				newFakeNodeService(t), newFakeTaskService(t, task), nil)
 			actor := actorFor(contract.PrincipalKindAgent, "agent-1")
-			result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/get", "task-1", nil)))
+			result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/get", nil)))
 			if result["status"] != testCase.status {
 				t.Errorf("status = %v, want %v", result["status"], testCase.status)
 			}
@@ -153,14 +153,14 @@ func TestTasksGetMapsEveryEngineStateOverTheWire(t *testing.T) {
 func TestTasksGetRefusesCallerWithoutTaskPermission(t *testing.T) {
 	t.Parallel()
 
-	task := taskInState(t, "task-1", contract.TaskStatusApproved)
+	task := taskInState(t, contract.TaskStatusApproved)
 	tasks := newFakeTaskService(t, task)
 	server := taskServer(t,
 		&fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionListNodes: {"*"}}},
 		newFakeNodeService(t), tasks, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	reply := server.Handle(context.Background(), taskRequest(actor, "tasks/get", "task-1", nil))
+	reply := server.Handle(context.Background(), taskRequest(actor, "tasks/get", nil))
 	if reply.Status != 403 {
 		t.Fatalf("status = %d, want 403", reply.Status)
 	}
@@ -182,7 +182,7 @@ func TestTasksGetRecordsAServiceScopeDenial(t *testing.T) {
 		newFakeNodeService(t), tasks, denials)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	reply := server.Handle(context.Background(), taskRequest(actor, "tasks/get", "task-1", nil))
+	reply := server.Handle(context.Background(), taskRequest(actor, "tasks/get", nil))
 	if reply.Status != 403 {
 		t.Fatalf("status = %d, want 403", reply.Status)
 	}
@@ -196,7 +196,7 @@ func TestTasksGetRequiresNameHeaderAgreement(t *testing.T) {
 	t.Parallel()
 
 	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()},
-		newFakeNodeService(t), newFakeTaskService(t, taskInState(t, "task-1", contract.TaskStatusApproved)), nil)
+		newFakeNodeService(t), newFakeTaskService(t, taskInState(t, contract.TaskStatusApproved)), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 	params := map[string]any{
 		"taskId": "task-1",
@@ -219,11 +219,11 @@ func TestTasksGetRequiresNameHeaderAgreement(t *testing.T) {
 func TestTasksCancelReachesTheTaskService(t *testing.T) {
 	t.Parallel()
 
-	tasks := newFakeTaskService(t, taskInState(t, "task-1", contract.TaskStatusApproved))
+	tasks := newFakeTaskService(t, taskInState(t, contract.TaskStatusApproved))
 	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/cancel", "task-1", map[string]any{
+	result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/cancel", map[string]any{
 		"reasonCode": "operator_withdrawal",
 		"reasonNote": "operator withdrew the batch",
 	})))
@@ -249,11 +249,11 @@ func TestTasksCancelReachesTheTaskService(t *testing.T) {
 func TestTasksCancelIsIdempotentForTerminalTask(t *testing.T) {
 	t.Parallel()
 
-	tasks := newFakeTaskService(t, taskInState(t, "task-1", contract.TaskStatusCancelled))
+	tasks := newFakeTaskService(t, taskInState(t, contract.TaskStatusCancelled))
 	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/cancel", "task-1", nil)))
+	result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/cancel", nil)))
 	if result["resultType"] != "complete" {
 		t.Errorf("resultType = %v, want complete", result["resultType"])
 	}
@@ -266,11 +266,11 @@ func TestTasksCancelIsIdempotentForTerminalTask(t *testing.T) {
 func TestTasksUpdateOnlyAcknowledges(t *testing.T) {
 	t.Parallel()
 
-	tasks := newFakeTaskService(t, taskInState(t, "task-1", contract.TaskStatusRunning))
+	tasks := newFakeTaskService(t, taskInState(t, contract.TaskStatusRunning))
 	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/update", "task-1", map[string]any{
+	result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/update", map[string]any{
 		"inputResponses": map[string]any{"node_id": map[string]any{"action": "accept", "content": map[string]any{"node_id": "n1"}}},
 		"requestState":   "opaque-state",
 	})))
@@ -293,7 +293,7 @@ func TestTasksUpdateOnlyAcknowledges(t *testing.T) {
 func TestFallbackTaskToolsUseTheSameEngine(t *testing.T) {
 	t.Parallel()
 
-	tasks := newFakeTaskService(t, taskInState(t, "task-1", contract.TaskStatusApproved))
+	tasks := newFakeTaskService(t, taskInState(t, contract.TaskStatusApproved))
 	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
@@ -328,7 +328,7 @@ func TestTaskMethodsSpendTheRightRateClass(t *testing.T) {
 	t.Parallel()
 
 	limiter := &recordingLimiter{}
-	tasks := newFakeTaskService(t, taskInState(t, "task-1", contract.TaskStatusApproved))
+	tasks := newFakeTaskService(t, taskInState(t, contract.TaskStatusApproved))
 	server, err := mcp.NewServer(mcp.Config{
 		Services:    app.Services{Nodes: newFakeNodeService(t), Tasks: tasks},
 		Authorizer:  &fakeAuthorizer{allowed: taskPermissions()},
@@ -339,8 +339,8 @@ func TestTaskMethodsSpendTheRightRateClass(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
-	server.Handle(context.Background(), taskRequest(actor, "tasks/get", "task-1", nil))
-	server.Handle(context.Background(), taskRequest(actor, "tasks/cancel", "task-1", nil))
+	server.Handle(context.Background(), taskRequest(actor, "tasks/get", nil))
+	server.Handle(context.Background(), taskRequest(actor, "tasks/cancel", nil))
 	server.Handle(context.Background(), callTool(actor, mcp.ToolCancelTask, map[string]any{"task_id": "task-1"}))
 
 	want := []mcp.RateClass{mcp.RateClassRead, mcp.RateClassWrite, mcp.RateClassWrite}
@@ -372,7 +372,7 @@ func TestFallbackTaskToolsAreHiddenWithoutTheEngine(t *testing.T) {
 func TestTaskViewCarriesProgress(t *testing.T) {
 	t.Parallel()
 
-	task := taskInState(t, "task-1", contract.TaskStatusRunning)
+	task := taskInState(t, contract.TaskStatusRunning)
 	// The TTL is measured from creation, as SEP-2663 defines it.
 	expires := task.CreatedAt.Add(2 * time.Hour)
 	task.ExpiresAt = &expires
@@ -380,7 +380,7 @@ func TestTaskViewCarriesProgress(t *testing.T) {
 		newFakeTaskService(t, task), nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/get", "task-1", nil)))
+	result := resultOf(t, server.Handle(context.Background(), taskRequest(actor, "tasks/get", nil)))
 	if result["progressPercent"] != float64(40) {
 		t.Errorf("progressPercent = %v, want 40", result["progressPercent"])
 	}

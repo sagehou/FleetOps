@@ -229,25 +229,25 @@ func TestMRTRStateIsSignedAndBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issue state: %v", err)
 	}
-	if _, err := server.verifyMRTRState(actor, ToolGetNodeStatus, arguments, state); err != nil {
+	if err := server.verifyMRTRState(actor, ToolGetNodeStatus, arguments, state); err != nil {
 		t.Fatalf("verify state: %v", err)
 	}
-	if _, err := server.verifyMRTRState(actor, ToolGetNodeMetrics, arguments, state); err == nil {
+	if err := server.verifyMRTRState(actor, ToolGetNodeMetrics, arguments, state); err == nil {
 		t.Fatal("state was accepted for another tool")
 	}
 	other := testActorForState(contract.PrincipalKindUser, "user-2")
-	if _, err := server.verifyMRTRState(other, ToolGetNodeStatus, arguments, state); err == nil {
+	if err := server.verifyMRTRState(other, ToolGetNodeStatus, arguments, state); err == nil {
 		t.Fatal("state was accepted for another caller")
 	}
-	if _, err := server.verifyMRTRState(actor, ToolGetNodeStatus, map[string]any{"node_id": "n1"}, state); err == nil {
+	if err := server.verifyMRTRState(actor, ToolGetNodeStatus, map[string]any{"node_id": "n1"}, state); err == nil {
 		t.Fatal("state was accepted for different arguments")
 	}
 	tampered := state[:len(state)-1] + "A"
-	if _, err := server.verifyMRTRState(actor, ToolGetNodeStatus, arguments, tampered); err == nil {
+	if err := server.verifyMRTRState(actor, ToolGetNodeStatus, arguments, tampered); err == nil {
 		t.Fatal("tampered state was accepted")
 	}
 	expired := &Server{stateKey: server.stateKey, now: func() time.Time { return now.Add(mrtrStateTTL + time.Second) }}
-	if _, err := expired.verifyMRTRState(actor, ToolGetNodeStatus, arguments, state); err == nil {
+	if err := expired.verifyMRTRState(actor, ToolGetNodeStatus, arguments, state); err == nil {
 		t.Fatal("expired state was accepted")
 	}
 }

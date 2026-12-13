@@ -302,7 +302,7 @@ func (s *Server) authorizeListenTasks(ctx context.Context, actor app.Actor, para
 			}
 			return nil, listenTaskRejected()
 		}
-		taskID := domain.TaskID(id)
+		taskID := id
 		decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: ActionReadTask, TaskID: &taskID})
 		if err != nil {
 			return nil, internalFailure()
@@ -351,7 +351,7 @@ func (f NotificationFilter) EventAllowed(method string, params map[string]any) b
 		return false
 	case NotificationTasks:
 		taskID, _ := params["taskId"].(string)
-		return f.TaskSubscribed(domain.TaskID(taskID))
+		return f.TaskSubscribed(taskID)
 	default:
 		return false
 	}
@@ -360,7 +360,7 @@ func (f NotificationFilter) EventAllowed(method string, params map[string]any) b
 // TaskSubscribed reports whether the stream opted in to one task's status notifications.
 func (f NotificationFilter) TaskSubscribed(taskID domain.TaskID) bool {
 	for _, subscribed := range f.TaskIDs {
-		if domain.TaskID(subscribed) == taskID {
+		if subscribed == taskID {
 			return true
 		}
 	}

@@ -216,7 +216,7 @@ func (s *Server) taskGet(ctx context.Context, actor app.Actor, params json.RawMe
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	task, failure := s.loadTask(ctx, actor, domain.TaskID(request.TaskID), ActionReadTask)
+	task, failure := s.loadTask(ctx, actor, request.TaskID, ActionReadTask)
 	if failure != nil {
 		return nil, failure
 	}
@@ -237,7 +237,7 @@ func (s *Server) taskCancel(ctx context.Context, actor app.Actor, params json.Ra
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	taskID := domain.TaskID(request.TaskID)
+	taskID := request.TaskID
 	if failure := s.requireTaskAction(ctx, actor, taskID, ActionOperateTask); failure != nil {
 		return nil, failure
 	}
@@ -275,7 +275,7 @@ func (s *Server) taskUpdate(ctx context.Context, actor app.Actor, params json.Ra
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	if _, failure := s.loadTask(ctx, actor, domain.TaskID(request.TaskID), ActionReadTask); failure != nil {
+	if _, failure := s.loadTask(ctx, actor, request.TaskID, ActionReadTask); failure != nil {
 		return nil, failure
 	}
 	return taskAckResult{ResultType: resultTypeComplete}, nil

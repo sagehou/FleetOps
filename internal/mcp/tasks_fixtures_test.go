@@ -122,10 +122,10 @@ func (f *fakeTaskService) ReportTaskResult(context.Context, app.Actor, app.TaskR
 }
 
 // taskInState builds a task in a declared lifecycle state.
-func taskInState(t *testing.T, id string, status contract.TaskStatus) domain.Task {
+func taskInState(t *testing.T, status contract.TaskStatus) domain.Task {
 	t.Helper()
 	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
-	task, err := domain.NewTask(domain.TaskID(id), "systemd.restart", contract.RiskLevelLow,
+	task, err := domain.NewTask("task-1", "systemd.restart", contract.RiskLevelLow,
 		domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-1"}, now)
 	if err != nil {
 		t.Fatalf("new task: %v", err)
@@ -208,9 +208,9 @@ func taskServer(t *testing.T, authorizer mcp.Authorizer, nodes *fakeNodeService,
 }
 
 // taskRequest builds a Tasks-extension request with the per-request capability declaration.
-func taskRequest(actor app.Actor, method, taskID string, extra map[string]any) mcp.Call {
+func taskRequest(actor app.Actor, method string, extra map[string]any) mcp.Call {
 	params := map[string]any{
-		"taskId": taskID,
+		"taskId": "task-1",
 		"_meta": map[string]any{
 			"io.modelcontextprotocol/clientCapabilities": map[string]any{
 				"extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}},
@@ -220,18 +220,18 @@ func taskRequest(actor app.Actor, method, taskID string, extra map[string]any) m
 	for name, value := range extra {
 		params[name] = value
 	}
-	return request(actor, method, taskID, params)
+	return request(actor, method, "task-1", params)
 }
 
 // taskRequestWithoutCapability is the same request with no client capability declaration.
-func taskRequestWithoutCapability(actor app.Actor, method, taskID string) mcp.Call {
-	return request(actor, method, taskID, map[string]any{"taskId": taskID})
+func taskRequestWithoutCapability(actor app.Actor, method string) mcp.Call {
+	return request(actor, method, "task-1", map[string]any{"taskId": "task-1"})
 }
 
 // mrtrCall builds a tools/call with MRTR fields.
-func mrtrCall(actor app.Actor, tool string, arguments map[string]any, meta map[string]any, responses map[string]any, state string) mcp.Call {
+func mrtrCall(actor app.Actor, arguments map[string]any, meta map[string]any, responses map[string]any, state string) mcp.Call {
 	params := map[string]any{
-		"name":      tool,
+		"name":      mcp.ToolGetNodeStatus,
 		"arguments": arguments,
 	}
 	if meta != nil {
@@ -243,7 +243,7 @@ func mrtrCall(actor app.Actor, tool string, arguments map[string]any, meta map[s
 	if state != "" {
 		params["requestState"] = state
 	}
-	return request(actor, "tools/call", tool, params)
+	return request(actor, "tools/call", mcp.ToolGetNodeStatus, params)
 }
 
 // elicitationCapability is the per-request capability that permits MRTR.

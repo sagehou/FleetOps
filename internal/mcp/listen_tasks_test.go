@@ -25,7 +25,7 @@ func tasksCapabilityMeta() map[string]any {
 func TestSubscriptionsListenAcceptsTaskSubscription(t *testing.T) {
 	t.Parallel()
 
-	tasks := newFakeTaskService(t, taskInState(t, "task-1", contract.TaskStatusRunning))
+	tasks := newFakeTaskService(t, taskInState(t, contract.TaskStatusRunning))
 	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
@@ -54,7 +54,7 @@ func TestSubscriptionsListenAcceptsTaskSubscription(t *testing.T) {
 func TestSubscriptionsListenRequiresTheTasksCapability(t *testing.T) {
 	t.Parallel()
 
-	tasks := newFakeTaskService(t, taskInState(t, "task-1", contract.TaskStatusRunning))
+	tasks := newFakeTaskService(t, taskInState(t, contract.TaskStatusRunning))
 	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 

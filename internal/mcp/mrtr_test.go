@@ -21,7 +21,7 @@ func TestMRTRReturnsInputRequiredThenCompletes(t *testing.T) {
 	server := newServer(t, &fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionReadNode: {"*"}}}, nodes, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), nil, "")))
+	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), nil, "")))
 	if first["resultType"] != "input_required" {
 		t.Fatalf("resultType = %v, want input_required", first["resultType"])
 	}
@@ -47,7 +47,7 @@ func TestMRTRReturnsInputRequiredThenCompletes(t *testing.T) {
 	answer := map[string]any{
 		"node_id": map[string]any{"action": "accept", "content": map[string]any{"node_id": "n1"}},
 	}
-	second := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), answer, state)))
+	second := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), answer, state)))
 	structured, ok := second["structuredContent"].(map[string]any)
 	if !ok {
 		t.Fatalf("retry result has no structuredContent: %v", second)
@@ -89,10 +89,10 @@ func TestMRTRDeclineDoesNotExecute(t *testing.T) {
 	server := newServer(t, &fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionReadNode: {"*"}}}, nodes, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), nil, "")))
+	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), nil, "")))
 	state := first["requestState"].(string)
 	decline := map[string]any{"node_id": map[string]any{"action": "decline"}}
-	second := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), decline, state)))
+	second := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), decline, state)))
 	if second["isError"] != true {
 		t.Errorf("a declined input did not return an error result: %v", second)
 	}
@@ -109,7 +109,7 @@ func TestMRTRRejectsTamperedState(t *testing.T) {
 	server := newServer(t, &fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionReadNode: {"*"}}}, nodes, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), nil, "")))
+	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), nil, "")))
 	state := first["requestState"].(string)
 	replacement := byte('A')
 	if state[len(state)-1] == replacement {
@@ -117,7 +117,7 @@ func TestMRTRRejectsTamperedState(t *testing.T) {
 	}
 	tampered := state[:len(state)-1] + string(replacement)
 	answer := map[string]any{"node_id": map[string]any{"action": "accept", "content": map[string]any{"node_id": "n1"}}}
-	reply := server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), answer, tampered))
+	reply := server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), answer, tampered))
 	if reply.Status != 400 {
 		t.Fatalf("tampered state status = %d, want 400", reply.Status)
 	}
@@ -135,10 +135,10 @@ func TestMRTRRejectsAnotherActor(t *testing.T) {
 	owner := actorFor(contract.PrincipalKindAgent, "agent-1")
 	other := actorFor(contract.PrincipalKindAgent, "agent-2")
 
-	first := resultOf(t, server.Handle(context.Background(), mrtrCall(owner, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), nil, "")))
+	first := resultOf(t, server.Handle(context.Background(), mrtrCall(owner, map[string]any{}, elicitationCapability(), nil, "")))
 	state := first["requestState"].(string)
 	answer := map[string]any{"node_id": map[string]any{"action": "accept", "content": map[string]any{"node_id": "n1"}}}
-	reply := server.Handle(context.Background(), mrtrCall(other, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), answer, state))
+	reply := server.Handle(context.Background(), mrtrCall(other, map[string]any{}, elicitationCapability(), answer, state))
 	if reply.Status != 400 {
 		t.Fatalf("foreign state status = %d, want 400", reply.Status)
 	}
@@ -160,11 +160,11 @@ func TestMRTRRejectsExpiredState(t *testing.T) {
 		t.Fatalf("new server: %v", err)
 	}
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
-	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), nil, "")))
+	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), nil, "")))
 	state := first["requestState"].(string)
 	clock = clock.Add(11 * time.Minute)
 	answer := map[string]any{"node_id": map[string]any{"action": "accept", "content": map[string]any{"node_id": "n1"}}}
-	reply := server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), answer, state))
+	reply := server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), answer, state))
 	if reply.Status != 400 {
 		t.Fatalf("expired state status = %d, want 400", reply.Status)
 	}
@@ -179,10 +179,10 @@ func TestMRTRStateIsBoundToTheOriginalArguments(t *testing.T) {
 	server := newServer(t, &fakeAuthorizer{allowed: map[mcp.Action][]string{mcp.ActionReadNode: {"*"}}}, nodes, nil)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
-	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus, map[string]any{}, elicitationCapability(), nil, "")))
+	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), nil, "")))
 	state := first["requestState"].(string)
 	answer := map[string]any{"node_id": map[string]any{"action": "accept", "content": map[string]any{"node_id": "n1"}}}
-	reply := server.Handle(context.Background(), mrtrCall(actor, mcp.ToolGetNodeStatus,
+	reply := server.Handle(context.Background(), mrtrCall(actor,
 		map[string]any{"node_id": "n1"}, elicitationCapability(), answer, state))
 	if reply.Status != 400 {
 		t.Fatalf("changed-arguments status = %d, want 400", reply.Status)

@@ -718,7 +718,7 @@ func requiredTaskID(arguments map[string]any) (domain.TaskID, error) {
 	if len(value) > maxTaskIDLength {
 		return "", fmt.Errorf("task_id must be at most %d characters", maxTaskIDLength)
 	}
-	return domain.TaskID(value), nil
+	return value, nil
 }
 
 // optionalTaskString reads one bounded optional string argument.

@@ -71,7 +71,7 @@ func TestTasksCancelReachesTheTaskEngineAndAudits(t *testing.T) {
 	task := h.submit(t, testPlanID)
 	server := taskMCPServer(t, h)
 
-	reply := server.Handle(context.Background(), taskMCPCall(operator(), "tasks/cancel", string(task.ID), map[string]any{
+	reply := server.Handle(context.Background(), taskMCPCall(operator(), "tasks/cancel", task.ID, map[string]any{
 		"reasonCode": "mcp_withdrawal",
 	}))
 	if reply.Status != 200 {
@@ -135,7 +135,7 @@ func TestTasksGetReadsThePersistedProgress(t *testing.T) {
 	}
 
 	server := taskMCPServer(t, h)
-	reply := server.Handle(context.Background(), taskMCPCall(operator(), "tasks/get", string(task.ID), nil))
+	reply := server.Handle(context.Background(), taskMCPCall(operator(), "tasks/get", task.ID, nil))
 	if reply.Status != 200 {
 		t.Fatalf("tasks/get status = %d (%+v)", reply.Status, reply.Body)
 	}
@@ -171,7 +171,7 @@ func TestTasksUnknownOutcomeSurvivesPolling(t *testing.T) {
 	}
 
 	server := taskMCPServer(t, h)
-	reply := server.Handle(context.Background(), taskMCPCall(operator(), "tasks/get", string(task.ID), nil))
+	reply := server.Handle(context.Background(), taskMCPCall(operator(), "tasks/get", task.ID, nil))
 	if reply.Status != 200 {
 		t.Fatalf("tasks/get status = %d (%+v)", reply.Status, reply.Body)
 	}

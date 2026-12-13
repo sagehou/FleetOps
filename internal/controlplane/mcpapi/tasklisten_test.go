@@ -27,10 +27,10 @@ func (l listenTasks) GetTask(context.Context, app.Actor, domain.TaskID) (domain.
 	return l.task, nil
 }
 
-func sourceTask(id string, progress float64) domain.Task {
+func sourceTask(progress float64) domain.Task {
 	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 	return domain.Task{
-		ID:              domain.TaskID(id),
+		ID:              id,
 		ProgressPercent: progress,
 		CreatedAt:       now,
 		UpdatedAt:       now,
@@ -49,7 +49,7 @@ func TestTaskListenSourceDeliversThePollableView(t *testing.T) {
 
 	source := &TaskListenSource{
 		Broker: broker,
-		Tasks:  listenTasks{task: sourceTask("task-1", 42)},
+		Tasks:  listenTasks{task: sourceTask(42)},
 	}
 	events, err := source.Subscribe(ctx, app.Actor{}, mcphttp.ListenSubscription{
 		Filters: mcp.NotificationFilter{TaskIDs: []string{"task-1"}},
@@ -90,7 +90,7 @@ func TestTaskListenSourceDropsUnsubscribedAndInvisible(t *testing.T) {
 
 	source := &TaskListenSource{
 		Broker: broker,
-		Tasks:  listenTasks{task: sourceTask("task-1", 10)},
+		Tasks:  listenTasks{task: sourceTask(10)},
 	}
 	events, err := source.Subscribe(ctx, app.Actor{}, mcphttp.ListenSubscription{
 		Filters: mcp.NotificationFilter{TaskIDs: []string{"task-2"}},
@@ -135,7 +135,7 @@ func TestTaskListenSourceCoalescesTheLatestState(t *testing.T) {
 
 	source := &TaskListenSource{
 		Broker: broker,
-		Tasks:  listenTasks{task: sourceTask("task-1", 50)},
+		Tasks:  listenTasks{task: sourceTask(50)},
 	}
 	events, err := source.Subscribe(ctx, app.Actor{}, mcphttp.ListenSubscription{
 		Filters: mcp.NotificationFilter{TaskIDs: []string{"task-1"}},
@@ -166,7 +166,7 @@ func TestTaskListenSourceClosesWithTheStream(t *testing.T) {
 	broker := tasks.NewBroker(4)
 	defer broker.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	source := &TaskListenSource{Broker: broker, Tasks: listenTasks{task: sourceTask("task-1", 1)}}
+	source := &TaskListenSource{Broker: broker, Tasks: listenTasks{task: sourceTask(1)}}
 	events, err := source.Subscribe(ctx, app.Actor{}, mcphttp.ListenSubscription{
 		Filters: mcp.NotificationFilter{TaskIDs: []string{"task-1"}},
 	})
