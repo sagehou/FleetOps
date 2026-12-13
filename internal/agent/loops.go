@@ -209,13 +209,30 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 			r.logger.Debug("inventory skipped: telemetry is disabled")
 			return nil
 		}
+		started := time.Now()
 		err := r.telemetryManager.CollectInventory(ctx)
 		if errors.Is(err, telemetry.ErrInventoryUnavailable) {
 			// A host without the OS adapter is a capability gap, not a loop failure.
 			r.logger.Debug("inventory skipped: no host identity adapter")
 			return nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		r.logger.Info("inventory snapshot queued",
+			slog.Duration("elapsed", time.Since(started)))
+		// The snapshot is already durable. Attempt delivery now as well, because the upload
+		// loop's startup flush can finish before this collection does; without this pass the
+		// first snapshot would wait a full upload interval (15 minutes by default). A failure
+		// leaves the row in the outbox for the upload loop and is not a collection failure.
+		if err := r.telemetryManager.FlushOutbox(ctx); err != nil {
+			r.logger.Warn("immediate inventory delivery failed; snapshot remains queued",
+				slog.String("error", err.Error()))
+			return nil
+		}
+		r.logger.Info("inventory snapshot delivery pass completed",
+			slog.Duration("total_elapsed", time.Since(started)))
+		return nil
 	}
 }
 
