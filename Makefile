@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify resourcegraph-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify ops-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, Resource Graph, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval, controlled-operation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify resourcegraph-verify drift-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify ops-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, Resource Graph, configuration drift, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval, controlled-operation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -793,6 +793,71 @@ logs-verify: logs-test logs-test-repeat logs-coverage ## Run the bounded log gat
 		count=$$((count + 1)); \
 	done; \
 	echo "logs: $$count named acceptance tests ran and passed"
+
+
+## --- configuration drift (Issue #22) --------------------------------------
+#
+# The drift gate exercises fingerprint stability, structured add/remove/modify/permission
+# changes, sensitive-value redaction, the debounce window, restart consistency and the
+# Control Plane's projection/read-back. Everything uses package-level fixtures and temporary
+# files; no Docker daemon, systemd host or privileged runner is involved.
+
+DRIFT_DIR ?= $(DIST_DIR)/drift
+DRIFT_PACKAGES := ./internal/drift/... ./internal/agent/files/... ./internal/agent/state/... ./internal/agent/telemetry/... ./internal/agent ./cmd/fleetops-agent/...
+DRIFT_READBACK_PACKAGES := ./internal/persistence/sqlitestore ./internal/controlplane/drift ./internal/controlplane/telemetry
+DRIFT_READBACK_RUN ?= TestDriftProjection|TestDriftList|TestDriftService|TestDriftEventRoutes
+
+.PHONY: drift-test
+drift-test: ## Run fingerprint, diff, redaction, debounce and Agent persistence tests
+	mkdir -p $(DRIFT_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(DRIFT_DIR)/coverage.out \
+		$(DRIFT_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/test.log
+
+.PHONY: drift-test-repeat
+drift-test-repeat: ## Re-run the identity, debounce and restart tests with the race detector
+	mkdir -p $(DRIFT_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestFingerprint|TestDiff|TestDebounce|TestEngine|TestRecovery|TestExpected|TestFirstObservation|TestContentDiff|TestSensitive|TestRegistered|TestFileFingerprint|TestDriftStore|TestDriftProjection|TestDriftList' \
+		$(DRIFT_PACKAGES) $(DRIFT_READBACK_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/repeat.log
+
+.PHONY: drift-readback-test
+drift-readback-test: ## Run the Control Plane projection and authorized read-back tests
+	mkdir -p $(DRIFT_DIR)
+	$(GO) test -race -count=1 -v -timeout 10m \
+		-run '$(DRIFT_READBACK_RUN)' \
+		$(DRIFT_READBACK_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/readback.log
+
+.PHONY: drift-coverage
+drift-coverage: ## Report configuration-drift coverage from the last run
+	@if [ -s $(DRIFT_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(DRIFT_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make drift-test first"; exit 1; \
+	fi
+
+.PHONY: drift-verify
+drift-verify: drift-test drift-readback-test drift-coverage ## Run the Issue #22 gate
+	@count=0; for test in \
+		TestFingerprintIsOrderAndObservationTimestampIndependent \
+		TestDebounceWindowAndThresholdSuppressAFlappingChange \
+		TestRecoveryClearsAnAnnouncedDriftExactlyOnce \
+		TestEngineRestartDoesNotReannounceAnEpisode \
+		TestSensitiveValuesNeverReachADiffOrPayload \
+		TestSensitiveFileIsHashedButItsContentIsNeverKept \
+		TestRegisteredSymlinkIsRefusedAndDoesNotLookDeleted \
+		TestLargeFileIsMetadataOnly \
+		TestDriftStoreSurvivesRestart \
+		TestDriftEventIsDeliveredThroughTheEventPipeline \
+		TestDriftProjectionStoresAndReadsBackTheStructuredDiff \
+		TestDriftServiceIsDenyByDefault; do \
+		grep -qh -- "--- PASS: $$test" $(DRIFT_DIR)/*.log || \
+			{ echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "drift: $$count named acceptance tests ran and passed"
+
 
 
 ## --- collection policy (Issue #11) ---------------------------------------

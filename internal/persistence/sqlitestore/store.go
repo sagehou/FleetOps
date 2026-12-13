@@ -197,6 +197,11 @@ func (s *Store) Discovery() persistence.DiscoveryRepository {
 	return &discoveryRepo{r: &repos{store: s}}
 }
 
+// Drift returns the configuration-drift projection repository (#22).
+func (s *Store) Drift() persistence.DriftRepository {
+	return &driftRepo{r: &repos{store: s}}
+}
+
 // Logs returns the registered-file allowlist owned by Issue #19.
 func (s *Store) Logs() persistence.LogRepository {
 	return &logsRepo{r: &repos{store: s}}
@@ -300,15 +305,17 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 	applied, err := s.migrations.Apply(ctx, s.db.Writer(), migrate.Options{
 		Logger: s.logf,
 	})
+	// Applied, not Pending: under concurrency another process may have recorded a version while this
+	// one waited for the write lock, and reporting it as ours would overstate what this call did.
+	// Record the committed prefix even when the run ends in ErrBusy: those versions are durable,
+	// and a caller that retries must not lose them from its accounting.
+	for _, migration := range applied.Applied {
+		result.Applied = append(result.Applied, migration.Version)
+	}
 	if err != nil {
 		return result, fmt.Errorf("%w: %w", persistence.ErrMigrationFailed, mapError(err))
 	}
 	result.BackupPath = backupPath
-	// Applied, not Pending: under concurrency another process may have recorded a version while this
-	// one waited for the write lock, and reporting it as ours would overstate what this call did.
-	for _, migration := range applied.Applied {
-		result.Applied = append(result.Applied, migration.Version)
-	}
 	// Nothing applied by this call means nothing was applied, even though the plan had pending work
 	// when it was computed. Reporting a migration that this process did not perform would be a lie
 	// that a caller could mistake for "my upgrade ran".
@@ -504,6 +511,7 @@ func (r *repos) Agents() persistence.AgentRepository           { return &agentRe
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
 func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
 func (r *repos) Discovery() persistence.DiscoveryRepository    { return &discoveryRepo{r: r} }
+func (r *repos) Drift() persistence.DriftRepository            { return &driftRepo{r: r} }
 func (r *repos) Logs() persistence.LogRepository               { return &logsRepo{r: r} }
 func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
 func (r *repos) Notifications() persistence.NotificationRepository {

@@ -1702,6 +1702,157 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Configuration fingerprints and drift (Issue #22): canonical, order-independent
+  # fingerprints for Docker, Compose, systemd and registered files; structured
+  # add/remove/modify/permission diffs; redaction proven against real secret
+  # fixtures; the debounce window; restart consistency; and the Control Plane's
+  # projection and authorized read-back. Every fixture is a temporary file tree,
+  # a recorded adapter fake or an in-process SQLite database, so no Docker daemon,
+  # systemd host or privileged runner is involved.
+  # ---------------------------------------------------------------------------
+  drift:
+    name: drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/drift
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/drift/build-metadata.txt
+
+      - name: Fingerprint, diff, redaction, debounce and persistence tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-test
+
+      - name: Repeat the identity, debounce and restart tests with the race detector
+        # A single green pass is not evidence that a baseline is stable or that a restart
+        # cannot reannounce an episode.
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-test-repeat
+
+      - name: Control Plane projection and authorized read-back tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-readback-test
+
+      - name: Configuration drift coverage summary
+        if: always()
+        run: |
+          if [ -s dist/drift/coverage.out ]; then
+            {
+              echo '### Configuration drift coverage'
+              echo '```text'
+              go tool cover -func=dist/drift/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # A skipped test proves nothing about the behaviour it names, so a SKIP is a hard
+        # failure alongside a missing PASS.
+        run: |
+          set -euo pipefail
+          required=(
+            TestFingerprintIsOrderAndObservationTimestampIndependent
+            TestDiffClassifiesAddedRemovedAndModified
+            TestPermissionOnlyChangeIsClassified
+            TestSensitiveValuesNeverReachADiffOrPayload
+            TestCredentialTableRowsAreRedacted
+            TestContentDiffIsStructuredRedactedAndBounded
+            TestPrivateKeyLineIsRedacted
+            TestPayloadParsingRejectsAnotherVersionAndWrongShapes
+            TestFirstObservationEstablishesBaselineWithoutDrift
+            TestDebounceWindowAndThresholdSuppressAFlappingChange
+            TestRecoveryClearsAnAnnouncedDriftExactlyOnce
+            TestEngineRestartDoesNotReannounceAnEpisode
+            TestExpectedChangeIsAdoptedWithoutDebounce
+            TestAnIncompleteObservationNeverInfersRemoval
+            TestConfirmAdoptsTheCurrentChangeWithoutAnAlert
+            TestFileFingerprintReportsMetadataAndStableHash
+            TestSensitiveFileIsHashedButItsContentIsNeverKept
+            TestCredentialTableFilesAreHashedButNeverDiffed
+            TestKnownCredentialTablePathsAreSensitive
+            TestRegisteredSymlinkIsRefusedAndDoesNotLookDeleted
+            TestRegistrationRejectsTraversalAndRelativePaths
+            TestLargeFileIsMetadataOnly
+            TestBinaryFileDoesNotProduceAContentDiff
+            TestCollectorReportsAMissingFileByOmission
+            TestDriftStoreSurvivesRestart
+            TestDriftStoreIsIdempotentAndReplacesValues
+            TestDriftFingerprintsIgnoreRuntimeStateAndContainerOrder
+            TestComposeServiceFingerprintIsOrderIndependent
+            TestDriftEventIsDeliveredThroughTheEventPipeline
+            TestUnavailableDockerCollectorDoesNotReportRemovals
+            TestSystemdFingerprintIgnoresRuntimeStateAndTimestamps
+            TestAgentConfigFingerprintTreatsRevisionAsExpected
+            TestDriftProjectionStoresAndReadsBackTheStructuredDiff
+            TestDriftProjectionIsIdempotentAndAggregatesByResource
+            TestDriftProjectionClearsOnRecovery
+            TestDriftProjectionRefusesAMalformedPayload
+            TestDriftListAppliesTheNodeScopeBeforePaging
+            TestDriftServiceReadsBackUnderTheCallersScope
+            TestDriftServiceIsDenyByDefault
+            TestDriftServiceRefusesANodeOutsideTheScope
+            TestDriftServiceRefusesUndeclaredFilterValues
+            TestDriftEventRoutesToTheNotificationPipeline
+          )
+          failing=0
+          skipped=()
+          missing=()
+          for name in "${required[@]}"; do
+            if grep -qh -- "--- SKIP: ${name}" dist/drift/*.log; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -qh -- "--- PASS: ${name}" dist/drift/*.log; then
+              missing+=("${name}")
+              failing=1
+            fi
+          done
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          if [ "$failing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests passed"
+
+      - name: Upload configuration drift reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drift-reports
+          path: dist/drift/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Collection policy (Issue #11): three-tier resolution, immutable revisions,
   # idempotency, Agent configuration ETag/conditional GET and durable dynamic
   # apply. SQLite uses t.TempDir(), the transport httptest, and the Agent is a
@@ -2581,6 +2732,7 @@ jobs:
       - docker
       - systemd
       - resourcegraph
+      - drift
       - logs
       - policy
       - notifications
@@ -2613,6 +2765,7 @@ jobs:
         docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}
         resourcegraph=${{ needs.resourcegraph.result }}
+        drift=${{ needs.drift.result }}
         logs=${{ needs.logs.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}
