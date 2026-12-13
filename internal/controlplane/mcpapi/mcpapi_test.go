@@ -241,8 +241,8 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 		"Mcp-Name":             "fleetops_get_node_metrics",
 		"MCP-Protocol-Version": "2026-07-28",
 	})
-	if status != http.StatusNotFound {
-		t.Fatalf("metrics tools/call status = %d, want 404", status)
+	if status != http.StatusBadRequest {
+		t.Fatalf("metrics tools/call status = %d, want 400", status)
 	}
 	rpcError, _ := envelope["error"].(map[string]any)
 	if rpcError["code"] != float64(-32602) {
