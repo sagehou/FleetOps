@@ -1,4 +1,4 @@
--- 0015_config_drift.sql
+-- 0016_config_drift.sql
 --
 -- Issue #22 detects configuration drift on the Agent and reports it through the existing event
 -- pipeline. This migration adds the Control Plane's read-optimised projection of that event

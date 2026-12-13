@@ -107,7 +107,8 @@ internal/persistence/sqlitestore/migrations/
   discovery/     0012_discovery_lifecycle.sql
   discovery/     0013_discovery_availability.sql
   tasks/         0014_task_engine.sql
-  drift/         0015_config_drift.sql
+  tasks/         0015_plan_approval_workflow.sql
+  drift/         0016_config_drift.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -135,8 +136,9 @@ internal/persistence/sqlitestore/migrations/
 | 0012 | #17 discovery lifecycle state | shipped |
 | 0013 | #17 discovery availability | shipped |
 | 0014 | #20 task attempts, cancellation ledger, step parameter schema and queue indexes | shipped |
-| 0015 | #22 configuration-drift projection | shipped |
-| 0016+ | next feature Issue | append in a new directory |
+| 0015 | #25 plan idempotency, one-pending-approval rule and expiry indexes | shipped |
+| 0016 | #22 configuration-drift projection | shipped |
+| 0017+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -213,7 +215,7 @@ Issue adds only its repository:
 | `metric_batches`, `metric_samples`, `event_batches`, `events`, `inventory_snapshots`, `resources` | #10, #40/#41 |
 | `collection_policies`, `collection_policy_revisions` (repository in `0006`) | #11 |
 | `tasks`, `task_steps` (repository in `0014`, plus `task_attempts`, `task_cancellations`) | #20 |
-| `plans`, `approvals` | #25/#42/#43 |
+| `plans`, `approvals` (repository and migration 0015 in #25; impact content in #42) | #25/#42/#43 |
 | `audit_events` (append-only triggers live in 0001), `audit_chain_state`, `audit_checkpoints`, `audit_checkpoint_anchors`, `audit_retention_segments` (migration 0010) | #33 |
 | `exports`, `export_manifests` | #44–#49 |
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |

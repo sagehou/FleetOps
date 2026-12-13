@@ -117,6 +117,10 @@ type Repositories interface {
 	// existed since 0001; this repository is what makes it the queue's source of truth instead
 	// of an in-memory list.
 	Tasks() TaskRepository
+	// Plans is the additive surface owned by Issue #25: immutable Dry Run plans, their approval
+	// rows and the approval lifecycle. It shares the tasks aggregate because a plan exists to be
+	// approved and bound to exactly one execution task.
+	Plans() PlanRepository
 }
 
 // AuditEventFilter is a declared audit list filter.
@@ -209,13 +213,12 @@ type AuditRepository interface {
 //	notification_*                   #15 (notification delivery, migration 0005)
 //	collection_policies,
 //	collection_policy_revisions      #11
-//	plans, approvals                 #25/#42/#43
 //	exports, export_manifests        #44-#49
 //
 // Task storage is no longer in this deferred list: Issue #20 added TaskRepository and migration
 // 0014. Audit storage is no longer in it either: Issue #33 added AuditRepository and migration
-// 0009. The schema still enforces the append-only and checkpoint-immutability triggers, and plans
-// still reject any change to their content columns.
+// 0009. Plan and approval storage is also implemented: Issue #25 added PlanRepository, and the
+// schema still enforces plan content immutability and append-only audit records.
 
 // Store is the complete persistence surface of the Control Plane.
 //

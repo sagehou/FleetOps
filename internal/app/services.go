@@ -44,9 +44,12 @@ type Actor struct {
 	// Scopes are the caller's effective authorization scopes. Group scopes are expanded to
 	// their descendant groups before the actor reaches a service.
 	Scopes []domain.ResourceScope
-	// StepUpMethod records fresh MFA evidence for the current request, required for
-	// approval and other sensitive decisions.
-	StepUpMethod    domain.StepUpMethod
+	// StepUpMethod records the second factor the authenticated session presented for this
+	// request. It is required for approval and other sensitive decisions.
+	StepUpMethod domain.StepUpMethod
+	// StepUpAt is when that factor was verified. The service checks it against its own clock
+	// and the contract's freshness window, so a client cannot claim a fresh step-up.
+	StepUpAt        domain.Timestamp
 	Transport       domain.TransportKind
 	RequestID       domain.RequestID
 	AcceptedLocales []string
@@ -639,6 +642,10 @@ type PlanService interface {
 	// GrantEmergencyOverride applies the one-time Owner override to a Critical plan blocked by
 	// uncertain relationships, bound to the exact plan and fingerprint.
 	GrantEmergencyOverride(ctx context.Context, actor Actor, planID domain.PlanID, override domain.EmergencyOverride) (domain.Approval, error)
+	// RevokeApproval withdraws a granted approval before its plan is bound to an execution. The
+	// plan is invalidated and the revocation is audited; a bound plan must be cancelled through
+	// the task surface instead.
+	RevokeApproval(ctx context.Context, actor Actor, planID domain.PlanID, reason string) (domain.Approval, error)
 }
 
 // PlanInput is a Dry Run request with fixed typed operations.
