@@ -1217,16 +1217,16 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		fail("the first signed heartbeat: status=%d err=%v body=%s",
 			firstSignedStatus, err, problemText(firstSignedRaw))
 	}
-	replayStatus, replayRaw, err := sendSigned(replayRequest, replayBody)
+	signedReplayStatus, signedReplayRaw, err := sendSigned(replayRequest, replayBody)
 	if err != nil {
 		fail("the replayed signed heartbeat failed at the transport: %v", err)
 	}
-	if replayStatus != http.StatusUnauthorized {
+	if signedReplayStatus != http.StatusUnauthorized {
 		fail("the same signed nonce was accepted twice: status=%d body=%s",
-			replayStatus, problemText(replayRaw))
+			signedReplayStatus, problemText(signedReplayRaw))
 	}
 	var signedReplayProblem generated.Problem
-	if decodeAcceptance(c, replayRaw, &signedReplayProblem, "signed replay problem") &&
+	if decodeAcceptance(c, signedReplayRaw, &signedReplayProblem, "signed replay problem") &&
 		signedReplayProblem.Code != generated.ErrorCodeUnauthenticated {
 		fail("the signed replay code = %q, want unauthenticated", signedReplayProblem.Code)
 	}
