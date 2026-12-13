@@ -72,6 +72,12 @@ type Config struct {
 	// 403. Service-level denials are recorded by the service; this covers refusals produced by
 	// the adapter (for example CSRF, origin, or a service that returned a safe 403).
 	Denials app.DenialRecorder
+	// Tasks is the operator task surface (#20). Plans is the plan-submission surface the same
+	// service implements. TaskEngine adds the lease, attempt and bounded-log views. All three are
+	// optional so an adapter built for an earlier Issue keeps working.
+	Tasks      app.TaskService
+	Plans      app.PlanService
+	TaskEngine app.TaskEngineService
 }
 
 // AgentAuthenticator proves the ML-DSA-65 signature on one Agent request and returns the
@@ -207,6 +213,21 @@ func (s *Server) routes() {
 		// browser session. It still passes the common origin check, which allows a
 		// non-browser client with no Origin header.
 		s.mux.HandleFunc("POST /api/v1/agent/enroll", s.public(s.handleSubmitEnrollment))
+	}
+	if s.cfg.Tasks != nil {
+		s.mux.HandleFunc("GET /api/v1/tasks", s.authenticated(s.handleListTasks))
+		s.mux.HandleFunc("GET /api/v1/tasks/{taskId}", s.authenticated(s.handleGetTask))
+		s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/cancel", s.mutating(s.handleCancelTask))
+	}
+	if s.cfg.Plans != nil {
+		s.mux.HandleFunc("POST /api/v1/tasks", s.mutating(s.handleSubmitTask))
+	}
+	if s.cfg.Tasks != nil && s.cfg.AgentAuth != nil {
+		// The Agent task surface authenticates the request signature inside the handler, exactly
+		// like the telemetry routes, so it is not wrapped in the browser session middleware.
+		s.mux.HandleFunc("POST /api/v1/agent/tasks/claim", s.agentAudited(s.handleAgentClaimTask))
+		s.mux.HandleFunc("POST /api/v1/agent/tasks/{taskId}/progress", s.agentAudited(s.handleAgentTaskProgress))
+		s.mux.HandleFunc("POST /api/v1/agent/tasks/{taskId}/result", s.agentAudited(s.handleAgentTaskResult))
 	}
 	if s.cfg.MCP != nil {
 		// The MCP endpoint authenticates every request itself (browser session or signed

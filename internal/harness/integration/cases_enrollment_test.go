@@ -20,6 +20,14 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
+// noopTaskRevoker is the Task Engine seam for the enrollment harness. These cases hold no
+// tasks; production wires the real Task Engine in cmd/fleetops-controlplane.
+type noopTaskRevoker struct{}
+
+func (noopTaskRevoker) CancelOnPermissionRevocation(context.Context, domain.AgentIdentityID, string) (int, error) {
+	return 0, nil
+}
+
 // unwiredAuth etc. are non-nil placeholders for the auth-only routes that this case
 // never calls. The enrollment surface is public/Auth-by-token, so no browser session is
 // fabricated for it.
@@ -75,7 +83,7 @@ func TestEnrollmentBootstrap(t *testing.T) {
 		c.Fail("create node: %v", err)
 		return
 	}
-	service, err := agents.New(agents.Config{Store: store})
+	service, err := agents.New(agents.Config{Store: store, TaskRevoker: noopTaskRevoker{}})
 	if err != nil {
 		c.Fail("build service: %v", err)
 		return
