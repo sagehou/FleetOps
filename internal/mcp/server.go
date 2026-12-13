@@ -273,7 +273,7 @@ func (s *Server) discover(request envelope) (any, *protocolFailure) {
 		// contradict a frozen contract from inside one implementation PR.
 		SubscriptionLeasesSupported: true,
 		RequestMetadata:             requestMetadata(request, params),
-		Instructions:                "Read-only FleetOps surface. Every call is authorized server-side from " +
+		Instructions: "Read-only FleetOps surface. Every call is authorized server-side from " +
 			"the calling Agent's effective permissions; tool lists are filtered per caller and " +
 			"are not authorization.",
 	}, nil

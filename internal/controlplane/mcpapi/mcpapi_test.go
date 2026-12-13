@@ -218,7 +218,7 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 	defer server.Close()
 
 	status, envelope := mcpPost(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, map[string]string{
-		"Mcp-Method":          "tools/list",
+		"Mcp-Method":           "tools/list",
 		"MCP-Protocol-Version": "2026-07-28",
 	})
 	if status != http.StatusOK {
@@ -237,8 +237,8 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 	}
 
 	status, envelope = mcpPost(t, server, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fleetops_get_node_metrics","arguments":{"node_id":"node-a"}}}`, map[string]string{
-		"Mcp-Method":          "tools/call",
-		"Mcp-Name":            "fleetops_get_node_metrics",
+		"Mcp-Method":           "tools/call",
+		"Mcp-Name":             "fleetops_get_node_metrics",
 		"MCP-Protocol-Version": "2026-07-28",
 	})
 	if status != http.StatusNotFound {
@@ -250,8 +250,8 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 	}
 
 	status, envelope = mcpPost(t, server, `{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"fleetops://nodes/node-b"}}`, map[string]string{
-		"Mcp-Method":          "resources/read",
-		"Mcp-Name":            "fleetops://nodes/node-b",
+		"Mcp-Method":           "resources/read",
+		"Mcp-Name":             "fleetops://nodes/node-b",
 		"MCP-Protocol-Version": "2026-07-28",
 	})
 	if status != http.StatusBadRequest {
@@ -263,8 +263,8 @@ func TestViewerWithoutMetricsPermissionIsDenied(t *testing.T) {
 	}
 
 	status, envelope = mcpPost(t, server, `{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"fleetops://nodes/node-a"}}`, map[string]string{
-		"Mcp-Method":          "resources/read",
-		"Mcp-Name":            "fleetops://nodes/node-a",
+		"Mcp-Method":           "resources/read",
+		"Mcp-Name":             "fleetops://nodes/node-a",
 		"MCP-Protocol-Version": "2026-07-28",
 	})
 	if status != http.StatusOK {

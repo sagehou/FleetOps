@@ -2990,6 +2990,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
+        '422':
+          description: The JSON-RPC body is structurally invalid.
+          content:
+            application/problem+json:
+              schema:
+                $ref: './components/mcp.yaml#/schemas/McpTransportProblem'
         '401':
           description: The request is not authenticated.
           content:

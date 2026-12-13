@@ -174,13 +174,13 @@ type Permission string
 
 // Permissions used by this issue.
 const (
-	PermissionUsersManage   Permission = "users.manage"
-	PermissionOIDCManage    Permission = "oidc.manage"
-	PermissionSessionsAdmin Permission = "sessions.admin"
-	PermissionFleetRead         Permission = "fleet.read"
-	PermissionFleetOperate      Permission = "fleet.operate"
-	PermissionFleetMetricsRead  Permission = "fleet.metrics.read"
-	PermissionEvidenceRead      Permission = "evidence.read"
+	PermissionUsersManage      Permission = "users.manage"
+	PermissionOIDCManage       Permission = "oidc.manage"
+	PermissionSessionsAdmin    Permission = "sessions.admin"
+	PermissionFleetRead        Permission = "fleet.read"
+	PermissionFleetOperate     Permission = "fleet.operate"
+	PermissionFleetMetricsRead Permission = "fleet.metrics.read"
+	PermissionEvidenceRead     Permission = "evidence.read"
 )
 
 // permissionsByRole is the baseline role matrix.

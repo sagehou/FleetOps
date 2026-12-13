@@ -39,7 +39,7 @@ func TestSubscriptionsListenBuildsAcknowledgedStream(t *testing.T) {
 	t.Parallel()
 
 	authorizer := &fakeAuthorizer{allowed: map[mcp.Action][]string{
-		mcp.ActionListNodes: nil,                 // instance-wide
+		mcp.ActionListNodes: nil,                  // instance-wide
 		mcp.ActionReadNode:  {"node-1", "node-2"}, // two concrete nodes
 	}}
 	server := newServer(t, authorizer, newFakeNodeService(t), nil)

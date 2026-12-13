@@ -4661,6 +4661,16 @@
               }
             }
           },
+          "422": {
+            "description": "The JSON-RPC body is structurally invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTransportProblem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "A rate limit or the subscription-stream bound rejected the request.",
             "content": {
