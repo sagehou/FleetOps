@@ -25,6 +25,8 @@ Deliberately **not** delivered:
 | Long-term retention and pruning of delivered notifications | #28 |
 | Hash-chained audit storage | #33 (this Issue keeps an append-only delivery ledger instead) |
 | Emitting anomaly events | Delivered by #32 as `metric.anomaly.detected` / `metric.anomaly.recovered`; other threshold events stay with their producers |
+| Emitting threshold events | #11/#32 (they emit declared contract event types) |
+| Emitting configuration-drift events | #22 (see [CONFIGURATION-DRIFT.md](CONFIGURATION-DRIFT.md)) |
 
 No existing wire type, enum or OpenAPI document is changed. The pipeline consumes the event types
 the frozen contract already declares.

@@ -113,6 +113,7 @@ internal/persistence/sqlitestore/migrations/
   credentials/   0018_mcp_credentials.sql
   resourcegraph/ 0019_resource_graph.sql
   packages/      0020_package_update_state.sql
+  drift/         0021_config_drift.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -146,7 +147,8 @@ internal/persistence/sqlitestore/migrations/
 | 0018 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped |
 | 0019 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
 | 0020 | #24 package-update current-state projection and additive event type | shipped |
-| 0021+ | next feature Issue | append in a new directory |
+| 0021 | #22 configuration-drift projection | shipped |
+| 0022+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 

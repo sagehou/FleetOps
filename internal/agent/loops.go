@@ -106,6 +106,14 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
+			// Configuration fingerprints run at start so the first complete observation becomes
+			// the baseline immediately. No event is produced by that first observation; only a
+			// later change can be drift.
+			Name:       config.LoopDrift,
+			Job:        runtime.driftJob(),
+			RunOnStart: true,
+		},
+		{
 			Name: config.LoopEvent,
 			Job:  runtime.eventJob(),
 		},
@@ -230,6 +238,7 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 			r.logger.Debug("inventory skipped: telemetry is disabled")
 			return nil
 		}
+		started := time.Now()
 		err := r.telemetryManager.CollectInventory(ctx)
 		if errors.Is(err, telemetry.ErrInventoryUnavailable) {
 			// A host without the OS adapter is a capability gap, not a loop failure.
@@ -239,6 +248,8 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 		if err != nil {
 			return err
 		}
+		r.logger.Info("inventory snapshot queued",
+			slog.Duration("elapsed", time.Since(started)))
 		// The inventory loop and the upload loop both run at start, and the upload may
 		// drain the outbox before this snapshot is enqueued. Deliver the snapshot now
 		// instead of making a fresh enrollment wait a full upload interval; the outbox
@@ -246,7 +257,10 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 		if uploadErr := r.telemetryManager.Upload(ctx); uploadErr != nil {
 			r.logger.Warn("inventory delivery did not complete; it remains buffered",
 				slog.String("error", uploadErr.Error()))
+			return nil
 		}
+		r.logger.Info("inventory snapshot delivery pass completed",
+			slog.Duration("total_elapsed", time.Since(started)))
 		return nil
 	}
 }
@@ -315,6 +329,20 @@ func (r *Runtime) reportPackagesCapability() {
 		return
 	}
 	r.health.SetCapability(adapters.CapabilityPackages, capabilityHealthState(state.State), state.Detail)
+}
+
+// driftJob observes configuration fingerprints and publishes due drift events.
+//
+// Every collector contributes a complete or incomplete observation; a host condition is not a
+// loop failure. The engine itself bounds the work to the registered scope and content limits.
+func (r *Runtime) driftJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("configuration drift skipped: telemetry is disabled")
+			return nil
+		}
+		return r.telemetryManager.CollectDrift(ctx)
+	}
 }
 
 // reportSystemdCapability publishes the last systemd observation to the health report.

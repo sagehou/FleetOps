@@ -70,6 +70,7 @@ project baseline and the contract.
 | Full inventory | 24 hours | `config.DefaultInventoryInterval` |
 | systemd inventory | 15 minutes | `config.DefaultSystemdInterval` (see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md)) |
 | Package update detection | 6 hours | `config.DefaultPackagesInterval` (see [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md)) |
+| configuration fingerprint | 5 minutes | `config.DefaultDriftInterval` (see [CONFIGURATION-DRIFT.md](CONFIGURATION-DRIFT.md)) |
 | Event flush | 30 seconds | `config.DefaultEventInterval` |
 | Jitter | ±10% | `config.DefaultJitter` |
 | Offline buffer retention | 7 days | `config.DefaultOfflineBufferRetention` |

@@ -62,6 +62,10 @@ type Config struct {
 	// Discovery is the Issue #17 discovery-decision surface. It is optional so an adapter
 	// without it simply does not mount the discovery routes.
 	Discovery app.DiscoveryService
+	// Services is the production application bundle. The drift read route uses its
+	// Drift member; the individual fields below remain for adapters built before the
+	// bundle existed.
+	Services app.Services
 	// Logs is the Issue #19 bounded log surface. It is optional so an adapter without it
 	// keeps working; when set, the human and Agent log routes are mounted.
 	Logs        app.LogService
@@ -205,6 +209,9 @@ func (s *Server) routes() {
 	}
 	if s.cfg.Discovery != nil {
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/collectors", s.authenticated(s.handleListNodeCollectors))
+		if s.cfg.Services.Drift != nil {
+			s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/drift", s.authenticated(s.handleListDrift))
+		}
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery", s.authenticated(s.handleListDiscoveryDecisions))
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery/{project}", s.authenticated(s.handleGetDiscoveryDecision))
 		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/discovery/{project}/transitions", s.mutating(s.handleTransitionDiscovery))

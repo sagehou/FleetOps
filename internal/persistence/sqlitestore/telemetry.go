@@ -441,6 +441,8 @@ VALUES (?, ?, ?, 0, ?)`,
 			// The report's node is authoritative for an Agent event that omits its own
 			// node id. Without this default the row would be unreadable through a
 			// node-scoped query, which is how a valid report would disappear from views.
+			// The default is applied before the insert so the drift projection sees the
+			// same node the event row was written with.
 			if event.NodeID == nil {
 				nodeID := report.NodeID
 				event.NodeID = &nodeID
@@ -454,6 +456,12 @@ VALUES (?, ?, ?, 0, ?)`,
 				// stored event always has a current-state row and a replayed event cannot create a
 				// second snapshot.
 				if err := applyPackageUpdateProjection(ctx, tx, event, receivedAt); err != nil {
+					return err
+				}
+				// The drift projection is written in the same transaction as its event, so a
+				// stored event always has a current-state row and a replayed event cannot
+				// advance an episode twice.
+				if err := applyDriftProjection(ctx, tx, event, receivedAt); err != nil {
 					return err
 				}
 				inserted++

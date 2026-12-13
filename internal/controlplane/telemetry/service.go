@@ -26,6 +26,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/drift"
 	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/packages"
 	"github.com/sagehou/FleetOps/internal/persistence"
@@ -722,6 +723,21 @@ func validateEventReport(report domain.EventReport, maxEvents int, now domain.Ti
 	for index, event := range report.Events {
 		if _, err := contract.ParseEventType(string(event.Type)); err != nil {
 			return fmt.Errorf("event %d: %w", index, err)
+		}
+		if event.Type == contract.EventTypeConfigDriftDetected ||
+			event.Type == contract.EventTypeConfigDriftCleared {
+			payload, err := drift.ParsePayload(event.Payload)
+			if err != nil {
+				return fmt.Errorf("event %d: %w", index, err)
+			}
+			if event.Type == contract.EventTypeConfigDriftDetected &&
+				payload.ChangeType == drift.ChangeRecovered {
+				return fmt.Errorf("event %d: a detected drift cannot carry a recovered change", index)
+			}
+			if event.Type == contract.EventTypeConfigDriftCleared &&
+				payload.ChangeType != drift.ChangeRecovered {
+				return fmt.Errorf("event %d: a cleared drift must carry a recovered change", index)
+			}
 		}
 		if _, err := contract.ParseSeverity(string(event.Severity)); err != nil {
 			return fmt.Errorf("event %d: %w", index, err)
