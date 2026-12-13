@@ -22,6 +22,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `telemetry` | Heartbeat and inventory ingestion, metric batching, duplicate delivery, network-fault classification, the seven-day offline boundary, the 15m/30m liveness sweep and the collector, plus a repeated duplicate/fault run | a persistence, idempotency, retry, liveness or payload-limit test fails; a named acceptance test did not run |
 | `docker` | Docker and Compose discovery: recorded Engine parsing, the six availability states, the operator-only discovery lifecycle, sensitive-field exclusion, stable resource identity and idempotent reporting on the inventory path | a parsing, state, lifecycle, sensitive-field, identity or idempotency test fails, a named acceptance test did not run, or a skipped test stood in for a pass |
 | `systemd` | The read-only systemd adapter (fixed argv, parser against the real `us+utc` timestamp form, registered-scope boundary, unit limit and output bound), the four availability states, the policy category gate, `systemd_unit` inventory reporting with stable identities and non-empty trigger instants, the incomplete-snapshot rule, the independent loop cadence and the authorized resource read-back, plus a repeated scope/parser/state run | a scope, parser, state-mapping, trigger, gate, reporting, cadence or read-back test fails; a named acceptance test did not run **or was skipped**; or a test constructs the production command runner |
+| `resourcegraph` | Typed directed edges, source precedence, same-priority conflict candidates, the Unverified/Stale/Removed presence lifecycle with the grace period, per-collector completeness (unconfigured/unavailable collectors never age or tombstone), the offline non-deletion rule, stable-identity tombstones and the authorized two-endpoint graph read, plus a repeated identity/conflict/aging run | a precedence, conflict, collector-completeness, lifecycle, tombstone, scope or audit test fails; or a named acceptance test did not run |
 | `logs` | Bounded log access: Docker, journal and registered-file sources; path and symlink refusals; line, byte and time-window ceilings; redaction; the in-memory request lease and per-principal stream ceiling; WebSocket keepalive, disconnect and frames; `logs.*` audit records; repeated stream/lease/poller runs under the race detector | a source, path, bound, redaction, lease, frame or audit test fails; a named acceptance test did not run **or was skipped**; or a test requires a real Docker daemon, journald, systemd or VPS |
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
 | `notifications` | Event routing, episode deduplication/aggregation, recovery notices, bounded retry, queue expiry, localized/redacted text, the attempt ledger, migration 0005 and the Gotify adapter against the shared mock, plus a repeated duplicate/retry run | an aggregation, recovery, retry, expiry, redaction, authorization or adapter test fails; a named acceptance test did not run |
@@ -119,6 +120,14 @@ the four availability states are proved per condition. The adapter takes an inje
 every test supplies a fixture, so the job needs no live service manager, no privilege and no real
 VPS; it asserts that the runner has no systemd precisely so a future dependency on one is caught.
 See [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md).
+
+`resourcegraph` is separate because the Resource Graph acceptance criteria are runtime
+properties: an Agent report must not overwrite an administrator correction, a same-priority
+challenger must not become effective before adjudication, a collector failure must not age an edge,
+and a rebuilt container must not reuse the old identity. The tests use a temporary SQLite
+directory, recorded Docker/systemd fixtures and in-process actors, so the job needs no daemon,
+VPS or privileged runner. It also asserts every acceptance-criterion test by name and treats a
+skipped test as missing. See [RESOURCE-GRAPH.md](RESOURCE-GRAPH.md).
 
 `policy` is separate for the same reason: inheritance, compare-and-set revisions, a conditional Agent
 fetch and the "last accepted configuration survives every failure" rule are runtime behaviour. It uses

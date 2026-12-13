@@ -217,7 +217,7 @@ func (h *harness) seedResources(t *testing.T) {
 				Visibility: contract.ResourceVisibilityActive, Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: opNow}},
 		},
 	}
-	if _, err := h.store.Telemetry().ApplyInventoryReport(h.ctx, report, opNow); err != nil {
+	if _, err := h.store.Telemetry().ApplyInventoryReport(h.ctx, report, opNow, domain.RelationshipPolicy{}); err != nil {
 		t.Fatalf("apply inventory: %v", err)
 	}
 }
@@ -460,7 +460,7 @@ func TestPlanActionBatchesAreChained(t *testing.T) {
 			Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: opNow},
 		}},
 	}
-	if _, err := h.store.Telemetry().ApplyInventoryReport(h.ctx, report, opNow.Add(time.Minute)); err != nil {
+	if _, err := h.store.Telemetry().ApplyInventoryReport(h.ctx, report, opNow.Add(time.Minute), domain.RelationshipPolicy{}); err != nil {
 		t.Fatalf("seed second unit: %v", err)
 	}
 	first := resourceid.Unit(opNodeID, "nginx.service")

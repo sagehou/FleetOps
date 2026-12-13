@@ -94,7 +94,7 @@ func TestListResourcesReturnsTheCollectedSystemdUnits(t *testing.T) {
 			systemdUnitResource("unit-certbot", nodeID, "certbot.timer", instant),
 		},
 	}
-	if _, err := store.Telemetry().ApplyInventoryReport(ctx, report, instant); err != nil {
+	if _, err := store.Telemetry().ApplyInventoryReport(ctx, report, instant, domain.RelationshipPolicy{}); err != nil {
 		t.Fatalf("apply inventory: %v", err)
 	}
 
@@ -168,7 +168,7 @@ func TestListResourcesAppliesTheNodeScopeInTheQuery(t *testing.T) {
 					"nginx.service", instant),
 			},
 		}
-		if _, err := store.Telemetry().ApplyInventoryReport(ctx, report, instant); err != nil {
+		if _, err := store.Telemetry().ApplyInventoryReport(ctx, report, instant, domain.RelationshipPolicy{}); err != nil {
 			t.Fatalf("apply inventory %d: %v", index, err)
 		}
 	}
@@ -261,7 +261,7 @@ func TestListResourcesPagesWithoutRepeatingARow(t *testing.T) {
 		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
 		Resources:   resources,
 	}
-	if _, err := store.Telemetry().ApplyInventoryReport(ctx, report, instant); err != nil {
+	if _, err := store.Telemetry().ApplyInventoryReport(ctx, report, instant, domain.RelationshipPolicy{}); err != nil {
 		t.Fatalf("apply inventory: %v", err)
 	}
 

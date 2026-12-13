@@ -97,6 +97,9 @@ func (r EventReport) Validate() error {
 	return nil
 }
 
+// MaxInventoryRelationships is the contract's maximum relationships in one inventory snapshot.
+const MaxInventoryRelationships = 20000
+
 // EventReportAck acknowledges delivered events.
 type EventReportAck struct {
 	BatchID          BatchID
@@ -114,6 +117,10 @@ type InventoryReport struct {
 	Platform    PlatformInfo
 	ClockSync   ClockSyncState
 	Resources   []Resource
+	// Relationships are the typed directed edges the Agent observed in this snapshot. They are
+	// untrusted observations: ingestion reconciles them against source precedence and never
+	// lets an Agent confirm an edge or overwrite an administrator's correction.
+	Relationships []RelationshipObservation
 	// Collectors reports every attempted collector's availability, including the ones that
 	// read nothing. Without it an unreadable host and an empty host look identical.
 	Collectors []CollectorStatus
@@ -134,6 +141,10 @@ func (r InventoryReport) Validate(maxResources int) error {
 	if maxResources > 0 && len(r.Resources) > maxResources {
 		return fmt.Errorf("inventory report has %d resources, limit is %d", len(r.Resources), maxResources)
 	}
+	if len(r.Relationships) > MaxInventoryRelationships {
+		return fmt.Errorf("inventory report has %d relationships, limit is %d",
+			len(r.Relationships), MaxInventoryRelationships)
+	}
 	seen := make(map[ResourceID]struct{}, len(r.Resources))
 	for index, resource := range r.Resources {
 		if resource.ID == "" {
@@ -143,6 +154,29 @@ func (r InventoryReport) Validate(maxResources int) error {
 			return fmt.Errorf("resource %d: duplicate resource id %q", index, resource.ID)
 		}
 		seen[resource.ID] = struct{}{}
+	}
+	// A relationship may only connect resources this snapshot observed, plus the node itself.
+	// Without this an Agent could assert an edge to another node's identity, which would leak
+	// that identity into its own graph.
+	seen[r.NodeID] = struct{}{}
+	edges := make(map[RelationshipKey]struct{}, len(r.Relationships))
+	for index, relationship := range r.Relationships {
+		if err := relationship.Validate(); err != nil {
+			return fmt.Errorf("relationship %d: %w", index, err)
+		}
+		if _, found := seen[relationship.FromResourceID]; !found {
+			return fmt.Errorf("relationship %d: source endpoint was not observed in this snapshot", index)
+		}
+		if _, found := seen[relationship.ToResourceID]; !found {
+			return fmt.Errorf("relationship %d: target endpoint was not observed in this snapshot", index)
+		}
+		key := RelationshipKey{From: relationship.FromResourceID,
+			To: relationship.ToResourceID, Type: relationship.Type}
+		if _, duplicate := edges[key]; duplicate {
+			return fmt.Errorf("relationship %d: duplicate edge %s -[%s]-> %s",
+				index, relationship.FromResourceID, relationship.Type, relationship.ToResourceID)
+		}
+		edges[key] = struct{}{}
 	}
 	return nil
 }

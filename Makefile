@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify ops-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval, controlled-operation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify resourcegraph-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify ops-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, Resource Graph, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval, controlled-operation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -667,6 +667,48 @@ systemd-coverage: ## Report systemd coverage from the last run
 systemd-verify: systemd-test systemd-readback-test systemd-coverage ## Run the systemd gate
 
 
+
+## --- Resource Graph (Issue #40) ------------------------------------------
+#
+# The graph gate covers the pure precedence/conflict/lifecycle rules, the typed edges derived by
+# Docker and systemd discovery, the inventory-path reconciliation against a real SQLite store and
+# the authorized read/adjudication service. Nothing here needs a Docker daemon, a live systemd, a
+# VPS or a privileged runner: the store uses a temporary directory and the collectors use
+# fixtures.
+
+RESOURCEGRAPH_DIR ?= $(DIST_DIR)/resourcegraph
+RESOURCEGRAPH_PACKAGES := ./internal/domain/... ./internal/agent/discovery/... ./internal/agent/collector/... ./internal/agent/telemetry/... ./internal/controlplane/resourcegraph/... ./internal/controlplane/telemetry/... ./internal/persistence/sqlitestore/...
+# The store package is included for the graph repository, but the whole persistence suite has
+# its own `persistence` job. The filter keeps this gate focused on the Issue #40 evidence and
+# avoids turning an unrelated migration-concurrency test into a second required run.
+RESOURCEGRAPH_TEST_RUN ?= TestRelationship|TestGraph|TestConflict|TestContainerRebuild|TestCompleteSnapshots|TestLateSnapshot|TestTombstone|TestAdmin|TestFullGraph|TestResolveConflict|TestHigherPriority|TestSamePriority|TestDeriveReports|TestInventoryApplies|TestInventoryReports|TestRediscovered|TestRemovedRelationship|TestFunctionalTarget|TestCollector|TestOffline|TestUnavailableCollector
+
+.PHONY: resourcegraph-test
+resourcegraph-test: ## Run Resource Graph precedence, conflict, lifecycle and tombstone tests
+	mkdir -p $(RESOURCEGRAPH_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(RESOURCEGRAPH_DIR)/coverage.out \
+		-run '$(RESOURCEGRAPH_TEST_RUN)' \
+		$(RESOURCEGRAPH_PACKAGES) 2>&1 | tee $(RESOURCEGRAPH_DIR)/test.log
+
+.PHONY: resourcegraph-test-repeat
+resourcegraph-test-repeat: ## Re-run the identity, conflict, aging and tombstone tests
+	mkdir -p $(RESOURCEGRAPH_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(RESOURCEGRAPH_TEST_RUN)' \
+		$(RESOURCEGRAPH_PACKAGES) 2>&1 | tee $(RESOURCEGRAPH_DIR)/repeat.log
+
+.PHONY: resourcegraph-coverage
+resourcegraph-coverage: ## Report Resource Graph coverage from the last run
+	@if [ -s $(RESOURCEGRAPH_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(RESOURCEGRAPH_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make resourcegraph-test first"; exit 1; \
+	fi
+
+.PHONY: resourcegraph-verify
+resourcegraph-verify: resourcegraph-test resourcegraph-test-repeat resourcegraph-coverage ## Run the Resource Graph gate
 
 ## --- Bounded logs (Issue #19) ---------------------------------------------
 #

@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -49,6 +50,8 @@ const (
 	MaxInventoryResources = 5000
 	// maxAckProjects is the contract's maximum decided projects per acknowledgement.
 	maxAckProjects = 5000
+	// MaxInventoryRelationships is the contract's maximum relationships per snapshot.
+	MaxInventoryRelationships = domain.MaxInventoryRelationships
 	// maxLabelsPerSample bounds low-cardinality dimensions.
 	maxLabelsPerSample = 32
 	// maxLabelLength bounds one label key or value.
@@ -83,9 +86,13 @@ type Config struct {
 	HeartbeatHintSeconds domain.Seconds
 	// MaxSamples and MaxResources let an operator lower the contract maxima for a smaller
 	// instance. Zero means the contract maximum, not "unlimited".
-	MaxSamples   int
-	MaxEvents    int
-	MaxResources int
+	MaxSamples       int
+	MaxEvents        int
+	MaxResources     int
+	MaxRelationships int
+	// RelationshipPolicy bounds the Resource Graph presence lifecycle. Its zero value uses the
+	// documented repeated-miss threshold and grace period.
+	RelationshipPolicy domain.RelationshipPolicy
 	// ConfigRevisions is optional. When set, a heartbeat acknowledgement reports the current
 	// effective configuration revision and sets config_changed when it differs from the
 	// revision the Agent durably applied.
@@ -93,6 +100,8 @@ type Config struct {
 	// Decisions is optional. When set, an inventory acknowledgement carries the decided
 	// discovery state per Compose project, which is how a human confirmation reaches the node.
 	Decisions DecisionSource
+	// Logger receives operational lines. It never receives a relationship payload.
+	Logger *slog.Logger
 }
 
 // DecisionSource reads the decided discovery state for one node.
@@ -105,15 +114,18 @@ type DecisionSource interface {
 
 // Service implements the telemetry and heartbeat application surfaces.
 type Service struct {
-	repository      persistence.TelemetryRepository
-	policy          domain.ConnectivityPolicy
-	clock           domain.Clock
-	hint            domain.Seconds
-	maxSamples      int
-	maxEvents       int
-	maxRes          int
-	configRevisions ConfigRevisionSource
-	decisions       DecisionSource
+	repository         persistence.TelemetryRepository
+	policy             domain.ConnectivityPolicy
+	clock              domain.Clock
+	hint               domain.Seconds
+	maxSamples         int
+	maxEvents          int
+	maxRes             int
+	configRevisions    ConfigRevisionSource
+	decisions          DecisionSource
+	maxRelationships   int
+	relationshipPolicy domain.RelationshipPolicy
+	logger             *slog.Logger
 }
 
 var (
@@ -147,16 +159,27 @@ func New(config Config) (*Service, error) {
 		return nil, fmt.Errorf("heartbeat hint %d is outside [15, 3600] seconds", hint)
 	}
 	service := &Service{
-		repository:      config.Repository,
-		policy:          policy,
-		clock:           clock,
-		hint:            hint,
-		maxSamples:      config.MaxSamples,
-		maxEvents:       config.MaxEvents,
-		maxRes:          config.MaxResources,
-		configRevisions: config.ConfigRevisions,
-		decisions:       config.Decisions,
+		repository:         config.Repository,
+		policy:             policy,
+		clock:              clock,
+		hint:               hint,
+		maxSamples:         config.MaxSamples,
+		maxEvents:          config.MaxEvents,
+		maxRes:             config.MaxResources,
+		configRevisions:    config.ConfigRevisions,
+		decisions:          config.Decisions,
+		maxRelationships:   config.MaxRelationships,
+		relationshipPolicy: config.RelationshipPolicy,
+		logger:             config.Logger,
 	}
+	if service.logger == nil {
+		service.logger = slog.New(slog.DiscardHandler)
+	}
+	relationshipPolicy, policyErr := service.relationshipPolicy.Normalized()
+	if policyErr != nil {
+		return nil, fmt.Errorf("relationship policy: %w", policyErr)
+	}
+	service.relationshipPolicy = relationshipPolicy
 	if service.maxSamples <= 0 || service.maxSamples > MaxSamplesPerBatch {
 		service.maxSamples = MaxSamplesPerBatch
 	}
@@ -165,6 +188,9 @@ func New(config Config) (*Service, error) {
 	}
 	if service.maxRes <= 0 || service.maxRes > MaxInventoryResources {
 		service.maxRes = MaxInventoryResources
+	}
+	if service.maxRelationships <= 0 || service.maxRelationships > MaxInventoryRelationships {
+		service.maxRelationships = MaxInventoryRelationships
 	}
 	return service, nil
 }
@@ -315,12 +341,19 @@ func (s *Service) SubmitInventory(ctx context.Context, actor app.Actor, report d
 			ErrForbidden, report.NodeID)
 	}
 	now := s.now()
-	if err := validateInventory(report, s.maxRes, now); err != nil {
+	if err := validateInventory(report, s.maxRes, s.maxRelationships, now); err != nil {
 		return domain.InventoryAck{}, fmt.Errorf("%w: %w", ErrInvalidReport, err)
 	}
-	result, err := s.repository.ApplyInventoryReport(ctx, report, now)
+	result, err := s.repository.ApplyInventoryReport(ctx, report, now, s.relationshipPolicy)
 	if err != nil {
 		return domain.InventoryAck{}, fmt.Errorf("apply inventory report: %w", err)
+	}
+	if result.Conflicts > 0 {
+		// The candidate is in the administrator's queue; the log line is only an operational
+		// signal. It carries counts and identifiers, never relationship content.
+		s.logger.Warn("relationship conflicts recorded",
+			slog.String("node_id", report.NodeID),
+			slog.Int("conflicts", result.Conflicts))
 	}
 	// The decided discovery state travels back with the acknowledgement. This is the only
 	// channel that tells the node what a human decided, so a project confirmed as managed is
@@ -630,12 +663,16 @@ func validateEventReport(report domain.EventReport, maxEvents int, now domain.Ti
 }
 
 // validateInventory applies the contract bounds for an inventory snapshot.
-func validateInventory(report domain.InventoryReport, maxResources int, now domain.Timestamp) error {
+func validateInventory(report domain.InventoryReport, maxResources, maxRelationships int, now domain.Timestamp) error {
 	if err := report.Validate(maxResources); err != nil {
 		return err
 	}
 	if report.CollectedAt.After(now.Add(maxFutureSkew)) {
 		return errors.New("collected_at is in the future")
+	}
+	if maxRelationships > 0 && len(report.Relationships) > maxRelationships {
+		return fmt.Errorf("inventory report has %d relationships, limit is %d",
+			len(report.Relationships), maxRelationships)
 	}
 	platform := report.Platform
 	if len(platform.OS) > 64 || len(platform.OSVersion) > 128 ||
@@ -660,11 +697,33 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 		if _, err := contract.ParseResourceVisibility(string(resource.Visibility)); err != nil {
 			return fmt.Errorf("resource %d: %w", index, err)
 		}
+		// Provenance is a trust boundary, not metadata. An Agent may report what it observed;
+		// it may not claim an administrator or operation-executor origin, which would let it
+		// overwrite a human correction through the resource priority rule.
+		if resource.Provenance.Source != "" &&
+			resource.Provenance.Source != domain.RelationshipSourceAgentDiscovery {
+			return fmt.Errorf("resource %d: an Agent may only report agent_discovery provenance", index)
+		}
 		if len(resource.DisplayName) > 256 {
 			return fmt.Errorf("resource %d: display name exceeds 256 characters", index)
 		}
 		if resource.NodeID != nil && *resource.NodeID != report.NodeID {
 			return fmt.Errorf("resource %d: belongs to a different node", index)
+		}
+	}
+	for index, relationship := range report.Relationships {
+		// An Agent may observe an edge; it may never assert a human confirmation or an operation
+		// executor's declaration. The source is part of the trust boundary, not metadata.
+		if relationship.Source != domain.RelationshipSourceAgentDiscovery {
+			return fmt.Errorf("relationship %d: an Agent may only report agent_discovery relationships",
+				index)
+		}
+		if relationship.Visibility != "" &&
+			relationship.Visibility != domain.RelationshipVisibilityUnverified {
+			return fmt.Errorf("relationship %d: an Agent observation must be unverified", index)
+		}
+		if relationship.ConfirmedAt != nil || relationship.ConfirmedBy != "" {
+			return fmt.Errorf("relationship %d: an Agent cannot confirm a relationship", index)
 		}
 	}
 	// A collector report is the only way the Control Plane learns that an empty container list

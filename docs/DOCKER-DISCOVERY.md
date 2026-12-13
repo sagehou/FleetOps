@@ -103,6 +103,13 @@ the container list is unknown, and the inventory snapshot is sent with `incomple
 Control Plane never reads an unreadable host as an empty one. A failed discovery never fails the
 process: the node resource is still real and is still reported.
 
+Issue #40 keys missing detection on this same state: only a Docker collector reported
+`available` may tombstone a container/Compose resource or age its edges. An unavailable Docker
+collector keeps the previous graph values. A program with no Docker adapter at all reports no
+collector entry, which likewise claims nothing and never deletes Docker resources. If the
+capability probe succeeded but the container read failed, the collector is reported as
+`query_failed` rather than `available`, so a partial read cannot age the graph.
+
 ### Where the state is reported
 
 The state is carried in the snapshot's `collectors` array, one entry per attempted collector,
@@ -186,6 +193,21 @@ The node participates because container IDs and Compose project names are only u
 Deriving the identity makes a rename a metadata change: the display name moves, the identity does
 not, so history stays attached. A container rebuild produces a new container identity while the
 project identity survives.
+
+## Relationships
+
+The same snapshot now carries typed directed edges (Issue #40) alongside the resources:
+
+- `node contains container`, `node contains compose_project`, `node contains compose_service`
+- `compose_project contains compose_service`
+- `compose_service contains container`
+- `container runs_on node`, `compose_service runs_on node`
+
+They are reported with `source = agent_discovery` and `visibility = unverified`; an Agent
+observation cannot confirm an edge. `depends_on`, `mounts`, `exposes` and `managed_by` are not
+derived here because the required evidence belongs to Compose configuration (#55), volume
+management (#55) or operation declarations (#21/#26). See
+[RESOURCE-GRAPH.md](RESOURCE-GRAPH.md) for precedence, conflicts and the presence lifecycle.
 
 ## Validation
 

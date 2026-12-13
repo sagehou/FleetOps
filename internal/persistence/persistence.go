@@ -119,6 +119,11 @@ type Repositories interface {
 	// existed since 0001; this repository is what makes it the queue's source of truth instead
 	// of an in-memory list.
 	Tasks() TaskRepository
+	// ResourceGraph is the additive surface owned by Issue #40: typed directed edges with
+	// provenance, same-priority conflict candidates and resource tombstones. Inventory
+	// ingestion writes edges through this repository in the snapshot transaction; graph reads
+	// and administrator adjudication use it directly.
+	ResourceGraph() ResourceGraphRepository
 	// Plans is the additive surface owned by Issue #25: immutable Dry Run plans, their approval
 	// rows and the approval lifecycle. It shares the tasks aggregate because a plan exists to be
 	// approved and bound to exactly one execution task.

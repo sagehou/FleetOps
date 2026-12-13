@@ -110,6 +110,7 @@ internal/persistence/sqlitestore/migrations/
   tasks/         0015_plan_approval_workflow.sql
   logs/          0016_log_sources.sql
   credentials/   0017_mcp_credentials.sql
+  resourcegraph/ 0018_resource_graph.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -140,7 +141,8 @@ internal/persistence/sqlitestore/migrations/
 | 0015 | #25 plan idempotency, one-pending-approval rule and expiry indexes | shipped |
 | 0016 | #19 registered log file allowlist | shipped |
 | 0017 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped |
-| 0018+ | next feature Issue | append in a new directory |
+| 0018 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
+| 0019+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -216,6 +218,7 @@ Issue adds only its repository:
 | Tables | Owning Issue |
 |---|---|
 | `metric_batches`, `metric_samples`, `event_batches`, `events`, `inventory_snapshots`, `resources` | #10, #40/#41 |
+| `resource_relationships`, `resource_relationship_history`, `resource_relationship_conflicts`, `resource_tombstones` (migration 0018) | #40 |
 | `collection_policies`, `collection_policy_revisions` (repository in `0006`) | #11 |
 | `tasks`, `task_steps` (repository in `0014`, plus `task_attempts`, `task_cancellations`) | #20 |
 | `plans`, `approvals` (repository and migration 0015 in #25; impact content in #42) | #25/#42/#43 |
