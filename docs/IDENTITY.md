@@ -86,6 +86,8 @@ and its history remain for audit.
 Migration `0009_identity_key_lifecycle.sql` is additive:
 
 - `agent_identity_keys.overlap_until` bounds the superseded-key verifier window.
+- `agent_key_rotations` binds an Idempotency-Key to the accepted new fingerprint. The same key
+  with the same new key replays the result; a different new key is an `idempotency_conflict`.
 - `agent_authorization_nonces` has a composite primary key `(agent_id, nonce)`. The insert itself
   is the replay check, so two concurrent requests cannot both consume the same nonce.
 - Expired nonce rows are pruned on the next consume attempt.
