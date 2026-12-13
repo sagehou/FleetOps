@@ -499,14 +499,14 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 			},
 		}},
 	}
-	first, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant)
+	first, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant, domain.RelationshipPolicy{})
 	if err != nil {
 		t.Fatalf("apply inventory: %v", err)
 	}
 	if first.Duplicate || !first.Applied || first.Resources != 1 {
 		t.Fatalf("first inventory = %+v", first)
 	}
-	replay, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant.Add(time.Second))
+	replay, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant.Add(time.Second), domain.RelationshipPolicy{})
 	if err != nil {
 		t.Fatalf("replay inventory: %v", err)
 	}
@@ -528,7 +528,7 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 			ObservedAt: late.CollectedAt,
 		},
 	}}
-	result, err := store.Telemetry().ApplyInventoryReport(ctx, late, instant.Add(time.Minute))
+	result, err := store.Telemetry().ApplyInventoryReport(ctx, late, instant.Add(time.Minute), domain.RelationshipPolicy{})
 	if err != nil {
 		t.Fatalf("apply late inventory: %v", err)
 	}

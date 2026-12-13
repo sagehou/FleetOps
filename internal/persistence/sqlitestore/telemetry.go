@@ -428,12 +428,16 @@ VALUES (?, ?, ?, 0, ?)`,
 }
 
 // ApplyInventoryReport stores one inventory snapshot and its resources.
-func (t *telemetryRepo) ApplyInventoryReport(ctx context.Context, report domain.InventoryReport, receivedAt domain.Timestamp) (persistence.InventoryReportResult, error) {
+func (t *telemetryRepo) ApplyInventoryReport(ctx context.Context, report domain.InventoryReport,
+	receivedAt domain.Timestamp, policy domain.RelationshipPolicy) (persistence.InventoryReportResult, error) {
 	if err := report.Validate(0); err != nil {
 		return persistence.InventoryReportResult{}, fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	if receivedAt.IsZero() {
 		return persistence.InventoryReportResult{}, fmt.Errorf("%w: received_at is required", persistence.ErrInvalidRecord)
+	}
+	if _, err := policy.Normalized(); err != nil {
+		return persistence.InventoryReportResult{}, fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 
 	var result persistence.InventoryReportResult
@@ -517,12 +521,47 @@ ON CONFLICT (id) DO UPDATE SET
     provenance_confidence = excluded.provenance_confidence,
     snapshot_batch_id = excluded.snapshot_batch_id,
     updated_at = excluded.updated_at
- WHERE excluded.provenance_observed_at >= resources.provenance_observed_at`,
+ WHERE (
+        (CASE excluded.provenance_source
+            WHEN 'admin' THEN 3 WHEN 'operation_executor' THEN 2 ELSE 1 END)
+        >
+        (CASE resources.provenance_source
+            WHEN 'admin' THEN 3 WHEN 'operation_executor' THEN 2 ELSE 1 END)
+        OR (
+            excluded.provenance_source = resources.provenance_source
+            AND excluded.provenance_observed_at >= resources.provenance_observed_at
+        )
+       )`,
 				resource.ID, string(resource.Kind), nullableStringPtr(nodeID),
 				resource.DisplayName, string(visibility), string(discoveryState), string(source),
 				formatTime(observedAt), resource.Provenance.Confidence,
 				report.BatchID, formatTime(receivedAt)); err != nil {
 				return fmt.Errorf("record resource %s: %w", resource.ID, err)
+			}
+		}
+
+		// Relationships are applied only from the newest snapshot: a late report is history and
+		// must not reopen, refresh or age an edge that a newer snapshot already describes. A
+		// conflict keeps the effective edge and records the challenger instead of applying it.
+		seenRelationships := make(map[domain.RelationshipKey]struct{}, len(report.Relationships))
+		if applied {
+			for _, observation := range report.Relationships {
+				key := domain.RelationshipKey{From: observation.FromResourceID,
+					To: observation.ToResourceID, Type: observation.Type}
+				seenRelationships[key] = struct{}{}
+				_, conflict, changed, applyErr := applyRelationshipObservationTx(
+					ctx, tx, observation, receivedAt)
+				if applyErr != nil {
+					return fmt.Errorf("apply relationship %s -[%s]-> %s: %w",
+						observation.FromResourceID, observation.Type,
+						observation.ToResourceID, applyErr)
+				}
+				if changed {
+					result.Relationships++
+				}
+				if conflict != nil {
+					result.Conflicts++
+				}
 			}
 		}
 
@@ -556,6 +595,24 @@ ON CONFLICT (node_id, collector) DO UPDATE SET
 			}
 		}
 
+		// A complete snapshot is the only evidence that an auto-discovered edge or resource is
+		// gone. An incomplete report (a collector failed) or a late report must not age or remove
+		// anything: that would turn an unreadable host, or an Agent that is simply offline, into
+		// a deletion.
+		if applied && !report.Incomplete {
+			removedEdges, ageErr := ageMissingRelationshipsTx(ctx, tx, report.NodeID,
+				seenRelationships, receivedAt, policy)
+			if ageErr != nil {
+				return ageErr
+			}
+			result.RemovedRelationships = removedEdges
+			removedResources, tombstoneErr := tombstoneMissingResourcesTx(ctx, tx, report, receivedAt)
+			if tombstoneErr != nil {
+				return tombstoneErr
+			}
+			result.RemovedResources = removedResources
+		}
+
 		// Reported platform and clock state describe the snapshot's collection instant. A
 		// late snapshot is kept as history, but it must not overwrite a newer observation.
 		if applied && (report.Platform.OS != "" || report.Platform.OSVersion != "" ||
@@ -585,7 +642,8 @@ UPDATE nodes
 			}
 		}
 
-		result = persistence.InventoryReportResult{Applied: applied, Resources: len(report.Resources)}
+		result.Applied = applied
+		result.Resources = len(report.Resources)
 		return nil
 	})
 	if err != nil {

@@ -29,11 +29,11 @@ Deliberately **not** delivered:
 
 | Concern | Owner |
 |---|---|
-| REST route and node-detail UI for resources | #3/#40/#41 (the frozen contract publishes no resource read route; the service method exists so the route is a thin adapter when it lands) |
-| Resource Graph storage, relationships and provenance reconciliation | #40/#41 (`ListResources` reads the current snapshot and exposes no relationships) |
+| REST route and node-detail UI for resources | #3/#41 (the frozen contract publishes no resource read route; the service method exists so the route is a thin adapter when it lands) |
+| Resource Graph queries and impact analysis | #41 (`ListResources` reads the current snapshot; #40 stores the `contains`/`runs_on` edges and relationships are read through `ResourceGraphService`) |
 | Starting, stopping, enabling or otherwise changing a unit | #54 (`systemd_lifecycle`); this adapter has no mutating method by construction |
 | Per-collector cadence in the contract | #3 (see [COLLECTION-POLICY.md](COLLECTION-POLICY.md); the cadence is a local default and the policy control is the category gate) |
-| Unit dependency edges (`requires`, `wants`, `after`) | #40 (edges are graph data, not inventory) |
+| Unit dependency edges (`requires`, `wants`, `after`) | #41 (the collector does not collect them; the graph owns dependency queries) |
 
 ## The four availability states
 
@@ -145,7 +145,8 @@ kind are dropped rather than reported with an invented kind.
 Each unit also becomes one `systemd_unit` Resource in the inventory snapshot, with the unit
 name as its display name and `agent_discovery` provenance. Its identity is a name-based UUID
 over `(node, unit name)`, so a rediscovered unit keeps its identity across restarts while the
-same unit name on two nodes is two resources. Issue #40 can adopt this value unchanged.
+same unit name on two nodes is two resources. Issue #40 adopts this value unchanged and derives
+`node contains unit` and `unit runs_on node` edges from it.
 
 ## Cadence and the policy gate
 
@@ -179,10 +180,12 @@ cursor page of the current snapshot:
 - an undeclared resource kind and an unsupported sort order are rejected.
 
 This is not the Resource Graph. It answers "what does the current snapshot say this node has"
-and exposes no relationships, no history and no cross-node traversal; those stay with #40/#41.
+and is not the relationship graph. Issue #40 stores the unit's `contains`/`runs_on` edges; the
+graph read surface is `internal/controlplane/resourcegraph` and stays service-only until #3/#41
+publishes a route.
 
 The REST route is deliberately absent: the frozen contract publishes no resource read route,
-and adding one would fork a contract that #3 owns. When #3/#40 publish it, the handler is a
+and adding one would fork a contract that #3 owns. When #3/#41 publish it, the handler is a
 thin adapter over the method that already exists.
 
 ## Idempotency and ordering

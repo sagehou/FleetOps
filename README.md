@@ -54,6 +54,11 @@ confused with "this process may not look". Read
 [docs/SYSTEMD-INVENTORY.md](docs/SYSTEMD-INVENTORY.md) for the scope rules, the state taxonomy and
 what another Issue owns.
 
+The Resource Graph stores typed directed edges with source precedence, same-priority conflict
+candidates, a presence lifecycle and stable-identity tombstones. Read
+[docs/RESOURCE-GRAPH.md](docs/RESOURCE-GRAPH.md) for identity keys, provenance rules and the
+authorization boundary between the internal full graph and the caller-facing view.
+
 ## Persistence
 
 `internal/persistence` is the storage contract and `internal/persistence/sqlitestore` is the SQLite

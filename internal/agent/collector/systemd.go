@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -293,6 +294,60 @@ func (i SystemdInventory) Resources(nodeID domain.NodeID, batchObservedAt time.T
 		})
 	}
 	return resources
+}
+
+// Relationships returns the typed edges implied by this unit inventory.
+//
+// A unit is contained by its node and runs on it. Both directions are declared kinds, and both
+// are useful: containment drives ownership filtering while `runs_on` drives placement and impact
+// analysis. An unavailable collection returns no edges rather than an empty graph claim.
+func (i SystemdInventory) Relationships(nodeID domain.NodeID,
+	batchObservedAt time.Time) []domain.RelationshipObservation {
+	if !i.Available() {
+		return nil
+	}
+	observedAt := i.CollectedAt
+	if observedAt.IsZero() {
+		observedAt = batchObservedAt
+	}
+	nodeResourceID := domain.ResourceID(nodeID)
+	edges := make(map[domain.RelationshipKey]domain.RelationshipObservation, len(i.Units)*2)
+	add := func(from, to domain.ResourceID, kind domain.RelationshipType) {
+		if from == "" || to == "" || from == to {
+			return
+		}
+		key := domain.RelationshipKey{From: from, To: to, Type: kind}
+		if _, exists := edges[key]; exists {
+			return
+		}
+		edges[key] = domain.RelationshipObservation{
+			FromResourceID: from,
+			ToResourceID:   to,
+			Type:           kind,
+			Source:         domain.RelationshipSourceAgentDiscovery,
+			Visibility:     domain.RelationshipVisibilityUnverified,
+			ObservedAt:     observedAt,
+		}
+	}
+	for _, unit := range i.Units {
+		unitID := UnitResourceID(nodeID, unit.Name)
+		add(nodeResourceID, unitID, domain.RelationshipTypeContains)
+		add(unitID, nodeResourceID, domain.RelationshipTypeRunsOn)
+	}
+	out := make([]domain.RelationshipObservation, 0, len(edges))
+	for _, edge := range edges {
+		out = append(out, edge)
+	}
+	sort.Slice(out, func(left, right int) bool {
+		if out[left].FromResourceID != out[right].FromResourceID {
+			return out[left].FromResourceID < out[right].FromResourceID
+		}
+		if out[left].Type != out[right].Type {
+			return out[left].Type < out[right].Type
+		}
+		return out[left].ToResourceID < out[right].ToResourceID
+	})
+	return out
 }
 
 // UnitResourceID is the stable Resource identity of one unit on one node.

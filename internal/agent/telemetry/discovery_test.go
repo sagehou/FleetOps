@@ -621,3 +621,68 @@ func TestDiscoveryFailureDoesNotFailCollection(t *testing.T) {
 		t.Fatalf("CollectInventory must not fail on a discovery error: %v", err)
 	}
 }
+
+// TestInventoryReportsTypedRelationships proves the graph edges implied by discovery travel in
+// the same snapshot as the resources, with the Agent's unverified provenance.
+func TestInventoryReportsTypedRelationships(t *testing.T) {
+	t.Parallel()
+
+	docker := &fakeDockerDiscovery{containers: discoveredStack()}
+	fixture := newAgentFixture(t, func(config *agenttelemetry.Config) {
+		config.Docker = docker
+	})
+	report := collectInventory(t, fixture)
+
+	nodeID := domain.NodeID("94444444-4444-4444-4444-444444444444")
+	containerID := generated.ResourceID(discovery.ContainerResourceID(nodeID, "aaa111"))
+	projectID := generated.ResourceID(discovery.ProjectResourceID(nodeID, "shop"))
+	serviceID := generated.ResourceID(discovery.ServiceResourceID(nodeID, "shop", "web"))
+	key := func(from generated.ResourceID, kind generated.RelationshipType,
+		to generated.ResourceID) string {
+		return string(from) + "\x1f" + string(kind) + "\x1f" + string(to)
+	}
+	edges := make(map[string]generated.ResourceRelationship, len(report.Relationships))
+	for _, relationship := range report.Relationships {
+		edges[key(relationship.FromResourceID, relationship.RelationshipType,
+			relationship.ToResourceID)] = relationship
+	}
+	wanted := []string{
+		key(generated.ResourceID(nodeID), generated.RelationshipTypeContains, containerID),
+		key(containerID, generated.RelationshipTypeRunsOn, generated.ResourceID(nodeID)),
+		key(generated.ResourceID(nodeID), generated.RelationshipTypeContains, projectID),
+		key(projectID, generated.RelationshipTypeContains, serviceID),
+		key(serviceID, generated.RelationshipTypeContains, containerID),
+	}
+	for _, edgeKey := range wanted {
+		relationship, found := edges[edgeKey]
+		if !found {
+			t.Errorf("missing relationship %q", edgeKey)
+			continue
+		}
+		if relationship.Source != generated.RelationshipSourceAgentDiscovery {
+			t.Errorf("relationship %q source = %q", edgeKey, relationship.Source)
+		}
+		if relationship.Visibility != generated.ResourceVisibilityUnverified {
+			t.Errorf("relationship %q visibility = %q", edgeKey, relationship.Visibility)
+		}
+		if relationship.ObservedAt == nil || relationship.ObservedAt.IsZero() {
+			t.Errorf("relationship %q has no observation instant", edgeKey)
+		}
+	}
+
+	// Every endpoint must be one of the resources in this snapshot (or the node identity),
+	// which is the invariant the Control Plane enforces before storing an edge.
+	resources := make(map[generated.ResourceID]struct{}, len(report.Resources))
+	for _, resource := range report.Resources {
+		resources[resource.ID] = struct{}{}
+	}
+	resources[generated.ResourceID(nodeID)] = struct{}{}
+	for _, relationship := range report.Relationships {
+		if _, found := resources[relationship.FromResourceID]; !found {
+			t.Errorf("relationship source %q is not in the snapshot", relationship.FromResourceID)
+		}
+		if _, found := resources[relationship.ToResourceID]; !found {
+			t.Errorf("relationship target %q is not in the snapshot", relationship.ToResourceID)
+		}
+	}
+}

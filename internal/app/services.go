@@ -808,3 +808,60 @@ type Services struct {
 	Health         HealthService
 	Roles          RoleService
 }
+
+// ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).
+//
+// Inventory ingestion writes observations through persistence; this service is the authorized
+// entry point for reading the graph, correcting an edge and resolving a same-priority conflict.
+// The frozen contract publishes no resource-graph route yet (#3/#41 own that surface), so the
+// service is deliberately not mounted by an adapter; when the route lands it is a thin mapping
+// over these methods rather than a second implementation.
+//
+// FullGraph is the Control Plane's internal view and has no actor. It must never be reachable
+// from an adapter: the authorized List method is the only caller-facing read.
+type ResourceGraphService interface {
+	// ListRelationships returns one page of edges visible to the caller. Both endpoints must be
+	// in scope; an edge whose target is outside the caller's scope is omitted, not redacted.
+	ListRelationships(ctx context.Context, actor Actor, filter ResourceGraphFilter, page PageRequest) (ListResult[domain.Relationship], error)
+
+	// ListConflicts returns the same-priority candidates awaiting an administrator.
+	ListConflicts(ctx context.Context, actor Actor, filter RelationshipConflictFilter, page PageRequest) (ListResult[domain.RelationshipConflict], error)
+
+	// ResolveConflict confirms or rejects one candidate. Confirming replaces the effective target
+	// and records the administrator as the source; the state change and audit event commit
+	// together.
+	ResolveConflict(ctx context.Context, actor Actor, conflictID string, approve bool) (domain.RelationshipConflict, error)
+
+	// RecordAdminRelationship creates or confirms one edge with administrator authority. The
+	// source is forced to admin, so the result cannot be overwritten by a later Agent report and
+	// is never auto-cleaned.
+	RecordAdminRelationship(ctx context.Context, actor Actor, observation domain.RelationshipObservation) (domain.Relationship, error)
+
+	// RecordOperationRelationships records explicit edges declared by an operation executor.
+	// Only an internal service principal may call it; an Agent cannot promote its observation to
+	// this authority.
+	RecordOperationRelationships(ctx context.Context, actor Actor, observations []domain.RelationshipObservation) ([]domain.Relationship, error)
+
+	// FullGraph returns the complete stored graph with no caller filtering. It exists for Control
+	// Plane internals (impact analysis, plan fingerprints) and for tests that prove the authorized
+	// view is narrower.
+	FullGraph(ctx context.Context, filter ResourceGraphFilter, page PageRequest) (ListResult[domain.Relationship], error)
+}
+
+// ResourceGraphFilter narrows a graph read. Its fields are contract identifiers, never free text.
+type ResourceGraphFilter struct {
+	Types          []domain.RelationshipType
+	Sources        []domain.RelationshipSource
+	Visibilities   []domain.ResourceVisibility
+	FromResourceID *domain.ResourceID
+	ToResourceID   *domain.ResourceID
+	NodeID         *domain.NodeID
+	IncludeRemoved bool
+}
+
+// RelationshipConflictFilter narrows the administrator's conflict queue.
+type RelationshipConflictFilter struct {
+	// States defaults to open candidates when empty.
+	States []domain.RelationshipConflictState
+	NodeID *domain.NodeID
+}

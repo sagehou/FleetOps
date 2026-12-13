@@ -217,19 +217,19 @@ func (m *Manager) systemdSamples(inventory collector.SystemdInventory) ([]genera
 // A non-available collection contributes nothing and marks the snapshot incomplete instead.
 // Contributing an empty list would publish "this node has no units", which is exactly the false
 // claim the four availability states exist to prevent.
-func (m *Manager) systemdResources(ctx context.Context, collectedAt domain.Timestamp) ([]domain.Resource, bool) {
+func (m *Manager) systemdResources(ctx context.Context, collectedAt domain.Timestamp) ([]domain.Resource, []domain.RelationshipObservation, bool) {
 	if m.config.Systemd == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	inventory, err := m.config.Systemd.Collect(ctx)
 	if err != nil {
 		// A cancelled context is the caller's decision, not an incomplete host. Reporting it as
 		// incomplete would mark a shutdown as a partial snapshot.
 		if ctx.Err() != nil {
-			return nil, false
+			return nil, nil, false
 		}
 		m.logger.Warn("systemd inventory collection failed", slog.String("error", err.Error()))
-		return nil, true
+		return nil, nil, true
 	}
 	state := SystemdState{State: inventory.State, Detail: inventory.Detail, Units: len(inventory.Units)}
 	m.mu.Lock()
@@ -238,9 +238,34 @@ func (m *Manager) systemdResources(ctx context.Context, collectedAt domain.Times
 	if !inventory.Available() {
 		// No units are contributed, and the snapshot is marked incomplete so a reader does not
 		// mistake an unanswerable collector for a bare host.
-		return nil, true
+		return nil, nil, true
 	}
-	return inventory.Resources(m.config.NodeID, collectedAt), false
+	return inventory.Resources(m.config.NodeID, collectedAt),
+		inventory.Relationships(m.config.NodeID, collectedAt), false
+}
+
+// generatedRelationships converts domain relationship observations into the contract wire shape.
+//
+// The conversion is explicit for the same reason as generatedResources: a new contract field must
+// be a deliberate edit here rather than a silently omitted value.
+func generatedRelationships(observations []domain.RelationshipObservation) []generated.ResourceRelationship {
+	out := make([]generated.ResourceRelationship, 0, len(observations))
+	for _, observation := range observations {
+		converted := generated.ResourceRelationship{
+			FromResourceID:   generated.ResourceID(observation.FromResourceID),
+			ToResourceID:     generated.ResourceID(observation.ToResourceID),
+			RelationshipType: generated.RelationshipType(observation.Type),
+			Visibility:       generated.ResourceVisibility(observation.Visibility),
+			Source:           generated.RelationshipSource(observation.Source),
+			ObservedAt:       timestampPointer(observation.ObservedAt),
+		}
+		if observation.Confidence != 0 {
+			confidence := observation.Confidence
+			converted.Confidence = &confidence
+		}
+		out = append(out, converted)
+	}
+	return out
 }
 
 // generatedResources converts domain resources into the contract wire shape.

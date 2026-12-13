@@ -189,3 +189,82 @@ func TestListResourcesRejectsAnUnknownSortOrder(t *testing.T) {
 		t.Fatalf("error = %v, want ErrInvalidReport", err)
 	}
 }
+
+// TestInventoryAppliesAgentRelationshipsAndRefusesAuthority proves the Agent may report an edge
+// but cannot claim a confirmation or an operation executor's authority.
+func TestInventoryAppliesAgentRelationshipsAndRefusesAuthority(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	containerID := domain.ResourceID("container-graph")
+	projectID := domain.ResourceID("project-graph")
+	resources := []domain.Resource{
+		{
+			ID: f.nodeID, Kind: contract.ResourceKindNode, NodeID: &f.nodeID,
+			DisplayName: "node", Visibility: contract.ResourceVisibilityActive,
+			Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery,
+				ObservedAt: instant()},
+		},
+		{
+			ID: containerID, Kind: contract.ResourceKindContainer, NodeID: &f.nodeID,
+			DisplayName: "container", Visibility: contract.ResourceVisibilityUnverified,
+			Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery,
+				ObservedAt: instant()},
+		},
+		{
+			ID: projectID, Kind: contract.ResourceKindComposeProject, NodeID: &f.nodeID,
+			DisplayName: "project", Visibility: contract.ResourceVisibilityUnverified,
+			Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery,
+				ObservedAt: instant()},
+		},
+	}
+	report := domain.InventoryReport{
+		BatchID: "graph-inventory", NodeID: f.nodeID, AgentID: f.agentID,
+		CollectedAt: instant(),
+		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
+		Resources:   resources,
+		Relationships: []domain.RelationshipObservation{{
+			FromResourceID: domain.ResourceID(f.nodeID),
+			ToResourceID:   containerID,
+			Type:           domain.RelationshipTypeContains,
+			Source:         domain.RelationshipSourceAgentDiscovery,
+			Visibility:     domain.RelationshipVisibilityUnverified,
+			ObservedAt:     instant(),
+		}},
+	}
+	if _, err := f.service.SubmitInventory(ctx, f.agentActor(), report); err != nil {
+		t.Fatalf("submit inventory: %v", err)
+	}
+	edge, err := f.store.ResourceGraph().GetRelationship(ctx, domain.RelationshipKey{
+		From: domain.ResourceID(f.nodeID), To: containerID, Type: domain.RelationshipTypeContains})
+	if err != nil {
+		t.Fatalf("read reported relationship: %v", err)
+	}
+	if edge.Source != contract.RelationshipSourceAgentDiscovery ||
+		edge.Visibility != contract.ResourceVisibilityUnverified {
+		t.Errorf("edge source/visibility = %q/%q, want agent_discovery/unverified",
+			edge.Source, edge.Visibility)
+	}
+
+	// An Agent cannot claim an administrator source.
+	report.BatchID = "graph-inventory-admin"
+	report.Relationships[0].Source = domain.RelationshipSourceAdmin
+	if _, err := f.service.SubmitInventory(ctx, f.agentActor(), report); !errors.Is(err, controltelemetry.ErrInvalidReport) {
+		t.Errorf("admin-sourced Agent report returned %v, want ErrInvalidReport", err)
+	}
+	// Nor can it confirm a discovery edge by reporting active.
+	report.BatchID = "graph-inventory-active"
+	report.Relationships[0].Source = domain.RelationshipSourceAgentDiscovery
+	report.Relationships[0].Visibility = domain.RelationshipVisibilityActive
+	if _, err := f.service.SubmitInventory(ctx, f.agentActor(), report); !errors.Is(err, controltelemetry.ErrInvalidReport) {
+		t.Errorf("active Agent report returned %v, want ErrInvalidReport", err)
+	}
+	// An endpoint the snapshot did not observe is refused rather than stored as a dangling edge.
+	report.BatchID = "graph-inventory-dangling"
+	report.Relationships[0].Visibility = domain.RelationshipVisibilityUnverified
+	report.Relationships[0].ToResourceID = "not-observed"
+	if _, err := f.service.SubmitInventory(ctx, f.agentActor(), report); !errors.Is(err, controltelemetry.ErrInvalidReport) {
+		t.Errorf("dangling relationship returned %v, want ErrInvalidReport", err)
+	}
+}

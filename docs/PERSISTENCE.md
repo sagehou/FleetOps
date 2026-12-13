@@ -108,6 +108,7 @@ internal/persistence/sqlitestore/migrations/
   discovery/     0013_discovery_availability.sql
   tasks/         0014_task_engine.sql
   tasks/         0015_plan_approval_workflow.sql
+  resourcegraph/ 0016_resource_graph.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -136,7 +137,8 @@ internal/persistence/sqlitestore/migrations/
 | 0013 | #17 discovery availability | shipped |
 | 0014 | #20 task attempts, cancellation ledger, step parameter schema and queue indexes | shipped |
 | 0015 | #25 plan idempotency, one-pending-approval rule and expiry indexes | shipped |
-| 0016+ | next feature Issue | append in a new directory |
+| 0016 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
+| 0017+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -211,6 +213,7 @@ Issue adds only its repository:
 | Tables | Owning Issue |
 |---|---|
 | `metric_batches`, `metric_samples`, `event_batches`, `events`, `inventory_snapshots`, `resources` | #10, #40/#41 |
+| `resource_relationships`, `resource_relationship_history`, `resource_relationship_conflicts`, `resource_tombstones` (migration 0016) | #40 |
 | `collection_policies`, `collection_policy_revisions` (repository in `0006`) | #11 |
 | `tasks`, `task_steps` (repository in `0014`, plus `task_attempts`, `task_cancellations`) | #20 |
 | `plans`, `approvals` (repository and migration 0015 in #25; impact content in #42) | #25/#42/#43 |
