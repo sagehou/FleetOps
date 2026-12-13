@@ -239,11 +239,22 @@ func (s *Server) dispatch(ctx context.Context, actor app.Actor, method generated
 // `tasks/cancel` and the fallback cancel tool spend write quota; every other method on this
 // surface is read. #37 owns the actual limits; this decision only ensures a write cannot hide
 // in the read budget once the policy exists.
-func rateClassFor(method generated.MCPMethod, name string) RateClass {
+func rateClassFor(method generated.MCPMethod, rawName string) RateClass {
 	if method == MethodTasksCancel {
 		return RateClassWrite
 	}
-	if method == MethodToolsCall && name == ToolCancelTask {
+	if method != MethodToolsCall {
+		return RateClassRead
+	}
+	// The routing header may use the `=?base64?...?=` sentinel. Classify the decoded tool
+	// name, not the raw header, or an encoded cancel tool would spend the read budget.
+	// A name this layer cannot decode is charged as a write: the request is malformed, and
+	// charging it conservatively cannot let a mutation hide in the read quota.
+	name, err := decodeHeaderValue(rawName)
+	if err != nil || name == "" {
+		return RateClassWrite
+	}
+	if name == ToolCancelTask {
 		return RateClassWrite
 	}
 	return RateClassRead

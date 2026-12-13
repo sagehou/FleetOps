@@ -140,6 +140,10 @@ type Config struct {
 	// each keep-alive so revoking an Agent ends its streams promptly. Nil disables the
 	// Agent revalidation (no status source is available).
 	AgentStatus AgentStatus
+	// AgentRefresh re-reads an Agent's current grants and scopes for an open stream. It is
+	// consulted on each keep-alive and before each sourced event; when set it takes
+	// precedence over AgentStatus.
+	AgentRefresh AgentRefresh
 	// Logger receives operational lines. It never receives a credential or a body.
 	Logger *slog.Logger
 }

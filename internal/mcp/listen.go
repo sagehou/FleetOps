@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -311,6 +312,13 @@ func (s *Server) authorizeListenTasks(ctx context.Context, actor app.Actor, para
 			return nil, listenTaskRejected()
 		}
 		if _, err := s.services.Tasks.GetTask(ctx, actor, taskID); err != nil {
+			// A task the catalogue allows but the engine's resource scope refuses is the
+			// same denial as tasks/get: record it before returning the indistinguishable
+			// rejection, or an unauthorized subscriber would leave no audit trail.
+			var authErr *app.AuthError
+			if errors.As(err, &authErr) && authErr.Code == app.AuthCodePermissionDenied && s.denials != nil {
+				_ = s.denials.RecordDenial(ctx, actor, nil, "task_scope_not_granted")
+			}
 			return nil, listenTaskRejected()
 		}
 		seen[id] = true

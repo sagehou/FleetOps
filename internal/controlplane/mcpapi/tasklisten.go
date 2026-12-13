@@ -54,6 +54,7 @@ func (s *TaskListenSource) Subscribe(ctx context.Context, actor app.Actor, subsc
 	go func() {
 		defer close(out)
 		last := make(map[domain.TaskID]string)
+		currentActor := actor
 		for {
 			select {
 			case <-ctx.Done():
@@ -65,7 +66,17 @@ func (s *TaskListenSource) Subscribe(ctx context.Context, actor app.Actor, subsc
 				if !subscription.Filters.TaskSubscribed(event.TaskID) {
 					continue
 				}
-				task, err := s.Tasks.GetTask(ctx, actor, event.TaskID)
+				// Re-resolve the stream principal before every event. A permission reduced
+				// after the stream opened must not keep receiving this task's updates.
+				if subscription.RefreshActor != nil {
+					refreshed, err := subscription.RefreshActor(ctx)
+					if err != nil {
+						logger.Debug("mcp task event actor refresh failed", "task_id", event.TaskID, "error", err)
+						return
+					}
+					currentActor = refreshed
+				}
+				task, err := s.Tasks.GetTask(ctx, currentActor, event.TaskID)
 				if err != nil {
 					// The caller may no longer see the task. The event is dropped; the next
 					// tasks/get repeats the same authorization decision.

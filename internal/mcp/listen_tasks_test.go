@@ -75,7 +75,8 @@ func TestSubscriptionsListenRejectsUnreadableTask(t *testing.T) {
 
 	tasks := newFakeTaskService(t)
 	tasks.getErr["task-1"] = app.NewAuthError(app.AuthCodePermissionDenied, "outside the caller's scope")
-	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, nil)
+	denials := &failingDenials{}
+	server := taskServer(t, &fakeAuthorizer{allowed: taskPermissions()}, newFakeNodeService(t), tasks, denials)
 	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
 
 	reply := server.Handle(context.Background(), request(actor, "subscriptions/listen", "", map[string]any{
@@ -87,6 +88,9 @@ func TestSubscriptionsListenRejectsUnreadableTask(t *testing.T) {
 	}
 	if code := errorOf(t, reply)["code"]; code != float64(-32602) {
 		t.Errorf("error code = %v, want -32602", code)
+	}
+	if len(denials.reasons) == 0 || denials.reasons[0] != "task_scope_not_granted" {
+		t.Errorf("denial reasons = %v, want task_scope_not_granted", denials.reasons)
 	}
 }
 

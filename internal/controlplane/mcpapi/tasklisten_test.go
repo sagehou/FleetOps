@@ -2,6 +2,7 @@ package mcpapi
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,14 +16,18 @@ import (
 // listenTasks is a TaskService stand-in for the source tests. Only GetTask is reachable.
 type listenTasks struct {
 	app.TaskService
-	task domain.Task
-	err  error
+	task  domain.Task
+	err   error
+	allow func(app.Actor) bool
 }
 
 // GetTask implements the one method this source uses.
-func (l listenTasks) GetTask(context.Context, app.Actor, domain.TaskID) (domain.Task, error) {
+func (l listenTasks) GetTask(_ context.Context, actor app.Actor, _ domain.TaskID) (domain.Task, error) {
 	if l.err != nil {
 		return domain.Task{}, l.err
+	}
+	if l.allow != nil && !l.allow(actor) {
+		return domain.Task{}, app.NewAuthError(app.AuthCodePermissionDenied, "the task is outside the caller's scope")
 	}
 	return l.task, nil
 }
@@ -155,6 +160,58 @@ func TestTaskListenSourceCoalescesTheLatestState(t *testing.T) {
 	select {
 	case event := <-events:
 		t.Fatalf("a duplicate observation was delivered: %+v", event)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// TestTaskListenSourceUsesTheRefreshedActor proves a permission reduction applies to the
+// next task event on an already-open stream, not only on the next listen request.
+func TestTaskListenSourceUsesTheRefreshedActor(t *testing.T) {
+	t.Parallel()
+
+	broker := tasks.NewBroker(8)
+	defer broker.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	allowed := app.Actor{Principal: domain.Principal{Kind: domain.PrincipalKindUser, ID: "user-1"}}
+	denied := app.Actor{Principal: domain.Principal{Kind: domain.PrincipalKindUser, ID: "user-2"}}
+	var currentMu sync.RWMutex
+	current := allowed
+	source := &TaskListenSource{
+		Broker: broker,
+		Tasks: listenTasks{
+			task: sourceTask(10),
+			allow: func(actor app.Actor) bool {
+				return actor.Principal.ID == allowed.Principal.ID
+			},
+		},
+	}
+	events, err := source.Subscribe(ctx, allowed, mcphttp.ListenSubscription{
+		Filters: mcp.NotificationFilter{TaskIDs: []string{"task-1"}},
+		RefreshActor: func(context.Context) (app.Actor, error) {
+			currentMu.RLock()
+			defer currentMu.RUnlock()
+			return current, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	broker.Publish(tasks.TaskEvent{TaskID: "task-1", Progress: 10})
+	select {
+	case <-events:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the allowed event was not delivered")
+	}
+
+	currentMu.Lock()
+	current = denied
+	currentMu.Unlock()
+	broker.Publish(tasks.TaskEvent{TaskID: "task-1", Progress: 20})
+	select {
+	case event := <-events:
+		t.Fatalf("a task event was delivered after the permission reduction: %+v", event)
 	case <-time.After(100 * time.Millisecond):
 	}
 }

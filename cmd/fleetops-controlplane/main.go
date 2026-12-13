@@ -572,7 +572,8 @@ func run(args []string, stdout io.Writer) error {
 			}
 			return identity.IsActive(), nil
 		},
-		Logger: logger,
+		AgentRefresh: agentService.ResolveAgentActor,
+		Logger:       logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build MCP transport: %w", err)

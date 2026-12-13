@@ -844,6 +844,7 @@ mcptasks-verify: mcptasks-test mcptasks-coverage ## Run the MCP Tasks gate and a
 		TestTasksUpdateOnlyAcknowledges \
 		TestFallbackTaskToolsUseTheSameEngine \
 		TestTaskMethodsSpendTheRightRateClass \
+		TestEncodedCancelToolSpendsWriteQuota \
 		TestTaskViewCarriesProgress \
 		TestMRTRReturnsInputRequiredThenCompletes \
 		TestMRTRRequiresElicitationCapability \
@@ -864,7 +865,9 @@ mcptasks-verify: mcptasks-test mcptasks-coverage ## Run the MCP Tasks gate and a
 		TestTaskListenSourceDeliversThePollableView \
 		TestTaskListenSourceDropsUnsubscribedAndInvisible \
 		TestTaskListenSourceCoalescesTheLatestState \
+		TestTaskListenSourceUsesTheRefreshedActor \
 		TestTaskListenSourceClosesWithTheStream \
+		TestRevalidateListenActorUsesCurrentPermissions \
 		TestTaskMethodsRecordAuthzDenied \
 		TestTasksCancelReachesTheTaskEngineAndAudits \
 		TestTasksGetReadsThePersistedProgress \

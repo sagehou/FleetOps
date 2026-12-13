@@ -54,6 +54,9 @@ type Config struct {
 	// AgentStatus reports whether an Agent identity is still active. The transport
 	// consults it on each listen keep-alive so revocation ends the stream.
 	AgentStatus mcphttp.AgentStatus
+	// AgentRefresh re-reads an Agent's current grants and scopes for open listen streams.
+	// It takes precedence over AgentStatus.
+	AgentRefresh mcphttp.AgentRefresh
 	// Logger receives operational lines. It never receives a credential or a body.
 	Logger *slog.Logger
 }
@@ -108,6 +111,7 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 		MaxBodyBytes:   cfg.MaxBodyBytes,
 		Listen:         listen,
 		AgentStatus:    cfg.AgentStatus,
+		AgentRefresh:   cfg.AgentRefresh,
 		Logger:         cfg.Logger,
 	})
 	if err != nil {

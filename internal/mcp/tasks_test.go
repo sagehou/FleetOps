@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 	"time"
 
@@ -351,6 +352,32 @@ func TestTaskMethodsSpendTheRightRateClass(t *testing.T) {
 		if limiter.classes[index] != want[index] {
 			t.Errorf("class %d = %q, want %q", index, limiter.classes[index], want[index])
 		}
+	}
+}
+
+// TestEncodedCancelToolSpendsWriteQuota proves a base64-sentinel tool name cannot smuggle
+// the mutating fallback tool into the read budget.
+func TestEncodedCancelToolSpendsWriteQuota(t *testing.T) {
+	t.Parallel()
+
+	limiter := &recordingLimiter{}
+	tasks := newFakeTaskService(t, taskInState(t, contract.TaskStatusApproved))
+	server, err := mcp.NewServer(mcp.Config{
+		Services:    app.Services{Nodes: newFakeNodeService(t), Tasks: tasks},
+		Authorizer:  &fakeAuthorizer{allowed: taskPermissions()},
+		RateLimiter: limiter,
+		Info:        mcp.ServerInfo{Name: "fleetops", Version: "test"},
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	actor := actorFor(contract.PrincipalKindAgent, "agent-1")
+	call := callTool(actor, mcp.ToolCancelTask, map[string]any{"task_id": "task-1"})
+	call.Name = "=?base64?" + base64.StdEncoding.EncodeToString([]byte(mcp.ToolCancelTask)) + "?="
+	server.Handle(context.Background(), call)
+
+	if len(limiter.classes) != 1 || limiter.classes[0] != mcp.RateClassWrite {
+		t.Fatalf("rate classes = %v, want one write class for the encoded cancel tool", limiter.classes)
 	}
 }
 

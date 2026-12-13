@@ -211,6 +211,12 @@ this package free of `net/http`, and serves the 2025-11-25 profile through the i
 subscription source from the Task Engine's post-commit broker. The library still returns a
 status plus the JSON-RPC body; it never learns that HTTP exists.
 
+**#36 coverage boundary:** the resource-update producer is not wired. The listen filter accepts
+`resourcesListChanged`/`resourceSubscriptions`, but no ordinary resource events are emitted and
+there is no resource coalescing or critical-event pass-through yet. That belongs to the resource
+feed (#35/#40/#41) and the event pipeline (#15); the task source and its coalescing are covered
+by `mcptasks`.
+
 #31 is wired: `internal/controlplane/mcpapi` constructs `mcp.PermissionAuthorizer`, so an
 MCP call must hold `mcp.read` plus the action's permission (`nodes.read`,
 `nodes.metrics.read`, `tasks.read` or `tasks.operate`) inside the resolved scope. A refusal is

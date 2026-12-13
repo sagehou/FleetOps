@@ -182,23 +182,37 @@ Issue #36 adds these opt-in filter members, alongside `toolsListChanged`,
 - Each `taskIds` entry is authorized through the catalogue authorizer and `app.TaskService.GetTask`
   before the stream opens, with the same error for unreadable and unknown tasks so the filter
   cannot enumerate tasks.
-- Every event is re-read through the task service with the stream's authenticated actor before
-  delivery. A permission reduction stops task events immediately; the #34 keep-alive
-  revalidation closes the stream itself.
+- Before every event the source re-resolves the stream's current actor: the session cookie,
+  the Bearer credential, or the Agent's current grants and scopes. A permission reduction
+  therefore drops the next event on the already-open stream; a revoked credential ends it at
+  the next event or keep-alive.
 - The notification method is `notifications/tasks`, per SEP-2663. Its payload is the complete
   DetailedTask that `tasks/get` would return at that moment, including progress and the exact
   FleetOps state; the transport adds the stream correlation id in `_meta`.
 - Requesting task notifications requires the `io.modelcontextprotocol/tasks` extension on the
   listen request itself; otherwise the stream is refused with `-32021`. The filter member is
   `taskIds`, and the acknowledgement echoes the accepted subset.
-- Updates are coalesced to the latest state; no intermediate percentage is replayed. A reconnect
-  opens a new stream and re-subscribes. No replay of missed ordinary updates is promised;
+- Task updates are coalesced to the latest state; no intermediate percentage is replayed. A
+  reconnect opens a new stream and re-subscribes. No replay of missed task events is promised;
   critical events remain durable in the event/audit system.
 
-The content source is wired in `internal/controlplane/mcpapi` from a bounded in-process broker
-fed by the Task Engine after each committed change. The broker is best effort: a slow consumer
-drops notifications instead of blocking a committed state change. That is safe because polling
-is authoritative.
+The task content source is wired in `internal/controlplane/mcpapi` from a bounded in-process
+broker fed by the Task Engine after each committed change. The broker is best effort: a slow
+consumer drops notifications instead of blocking a committed state change. That is safe because
+polling is authoritative.
+
+### Ordinary resource updates are not produced in this slice
+
+The listen channel still accepts `resourcesListChanged` and `resourceSubscriptions`, and the #34
+transport will deliver any source event that passes the acknowledged filter. **#36 wires only the
+task source.** There is no producer for ordinary resource updates, no coalescing of resource
+changes, and no critical-event pass-through in `mcpapi`/`tasks/events.go`; those filter members
+remain quiet after the acknowledgement.
+
+This is an explicit gap, not a claim: the producer belongs to the resource/inventory feed
+(#35/#40/#41) and critical-event durability belongs to the event/audit pipeline (#15). The
+`mcptasks` job therefore proves task coalescing only; a resource producer must add its own
+coalescing and critical-event tests when it lands.
 
 ## Authorization, audit and limits
 
