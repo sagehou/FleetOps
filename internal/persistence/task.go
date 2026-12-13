@@ -35,13 +35,6 @@ var (
 	ErrTaskAwaitingReconciliation = errors.New("the task outcome is unknown and requires reconciliation")
 )
 
-// TaskLogStream values. They are stored identifiers, never localized.
-const (
-	TaskLogStdout = "stdout"
-	TaskLogStderr = "stderr"
-	TaskLogAgent  = "agent"
-)
-
 // TaskCancellationOutcome values.
 const (
 	TaskCancellationAccepted = "accepted"
@@ -86,17 +79,10 @@ type TaskProgressUpdate struct {
 	Steps         []domain.TaskStep
 	ReportedAt    domain.Timestamp
 	UpdatedAt     domain.Timestamp
-	Logs          []TaskLogLine
-	MaxLogLines   int
-}
-
-// TaskLogLine is one bounded, untrusted log line attached to a task.
-type TaskLogLine struct {
-	Sequence   int64
-	Attempt    int
-	Stream     string
-	OccurredAt domain.Timestamp
-	Line       string
+	// LeaseRenewal, when set, extends the attempt's lease to at most this instant. It is capped by
+	// the caller: a progress report proves the Agent is alive, but it must not let an Agent hold a
+	// task indefinitely.
+	LeaseRenewal *domain.Timestamp
 }
 
 // TaskResultUpdate is one persisted result report.
@@ -110,8 +96,6 @@ type TaskResultUpdate struct {
 	UpdatedAt     domain.Timestamp
 	FinishedAt    domain.Timestamp
 	UnknownReason string
-	Logs          []TaskLogLine
-	MaxLogLines   int
 }
 
 // TaskCancelRecord is one cancellation decision written with the task state it produced.
@@ -190,7 +174,7 @@ type StoredPlan struct {
 	TaskID           *domain.TaskID
 }
 
-// TaskRepository stores the durable task state machine, its leases, attempts and bounded logs.
+// TaskRepository stores the durable task state machine, its leases, attempts and cancellation ledger.
 type TaskRepository interface {
 	// CreateTask inserts a task, its steps and its creation idempotency binding in one
 	// transaction. A duplicate id fails with ErrConflict instead of producing a second task.
@@ -242,14 +226,6 @@ type TaskRepository interface {
 	// NextCancellationSequence returns the next ledger sequence for a task.
 	NextCancellationSequence(ctx context.Context, taskID domain.TaskID) (int64, error)
 
-	// AppendTaskLogs stores bounded log lines, allocating sequences inside the transaction.
-	// It returns how many lines were dropped to respect maxLines; a drop is reported, never
-	// silently applied.
-	AppendTaskLogs(ctx context.Context, taskID domain.TaskID, attempt, maxLines int, lines []TaskLogLine) (int, error)
-	// TaskLogs returns stored lines in sequence order.
-	TaskLogs(ctx context.Context, taskID domain.TaskID, fromSequence int64, limit int) ([]TaskLogLine, error)
-	// CountTaskLogs reports how many lines one task holds.
-	CountTaskLogs(ctx context.Context, taskID domain.TaskID) (int, error)
 	// ListTaskAttempts returns the lease history of one task in attempt order.
 	ListTaskAttempts(ctx context.Context, taskID domain.TaskID) ([]TaskAttempt, error)
 }

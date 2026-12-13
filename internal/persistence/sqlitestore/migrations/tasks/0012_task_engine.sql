@@ -20,11 +20,6 @@
 --     reason code rather than folded into a mutable column. The `tasks.cancellation_requested_at`
 --     column remains the coalesced "is a stop pending" flag.
 --
---   * task_logs — bounded, per-task log lines. "Bounded" is enforced in the schema with a
---     per-task sequence that the service caps, so a chatty Agent cannot grow the table without
---     limit. Log text is untrusted data: it is stored as an opaque string and never parsed into
---     an instruction, permission or state.
---
 --   * tasks_expiry_idx and tasks_claim_idx — the queue scan. A claim must find the oldest
 --     `approved` task for one Agent without a table scan, and the expiry sweep must find due
 --     rows cheaply. 0001 has `tasks_status_idx (status, created_at)` and
@@ -92,24 +87,6 @@ BEFORE DELETE ON task_cancellations
 BEGIN
 	SELECT RAISE(ABORT, 'task_cancellations is append-only: DELETE is not permitted');
 END;
-
--- Bounded per-task log lines.
---
--- The bound is per task, not per table: `MaxLogLinesPerTask` is enforced by the service, and
--- `sequence` is allocated inside the same write transaction as the insert so two concurrent
--- appends cannot both take the last slot. `stream` distinguishes the operation output from the
--- Agent's own diagnostic lines; both are untrusted text.
-CREATE TABLE task_logs (
-	task_id   TEXT    NOT NULL REFERENCES tasks (id) ON DELETE CASCADE ON UPDATE RESTRICT,
-	sequence  INTEGER NOT NULL CHECK (sequence >= 1),
-	attempt   INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-	stream    TEXT    NOT NULL DEFAULT 'stdout' CHECK (stream IN ('stdout', 'stderr', 'agent')),
-	occurred_at TEXT  NOT NULL,
-	-- One line is capped so a single hostile report cannot exhaust the row budget.
-	line      TEXT    NOT NULL CHECK (length(line) <= 4096),
-	PRIMARY KEY (task_id, sequence),
-	CHECK (length(occurred_at) >= 20 AND substr(occurred_at, -1) = 'Z')
-) STRICT;
 
 -- ---------------------------------------------------------------------------
 -- Step parameter schema

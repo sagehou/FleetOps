@@ -50,7 +50,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -97,13 +96,6 @@ const (
 	MaxClaimCandidates = 32
 	// MaxTaskSteps mirrors the contract's maxItems for the task step array.
 	MaxTaskSteps = 100
-	// MaxLogLinesPerTask is the hard per-task log budget. Older lines are kept; new lines beyond
-	// the budget are dropped and the drop is reported.
-	MaxLogLinesPerTask = 500
-	// MaxLogLineBytes mirrors the schema's per-line CHECK.
-	MaxLogLineBytes = 4096
-	// MaxLogLinesPerReport bounds one progress or result report.
-	MaxLogLinesPerReport = 200
 	// MaxTargets mirrors the contract's maxItems for the task target array.
 	MaxTargets = 500
 
@@ -115,6 +107,14 @@ const (
 	// must stop being claimable, or an accepted-but-abandoned operation would sit in the queue
 	// forever and could be picked up long after the situation it was planned for changed.
 	DefaultTaskTTL = 2 * time.Hour
+	// MaxAttemptDuration caps how long one attempt may hold a task, renewals included.
+	//
+	// A progress report renews the lease because it is the only liveness signal a long step
+	// produces, but without a ceiling an Agent that reports progress forever would hold the task
+	// indefinitely and the sweep would never recover it. The cap is measured from the claim, so it
+	// bounds the attempt rather than each renewal.
+	MaxAttemptDuration = 30 * time.Minute
+
 	// MinTaskTTL and MaxTaskTTL bound the configured value. A shorter TTL than MinTaskTTL would
 	// expire work between submission and the first poll; a longer one would let an abandoned task
 	// outlive the approval that authorized it.
@@ -154,12 +154,13 @@ type Config struct {
 	NewID func() (string, error)
 	// LeaseDuration is the default claim lease. Zero uses DefaultLease.
 	LeaseDuration time.Duration
+	// MaxAttemptDuration caps how long one attempt may hold a task, renewals included. Zero uses
+	// MaxAttemptDuration.
+	MaxAttemptDuration time.Duration
 	// TaskTTL is the maximum lifetime of a submitted task. Zero uses DefaultTaskTTL. The task's
 	// deadline is the earlier of this and the plan's approval expiry, so a task can never outlive
 	// the approval that authorized it.
 	TaskTTL time.Duration
-	// MaxLogLinesPerTask is the per-task log budget. Zero uses MaxLogLinesPerTask.
-	MaxLogLinesPerTask int
 	// Logger receives operational lines. It never receives task parameters, log text or secrets.
 	Logger *slog.Logger
 }
@@ -171,16 +172,16 @@ type Config struct {
 // bind them. Splitting them across packages is how an adapter ends up able to submit without a
 // plan.
 type Service struct {
-	store       persistence.Store
-	auditTx     AuditTxRecorder
-	tx          TransactionRunner
-	readTx      ReadRunner
-	clock       domain.Clock
-	newID       func() (string, error)
-	lease       time.Duration
-	taskTTL     time.Duration
-	maxLogLines int
-	logger      *slog.Logger
+	store      persistence.Store
+	auditTx    AuditTxRecorder
+	tx         TransactionRunner
+	readTx     ReadRunner
+	clock      domain.Clock
+	newID      func() (string, error)
+	lease      time.Duration
+	maxAttempt time.Duration
+	taskTTL    time.Duration
+	logger     *slog.Logger
 }
 
 var (
@@ -213,6 +214,14 @@ func New(config Config) (*Service, error) {
 	if lease < MinLease || lease > MaxLease {
 		return nil, fmt.Errorf("tasks: lease duration %s is outside the documented range %s..%s", lease, MinLease, MaxLease)
 	}
+	maxAttempt := config.MaxAttemptDuration
+	if maxAttempt <= 0 {
+		maxAttempt = MaxAttemptDuration
+	}
+	if maxAttempt < 2*MinLease || maxAttempt > MaxTaskTTL {
+		return nil, fmt.Errorf("tasks: maximum attempt duration %s is outside the documented range %s..%s",
+			maxAttempt, 2*MinLease, MaxTaskTTL)
+	}
 	taskTTL := config.TaskTTL
 	if taskTTL <= 0 {
 		taskTTL = DefaultTaskTTL
@@ -220,28 +229,21 @@ func New(config Config) (*Service, error) {
 	if taskTTL < MinTaskTTL || taskTTL > MaxTaskTTL {
 		return nil, fmt.Errorf("tasks: task TTL %s is outside the documented range %s..%s", taskTTL, MinTaskTTL, MaxTaskTTL)
 	}
-	maxLogLines := config.MaxLogLinesPerTask
-	if maxLogLines <= 0 {
-		maxLogLines = MaxLogLinesPerTask
-	}
-	if maxLogLines > MaxLogLinesPerTask {
-		return nil, fmt.Errorf("tasks: per-task log budget %d exceeds the hard cap %d", maxLogLines, MaxLogLinesPerTask)
-	}
 	logger := config.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
-		store:       config.Store,
-		auditTx:     config.AuditTx,
-		tx:          config.Tx,
-		readTx:      config.ReadTx,
-		clock:       config.Clock,
-		newID:       config.NewID,
-		lease:       lease,
-		taskTTL:     taskTTL,
-		maxLogLines: maxLogLines,
-		logger:      logger,
+		store:      config.Store,
+		auditTx:    config.AuditTx,
+		tx:         config.Tx,
+		readTx:     config.ReadTx,
+		clock:      config.Clock,
+		newID:      config.NewID,
+		lease:      lease,
+		maxAttempt: maxAttempt,
+		taskTTL:    taskTTL,
+		logger:     logger,
 	}, nil
 }
 
@@ -250,38 +252,6 @@ func (s *Service) Now() domain.Timestamp { return s.clock.Now().UTC() }
 
 // LeaseDuration reports the configured default lease.
 func (s *Service) LeaseDuration() time.Duration { return s.lease }
-
-// TaskLogs returns a bounded page of stored log lines for one task.
-func (s *Service) TaskLogs(ctx context.Context, actor app.Actor, id domain.TaskID, fromSequence int64, limit int) (app.TaskLogPage, error) {
-	task, err := s.GetTask(ctx, actor, id)
-	if err != nil {
-		return app.TaskLogPage{}, err
-	}
-	if limit <= 0 || limit > 200 {
-		limit = 200
-	}
-	lines, err := s.store.Tasks().TaskLogs(ctx, task.ID, fromSequence, limit)
-	if err != nil {
-		return app.TaskLogPage{}, mapStoreError(err)
-	}
-	stored, err := s.store.Tasks().CountTaskLogs(ctx, task.ID)
-	if err != nil {
-		return app.TaskLogPage{}, mapStoreError(err)
-	}
-	page := app.TaskLogPage{Stored: stored, Items: make([]app.TaskLogLine, 0, len(lines))}
-	for _, line := range lines {
-		page.Items = append(page.Items, app.TaskLogLine{
-			Stream:     line.Stream,
-			OccurredAt: line.OccurredAt,
-			Line:       line.Line,
-		})
-	}
-	if len(lines) == limit {
-		page.HasMore = true
-		page.NextCursor = strconv.FormatInt(lines[len(lines)-1].Sequence+1, 10)
-	}
-	return page, nil
-}
 
 // TaskAttempts returns the lease history of one task.
 func (s *Service) TaskAttempts(ctx context.Context, actor app.Actor, id domain.TaskID) ([]app.TaskAttempt, error) {
@@ -1039,9 +1009,6 @@ func (s *Service) ReportTaskProgress(ctx context.Context, actor app.Actor, repor
 	if len(report.Steps) > MaxTaskSteps {
 		return domain.Task{}, validationError("step_statuses", "a progress report may carry at most 100 steps")
 	}
-	if len(report.Logs) > MaxLogLinesPerReport {
-		return domain.Task{}, validationError("logs", "a progress report may carry at most 200 log lines")
-	}
 	attempt := report.Attempt
 	if attempt <= 0 {
 		attempt = s.currentAttempt(ctx, report.TaskID)
@@ -1056,8 +1023,7 @@ func (s *Service) ReportTaskProgress(ctx context.Context, actor app.Actor, repor
 		Steps:         report.Steps,
 		ReportedAt:    report.ReportedAt,
 		UpdatedAt:     now,
-		Logs:          toLogLines(report.Logs, attempt, now),
-		MaxLogLines:   s.maxLogLines,
+		LeaseRenewal:  s.renewalFor(ctx, report.TaskID, attempt, now),
 	})
 	if err != nil {
 		return domain.Task{}, mapStoreError(err)
@@ -1071,6 +1037,40 @@ func (s *Service) ReportTaskProgress(ctx context.Context, actor app.Actor, repor
 		}
 	}
 	return task, nil
+}
+
+// renewalFor computes the lease deadline a progress report extends to, or nil.
+//
+// Two bounds apply and the tighter one wins:
+//
+//   - the lease itself, from this report's instant, so a working Agent is never judged dead;
+//   - the attempt ceiling, measured from when the attempt was claimed, so reporting progress
+//     forever cannot hold the task forever.
+//
+// When the ceiling is already behind us the renewal is nil and the lease simply lapses: the sweep
+// then recovers the task, which is the honest outcome for an attempt that has run past its budget.
+func (s *Service) renewalFor(ctx context.Context, taskID domain.TaskID, attempt int, now domain.Timestamp) *domain.Timestamp {
+	attemptRecord, err := s.store.Tasks().LatestAttempt(ctx, taskID)
+	if err != nil {
+		// Without the attempt record the ceiling cannot be computed, so the conservative choice is
+		// not to extend the lease at all.
+		return nil
+	}
+	if attempt > 0 && attemptRecord.Attempt != attempt {
+		return nil
+	}
+	if attemptRecord.Attempt == 0 {
+		return nil
+	}
+	ceiling := attemptRecord.ClaimedAt.Add(s.maxAttempt)
+	if !now.Before(ceiling) {
+		return nil
+	}
+	deadline := now.Add(s.lease)
+	if deadline.After(ceiling) {
+		deadline = ceiling
+	}
+	return &deadline
 }
 
 // StartExecution moves a claimed task to running.
@@ -1160,9 +1160,6 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 	}
 	if len(report.Steps) > MaxTaskSteps {
 		return domain.Task{}, validationError("step_outcomes", "a result report may carry at most 100 steps")
-	}
-	if len(report.Logs) > MaxLogLinesPerReport {
-		return domain.Task{}, validationError("logs", "a result report may carry at most 200 log lines")
 	}
 	if _, err := domain.TaskStatusForResult(report.Result.Outcome); err != nil {
 		return domain.Task{}, validationError("result.outcome", "the outcome is not a declared task outcome")
@@ -1366,37 +1363,37 @@ func unknownReason(result domain.TaskResult) string {
 // Leases, TTL and recovery
 // ---------------------------------------------------------------------------
 
-// ExpireLeases returns every task whose lease lapsed to a claimable or terminal state.
+// ExpireLeases returns every task whose lease lapsed.
 //
-// The two paths are deliberately different:
+// The path depends on where the task was, because "the Agent went silent" means something
+// different before and during execution:
 //
-//   - a `claimed` or `running` task returns to `approved` (`lease_expired`), so a restarted or
-//     reconnected Agent can claim it again; it is never marked failed, because an unanswered
-//     lease says nothing about whether the work happened;
-//   - a `cancelling` task becomes `cancelled`: the stop was already requested and the Agent that
-//     would have confirmed it is gone, so keeping it pending would hide it forever.
+//   - `claimed` -> `approved`: an Agent held the lease but never started, so nothing can have
+//     happened and the work is safe to offer again;
+//   - `running` -> `unknown` (`outcome_uncertain`): the Agent was executing when it went silent.
+//     The side effect may or may not have landed, so the task must NOT return to the queue - that
+//     is how the same operation is applied twice - and it must not be reported as failed either,
+//     because a missing answer is not evidence of failure. Only reconciliation (#43) may resolve
+//     it;
+//   - `cancelling` -> `cancelled`: the stop was already requested and the Agent that would have
+//     confirmed it is gone, so keeping it pending would hide it forever.
+//
+// Every one of those edges is declared in the frozen TaskLifecycle; this function never invents
+// one. A state without a declared expiry edge is reported as a per-task failure instead of
+// aborting the sweep.
+//
+// A failure on one task never stops the pass: rows are independent, and one unexpirable row must
+// not prevent every other lease and every due TTL from being processed. The errors are collected
+// and returned together so the caller still sees that something went wrong.
 func (s *Service) ExpireLeases(ctx context.Context, now domain.Timestamp) ([]domain.Task, error) {
-	candidates, err := s.store.Tasks().ExpiredLeases(ctx, now, SweepBatch)
-	if err != nil {
-		return nil, mapStoreError(err)
-	}
-	expired := make([]domain.Task, 0, len(candidates))
-	for _, candidate := range candidates {
-		updated, expireErr := s.expireLease(ctx, candidate, now)
-		if expireErr != nil {
-			if errors.Is(expireErr, persistence.ErrConflict) {
-				// Another writer moved it between the read and the update; the next sweep sees
-				// the new state.
-				continue
-			}
-			return expired, mapStoreError(expireErr)
-		}
-		expired = append(expired, updated)
-	}
-	return expired, nil
+	return s.expireBatch(ctx, now, "lease", func(task domain.Task) (domain.Task, error) {
+		return s.expireLease(ctx, task, now)
+	}, func(ctx context.Context, now domain.Timestamp) ([]domain.Task, error) {
+		return s.store.Tasks().ExpiredLeases(ctx, now, SweepBatch)
+	})
 }
 
-// expireLease applies one lease expiry.
+// expireLease applies one lease expiry through the edge its state declares.
 func (s *Service) expireLease(ctx context.Context, task domain.Task, now domain.Timestamp) (domain.Task, error) {
 	var result domain.Task
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
@@ -1407,20 +1404,31 @@ func (s *Service) expireLease(ctx context.Context, task domain.Task, now domain.
 		if current.LeaseExpiresAt == nil || current.LeaseExpiresAt.After(now) {
 			return persistence.ErrConflict
 		}
+		trigger, reason, ok := leaseExpiryTransition(current.Status())
+		if !ok {
+			return fmt.Errorf("%w: no declared lease-expiry edge from %q",
+				persistence.ErrInvalidRecord, current.Status())
+		}
 		previous := current.Status()
-		if err := current.ApplyTrigger("lease_expired", now); err != nil {
-			return fmt.Errorf("expire lease: %w", err)
+		if err := current.ApplyTrigger(trigger, now); err != nil {
+			return fmt.Errorf("expire lease from %s: %w", previous, err)
 		}
 		current.LeaseExpiresAt = nil
 		current.ClaimedByAgentID = nil
+		if current.Status() == contract.TaskStatusUnknown {
+			// The schema requires an unknown outcome to say why, and the finish columns stay NULL:
+			// an uncertain task is not finished, it is unresolved.
+			current.UnknownReason = reason
+		}
 		if err := repos.Tasks().SetTaskState(ctx, current, previous); err != nil {
 			return err
 		}
 		actor := systemActor()
 		if err := s.recordAudit(ctx, repos, actor, domain.AuditActionTaskTransitioned, current,
-			stringPtr("lease_expired"), map[string]any{
-				"from": string(previous),
-				"to":   string(current.Status()),
+			&trigger, map[string]any{
+				"from":        string(previous),
+				"to":          string(current.Status()),
+				"reason_code": reason,
 			}); err != nil {
 			return err
 		}
@@ -1433,22 +1441,82 @@ func (s *Service) expireLease(ctx context.Context, task domain.Task, now domain.
 	return result, nil
 }
 
+// leaseExpiryTransition returns the declared edge for a task whose lease lapsed.
+//
+// It is a table rather than a switch so a state that gains an expiry edge later is a one-line
+// addition, and so the `ok` result is what forces the caller to handle an undeclared state
+// explicitly instead of applying a trigger that does not exist.
+func leaseExpiryTransition(status domain.TaskStatus) (trigger, reason string, ok bool) {
+	switch status {
+	case contract.TaskStatusClaimed:
+		// Nothing started, so the work is safe to offer again.
+		return "lease_expired", "lease_expired_before_start", true
+	case contract.TaskStatusRunning:
+		// The Agent was executing: the outcome is genuinely uncertain, not failed and not retryable.
+		return "outcome_uncertain", "unanswered_while_running", true
+	case contract.TaskStatusCancelling:
+		// The stop was requested and the Agent that would confirm it is gone.
+		return "lease_expired", "lease_expired_while_cancelling", true
+	default:
+		return "", "", false
+	}
+}
+
 // ExpireDueTasks moves tasks past their TTL to `expired`.
+//
+// Like the lease sweep, one bad row never stops the pass; see expireBatch.
 func (s *Service) ExpireDueTasks(ctx context.Context, now domain.Timestamp) ([]domain.Task, error) {
-	candidates, err := s.store.Tasks().DueTasks(ctx, now, SweepBatch)
+	return s.expireBatch(ctx, now, "ttl", func(task domain.Task) (domain.Task, error) {
+		return s.expireTask(ctx, task, now)
+	}, func(ctx context.Context, now domain.Timestamp) ([]domain.Task, error) {
+		return s.store.Tasks().DueTasks(ctx, now, SweepBatch)
+	})
+}
+
+// expireBatch applies one expiry to each candidate, continuing past per-row failures.
+//
+// The sweep is the mechanism that keeps leases and TTLs from accumulating, so its failure mode
+// matters more than its happy path: a single row that cannot transition - a state without a
+// declared expiry edge, a corrupt record, an unexpected error - must not stop every other row from
+// being swept. That is exactly how a bug in one state turned into "the whole engine stops" before,
+// because the loop returned on the first error and the caller aborted the rest of the pass.
+//
+// A row another writer already moved is not a failure: it is skipped silently, because the next
+// pass reads the new state. Real failures are collected and returned together, so the caller still
+// learns that something went wrong without losing the work that did succeed.
+func (s *Service) expireBatch(
+	ctx context.Context,
+	now domain.Timestamp,
+	kind string,
+	apply func(domain.Task) (domain.Task, error),
+	list func(context.Context, domain.Timestamp) ([]domain.Task, error),
+) ([]domain.Task, error) {
+	candidates, err := list(ctx, now)
 	if err != nil {
 		return nil, mapStoreError(err)
 	}
 	expired := make([]domain.Task, 0, len(candidates))
+	var failures []error
 	for _, candidate := range candidates {
-		updated, expireErr := s.expireTask(ctx, candidate, now)
-		if expireErr != nil {
-			if errors.Is(expireErr, persistence.ErrConflict) {
-				continue
-			}
-			return expired, mapStoreError(expireErr)
+		updated, applyErr := apply(candidate)
+		switch {
+		case applyErr == nil:
+			expired = append(expired, updated)
+		case errors.Is(applyErr, persistence.ErrConflict):
+			// Another writer moved it between the read and the update; the next pass sees the
+			// new state.
+		default:
+			failures = append(failures, fmt.Errorf("task %s: %w", candidate.ID, applyErr))
+			s.logger.Warn("task expiry skipped one row and continued",
+				slog.String("sweep", kind),
+				slog.String("task_id", candidate.ID),
+				slog.String("status", string(candidate.Status())),
+				slog.String("error", applyErr.Error()))
 		}
-		expired = append(expired, updated)
+	}
+	if len(failures) > 0 {
+		return expired, fmt.Errorf("%d of %d %s expiries failed: %w",
+			len(failures), len(candidates), kind, errors.Join(failures...))
 	}
 	return expired, nil
 }
@@ -1722,44 +1790,6 @@ func stringPtr(value string) *string { return &value }
 // formatTimestamp renders an instant for audit detail. It is a machine value, not a display one.
 func formatTimestamp(value domain.Timestamp) string {
 	return value.UTC().Format(time.RFC3339Nano)
-}
-
-// toLogLines converts reported log lines, dropping anything over the per-line cap.
-//
-// A line that exceeds the schema cap is truncated rather than rejected: an Agent's diagnostic
-// output is useful evidence, and losing the whole report because one line was long would trade a
-// small fidelity loss for a large one.
-func toLogLines(lines []app.TaskLogLine, attempt int, now domain.Timestamp) []persistence.TaskLogLine {
-	if len(lines) == 0 {
-		return nil
-	}
-	out := make([]persistence.TaskLogLine, 0, len(lines))
-	for _, line := range lines {
-		text := line.Line
-		if len(text) > MaxLogLineBytes {
-			text = text[:MaxLogLineBytes]
-		}
-		if strings.TrimSpace(text) == "" {
-			continue
-		}
-		stream := line.Stream
-		switch stream {
-		case persistence.TaskLogStdout, persistence.TaskLogStderr, persistence.TaskLogAgent:
-		default:
-			stream = persistence.TaskLogAgent
-		}
-		occurred := line.OccurredAt
-		if occurred.IsZero() {
-			occurred = now
-		}
-		out = append(out, persistence.TaskLogLine{
-			Attempt:    attempt,
-			Stream:     stream,
-			OccurredAt: occurred,
-			Line:       text,
-		})
-	}
-	return out
 }
 
 // currentAttempt reports the newest attempt of a task, or zero when there is none.

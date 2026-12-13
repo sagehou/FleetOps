@@ -759,6 +759,71 @@ func TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart(t *testing.T) {
 	}
 }
 
+// TestExpiredLeaseOfARunningTaskBecomesUnknown is the regression guard for a bug that could stop
+// the whole engine.
+//
+// The frozen state machine declares `lease_expired` only from `claimed` and `cancelling`. A
+// `running` task whose Agent went silent was driven through that same trigger, which fails with
+// ErrStateTransition; the sweep then returned on the first error and every later lease and every
+// due TTL in the same pass was skipped. One stuck task froze all expiry.
+//
+// The correct outcome is also the semantically right one: a task that was executing when its Agent
+// vanished has an *uncertain* result, not a failed one and not a retryable one. Reporting it as
+// failed would invite a retry that applies the operation twice; returning it to the queue would do
+// the same. It becomes `unknown` via `outcome_uncertain`, which the frozen machine already declares.
+func TestExpiredLeaseOfARunningTaskBecomesUnknown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	// The work starts, then the Agent goes silent mid-execution.
+	if _, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 50,
+	}); err != nil {
+		t.Fatalf("report progress: %v", err)
+	}
+	h.clock.Advance(2 * time.Minute)
+
+	expired, err := h.engine.ExpireLeases(ctx, h.clock.Now())
+	if err != nil {
+		t.Fatalf("the lease sweep must not fail on a running task: %v", err)
+	}
+	if len(expired) != 1 {
+		t.Fatalf("expired = %d, want the running task", len(expired))
+	}
+	stored, err := h.engine.GetTask(ctx, operator(), task.ID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusUnknown {
+		t.Fatalf("status = %q, want unknown: an unanswered running task is not a failure",
+			stored.Status())
+	}
+	if stored.UnknownReason == "" {
+		t.Fatalf("an unknown task must record why it is unknown")
+	}
+	if stored.FinishedAt != nil {
+		t.Fatalf("an unknown task is unresolved, not finished")
+	}
+	if stored.ClaimedByAgentID != nil || stored.LeaseExpiresAt != nil {
+		t.Fatalf("the lapsed lease must be released, got agent=%v lease=%v",
+			stored.ClaimedByAgentID, stored.LeaseExpiresAt)
+	}
+	// It is not claimable again: re-running it is exactly the duplicate side effect this prevents.
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Task != nil {
+		t.Fatalf("an unknown task must not be re-claimable")
+	}
+}
+
 // TestLateResultAfterARestartIsRefused proves a recovered task cannot be finished by the attempt
 // that lost its lease.
 func TestLateResultAfterARestartIsRefused(t *testing.T) {
@@ -912,7 +977,7 @@ func TestUnknownOutcomeIsNotAFailure(t *testing.T) {
 	}
 }
 
-// TestProgressStartsTheTaskAndPersistsSteps covers progress, the implicit start and bounded logs.
+// TestProgressStartsTheTaskAndPersistsSteps covers progress and the implicit start.
 func TestProgressStartsTheTaskAndPersistsSteps(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -929,7 +994,6 @@ func TestProgressStartsTheTaskAndPersistsSteps(t *testing.T) {
 		Steps: []domain.TaskStep{{
 			StepID: "restart", Operation: "systemd.restart", FailurePolicy: contract.TaskStepFailurePolicyStopDependents,
 		}},
-		Logs: []app.TaskLogLine{{Stream: "stdout", Line: "restarting unit"}},
 	})
 	if err != nil {
 		t.Fatalf("report progress: %v", err)
@@ -940,13 +1004,6 @@ func TestProgressStartsTheTaskAndPersistsSteps(t *testing.T) {
 	if progressed.ProgressPercent != 40 {
 		t.Fatalf("progress = %v, want 40", progressed.ProgressPercent)
 	}
-	logs, err := h.engine.TaskLogs(context.Background(), operator(), task.ID, 1, 10)
-	if err != nil {
-		t.Fatalf("read logs: %v", err)
-	}
-	if len(logs.Items) != 1 || logs.Items[0].Line != "restarting unit" {
-		t.Fatalf("logs = %+v, want the reported line", logs.Items)
-	}
 	// Progress is monotonic for display: a smaller later value does not move it backwards.
 	after, err := h.engine.ReportTaskProgress(context.Background(), agentActor(testAgentID), app.TaskProgress{
 		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 10,
@@ -956,6 +1013,107 @@ func TestProgressStartsTheTaskAndPersistsSteps(t *testing.T) {
 	}
 	if after.ProgressPercent != 40 {
 		t.Fatalf("progress regressed to %v", after.ProgressPercent)
+	}
+}
+
+// TestProgressRenewsTheLeaseSoASlowStepSurvives covers the lease-renewal contract.
+//
+// The lease is 60s, and a real operation (a restart, a package upgrade) can take longer than that.
+// Progress is the only liveness signal such a step produces, so a report must extend the lease;
+// otherwise the sweeper declares a working Agent dead in the middle of its work, and the task is
+// recovered while the side effect is still running.
+func TestProgressRenewsTheLeaseSoASlowStepSurvives(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	claimed, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claimed.Task == nil {
+		t.Fatalf("claim returned no task")
+	}
+	firstLease := claimed.LeaseExpiry
+
+	// Most of the lease elapses, then the Agent reports progress.
+	h.clock.Advance(50 * time.Second)
+	progressed, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 30,
+	})
+	if err != nil {
+		t.Fatalf("report progress: %v", err)
+	}
+	if progressed.LeaseExpiresAt == nil {
+		t.Fatalf("a progress report must leave the task leased")
+	}
+	if !progressed.LeaseExpiresAt.After(firstLease) {
+		t.Fatalf("lease was not renewed: %s -> %s", firstLease, progressed.LeaseExpiresAt)
+	}
+
+	// The original deadline passes, but the renewed lease has not: the sweep must leave it alone.
+	h.clock.Advance(20 * time.Second)
+	expired, err := h.engine.ExpireLeases(ctx, h.clock.Now())
+	if err != nil {
+		t.Fatalf("expire leases: %v", err)
+	}
+	if len(expired) != 0 {
+		t.Fatalf("a renewed lease was expired: %+v", expired)
+	}
+	stored, err := h.engine.GetTask(ctx, operator(), task.ID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusRunning {
+		t.Fatalf("status = %q, want running: the working Agent must not be declared dead", stored.Status())
+	}
+}
+
+// TestLeaseRenewalIsCappedByTheAttemptCeiling proves the renewal cannot be abused.
+//
+// An Agent that reports progress forever would hold the task forever, so the ceiling is measured
+// from the claim: once it is reached the renewal stops, the lease lapses and the sweep recovers the
+// task. Without the cap, a single misbehaving Agent could starve every other Agent of that work.
+func TestLeaseRenewalIsCappedByTheAttemptCeiling(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+
+	// Report progress repeatedly across the whole attempt budget, stopping just short of it.
+	for elapsed := time.Duration(0); elapsed < tasks.MaxAttemptDuration-time.Minute; elapsed += 50 * time.Second {
+		h.clock.Advance(50 * time.Second)
+		if _, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
+			TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 50,
+		}); err != nil {
+			t.Fatalf("report progress at %s: %v", elapsed, err)
+		}
+	}
+	// Now past the ceiling: the report is accepted but grants no further extension.
+	h.clock.Advance(2 * time.Minute)
+	progressed, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 51,
+	})
+	if err != nil {
+		t.Fatalf("report progress past the ceiling: %v", err)
+	}
+	if progressed.LeaseExpiresAt != nil && progressed.LeaseExpiresAt.After(h.clock.Now().Add(tasks.MaxAttemptDuration)) {
+		t.Fatalf("renewal %s exceeds the attempt ceiling", progressed.LeaseExpiresAt)
+	}
+
+	// Once the last granted lease lapses the sweep recovers it, so the cap really bounds the hold.
+	h.clock.Advance(tasks.MaxAttemptDuration)
+	expired, err := h.engine.ExpireLeases(ctx, h.clock.Now())
+	if err != nil {
+		t.Fatalf("expire leases: %v", err)
+	}
+	if len(expired) != 1 {
+		t.Fatalf("expired = %d, want the over-budget attempt to be recovered", len(expired))
 	}
 }
 

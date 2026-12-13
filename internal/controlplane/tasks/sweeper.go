@@ -121,28 +121,35 @@ func (s *Sweeper) loop(ctx context.Context) {
 
 // RunOnce performs one sweep of both expiry paths.
 //
-// It is exported so a test (and a manual operator action) can run the same code the loop runs
-// instead of reimplementing it.
+// The two passes are independent: the lease sweep no longer returns early on a failure, but even a
+// whole-pass failure must not skip the TTL sweep. Stopping the second pass because the first had a
+// problem is how "one bad row" became "nothing is ever expired again" — the queue then keeps
+// offering work whose deadline has passed, and every lapsed lease stays lapsed.
+//
+// Both passes are always attempted; their problems are reported together at the end. It is
+// exported so a test (and a manual operator action) can run the same code the loop runs instead of
+// reimplementing it.
 func (s *Sweeper) RunOnce(ctx context.Context) {
 	now := s.engine.Now()
-	leases, err := s.engine.ExpireLeases(ctx, now)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.logger.Warn("task lease expiry sweep failed", slog.String("error", err.Error()))
-		}
-		return
-	}
-	due, err := s.engine.ExpireDueTasks(ctx, now)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.logger.Warn("task TTL expiry sweep failed", slog.String("error", err.Error()))
-		}
-		return
-	}
+	leases, leaseErr := s.engine.ExpireLeases(ctx, now)
+	due, ttlErr := s.engine.ExpireDueTasks(ctx, now)
 	if len(leases) > 0 || len(due) > 0 {
 		s.logger.Info("task sweep applied expiries",
 			slog.Int("leases", len(leases)),
 			slog.Int("ttl", len(due)))
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if leaseErr != nil {
+		s.logger.Warn("task lease expiry sweep reported failures",
+			slog.Int("expired", len(leases)),
+			slog.String("error", leaseErr.Error()))
+	}
+	if ttlErr != nil {
+		s.logger.Warn("task TTL expiry sweep reported failures",
+			slog.Int("expired", len(due)),
+			slog.String("error", ttlErr.Error()))
 	}
 }
 

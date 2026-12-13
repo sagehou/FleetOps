@@ -223,6 +223,62 @@ func TestClaimRulesRefuseAParameterSchemaViolation(t *testing.T) {
 	}
 }
 
+// TestValidateSchemaEnforcesARegisteredOperationSchema covers the schema layer that only applies
+// once an operation declares its parameters.
+//
+// The operation catalogue (#21/#26/#52) owns these declarations; this test registers one to prove the
+// seam works and that the checks are real rather than documented-only. Without a registration the
+// structural rules still apply - a step may not declare a duplicate, unsafe or oversized parameter
+// set - but the required list is unknown and is not invented.
+func TestValidateSchemaEnforcesARegisteredOperationSchema(t *testing.T) {
+	// Not parallel: it installs a process-wide schema entry.
+	t.Cleanup(func() {
+		domain.RegisterStepOperationSchema(domain.StepOperationSchema{Operation: "systemd.restart"})
+	})
+	domain.RegisterStepOperationSchema(domain.StepOperationSchema{
+		Operation:          "systemd.restart",
+		RequiredParameters: []string{"unit"},
+		MaxParameters:      2,
+	})
+
+	valid := taskEngineTask(t, contract.TaskStatusApproved)
+	valid.Steps[0].Parameters = []string{"unit"}
+	if err := valid.ValidateSchema(); err != nil {
+		t.Fatalf("a step satisfying the registered schema must pass: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		parameters []string
+	}{
+		{"missing required parameter", []string{"restart_mode"}},
+		{"more parameters than the schema allows", []string{"unit", "mode", "timeout"}},
+		{"duplicate parameter", []string{"unit", "unit"}},
+		{"unsafe parameter name", []string{"unit", "Unit Name"}},
+		{"empty parameter name", []string{"unit", ""}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			task := taskEngineTask(t, contract.TaskStatusApproved)
+			task.Steps[0].Parameters = testCase.parameters
+			if err := task.ValidateSchema(); err == nil {
+				t.Fatalf("parameters %v must be refused", testCase.parameters)
+			}
+		})
+	}
+
+	// Too many parameter names is refused even with no schema registered.
+	domain.RegisterStepOperationSchema(domain.StepOperationSchema{Operation: "systemd.restart"})
+	oversized := taskEngineTask(t, contract.TaskStatusApproved)
+	oversized.Steps[0].Parameters = make([]string, domain.MaxStepParameters+1)
+	for index := range oversized.Steps[0].Parameters {
+		oversized.Steps[0].Parameters[index] = "param"
+	}
+	if err := oversized.ValidateSchema(); err == nil {
+		t.Fatalf("more than %d declared parameters must be refused", domain.MaxStepParameters)
+	}
+}
+
 // TestClaimRulesRefuseAnAgentWhoseGrantExcludesItsNode covers the scope precondition.
 func TestClaimRulesRefuseAnAgentWhoseGrantExcludesItsNode(t *testing.T) {
 	t.Parallel()

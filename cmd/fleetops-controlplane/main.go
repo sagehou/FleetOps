@@ -101,7 +101,6 @@ func run(args []string, stdout io.Writer) error {
 	auditRetentionInterval := fs.Duration("audit-retention-sweep-interval", time.Hour, "retention sweep cadence (0 disables background sweeps)")
 	taskLease := fs.Duration("task-lease", tasks.DefaultLease, "task claim lease duration (15s-10m)")
 	taskSweep := fs.Duration("task-sweep-interval", 15*time.Second, "cadence of the expired-lease and expired-TTL sweep (0 disables it)")
-	taskMaxLogLines := fs.Int("task-max-log-lines", tasks.MaxLogLinesPerTask, "per-task stored log budget (hard cap 500)")
 	taskTTL := fs.Duration("task-ttl", tasks.DefaultTaskTTL, "maximum lifetime of a submitted task (1m-24h, clamped to the plan approval window)")
 
 	if err := fs.Parse(args); err != nil {
@@ -462,14 +461,13 @@ func run(args []string, stdout io.Writer) error {
 	// The Task Engine is constructed after the audit service: every state change it accepts is
 	// chained in the same transaction, so a task change that cannot be audited does not commit.
 	taskService, err := tasks.New(tasks.Config{
-		Store:              store,
-		AuditTx:            auditService,
-		Tx:                 store,
-		ReadTx:             store,
-		LeaseDuration:      *taskLease,
-		TaskTTL:            *taskTTL,
-		MaxLogLinesPerTask: *taskMaxLogLines,
-		Logger:             logger,
+		Store:         store,
+		AuditTx:       auditService,
+		Tx:            store,
+		ReadTx:        store,
+		LeaseDuration: *taskLease,
+		TaskTTL:       *taskTTL,
+		Logger:        logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build task engine: %w", err)

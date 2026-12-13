@@ -489,19 +489,6 @@ type TaskProgress struct {
 	CurrentStepID string
 	Steps         []domain.TaskStep
 	ReportedAt    domain.Timestamp
-	// Logs are bounded, untrusted log lines attached to the report. They are stored as data and
-	// never parsed into an instruction, a permission or a state.
-	Logs []TaskLogLine
-}
-
-// TaskLogLine is one bounded log line reported by an Agent.
-//
-// Stream is a stable identifier (`stdout`, `stderr`, `agent`); Line is opaque text whose length the
-// service caps. Neither is localized and neither is ever interpreted.
-type TaskLogLine struct {
-	Stream     string
-	OccurredAt domain.Timestamp
-	Line       string
 }
 
 // TaskResultReport is an Agent result report.
@@ -512,7 +499,6 @@ type TaskResultReport struct {
 	Result     domain.TaskResult
 	Steps      []domain.TaskStep
 	ReportedAt domain.Timestamp
-	Logs       []TaskLogLine
 }
 
 // TaskClaim is the outcome of one Agent claim.
@@ -535,14 +521,6 @@ type TaskCancellation struct {
 	AlreadyInEffect bool
 }
 
-// TaskLogPage is one bounded page of task log lines.
-type TaskLogPage struct {
-	Items      []TaskLogLine
-	NextCursor string
-	HasMore    bool
-	Stored     int
-}
-
 // TaskEngineService is the operational surface of the durable task engine.
 //
 // It is separate from TaskService on purpose: TaskService is the frozen contract's read/control
@@ -557,8 +535,6 @@ type TaskEngineService interface {
 	CancelOnPermissionRevocation(ctx context.Context, agentID domain.AgentIdentityID, reason string) (int, error)
 	// StartExecution moves a claimed task to running.
 	StartExecution(ctx context.Context, actor Actor, id domain.TaskID, attempt int) (domain.Task, error)
-	// TaskLogs returns a bounded page of stored log lines.
-	TaskLogs(ctx context.Context, actor Actor, id domain.TaskID, fromSequence int64, limit int) (TaskLogPage, error)
 	// TaskAttempts returns the lease history of one task.
 	TaskAttempts(ctx context.Context, actor Actor, id domain.TaskID) ([]TaskAttempt, error)
 	// Now reports the service clock so a scheduler passes one instant to a sweep.

@@ -129,7 +129,7 @@ internal/persistence/sqlitestore/migrations/
 | 0009 | #30 key rotation overlap deadline, idempotency records and durable signed-authorization nonces | shipped |
 | 0010 | #33 audit chain state, signed checkpoints, anchor receipts and retention segments | shipped |
 | 0011 | #31 custom roles, account role bindings, Agent permission and scope snapshots | shipped |
-| 0012 | #20 task attempts, cancellation ledger, bounded task logs and queue indexes | shipped |
+| 0012 | #20 task attempts, cancellation ledger, step parameter schema and queue indexes | shipped |
 | 0013+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
@@ -206,7 +206,7 @@ Issue adds only its repository:
 |---|---|
 | `metric_batches`, `metric_samples`, `event_batches`, `events`, `inventory_snapshots`, `resources` | #10, #40/#41 |
 | `collection_policies`, `collection_policy_revisions` (repository in `0006`) | #11 |
-| `tasks`, `task_steps` (repository in `0012`, plus `task_attempts`, `task_cancellations`, `task_logs`) | #20 |
+| `tasks`, `task_steps` (repository in `0012`, plus `task_attempts`, `task_cancellations`) | #20 |
 | `plans`, `approvals` | #25/#42/#43 |
 | `audit_events` (append-only triggers live in 0001), `audit_chain_state`, `audit_checkpoints`, `audit_checkpoint_anchors`, `audit_retention_segments` (migration 0010) | #33 |
 | `exports`, `export_manifests` | #44–#49 |

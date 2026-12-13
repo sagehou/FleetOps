@@ -56,8 +56,19 @@ type TaskExecutor interface {
 	Execute(ctx context.Context, task generated.Task, progress ProgressReporter) (generated.TaskResult, []generated.TaskStep)
 }
 
+// executorStopGrace is how long the loop waits for an executor to honour cancellation.
+//
+// An executor is expected to stop at a safe checkpoint, which can take as long as the current step
+// takes to notice. The grace period bounds the wait so a lease loss cannot block the loop forever;
+// an executor that ignores it is abandoned with an error rather than silently continuing.
+const executorStopGrace = 30 * time.Second
+
 // ProgressReporter reports execution progress for one claimed task.
-type ProgressReporter func(percent float64, currentStep string, steps []generated.TaskStep, logs []string)
+//
+// It carries no log lines: the frozen TaskProgressReport is `additionalProperties: false` and has no
+// log field, so an executor's output cannot be sent over this surface. Task log ingestion belongs to
+// #19 (bounded log query and streaming) once the contract carries a field for it.
+type ProgressReporter func(percent float64, currentStep string, steps []generated.TaskStep)
 
 // TaskLoopOptions configure the polling loop.
 type TaskLoopOptions struct {
@@ -73,8 +84,10 @@ type TaskLoopOptions struct {
 	Capabilities []generated.AgentCapabilityKind
 	// PollWaitSeconds is the long-poll hint sent with each claim (0..60).
 	PollWaitSeconds int64
-	// MaxLogLines bounds the log lines attached to one progress or result report.
-	MaxLogLines int
+	// ExecutorStopGrace bounds how long a lease loss waits for the executor to stop. Zero uses
+	// executorStopGrace. It exists as an option so a test can assert the abandonment path without
+	// sleeping for the production grace period.
+	ExecutorStopGrace time.Duration
 	// Logger receives structured lines. It never receives task parameters or operation output.
 	Logger *slog.Logger
 	// Now supplies the reported_at instant. A nil function uses the system clock.
@@ -95,11 +108,8 @@ type TaskLoop struct {
 
 // NewTaskLoop validates the options.
 func NewTaskLoop(options TaskLoopOptions) (*TaskLoop, error) {
-	if options.MaxLogLines <= 0 {
-		options.MaxLogLines = 200
-	}
-	if options.MaxLogLines > 500 {
-		return nil, fmt.Errorf("task log budget %d exceeds the Control Plane cap 500", options.MaxLogLines)
+	if options.ExecutorStopGrace <= 0 {
+		options.ExecutorStopGrace = executorStopGrace
 	}
 	if options.PollWaitSeconds < 0 || options.PollWaitSeconds > 60 {
 		return nil, errors.New("task poll wait must be between 0 and 60 seconds")
@@ -160,8 +170,50 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 	)
 	logger.Info("task claimed")
 
-	progress := l.progressReporter(task, attempt, logger)
-	result, steps := l.runExecutor(ctx, task, progress)
+	// The executor runs under a context this loop can cancel. When the Control Plane reports that
+	// the lease is gone, another Agent may already own the task; letting this one finish would apply
+	// the same side effect twice, which is the failure the whole lease mechanism exists to prevent.
+	execCtx, cancelExec := context.WithCancel(ctx)
+	defer cancelExec()
+	leaseLost := make(chan struct{}, 1)
+	noteLeaseLost := func() {
+		select {
+		case leaseLost <- struct{}{}:
+		default:
+		}
+		cancelExec()
+	}
+	progress := l.progressReporter(task, attempt, logger, noteLeaseLost)
+
+	type execution struct {
+		result generated.TaskResult
+		steps  []generated.TaskStep
+	}
+	done := make(chan execution, 1)
+	go func() {
+		result, steps := l.runExecutor(execCtx, task, progress)
+		done <- execution{result: result, steps: steps}
+	}()
+
+	var finished execution
+	select {
+	case finished = <-done:
+	case <-leaseLost:
+		// Wait for the executor to observe the cancellation and return. Report nothing: the task
+		// belongs to whichever attempt holds the lease now, and a report from this one would be
+		// refused anyway.
+		select {
+		case <-done:
+			logger.Warn("task lease lost; execution stopped at a safe checkpoint and its result was dropped")
+		case <-time.After(l.options.ExecutorStopGrace):
+			// The executor ignored cancellation. Abandoning it is the only safe option left: the
+			// loop must not report on a lease it no longer holds, and it must not block forever.
+			logger.Error("task lease lost and the executor did not stop within the grace period; abandoning it",
+				slog.Duration("grace", l.options.ExecutorStopGrace))
+		}
+		return nil
+	}
+	result, steps := finished.result, finished.steps
 	if result.Outcome == "" {
 		// An executor that returns nothing has not proven the work happened. Reporting success
 		// would be the false green this whole Issue exists to prevent.
@@ -241,9 +293,9 @@ func (l *TaskLoop) forgetAttempt(taskID string) {
 // Progress is reported on every step transition but not on every percent change: a chatty executor
 // would otherwise fill the request budget with values a human cannot read. The last reported
 // percent is tracked so a regression is never sent.
-func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger) ProgressReporter {
+func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onLeaseLost func()) ProgressReporter {
 	last := 0.0
-	return func(percent float64, currentStep string, steps []generated.TaskStep, logs []string) {
+	return func(percent float64, currentStep string, steps []generated.TaskStep) {
 		if percent < last {
 			percent = last
 		}
@@ -261,14 +313,18 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		}
 		if _, err := l.options.Client.ReportTaskProgress(context.Background(), string(task.ID), report); err != nil {
 			if errors.Is(err, telemetry.ErrTaskLeaseLost) {
-				logger.Warn("task lease lost while reporting progress; the executor should stop")
+				// The lease is gone, so the work must stop now: another Agent may already be
+				// running it, and continuing would apply the same operation twice.
+				logger.Warn("task lease lost while reporting progress; cancelling the execution")
+				if onLeaseLost != nil {
+					onLeaseLost()
+				}
 				return
 			}
 			// Progress is advisory: a failure is logged and the execution continues, because
 			// the result report is what the Control Plane treats as authoritative.
 			logger.Debug("task progress report failed", slog.String("error", err.Error()))
 		}
-		_ = logs
 	}
 }
 
@@ -324,7 +380,6 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		AgentID:         identity.AgentIdentityID,
 		Capabilities:    capabilities,
 		PollWaitSeconds: wait,
-		MaxLogLines:     active.Limits.MaxLogLinesPerRequest,
 		Logger:          options.Logger,
 		Now:             options.Now,
 	})

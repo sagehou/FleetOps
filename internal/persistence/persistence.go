@@ -105,7 +105,7 @@ type Repositories interface {
 	// records through this repository or the AuditService; there is no second writer.
 	Audit() AuditRepository
 	// Tasks is the additive surface owned by Issue #20: the durable task state machine, its
-	// leases and attempts, bounded logs and the cancellation ledger. The `tasks` table has
+	// leases and attempts and the cancellation ledger. The `tasks` table has
 	// existed since 0001; this repository is what makes it the queue's source of truth instead
 	// of an in-memory list.
 	Tasks() TaskRepository

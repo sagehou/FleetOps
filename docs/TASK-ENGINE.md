@@ -85,10 +85,35 @@ one `ErrConflict`; the attempt row is inserted in the same transaction, so an at
 exist without the lease that granted it. `TestTaskClaimIsCompareAndSet` runs eight concurrent
 claimers and asserts exactly one winner and one attempt row.
 
-An expired lease is discovered by reading stored rows (`tasks.lease_expires_at <= now`),
-not by a timer that a crash would forget. `lease_expired` returns the task to `approved` — it never
-marks it failed — and the next claim takes attempt 2
-(`TestExpiredLeaseReturnsTaskToTheQueue`).
+An expired lease is discovered by reading stored rows (`tasks.lease_expires_at <= now`), not by a
+timer that a crash would forget. What happens next depends on where the task was, because "the Agent
+went silent" means different things before and during execution:
+
+| State | Trigger | To | Why |
+|---|---|---|---|
+| `claimed` | `lease_expired` | `approved` | nothing started, so the work is safe to offer again; the next claim takes attempt 2 (`TestExpiredLeaseReturnsTaskToTheQueue`) |
+| `running` | `outcome_uncertain` | `unknown` | the Agent was executing. The side effect may or may not have landed, so the task must not return to the queue (that applies it twice) and must not be marked failed (a missing answer is not evidence of failure). Only reconciliation (#43) resolves it (`TestExpiredLeaseOfARunningTaskBecomesUnknown`) |
+| `cancelling` | `lease_expired` | `cancelled` | the stop was requested and the Agent that would confirm it is gone |
+
+Every trigger in that table is a transition the frozen `TaskLifecycle` already declares; the engine
+does not invent an edge, and `leaseExpiryTransition` returns "undeclared" rather than defaulting when
+a state has none.
+
+### A bad row never stops the sweep
+
+Lease and TTL expiry both run through one batch that continues past per-row failures, collects them
+and reports them together. This is not defensive padding: the sweep's failure mode matters more than
+its happy path, and an earlier revision returned on the first error, so one task in a state with no
+expiry edge aborted the whole pass — no lease and no TTL was ever swept again while that row existed.
+A row another writer already moved is skipped silently, because the next pass reads the new state.
+
+### A progress report renews the lease
+
+The default lease is 60s and a real operation can take longer, so a progress report extends it. Two
+bounds apply and the tighter one wins: the lease itself (so a working Agent is never judged dead) and
+`MaxAttemptDuration` (30m, measured from the claim), so reporting progress forever cannot hold a task
+forever. Past the ceiling the renewal stops, the lease lapses and the sweep recovers the task — which
+is the honest outcome for an attempt that has run past its budget.
 
 ## Claim validation
 
@@ -103,7 +128,7 @@ An Agent is offered a candidate only if all of these hold. Each failure has its 
 | target covers the Agent's node | `task_node_mismatch` | node, node-group or instance target |
 | the Agent's own grant covers its node | `agent_scope_revoked` | checked before the scan and returned as `403`, so a narrowed grant is audited instead of reported as "no work" |
 | steps are executable | `task_integrity_failed` | non-empty, unique, no self-dependency, no cycle, no dangling dependency, every step has an operation and a declared failure policy, and the plan fingerprint is present |
-| parameters satisfy the declared schema | `task_schema_invalid` | every step carries a bounded `parameters_hash`, a schema-safe `step_id`, a bounded operation and no more than 64 unique dependencies |
+| parameters satisfy the declared schema | `task_schema_invalid` | the contract bounds on the step, the declared parameter names, and the operation's registered schema when one exists |
 | capability for the task type | `task_capability_missing` | `domain.CapabilityForTaskType`; an unmapped type is refused, never assumed harmless |
 
 Integrity is checked before the schema so a structurally broken task is not reported as a parameter
@@ -117,13 +142,21 @@ the canonicalized parameters — and deliberately never the values, so a plan ca
 without persisting secrets. Parameter *values* therefore do not exist at claim time, and a
 values-level check is not implementable without a contract change owned by #3.
 
-What is frozen, and what the claim enforces, is the declared parameter **shape**: `parameters_hash`
-present and ≤128 bytes, `step_id` matching the contract's pattern, `operation` ≤128 bytes, and
-`depends_on` ≤64 unique entries. Those are copied from the plan step onto the task step at creation
-(migration 0012) so the claim validates what it will hand the Agent rather than what a plan used to
-say. A per-operation value schema belongs to the operation catalogue in #21/#26/#52; when it lands,
-`domain.StepOperationSchema` is the seam it fills, and `TestClaimRefusesATaskWhoseParametersViolateTheSchema`
-is the test that keeps the current check honest.
+What is frozen, and what the claim enforces, is the declared parameter **shape**, in two layers:
+
+1. **Contract bounds**, always enforced: `parameters_hash` present and ≤128 bytes, `step_id` matching
+   the contract's pattern, `operation` ≤128 bytes, and `depends_on` ≤64 unique entries. They are
+   copied from the plan step onto the task step at creation (migration 0012) so the claim validates
+   what it will hand the Agent rather than what a plan used to say.
+2. **Declared parameter names**, always enforced structurally: ≤64 names, each schema-safe and unique.
+   Additionally, when the step's operation has a registered `domain.StepOperationSchema`, every
+   required parameter must be present and the count must be within that schema's limit
+   (`TestValidateSchemaEnforcesARegisteredOperationSchema`).
+
+The registry is empty until the operation catalogue lands, and it is empty *deliberately*: a guessed
+required-parameter list would refuse valid work or, worse, accept a step that cannot execute.
+`RegisterStepOperationSchema` is the one-line seam #21/#26/#52 fill.
+`TestClaimRefusesATaskWhoseParametersViolateTheSchema` keeps the claim-side check honest.
 
 The Agent identity, node, capabilities and scopes all come from the authenticated request. The body
 names an `agent_id`, but the service refuses a claim where the authenticated principal is not that
@@ -177,15 +210,27 @@ claim and attempt are still readable.
 The Agent side mirrors the rule: the task loop polls on start, tracks the attempt it was granted,
 and stops when its lease is lost instead of retrying a report against an attempt it no longer owns.
 
-## Bounded logs
+## Task logs are not stored yet
 
-`task_logs` is bounded per task by `MaxLogLinesPerTask` (500 hard cap, configurable down). The bound
-is enforced inside the insert transaction, and `AppendTaskLogs` returns how many lines were
-**dropped** — a silent truncation would be evidence loss. One line is capped at 4096 bytes; an
-over-long line is truncated rather than failing the whole report.
+An earlier revision of this document claimed a bounded per-task log store. It was removed: the
+frozen `TaskProgressReport` and `TaskResultReport` are `additionalProperties: false` and carry no log
+field, so an Agent has no way to send log lines and the store could only ever be empty. Keeping a
+table and a read API that nothing can populate is the same class of problem as claiming a feature
+that does not run.
 
-Log text is untrusted data. It is stored as an opaque string, never parsed into an instruction, a
-permission or a state, and it is never copied into the audit chain.
+What this means in practice:
+
+- the Control Plane stores no task log text; `GetTask` returns progress, steps and the structured
+  result only;
+- an executor's output stays on the Agent, where #19 (bounded log query and live log streaming) and
+  the Agent's local hard limits own it;
+- ingestion needs a contract addition on the Agent report (or a separate log route) owned by #3, and
+  #19 is where that work belongs.
+
+If such a field lands, the bound is a property of the store rather than of a caller's discipline: a
+per-task ceiling enforced inside the insert transaction, with the number of dropped lines returned so
+a truncation is never silent. Log text would be untrusted data — opaque, never parsed into an
+instruction, permission or state, and never copied into the audit chain.
 
 ## Audit
 
@@ -230,12 +275,12 @@ that Agent are cancelled immediately and running ones move to `cancelling` at a 
 | Limit | Value | Why |
 |---|---|---|
 | task TTL | 2h (`--task-ttl`, 1m..24h) | clamped to the plan approval window; a task never outlives its approval |
-| default lease | 60s (`--task-lease`, 15s..10m) | short enough to recover fast, long enough to survive a slow step |
+| default lease | 60s (`--task-lease`, 15s..10m) | short enough to recover fast; renewed by progress reports |
+| attempt ceiling | 30m | caps lease renewal, so a chatty Agent cannot hold a task forever |
 | sweep cadence | 15s (`--task-sweep-interval`) | bounds how long work sits behind a dead lease |
 | claim candidates per poll | 32 | bounds one poll's work while keeping refusal diagnostics meaningful |
 | steps per task | 100 | matches the contract's `maxItems` |
 | targets per task | 500 | matches the contract's `maxItems` |
-| log lines per task | 500 | hard cap; configurable down via `--task-max-log-lines` |
 | log lines per report | 200 | bounds one request |
 | line length | 4096 bytes | one hostile line cannot exhaust the row budget |
 | sweep batch | 100 rows | keeps one pass cheap on a large backlog |
@@ -249,7 +294,10 @@ package never runs a shell.
 - One task at a time. A duplicate claim is exactly how one operation runs twice.
 - An executor that returns no outcome produces `unknown`, and a panic in an executor is recovered
   into `unknown`. Neither is ever reported as a success or a failure.
-- A lost lease stops the work instead of retrying the report.
+- A lost lease stops the work: the loop cancels the executor's context, waits for it to return at a
+  safe checkpoint (bounded by a grace period) and reports nothing. Continuing would be a real hazard
+  rather than a cosmetic one — the Control Plane may already have given the task to another Agent, so
+  keeping on is applying the same operation twice.
 - The loop is disabled when there is no transport, no executor or no enrolled identity: an Agent
   that takes a lease it cannot perform strands the work until the lease expires.
 

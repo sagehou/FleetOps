@@ -3,7 +3,6 @@ package sqlitestore_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -524,61 +523,6 @@ func TestUnknownOutcomeCannotBeOverwrittenByAResult(t *testing.T) {
 	}
 	if stored.UnknownReason == "" {
 		t.Fatalf("an unknown task must record why it is unknown")
-	}
-}
-
-// TestTaskLogsAreBounded proves the per-task log budget is enforced by storage, not by a caller's
-// discipline.
-func TestTaskLogsAreBounded(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	seedTaskGraph(t, store)
-	insertTaskPlan(ctx, t, store)
-	task := newTaskFixture(t, taskTestTaskID)
-	if err := store.Tasks().CreateTask(ctx, task); err != nil {
-		t.Fatalf("create task: %v", err)
-	}
-	const budget = 3
-	lines := make([]persistence.TaskLogLine, 0, 6)
-	for index := 0; index < 6; index++ {
-		lines = append(lines, persistence.TaskLogLine{
-			Stream:     persistence.TaskLogStdout,
-			OccurredAt: taskTestNow,
-			Line:       fmt.Sprintf("line-%d", index),
-		})
-	}
-	dropped, err := store.Tasks().AppendTaskLogs(ctx, task.ID, 1, budget, lines)
-	if err != nil {
-		t.Fatalf("append logs: %v", err)
-	}
-	if dropped != 3 {
-		t.Fatalf("dropped = %d, want 3: the budget must be enforced and reported", dropped)
-	}
-	count, err := store.Tasks().CountTaskLogs(ctx, task.ID)
-	if err != nil {
-		t.Fatalf("count logs: %v", err)
-	}
-	if count != budget {
-		t.Fatalf("stored lines = %d, want %d", count, budget)
-	}
-	stored, err := store.Tasks().TaskLogs(ctx, task.ID, 1, 10)
-	if err != nil {
-		t.Fatalf("read logs: %v", err)
-	}
-	if len(stored) != budget || stored[0].Sequence != 1 || stored[budget-1].Sequence != budget {
-		t.Fatalf("sequences = %+v, want 1..%d", stored, budget)
-	}
-	// A second append after the budget is exhausted drops everything and says so.
-	dropped, err = store.Tasks().AppendTaskLogs(ctx, task.ID, 1, budget, lines[:1])
-	if err != nil {
-		t.Fatalf("append after budget: %v", err)
-	}
-	if dropped != 1 {
-		t.Fatalf("dropped after budget = %d, want 1", dropped)
 	}
 }
 

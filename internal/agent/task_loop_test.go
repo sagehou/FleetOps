@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,7 +89,7 @@ func (e *fakeExecutor) Execute(ctx context.Context, _ generated.Task, progress P
 		}
 	}
 	if progress != nil {
-		progress(50, "restart", e.steps, nil)
+		progress(50, "restart", e.steps)
 	}
 	result := e.result
 	if result.Outcome == "" {
@@ -217,6 +218,105 @@ func TestTaskLoopStopsWhenTheLeaseIsLost(t *testing.T) {
 	}
 }
 
+// blockingExecutor keeps running until its context is cancelled, and records whether it noticed.
+//
+// It models the real hazard: a step that is mid-flight when the Control Plane decides this Agent no
+// longer owns the task.
+type blockingExecutor struct {
+	started   chan struct{}
+	stopped   chan struct{}
+	sawCancel atomic.Bool
+	// ignoreCancel models a broken adapter that never checks its context.
+	ignoreCancel bool
+}
+
+// Execute implements TaskExecutor.
+func (e *blockingExecutor) Execute(ctx context.Context, _ generated.Task, progress ProgressReporter) (generated.TaskResult, []generated.TaskStep) {
+	close(e.started)
+	if progress != nil {
+		// The first report is what discovers the lost lease.
+		progress(10, "restart", nil)
+	}
+	if e.ignoreCancel {
+		<-time.After(time.Second)
+		close(e.stopped)
+		return generated.TaskResult{Outcome: string(domain.TaskOutcomeSucceeded)}, nil
+	}
+	<-ctx.Done()
+	e.sawCancel.Store(true)
+	close(e.stopped)
+	return generated.TaskResult{Outcome: string(domain.TaskOutcomeCancelled)}, nil
+}
+
+// TestTaskLoopCancelsTheExecutorWhenTheLeaseIsLost covers the rule the docs state: a lost lease
+// stops the work.
+//
+// Continuing would be a real hazard, not a cosmetic one. The Control Plane returns the task to the
+// queue when the lease lapses and another Agent may claim it, so an Agent that keeps executing is
+// applying the same operation twice. Logging the loss and carrying on - which is what this loop used
+// to do - is exactly that bug.
+func TestTaskLoopCancelsTheExecutorWhenTheLeaseIsLost(t *testing.T) {
+	t.Parallel()
+	client := &fakeTaskClient{claimResult: []generated.Task{claimedTask()}, progressErr: telemetry.ErrTaskLeaseLost}
+	executor := &blockingExecutor{started: make(chan struct{}), stopped: make(chan struct{})}
+	loop, err := NewTaskLoop(TaskLoopOptions{
+		Client:            client,
+		Executor:          executor,
+		AgentID:           "44444444-4444-4444-8444-444444444444",
+		ExecutorStopGrace: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("build loop: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- loop.RunOnce(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("a lost lease must not surface as a delivery error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("RunOnce blocked after the lease was lost")
+	}
+	if !executor.sawCancel.Load() {
+		t.Fatalf("the executor was never cancelled: the work would keep running on a lost lease")
+	}
+	// No result is reported: the task belongs to whichever attempt holds the lease now.
+	if reports := client.resultReports(); len(reports) != 0 {
+		t.Fatalf("a lost lease still reported %d results", len(reports))
+	}
+}
+
+// TestTaskLoopAbandonsAnExecutorThatIgnoresCancellation proves the loop cannot block forever.
+func TestTaskLoopAbandonsAnExecutorThatIgnoresCancellation(t *testing.T) {
+	t.Parallel()
+	client := &fakeTaskClient{claimResult: []generated.Task{claimedTask()}, progressErr: telemetry.ErrTaskLeaseLost}
+	executor := &blockingExecutor{
+		started: make(chan struct{}), stopped: make(chan struct{}), ignoreCancel: true,
+	}
+	loop, err := NewTaskLoop(TaskLoopOptions{
+		Client:            client,
+		Executor:          executor,
+		AgentID:           "44444444-4444-4444-8444-444444444444",
+		ExecutorStopGrace: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("build loop: %v", err)
+	}
+	start := time.Now()
+	if err := loop.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	// It returned on the grace period rather than waiting for the misbehaving executor.
+	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {
+		t.Fatalf("RunOnce waited %s for an executor that ignores cancellation", elapsed)
+	}
+	if reports := client.resultReports(); len(reports) != 0 {
+		t.Fatalf("an abandoned execution still reported %d results", len(reports))
+	}
+}
+
 // TestTaskLoopTracksAttemptsAcrossReclaims proves a re-claimed task reports attempt 2, so a
 // recovered task stays finishable.
 func TestTaskLoopTracksAttemptsAcrossReclaims(t *testing.T) {
@@ -273,9 +373,6 @@ func TestNewTaskLoopRejectsOutOfRangeOptions(t *testing.T) {
 	t.Parallel()
 	if _, err := NewTaskLoop(TaskLoopOptions{PollWaitSeconds: 120}); err == nil {
 		t.Fatalf("a poll wait above 60 must be rejected")
-	}
-	if _, err := NewTaskLoop(TaskLoopOptions{MaxLogLines: 501}); err == nil {
-		t.Fatalf("a log budget above the Control Plane cap must be rejected")
 	}
 }
 

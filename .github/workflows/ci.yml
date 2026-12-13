@@ -515,7 +515,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Durable Task Engine (Issue #20): the state machine, the SQLite queue and its
   # leases, claim validation, idempotent creation and result reporting, cancellation
-  # races, TTL expiry, Control Plane restart recovery, bounded logs and the audit
+  # races, TTL expiry, lease renewal, Control Plane restart recovery and the audit
   # record committing in the same transaction as the state change it describes.
   #
   # Everything here is runtime behaviour against a real migrated SQLite database and
@@ -577,7 +577,7 @@ jobs:
             exit 1
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 49
+          test "${count}" -ge 57
 
       - name: Upload Task Engine reports
         if: always()

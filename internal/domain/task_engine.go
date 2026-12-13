@@ -3,6 +3,8 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"regexp"
+	"sync"
 
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
@@ -274,12 +276,53 @@ type StepOperationSchema struct {
 	MaxParameters int
 }
 
-// ValidateSchema checks that every step's parameters satisfy the declared operation schema.
+// operationSchemas holds the declared parameter schema per operation.
 //
-// The checks are the ones the frozen contract actually states (`parameters_hash` present and
-// bounded, step ids schema-safe, declared failure policy) plus the structural rules that make a
-// step executable: a bounded parameter count and no duplicate parameter names. An operation whose
-// schema is registered must also declare its required parameters.
+// It is empty until the operation catalogue lands (#21/#26/#52 own it). Registration is a
+// deliberate act: an operation with no registered schema is still validated against the contract
+// bounds and the structural rules, but its required-parameter list is unknown and is not invented
+// here. Guessed schemas would be worse than none - they would refuse valid work or, worse, accept a
+// step that cannot execute.
+var (
+	operationSchemasMu sync.RWMutex
+	operationSchemas   = make(map[string]StepOperationSchema, 4)
+)
+
+// RegisterStepOperationSchema declares one operation's parameter schema.
+//
+// It is the seam the operation catalogue fills. Registering the same operation twice replaces the
+// entry, so a test can install a schema and restore the process state afterwards.
+func RegisterStepOperationSchema(schema StepOperationSchema) {
+	if schema.Operation == "" {
+		return
+	}
+	operationSchemasMu.Lock()
+	defer operationSchemasMu.Unlock()
+	operationSchemas[schema.Operation] = schema
+}
+
+// StepOperationSchemaFor reports the registered schema for an operation.
+func StepOperationSchemaFor(operation string) (StepOperationSchema, bool) {
+	operationSchemasMu.RLock()
+	defer operationSchemasMu.RUnlock()
+	schema, ok := operationSchemas[operation]
+	return schema, ok
+}
+
+// ValidateSchema checks that every step's parameters satisfy the declared schema.
+//
+// Two layers, and the difference matters when reading a refusal:
+//
+//   - contract bounds, which are always enforced: `parameters_hash` present and within the
+//     contract's maxLength, a schema-safe `step_id`, a bounded `operation`, and `depends_on` within
+//     its maxItems with no duplicate entries;
+//   - declared parameter shape, which is always enforced structurally: the parameter names are
+//     schema-safe, unique and within MaxStepParameters, and - when the operation has a registered
+//     StepOperationSchema - every required parameter is present and the count is within that
+//     schema's limit.
+//
+// The failure policy is validated by ValidateIntegrity rather than here, because it is a property
+// of the step's execution contract rather than of its parameters.
 func (t *Task) ValidateSchema() error {
 	if t == nil {
 		return errors.New("task is nil")
@@ -331,6 +374,52 @@ func validateStepSchema(taskID TaskID, step TaskStep) error {
 		}
 		seen[dependency] = struct{}{}
 	}
+	return validateStepParameters(taskID, step)
+}
+
+// validateStepParameters checks the step's declared parameter names.
+//
+// Names, not values: the plan stores only the hash of the parameters, so a values-level check is not
+// possible without persisting what the contract refuses to persist. What is checkable is the shape a
+// value check would rely on - that the step declares a well-formed, bounded, duplicate-free set - and,
+// when the operation has a registered schema, that the set satisfies it.
+func validateStepParameters(taskID TaskID, step TaskStep) error {
+	if len(step.Parameters) > MaxStepParameters {
+		return fmt.Errorf("task %s step %q declares %d parameters, more than the limit %d",
+			taskID, step.StepID, len(step.Parameters), MaxStepParameters)
+	}
+	seen := make(map[string]struct{}, len(step.Parameters))
+	for _, name := range step.Parameters {
+		if name == "" {
+			return fmt.Errorf("task %s step %q declares an empty parameter name", taskID, step.StepID)
+		}
+		if len(name) > MaxParameterNameBytes {
+			return fmt.Errorf("task %s step %q declares a parameter name longer than %d bytes",
+				taskID, step.StepID, MaxParameterNameBytes)
+		}
+		if !parameterNameSafePattern.MatchString(name) {
+			return fmt.Errorf("task %s step %q declares parameter %q, which is not schema-safe",
+				taskID, step.StepID, name)
+		}
+		if _, duplicate := seen[name]; duplicate {
+			return fmt.Errorf("task %s step %q repeats parameter %q", taskID, step.StepID, name)
+		}
+		seen[name] = struct{}{}
+	}
+	schema, registered := StepOperationSchemaFor(step.Operation)
+	if !registered {
+		return nil
+	}
+	if schema.MaxParameters > 0 && len(step.Parameters) > schema.MaxParameters {
+		return fmt.Errorf("task %s step %q declares %d parameters, more than %s allows (%d)",
+			taskID, step.StepID, len(step.Parameters), step.Operation, schema.MaxParameters)
+	}
+	for _, required := range schema.RequiredParameters {
+		if _, present := seen[required]; !present {
+			return fmt.Errorf("task %s step %q is missing the required parameter %q for %s",
+				taskID, step.StepID, required, step.Operation)
+		}
+	}
 	return nil
 }
 
@@ -344,7 +433,15 @@ const (
 	MaxStepDependencies = 64
 	// MaxStepIDBytes is the contract's maxLength for step_id.
 	MaxStepIDBytes = 64
+	// MaxStepParameters bounds the declared parameter names of one step. It mirrors the schema's
+	// json_array_length CHECK on task_steps.parameters.
+	MaxStepParameters = 64
+	// MaxParameterNameBytes bounds one parameter name.
+	MaxParameterNameBytes = 64
 )
+
+// parameterNameSafePattern keeps parameter names machine values, like step ids.
+var parameterNameSafePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
 
 // ValidateIntegrity checks that a task can actually be executed as planned.
 //

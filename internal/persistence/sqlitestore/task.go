@@ -11,7 +11,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
-// taskRepo stores durable tasks, leases, attempts, bounded logs and the cancellation ledger.
+// taskRepo stores durable tasks, leases, attempts and the cancellation ledger.
 //
 // Two properties are load-bearing and are enforced here rather than in the service:
 //
@@ -587,17 +587,39 @@ func (t *taskRepo) RecordProgress(ctx context.Context, update persistence.TaskPr
 		}
 		// Progress is monotonic for display: a late report that carries a smaller number must not
 		// make a task look like it moved backwards, so the stored value is the maximum.
+		//
+		// A report is also the only liveness signal a long step produces, so it renews the lease.
+		// The new deadline is the greater of the current one and the requested renewal, capped by
+		// the caller: renewing must never shorten a lease, and a chatty Agent must not be able to
+		// hold a task forever.
+		var renewal any
+		if update.LeaseRenewal != nil {
+			renewal = formatTime(*update.LeaseRenewal)
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks
-			   SET progress_percent = MAX(progress_percent, ?), updated_at = ?
+			   SET progress_percent = MAX(progress_percent, ?),
+			       lease_expires_at = CASE
+			           WHEN ? IS NULL THEN lease_expires_at
+			           WHEN lease_expires_at IS NULL THEN ?
+			           WHEN ? > lease_expires_at THEN ?
+			           ELSE lease_expires_at
+			       END,
+			       updated_at = ?
 			 WHERE id = ? AND status IN ('claimed', 'running', 'cancelling')`,
-			update.Progress, formatTime(update.UpdatedAt), update.TaskID); err != nil {
+			update.Progress, renewal, renewal, renewal, renewal,
+			formatTime(update.UpdatedAt), update.TaskID); err != nil {
 			return err
 		}
-		if err := writeSteps(ctx, tx, domain.Task{ID: update.TaskID, Steps: update.Steps}, update.UpdatedAt); err != nil {
-			return err
+		// The attempt ledger records the lease the Control Plane actually granted, so a disputed
+		// "it was still running" claim can be checked against the renewed deadline.
+		if update.LeaseRenewal != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE task_attempts SET lease_expires_at = ?
+				 WHERE task_id = ? AND attempt = ? AND finished_at IS NULL`,
+				formatTime(*update.LeaseRenewal), update.TaskID, update.Attempt); err != nil {
+				return err
+			}
 		}
-		_, err := appendTaskLogs(ctx, tx, update.TaskID, update.Attempt, update.MaxLogLines, update.Logs)
-		return err
+		return writeSteps(ctx, tx, domain.Task{ID: update.TaskID, Steps: update.Steps}, update.UpdatedAt)
 	})
 	if err != nil {
 		return domain.Task{}, err
@@ -687,8 +709,7 @@ func (t *taskRepo) RecordResult(ctx context.Context, update persistence.TaskResu
 				return err
 			}
 		}
-		_, err = appendTaskLogs(ctx, tx, update.TaskID, update.Attempt, update.MaxLogLines, update.Logs)
-		return err
+		return nil
 	})
 	if err != nil {
 		return domain.Task{}, false, err
@@ -760,109 +781,6 @@ func (t *taskRepo) NextCancellationSequence(ctx context.Context, taskID domain.T
 		return 1, nil
 	}
 	return sequence.Int64 + 1, nil
-}
-
-// AppendTaskLogs stores bounded log lines.
-func (t *taskRepo) AppendTaskLogs(ctx context.Context, taskID domain.TaskID, attempt, maxLines int, lines []persistence.TaskLogLine) (int, error) {
-	var dropped int
-	err := t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
-		count, err := appendTaskLogs(ctx, tx, taskID, attempt, maxLines, lines)
-		dropped = count
-		return err
-	})
-	return dropped, err
-}
-
-// appendTaskLogs is the transaction-scoped implementation.
-func appendTaskLogs(ctx context.Context, tx dbTX, taskID domain.TaskID, attempt, maxLines int, lines []persistence.TaskLogLine) (int, error) {
-	if len(lines) == 0 {
-		return 0, nil
-	}
-	var (
-		existing sql.NullInt64
-		last     sql.NullInt64
-	)
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*), MAX(sequence) FROM task_logs WHERE task_id = ?`, taskID).
-		Scan(&existing, &last); err != nil {
-		return 0, err
-	}
-	stored := int(existing.Int64)
-	next := int64(1)
-	if last.Valid {
-		next = last.Int64 + 1
-	}
-	// maxLines <= 0 means the caller set no per-task bound; the schema and the service still cap
-	// each line, and the caller is responsible for the bound it wants.
-	dropped := 0
-	for _, line := range lines {
-		if maxLines > 0 && stored >= maxLines {
-			dropped++
-			continue
-		}
-		if line.Line == "" {
-			continue
-		}
-		stream := line.Stream
-		if stream == "" {
-			stream = persistence.TaskLogStdout
-		}
-		occurred := line.OccurredAt
-		if occurred.IsZero() {
-			occurred = domain.SystemClock{}.Now()
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO task_logs
-			(task_id, sequence, attempt, stream, occurred_at, line)
-			VALUES (?, ?, ?, ?, ?, ?)`,
-			taskID, next, attempt, stream, formatTime(occurred), line.Line); err != nil {
-			return 0, err
-		}
-		next++
-		stored++
-	}
-	return dropped, nil
-}
-
-// TaskLogs returns stored lines in sequence order.
-func (t *taskRepo) TaskLogs(ctx context.Context, taskID domain.TaskID, fromSequence int64, limit int) ([]persistence.TaskLogLine, error) {
-	limit = clampTaskLimit(limit)
-	rows, err := t.r.read().QueryContext(ctx, `SELECT sequence, attempt, stream, occurred_at, line
-		  FROM task_logs WHERE task_id = ? AND sequence >= ?
-		 ORDER BY sequence ASC LIMIT ?`, taskID, fromSequence, limit)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	defer func() { _ = rows.Close() }()
-	lines := make([]persistence.TaskLogLine, 0, limit)
-	for rows.Next() {
-		var (
-			line     persistence.TaskLogLine
-			occurred string
-		)
-		if err := rows.Scan(&line.Sequence, &line.Attempt, &line.Stream, &occurred, &line.Line); err != nil {
-			return nil, mapError(err)
-		}
-		parsed, parseErr := parseTime(occurred)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		line.OccurredAt = parsed
-		lines = append(lines, line)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, mapError(err)
-	}
-	return lines, nil
-}
-
-// CountTaskLogs reports how many lines one task holds.
-func (t *taskRepo) CountTaskLogs(ctx context.Context, taskID domain.TaskID) (int, error) {
-	var count int
-	if err := t.r.read().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM task_logs WHERE task_id = ?`, taskID).Scan(&count); err != nil {
-		return 0, mapError(err)
-	}
-	return count, nil
 }
 
 // ListTaskAttempts returns the lease history of one task.

@@ -147,7 +147,7 @@ func (s *Store) RBAC() persistence.RBACRepository { return &rbacRepo{r: &repos{s
 // Audit returns the append-only audit chain repository.
 func (s *Store) Audit() persistence.AuditRepository { return &auditRepo{r: &repos{store: s}} }
 
-// Tasks returns the durable task state machine, its leases, attempts and bounded logs.
+// Tasks returns the durable task state machine, its leases, attempts and cancellation ledger.
 func (s *Store) Tasks() persistence.TaskRepository { return &taskRepo{r: &repos{store: s}} }
 
 // Profiles returns the profile preference repository.
