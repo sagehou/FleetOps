@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify ops-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval, controlled-operation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -349,6 +349,104 @@ approval-verify: approval-test approval-coverage ## Run the approval gate and as
 		count=$$((count + 1)); \
 	done; \
 	echo "approval: $$count named acceptance tests ran and passed"
+
+
+## --- controlled operations (Issue #21) -------------------------------------
+#
+# The operation gate is separate from `approval` and `tasks` because its evidence is the first
+# host-mutating path: the closed catalogue, target-to-node scope resolution, the protected-target
+# preflight, the fixed Docker POST endpoints, the fixed systemd argv inside the registered scope,
+# the Agent's post-condition verification and the MCP tools that must never approve. Every test
+# uses a fake Engine/systemd runner or the real SQLite store in a temporary directory, so no test
+# needs Docker, a live systemd, a privileged runner or a VPS.
+#
+# The named list below is asserted exactly as the other feature gates do: a renamed or removed test
+# fails `ops-verify` instead of quietly shrinking the evidence.
+
+OPS_DIR ?= $(DIST_DIR)/ops
+OPS_PACKAGES := ./internal/domain/... ./internal/resourceid/... ./internal/controlplane/operations/... ./internal/controlplane/tasks/... ./internal/controlplane/agents/... ./internal/controlplane/httpapi/... ./internal/agent/... ./internal/host/systemd/... ./internal/mcp/... ./cmd/fleetops-agent ./cmd/fleetops-controlplane
+OPS_TEST_RUN ?= TestControlledOperation|TestControlledPlanValidation|TestControlledPlanShape|TestControlledPlanRejectsAParameter|TestApprovedPlanReaches|TestOperationParameterChange|TestValidateOperationParameters|TestProtectedTarget|TestResourceIDsMatchTheCollectors|TestPlanAction|TestExecuteRequiresApproval|TestExecuteRejectsFingerprint|TestExecuteRefusesAnUnknownHeartbeat|TestOperationPlanAndExecutionAreAudited|TestExecutor|TestTaskLoopRefusesAChangedPlanFingerprint|TestLifecycle|TestCapabilityInterfacesHaveNoExecSurface|TestObservationInterfacesAreReadOnly|TestSetCapabilitiesGrantsLifecycleAndAudits|TestMCPWriteTools|TestMCPPlanAction|TestMCPRestartService|TestMCPExecute|TestMCPOperationTools|TestMCPPermissionAuthorizer|TestResultReconcilesAPendingStep|TestPermissionDenialsAreAudited|TestAgentCapabilityGrantRoute
+
+.PHONY: ops-test
+ops-test: ## Run the controlled-operation catalogue, execution and MCP tests
+	mkdir -p $(OPS_DIR)
+	$(GO) test -race -count=1 -v -timeout 20m -covermode=atomic \
+		-coverprofile=$(OPS_DIR)/coverage.out \
+		-run '$(OPS_TEST_RUN)' $(OPS_PACKAGES) 2>&1 | tee $(OPS_DIR)/test.log
+
+.PHONY: ops-coverage
+ops-coverage: ## Report controlled-operation coverage from the last run
+	@if [ -s $(OPS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(OPS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make ops-test first"; exit 1; \
+	fi
+
+.PHONY: ops-verify
+ops-verify: ops-test ops-coverage ## Run the controlled-operation gate and assert named evidence
+	@count=0; for test in \
+		TestControlledOperationCatalogueIsClosed \
+		TestControlledOperationTargetKinds \
+		TestProtectedTargetDenylistIsAFloor \
+		TestResourceIDsMatchTheCollectors \
+		TestPlanActionBuildsTheApprovalPipeline \
+		TestPlanActionRefusesUnknownOperation \
+		TestPlanActionRefusesUnobservedTarget \
+		TestPlanActionEnforcesNodeScope \
+		TestPlanActionRefusesProtectedAndUnmanagedTargets \
+		TestPlanActionAcceptsAManagedComposeService \
+		TestControlledPlanRejectsAParameterValueThatDoesNotMatchTheTarget \
+		TestValidateOperationParameters \
+		TestPlanActionBatchesAreChained \
+		TestExecuteRequiresApprovalAndBindsOnce \
+		TestExecuteRejectsFingerprintMismatch \
+		TestExecuteRefusesAnUnknownHeartbeat \
+		TestControlledPlanValidationAlsoAppliesToTheGenericPlanRoute \
+		TestControlledPlanShape \
+		TestApprovedPlanReachesTheAgentExecutorAndAudit \
+		TestOperationParameterChangeInvalidatesTheApproval \
+		TestPermissionDenialsAreAudited \
+		TestOperationPlanAndExecutionAreAudited \
+		TestExecutorRestartsAContainerAndVerifiesState \
+		TestExecutorStopsAContainerAndVerifiesState \
+		TestExecutorFailsFastAndSkipsDependents \
+		TestExecutorReportsUnknownOnAnUncertainFailure \
+		TestExecutorRefusesProtectedTargetsBeforeAnyMutation \
+		TestExecutorReportsAStateVerificationFailure \
+		TestExecutorStopsBeforeExecutingWhenAlreadyCancelled \
+		TestExecutorRestartsASystemdUnit \
+		TestExecutorResolvesAComposeService \
+		TestExecutorRefusesAnUnknownTaskType \
+		TestExecutorRefusesATargetThatIsNoLongerObserved \
+		TestExecutorRefusesAStepThatDoesNotMatchTheTaskType \
+		TestExecutorRefusesAStepWithAMismatchedParameterHash \
+		TestTaskLoopRefusesAChangedPlanFingerprint \
+		TestLifecycleUsesOnlyFixedPostEndpoints \
+		TestLifecycleRejectsAnInvalidContainerID \
+		TestLifecycleClassifiesEngineOutcomes \
+		TestLifecycleUsesAFixedArgvAndRegisteredScope \
+		TestLifecycleRefusesUnitsOutsideTheRegistration \
+		TestLifecycleRefusesUnsafeUnitNames \
+		TestLifecycleClassifiesRunnerFailures \
+		TestLifecycleInterfacesAreFixedAndTyped \
+		TestCapabilityInterfacesHaveNoExecSurface \
+		TestObservationInterfacesAreReadOnly \
+		TestSetCapabilitiesGrantsLifecycleAndAudits \
+		TestResultReconcilesAPendingStepThroughRunning \
+		TestMCPWriteToolsAreVisibleOnlyWithWriteGrants \
+		TestMCPPlanActionUsesTheSharedOperationService \
+		TestMCPRestartServiceOnlyPlans \
+		TestMCPExecuteRequiresFingerprintAndBindsThePlan \
+		TestMCPOperationToolsRejectUnknownArguments \
+		TestMCPOperationToolsFailClosedWithoutTheService \
+		TestMCPExecuteReportsAnUnapprovedPlan \
+		TestMCPPermissionAuthorizerEnforcesMatrix \
+		TestAgentCapabilityGrantRouteGrantsAndAudits \
+		TestAgentCapabilityGrantRouteRefusesAViewer; do \
+		grep -q -- "--- PASS: $$test" $(OPS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "ops: $$count named acceptance tests ran and passed"
 
 
 ## --- persistence (Issue #4) ------------------------------------------------

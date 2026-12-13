@@ -1690,6 +1690,47 @@ paths:
           $ref: './components/common.yaml#/responses/NotFound'
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
+    post:
+      operationId: setAgentCapabilities
+      tags: [agents]
+      summary: Replace an agent's capability grants
+      description: |
+        Replaces the complete capability set atomically. The caller must hold agents.manage,
+        cover the Agent's node and already hold every permission a requested capability maps to;
+        the owning user's ceiling is intersected as well. The change is audited. This is how an
+        operator enables the fixed docker_lifecycle or systemd_lifecycle task families.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/identity.yaml#/schemas/AgentCapabilityGrant'
+      responses:
+        '200':
+          description: The replaced capability set and its effective scope.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentCapabilityList'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
 
   /api/v1/agents/{agentId}/rotate-credential:
     parameters:

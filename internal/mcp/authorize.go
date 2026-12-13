@@ -48,6 +48,17 @@ const (
 	// ActionOperateTask asks whether a durable task may be cancelled. It is separate from
 	// ActionReadTask because a role may observe work without being allowed to stop it.
 	ActionOperateTask Action = "tasks.operate"
+	// ActionPlanOperation asks whether the caller may create a controlled-operation Dry Run
+	// plan. It maps to plans.create; it never implies approval authority.
+	ActionPlanOperation Action = "operations.plan"
+	// ActionRestartService and ActionRestartContainer are the convenience plan tools. They are
+	// separate actions so a catalogue grant can hide one tool without hiding the generic plan
+	// tool, while all three still require plans.create.
+	ActionRestartService   Action = "operations.restart_service"
+	ActionRestartContainer Action = "operations.restart_container"
+	// ActionExecuteOperation asks whether the caller may bind an already approved operation
+	// plan to its single execution task. It maps to tasks.operate and is rechecked per node.
+	ActionExecuteOperation Action = "operations.execute"
 )
 
 // Target identifies what a decision is about.

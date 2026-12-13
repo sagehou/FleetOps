@@ -42,9 +42,12 @@ var ErrTaskAttemptState = errors.New("the local task attempt is not in the requi
 
 // TaskAttempt is the durable local record of one attempt this Agent was granted.
 type TaskAttempt struct {
-	TaskID          string
-	Attempt         int64
-	State           string
+	TaskID  string
+	Attempt int64
+	State   string
+	// PlanFingerprint is the fingerprint the Control Plane bound to the first claim of this task.
+	// A later lease that carries a different fingerprint is refused before execution.
+	PlanFingerprint string
 	LeaseExpiresAt  time.Time
 	StartedAt       *time.Time
 	ReportedOutcome string
@@ -144,22 +147,24 @@ func (s *TaskStore) BeginAttempt(ctx context.Context, claim TaskAttemptClaim) (T
 	var (
 		attempt         int64
 		state           string
+		planFingerprint string
 		leaseRaw        sql.NullString
 		startedRaw      sql.NullString
 		resultRaw       sql.NullString
 		previousAttempt int64
 	)
 	err = tx.QueryRowContext(ctx, `
-SELECT attempt, state, lease_expires_at, started_at, result_json, previous_attempt
+SELECT attempt, state, plan_fingerprint, lease_expires_at, started_at, result_json, previous_attempt
   FROM agent_task
- WHERE task_id = ?`, claim.TaskID).Scan(&attempt, &state, &leaseRaw, &startedRaw, &resultRaw, &previousAttempt)
+ WHERE task_id = ?`, claim.TaskID).Scan(&attempt, &state, &planFingerprint, &leaseRaw, &startedRaw, &resultRaw, &previousAttempt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		record := TaskAttempt{
-			TaskID:         claim.TaskID,
-			Attempt:        1,
-			State:          TaskAttemptClaimed,
-			LeaseExpiresAt: claim.LeaseExpiresAt.UTC(),
+			TaskID:          claim.TaskID,
+			Attempt:         1,
+			State:           TaskAttemptClaimed,
+			PlanFingerprint: claim.PlanFingerprint,
+			LeaseExpiresAt:  claim.LeaseExpiresAt.UTC(),
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO agent_task (
@@ -182,6 +187,7 @@ INSERT INTO agent_task (
 		TaskID:          claim.TaskID,
 		Attempt:         attempt,
 		State:           state,
+		PlanFingerprint: planFingerprint,
 		PreviousAttempt: previousAttempt,
 	}
 	if leaseRaw.Valid && leaseRaw.String != "" {

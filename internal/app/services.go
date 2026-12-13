@@ -241,6 +241,11 @@ type AgentService interface {
 	// the owning user's current ceiling and it cannot grant a permission the caller does not
 	// hold. A permission increase on the owner is reflected only when this method runs again.
 	SetGrants(ctx context.Context, actor Actor, id domain.AgentIdentityID, input AgentGrantInput) (CapabilityView, error)
+	// SetCapabilities replaces the Agent's granted capability families. It is a separate action
+	// from permission grants because a capability decides which fixed task types the Agent may
+	// claim, not which human permission it holds. Mutating lifecycle capabilities are therefore
+	// never granted by enrollment; an authorized operator must add them explicitly.
+	SetCapabilities(ctx context.Context, actor Actor, id domain.AgentIdentityID, capabilities []domain.AgentCapability) (CapabilityView, error)
 }
 
 // AgentGrantInput narrows an Agent's own permission and resource scope.
@@ -618,6 +623,33 @@ type TaskService interface {
 	ReportTaskResult(ctx context.Context, actor Actor, report TaskResultReport) (domain.Task, error)
 }
 
+// OperationService owns the fixed, allowlisted lifecycle operations of Issue #21.
+//
+// It is a thin application-service layer over PlanService and TaskService, not a second task
+// pipeline: it validates the operation catalogue, resolves the exact observed targets and then
+// calls the same CreatePlan/SubmitTask methods REST uses. That is what makes an MCP operation and
+// a REST plan share one approval binding and one audit chain.
+type OperationService interface {
+	// PlanAction creates a Dry Run plan for one controlled operation against observed resources
+	// on one node. It never executes anything and never approves its own plan.
+	PlanAction(ctx context.Context, actor Actor, input ActionPlanInput) (IdempotentResult[domain.Plan], error)
+	// ExecuteApprovedAction binds an already approved operation plan to its single execution
+	// task. It rechecks the operation catalogue and executes no plan that is not approved.
+	ExecuteApprovedAction(ctx context.Context, actor Actor, planID domain.PlanID, expectedFingerprint string, idempotencyKey string) (IdempotentResult[domain.Task], error)
+}
+
+// ActionPlanInput is one controlled-operation Dry Run request.
+//
+// Targets are `resource` scopes for containers, Compose services or systemd units. The node is
+// separate because the Agent claim has to see an explicit node target; a resource id alone cannot
+// authorize execution on a node.
+type ActionPlanInput struct {
+	Operation      string
+	NodeID         domain.NodeID
+	Targets        []domain.ResourceScope
+	IdempotencyKey string
+}
+
 // TaskFilter is the declared task list filter.
 type TaskFilter struct {
 	Statuses []domain.TaskStatus
@@ -918,6 +950,7 @@ type Services struct {
 	AgentConfig    AgentConfigService
 	Tasks          TaskService
 	Plans          PlanService
+	Operations     OperationService
 	Audit          AuditService
 	AuditIntegrity AuditIntegrityService
 	Evidence       EvidenceService

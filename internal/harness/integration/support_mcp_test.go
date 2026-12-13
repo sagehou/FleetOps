@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -172,6 +173,43 @@ type mcpProbe struct {
 	client   *http.Client
 	agentID  string
 	sign     func(*http.Request, []byte) error
+}
+
+// signedAgentREST sends one Agent-signed REST request and returns its status and body.
+//
+// It is deliberately separate from the MCP probe: the operation flow needs the Agent task
+// endpoints, which use the same signed-envelope authentication but a different wire shape.
+func signedAgentREST(ctx context.Context, t *testing.T, controlPlaneURL, agentID string, key identity.KeyPair, path string, payload any) (int, []byte) {
+	t.Helper()
+	var body []byte
+	var err error
+	if payload != nil {
+		body, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal signed Agent request %s: %v", path, err)
+		}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(controlPlaneURL, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("build signed Agent request %s: %v", path, err)
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(identity.HeaderAgentID, agentID)
+	if err := identity.SignRequest(key, request, body, time.Now()); err != nil {
+		t.Fatalf("sign Agent request %s: %v", path, err)
+	}
+	response, err := (&http.Client{Timeout: 15 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatalf("send signed Agent request %s: %v", path, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		t.Fatalf("read signed Agent response %s: %v", path, err)
+	}
+	return response.StatusCode, raw
 }
 
 // newSessionMCPProbe builds a probe authenticated by the browser session cookie.

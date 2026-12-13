@@ -1587,3 +1587,43 @@ func TestSweeperAppliesExpiries(t *testing.T) {
 		t.Fatalf("describe = %q, want not started", sweeper.Describe())
 	}
 }
+
+// TestResultReconcilesAPendingStepThroughRunning proves a result report is authoritative when a
+// best-effort progress report never arrived: the stored step is driven pending -> running ->
+// succeeded through declared transitions instead of being left pending.
+func TestResultReconcilesAPendingStepThroughRunning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	step, err := domain.HydrateTaskStep("restart", contract.StepStatusSucceeded, "systemd.restart")
+	if err != nil {
+		t.Fatalf("hydrate step: %v", err)
+	}
+	step.ResultSummary = map[string]any{"observed_state": "active"}
+	result, err := h.engine.ReportTaskResult(ctx, agentActor(testAgentID), app.TaskResultReport{
+		TaskID:     task.ID,
+		AgentID:    testAgentID,
+		Attempt:    1,
+		ReportedAt: h.clock.Now(),
+		Result: domain.TaskResult{
+			Outcome:        domain.TaskOutcomeSucceeded,
+			CompletedSteps: []string{"restart"},
+			FailedSteps:    []string{},
+		},
+		Steps: []domain.TaskStep{*step},
+	})
+	if err != nil {
+		t.Fatalf("report result: %v", err)
+	}
+	if len(result.Steps) != 1 || result.Steps[0].Status() != contract.StepStatusSucceeded {
+		t.Fatalf("step = %+v, want succeeded", result.Steps)
+	}
+	if result.Steps[0].ResultSummary["observed_state"] != "active" {
+		t.Errorf("result summary = %v", result.Steps[0].ResultSummary)
+	}
+}

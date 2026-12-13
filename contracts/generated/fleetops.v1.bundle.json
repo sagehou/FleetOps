@@ -2565,6 +2565,67 @@
             "$ref": "#/components/responses/InternalError"
           }
         }
+      },
+      "post": {
+        "operationId": "setAgentCapabilities",
+        "tags": [
+          "agents"
+        ],
+        "summary": "Replace an agent's capability grants",
+        "description": "Replaces the complete capability set atomically. The caller must hold agents.manage,\ncover the Agent's node and already hold every permission a requested capability maps to;\nthe owning user's ceiling is intersected as well. The change is audited. This is how an\noperator enables the fixed docker_lifecycle or systemd_lifecycle task families.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCapabilityGrant"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The replaced capability set and its effective scope.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCapabilityList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        }
       }
     },
     "/api/v1/agents/{agentId}/rotate-credential": {
@@ -9094,6 +9155,50 @@
           }
         }
       },
+      "AgentCapabilityGrantItem": {
+        "type": "object",
+        "description": "One capability an authorized operator grants explicitly. Mutating capabilities such as\ndocker_lifecycle and systemd_lifecycle are never granted by enrollment.\n",
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AgentCapabilityKind"
+          },
+          "scope": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/ResourceScope"
+            }
+          },
+          "constraints": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        }
+      },
+      "AgentCapabilityGrant": {
+        "type": "object",
+        "description": "Replacement capability grant. The full set is written atomically; an omitted capability is\nrevoked. The service intersects every mapped permission with the caller's and owning user's\ncurrent ceilings.\n",
+        "required": [
+          "capabilities"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "$ref": "#/components/schemas/AgentCapabilityGrantItem"
+            }
+          }
+        }
+      },
       "CredentialRotationRequest": {
         "type": "object",
         "description": "Rotate the Agent signing key. The Agent proves possession of the current key and\nsubmits the new public key. The old key stays valid only until `overlap_until`.\n",
@@ -10813,6 +10918,11 @@
             "type": "string",
             "maxLength": 128,
             "description": "Fixed typed operation name. Arbitrary commands are impossible by contract."
+          },
+          "parameters_hash": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Hash of the canonicalized step parameters copied from the approved plan. The Agent\nrecomputes the binding from the task target and refuses execution on a mismatch.\n"
           },
           "depends_on": {
             "type": "array",
