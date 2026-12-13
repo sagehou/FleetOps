@@ -11,7 +11,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/api/generated"
-	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/identity"
 )
 
@@ -124,7 +123,7 @@ func (r *Runtime) rotateIdentity(ctx context.Context) error {
 	if err := store.CommitRotation(rotation, result.OverlapUntil, r.now()); err != nil {
 		return fmt.Errorf("commit Agent key rotation: %w", err)
 	}
-	if err := r.updateStoredIdentity(ctx, result.Agent); err != nil {
+	if err := r.updateStoredIdentity(ctx, result.Agent.PublicKeyFingerprint, result.Agent.KeyAlgorithm); err != nil {
 		// The Control Plane already accepted the rotation. A stale local reference is a
 		// display/diagnostic problem, not a reason to keep signing with the old key.
 		r.logger.Warn("Agent identity reference was not refreshed after rotation",
@@ -139,14 +138,15 @@ func (r *Runtime) rotateIdentity(ctx context.Context) error {
 
 // updateStoredIdentity keeps the local identity reference's fingerprint and algorithm aligned
 // with the key file after a rotation.
-func (r *Runtime) updateStoredIdentity(ctx context.Context, agent domain.AgentIdentity) error {
+func (r *Runtime) updateStoredIdentity(ctx context.Context, fingerprint string,
+	algorithm generated.AgentKeyAlgorithm) error {
 	identities := state.NewIdentityStore(r.db)
 	stored, err := identities.Load(ctx)
 	if err != nil {
 		return err
 	}
-	stored.PublicKeyFingerprint = agent.PublicKeyFingerprint
-	stored.KeyAlgorithm = generated.AgentKeyAlgorithm(agent.KeyAlgorithm)
+	stored.PublicKeyFingerprint = fingerprint
+	stored.KeyAlgorithm = algorithm
 	stored.UpdatedAt = state.FormatTime(r.now())
 	return identities.Save(ctx, stored)
 }
