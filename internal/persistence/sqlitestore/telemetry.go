@@ -494,16 +494,24 @@ INSERT INTO inventory_snapshots (
 			if visibility == "" {
 				visibility = contract.ResourceVisibilityActive
 			}
+			discoveryState := resource.DiscoveryState
+			if _, err := contract.ParseDiscoveryState(string(discoveryState)); err != nil {
+				// An empty value means the Agent reported no state, which is `discovered`:
+				// nothing has been decided about a resource that was just observed. An
+				// undeclared value is a validation failure the service rejects earlier.
+				discoveryState = contract.DiscoveryStateDiscovered
+			}
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO resources (
-    id, kind, node_id, display_name, visibility, provenance_source,
+    id, kind, node_id, display_name, visibility, discovery_state, provenance_source,
     provenance_observed_at, provenance_confidence, snapshot_batch_id, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
     kind = excluded.kind,
     node_id = excluded.node_id,
     display_name = excluded.display_name,
     visibility = excluded.visibility,
+    discovery_state = excluded.discovery_state,
     provenance_source = excluded.provenance_source,
     provenance_observed_at = excluded.provenance_observed_at,
     provenance_confidence = excluded.provenance_confidence,
@@ -511,10 +519,40 @@ ON CONFLICT (id) DO UPDATE SET
     updated_at = excluded.updated_at
  WHERE excluded.provenance_observed_at >= resources.provenance_observed_at`,
 				resource.ID, string(resource.Kind), nullableStringPtr(nodeID),
-				resource.DisplayName, string(visibility), string(source),
+				resource.DisplayName, string(visibility), string(discoveryState), string(source),
 				formatTime(observedAt), resource.Provenance.Confidence,
 				report.BatchID, formatTime(receivedAt)); err != nil {
 				return fmt.Errorf("record resource %s: %w", resource.ID, err)
+			}
+		}
+
+		// Collector availability is stored per (node, collector) and ordered by the Agent's own
+		// collection instant, so a late snapshot cannot overwrite a newer observation. The rows
+		// are what let an operator see "Docker is not installed" instead of inferring an empty
+		// host from an empty container list.
+		for _, collector := range report.Collectors {
+			observedAt := collector.ObservedAt
+			if observedAt.IsZero() {
+				observedAt = report.CollectedAt
+			}
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO collector_status (
+    node_id, collector, state, server_version, api_version, os_type, architecture,
+    observed_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (node_id, collector) DO UPDATE SET
+    state = excluded.state,
+    server_version = excluded.server_version,
+    api_version = excluded.api_version,
+    os_type = excluded.os_type,
+    architecture = excluded.architecture,
+    observed_at = excluded.observed_at,
+    updated_at = excluded.updated_at
+ WHERE excluded.observed_at >= collector_status.observed_at`,
+				report.NodeID, collector.Collector, collector.State,
+				collector.ServerVersion, collector.APIVersion, collector.OSType,
+				collector.Architecture, formatTime(observedAt), formatTime(receivedAt)); err != nil {
+				return fmt.Errorf("record collector %s: %w", collector.Collector, err)
 			}
 		}
 
