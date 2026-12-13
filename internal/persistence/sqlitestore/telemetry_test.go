@@ -466,8 +466,8 @@ func TestMetricAggregatesPersistAndDeduplicate(t *testing.T) {
 // TestHighFrequencyMetricWritesStayWithinLatencyTarget proves a window of ordinary batches is
 // written in bounded transactions rather than one statement per sample across the network.
 func TestHighFrequencyMetricWritesStayWithinLatencyTarget(t *testing.T) {
-	t.Parallel()
-
+	// This case measures elapsed write time. Running it in the parallel pool would make the
+	// number depend on concurrent backup/corruption tests, so it stays sequential.
 	ctx := context.Background()
 	store := openStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
@@ -499,8 +499,8 @@ func TestHighFrequencyMetricWritesStayWithinLatencyTarget(t *testing.T) {
 		}
 	}
 	elapsed := time.Since(start)
-	if elapsed > 30*time.Second {
-		t.Fatalf("20 batches of 100 samples took %s, over the 30s latency target", elapsed)
+	if elapsed > 10*time.Second {
+		t.Fatalf("20 batches of 100 samples took %s, over the 10s latency target", elapsed)
 	}
 	t.Logf("20 batches of 100 samples applied in %s", elapsed)
 }

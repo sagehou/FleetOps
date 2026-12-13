@@ -1,9 +1,11 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -428,6 +430,8 @@ func TestBaselineResetTokenClearsAndRelearns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build config store: %v", err)
 	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	manager := &Manager{
 		config: Config{
 			Store:              store,
@@ -436,7 +440,7 @@ func TestBaselineResetTokenClearsAndRelearns(t *testing.T) {
 			MaxBufferedBytes:   1 << 20,
 			MaxAggregateSeries: 10,
 		},
-		logger:       testLogger(),
+		logger:       logger,
 		aggregates:   make(map[string]*metricAccumulator),
 		adaptive:     newAdaptiveStateMachine(store.Active(), 3, func() time.Time { return now }),
 		detector:     newDetector(store.Active().Anomaly, detectorConfig{coldStart: 30}),
@@ -449,12 +453,19 @@ func TestBaselineResetTokenClearsAndRelearns(t *testing.T) {
 	if got := manager.detector.BaselineSamples(series); got != 40 {
 		t.Fatalf("baseline before reset = %d, want 40", got)
 	}
-	if !store.SetBaselineResetToken("reset-1") {
+	const resetToken = "reset-token-log-test"
+	if !store.SetBaselineResetToken(resetToken) {
 		t.Fatal("reset token was reported unchanged")
 	}
 	manager.refreshPolicy()
 	if got := manager.detector.BaselineSamples(series); got != 0 {
 		t.Fatalf("baseline after reset = %d, want 0", got)
+	}
+	if strings.Contains(logs.String(), resetToken) {
+		t.Fatalf("reset token leaked into the log: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "reset_token_fingerprint") {
+		t.Fatalf("reset log has no non-reversible fingerprint: %s", logs.String())
 	}
 	for index := 0; index < 30; index++ {
 		_ = manager.detector.observe([]generated.MetricSample{gaugeSample(series, 100, now)}, now)
@@ -506,8 +517,11 @@ func TestBaselineExpiryIsDerivedFromPolicy(t *testing.T) {
 	if got := jointWarningSeriesFor(domain.AnomalyPolicy{ConsecutiveConfirmationSamples: 4}, 3); got != 4 {
 		t.Fatalf("joint threshold = %d, want the policy confirmation count 4", got)
 	}
-	if got := jointWarningSeriesFor(domain.AnomalyPolicy{ConsecutiveConfirmationSamples: 1}, 3); got != 3 {
-		t.Fatalf("joint threshold for one confirmation = %d, want the safe fallback 3", got)
+	if got := jointWarningSeriesFor(domain.AnomalyPolicy{ConsecutiveConfirmationSamples: 1}, 3); got != 2 {
+		t.Fatalf("joint threshold for one confirmation = %d, want the documented floor 2", got)
+	}
+	if got := jointWarningSeriesFor(domain.AnomalyPolicy{}, 3); got != 3 {
+		t.Fatalf("joint threshold before a policy = %d, want the local fallback 3", got)
 	}
 }
 
@@ -555,5 +569,22 @@ func TestPolicyRevisionUpdatesBaselinePolicy(t *testing.T) {
 	}
 	if got := manager.adaptive.jointWarningSeries; got != 4 {
 		t.Fatalf("joint threshold = %d, want 4 from the policy confirmation count", got)
+	}
+}
+
+// TestBaselineResetLogOmitsTheToken is the negative log case: a reset token must never appear
+// verbatim in operational logs, only its short non-reversible fingerprint.
+func TestBaselineResetLogOmitsTheToken(t *testing.T) {
+	t.Parallel()
+
+	const token = "reset-token-log-negative-test"
+	var logs bytes.Buffer
+	manager := &Manager{logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))}
+	manager.logBaselineReset(token)
+	if strings.Contains(logs.String(), token) {
+		t.Fatalf("reset token leaked into the log: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), resetTokenFingerprint(token)) {
+		t.Fatalf("log lacks the token fingerprint: %s", logs.String())
 	}
 }

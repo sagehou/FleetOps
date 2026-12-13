@@ -151,7 +151,8 @@ Detection is local, rolling and dimensioned by series plus labels:
 - **Administrator reset.** `POST /api/v1/nodes/{nodeId}/telemetry/baselines/reset` uses the
   existing `nodes.write` permission and node scope. It records an opaque token; the Agent
   configuration response carries it in `X-FleetOps-Baseline-Reset` on both `200` and `304`, and
-  the Agent clears its detector when the token changes. `Manager.ResetBaselines` remains the
+  the Agent clears its detector when the token changes. The reset log records only a
+  truncated SHA-256 fingerprint, never the token value; `Manager.ResetBaselines` remains the
   local half for a host administrator. The end-to-end path is covered by
   `TestBaselineResetRequestIsScopedAndDelivered`, `TestSyncerStoresBaselineResetTokenOn304`,
   `TestFetchConfigCapturesBaselineResetOnConditionalResponse` and
@@ -186,7 +187,7 @@ labelled series stays raw: `MetricBatchItem` has no labels field, so folding two
 two interfaces into one series-key rollup would be ambiguous. This is a documented contract
 limitation, not a second identity scheme; a future additive contract field can remove it.
 
-The Control Plane stores each rollup in `metric_aggregates` (migration `0012`) inside the same
+The Control Plane stores each rollup in `metric_aggregates` (migration `adaptive/0015`) inside the same
 transaction as its batch. A replayed batch is recognised by `batch_id` before any aggregate row
 is written, so a retry cannot double-count. The table indexes `(node_id, series_key, window_end)`
 for the future read/analysis route; this Issue does not invent that API.

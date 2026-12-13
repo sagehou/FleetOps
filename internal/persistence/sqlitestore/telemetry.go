@@ -298,6 +298,15 @@ VALUES (?, ?, ?, ?, ?, 0, ?)`,
 			return fmt.Errorf("record metric batch: %w", err)
 		}
 
+		sampleStatement := prepareTelemetryStatement(ctx, tx, `
+INSERT INTO metric_samples (
+    agent_id, sample_id, batch_id, node_id, series_key, kind, category, unit,
+    value, state_value, labels, sampled_at, received_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (agent_id, sample_id) DO NOTHING`)
+		if sampleStatement != nil {
+			defer func() { _ = sampleStatement.Close() }()
+		}
 		inserted := 0
 		for _, sample := range batch.Samples {
 			category := sample.Category
@@ -310,7 +319,7 @@ VALUES (?, ?, ?, ?, ?, 0, ?)`,
 			if err != nil {
 				return err
 			}
-			insert, err := tx.ExecContext(ctx, `
+			insert, err := execTelemetryStatement(ctx, tx, sampleStatement, `
 INSERT INTO metric_samples (
     agent_id, sample_id, batch_id, node_id, series_key, kind, category, unit,
     value, state_value, labels, sampled_at, received_at
@@ -330,10 +339,20 @@ ON CONFLICT (agent_id, sample_id) DO NOTHING`,
 			inserted += int(affected)
 		}
 
+		aggregateStatement := prepareTelemetryStatement(ctx, tx, `
+INSERT INTO metric_aggregates (
+    batch_id, node_id, agent_id, series_key, kind, unit,
+    window_start, window_end, sample_count, min, max, avg, last,
+    delta, rate_per_second, state_value, transitions, received_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (batch_id, series_key, window_start, window_end) DO NOTHING`)
+		if aggregateStatement != nil {
+			defer func() { _ = aggregateStatement.Close() }()
+		}
 		aggregates := 0
 		for _, aggregate := range batch.Aggregates {
 			stateValue := aggregate.StateValue
-			insert, err := tx.ExecContext(ctx, `
+			insert, err := execTelemetryStatement(ctx, tx, aggregateStatement, `
 INSERT INTO metric_aggregates (
     batch_id, node_id, agent_id, series_key, kind, unit,
     window_start, window_end, sample_count, min, max, avg, last,
@@ -1044,4 +1063,32 @@ func (t *telemetryRepo) writeExec(ctx context.Context, query string, args ...any
 		return execErr
 	})
 	return result, err
+}
+
+// prepareTelemetryStatement prepares a statement when the transaction handle supports it.
+//
+// database/sql does not cache a statement between ExecContext calls. Preparing once per batch
+// turns thousands of SQL parses into one and is what keeps the 5 000-sample contract maximum
+// inside the Control Plane's transaction budget. A handle without PrepareContext (a narrow
+// test double) falls back to the ordinary ExecContext path.
+func prepareTelemetryStatement(ctx context.Context, tx dbTX, query string) *sql.Stmt {
+	preparer, ok := tx.(interface {
+		PrepareContext(context.Context, string) (*sql.Stmt, error)
+	})
+	if !ok {
+		return nil
+	}
+	statement, err := preparer.PrepareContext(ctx, query)
+	if err != nil {
+		return nil
+	}
+	return statement
+}
+
+// execTelemetryStatement executes on the prepared statement when present.
+func execTelemetryStatement(ctx context.Context, tx dbTX, statement *sql.Stmt, query string, args ...any) (sql.Result, error) {
+	if statement != nil {
+		return statement.ExecContext(ctx, args...)
+	}
+	return tx.ExecContext(ctx, query, args...)
 }

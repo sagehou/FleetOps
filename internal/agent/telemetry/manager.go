@@ -2,6 +2,8 @@ package telemetry
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -276,8 +278,7 @@ func (m *Manager) refreshPolicy() {
 		// token is an explicit reset signal. Clearing here and relearning from the next
 		// samples is the observable effect of the request.
 		m.detector.resetAll()
-		m.logger.Info("metric anomaly baselines were reset by the Control Plane",
-			slog.String("reset_token", resetToken))
+		m.logBaselineReset(resetToken)
 	}
 	if !changed {
 		return
@@ -287,6 +288,25 @@ func (m *Manager) refreshPolicy() {
 	m.detector.setPolicy(active.Anomaly)
 	m.detector.setMaxAge(baselineMaxAgeFor(active, m.config.BaselineMaxAge))
 	m.notifyCadence()
+}
+
+// logBaselineReset records that a reset happened without retaining the token value.
+func (m *Manager) logBaselineReset(token string) {
+	m.logger.Info("metric anomaly baselines were reset by the Control Plane",
+		slog.String("reset_token_fingerprint", resetTokenFingerprint(token)))
+}
+
+// resetTokenFingerprint returns a short, non-reversible identifier for logs.
+//
+// The reset token is a control value, not a credential, but the security invariant still says
+// tokens never enter logs. A truncated SHA-256 lets an operator correlate two log lines
+// without retaining the value that the Agent compares.
+func resetTokenFingerprint(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])[:8]
 }
 
 // baselineMaxAgeFor derives the baseline freshness bound from the accepted policy.
@@ -313,7 +333,10 @@ func baselineMaxAgeFor(revision config.Revision, fallback time.Duration) time.Du
 // anomaly would skip the confirmation tier.
 func jointWarningSeriesFor(policy domain.AnomalyPolicy, fallback int) int {
 	threshold := policy.ConsecutiveConfirmationSamples
-	if threshold < 2 {
+	if threshold <= 0 {
+		// A zero is the pre-policy/default placeholder, not a policy decision. Use the local
+		// fallback for that case only; an explicit policy value of 1 is honoured as 2 by the
+		// floor below, matching the documented max(2, consecutive_confirmation_samples).
 		threshold = fallback
 	}
 	if threshold < 2 {
