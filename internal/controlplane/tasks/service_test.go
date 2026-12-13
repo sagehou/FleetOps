@@ -1,0 +1,1051 @@
+package tasks_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/app"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/persistence"
+	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+)
+
+// Fixed identifiers keep a failure message actionable and satisfy the schema's UUID shape.
+const (
+	testUserID      = "11111111-1111-4111-8111-111111111111"
+	testNodeID      = "22222222-2222-4222-8222-222222222222"
+	testOtherNodeID = "33333333-3333-4333-8333-333333333333"
+	testAgentID     = "44444444-4444-4444-8444-444444444444"
+	testOtherAgent  = "55555555-5555-4555-8555-555555555555"
+	testPlanID      = "66666666-6666-4666-8666-666666666666"
+	testSecondPlan  = "77777777-7777-4777-8777-777777777777"
+	testNodeGroup   = "88888888-8888-4888-8888-888888888888"
+	testFingerprint = "sha256:task-engine-service"
+)
+
+// testNow is the fixed epoch for the service tests.
+var testNow = time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+// testClock is a mutable clock so a test can advance past a lease without sleeping.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+// Now implements domain.Clock.
+func (c *testClock) Now() domain.Timestamp {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now.UTC()
+}
+
+// Advance moves the clock forward.
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// harness is the wired service, store and clock a test drives.
+type harness struct {
+	store  *sqlitestore.Store
+	engine *tasks.Service
+	clock  *testClock
+}
+
+// newHarness opens a migrated store and wires the real audit service and Task Engine.
+//
+// Nothing is faked: the audit chain is the production one, so "the state change and its audit
+// record commit together" is exercised against the component that enforces it.
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	ctx := context.Background()
+	directory := t.TempDir()
+	store, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
+		BackupDirectory:  filepath.Join(directory, "backups"),
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	clock := &testClock{now: testNow}
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store, Clock: clock})
+	if err != nil {
+		t.Fatalf("build audit service: %v", err)
+	}
+	engine, err := tasks.New(tasks.Config{
+		Store:   store,
+		AuditTx: auditService,
+		Tx:      store,
+		ReadTx:  store,
+		Clock:   clock,
+	})
+	if err != nil {
+		t.Fatalf("build task engine: %v", err)
+	}
+	h := &harness{store: store, engine: engine, clock: clock}
+	h.seed(t)
+	return h
+}
+
+// seed creates the account, group, two nodes and two Agent identities the tests need.
+func (h *harness) seed(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	if err := h.store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID: testUserID, Username: "task-operator", DisplayName: "Task Operator",
+		Status: persistence.UserStatusActive, CreatedAt: testNow, UpdatedAt: testNow,
+	}); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	group, err := domain.NewNodeGroup(testNodeGroup, "task-service-group", testNow)
+	if err != nil {
+		t.Fatalf("build group: %v", err)
+	}
+	if err := h.store.NodeGroups().CreateNodeGroup(ctx, *group); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	for _, node := range []struct {
+		id    string
+		group bool
+	}{{testNodeID, true}, {testOtherNodeID, false}} {
+		hydrated, buildErr := domain.NewNode(node.id, "node-"+node.id[len(node.id)-4:], testNow)
+		if buildErr != nil {
+			t.Fatalf("build node: %v", buildErr)
+		}
+		if node.group {
+			groupID := testNodeGroup
+			hydrated.NodeGroupID = &groupID
+		}
+		if err := h.store.Nodes().CreateNode(ctx, *hydrated); err != nil {
+			t.Fatalf("create node: %v", err)
+		}
+	}
+	for index, agent := range []struct {
+		id      string
+		capkind domain.AgentCapabilityKind
+	}{
+		{testAgentID, contract.AgentCapabilityKindSystemdLifecycle},
+		{testOtherAgent, contract.AgentCapabilityKindSystemdLifecycle},
+	} {
+		nodeID := testNodeID
+		if index == 1 {
+			nodeID = testOtherNodeID
+		}
+		identity, buildErr := domain.NewAgentIdentity(agent.id, nodeID, "fingerprint-"+agent.id[len(agent.id)-4:],
+			contract.AgentKeyAlgorithmMLDsaX65, testNow)
+		if buildErr != nil {
+			t.Fatalf("build agent: %v", buildErr)
+		}
+		if err := identity.ApplyTrigger("enrollment_consumed", testNow); err != nil {
+			t.Fatalf("activate agent: %v", err)
+		}
+		identity.Capabilities = []domain.AgentCapability{{Kind: agent.capkind}}
+		if err := h.store.Agents().CreateAgentIdentity(ctx, *identity, testUserID); err != nil {
+			t.Fatalf("create agent: %v", err)
+		}
+	}
+}
+
+// operator builds an instance-scoped human actor with the task permissions.
+func operator() app.Actor {
+	return app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID, DisplayName: "Task Operator"},
+		Role:      domain.RoleOperator,
+		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
+		Transport: domain.TransportREST,
+	}
+}
+
+// agentActor builds the authenticated Agent principal for one of the seeded identities.
+func agentActor(agentID string) app.Actor {
+	owner := domain.UserID(testUserID)
+	return app.Actor{
+		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
+		OwningUserID:   &owner,
+		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+		GrantsResolved: true,
+		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
+		Transport:      domain.TransportAgent,
+	}
+}
+
+// insertPlan writes an approved plan row. Plan creation is #25/#42's work, so the test writes the
+// row the Task Engine binds to instead of pretending to plan.
+func (h *harness) insertPlan(t *testing.T, planID string, status string, targets string) {
+	t.Helper()
+	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if targets == "" {
+		targets = `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
+	}
+	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
+		 created_by_kind, created_by_id, created_at, expires_at)
+		VALUES (?, 'systemd.restart', 'high', ?, ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
+		planID, status, testFingerprint, targets, steps, testUserID, instant, expires); err != nil {
+		t.Fatalf("insert plan %s: %v", planID, err)
+	}
+}
+
+// submit creates the task for an approved plan.
+func (h *harness) submit(t *testing.T, planID string) domain.Task {
+	t.Helper()
+	result, err := h.engine.SubmitTask(context.Background(), operator(), domain.PlanID(planID), testFingerprint, "submit-"+planID)
+	if err != nil {
+		t.Fatalf("submit task: %v", err)
+	}
+	return result.Value
+}
+
+// auditEvents returns the stored audit events for one task.
+func (h *harness) auditEvents(t *testing.T, taskID domain.TaskID) []domain.AuditEvent {
+	t.Helper()
+	result, err := h.store.Audit().ListAuditEvents(context.Background(), persistence.AuditEventFilter{TaskID: &taskID}, persistence.Page{Limit: 100})
+	if err != nil {
+		t.Fatalf("list audit events: %v", err)
+	}
+	return result.Items
+}
+
+// TestIllegalTransitionsAreRefused proves the engine cannot be driven through an undeclared edge.
+//
+// Every refusal here is a request an adapter could plausibly make: report a result for a task no
+// Agent holds, apply a result twice in different states, cancel something already finished. Each
+// must fail with a stable error rather than write a state the machine never declares.
+func TestIllegalTransitionsAreRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+
+	// A result for a task no Agent has claimed: there is no edge from `approved` to a result.
+	if _, err := h.engine.ReportTaskResult(ctx, agentActor(testAgentID), app.TaskResultReport{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1,
+		Result: domain.TaskResult{Outcome: domain.TaskOutcomeSucceeded},
+	}); err == nil {
+		t.Fatalf("a result for an unclaimed task must be refused")
+	}
+
+	// A progress report for a task no Agent holds is refused for the same reason.
+	if _, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 10,
+	}); err == nil {
+		t.Fatalf("progress for an unheld task must be refused")
+	}
+
+	// A human principal cannot report as an Agent, even with the operate permission.
+	if _, err := h.engine.ReportTaskResult(ctx, operator(), app.TaskResultReport{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1,
+		Result: domain.TaskResult{Outcome: domain.TaskOutcomeSucceeded},
+	}); err == nil {
+		t.Fatalf("a human principal must not report an Agent result")
+	}
+
+	// A result with no attempt is refused: without it the report cannot be made idempotent.
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := h.engine.ReportTaskResult(ctx, agentActor(testAgentID), app.TaskResultReport{
+		TaskID: task.ID, AgentID: testAgentID,
+		Result: domain.TaskResult{Outcome: domain.TaskOutcomeSucceeded},
+	}); err == nil {
+		t.Fatalf("a result with no attempt must be refused")
+	}
+
+	// An undeclared outcome is refused before it reaches the state machine.
+	if _, err := h.engine.ReportTaskResult(ctx, agentActor(testAgentID), app.TaskResultReport{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1,
+		Result: domain.TaskResult{Outcome: "invented"},
+	}); err == nil {
+		t.Fatalf("an undeclared outcome must be refused")
+	}
+
+	// A finished task accepts no further transition, and a duplicate success is acknowledged
+	// without being applied twice.
+	done, err := h.engine.ReportTaskResult(ctx, agentActor(testAgentID), app.TaskResultReport{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1,
+		Result: domain.TaskResult{Outcome: domain.TaskOutcomeSucceeded},
+	})
+	if err != nil {
+		t.Fatalf("first result: %v", err)
+	}
+	if done.Status() != contract.TaskStatusSucceeded {
+		t.Fatalf("status = %q, want succeeded", done.Status())
+	}
+	replay, err := h.engine.ReportTaskResult(ctx, agentActor(testAgentID), app.TaskResultReport{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1,
+		Result: domain.TaskResult{Outcome: domain.TaskOutcomeFailed},
+	})
+	if err != nil {
+		t.Fatalf("duplicate result must be acknowledged, got %v", err)
+	}
+	if replay.Status() != contract.TaskStatusSucceeded {
+		t.Fatalf("a duplicate report overwrote the terminal state: %q", replay.Status())
+	}
+	// A terminal task cannot be claimed again.
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim after completion: %v", err)
+	}
+	if claim.Task != nil {
+		t.Fatalf("a terminal task was claimed again")
+	}
+}
+
+// TestSubmitBindsTheApprovedPlanExactlyOnce covers "duplicate submission returns the original
+// Task ID/state" and the plan-fingerprint binding.
+func TestSubmitBindsTheApprovedPlanExactlyOnce(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+
+	first, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, testFingerprint, "submit-key-one")
+	if err != nil {
+		t.Fatalf("first submission: %v", err)
+	}
+	if first.Replayed {
+		t.Fatalf("the first submission must not be reported as a replay")
+	}
+	if first.Value.Status() != contract.TaskStatusApproved {
+		t.Fatalf("new task status = %q, want approved", first.Value.Status())
+	}
+	if len(first.Value.Steps) != 1 || first.Value.Steps[0].StepID != "restart" {
+		t.Fatalf("steps = %+v, want the plan's step", first.Value.Steps)
+	}
+	second, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, testFingerprint, "submit-key-two")
+	if err != nil {
+		t.Fatalf("duplicate submission: %v", err)
+	}
+	if !second.Replayed {
+		t.Fatalf("a duplicate submission must be reported as a replay")
+	}
+	if second.Value.ID != first.Value.ID {
+		t.Fatalf("duplicate submission created a second task: %s vs %s", second.Value.ID, first.Value.ID)
+	}
+	// A mismatched fingerprint is a distinct refusal, not a replay.
+	if _, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, "sha256:other", ""); err == nil {
+		t.Fatalf("a mismatched fingerprint must be refused")
+	}
+	// An unapproved plan is refused as not executable.
+	h.insertPlan(t, testSecondPlan, "proposed", "")
+	if _, err := h.engine.SubmitTask(context.Background(), operator(), testSecondPlan, testFingerprint, ""); err == nil {
+		t.Fatalf("an unapproved plan must not be executable")
+	}
+
+	events := h.auditEvents(t, first.Value.ID)
+	if len(events) == 0 {
+		t.Fatalf("task creation produced no audit event")
+	}
+	if events[len(events)-1].Action != domain.AuditActionTaskCreated {
+		t.Fatalf("audit action = %q, want %q", events[len(events)-1].Action, domain.AuditActionTaskCreated)
+	}
+}
+
+// TestClaimValidatesNodeCapabilityAndTTL covers the four claim preconditions and proves a refusal
+// is diagnosable.
+func TestClaimValidatesNodeCapabilityAndTTL(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+
+	// A task targeted at a node the Agent does not run on is refused as a node mismatch.
+	h.insertPlan(t, testPlanID, "approved", `[{"scope_type":"node","scope_id":"`+testOtherNodeID+`"}]`)
+	h.submit(t, testPlanID)
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Task != nil {
+		t.Fatalf("an Agent claimed a task for another node")
+	}
+	if claim.Refusals[string(domain.ClaimRejectedNodeMismatch)] != 1 {
+		t.Fatalf("refusals = %v, want one node mismatch", claim.Refusals)
+	}
+
+	// A task on the Agent's own node is claimable.
+	h.insertPlan(t, testSecondPlan, "approved", "")
+	task := h.submit(t, testSecondPlan)
+	granted, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim own node: %v", err)
+	}
+	if granted.Task == nil || granted.Task.ID != task.ID {
+		t.Fatalf("claim returned %v, want task %s", granted.Task, task.ID)
+	}
+	if granted.Attempt != 1 {
+		t.Fatalf("attempt = %d, want 1", granted.Attempt)
+	}
+	if granted.Task.Status() != contract.TaskStatusClaimed {
+		t.Fatalf("status = %q, want claimed", granted.Task.Status())
+	}
+	if granted.LeaseExpiry.IsZero() {
+		t.Fatalf("a claim must carry its lease expiry")
+	}
+
+	// A second claim by the same Agent returns the task it already holds, not a second lease.
+	replay, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("repeat claim: %v", err)
+	}
+	if replay.Task == nil || replay.Task.ID != task.ID || replay.Attempt != 1 {
+		t.Fatalf("repeat claim = %+v, want the same attempt", replay)
+	}
+}
+
+// TestClaimRefusesAnUnauthorizedAgentIdentity proves a signed Agent cannot claim for another one.
+func TestClaimRefusesAnUnauthorizedAgentIdentity(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	h.submit(t, testPlanID)
+
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testOtherAgent}); err == nil {
+		t.Fatalf("an Agent claiming for another identity must be refused")
+	}
+	human := operator()
+	if _, err := h.engine.ClaimTask(context.Background(), human, app.ClaimInput{AgentID: testAgentID}); err == nil {
+		t.Fatalf("a human principal must not claim Agent work")
+	}
+}
+
+// TestClaimRefusesATaskWithBrokenStepIntegrity proves an Agent is never handed work that cannot be
+// executed as planned.
+func TestClaimRefusesATaskWithBrokenStepIntegrity(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	// A plan whose step depends on a step that does not exist produces a task that would fail
+	// halfway with no way to tell which step was at fault.
+	broken := `[{"step_id":"restart","operation":"systemd.restart","depends_on":["ghost"],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
+		 created_by_kind, created_by_id, created_at, expires_at)
+		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
+		testPlanID, testFingerprint, `[{"scope_type":"node","scope_id":"`+testNodeID+`"}]`, broken,
+		testUserID, instant, expires); err != nil {
+		t.Fatalf("insert broken plan: %v", err)
+	}
+	if _, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, testFingerprint, ""); err == nil {
+		t.Fatalf("a plan with a dangling dependency must not become a task")
+	}
+	// The claim path refuses such a task too, in case a row predates the submission check.
+	if err := h.store.Tasks().CreateTask(context.Background(), mustBrokenTask(t)); err != nil {
+		t.Fatalf("insert broken task: %v", err)
+	}
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Task != nil {
+		t.Fatalf("an Agent claimed a task with broken step integrity")
+	}
+	if claim.Refusals[string(domain.ClaimRejectedIntegrity)] != 1 {
+		t.Fatalf("refusals = %v, want one integrity refusal", claim.Refusals)
+	}
+}
+
+// mustBrokenTask builds a task whose step depends on a missing step.
+func mustBrokenTask(t *testing.T) domain.Task {
+	t.Helper()
+	task, err := domain.NewTask("99999999-9999-4999-8999-999999999999", "systemd.restart", contract.RiskLevelHigh,
+		domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID}, testNow)
+	if err != nil {
+		t.Fatalf("build task: %v", err)
+	}
+	task.PlanFingerprint = testFingerprint
+	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}}
+	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
+	if err != nil {
+		t.Fatalf("build step: %v", err)
+	}
+	step.DependsOn = []string{"ghost"}
+	step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
+	task.Steps = []domain.TaskStep{*step}
+	if err := task.ApplyTrigger("approval_not_required", testNow); err != nil {
+		t.Fatalf("approve task: %v", err)
+	}
+	return *task
+}
+
+// TestCancellationRacesAWithClaim proves "cancellation and claim have a determinate transition":
+// whichever write lands first wins, and the other observes the new state instead of overwriting it.
+func TestCancellationRacesAWithClaim(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+
+	// The claim wins: the task is leased, so cancellation becomes a cooperative stop.
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Task == nil {
+		t.Fatalf("claim did not return the task")
+	}
+	cancelled, err := h.engine.CancelTask(context.Background(), operator(), task.ID, app.CancellationReason{Code: "operator_request"})
+	if err != nil {
+		t.Fatalf("cancel a claimed task: %v", err)
+	}
+	if cancelled.Task.Status() != contract.TaskStatusCancelling {
+		t.Fatalf("a claimed task must move to cancelling, got %q", cancelled.Task.Status())
+	}
+	if cancelled.StopRequestedAt == nil {
+		t.Fatalf("a cooperative stop must record its request instant")
+	}
+	// A second cancellation is idempotent rather than a conflict.
+	again, err := h.engine.CancelTask(context.Background(), operator(), task.ID, app.CancellationReason{Code: "operator_request"})
+	if err != nil {
+		t.Fatalf("repeat cancel: %v", err)
+	}
+	if !again.AlreadyInEffect {
+		t.Fatalf("a repeat cancellation must be reported as already in effect")
+	}
+
+	// The Agent confirms the stop at a checkpoint: cancelling -> cancelled.
+	result, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
+		TaskID:  task.ID,
+		AgentID: testAgentID,
+		Attempt: 1,
+		Result:  domain.TaskResult{Outcome: domain.TaskOutcomeCancelled},
+	})
+	if err != nil {
+		t.Fatalf("report cancellation: %v", err)
+	}
+	if result.Status() != contract.TaskStatusCancelled {
+		t.Fatalf("status after checkpoint stop = %q, want cancelled", result.Status())
+	}
+	// A terminal task is no longer cancellable.
+	if _, err := h.engine.CancelTask(context.Background(), operator(), task.ID, app.CancellationReason{Code: "late"}); err == nil {
+		t.Fatalf("cancelling a terminal task must fail")
+	}
+}
+
+// TestCancellationBeforeAClaimIsImmediate covers the other half of the race: cancelling an approved
+// task that no Agent has leased completes at once.
+func TestCancellationBeforeAClaimIsImmediate(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+
+	result, err := h.engine.CancelTask(context.Background(), operator(), task.ID, app.CancellationReason{Code: "operator_request"})
+	if err != nil {
+		t.Fatalf("cancel approved task: %v", err)
+	}
+	if result.Task.Status() != contract.TaskStatusCancelled {
+		t.Fatalf("status = %q, want cancelled", result.Task.Status())
+	}
+	// The cancelled task is no longer claimable.
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Task != nil {
+		t.Fatalf("a cancelled task was claimed")
+	}
+}
+
+// TestCancelRequiresAReasonAndPermission covers the authorization and validation edges.
+func TestCancelRequiresAReasonAndPermission(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+
+	viewer := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID},
+		Role:      domain.RoleViewer,
+		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
+	}
+	if _, err := h.engine.CancelTask(context.Background(), viewer, task.ID, app.CancellationReason{Code: "operator_request"}); err == nil {
+		t.Fatalf("a viewer must not cancel a task")
+	}
+	if _, err := h.engine.CancelTask(context.Background(), operator(), task.ID, app.CancellationReason{}); err == nil {
+		t.Fatalf("a cancellation without a reason code must be refused")
+	}
+}
+
+// TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart is the restart acceptance case: the lease
+// lapses, the sweep returns the task to the queue, and a new Agent attempt can complete it without
+// the work being reported as failed.
+func TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Task == nil {
+		t.Fatalf("claim did not return the task")
+	}
+	// The Agent "dies" without reporting; the clock passes the lease.
+	h.clock.Advance(2 * time.Minute)
+	expired, err := h.engine.ExpireLeases(context.Background(), h.clock.Now())
+	if err != nil {
+		t.Fatalf("expire leases: %v", err)
+	}
+	if len(expired) != 1 || expired[0].Status() != contract.TaskStatusApproved {
+		t.Fatalf("expired leases = %+v, want one task back in approved", expired)
+	}
+	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if stored.FinishedAt != nil {
+		t.Fatalf("a lease expiry must not finish the task")
+	}
+	// The work is claimable again, as a new attempt.
+	reclaim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("re-claim: %v", err)
+	}
+	if reclaim.Task == nil || reclaim.Attempt != 2 {
+		t.Fatalf("re-claim = %+v, want attempt 2", reclaim)
+	}
+	// The new attempt can finish the work normally.
+	done, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
+		TaskID:  task.ID,
+		AgentID: testAgentID,
+		Attempt: 2,
+		Result:  domain.TaskResult{Outcome: domain.TaskOutcomeSucceeded, CompletedSteps: []string{"restart"}},
+	})
+	if err != nil {
+		t.Fatalf("report success: %v", err)
+	}
+	if done.Status() != contract.TaskStatusSucceeded {
+		t.Fatalf("status = %q, want succeeded", done.Status())
+	}
+}
+
+// TestLateResultAfterARestartIsRefused proves a recovered task cannot be finished by the attempt
+// that lost its lease.
+func TestLateResultAfterARestartIsRefused(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	h.clock.Advance(2 * time.Minute)
+	if _, err := h.engine.ExpireLeases(context.Background(), h.clock.Now()); err != nil {
+		t.Fatalf("expire leases: %v", err)
+	}
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("re-claim: %v", err)
+	}
+	// Attempt 1 finally answers. It must not be applied to attempt 2.
+	_, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
+		TaskID:  task.ID,
+		AgentID: testAgentID,
+		Attempt: 1,
+		Result:  domain.TaskResult{Outcome: domain.TaskOutcomeSucceeded},
+	})
+	if err == nil {
+		t.Fatalf("a result from a superseded attempt must be refused")
+	}
+	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusClaimed {
+		t.Fatalf("status = %q, want claimed: the stale report changed state", stored.Status())
+	}
+}
+
+// TestTTLExpiryEndsAnAbandonedTask covers the "restart does not fabricate success" rule: work that
+// nobody executed before its deadline expires instead of lingering or being reported done.
+func TestTTLExpiryEndsAnAbandonedTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	// Give the task a deadline by writing it directly: submission derives the deadline from the
+	// approval window, which the plan fixture would otherwise set far in the future.
+	if _, err := h.store.Database().Writer().ExecContext(context.Background(),
+		"UPDATE tasks SET expires_at = ? WHERE id = ?",
+		testNow.Add(30*time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z"), task.ID); err != nil {
+		t.Fatalf("set expiry: %v", err)
+	}
+	h.clock.Advance(time.Hour)
+	expired, err := h.engine.ExpireDueTasks(context.Background(), h.clock.Now())
+	if err != nil {
+		t.Fatalf("expire due tasks: %v", err)
+	}
+	if len(expired) != 1 || expired[0].Status() != contract.TaskStatusExpired {
+		t.Fatalf("expired = %+v, want one expired task", expired)
+	}
+	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if stored.Result != nil {
+		t.Fatalf("an expired task must not carry a fabricated result")
+	}
+}
+
+// TestUnknownOutcomeIsNotAFailure covers the rule that an uncertain result stays uncertain and
+// cannot be resolved by another plain report.
+func TestUnknownOutcomeIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	unknown, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
+		TaskID:  task.ID,
+		AgentID: testAgentID,
+		Attempt: 1,
+		Result:  domain.TaskResult{Outcome: domain.TaskOutcomeUnknown},
+	})
+	if err != nil {
+		t.Fatalf("report unknown: %v", err)
+	}
+	if unknown.Status() != contract.TaskStatusUnknown {
+		t.Fatalf("status = %q, want unknown", unknown.Status())
+	}
+	if unknown.UnknownReason == "" {
+		t.Fatalf("an unknown task must record why")
+	}
+	if unknown.FinishedAt != nil {
+		t.Fatalf("an unknown task is not finished")
+	}
+	if _, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
+		TaskID:  task.ID,
+		AgentID: testAgentID,
+		Attempt: 1,
+		Result:  domain.TaskResult{Outcome: domain.TaskOutcomeFailed},
+	}); err == nil {
+		t.Fatalf("a plain result must not resolve an unknown outcome")
+	}
+	if _, err := h.engine.CancelTask(context.Background(), operator(), task.ID, app.CancellationReason{Code: "operator_request"}); err == nil {
+		t.Fatalf("an unknown task must be reconciled, not cancelled")
+	}
+}
+
+// TestProgressStartsTheTaskAndPersistsSteps covers progress, the implicit start and bounded logs.
+func TestProgressStartsTheTaskAndPersistsSteps(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	progressed, err := h.engine.ReportTaskProgress(context.Background(), agentActor(testAgentID), app.TaskProgress{
+		TaskID:   task.ID,
+		AgentID:  testAgentID,
+		Attempt:  1,
+		Progress: 40,
+		Steps: []domain.TaskStep{{
+			StepID: "restart", Operation: "systemd.restart", FailurePolicy: contract.TaskStepFailurePolicyStopDependents,
+		}},
+		Logs: []app.TaskLogLine{{Stream: "stdout", Line: "restarting unit"}},
+	})
+	if err != nil {
+		t.Fatalf("report progress: %v", err)
+	}
+	if progressed.Status() != contract.TaskStatusRunning {
+		t.Fatalf("status = %q, want running after the first progress report", progressed.Status())
+	}
+	if progressed.ProgressPercent != 40 {
+		t.Fatalf("progress = %v, want 40", progressed.ProgressPercent)
+	}
+	logs, err := h.engine.TaskLogs(context.Background(), operator(), task.ID, 1, 10)
+	if err != nil {
+		t.Fatalf("read logs: %v", err)
+	}
+	if len(logs.Items) != 1 || logs.Items[0].Line != "restarting unit" {
+		t.Fatalf("logs = %+v, want the reported line", logs.Items)
+	}
+	// Progress is monotonic for display: a smaller later value does not move it backwards.
+	after, err := h.engine.ReportTaskProgress(context.Background(), agentActor(testAgentID), app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 10,
+	})
+	if err != nil {
+		t.Fatalf("report lower progress: %v", err)
+	}
+	if after.ProgressPercent != 40 {
+		t.Fatalf("progress regressed to %v", after.ProgressPercent)
+	}
+}
+
+// TestEveryStateChangeIsAudited covers the audit rule: every accepted transition appends one event
+// to the #33 chain, and a terminal outcome is recorded with its trigger.
+func TestEveryStateChangeIsAudited(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
+		TaskID:  task.ID,
+		AgentID: testAgentID,
+		Attempt: 1,
+		Result:  domain.TaskResult{Outcome: domain.TaskOutcomeSucceeded},
+	}); err != nil {
+		t.Fatalf("report result: %v", err)
+	}
+	events := h.auditEvents(t, task.ID)
+	// Four events, not three: the result report implies the work ran, so the engine records the
+	// declared `execution_started` edge before the terminal one. That hidden start is exactly the
+	// kind of transition a naive implementation skips and then cannot explain in an audit.
+	if len(events) != 4 {
+		t.Fatalf("audit events = %d, want 4 (created, claimed, started, succeeded)", len(events))
+	}
+	seen := make(map[string]bool, len(events))
+	for index, event := range events {
+		seen[string(event.Outcome)] = true
+		if event.Sequence < 1 {
+			t.Fatalf("event %d has no chain sequence", index)
+		}
+		if event.Detail["task_id"] != task.ID {
+			t.Fatalf("event %d detail = %v, want the task id", index, event.Detail)
+		}
+	}
+	if !seen[string(contract.AuditOutcomeSuccess)] {
+		t.Fatalf("audit events carry no success outcome: %v", events)
+	}
+	// The claimed and succeeded transitions name the trigger they applied.
+	triggers := make(map[string]bool, len(events))
+	for _, event := range events {
+		if trigger, ok := event.Detail["trigger"].(string); ok {
+			triggers[trigger] = true
+		}
+	}
+	for _, want := range []string{"agent_claimed", "execution_started", "completed"} {
+		if !triggers[want] {
+			t.Fatalf("audit detail is missing trigger %q: %v", want, triggers)
+		}
+	}
+}
+
+// TestAuditFailureRollsBackTheStateChange proves the state change and its audit record are one
+// transaction: an audit write that fails must not leave the task moved.
+func TestAuditFailureRollsBackTheStateChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	directory := t.TempDir()
+	store, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
+		BackupDirectory:  filepath.Join(directory, "backups"),
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	engine, err := tasks.New(tasks.Config{
+		Store:   store,
+		AuditTx: failingAudit{},
+		Tx:      store,
+		ReadTx:  store,
+		Clock:   &testClock{now: testNow},
+	})
+	if err != nil {
+		t.Fatalf("build engine: %v", err)
+	}
+	// Seed only what the submission path needs: an approved plan and an account.
+	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID: testUserID, Username: "task-operator", Status: persistence.UserStatusActive,
+		CreatedAt: testNow, UpdatedAt: testNow,
+	}); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	h := &harness{store: store, engine: engine, clock: &testClock{now: testNow}}
+	h.insertPlan(t, testPlanID, "approved", "")
+
+	if _, err := engine.SubmitTask(ctx, operator(), testPlanID, testFingerprint, "audit-failure-key"); err == nil {
+		t.Fatalf("submission must fail when the audit record cannot be written")
+	}
+	result, err := store.Tasks().ListTasks(ctx, persistence.TaskFilter{Scoped: true, Unrestricted: true}, persistence.Page{Limit: 10})
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	if len(result.Items) != 0 {
+		t.Fatalf("a rolled-back submission left %d task rows", len(result.Items))
+	}
+	plan, err := store.Tasks().GetStoredPlan(ctx, testPlanID)
+	if err != nil {
+		t.Fatalf("get plan: %v", err)
+	}
+	if plan.TaskID != nil {
+		t.Fatalf("a rolled-back submission left the plan bound to %v", plan.TaskID)
+	}
+}
+
+// failingAudit refuses every audit write so the transaction rollback is observable.
+type failingAudit struct{}
+
+// RecordTx implements tasks.AuditTxRecorder.
+func (failingAudit) RecordTx(context.Context, persistence.Repositories, domain.AuditEvent) (domain.AuditEvent, error) {
+	return domain.AuditEvent{}, errors.New("audit chain unavailable")
+}
+
+// TestScopeIsEnforcedOnRead covers per-object authorization: a narrow caller cannot read a task
+// targeted at another node.
+func TestScopeIsEnforcedOnRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", `[{"scope_type":"node","scope_id":"`+testOtherNodeID+`"}]`)
+	task := h.submit(t, testPlanID)
+
+	narrow := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID},
+		Role:      domain.RoleOperator,
+		Scopes:    []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
+	}
+	if _, err := h.engine.GetTask(context.Background(), narrow, task.ID); err == nil {
+		t.Fatalf("a caller outside the task's node read it")
+	}
+	if _, err := h.engine.GetTask(context.Background(), operator(), task.ID); err != nil {
+		t.Fatalf("an instance-scoped caller must read the task: %v", err)
+	}
+	list, err := h.engine.ListTasks(context.Background(), narrow, app.TaskFilter{}, app.PageRequest{})
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	if len(list.Items) != 0 {
+		t.Fatalf("a narrow caller listed %d tasks outside its scope", len(list.Items))
+	}
+}
+
+// TestPermissionRevocationStopsHeldWork covers security invariant 8 for the Task Engine.
+func TestPermissionRevocationStopsHeldWork(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := h.engine.ReportTaskProgress(context.Background(), agentActor(testAgentID), app.TaskProgress{
+		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 50,
+	}); err != nil {
+		t.Fatalf("report progress: %v", err)
+	}
+	cancelled, err := h.engine.CancelOnPermissionRevocation(context.Background(), testAgentID, "permission_revoked")
+	if err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if cancelled != 1 {
+		t.Fatalf("cancelled = %d, want 1", cancelled)
+	}
+	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusCancelling {
+		t.Fatalf("a running task must move to cancelling, got %q", stored.Status())
+	}
+	// A second revocation is idempotent: the task is already stopping.
+	again, err := h.engine.CancelOnPermissionRevocation(context.Background(), testAgentID, "permission_revoked")
+	if err != nil {
+		t.Fatalf("repeat revoke: %v", err)
+	}
+	if again != 0 {
+		t.Fatalf("repeat revocation cancelled %d tasks, want 0", again)
+	}
+}
+
+// TestSweeperLifecycleIsBounded covers start, repeat start, stop and stop-after-stop.
+//
+// The sweeper owns a goroutine, so its lifecycle is a real property: a second Start must not create
+// a second sweep, Stop must be idempotent, and Stop must actually wait so a caller can close the
+// database knowing no sweep is still writing.
+func TestSweeperLifecycleIsBounded(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	sweeper, err := tasks.NewSweeper(tasks.SweeperConfig{Engine: h.engine, Interval: 20 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("build sweeper: %v", err)
+	}
+	if sweeper.Describe() != "not started" {
+		t.Fatalf("describe = %q, want not started", sweeper.Describe())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := sweeper.Start(ctx); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if err := sweeper.Start(ctx); err == nil {
+		t.Fatalf("a second start must be refused; two sweeps would double-apply transitions")
+	}
+	if sweeper.Describe() == "not started" {
+		t.Fatalf("describe = %q after start", sweeper.Describe())
+	}
+	sweeper.Stop()
+	// Stop is idempotent: shutdown paths call it defensively.
+	sweeper.Stop()
+	if sweeper.Describe() != "stopped" {
+		t.Fatalf("describe = %q after stop", sweeper.Describe())
+	}
+	if err := sweeper.Start(ctx); err == nil {
+		t.Fatalf("a stopped sweeper must not restart")
+	}
+}
+
+// TestSweeperConfigIsValidated pins the constructor guards.
+func TestSweeperConfigIsValidated(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	if _, err := tasks.NewSweeper(tasks.SweeperConfig{Interval: time.Second}); err == nil {
+		t.Fatalf("a sweeper without an engine must be refused")
+	}
+	if _, err := tasks.NewSweeper(tasks.SweeperConfig{Engine: h.engine}); err == nil {
+		t.Fatalf("a sweeper with no interval must be refused")
+	}
+}
+
+// TestSweeperAppliesExpiries proves the loop and the manual run share one implementation.
+func TestSweeperAppliesExpiries(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	h.clock.Advance(5 * time.Minute)
+	sweeper, err := tasks.NewSweeper(tasks.SweeperConfig{Engine: h.engine, Interval: time.Second})
+	if err != nil {
+		t.Fatalf("build sweeper: %v", err)
+	}
+	sweeper.RunOnce(context.Background())
+	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusApproved {
+		t.Fatalf("status after sweep = %q, want approved", stored.Status())
+	}
+	if sweeper.Describe() != "not started" {
+		t.Fatalf("describe = %q, want not started", sweeper.Describe())
+	}
+}

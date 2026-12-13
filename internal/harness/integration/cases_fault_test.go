@@ -12,9 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/app"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/harness/fault"
 	"github.com/sagehou/FleetOps/internal/harness/process"
 	"github.com/sagehou/FleetOps/internal/harness/store"
+	"github.com/sagehou/FleetOps/internal/persistence"
+	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
 // TestBusyWriterIsRetriedAndBounded proves a write against a busy datastore is
@@ -294,17 +301,187 @@ func TestRealBinariesRestart(t *testing.T) {
 
 // TestControlPlaneRestartPreservesAcceptedWork is the durability case.
 //
-// It is skipped on purpose. The datastore the topology provides is a documented
-// test double, so a record that survives the restart says nothing about whether
-// the product persisted accepted work before acknowledging it. Reporting that as
-// coverage would be the same class of overstatement as counting a skipped case as
-// passed, so it stays skipped, with #4/#20 named, until the real repository lands.
+// "Accepted work" is a task, so the assertion needs the real Task Engine and a real
+// migrated database rather than the topology's documented test double. The case
+// therefore closes the database, reopens the same file as a fresh process would, and
+// asserts that the claim the Control Plane acknowledged is still there and still
+// authoritative: the lease, the attempt row and the state all survive, and the
+// expired-lease sweep recovers the work instead of losing it.
+//
+// The supervision half (the real binary coming back up under its supervisor) is
+// covered by topology/real-binaries-restart; this case is about the data.
 func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 	c := newCase(t, "control-plane-restart-preserves-accepted-work", "fault", "#4", "persistence.1",
 		"accepted work survives a Control Plane restart, asserted against the real repository")
 
-	c.Skip("pending #20: accepted work is a task, and the durable Task Engine is not merged; " +
-		"the supervision half is covered by topology/real-binaries-restart")
+	ctx := context.Background()
+	directory := t.TempDir()
+	config := sqlitestore.Config{
+		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
+		BackupDirectory:  filepath.Join(directory, "backups"),
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	}
+	store, err := sqlitestore.New(ctx, config)
+	if err != nil {
+		c.Fail("open store: %v", err)
+		return
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		_ = store.Close()
+		c.Fail("migrate: %v", err)
+		return
+	}
+	instant := time.Now().UTC()
+	userID := domain.UserID("11111111-2222-4111-8111-111111111111")
+	nodeID := domain.NodeID("22222222-3333-4222-8222-222222222222")
+	agentID := domain.AgentIdentityID("33333333-4444-4333-8333-333333333333")
+	planID := domain.PlanID("44444444-5555-4444-8444-444444444444")
+	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID: string(userID), Username: "restart-owner", DisplayName: "Restart Owner",
+		Status: persistence.UserStatusActive, CreatedAt: instant, UpdatedAt: instant,
+	}); err != nil {
+		_ = store.Close()
+		c.Fail("create user: %v", err)
+		return
+	}
+	node, err := domain.NewNode(string(nodeID), "restart-node", instant)
+	if err != nil {
+		_ = store.Close()
+		c.Fail("build node: %v", err)
+		return
+	}
+	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
+		_ = store.Close()
+		c.Fail("create node: %v", err)
+		return
+	}
+	identity, err := domain.NewAgentIdentity(string(agentID), string(nodeID), "fingerprint-restart",
+		contract.AgentKeyAlgorithmMLDsaX65, instant)
+	if err != nil {
+		_ = store.Close()
+		c.Fail("build agent: %v", err)
+		return
+	}
+	if err := identity.ApplyTrigger("enrollment_consumed", instant); err != nil {
+		_ = store.Close()
+		c.Fail("activate agent: %v", err)
+		return
+	}
+	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindSystemdLifecycle}}
+	if err := store.Agents().CreateAgentIdentity(ctx, *identity, string(userID)); err != nil {
+		_ = store.Close()
+		c.Fail("create agent: %v", err)
+		return
+	}
+	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	if _, err := store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
+		 created_by_kind, created_by_id, created_at, expires_at)
+		VALUES (?, 'systemd.restart', 'high', 'approved', 'sha256:restart',
+		        json_array(json_object('scope_type','node','scope_id',?)), ?, '{}', 1,
+		        'user', ?, ?, ?)`,
+		string(planID), string(nodeID), steps, string(userID),
+		instant.Format("2006-01-02T15:04:05.000000000Z"),
+		instant.Add(2*time.Hour).Format("2006-01-02T15:04:05.000000000Z")); err != nil {
+		_ = store.Close()
+		c.Fail("insert plan: %v", err)
+		return
+	}
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store})
+	if err != nil {
+		_ = store.Close()
+		c.Fail("build audit service: %v", err)
+		return
+	}
+	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: auditService, Tx: store, ReadTx: store})
+	if err != nil {
+		_ = store.Close()
+		c.Fail("build task engine: %v", err)
+		return
+	}
+	owner := userID
+	operator := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: string(userID)},
+		Role:      domain.RoleOperator,
+		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
+		Transport: domain.TransportREST,
+	}
+	agentActor := app.Actor{
+		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: string(agentID)},
+		OwningUserID:   &owner,
+		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+		GrantsResolved: true,
+		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: string(nodeID)}},
+		Transport:      domain.TransportAgent,
+	}
+
+	submitted, err := engine.SubmitTask(ctx, operator, planID, "sha256:restart", "restart-case-key")
+	c.NoError(err, "submit the task")
+	if err != nil {
+		_ = store.Close()
+		return
+	}
+	taskID := submitted.Value.ID
+	claim, err := engine.ClaimTask(ctx, agentActor, app.ClaimInput{AgentID: agentID})
+	c.NoError(err, "claim the task")
+	c.Require(claim.Task != nil, "the Agent must be able to claim the task")
+	c.Step("the Control Plane acknowledged the claim for task %s", taskID)
+
+	// The process "dies" here. A restart is a fresh open of the same file.
+	if err := store.Close(); err != nil {
+		c.Fail("close store: %v", err)
+		return
+	}
+	reopened, err := sqlitestore.New(ctx, config)
+	if err != nil {
+		c.Fail("reopen store: %v", err)
+		return
+	}
+	defer func() { _ = reopened.Close() }()
+	if _, err := reopened.Migrate(ctx); err != nil {
+		c.Fail("migrate after restart: %v", err)
+		return
+	}
+	auditAfter, err := controlplaneaudit.New(controlplaneaudit.Config{Store: reopened})
+	c.NoError(err, "rebuild the audit service")
+	if err != nil {
+		return
+	}
+	restarted, err := tasks.New(tasks.Config{Store: reopened, AuditTx: auditAfter, Tx: reopened, ReadTx: reopened})
+	c.NoError(err, "rebuild the task engine")
+	if err != nil {
+		return
+	}
+	stored, err := restarted.GetTask(ctx, operator, taskID)
+	c.NoError(err, "read the task after the restart")
+	if err != nil {
+		return
+	}
+	c.Require(stored.Status() == contract.TaskStatusClaimed,
+		"the acknowledged claim must survive the restart, got %q", stored.Status())
+	c.Require(stored.ClaimedByAgentID != nil && *stored.ClaimedByAgentID == agentID,
+		"the lease holder must survive the restart")
+	c.Require(stored.LeaseExpiresAt != nil, "the lease deadline must survive the restart")
+	c.Step("the acknowledged claim survived the restart")
+
+	attempts, err := restarted.TaskAttempts(ctx, operator, taskID)
+	c.NoError(err, "read the attempt ledger")
+	c.Require(len(attempts) == 1 && attempts[0].Attempt == 1,
+		"the attempt ledger must survive the restart, got %d rows", len(attempts))
+
+	// The Agent never comes back. The recovered engine must return the work to the
+	// queue rather than mark it failed: an unanswered lease says nothing about whether
+	// the work happened.
+	deadline := time.Now().UTC().Add(2 * time.Minute)
+	recovered, err := restarted.ExpireLeases(ctx, deadline)
+	c.NoError(err, "sweep expired leases after the restart")
+	c.Require(len(recovered) == 1 && recovered[0].Status() == contract.TaskStatusApproved,
+		"a lapsed lease must return the task to the queue, got %d recovered", len(recovered))
+	after, err := restarted.GetTask(ctx, operator, taskID)
+	c.NoError(err, "read the recovered task")
+	c.Require(after.FinishedAt == nil, "a recovered task must not be finished")
+	c.Step("the recovered task is claimable again after the restart")
+	c.Pass()
 }
 
 // TestAgentRestartKeepsLocalState proves the real Agent's local SQLite state

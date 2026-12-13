@@ -30,17 +30,18 @@ Deliberately **not** delivered, because another Issue owns it:
 | Docker/Compose discovery | #17 |
 | systemd inventory | #18 |
 | Bounded log query and streaming | #19 |
-| Task execution and task polling protocol | #20 |
 | Privileged helper operations | #52 |
 | Agent identity keys and ML-DSA-65 | #30 |
 
 Issue #10 replaced the heartbeat, collection, upload, inventory and event placeholders
 with real jobs. Issue #11 adds the `config` loop and the heartbeat-triggered immediate
 configuration sync; the effective policy, its precedence rules and the rollback behaviour are
-documented in [COLLECTION-POLICY.md](COLLECTION-POLICY.md). A planned `task_poll` job remains a
-placeholder because task polling is owned by #20. None of the jobs fabricates a network result: telemetry is enabled only when
-an authenticated transport is injected and a stored Agent identity exists, and it is
-disabled with an explicit log line otherwise. The exact ingestion guarantees are documented
+documented in [COLLECTION-POLICY.md](COLLECTION-POLICY.md). Issue #20 replaced the `task_poll`
+placeholder with a real claim-and-report loop; it runs only when a signed transport, an executor
+and a stored Agent identity are all present, and it is documented in
+[TASK-ENGINE.md](TASK-ENGINE.md). None of the jobs fabricates a network result: telemetry is
+enabled only when an authenticated transport is injected and a stored Agent identity exists, and
+it is disabled with an explicit log line otherwise. The exact ingestion guarantees are documented
 in [TELEMETRY.md](TELEMETRY.md).
 
 ## Durability

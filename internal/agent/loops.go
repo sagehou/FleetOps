@@ -47,9 +47,11 @@ func realAfter(ctx context.Context, d time.Duration) <-chan time.Time {
 //
 // The jobs are deliberately minimal in this Issue. #5 owns the runtime, the local
 // state and the scheduler; what each loop reports is owned by #10 (heartbeat,
-// inventory, metrics, events), #9 (enrollment), #20 (task polling) and #19 (log
-// query). A placeholder therefore exercises the wiring and the local dependency of
-// each loop without inventing a transport that a later Issue owns.
+// inventory, metrics, events), #9 (enrollment) and #19 (log query). A placeholder
+// therefore exercises the wiring and the local dependency of each loop without
+// inventing a transport that a later Issue owns. Task polling is no longer a
+// placeholder: #20 landed the loop, and it is scheduled only when a signed transport
+// and an executor are both configured.
 func buildSpecs(runtime *Runtime) []scheduler.Spec {
 	specs := []scheduler.Spec{
 		{
@@ -91,8 +93,12 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			Job:  runtime.eventJob(),
 		},
 		{
-			Name: config.LoopTaskPoll,
-			Job:  runtime.placeholderJob("task polling is owned by Issue #20"),
+			// Task polling claims one task at a time. It runs on start so a restarted Agent
+			// re-claims work whose lease it lost instead of waiting a full poll interval while
+			// the Control Plane believes it is still executing.
+			Name:       config.LoopTaskPoll,
+			Job:        runtime.taskLoopJob(),
+			RunOnStart: true,
 		},
 		{
 			Name: config.LoopHealth,

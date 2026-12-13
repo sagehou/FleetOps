@@ -1,0 +1,261 @@
+package persistence
+
+import (
+	"context"
+	"errors"
+
+	"github.com/sagehou/FleetOps/internal/domain"
+)
+
+// Durable Task Engine storage (Issue #20).
+//
+// The Task Engine's source of truth is the `tasks` table, never an in-memory queue: a claim is a
+// write that takes a lease, an expired lease is a stored fact, and a result is a row change that is
+// refused once the task is terminal. Every method below runs inside the caller's write transaction
+// (`Store.WriteTx`), which the store opens as `BEGIN IMMEDIATE` on a single writer connection. That
+// is what lets a read-decide-write sequence be atomic without this package holding its own lock.
+//
+// # Compare-and-set
+//
+// A state change names the state the caller observed and only applies while the row still holds it.
+// A caller that lost a race gets ErrConflict and re-reads, so "exactly one of two concurrent claims
+// wins" is a property of storage instead of a mutex that exists only inside one process.
+
+// Task claim and lease errors.
+var (
+	// ErrTaskNotClaimable reports that no task matched a claim.
+	ErrTaskNotClaimable = errors.New("no task is claimable")
+	// ErrLeaseLost reports that the caller no longer holds the lease it reports against: the
+	// lease lapsed, another attempt took the task, or the attempt number is stale.
+	ErrLeaseLost = errors.New("the task lease is no longer held by this attempt")
+	// ErrTaskTerminal reports an attempt to change a task that already reached a final state.
+	ErrTaskTerminal = errors.New("the task already reached a terminal state")
+	// ErrTaskAwaitingReconciliation reports a result report against an unknown outcome. Only a
+	// reconciliation (#43) may resolve `unknown`; a plain result must not be mistaken for one.
+	ErrTaskAwaitingReconciliation = errors.New("the task outcome is unknown and requires reconciliation")
+)
+
+// TaskLogStream values. They are stored identifiers, never localized.
+const (
+	TaskLogStdout = "stdout"
+	TaskLogStderr = "stderr"
+	TaskLogAgent  = "agent"
+)
+
+// TaskCancellationOutcome values.
+const (
+	TaskCancellationAccepted = "accepted"
+	TaskCancellationRefused  = "refused"
+)
+
+// TaskClaimCandidate is one row the claim scan offers to the application service.
+//
+// The scan is deliberately a *candidate* list rather than "the next task": capability, node scope
+// and integrity checks happen in the service, and it needs to know which candidates it rejected
+// and why in order to return a diagnosable refusal instead of an empty queue.
+type TaskClaimCandidate struct {
+	Task domain.Task
+}
+
+// TaskClaimGrant records one granted claim.
+type TaskClaimGrant struct {
+	TaskID         domain.TaskID
+	AgentID        domain.AgentIdentityID
+	Attempt        int
+	ClaimedAt      domain.Timestamp
+	LeaseExpiresAt domain.Timestamp
+}
+
+// TaskClaimRequest is one claim attempt, already filtered by the caller's authorization.
+type TaskClaimRequest struct {
+	AgentID         domain.AgentIdentityID
+	Now             domain.Timestamp
+	LeaseExpiresAt  domain.Timestamp
+	CandidateLimit  int
+	ApprovedStatus  string
+	ClaimableStatus []string
+}
+
+// TaskProgressUpdate is one persisted progress report.
+type TaskProgressUpdate struct {
+	TaskID        domain.TaskID
+	AgentID       domain.AgentIdentityID
+	Attempt       int
+	Progress      float64
+	CurrentStepID string
+	Steps         []domain.TaskStep
+	ReportedAt    domain.Timestamp
+	UpdatedAt     domain.Timestamp
+	Logs          []TaskLogLine
+	MaxLogLines   int
+}
+
+// TaskLogLine is one bounded, untrusted log line attached to a task.
+type TaskLogLine struct {
+	Sequence   int64
+	Attempt    int
+	Stream     string
+	OccurredAt domain.Timestamp
+	Line       string
+}
+
+// TaskResultUpdate is one persisted result report.
+type TaskResultUpdate struct {
+	TaskID        domain.TaskID
+	AgentID       domain.AgentIdentityID
+	Attempt       int
+	Status        domain.TaskStatus
+	Result        domain.TaskResult
+	Steps         []domain.TaskStep
+	UpdatedAt     domain.Timestamp
+	FinishedAt    domain.Timestamp
+	UnknownReason string
+	Logs          []TaskLogLine
+	MaxLogLines   int
+}
+
+// TaskCancelRecord is one cancellation decision written with the task state it produced.
+type TaskCancelRecord struct {
+	TaskID      domain.TaskID
+	Sequence    int64
+	RequestedAt domain.Timestamp
+	ActorKind   domain.PrincipalKind
+	ActorID     string
+	ReasonCode  string
+	ReasonNote  string
+	Outcome     string
+	// RefusalCode is required for a refused request and must be empty for an accepted one.
+	RefusalCode string
+}
+
+// TaskFilter is a declared task list filter.
+//
+// Scope fields are applied in SQL before the page is cut, so a page boundary cannot leak the
+// existence of a task outside the caller's scope.
+type TaskFilter struct {
+	Statuses []domain.TaskStatus
+	NodeID   *domain.NodeID
+	From     *domain.Timestamp
+	To       *domain.Timestamp
+	// AgentID restricts the list to tasks leased by one Agent.
+	AgentID *domain.AgentIdentityID
+	// Scoped marks the authorization set as authoritative.
+	Scoped          bool
+	Unrestricted    bool
+	AllowedNodeIDs  []domain.NodeID
+	AllowedGroupIDs []domain.NodeGroupID
+}
+
+// TaskPage is one page of tasks.
+type TaskPage struct {
+	Items      []domain.Task
+	NextCursor string
+	HasMore    bool
+}
+
+// PlanStepRecord is one immutable plan step as stored on the plan row.
+//
+// The Task Engine only needs to copy it onto the task; it never re-derives a step.
+type PlanStepRecord struct {
+	StepID         string
+	Operation      string
+	DependsOn      []string
+	FailurePolicy  domain.TaskStepFailurePolicy
+	ParametersHash string
+}
+
+// StoredPlan is the read-only plan projection the Task Engine binds an execution to.
+//
+// #25/#42 own plan creation, fingerprints and approval decisions. The Task Engine only needs to
+// answer "is this plan approved, unexpired and unbound?", so it reads exactly those columns instead
+// of declaring a second plan model.
+type StoredPlan struct {
+	ID               domain.PlanID
+	TaskType         string
+	Risk             domain.RiskLevel
+	Status           domain.PlanStatus
+	Fingerprint      string
+	Targets          []domain.ResourceScope
+	Steps            []PlanStepRecord
+	RequiresApproval bool
+	DryRunOnly       bool
+	CreatedBy        domain.Principal
+	CreatedAt        domain.Timestamp
+	ExpiresAt        domain.Timestamp
+	ApprovalID       *domain.ApprovalID
+	TaskID           *domain.TaskID
+}
+
+// TaskRepository stores the durable task state machine, its leases, attempts and bounded logs.
+type TaskRepository interface {
+	// CreateTask inserts a task, its steps and its creation idempotency binding in one
+	// transaction. A duplicate id fails with ErrConflict instead of producing a second task.
+	CreateTask(ctx context.Context, task domain.Task) error
+	// GetTask returns one task with its steps.
+	GetTask(ctx context.Context, id domain.TaskID) (domain.Task, error)
+	// FindTaskByPlan returns the task bound to a plan, or ErrNotFound.
+	FindTaskByPlan(ctx context.Context, planID domain.PlanID) (domain.Task, error)
+	// FindTaskByIdempotencyKey returns the task created with a caller's key, or ErrNotFound.
+	FindTaskByIdempotencyKey(ctx context.Context, kind domain.PrincipalKind, principalID, key string) (domain.Task, error)
+	// ListTasks returns one scope-filtered cursor page.
+	ListTasks(ctx context.Context, filter TaskFilter, page Page) (TaskPage, error)
+
+	// GetStoredPlan reads the plan projection the execution binds to, or ErrNotFound.
+	GetStoredPlan(ctx context.Context, id domain.PlanID) (StoredPlan, error)
+	// TaskForAgent returns the task an Agent currently holds an unexpired lease on, or
+	// ErrNotFound. It makes a replayed claim return the same attempt instead of ratcheting up a
+	// second lease on the same work.
+	TaskForAgent(ctx context.Context, agentID domain.AgentIdentityID, now domain.Timestamp) (domain.Task, error)
+	// LatestAttempt returns the newest attempt row for a task, or ErrNotFound.
+	LatestAttempt(ctx context.Context, taskID domain.TaskID) (TaskAttempt, error)
+	// BindPlanTask sets plans.task_id once. A plan that is already bound fails with ErrConflict,
+	// which is the schema's write-once rule rather than a service convention.
+	BindPlanTask(ctx context.Context, planID domain.PlanID, taskID domain.TaskID) error
+
+	// ClaimCandidates returns the oldest approved, unexpired tasks an Agent may be offered.
+	ClaimCandidates(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error)
+	// GrantClaim takes the lease on one candidate. It fails with ErrConflict when another claim
+	// won, which is the compare-and-set that makes a duplicate claim harmless.
+	GrantClaim(ctx context.Context, request TaskClaimRequest, taskID domain.TaskID) (TaskClaimGrant, error)
+
+	// ExpiredLeases returns claimed/running/cancelling tasks whose lease lapsed.
+	ExpiredLeases(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error)
+	// DueTasks returns queued/awaiting_approval/approved tasks whose TTL passed.
+	DueTasks(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error)
+
+	// SetTaskState persists a domain-produced state change. Expected is the state the caller
+	// observed: the write applies only while the row still holds it.
+	SetTaskState(ctx context.Context, task domain.Task, expected domain.TaskStatus) error
+
+	// RecordProgress persists progress and step state for the current attempt.
+	RecordProgress(ctx context.Context, update TaskProgressUpdate) (domain.Task, error)
+	// RecordResult persists a terminal or unknown result. It reports replayed=true when the same
+	// attempt had already reported, and returns the stored task unchanged for a terminal task.
+	RecordResult(ctx context.Context, update TaskResultUpdate) (domain.Task, bool, error)
+
+	// RecordCancellation appends one cancellation decision.
+	RecordCancellation(ctx context.Context, record TaskCancelRecord) error
+	// NextCancellationSequence returns the next ledger sequence for a task.
+	NextCancellationSequence(ctx context.Context, taskID domain.TaskID) (int64, error)
+
+	// AppendTaskLogs stores bounded log lines, allocating sequences inside the transaction.
+	// It returns how many lines were dropped to respect maxLines; a drop is reported, never
+	// silently applied.
+	AppendTaskLogs(ctx context.Context, taskID domain.TaskID, attempt, maxLines int, lines []TaskLogLine) (int, error)
+	// TaskLogs returns stored lines in sequence order.
+	TaskLogs(ctx context.Context, taskID domain.TaskID, fromSequence int64, limit int) ([]TaskLogLine, error)
+	// CountTaskLogs reports how many lines one task holds.
+	CountTaskLogs(ctx context.Context, taskID domain.TaskID) (int, error)
+	// ListTaskAttempts returns the lease history of one task in attempt order.
+	ListTaskAttempts(ctx context.Context, taskID domain.TaskID) ([]TaskAttempt, error)
+}
+
+// TaskAttempt is one stored claim record.
+type TaskAttempt struct {
+	TaskID         domain.TaskID
+	Attempt        int
+	AgentID        domain.AgentIdentityID
+	ClaimedAt      domain.Timestamp
+	LeaseExpiresAt domain.Timestamp
+	FinishedAt     *domain.Timestamp
+}

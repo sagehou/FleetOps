@@ -147,6 +147,9 @@ func (s *Store) RBAC() persistence.RBACRepository { return &rbacRepo{r: &repos{s
 // Audit returns the append-only audit chain repository.
 func (s *Store) Audit() persistence.AuditRepository { return &auditRepo{r: &repos{store: s}} }
 
+// Tasks returns the durable task state machine, its leases, attempts and bounded logs.
+func (s *Store) Tasks() persistence.TaskRepository { return &taskRepo{r: &repos{store: s}} }
+
 // Profiles returns the profile preference repository.
 func (s *Store) Profiles() persistence.ProfileRepository { return &profileRepo{r: &repos{store: s}} }
 
@@ -480,6 +483,7 @@ func (r *repos) Policies() persistence.PolicyRepository        { return &policyR
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
 }
+func (r *repos) Tasks() persistence.TaskRepository { return &taskRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {

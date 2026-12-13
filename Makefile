@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification, identity, audit, RBAC and MCP gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, notification, identity, audit, RBAC, MCP and Task Engine gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -179,6 +179,88 @@ audit-verify: go-audit-conformance ## Run the audit integrity gate
 		TestPurposeSignatureIsDomainSeparated; do \
 		grep -q -- "--- PASS: $$test" $(AUDIT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 	done
+
+
+## --- task engine (Issue #20) -----------------------------------------------
+#
+# The Task Engine's acceptance criteria are runtime properties: legal and illegal state
+# transitions, exactly-one-winner claims under concurrency, lease expiry recovery, Control
+# Plane restart recovery, idempotent replay, late-result refusal, cancellation races and the
+# audit record committing with the state change it describes. Every test uses a temporary
+# SQLite directory and the real audit chain; no service, container or privilege is needed.
+
+TASKS_DIR ?= $(DIST_DIR)/tasks
+TASKS_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/ ./internal/persistence/sqlitestore/ ./internal/controlplane/httpapi/ ./internal/agent/
+
+# The named acceptance list, kept as a single grep-able value so the list is reviewable in one
+# place. `tasks-verify` asserts each name appears as a PASS line, and the CI job asserts the count,
+# so a renamed or removed test fails the gate instead of quietly shrinking it.
+TASKS_TEST_PATTERN := TestIllegalTransitionsAreRefused|TestSweeperLifecycleIsBounded|TestSweeperConfigIsValidated|TestSubmitBindsTheApprovedPlanExactlyOnce|TestClaimValidatesNodeCapabilityAndTTL|TestClaimRefusesAnUnauthorizedAgentIdentity|TestClaimRefusesATaskWithBrokenStepIntegrity|TestCancellationRacesAWithClaim|TestCancellationBeforeAClaimIsImmediate|TestCancelRequiresAReasonAndPermission|TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart|TestLateResultAfterARestartIsRefused|TestTTLExpiryEndsAnAbandonedTask|TestUnknownOutcomeIsNotAFailure|TestProgressStartsTheTaskAndPersistsSteps|TestEveryStateChangeIsAudited|TestAuditFailureRollsBackTheStateChange|TestScopeIsEnforcedOnRead|TestPermissionRevocationStopsHeldWork|TestSweeperAppliesExpiries|TestTaskCreationIsPersistedBeforeAcknowledgment|TestTaskClaimIsCompareAndSet|TestExpiredLeaseReturnsTaskToTheQueue|TestLateResultFromSupersededAttemptIsRefused|TestDuplicateResultIsIdempotent|TestUnknownOutcomeCannotBeOverwrittenByAResult|TestTaskLogsAreBounded|TestTaskListScopeIsAppliedBeforePaging|TestTaskCancellationLedgerIsAppendOnly|TestTaskStateSurvivesReopen|TestClaimRulesAcceptAWellFormedTask|TestClaimRulesRefuseEachPrecondition|TestCapabilityForTaskTypeIsDeclaredForEveryOperationFamily|TestTaskCancellationEdgesAreDeclaredForEveryLiveState|TestTriggerForOutcomeMatchesTheDeclaredTable|TestTaskLoopExecutesAndReportsOnce|TestTaskLoopReportsUnknownWhenTheExecutorReturnsNothing|TestTaskLoopConvertsAPanicIntoUnknown|TestTaskLoopStopsWhenTheLeaseIsLost|TestTaskLoopTracksAttemptsAcrossReclaims|TestTaskRoutesAreMountedAndReachTheEngine
+
+.PHONY: tasks-test
+tasks-test: ## Run the Task Engine state-machine, lease, idempotency and audit tests
+	mkdir -p $(TASKS_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(TASKS_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/tasks/...,./internal/domain/...,./internal/persistence/sqlitestore/... \
+		$(TASKS_PACKAGES) 2>&1 | tee $(TASKS_DIR)/test.log
+
+.PHONY: tasks-coverage
+tasks-coverage: ## Report Task Engine coverage from the last run
+	@if [ -s $(TASKS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(TASKS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make tasks-test first"; exit 1; \
+	fi
+
+.PHONY: tasks-verify
+tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert named evidence
+	@count=0; for test in \
+		TestIllegalTransitionsAreRefused \
+		TestSweeperLifecycleIsBounded \
+		TestSweeperConfigIsValidated \
+		TestSubmitBindsTheApprovedPlanExactlyOnce \
+		TestClaimValidatesNodeCapabilityAndTTL \
+		TestClaimRefusesAnUnauthorizedAgentIdentity \
+		TestClaimRefusesATaskWithBrokenStepIntegrity \
+		TestCancellationRacesAWithClaim \
+		TestCancellationBeforeAClaimIsImmediate \
+		TestCancelRequiresAReasonAndPermission \
+		TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart \
+		TestLateResultAfterARestartIsRefused \
+		TestTTLExpiryEndsAnAbandonedTask \
+		TestUnknownOutcomeIsNotAFailure \
+		TestProgressStartsTheTaskAndPersistsSteps \
+		TestEveryStateChangeIsAudited \
+		TestAuditFailureRollsBackTheStateChange \
+		TestScopeIsEnforcedOnRead \
+		TestPermissionRevocationStopsHeldWork \
+		TestSweeperAppliesExpiries \
+		TestTaskCreationIsPersistedBeforeAcknowledgment \
+		TestTaskClaimIsCompareAndSet \
+		TestExpiredLeaseReturnsTaskToTheQueue \
+		TestLateResultFromSupersededAttemptIsRefused \
+		TestDuplicateResultIsIdempotent \
+		TestUnknownOutcomeCannotBeOverwrittenByAResult \
+		TestTaskLogsAreBounded \
+		TestTaskListScopeIsAppliedBeforePaging \
+		TestTaskCancellationLedgerIsAppendOnly \
+		TestTaskStateSurvivesReopen \
+		TestClaimRulesAcceptAWellFormedTask \
+		TestClaimRulesRefuseEachPrecondition \
+		TestCapabilityForTaskTypeIsDeclaredForEveryOperationFamily \
+		TestTaskCancellationEdgesAreDeclaredForEveryLiveState \
+		TestTriggerForOutcomeMatchesTheDeclaredTable \
+		TestTaskLoopExecutesAndReportsOnce \
+		TestTaskLoopReportsUnknownWhenTheExecutorReturnsNothing \
+		TestTaskLoopConvertsAPanicIntoUnknown \
+		TestTaskLoopStopsWhenTheLeaseIsLost \
+		TestTaskLoopTracksAttemptsAcrossReclaims \
+		TestTaskRoutesAreMountedAndReachTheEngine; do \
+		grep -q -- "--- PASS: $$test" $(TASKS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "tasks: $$count named acceptance tests ran and passed"
 
 
 ## --- persistence (Issue #4) ------------------------------------------------

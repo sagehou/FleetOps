@@ -340,6 +340,23 @@ func (c *HTTPClient) post(ctx context.Context, path string, payload, response an
 	return nil
 }
 
+// statusError is a non-2xx response with its status code preserved.
+//
+// The delivery taxonomy is carried by the wrapped sentinel, so a caller that only cares "retry or
+// not" keeps using errors.Is. The code is kept as well because two callers need it: a claim must
+// treat 409 as "you already hold work" rather than "permanent failure", and the problem body is
+// only meaningful once the status is known.
+type statusError struct {
+	status  int
+	wrapped error
+}
+
+// Error implements error.
+func (e *statusError) Error() string { return e.wrapped.Error() }
+
+// Unwrap exposes the delivery sentinel.
+func (e *statusError) Unwrap() error { return e.wrapped }
+
 // classifyStatus maps a non-2xx status onto the delivery error taxonomy.
 //
 // 413 is separated because it is actionable (the batch is too large) rather than a
@@ -348,16 +365,16 @@ func (c *HTTPClient) post(ctx context.Context, path string, payload, response an
 func classifyStatus(status int) error {
 	switch {
 	case status == http.StatusRequestEntityTooLarge:
-		return fmt.Errorf("%w: status %d", ErrPayloadTooLarge, status)
+		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrPayloadTooLarge, status)}
 	case status == http.StatusRequestTimeout, status == http.StatusTooManyRequests:
-		return fmt.Errorf("%w: status %d", ErrRetryable, status)
+		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrRetryable, status)}
 	case status >= 500:
-		return fmt.Errorf("%w: status %d", ErrRetryable, status)
+		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrRetryable, status)}
 	case status >= 400:
-		return fmt.Errorf("%w: status %d", ErrPermanent, status)
+		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrPermanent, status)}
 	default:
 		// A redirect or any other unexpected status. Redirects are not followed, because a
 		// signed request must only go to the configured origin.
-		return fmt.Errorf("%w: unexpected status %d", ErrPermanent, status)
+		return &statusError{status: status, wrapped: fmt.Errorf("%w: unexpected status %d", ErrPermanent, status)}
 	}
 }
