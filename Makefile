@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, logs, notification, identity, audit, RBAC, MCP, Task Engine, approval and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -798,6 +798,86 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./internal/auth/... ./internal/domain/... \
 		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
+
+## --- MCP Tasks, MRTR and task subscriptions (Issue #36) ---------------------
+#
+# The evidence is protocol and engine behaviour, not a compile check: the Tasks extension maps
+# every durable state, cancellation reaches the Task Engine and its audit chain, MRTR asks for
+# one non-sensitive input and resumes, progress survives polling, the listen source delivers
+# post-commit task changes, and the 2025 compatibility adapter refuses the 2026-only methods.
+
+MCPTASKS_DIR ?= $(DIST_DIR)/mcptasks
+MCPTASKS_PACKAGES := ./internal/mcp/... ./internal/controlplane/tasks/... ./internal/controlplane/mcpapi/... ./internal/controlplane/mcpcompat/... ./internal/controlplane/mcphttp/...
+
+.PHONY: mcptasks-test
+mcptasks-test: ## Run the MCP Tasks, MRTR, progress and subscription tests
+	mkdir -p $(MCPTASKS_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(MCPTASKS_DIR)/coverage.out \
+		$(MCPTASKS_PACKAGES) 2>&1 | tee $(MCPTASKS_DIR)/test.log
+
+.PHONY: mcptasks-coverage
+mcptasks-coverage: ## Report MCP Tasks coverage from the last run
+	@if [ -s $(MCPTASKS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(MCPTASKS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make mcptasks-test first"; exit 1; \
+	fi
+
+.PHONY: mcptasks-verify
+mcptasks-verify: mcptasks-test mcptasks-coverage ## Run the MCP Tasks gate and assert named evidence
+	@count=0; for test in \
+		TestTasksGetMapsEveryEngineState \
+		TestTasksGetMapsEveryEngineStateOverTheWire \
+		TestUnknownTaskIsNotReportedAsFailed \
+		TestAwaitingApprovalIsNotMRTR \
+		TestMRTRApprovalBoundary \
+		TestMRTRInputRequestCannotNameASecret \
+		TestMRTRStateIsSignedAndBound \
+		TestTasksExtensionRequiresClientCapability \
+		TestTasksExtensionIsAdvertised \
+		TestTasksGetRefusesCallerWithoutTaskPermission \
+		TestTasksGetRecordsAServiceScopeDenial \
+		TestTasksGetRequiresNameHeaderAgreement \
+		TestTasksCancelReachesTheTaskService \
+		TestTasksCancelIsIdempotentForTerminalTask \
+		TestTasksUpdateOnlyAcknowledges \
+		TestFallbackTaskToolsUseTheSameEngine \
+		TestTaskMethodsSpendTheRightRateClass \
+		TestEncodedCancelToolSpendsWriteQuota \
+		TestCompatibilityCancelToolSpendsWriteQuota \
+		TestTaskViewCarriesProgress \
+		TestMRTRReturnsInputRequiredThenCompletes \
+		TestMRTRRequiresElicitationCapability \
+		TestMRTRDeclineDoesNotExecute \
+		TestMRTRRejectsTamperedState \
+		TestMRTRRejectsAnotherActor \
+		TestMRTRRejectsExpiredState \
+		TestMRTRStateIsBoundToTheOriginalArguments \
+		TestSubscriptionsListenAcceptsTaskSubscription \
+		TestSubscriptionsListenRejectsUnreadableTask \
+		TestSubscriptionsListenRequiresTheTasksCapability \
+		TestListenTaskEventFilter \
+		TestTaskEventBrokerDeliversLifecycleAndProgress \
+		TestTaskEventBrokerPublishesCancellation \
+		TestTaskEventBrokerDoesNotBlockTheEngine \
+		TestTaskEventBrokerDropsWhenTheSubscriberIsSlow \
+		TestTaskEventBrokerClosesWithTheStream \
+		TestTaskListenSourceDeliversThePollableView \
+		TestTaskListenSourceDropsUnsubscribedAndInvisible \
+		TestTaskListenSourceCoalescesTheLatestState \
+		TestTaskListenSourceUsesTheRefreshedActor \
+		TestTaskListenSourceClosesWithTheStream \
+		TestRevalidateListenActorUsesCurrentPermissions \
+		TestTaskMethodsRecordAuthzDenied \
+		TestTasksCancelReachesTheTaskEngineAndAudits \
+		TestTasksGetReadsThePersistedProgress \
+		TestTasksUnknownOutcomeSurvivesPolling \
+		TestTasksMethodsAreRefusedOnThe2025Profile; do \
+		grep -q -- "--- PASS: $$test" $(MCPTASKS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "mcptasks: $$count named acceptance tests ran and passed"
 
 ## --- RBAC, resource scopes and Agent ceilings (Issue #31) --------------------
 #

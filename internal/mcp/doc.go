@@ -1,5 +1,8 @@
-// Package mcp implements the FleetOps read-only MCP surface for protocol revision
-// 2026-07-28.
+// Package mcp implements the FleetOps MCP surface for protocol revision 2026-07-28.
+//
+// The observation tools and resources are read-only by construction. The Tasks extension and
+// the fallback task tools control durable work through app.TaskService; they never execute a
+// plan, approve anything or write storage directly.
 //
 // Boundaries this package keeps, and why:
 //
@@ -22,6 +25,7 @@
 // internal/domain/contract, generated from api/openapi/components/mcp.yaml and
 // api/openapi/components/common.yaml. This package declares no competing enum.
 //
-// The read-only surface, tool list and the integration points left for later Issues are
-// described in docs/MCP-READONLY.md.
+// The surface, tool list and the integration points left for later Issues are described in
+// docs/MCP-READONLY.md; the Tasks extension, MRTR and task subscriptions are described in
+// docs/MCP-TASKS.md.
 package mcp

@@ -1426,13 +1426,18 @@ type MCPClientCapabilities struct {
 	// Support for the `io.modelcontextprotocol/tasks` extension.
 	// Support for multi round-trip requests (input-required results).
 	// Support for `subscriptions/listen` streams.
-	Tools          *bool `json:"tools,omitempty"`
-	Resources      *bool `json:"resources,omitempty"`
-	Prompts        *bool `json:"prompts,omitempty"`
-	Completions    *bool `json:"completions,omitempty"`
-	TasksExtension *bool `json:"tasks_extension,omitempty"`
-	Mrtr           *bool `json:"mrtr,omitempty"`
-	Subscriptions  *bool `json:"subscriptions,omitempty"`
+	// Optional MCP extensions the client declares per request. This is the 2026-07-28
+	// wire spelling; the named `tasks_extension` and `mrtr` flags above are the FleetOps
+	// contract spelling of the same declarations. A server must read capabilities from the
+	// request, never remember them from a prior request.
+	Tools          *bool          `json:"tools,omitempty"`
+	Resources      *bool          `json:"resources,omitempty"`
+	Prompts        *bool          `json:"prompts,omitempty"`
+	Completions    *bool          `json:"completions,omitempty"`
+	TasksExtension *bool          `json:"tasks_extension,omitempty"`
+	Mrtr           *bool          `json:"mrtr,omitempty"`
+	Subscriptions  *bool          `json:"subscriptions,omitempty"`
+	Extensions     map[string]any `json:"extensions,omitempty"`
 }
 
 // MCPClientInfo is the generated Go form of the `McpClientInfo` schema.
@@ -1522,6 +1527,10 @@ const (
 // Agent; the advertisement never widens access.
 type MCPServerCapabilities struct {
 	// Input-required results; the client retries with input responses.
+	// Optional MCP extensions this server supports, keyed by extension identifier. The
+	// Tasks extension is advertised under `io.modelcontextprotocol/tasks` when the Task
+	// Engine is wired; `tasks_extension` carries the same claim in the FleetOps contract
+	// spelling. A deployment without an engine advertises neither.
 	Tools             *bool                     `json:"tools,omitempty"`
 	Resources         *bool                     `json:"resources,omitempty"`
 	ResourceTemplates *bool                     `json:"resource_templates,omitempty"`
@@ -1529,6 +1538,7 @@ type MCPServerCapabilities struct {
 	Completions       *bool                     `json:"completions,omitempty"`
 	TasksExtension    *MCPTasksExtensionSupport `json:"tasks_extension,omitempty"`
 	Mrtr              *bool                     `json:"mrtr,omitempty"`
+	Extensions        map[string]any            `json:"extensions,omitempty"`
 }
 
 // MCPServerDiscoverRequest is the generated Go form of the `McpServerDiscoverRequest` schema.

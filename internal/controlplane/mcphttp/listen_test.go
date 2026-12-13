@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/mcp"
 )
 
@@ -228,6 +230,7 @@ func streamHandler(t *testing.T, source ListenSource, config ListenConfig, extra
 		cfg.Sessions = nil
 	}
 	cfg.AgentStatus = extra.AgentStatus
+	cfg.AgentRefresh = extra.AgentRefresh
 	handler, err := New(cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -392,6 +395,38 @@ func TestListenStreamThroughBufferingProxy(t *testing.T) {
 	source.events <- ListenEvent{Method: mcp.NotificationResourcesUpdated, Params: map[string]any{"uri": "fleetops://nodes"}}
 	if event := decodeNotification(t, stream.next(t, 500*time.Millisecond)); event.Method != mcp.NotificationResourcesUpdated {
 		t.Fatalf("event through the buffering proxy = %q", event.Method)
+	}
+}
+
+// TestRevalidateListenActorUsesCurrentPermissions proves the stream's principal is
+// re-resolved, not merely checked for liveness, so a narrowed session applies to events.
+func TestRevalidateListenActorUsesCurrentPermissions(t *testing.T) {
+	t.Parallel()
+
+	sessions := &stubSessions{user: domain.User{ID: "user-1", Username: "user", Role: domain.RoleOwner}}
+	handler := &Handler{cfg: Config{Sessions: sessions}}
+	request := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", nil)
+	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "session-token"})
+	initial := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-1"},
+		Role:      domain.RoleOwner,
+	}
+
+	refreshed, err := handler.revalidateListenActor(context.Background(), request, initial)
+	if err != nil {
+		t.Fatalf("revalidate owner: %v", err)
+	}
+	if refreshed.Role != domain.RoleOwner {
+		t.Fatalf("role = %q, want owner", refreshed.Role)
+	}
+
+	sessions.user.Role = domain.RoleViewer
+	refreshed, err = handler.revalidateListenActor(context.Background(), request, initial)
+	if err != nil {
+		t.Fatalf("revalidate viewer: %v", err)
+	}
+	if refreshed.Role != domain.RoleViewer {
+		t.Fatalf("role = %q, want the refreshed viewer role", refreshed.Role)
 	}
 }
 

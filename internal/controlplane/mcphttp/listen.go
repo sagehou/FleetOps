@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/mcp"
 )
@@ -49,6 +51,10 @@ type ListenSubscription struct {
 	// Filters is the acknowledged subset. A source must not produce outside it; the
 	// transport re-checks every event before writing it.
 	Filters mcp.NotificationFilter
+	// RefreshActor re-resolves the stream principal from the current request credentials.
+	// A source calls it before authorizing an event, so a permission reduction applies to
+	// the next event rather than only to the next HTTP request. Nil keeps the opening actor.
+	RefreshActor func(context.Context) (app.Actor, error)
 }
 
 // ListenConfig bounds the listen streams.
@@ -93,6 +99,13 @@ func (c ListenConfig) withDefaults() ListenConfig {
 // keep-alive rather than only on the next request. It never replaces per-request
 // authentication; the stream was authenticated when it opened.
 type AgentStatus func(ctx context.Context, agentID string) (bool, error)
+
+// AgentRefresh re-reads an Agent's current grants and resource scopes.
+//
+// It is consulted on each keep-alive and before each task event so a narrowed grant applies
+// without waiting for a new signed request. A revoked or disabled identity returns an error.
+// When set, it takes precedence over AgentStatus.
+type AgentRefresh func(ctx context.Context, agentID string) (app.Actor, error)
 
 // serveListen writes one subscriptions/listen response stream.
 func (h *Handler) serveListen(w http.ResponseWriter, r *http.Request, requestID string, actor app.Actor, stream *mcp.Stream) {
@@ -147,11 +160,16 @@ func (h *Handler) serveListen(w http.ResponseWriter, r *http.Request, requestID 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
+	refreshActor := func(ctx context.Context) (app.Actor, error) {
+		return h.revalidateListenActor(ctx, r, actor)
+	}
+
 	var events <-chan ListenEvent
 	if h.cfg.Listen.Source != nil {
 		source, err := h.cfg.Listen.Source.Subscribe(ctx, actor, ListenSubscription{
-			RequestID: stream.RequestID,
-			Filters:   stream.Filters,
+			RequestID:    stream.RequestID,
+			Filters:      stream.Filters,
+			RefreshActor: refreshActor,
 		})
 		if err != nil {
 			h.cfg.Logger.Debug("mcp listen source failed", "request_id", requestID, "error", err)
@@ -179,7 +197,7 @@ func (h *Handler) serveListen(w http.ResponseWriter, r *http.Request, requestID 
 			writeSSEClose(w, flusher, stream)
 			return
 		case <-keepAlive.C:
-			if err := h.revalidateListen(ctx, r, actor); err != nil {
+			if _, err := refreshActor(ctx); err != nil {
 				h.cfg.Logger.Debug("mcp listen stream revalidation failed", "request_id", requestID, "error", err)
 				writeSSEClose(w, flusher, stream)
 				return
@@ -205,36 +223,67 @@ func (h *Handler) serveListen(w http.ResponseWriter, r *http.Request, requestID 
 	}
 }
 
-// revalidateListen proves the stream's principal is still allowed to hold it.
+// revalidateListenActor proves the stream's principal is still allowed to hold it and
+// returns the principal's current permissions.
 //
-// The stream was authenticated when it opened. Re-checking on every keep-alive is what makes
-// Agent revocation and session revocation take effect without waiting for a new request; the
-// check never grants anything, it can only end the stream.
-func (h *Handler) revalidateListen(ctx context.Context, r *http.Request, actor app.Actor) error {
+// The stream was authenticated when it opened. Re-checking on every keep-alive and before
+// every sourced event is what makes Agent revocation, session revocation and permission
+// reduction take effect without waiting for a new request. The check never grants anything:
+// it can only end the stream or replace the actor with a narrower current one.
+func (h *Handler) revalidateListenActor(ctx context.Context, r *http.Request, actor app.Actor) (app.Actor, error) {
 	if actor.Principal.Kind == contract.PrincipalKindAgent {
+		if h.cfg.AgentRefresh != nil {
+			refreshed, err := h.cfg.AgentRefresh(ctx, actor.Principal.ID)
+			if err != nil {
+				return app.Actor{}, err
+			}
+			refreshed.Transport = domain.TransportMCP
+			refreshed.RequestID = actor.RequestID
+			return refreshed, nil
+		}
 		if h.cfg.AgentStatus == nil {
-			return nil
+			return actor, nil
 		}
 		active, err := h.cfg.AgentStatus(ctx, actor.Principal.ID)
 		if err != nil {
-			return err
+			return app.Actor{}, err
 		}
 		if !active {
-			return errors.New("the Agent identity is no longer active")
+			return app.Actor{}, errors.New("the Agent identity is no longer active")
 		}
-		return nil
+		return actor, nil
+	}
+	if authorization := strings.TrimSpace(r.Header.Get("Authorization")); authorization != "" {
+		scheme, token, found := strings.Cut(authorization, " ")
+		token = strings.TrimSpace(token)
+		if !found || !strings.EqualFold(scheme, "Bearer") || token == "" {
+			return app.Actor{}, errors.New("the Authorization header is not a Bearer credential")
+		}
+		if h.cfg.BearerAuth == nil {
+			return app.Actor{}, errors.New("bearer credentials are not enabled on this endpoint")
+		}
+		refreshed, err := h.cfg.BearerAuth.AuthenticateBearer(ctx, token)
+		if err != nil {
+			return app.Actor{}, err
+		}
+		refreshed.Transport = domain.TransportMCP
+		refreshed.RequestID = actor.RequestID
+		return refreshed, nil
 	}
 	if h.cfg.Sessions == nil {
-		return nil
+		return actor, nil
 	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
-		return errors.New("the session cookie is no longer present")
+		return app.Actor{}, errors.New("the session cookie is no longer present")
 	}
-	if _, err := h.cfg.Sessions.Authenticate(ctx, cookie.Value, h.requestOrigin(r)); err != nil {
-		return err
+	actx, err := h.cfg.Sessions.Authenticate(ctx, cookie.Value, h.requestOrigin(r))
+	if err != nil {
+		return app.Actor{}, err
 	}
-	return nil
+	refreshed := actx.Actor(domain.TransportMCP)
+	refreshed.RequestID = actor.RequestID
+	return refreshed, nil
 }
 
 // acquireListen reserves one stream slot for the principal.

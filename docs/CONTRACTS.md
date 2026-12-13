@@ -255,7 +255,7 @@ construction: the deprecated transport must not be reintroduced through a featur
 | `McpMethod` / `McpName` | Constrained routing values, e.g. `server/discover`, `tools/call` |
 | `McpRequestMetadata` | Per-request protocol metadata plus `rejection_codes` a client can pre-validate |
 | `McpServerDiscoverRequest` / `McpServerDiscoverResult` | Stateless replacement for the removed initialize handshake |
-| `McpServerCapabilities`, `McpTasksExtensionSupport`, `McpRateLimitHint` | Capability, Tasks-extension and rate-limit advertisement |
+| `McpServerCapabilities`, `McpTasksExtensionSupport`, `McpRateLimitHint` | Capability, Tasks-extension and rate-limit advertisement; `extensions` is the 2026-07-28 wire map and `tasks_extension` the FleetOps contract spelling of the same claim |
 | `McpTransportProblem` | Transport-level rejection body for the `/mcp` operation; its `x-fleetops-problem-code-map` names the REST-visible `Problem.code` and status for every transport code |
 
 The `/mcp` operation documents the Streamable HTTP transport itself: a JSON-RPC response for
@@ -265,7 +265,17 @@ belongs to #36.
 
 `McpServerDiscoverResult` has no `session_id` field, and none may be added: negotiation is per
 request. The Tasks extension advertises only `tasks/get`, `tasks/cancel` and `tasks/update`; the
-pre-2026 `tasks/result` and `tasks/list` methods are not listed.
+pre-2026 `tasks/result` and `tasks/list` methods are not listed. The extension is advertised
+under `capabilities.extensions["io.modelcontextprotocol/tasks"]` and the contract's
+`tasks_extension` object, and only when the Task Engine is wired. Every Tasks request must
+declare the extension in its per-request client capabilities; otherwise it is `-32021` with
+`requiredCapabilities`. `tasks/get`, `tasks/cancel` and `tasks/update` carry `params.taskId` and
+the same value in `Mcp-Name`.
+
+The task view, fallback tools, MRTR state and task subscription filter are implemented in
+Issue #36 and documented in [MCP-TASKS.md](MCP-TASKS.md). The durable Task ID and state machine
+remain #20's; `fleetopsStatus` carries the exact engine state beside the extension's five
+statuses.
 
 **Application subscription lease vs "no protocol session"**
 
@@ -283,6 +293,10 @@ transport state. The two coexist because they answer different questions:
 
 So "stateless" is a property of the protocol, and a lease is a property of the application. #34
 owns the transport adapter, #36 owns the Tasks/subscription behaviour; both consume these shapes.
+#36 adds the opt-in `taskIds` filter member (SEP-2663) and emits `notifications/tasks`; every
+event is re-authorized through `app.TaskService` and coalesced to the latest state. Requesting
+task notifications requires the `io.modelcontextprotocol/tasks` extension on that request. The
+notification content is not replayed after a reconnect.
 
 ## Human authentication surface (Issue #8)
 
