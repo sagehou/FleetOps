@@ -19,13 +19,9 @@ import (
 
 const listenRequestBody = `{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"resourcesListChanged":true,"resourceSubscriptions":["fleetops://nodes"]}}}`
 
-// mcpHeaders builds the 2026-07-28 routing metadata for one test request.
-func mcpHeaders(method, name string) map[string]string {
-	headers := map[string]string{headerProtocolVersion: "2026-07-28", headerMethod: method}
-	if name != "" {
-		headers[headerName] = name
-	}
-	return headers
+// listenHeaders builds the 2026-07-28 routing metadata for one listen request.
+func listenHeaders() map[string]string {
+	return map[string]string{headerProtocolVersion: "2026-07-28", headerMethod: "subscriptions/listen"}
 }
 
 // testStreamPlan builds the stream plan a stub core returns.
@@ -264,7 +260,7 @@ func TestListenStreamAcknowledgesAndEmitsEvents(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
-	stream := openListenSSE(t, server.Client(), server.URL+"/mcp", mcpHeaders("subscriptions/listen", ""), true)
+	stream := openListenSSE(t, server.Client(), server.URL+"/mcp", listenHeaders(), true)
 	defer stream.close()
 
 	ack := decodeNotification(t, stream.next(t, time.Second))
@@ -306,7 +302,7 @@ func TestListenStreamKeepaliveAndGracefulClose(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
-	stream := openListenSSE(t, server.Client(), server.URL+"/mcp", mcpHeaders("subscriptions/listen", ""), true)
+	stream := openListenSSE(t, server.Client(), server.URL+"/mcp", listenHeaders(), true)
 	defer stream.close()
 
 	ack := decodeNotification(t, stream.next(t, time.Second))
@@ -348,14 +344,14 @@ func TestListenReconnectAfterDisconnect(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
-	first := openListenSSE(t, server.Client(), server.URL+"/mcp", mcpHeaders("subscriptions/listen", ""), true)
+	first := openListenSSE(t, server.Client(), server.URL+"/mcp", listenHeaders(), true)
 	if ack := decodeNotification(t, first.next(t, time.Second)); ack.Method != mcp.NotificationSubscriptionsAcknowledged {
 		t.Fatalf("first ack = %q", ack.Method)
 	}
 	first.close()
 	waitUntil(t, time.Second, func() bool { return len(source.released) == 1 })
 
-	second := openListenSSE(t, server.Client(), server.URL+"/mcp", mcpHeaders("subscriptions/listen", ""), true)
+	second := openListenSSE(t, server.Client(), server.URL+"/mcp", listenHeaders(), true)
 	defer second.close()
 	if ack := decodeNotification(t, second.next(t, time.Second)); ack.Method != mcp.NotificationSubscriptionsAcknowledged {
 		t.Fatalf("second ack = %q", ack.Method)
@@ -384,7 +380,7 @@ func TestListenStreamThroughBufferingProxy(t *testing.T) {
 	proxy := httptest.NewServer(bufferingProxy(upstream, &observedHeader))
 	defer proxy.Close()
 
-	stream := openListenSSE(t, proxy.Client(), proxy.URL+"/mcp", mcpHeaders("subscriptions/listen", ""), true)
+	stream := openListenSSE(t, proxy.Client(), proxy.URL+"/mcp", listenHeaders(), true)
 	defer stream.close()
 	if ack := decodeNotification(t, stream.next(t, time.Second)); ack.Method != mcp.NotificationSubscriptionsAcknowledged {
 		t.Fatalf("ack through the proxy = %q", ack.Method)
@@ -419,7 +415,7 @@ func TestListenRevocationEndsStream(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
-	headers := mcpHeaders("subscriptions/listen", "")
+	headers := listenHeaders()
 	headers["X-FleetOps-Agent-Id"] = "agent-1"
 	stream := openListenSSE(t, server.Client(), server.URL+"/mcp", headers, false)
 	defer stream.close()
@@ -460,7 +456,7 @@ func TestListenLeaseLimitIsRejected(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
-	first := openListenSSE(t, server.Client(), server.URL+"/mcp", mcpHeaders("subscriptions/listen", ""), true)
+	first := openListenSSE(t, server.Client(), server.URL+"/mcp", listenHeaders(), true)
 	defer first.close()
 	if ack := decodeNotification(t, first.next(t, time.Second)); ack.Method != mcp.NotificationSubscriptionsAcknowledged {
 		t.Fatalf("first ack = %q", ack.Method)
@@ -471,7 +467,7 @@ func TestListenLeaseLimitIsRejected(t *testing.T) {
 		t.Fatalf("build second request: %v", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	for name, value := range mcpHeaders("subscriptions/listen", "") {
+	for name, value := range listenHeaders() {
 		request.Header.Set(name, value)
 	}
 	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "session-token"})
