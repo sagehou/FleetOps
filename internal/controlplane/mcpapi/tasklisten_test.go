@@ -30,7 +30,7 @@ func (l listenTasks) GetTask(context.Context, app.Actor, domain.TaskID) (domain.
 func sourceTask(progress float64) domain.Task {
 	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 	return domain.Task{
-		ID:              id,
+		ID:              "task-1",
 		ProgressPercent: progress,
 		CreatedAt:       now,
 		UpdatedAt:       now,
