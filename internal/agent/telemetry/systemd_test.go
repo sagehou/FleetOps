@@ -272,6 +272,36 @@ func TestSystemdInventoryReportsUnitsAsResources(t *testing.T) {
 	if report.Incomplete != nil && *report.Incomplete {
 		t.Error("a complete collection reported the snapshot as incomplete")
 	}
+	foundCollector := false
+	for _, collector := range report.Collectors {
+		if collector.Collector != agenttelemetry.CollectorNameSystemd {
+			continue
+		}
+		foundCollector = true
+		if collector.State != generated.CollectorAvailability(
+			contract.CollectorAvailabilityAvailable) {
+			t.Errorf("systemd collector state = %q, want available", collector.State)
+		}
+	}
+	if !foundCollector {
+		t.Error("the systemd collector was not reported")
+	}
+}
+
+// TestUnconfiguredSystemdReportsNoCollectorStatus proves the supported empty
+// `-systemd-units` configuration is not reported as a complete systemd read. Without a status
+// the Control Plane cannot age systemd resources.
+func TestCollectorUnconfiguredSystemdReportsNoStatus(t *testing.T) {
+	t.Parallel()
+
+	f := newAgentFixture(t, nil)
+	report := collectInventory(t, f)
+	for _, collector := range report.Collectors {
+		if collector.Collector == agenttelemetry.CollectorNameSystemd ||
+			collector.Collector == agenttelemetry.CollectorNameDocker {
+			t.Errorf("an unconfigured collector was reported: %q", collector.Collector)
+		}
+	}
 }
 
 // TestSystemdInventoryIsIncompleteWhenNotAvailable proves an unanswerable collector marks the
@@ -282,11 +312,12 @@ func TestSystemdInventoryIsIncompleteWhenNotAvailable(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
+		want contract.CollectorAvailability
 	}{
-		{"absent", adapters.ErrCapabilityUnavailable},
-		{"restricted", adapters.ErrCapabilityRestricted},
-		{"denied", adapters.ErrPermissionDenied},
-		{"failed", adapters.ErrQueryFailed},
+		{"absent", adapters.ErrCapabilityUnavailable, contract.CollectorAvailabilityNotInstalled},
+		{"restricted", adapters.ErrCapabilityRestricted, contract.CollectorAvailabilityRestricted},
+		{"denied", adapters.ErrPermissionDenied, contract.CollectorAvailabilityPermissionDenied},
+		{"failed", adapters.ErrQueryFailed, contract.CollectorAvailabilityQueryFailed},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -306,6 +337,20 @@ func TestSystemdInventoryIsIncompleteWhenNotAvailable(t *testing.T) {
 			report := inventories[0]
 			if report.Incomplete == nil || !*report.Incomplete {
 				t.Error("a non-available collector did not mark the snapshot incomplete")
+			}
+			foundCollector := false
+			for _, collector := range report.Collectors {
+				if collector.Collector != agenttelemetry.CollectorNameSystemd {
+					continue
+				}
+				foundCollector = true
+				if collector.State != generated.CollectorAvailability(testCase.want) {
+					t.Errorf("systemd collector state = %q, want %q",
+						collector.State, testCase.want)
+				}
+			}
+			if !foundCollector {
+				t.Error("a failed systemd collector was not reported")
 			}
 			for _, resource := range report.Resources {
 				if resource.Kind == generated.ResourceKindSystemdUnit {
