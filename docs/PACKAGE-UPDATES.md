@@ -195,7 +195,10 @@ type is removed and no row changes meaning.
 Read-back is service-only: `app.PackageService.GetPackageUpdates` applies the human
 `resources.read` permission and node scope, and `CreateUpgradePlan` applies `plans.create` plus the
 node scope. The frozen contract publishes no package route, so no competing REST path is invented;
-when #3/#35 publish one, the handler is a thin adapter over these methods.
+when #3/#35 publish one, the handler is a thin adapter over these methods. The Control Plane
+constructs this service at startup and injects it into `app.Services` in
+`cmd/fleetops-controlplane/main.go`, so a future adapter receives the production bundle rather
+than a second implementation.
 
 ## Configuration
 
@@ -213,5 +216,7 @@ the first cycle at start. The adapter's command timeout is 30 seconds and its st
 package-service tests against the real SQLite store and the real #25 plan service. The adapter
 takes an injectable runner and every test supplies a fixture; no test constructs the production
 runner or executes a real package manager. CI runs the `packages` job and asserts the named
-acceptance tests, so a renamed or removed test fails the gate. See
-[CI-REQUIRED-CHECKS.md](CI-REQUIRED-CHECKS.md).
+acceptance tests, so a renamed or removed test fails the gate. The integration suite also runs
+`TestPackageUpdateReadAndPlan` against the real Control Plane binary: a signed package report is
+ingested, the projection is read through the production service, and the #25 upgrade plan is
+created. See [CI-REQUIRED-CHECKS.md](CI-REQUIRED-CHECKS.md).
