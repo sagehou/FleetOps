@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
@@ -32,6 +34,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/logging"
+	"github.com/sagehou/FleetOps/internal/mcp"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
@@ -68,6 +71,9 @@ func run(args []string, stdout io.Writer) error {
 	gotifyTokenFile := fs.String("gotify-token-file", "", "file holding the Gotify application token (mode 0600)")
 	allowInsecureGotify := fs.Bool("allow-insecure-gotify", false, "allow a loopback plain-HTTP Gotify URL (integration harness only)")
 	notificationInterval := fs.Duration("notification-interval", 30*time.Second, "cadence of the notification delivery pass")
+	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
+	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
+	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -124,6 +130,9 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *dataDir == "" {
 		return errors.New("data directory is required")
+	}
+	if *mcpMaxBodyBytes <= 0 {
+		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -229,6 +238,20 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
+	mcpHandler, err := mcpapi.New(mcpapi.Config{
+		Nodes:          nodeService,
+		Sessions:       service,
+		AgentAuth:      agentService,
+		Info:           mcp.ServerInfo{Name: "fleetops", Version: buildinfo.Current().Version},
+		PublicOrigin:   *publicOrigin,
+		AllowedOrigins: splitList(*mcpAllowedOrigins),
+		AllowedHosts:   splitList(*mcpAllowedHosts),
+		MaxBodyBytes:   *mcpMaxBodyBytes,
+		Logger:         logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build MCP transport: %w", err)
+	}
 	var notificationService *notify.Service
 	if *gotifyURL != "" {
 		if *gotifyTokenFile == "" {
@@ -270,6 +293,7 @@ func run(args []string, stdout io.Writer) error {
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,
+		MCP:          mcpHandler,
 	})
 	if err != nil {
 		return fmt.Errorf("build HTTP adapter: %w", err)
@@ -301,6 +325,17 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger.Info("controlplane stopped", slog.String("reason", "signal received"))
 	return nil
+}
+
+// splitList splits a comma-separated flag value, dropping empty entries.
+func splitList(raw string) []string {
+	var values []string
+	for _, part := range strings.Split(raw, ",") {
+		if value := strings.TrimSpace(part); value != "" {
+			values = append(values, value)
+		}
+	}
+	return values
 }
 
 // runNotificationLoop delivers queued event notifications until the process stops.

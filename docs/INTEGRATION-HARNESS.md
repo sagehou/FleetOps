@@ -149,15 +149,16 @@ successful retry.
 | Signed operation authorization, key rotation, hybrid mTLS | #30 | the request-signing seam is proven; the full lifecycle is blocked and not claimed |
 | Full resource-scope authorization matrix | #31 | the acceptance uses an instance-scoped owner; scope resolution is not claimed |
 | Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
-| MCP 2026-07-28 transport over the product binary | #34 | only #14 library/contract consistency tests run; no MCP binary transport claim |
+| MCP 2026-07-28 transport over the product binary | #34 | landed; `mcp/product-transport` drives the real binary and is the MCP transport evidence, not this enrollment slice |
 | Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |
 | WebAuthn/passkeys | #8 follow-up | TOTP and recovery codes are the shipped second factors |
 | Task Engine, approvals, evidence export, adaptive sampling | #20/#25/#32/#42–#49 | later product slices |
 
 The acceptance report has two explicit sections — **Accepted (verified)** and **Not covered
 (blocked / later Issues)** — so a green run cannot be read as "the whole product is
-finished". **Issue #16 must remain open until #30, #31, #33 and #34 land**; its first
-enrollment chain is then a compatibility test, not a substitute for those deliverables.
+finished". **Issue #16 must remain open until #30, #31 and #33 land**; #34 now supplies the MCP
+transport over the product binary, and its first-enrollment chain is a compatibility test,
+not a substitute for those deliverables.
 
 ## Adding a case
 
@@ -208,6 +209,23 @@ Covered by the current vectors: the 2026 stateless profile, its mandatory
 `Mcp-Method` header, the optional `Mcp-Name`, rejection of a leaked protocol
 session, the isolated 2025 compatibility session, and refusal of the deprecated
 HTTP+SSE transport.
+
+`mcp/product-transport` (Issue #34) replays the same vocabulary against the real
+`fleetops-controlplane`: a browser session and a signed enrolled Agent identity drive
+`server/discover`, `tools/list`, `tools/call`, `resources/list` and `resources/read`, then the
+negative cases (unauthenticated, missing routing metadata, unknown method, wrong revision,
+oversized body, foreign Origin, legacy HTTP+SSE) and the 2025-11-25 handshake, session
+requirement and termination. The Agent's catalogue is visible while every node read is
+denied and identical for an unknown and an unauthorized node, so "list filtering is not
+authorization" is asserted rather than described.
+
+### Focused runs
+
+`FLEETOPS_HARNESS_CASE_FILTER` lets a job that owns one slice run only its named cases
+(the `mcp` job does this through `make mcp-conformance`). In a focused run `TestMain`
+verifies exactly the selected catalogue ids and deliberately does not publish threat-model
+coverage, because a subset cannot prove the full registry. The required `integration` job
+never sets the filter, so it always runs and verifies the complete catalogue.
 
 ## Threat-model regression
 
@@ -272,7 +290,7 @@ report as well.
 |---|---|---|
 | Web console DOM driven by a headless browser | #6/#16 follow-up | the setup and console JSON workflow is proven; DOM behaviour stays with the Web tests |
 | Metrics read endpoint | #3/#32 | the case proves ingestion in SQLite rather than inventing an unapproved route |
-| MCP transport mounted in the product binary | #34 | the MCP surface and mock remain separately tested |
+
 | Task/approval/evidence chain after enrollment | #20/#25/#42–#49 | not part of the first-enrollment vertical slice |
 
 - It does not define a competing authorization model. The matrix is a fixture that
