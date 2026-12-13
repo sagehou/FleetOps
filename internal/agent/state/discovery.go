@@ -144,8 +144,8 @@ func (d *DiscoveryStates) load(ctx context.Context) error {
 			// corrupted row cannot make a project look managed.
 			continue
 		}
-		states[discovery.ProjectRef{NodeID: domain.NodeID(nodeID), Project: project}] =
-			discovery.State(state)
+		// domain.NodeID is an alias for string, so no conversion is needed here.
+		states[discovery.ProjectRef{NodeID: nodeID, Project: project}] = discovery.State(state)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate discovery states: %w", err)
