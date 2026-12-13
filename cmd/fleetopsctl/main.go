@@ -110,6 +110,9 @@ var localValueFlags = map[string]struct{}{
 	"--timeout": {}, "-timeout": {},
 	"--data-dir": {}, "-data-dir": {},
 	"--lang": {}, "-lang": {},
+	"--mode": {}, "-mode": {},
+	"--backup": {}, "-backup": {},
+	"--retain": {}, "-retain": {},
 	"--version-format": {}, "-version-format": {},
 }
 
@@ -140,7 +143,7 @@ func isLocalCommand(args []string) bool {
 }
 
 func isLocalName(name string) bool {
-	return name == "auth" || name == "setup-token"
+	return name == "auth" || name == "setup-token" || name == "maintenance"
 }
 
 func hasHelpFlag(args []string) bool {
@@ -153,7 +156,8 @@ func hasHelpFlag(args []string) bool {
 }
 
 const localUsage = "usage: fleetopsctl [--data-dir <dir>] auth reset-password --user <username>\n" +
-	"       fleetopsctl [--data-dir <dir>] setup-token [--yes]"
+	"       fleetopsctl [--data-dir <dir>] setup-token [--yes]\n" +
+	"       fleetopsctl [--data-dir <dir>] maintenance status|checkpoint|integrity-check|vacuum|backup|verify-restore"
 
 // run executes one local recovery command. It is separate from main so its argument handling
 // and hidden prompt are directly testable.
@@ -190,6 +194,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		return runAuth(rest[1:], *dataDir, stdin, stderr, renderer)
 	case "setup-token":
 		return runSetupToken(rest[1:], *dataDir, stdin, stdout, stderr, renderer)
+	case "maintenance":
+		return runMaintenance(rest[1:], *dataDir, stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", rest[0])
 	}

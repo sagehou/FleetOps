@@ -67,6 +67,8 @@ authorization boundary between the internal full graph and the caller-facing vie
 implementation. Read [docs/PERSISTENCE.md](docs/PERSISTENCE.md) before adding a table, a migration or
 a repository: it documents the connection pragmas, the forward-only migration convention (one
 directory per feature, globally unique version numbers) and the backup/restore procedure.
+Retention, the maintenance scheduler, the verified restore proof and the local
+`fleetopsctl maintenance` commands are documented in [docs/MAINTENANCE.md](docs/MAINTENANCE.md).
 
 ## Product boundaries
 

@@ -235,6 +235,9 @@ idempotent through the existing inventory `batch_id` deduplication.
 - The graph read is cursor-paginated; the default page is 50 and the maximum is 200.
 - Conflict rows are retained; resolving one moves it to `confirmed`/`rejected` and supersedes the
   other open candidates for the same functional edge.
+- `resource_relationship_history` is the only graph table with a retention category
+  (`--retention-resource-history`). Current relationships, conflict candidates and tombstones are
+  current state and are never selected by a maintenance rule. See [MAINTENANCE.md](MAINTENANCE.md).
 
 ## Verification
 

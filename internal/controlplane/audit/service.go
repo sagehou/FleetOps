@@ -716,12 +716,33 @@ func (s *Service) SweepRetention(ctx context.Context, actor app.Actor, now domai
 	if err := authorizeAuditAdmin(actor); err != nil {
 		return domain.AuditRetentionResult{}, err
 	}
-	return s.sweepRetention(ctx, now)
+	return s.sweepRetentionBounded(ctx, now, 0)
+}
+
+// SweepRetentionBackground applies the configured retention policy without an actor. It exists
+// for the Issue #28 maintenance scheduler, which runs inside the Control Plane and has already
+// been authorized by process ownership.
+//
+// maxEvents bounds the number of deleted audit rows. A complete checkpointed segment is the
+// smallest removable unit, so the bound is applied at segment boundaries: a segment larger than
+// the bound is still removed whole, and a second call continues with the next segment. Zero means
+// unbounded and is used only by explicit operator paths.
+func (s *Service) SweepRetentionBackground(ctx context.Context, now domain.Timestamp, maxEvents int64) (domain.AuditRetentionResult, error) {
+	if maxEvents < 0 {
+		return domain.AuditRetentionResult{}, errors.New("audit: retention event bound must not be negative")
+	}
+	return s.sweepRetentionBounded(ctx, now, maxEvents)
 }
 
 // sweepRetention is the trusted background form. It performs the same complete-prefix rule
 // without an actor because the control plane scheduler already runs inside the service.
 func (s *Service) sweepRetention(ctx context.Context, now domain.Timestamp) (domain.AuditRetentionResult, error) {
+	return s.sweepRetentionBounded(ctx, now, 0)
+}
+
+// sweepRetentionBounded is the shared implementation. maxEvents is a soft bound applied after
+// each complete checkpointed segment; see SweepRetentionBackground.
+func (s *Service) sweepRetentionBounded(ctx context.Context, now domain.Timestamp, maxEvents int64) (domain.AuditRetentionResult, error) {
 	if len(s.retention.Categories) == 0 && s.retention.Default <= 0 {
 		return domain.AuditRetentionResult{}, nil
 	}
@@ -795,6 +816,9 @@ func (s *Service) sweepRetention(ctx context.Context, now domain.Timestamp) (dom
 			result.DeletedThroughSequence = checkpoint.Sequence
 			result.Segments = append(result.Segments, segment)
 			deletedThrough = checkpoint.Sequence
+			if maxEvents > 0 && result.DeletedEvents >= maxEvents {
+				break
+			}
 		}
 		return nil
 	})

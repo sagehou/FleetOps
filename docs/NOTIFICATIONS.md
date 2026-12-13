@@ -205,9 +205,16 @@ refused. The queue is instance-level in v1; it is not widened by a node-group or
 The frozen OpenAPI defines no notification route, so no HTTP adapter is mounted. #9/#30 mount the
 route and authenticate it against this service; they do not reimplement the rules.
 
-The attempt ledger is append-only in the database: triggers reject `UPDATE` and `DELETE`. A
-failure an operator is asked to investigate cannot be edited by the code that produced it. The
-hash-chained audit record is #33's interface; this ledger is the evidence #33 can consume.
+The attempt ledger is append-only in the database: triggers reject `UPDATE` and a `DELETE` unless
+an explainable retention segment already names the notification. A failure an operator is asked to
+investigate cannot be edited by the code that produced it. The hash-chained audit record is #33's
+interface; this ledger is the evidence #33 can consume.
+
+Issue #28 adds `notification_retention_segments` (migration 0021). A maintenance sweep that removes
+a **terminal** delivery writes one segment naming the notification and its last attempt, then
+deletes the attempts and the queue row in the same transaction. Pending deliveries are never
+selected: a message still being retried cannot disappear under a retention rule. The segment is
+the explanation of the deletion, not a second copy of the message.
 
 ## Evidence
 
@@ -238,8 +245,11 @@ delivery-state tests five times:
   treated as a duplicate success. A storage failure after the notifier accepted a message can
   likewise cause a duplicate on the next pass; the 409 path makes that safe against a
   deduplicating notifier, and they are never duplicated silently in the ledger.
-- Notification retention, deletion and compaction are #28's work. The attempt ledger must be
-  archived before its notification is deleted because the foreign key and triggers refuse a
-  cascade.
+- Notification delivery retention is #28's work and is configured by
+  `--retention-notification-deliveries`; observation markers keep their own
+  `--retention-notification-observations` window because the pipeline needs them longer than the
+  event lookback. The attempt ledger is removed only after an explainable retention segment is
+  written, so the foreign key and trigger cannot be bypassed by a bare cascade.
+- See [MAINTENANCE.md](MAINTENANCE.md) for the batching, status document and backup scheduler.
 - A real Gotify server, a real secret and a manual push are never required for a check. The
   adapter tests use `httptest` and the shared harness mock on loopback.

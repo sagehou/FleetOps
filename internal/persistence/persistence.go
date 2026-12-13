@@ -132,6 +132,11 @@ type Repositories interface {
 	// rows and the approval lifecycle. It shares the tasks aggregate because a plan exists to be
 	// approved and bound to exactly one execution task.
 	Plans() PlanRepository
+	// Maintenance is the bounded retention surface owned by Issue #28. It is separate from
+	// every aggregate repository because retention is the only path allowed to bulk-delete
+	// another module's history, and a single reviewable interface is easier to audit than a
+	// delete method on each feature repository.
+	Maintenance() MaintenanceRepository
 }
 
 // AuditEventFilter is a declared audit list filter.
@@ -263,6 +268,18 @@ type Store interface {
 
 	// Checkpoint runs a WAL checkpoint. TRUNCATE is used at shutdown and before an offline copy.
 	Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointResult, error)
+
+	// Size reports the database, WAL and shared-memory footprint plus SQLite's page counters.
+	Size(ctx context.Context) (DatabaseSize, error)
+
+	// IntegrityCheck runs SQLite's integrity_check and foreign_key_check and reports the
+	// duration. It is read-only and safe to run on a live database.
+	IntegrityCheck(ctx context.Context) (IntegrityResult, error)
+
+	// Vacuum rewrites the database to reclaim free pages. It takes the writer for the whole
+	// operation, needs free disk space for a second copy and is operator-triggered rather than
+	// scheduled. Callers must not run it concurrently with a backup of the same file.
+	Vacuum(ctx context.Context) (VacuumResult, error)
 
 	// Health reports storage health without exposing file paths or SQL detail.
 	Health(ctx context.Context) (Health, error)

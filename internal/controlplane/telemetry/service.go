@@ -101,9 +101,6 @@ type Config struct {
 	// Decisions is optional. When set, an inventory acknowledgement carries the decided
 	// discovery state per Compose project, which is how a human confirmation reaches the node.
 	Decisions DecisionSource
-	// Retention is the per-category Control Plane retention policy. A zero duration keeps
-	// that category forever; the sweeper applies each non-zero category independently.
-	Retention RetentionPolicy
 	// Logger receives operational lines. It never receives a relationship payload.
 	Logger *slog.Logger
 }
@@ -127,7 +124,6 @@ type Service struct {
 	maxRes             int
 	configRevisions    ConfigRevisionSource
 	decisions          DecisionSource
-	retention          RetentionPolicy
 	maxRelationships   int
 	relationshipPolicy domain.RelationshipPolicy
 	logger             *slog.Logger
@@ -173,13 +169,9 @@ func New(config Config) (*Service, error) {
 		maxRes:             config.MaxResources,
 		configRevisions:    config.ConfigRevisions,
 		decisions:          config.Decisions,
-		retention:          config.Retention,
 		maxRelationships:   config.MaxRelationships,
 		relationshipPolicy: config.RelationshipPolicy,
 		logger:             config.Logger,
-	}
-	if err := config.Retention.Validate(); err != nil {
-		return nil, fmt.Errorf("retention policy: %w", err)
 	}
 	if service.logger == nil {
 		service.logger = slog.New(slog.DiscardHandler)

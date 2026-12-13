@@ -113,6 +113,7 @@ internal/persistence/sqlitestore/migrations/
   resourcegraph/ 0018_resource_graph.sql
   drift/         0019_config_drift.sql
   adaptive/      0020_metric_aggregates.sql
+  maintenance/   0021_notification_retention.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -146,7 +147,8 @@ internal/persistence/sqlitestore/migrations/
 | 0018 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
 | 0019 | #22 configuration-drift projection | shipped |
 | 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
-| 0021+ | next feature Issue | append in a new directory |
+| 0021 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
+| 0022+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -197,6 +199,7 @@ the sort would return the first page forever.
 | Audit is append-only | `BEFORE UPDATE` is refused; `BEFORE DELETE` is refused unless a matching `audit_retention_segments` row covers the sequence. The trigger itself checks only that sequence range. |
 | Audit events carry chain linkage | `hash` and `prev_hash` are `NOT NULL` with a 64-hex `CHECK`; `audit_chain_state` serializes the next sequence and head |
 | Signed audit checkpoints are immutable | `BEFORE UPDATE`/`BEFORE DELETE` triggers on `audit_checkpoints` raise `ABORT` |
+| Notification attempts are append-only | `BEFORE UPDATE` is refused; `BEFORE DELETE` is refused unless a `notification_retention_segments` row explains the removal |
 | Retention cannot leave an unexplained gap | the trigger guards the sequence range; the audit verifier additionally requires the segment to match its signed checkpoint id/hash and rejects overlap with retained rows |
 | Agent audit records its owning user | `CHECK (actor_kind <> 'agent' OR owning_user_id <> '')` |
 | A granted capability keeps its scope and constraints | `agent_capabilities.scopes` / `.constraints` are JSON columns written and read back unchanged; scope types are CHECKed against the contract |
@@ -231,6 +234,7 @@ Issue adds only its repository:
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
 | `log_sources` (migration 0016) | #19 |
 | `mcp_credentials`, `mcp_credential_secrets` (migration 0017) | #37 |
+| `notification_retention_segments` and the explained-delete trigger (migration 0021) | #28 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,
@@ -274,6 +278,10 @@ operation in the package, so it is guarded by an allowlist rather than a recursi
 
 `ApplyMigrations` proves forward compatibility: an older snapshot is migrated to the current schema
 before checking, which is the property a restore point needs to stay useful after an upgrade.
+
+The scheduled backup, its retention and the isolated restore proof are documented in
+[MAINTENANCE.md](MAINTENANCE.md). The primitive here remains the storage contract; #28 owns the
+policy and the schedule.
 
 ## Failure behaviour
 
@@ -320,5 +328,6 @@ need no privilege.
   file. A clean stop is therefore distinguishable from a crash.
 - The Docker volume holding the database must be a local persistent volume. The filesystem guard
   enforces this at startup.
-- Retention, cleanup and the backup schedule belong to Issue #28; this Issue provides the primitive
-  and the verification, not the policy.
+- Retention, cleanup and the backup schedule belong to Issue #28; see
+  [MAINTENANCE.md](MAINTENANCE.md). This Issue provides the primitive and the verification, not the
+  policy.

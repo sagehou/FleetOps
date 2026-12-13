@@ -24,6 +24,27 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 Every command accepts the global flags `--server`, `--output`, `--language`, `--timeout`, `--help`
 and `--version`, before or after the command name.
 
+### Local maintenance commands
+
+`fleetopsctl --data-dir <dir> maintenance <command>` operates on the local database rather than the
+REST API, so it works when the Control Plane is down. Put `--data-dir` before the `maintenance`
+command; the local dispatch resolves it before the command tree is parsed. It prints one indented JSON document and does
+not localize it; scripts can read stable field names.
+
+| Command | Purpose |
+|---|---|
+| `maintenance status` | database/WAL sizes, schema and health, last retention run, last backup and retained restore points |
+| `maintenance checkpoint [--mode passive\|full\|restart\|truncate]` | run one WAL checkpoint |
+| `maintenance integrity-check` | `PRAGMA integrity_check` and `foreign_key_check` |
+| `maintenance vacuum` | rewrite the file to reclaim free pages |
+| `maintenance backup [--retain N] [--skip-restore-verify]` | produce and verify one snapshot now |
+| `maintenance verify-restore --backup <path>` | restore a snapshot into the isolated workspace and report the ledger and row counts |
+
+These commands must run as the same non-root service user that owns the data directory; the
+filesystem permission is their authorization. `vacuum` holds the writer and needs free disk space
+for a second copy, so it is an operator action, never a scheduled one. See
+[MAINTENANCE.md](MAINTENANCE.md) for the retention and backup policy the server runs.
+
 ## Output
 
 ### JSON
