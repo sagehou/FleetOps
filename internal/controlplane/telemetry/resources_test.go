@@ -225,7 +225,7 @@ func TestInventoryAppliesAgentRelationshipsAndRefusesAuthority(t *testing.T) {
 		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
 		Resources:   resources,
 		Relationships: []domain.RelationshipObservation{{
-			FromResourceID: domain.ResourceID(f.nodeID),
+			FromResourceID: f.nodeID,
 			ToResourceID:   containerID,
 			Type:           domain.RelationshipTypeContains,
 			Source:         domain.RelationshipSourceAgentDiscovery,
@@ -237,7 +237,7 @@ func TestInventoryAppliesAgentRelationshipsAndRefusesAuthority(t *testing.T) {
 		t.Fatalf("submit inventory: %v", err)
 	}
 	edge, err := f.store.ResourceGraph().GetRelationship(ctx, domain.RelationshipKey{
-		From: domain.ResourceID(f.nodeID), To: containerID, Type: domain.RelationshipTypeContains})
+		From: f.nodeID, To: containerID, Type: domain.RelationshipTypeContains})
 	if err != nil {
 		t.Fatalf("read reported relationship: %v", err)
 	}

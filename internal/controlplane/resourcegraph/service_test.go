@@ -184,7 +184,7 @@ func seedResource(id domain.ResourceID, kind domain.ResourceKind,
 // instanceActor is an Owner/Admin-equivalent caller with instance scope.
 func (f *graphFixture) instanceActor() app.Actor {
 	return app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: string(f.userID)},
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: f.userID},
 		Permissions: []domain.Permission{
 			domain.PermissionGraphRead,
 			domain.PermissionResourcesRead,
@@ -197,7 +197,7 @@ func (f *graphFixture) instanceActor() app.Actor {
 // nodeActor is a human caller scoped to one node.
 func (f *graphFixture) nodeActor(t *testing.T, nodeID domain.NodeID) app.Actor {
 	t.Helper()
-	scope, err := domain.NewResourceScope(contract.ScopeTypeNode, string(nodeID))
+	scope, err := domain.NewResourceScope(contract.ScopeTypeNode, nodeID)
 	if err != nil {
 		t.Fatalf("build node scope: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestFullGraphReturnsEveryEdgeButTheAuthorizedViewFiltersBothEndpoints(t *te
 		t.Fatalf("record in-node relationship: %v", err)
 	}
 	if _, err := f.service.RecordAdminRelationship(ctx, actor, relationship(
-		"container-a", "container-b", domain.RelationshipTypeDependsOn,
+		"container-b", "container-a", domain.RelationshipTypeDependsOn,
 		domain.RelationshipSourceAdmin, instant())); err != nil {
 		t.Fatalf("record cross-node relationship: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestGraphReadIsDenyByDefault(t *testing.T) {
 		t.Fatal("an anonymous read was accepted")
 	}
 	agent := f.instanceActor()
-	agent.Principal = domain.Principal{Kind: contract.PrincipalKindAgent, ID: string(f.agentA)}
+	agent.Principal = domain.Principal{Kind: contract.PrincipalKindAgent, ID: f.agentA}
 	if _, err := f.service.ListRelationships(ctx, agent,
 		app.ResourceGraphFilter{}, app.PageRequest{}); err == nil {
 		t.Fatal("an Agent principal read the graph")
@@ -375,7 +375,7 @@ func TestConflictResolutionIsAuditedAndUpdatesTheEffectiveEdge(t *testing.T) {
 	if len(events.Items) != 1 {
 		t.Fatalf("confirmation audit events = %d, want 1", len(events.Items))
 	}
-	if events.Items[0].Actor.Principal.ID != string(f.userID) {
+	if events.Items[0].Actor.Principal.ID != f.userID {
 		t.Errorf("audit actor = %q, want %q", events.Items[0].Actor.Principal.ID, f.userID)
 	}
 }

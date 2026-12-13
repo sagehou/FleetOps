@@ -538,9 +538,9 @@ func confirmationInstant(incoming RelationshipObservation) *Timestamp {
 //
 // It follows the contract state machine exactly:
 //
-//	active     --missed--------> unverified
-//	unverified --repeated_miss--> stale
-//	stale      --grace_period--> removed
+//   - active to unverified on `missed`
+//   - unverified to stale on `repeated_miss`
+//   - stale to removed on `grace_period_elapsed`
 //
 // A stale edge that is observed again is handled by ReconcileRelationship (`rediscovered`).
 // The function is called only for a complete snapshot from an online Agent; offline and partial
@@ -590,6 +590,9 @@ func ApplyRelationshipMiss(current Relationship, now Timestamp,
 				next.Revision = current.Revision + 1
 			}
 		}
+	case RelationshipVisibilityRemoved:
+		// The early return above handles the terminal state; this case keeps the switch
+		// exhaustive so a state added to the contract cannot silently fall through.
 	}
 	changed := next.Visibility != current.Visibility || next.MissCount != current.MissCount
 	return next, changed, nil

@@ -78,7 +78,7 @@ func graphInventory(batchID string, nodeID domain.NodeID, agentID domain.AgentId
 	observedAt domain.Timestamp, resources []domain.Resource,
 	relationships []domain.RelationshipObservation) domain.InventoryReport {
 	return domain.InventoryReport{
-		BatchID:       domain.BatchID(batchID),
+		BatchID:       batchID,
 		NodeID:        nodeID,
 		AgentID:       agentID,
 		CollectedAt:   observedAt,
@@ -465,7 +465,7 @@ func TestContainerRebuildTombstonesTheOldIdentity(t *testing.T) {
 	first := graphInventory("graph-rebuild-1", nodeID, agentID, instant, []domain.Resource{
 		graphNodeResource(nodeID, instant),
 		graphResource(oldID, contract.ResourceKindContainer, nodeID, instant),
-	}, []domain.RelationshipObservation{graphObservation(domain.ResourceID(nodeID), oldID,
+	}, []domain.RelationshipObservation{graphObservation(nodeID, oldID,
 		domain.RelationshipTypeContains, domain.RelationshipSourceAgentDiscovery, instant)})
 	if _, err := store.Telemetry().ApplyInventoryReport(ctx, first, instant, graphPolicy); err != nil {
 		t.Fatalf("apply first snapshot: %v", err)
@@ -473,7 +473,7 @@ func TestContainerRebuildTombstonesTheOldIdentity(t *testing.T) {
 	second := graphInventory("graph-rebuild-2", nodeID, agentID, instant, []domain.Resource{
 		graphNodeResource(nodeID, instant),
 		graphResource(newID, contract.ResourceKindContainer, nodeID, instant),
-	}, []domain.RelationshipObservation{graphObservation(domain.ResourceID(nodeID), newID,
+	}, []domain.RelationshipObservation{graphObservation(nodeID, newID,
 		domain.RelationshipTypeContains, domain.RelationshipSourceAgentDiscovery, instant)})
 	if _, err := store.Telemetry().ApplyInventoryReport(ctx, second,
 		instant.Add(time.Minute), graphPolicy); err != nil {

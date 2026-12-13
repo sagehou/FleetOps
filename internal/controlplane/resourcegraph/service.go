@@ -170,7 +170,7 @@ func (s *Service) ListConflicts(ctx context.Context, actor app.Actor,
 		return app.ListResult[domain.RelationshipConflict]{}, app.NewAuthError(app.AuthCodeNotFound,
 			"the node was not found")
 	}
-	if filter.NodeID != nil && strings.TrimSpace(string(*filter.NodeID)) == "" {
+	if filter.NodeID != nil && strings.TrimSpace(*filter.NodeID) == "" {
 		return app.ListResult[domain.RelationshipConflict]{}, app.NewAuthError(
 			app.AuthCodeValidationFailed, "a node id is required")
 	}
@@ -435,7 +435,7 @@ func (s *Service) authorizeResources(ctx context.Context, actor app.Actor,
 			// out-of-scope identity exists.
 			return nil, app.NewAuthError(app.AuthCodeNotFound, "a relationship endpoint was not found")
 		}
-		scope, scopeErr := domain.NewResourceScope(contract.ScopeTypeNode, string(*owner.NodeID))
+		scope, scopeErr := domain.NewResourceScope(contract.ScopeTypeNode, *owner.NodeID)
 		if scopeErr != nil {
 			return nil, fmt.Errorf("build audit target scope: %w", scopeErr)
 		}
@@ -509,7 +509,7 @@ func validateGraphFilter(filter app.ResourceGraphFilter) error {
 	if filter.ToResourceID != nil && strings.TrimSpace(*filter.ToResourceID) == "" {
 		return app.NewAuthError(app.AuthCodeValidationFailed, "a target resource id is required")
 	}
-	if filter.NodeID != nil && strings.TrimSpace(string(*filter.NodeID)) == "" {
+	if filter.NodeID != nil && strings.TrimSpace(*filter.NodeID) == "" {
 		return app.NewAuthError(app.AuthCodeValidationFailed, "a node id is required")
 	}
 	return nil

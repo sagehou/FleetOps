@@ -310,7 +310,7 @@ func (i SystemdInventory) Relationships(nodeID domain.NodeID,
 	if observedAt.IsZero() {
 		observedAt = batchObservedAt
 	}
-	nodeResourceID := domain.ResourceID(nodeID)
+	nodeResourceID := nodeID
 	edges := make(map[domain.RelationshipKey]domain.RelationshipObservation, len(i.Units)*2)
 	add := func(from, to domain.ResourceID, kind domain.RelationshipType) {
 		if from == "" || to == "" || from == to {

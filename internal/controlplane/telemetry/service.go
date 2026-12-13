@@ -670,6 +670,10 @@ func validateInventory(report domain.InventoryReport, maxResources, maxRelations
 	if report.CollectedAt.After(now.Add(maxFutureSkew)) {
 		return errors.New("collected_at is in the future")
 	}
+	if maxRelationships > 0 && len(report.Relationships) > maxRelationships {
+		return fmt.Errorf("inventory report has %d relationships, limit is %d",
+			len(report.Relationships), maxRelationships)
+	}
 	platform := report.Platform
 	if len(platform.OS) > 64 || len(platform.OSVersion) > 128 ||
 		len(platform.Kernel) > 128 || len(platform.MachineIDHash) > 128 ||

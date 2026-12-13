@@ -153,7 +153,7 @@ func Derive(nodeID domain.NodeID, containers []adapters.ContainerState, known Pr
 	}
 
 	edges := newRelationshipSet(now)
-	nodeResourceID := domain.ResourceID(nodeID)
+	nodeResourceID := nodeID
 	projects := make(map[string]*projectBuilder)
 	containers = append([]adapters.ContainerState(nil), containers...)
 	sort.Slice(containers, func(i, j int) bool { return containers[i].ID < containers[j].ID })

@@ -34,7 +34,7 @@ func TestDeriveReportsTypedDirectedRelationships(t *testing.T) {
 	if len(result.Relationships) == 0 {
 		t.Fatal("discovery produced no relationships")
 	}
-	nodeResource := domain.ResourceID(testNodeID)
+	nodeResource := testNodeID
 	projectID := result.Projects[0].ID
 	webID := discovery.ServiceResourceID(testNodeID, "shop", "web")
 	dbID := discovery.ServiceResourceID(testNodeID, "shop", "db")
@@ -99,7 +99,7 @@ func TestRelationshipIdentitySurvivesRenameAndRebuild(t *testing.T) {
 	// The project/service containment survives a container rename.
 	for _, key := range []relationshipKey{
 		{from: projectID, kind: domain.RelationshipTypeContains, to: webServiceID},
-		{from: webServiceID, kind: domain.RelationshipTypeRunsOn, to: domain.ResourceID(testNodeID)},
+		{from: webServiceID, kind: domain.RelationshipTypeRunsOn, to: testNodeID},
 	} {
 		if _, found := beforeEdges[key]; !found {
 			t.Fatalf("missing baseline edge %+v", key)
@@ -115,11 +115,11 @@ func TestRelationshipIdentitySurvivesRenameAndRebuild(t *testing.T) {
 	rebuiltEdges := keysOf(rebuilt.Relationships)
 	oldContainer := discovery.ContainerResourceID(testNodeID, "aaa111")
 	newContainer := discovery.ContainerResourceID(testNodeID, "ddd444")
-	if _, found := rebuiltEdges[relationshipKey{from: domain.ResourceID(testNodeID),
+	if _, found := rebuiltEdges[relationshipKey{from: testNodeID,
 		kind: domain.RelationshipTypeContains, to: oldContainer}]; found {
 		t.Error("the old container identity remained in the graph after a rebuild")
 	}
-	if _, found := rebuiltEdges[relationshipKey{from: domain.ResourceID(testNodeID),
+	if _, found := rebuiltEdges[relationshipKey{from: testNodeID,
 		kind: domain.RelationshipTypeContains, to: newContainer}]; !found {
 		t.Error("the rebuilt container did not get its own identity")
 	}

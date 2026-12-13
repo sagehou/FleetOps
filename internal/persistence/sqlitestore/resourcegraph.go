@@ -1436,11 +1436,11 @@ SELECT r.id, r.node_id, n.node_group_id
 			return nil, fmt.Errorf("scan resource owner: %w", err)
 		}
 		if nodeID.Valid && nodeID.String != "" {
-			value := domain.NodeID(nodeID.String)
+			value := nodeID.String
 			owner.NodeID = &value
 		}
 		if nodeGroup.Valid && nodeGroup.String != "" {
-			value := domain.NodeGroupID(nodeGroup.String)
+			value := nodeGroup.String
 			owner.NodeGroupID = &value
 		}
 		owners = append(owners, owner)
