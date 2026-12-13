@@ -64,6 +64,14 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
 			return a.refuse(ctx, actor, target, "scope_not_granted")
 		}
+	case ActionReadTask, ActionOperateTask:
+		// The task engine owns the per-task decision: it knows the task targets and applies
+		// the Agent lease rule. This layer answers the catalogue question and rejects a caller
+		// that holds no resource scope at all; a concrete task is authorized again by
+		// app.TaskService on every call.
+		if target.TaskID == nil && actor.NodeScope().Empty() {
+			return a.refuse(ctx, actor, target, "scope_not_granted")
+		}
 	default:
 		return a.refuse(ctx, actor, target, "unknown_action")
 	}
@@ -77,6 +85,10 @@ func permissionForAction(action Action) (domain.Permission, bool) {
 		return domain.PermissionNodesRead, true
 	case ActionReadNodeMetrics:
 		return domain.PermissionNodesMetricsRead, true
+	case ActionReadTask:
+		return domain.PermissionTasksRead, true
+	case ActionOperateTask:
+		return domain.PermissionTasksOperate, true
 	default:
 		return "", false
 	}

@@ -14,12 +14,12 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
-// Tools of the read-only surface.
+// Tools of the FleetOps MCP surface.
 //
-// Every tool is read-only by construction: there is no write tool in this package and the
-// catalogue is not extensible at runtime. The annotations below state that fact to a client,
-// but the annotations are advisory — the guarantee is the absence of a mutating handler plus
-// the server-side authorization in front of every call.
+// The catalogue is fixed at build time. Read tools observe state; the two task tools control
+// durable work through the same service REST uses, and they are advertised only when the Task
+// Engine is wired. Annotations are advisory — the guarantee is the handler set plus server-side
+// authorization in front of every call.
 
 // toolDescriptor is a catalogue entry plus its presentation.
 type toolDescriptor struct {
@@ -29,6 +29,10 @@ type toolDescriptor struct {
 	Description string
 	InputSchema map[string]any
 	Annotations toolAnnotations
+	// RequiresApproval marks a tool whose execution needs an independent approval with
+	// fresh MFA. MRTR is refused before it starts for such a tool: a client input response
+	// is never approval authority. No tool declares it yet; #25/#43 own the first one.
+	RequiresApproval bool
 }
 
 // toolAnnotations mirrors the standard MCP 2026-07-28 annotations.
@@ -77,6 +81,32 @@ func catalogue() []toolDescriptor {
 				"Points are downsampled and the result reports whether the window was truncated.",
 			InputSchema: getNodeMetricsSchema(),
 			Annotations: readOnlyAnnotations("Get node metrics"),
+		},
+		{
+			Name:   ToolGetTask,
+			Action: ActionReadTask,
+			Title:  "Get durable task",
+			Description: "Read one FleetOps durable task by its Task ID. The fallback for an MCP " +
+				"client that does not implement the io.modelcontextprotocol/tasks extension; it " +
+				"reads the same Task Engine and returns the same view as tasks/get.",
+			InputSchema: getTaskSchema(),
+			Annotations: readOnlyAnnotations("Get durable task"),
+		},
+		{
+			Name:   ToolCancelTask,
+			Action: ActionOperateTask,
+			Title:  "Cancel durable task",
+			Description: "Request a cooperative cancellation of one FleetOps task. The task stops " +
+				"at a safe checkpoint; this tool never retries an unknown outcome. The fallback " +
+				"for a client without the Tasks extension.",
+			InputSchema: cancelTaskSchema(),
+			Annotations: toolAnnotations{
+				Title:           "Cancel durable task",
+				ReadOnlyHint:    false,
+				DestructiveHint: true,
+				IdempotentHint:  true,
+				OpenWorldHint:   false,
+			},
 		},
 	}
 }
@@ -195,6 +225,50 @@ func getNodeMetricsSchema() map[string]any {
 	}
 }
 
+// getTaskSchema declares the fallback task read.
+func getTaskSchema() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"task_id"},
+		"properties": map[string]any{
+			"task_id": map[string]any{
+				"type":        "string",
+				"minLength":   1,
+				"maxLength":   maxTaskIDLength,
+				"description": "Stable FleetOps Task ID.",
+			},
+		},
+	}
+}
+
+// cancelTaskSchema declares the fallback task cancellation.
+func cancelTaskSchema() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"task_id"},
+		"properties": map[string]any{
+			"task_id": map[string]any{
+				"type":        "string",
+				"minLength":   1,
+				"maxLength":   maxTaskIDLength,
+				"description": "Stable FleetOps Task ID.",
+			},
+			"reason_code": map[string]any{
+				"type":        "string",
+				"maxLength":   64,
+				"description": "Stable machine reason code recorded in the cancellation ledger.",
+			},
+			"reason_note": map[string]any{
+				"type":        "string",
+				"maxLength":   maxTaskReasonLength,
+				"description": "Optional operator note; never treated as approval.",
+			},
+		},
+	}
+}
+
 // enumStrings converts a generated vocabulary into a JSON-Schema enum list.
 func enumStrings[T ~string](values []T) []string {
 	texts := make([]string, 0, len(values))
@@ -230,6 +304,10 @@ func (s *Server) listTools(ctx context.Context, actor app.Actor) (any, *protocol
 	descriptors := catalogue()
 	entries := make([]toolWireItem, 0, len(descriptors))
 	for _, descriptor := range descriptors {
+		if isTaskTool(descriptor.Name) && !s.tasksAvailable() {
+			// Do not advertise a capability this deployment cannot serve.
+			continue
+		}
 		decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: descriptor.Action})
 		if err != nil {
 			failure := internalFailure()
@@ -280,10 +358,17 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 		return nil, failure
 	}
 
-	arguments, err := decodeArguments(params)
+	call, err := decodeToolCall(params)
 	if err != nil {
 		failure := invalidParams(err.Error())
 		return nil, failure
+	}
+	arguments, mrtrResult, failure := s.resolveToolInput(ctx, actor, descriptor, call)
+	if failure != nil {
+		return nil, failure
+	}
+	if mrtrResult != nil {
+		return mrtrResult, nil
 	}
 	if err := rejectUnknownArguments(descriptor.Name, arguments); err != nil {
 		failure := invalidParams(err.Error())
@@ -297,6 +382,10 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 		return s.toolGetNodeStatus(ctx, actor, arguments)
 	case ToolGetNodeMetrics:
 		return s.toolGetNodeMetrics(ctx, actor, arguments)
+	case ToolGetTask:
+		return s.toolGetTask(ctx, actor, arguments)
+	case ToolCancelTask:
+		return s.toolCancelTask(ctx, actor, arguments)
 	default:
 		// Unreachable while the catalogue and this switch are in sync; a conformance test
 		// asserts that they are.
@@ -313,6 +402,8 @@ var declaredArguments = map[string][]string{
 	ToolListNodes:      {"status", "node_group_id", "query", "limit", "cursor"},
 	ToolGetNodeStatus:  {"node_id"},
 	ToolGetNodeMetrics: {"node_id", "from", "to", "categories", "limit"},
+	ToolGetTask:        {"task_id"},
+	ToolCancelTask:     {"task_id", "reason_code", "reason_note"},
 }
 
 // rejectUnknownArguments refuses an argument the tool does not declare.
@@ -351,8 +442,8 @@ func lookupTool(name string) (toolDescriptor, bool) {
 // unknownTool is the protocol error for a tool that does not exist or is not visible.
 func unknownTool(name string) *protocolFailure {
 	failure := invalidParams(fmt.Sprintf("tool %q is not available to this caller", name))
-	if failure.err.Data != nil {
-		failure.err.Data.InvalidParams = []generated.InvalidParam{{
+	if failure.problem() != nil {
+		failure.problem().InvalidParams = []generated.InvalidParam{{
 			Name: "name",
 			Code: invalidParamUnsupportedValue,
 		}}
@@ -360,29 +451,33 @@ func unknownTool(name string) *protocolFailure {
 	return failure
 }
 
-// decodeArguments reads the tool arguments object.
+// toolCallParams is the tools/call request after envelope decoding.
+type toolCallParams struct {
+	Name           string                     `json:"name"`
+	Arguments      map[string]any             `json:"arguments"`
+	InputResponses map[string]json.RawMessage `json:"inputResponses"`
+	RequestState   string                     `json:"requestState"`
+	Meta           json.RawMessage            `json:"_meta"`
+}
+
+// decodeToolCall reads the tool call and its MRTR fields.
 //
 // A missing `arguments` is an empty set. A non-object is rejected: MCP requires tool
 // arguments to be a JSON object, and accepting anything else would make argument validation
-// the tool's problem instead of the wire layer's.
-func decodeArguments(params json.RawMessage) (map[string]any, error) {
-	if len(params) == 0 {
-		return map[string]any{}, nil
+// the tool's problem instead of the wire layer's. Unknown members are tolerated because the
+// protocol adds per-request metadata; the declared arguments are checked separately.
+func decodeToolCall(params json.RawMessage) (toolCallParams, error) {
+	var call toolCallParams
+	if len(params) == 0 || string(params) == "null" {
+		return call, errors.New("params are required")
 	}
-	var call struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
-	}
-	// Unknown params are tolerated here because the protocol adds per-request metadata
-	// under `params._meta`; the tool's own arguments are checked separately against the
-	// declared set, which is where strictness belongs.
 	if err := json.Unmarshal(params, &call); err != nil {
-		return nil, fmt.Errorf("params are not a valid tool call: %w", err)
+		return toolCallParams{}, fmt.Errorf("params are not a valid tool call: %w", err)
 	}
 	if call.Arguments == nil {
-		return map[string]any{}, nil
+		call.Arguments = map[string]any{}
 	}
-	return call.Arguments, nil
+	return call, nil
 }
 
 // toolListNodes implements fleetops_list_nodes.
@@ -526,6 +621,118 @@ func requiredNodeID(arguments map[string]any) (domain.NodeID, error) {
 	}
 	if strings.TrimSpace(value) == "" {
 		return "", errors.New("node_id must not be empty")
+	}
+	return value, nil
+}
+
+// toolGetTask implements the fallback task read.
+func (s *Server) toolGetTask(ctx context.Context, actor app.Actor, arguments map[string]any) (any, *protocolFailure) {
+	taskID, err := requiredTaskID(arguments)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	if s.taskService() == nil {
+		return failureResult(contract.ErrorCodeDependencyUnavailable,
+			"the Task Engine is not wired in this deployment", "contact_owner"), nil
+	}
+	decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: ActionReadTask, TaskID: &taskID})
+	if err != nil {
+		return nil, internalFailure()
+	}
+	if !decision.Allowed {
+		return deniedResult(), nil
+	}
+	task, err := s.taskService().GetTask(ctx, actor, taskID)
+	if err != nil {
+		return s.taskServiceFailure(ctx, actor, err), nil
+	}
+	return boundedResult(taskViewFor(task)), nil
+}
+
+// toolCancelTask implements the fallback task cancellation.
+func (s *Server) toolCancelTask(ctx context.Context, actor app.Actor, arguments map[string]any) (any, *protocolFailure) {
+	taskID, err := requiredTaskID(arguments)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	if s.taskService() == nil {
+		return failureResult(contract.ErrorCodeDependencyUnavailable,
+			"the Task Engine is not wired in this deployment", "contact_owner"), nil
+	}
+	decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: ActionOperateTask, TaskID: &taskID})
+	if err != nil {
+		return nil, internalFailure()
+	}
+	if !decision.Allowed {
+		return deniedResult(), nil
+	}
+	reasonCode, err := optionalTaskString("reason_code", arguments, 64)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	if reasonCode == "" {
+		reasonCode = "mcp_cancel"
+	}
+	reasonNote, err := optionalTaskString("reason_note", arguments, maxTaskReasonLength)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	result, err := s.taskService().CancelTask(ctx, actor, taskID, app.CancellationReason{
+		Code: reasonCode,
+		Note: reasonNote,
+	})
+	if err != nil {
+		if isTaskNotCancellable(err) {
+			task, getErr := s.taskService().GetTask(ctx, actor, taskID)
+			if getErr == nil {
+				return boundedResult(taskViewFor(task)), nil
+			}
+		}
+		return s.taskServiceFailure(ctx, actor, err), nil
+	}
+	return boundedResult(taskViewFor(result.Task)), nil
+}
+
+// taskServiceFailure records a task-scope denial and returns the shared tool error result.
+func (s *Server) taskServiceFailure(ctx context.Context, actor app.Actor, err error) any {
+	var authErr *app.AuthError
+	if errors.As(err, &authErr) && contract.ErrorCode(authErr.Code) == contract.ErrorCodePermissionDenied && s.denials != nil {
+		_ = s.denials.RecordDenial(ctx, actor, nil, "task_scope_not_granted")
+	}
+	return serviceFailure(err)
+}
+
+// requiredTaskID reads the mandatory task identifier argument.
+func requiredTaskID(arguments map[string]any) (domain.TaskID, error) {
+	raw, ok := arguments["task_id"]
+	if !ok || raw == nil {
+		return "", errors.New("task_id is required")
+	}
+	value, err := stringValue("task_id", raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(value) == "" {
+		return "", errors.New("task_id must not be empty")
+	}
+	if len(value) > maxTaskIDLength {
+		return "", fmt.Errorf("task_id must be at most %d characters", maxTaskIDLength)
+	}
+	return value, nil
+}
+
+// optionalTaskString reads one bounded optional string argument.
+func optionalTaskString(name string, arguments map[string]any, maximum int) (string, error) {
+	raw, ok := arguments[name]
+	if !ok || raw == nil {
+		return "", nil
+	}
+	value, err := stringValue(name, raw)
+	if err != nil {
+		return "", err
+	}
+	if len(value) > maximum {
+		return "", fmt.Errorf("%s must be at most %d characters", name, maximum)
 	}
 	return value, nil
 }
