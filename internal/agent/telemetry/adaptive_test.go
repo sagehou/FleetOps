@@ -1,0 +1,411 @@
+package telemetry
+
+import (
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+)
+
+// adaptiveTestRevision is the documented baseline used by the state-machine tests.
+func adaptiveTestRevision() config.Revision {
+	revision := config.DefaultRevision(testTime())
+	revision.CollectionInterval = 60 * time.Second
+	revision.SamplingAnomaly = 15 * time.Second
+	revision.SamplingSevere = 5 * time.Second
+	revision.UploadInterval = 15 * time.Minute
+	revision.UploadAnomaly = 5 * time.Minute
+	revision.UploadSevereInitial = time.Minute
+	revision.Anomaly = domain.DefaultAnomalyPolicy()
+	return revision
+}
+
+func testTime() time.Time {
+	return time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+}
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+}
+
+func gaugeSample(series string, value float64, at time.Time) generated.MetricSample {
+	return generated.MetricSample{
+		SampleID:  "sample-" + series,
+		SeriesKey: series,
+		Kind:      generated.MetricKindGauge,
+		Unit:      generated.MetricUnitPercent,
+		Value:     value,
+		SampledAt: at,
+	}
+}
+
+// TestAdaptiveSamplingTiersUsePolicyCadence proves each tier uses the accepted policy's
+// cadence and the upload backoff steps through the documented sequence.
+func TestAdaptiveSamplingTiersUsePolicyCadence(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	machine := newAdaptiveStateMachine(adaptiveTestRevision(), 3, func() time.Time { return now })
+	if got := machine.samplingInterval(); got != 60*time.Second {
+		t.Fatalf("normal sampling = %s, want 60s", got)
+	}
+
+	if !machine.observe([]Verdict{{Key: "cpu", Level: levelWarning}}, now) {
+		t.Fatal("ordinary anomaly did not change the cadence")
+	}
+	state := machine.state()
+	if state.SamplingTier != contract.SamplingTierAnomaly ||
+		state.SamplingInterval != 15*time.Second ||
+		state.UploadInterval != 5*time.Minute {
+		t.Fatalf("anomaly state = %+v, want 15s sampling and 5m upload", state)
+	}
+
+	if !machine.observe([]Verdict{{Key: "cpu", Level: levelCritical}}, now) {
+		t.Fatal("severe anomaly did not change the cadence")
+	}
+	state = machine.state()
+	if state.SamplingTier != contract.SamplingTierSevereAnomaly ||
+		state.SamplingInterval != 5*time.Second ||
+		state.UploadInterval != time.Minute {
+		t.Fatalf("severe state = %+v, want 5s sampling and 1m upload", state)
+	}
+}
+
+// TestUploadBackoffRaisesAndRecovers proves the severe upload cadence backs off to the
+// anomaly cadence and then to normal, and that recovery restores normal immediately.
+func TestUploadBackoffRaisesAndRecovers(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	machine := newAdaptiveStateMachine(adaptiveTestRevision(), 3, func() time.Time { return now })
+	machine.observe([]Verdict{{Key: "cpu", Level: levelCritical}}, now)
+	if got := machine.uploadInterval(); got != time.Minute {
+		t.Fatalf("severe initial upload = %s, want 1m", got)
+	}
+	if !machine.advanceUpload() {
+		t.Fatal("first backoff step did not change the cadence")
+	}
+	if got := machine.uploadInterval(); got != 5*time.Minute {
+		t.Fatalf("severe upload after one step = %s, want 5m", got)
+	}
+	if !machine.advanceUpload() {
+		t.Fatal("second backoff step did not change the cadence")
+	}
+	if got := machine.uploadInterval(); got != 15*time.Minute {
+		t.Fatalf("severe upload after two steps = %s, want 15m", got)
+	}
+	if machine.advanceUpload() {
+		t.Fatal("backoff advanced beyond the documented maximum")
+	}
+
+	// Recovery is a normal verdict for the only severe series.
+	machine.observe([]Verdict{{Key: "cpu", Level: levelNormal}}, now)
+	state := machine.state()
+	if state.SamplingTier != contract.SamplingTierNormal ||
+		state.SamplingInterval != 60*time.Second ||
+		state.UploadInterval != 15*time.Minute ||
+		state.Reason != reasonRecovered {
+		t.Fatalf("recovered state = %+v, want normal cadence and reason %q", state, reasonRecovered)
+	}
+}
+
+// TestSevereAnomalyRearmsUploadBackoff proves a new severe series re-arms the initial cadence
+// while a repeated critical sample from the same series does not.
+func TestSevereAnomalyRearmsUploadBackoff(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	machine := newAdaptiveStateMachine(adaptiveTestRevision(), 3, func() time.Time { return now })
+	machine.observe([]Verdict{{Key: "cpu", Level: levelCritical}}, now)
+	machine.advanceUpload()
+	machine.advanceUpload()
+	if got := machine.uploadInterval(); got != 15*time.Minute {
+		t.Fatalf("backoff did not reach 15m: %s", got)
+	}
+
+	// The same series repeating critical must not reset the backoff.
+	machine.observe([]Verdict{{Key: "cpu", Level: levelCritical}}, now)
+	if got := machine.uploadInterval(); got != 15*time.Minute {
+		t.Fatalf("repeated critical sample reset the backoff to %s", got)
+	}
+
+	// A new severe series is a new incident signal and does reset it.
+	machine.observe([]Verdict{
+		{Key: "cpu", Level: levelCritical},
+		{Key: "memory", Level: levelCritical},
+	}, now)
+	if got := machine.uploadInterval(); got != time.Minute {
+		t.Fatalf("new severe series did not re-arm the initial cadence: %s", got)
+	}
+	if state := machine.state(); state.Reason != reasonNewSevere {
+		t.Fatalf("reason = %q, want %q", state.Reason, reasonNewSevere)
+	}
+
+	// Recovery removes the series; the next critical sample is new again.
+	machine.observe([]Verdict{
+		{Key: "cpu", Level: levelNormal},
+		{Key: "memory", Level: levelNormal},
+	}, now)
+	machine.observe([]Verdict{{Key: "cpu", Level: levelCritical}}, now)
+	if got := machine.uploadInterval(); got != time.Minute {
+		t.Fatalf("recurring severe anomaly did not re-arm the initial cadence: %s", got)
+	}
+}
+
+// TestMultiMetricJointWarningEscalates proves several independent warning series in one cycle
+// are treated as a severe host condition.
+func TestMultiMetricJointWarningEscalates(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	machine := newAdaptiveStateMachine(adaptiveTestRevision(), 3, func() time.Time { return now })
+	machine.observe([]Verdict{
+		{Key: "cpu", Level: levelWarning},
+		{Key: "memory", Level: levelWarning},
+		{Key: "disk", Level: levelWarning},
+	}, now)
+	state := machine.state()
+	if state.SamplingTier != contract.SamplingTierSevereAnomaly ||
+		state.SamplingInterval != 5*time.Second {
+		t.Fatalf("joint warning state = %+v, want severe sampling", state)
+	}
+}
+
+// TestMADDetectorColdStartAndConfirmation proves cold start never judges, an ordinary
+// anomaly needs consecutive confirmation, and a severe anomaly needs only one sample.
+func TestMADDetectorColdStartAndConfirmation(t *testing.T) {
+	t.Parallel()
+
+	detector := newDetector(domain.DefaultAnomalyPolicy(), detectorConfig{})
+	now := testTime()
+	series := "system.cpu.usage_percent"
+	for index := 0; index < 40; index++ {
+		value := 99.5
+		if index%2 == 0 {
+			value = 100.5
+		}
+		_ = detector.observe([]generated.MetricSample{gaugeSample(series, value, now)}, now)
+	}
+	if got := detector.BaselineSamples(series); got != 40 {
+		t.Fatalf("baseline samples = %d, want 40 after cold start", got)
+	}
+
+	var verdict Verdict
+	for index := 0; index < 3; index++ {
+		verdicts := detector.observe([]generated.MetricSample{gaugeSample(series, 103, now)}, now)
+		if len(verdicts) != 1 {
+			t.Fatalf("verdicts = %d, want 1", len(verdicts))
+		}
+		verdict = verdicts[0]
+	}
+	if verdict.Level != levelWarning || !verdict.Changed {
+		t.Fatalf("verdict = %+v, want a confirmed warning", verdict)
+	}
+	if got := detector.BaselineSamples(series); got != 40 {
+		t.Fatalf("baseline grew to %d while the anomaly was active", got)
+	}
+
+	verdicts := detector.observe([]generated.MetricSample{gaugeSample(series, 110, now)}, now)
+	if len(verdicts) != 1 || verdicts[0].Level != levelCritical || !verdicts[0].Changed {
+		t.Fatalf("critical verdict = %+v, want an immediate severe warning", verdicts)
+	}
+}
+
+// TestMADDetectorRecoveryThresholdAndLearningPause proves recovery needs the independent
+// ratio-confirmed threshold and that learning resumes only after recovery.
+func TestMADDetectorRecoveryThresholdAndLearningPause(t *testing.T) {
+	t.Parallel()
+
+	detector := newDetector(domain.DefaultAnomalyPolicy(), detectorConfig{})
+	now := testTime()
+	series := "system.memory.used_bytes"
+	for index := 0; index < 40; index++ {
+		value := 99.5
+		if index%2 == 0 {
+			value = 100.5
+		}
+		_ = detector.observe([]generated.MetricSample{gaugeSample(series, value, now)}, now)
+	}
+	for index := 0; index < 3; index++ {
+		_ = detector.observe([]generated.MetricSample{gaugeSample(series, 103, now)}, now)
+	}
+	before := detector.BaselineSamples(series)
+	for index := 0; index < 20; index++ {
+		_ = detector.observe([]generated.MetricSample{gaugeSample(series, 103, now)}, now)
+	}
+	if got := detector.BaselineSamples(series); got != before {
+		t.Fatalf("baseline grew from %d to %d while the anomaly persisted", before, got)
+	}
+
+	var recovered Verdict
+	for index := 0; index < 3; index++ {
+		verdicts := detector.observe([]generated.MetricSample{gaugeSample(series, 100, now)}, now)
+		if len(verdicts) == 0 {
+			t.Fatal("no verdict during recovery")
+		}
+		recovered = verdicts[0]
+	}
+	if !recovered.Recovered || recovered.Level != levelNormal {
+		t.Fatalf("recovery verdict = %+v, want normal with Recovered", recovered)
+	}
+	if got := detector.BaselineSamples(series); got != before+1 {
+		t.Fatalf("baseline after recovery = %d, want %d", got, before+1)
+	}
+}
+
+// TestMADDetectorExpiresAndRelearns proves a stale baseline is discarded and rebuilt.
+func TestMADDetectorExpiresAndRelearns(t *testing.T) {
+	t.Parallel()
+
+	detector := newDetector(domain.DefaultAnomalyPolicy(), detectorConfig{
+		maxAge:    time.Hour,
+		coldStart: 30,
+	})
+	now := testTime()
+	series := "system.load.1"
+	for index := 0; index < 30; index++ {
+		_ = detector.observe([]generated.MetricSample{gaugeSample(series, 1, now)}, now)
+	}
+	if got := detector.BaselineSamples(series); got != 30 {
+		t.Fatalf("baseline samples = %d, want 30", got)
+	}
+
+	verdicts := detector.observe([]generated.MetricSample{
+		gaugeSample(series, 100, now.Add(2*time.Hour)),
+	}, now.Add(2*time.Hour))
+	if len(verdicts) != 1 || !verdicts[0].ColdStart {
+		t.Fatalf("expired baseline verdict = %+v, want a cold start", verdicts)
+	}
+	if got := detector.BaselineSamples(series); got != 1 {
+		t.Fatalf("expired baseline kept %d samples, want 1", got)
+	}
+}
+
+// TestAggregateGaugeCounterAndStateWindows proves the three contract aggregation shapes.
+func TestAggregateGaugeCounterAndStateWindows(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	gauge := []generated.MetricSample{
+		gaugeSample("system.cpu.usage_percent", 10, now),
+		gaugeSample("system.cpu.usage_percent", 30, now.Add(60*time.Second)),
+		gaugeSample("system.cpu.usage_percent", 20, now.Add(120*time.Second)),
+	}
+	acc := newMetricAccumulator(gauge[0])
+	acc.add(gauge[1])
+	acc.add(gauge[2])
+	item := acc.item()
+	if item.SampleCount != 3 || item.Min == nil || *item.Min != 10 ||
+		item.Max == nil || *item.Max != 30 || item.Avg == nil || *item.Avg != 20 ||
+		item.Last == nil || *item.Last != 20 {
+		t.Fatalf("gauge item = %+v, want min=10 max=30 avg=20 last=20", item)
+	}
+
+	counterSamples := []generated.MetricSample{
+		counterSample("system.network.received_bytes", 100, now),
+		counterSample("system.network.received_bytes", 150, now.Add(60*time.Second)),
+		counterSample("system.network.received_bytes", 120, now.Add(120*time.Second)),
+	}
+	counter := newMetricAccumulator(counterSamples[0])
+	counter.add(counterSamples[1])
+	counter.add(counterSamples[2])
+	counterItem := counter.item()
+	if counterItem.Delta == nil || *counterItem.Delta != 170 {
+		t.Fatalf("counter delta = %v, want 170 after the 50 increment and reset to 120", counterItem.Delta)
+	}
+	if counterItem.RatePerSecond == nil || *counterItem.RatePerSecond <= 1.4 || *counterItem.RatePerSecond >= 1.5 {
+		t.Fatalf("counter rate = %v, want about 170/120", counterItem.RatePerSecond)
+	}
+
+	stateSamples := []generated.MetricSample{
+		stateSample("systemd.unit.active_state", "active", now),
+		stateSample("systemd.unit.active_state", "active", now.Add(60*time.Second)),
+		stateSample("systemd.unit.active_state", "failed", now.Add(120*time.Second)),
+	}
+	stateMetric := newMetricAccumulator(stateSamples[0])
+	stateMetric.add(stateSamples[1])
+	stateMetric.add(stateSamples[2])
+	stateItem := stateMetric.item()
+	if stateItem.StateValue == nil || *stateItem.StateValue != "failed" {
+		t.Fatalf("state value = %v, want failed", stateItem.StateValue)
+	}
+	if stateItem.Transitions == nil || *stateItem.Transitions != 1 {
+		t.Fatalf("state transitions = %v, want 1", stateItem.Transitions)
+	}
+}
+
+// TestIngestionAggregatesNormalAndUploadsAnomalyRaw proves the routing decision: normal
+// label-free series open one window, anomaly samples stay raw, and labelled series are always
+// raw because the contract's rollup has no labels.
+func TestIngestionAggregatesNormalAndUploadsAnomalyRaw(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	revision := adaptiveTestRevision()
+	manager := &Manager{
+		config: Config{
+			MaxBufferedSamples: 100,
+			MaxBufferedBytes:   1 << 20,
+			MaxAggregateSeries: 10,
+		},
+		logger:     testLogger(),
+		aggregates: make(map[string]*metricAccumulator),
+		adaptive:   newAdaptiveStateMachine(revision, 3, func() time.Time { return now }),
+	}
+
+	manager.ingestSamples([]generated.MetricSample{
+		gaugeSample("system.cpu.usage_percent", 12, now),
+		{
+			SampleID:  "labelled",
+			SeriesKey: "system.disk.used_bytes",
+			Kind:      generated.MetricKindGauge,
+			Unit:      generated.MetricUnitBytes,
+			Value:     10,
+			Labels:    map[string]string{"mount": "/"},
+			SampledAt: now,
+		},
+	})
+	if len(manager.aggregates) != 1 {
+		t.Fatalf("open aggregation windows = %d, want 1", len(manager.aggregates))
+	}
+	if len(manager.pending) != 1 {
+		t.Fatalf("raw pending = %d, want the labelled sample only", len(manager.pending))
+	}
+
+	manager.adaptive.observe([]Verdict{{Key: "cpu", Level: levelCritical}}, now)
+	manager.ingestSamples([]generated.MetricSample{
+		gaugeSample("system.cpu.usage_percent", 90, now.Add(5*time.Second)),
+	})
+	if len(manager.pending) != 2 {
+		t.Fatalf("raw pending after severe = %d, want the new raw anomaly sample", len(manager.pending))
+	}
+	if manager.pending[1].Tier != generated.UploadTierSevereAnomaly {
+		t.Fatalf("anomaly sample tier = %q, want severe_anomaly", manager.pending[1].Tier)
+	}
+	if got := manager.SamplingInterval(); got != 5*time.Second {
+		t.Fatalf("sampling interval = %s, want 5s", got)
+	}
+}
+
+// counterSample builds a cumulative counter sample.
+func counterSample(series string, value float64, at time.Time) generated.MetricSample {
+	sample := gaugeSample(series, value, at)
+	sample.Kind = generated.MetricKindCounter
+	sample.Unit = generated.MetricUnitBytes
+	return sample
+}
+
+// stateSample builds a state sample.
+func stateSample(series, state string, at time.Time) generated.MetricSample {
+	sample := gaugeSample(series, 0, at)
+	sample.Kind = generated.MetricKindState
+	sample.Unit = generated.MetricUnitCount
+	value := state
+	sample.StateValue = &value
+	return sample
+}

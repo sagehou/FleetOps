@@ -515,6 +515,23 @@ func validateMetricBatch(batch domain.MetricBatch, maxSamples int, now domain.Ti
 	if _, err := contract.ParseUploadTier(string(batch.Tier)); err != nil {
 		return err
 	}
+	for index, aggregate := range batch.Aggregates {
+		if len(aggregate.SeriesKey) > maxSeriesKeyLength {
+			return fmt.Errorf("aggregate %d: series key exceeds %d characters", index, maxSeriesKeyLength)
+		}
+		if _, err := contract.ParseMetricKind(string(aggregate.Kind)); err != nil {
+			return fmt.Errorf("aggregate %d: %w", index, err)
+		}
+		if _, err := contract.ParseMetricUnit(string(aggregate.Unit)); err != nil {
+			return fmt.Errorf("aggregate %d: %w", index, err)
+		}
+		if len(aggregate.StateValue) > 64 {
+			return fmt.Errorf("aggregate %d: state value exceeds 64 characters", index)
+		}
+		if aggregate.WindowEnd.After(now.Add(maxFutureSkew)) {
+			return fmt.Errorf("aggregate %d: window ends in the future", index)
+		}
+	}
 	for index, sample := range batch.Samples {
 		if len(sample.SeriesKey) > maxSeriesKeyLength {
 			return fmt.Errorf("sample %d: series key exceeds %d characters", index, maxSeriesKeyLength)

@@ -507,3 +507,56 @@ func TestHeartbeatHintIsAuthoritativeAndClamped(t *testing.T) {
 		t.Errorf("heartbeat interval after a new revision = %s, want 6m", active.HeartbeatInterval)
 	}
 }
+
+// TestFromSnapshotCarriesAdaptivePolicy proves the accepted revision carries every tier and
+// the detector policy, so a config sync changes behaviour without a restart.
+func TestFromSnapshotCarriesAdaptivePolicy(t *testing.T) {
+	t.Parallel()
+
+	enabled := true
+	window := int64(240)
+	warning := 2.5
+	critical := 8.0
+	confirmation := int64(4)
+	recovery := 0.5
+	immediate := false
+	snapshot := generated.AgentConfigSnapshot{
+		Revision:                 8,
+		HeartbeatIntervalSeconds: 300,
+		CollectionPolicy: generated.EffectiveCollectionPolicy{
+			Sampling: generated.SamplingPolicy{NormalSeconds: 60, AnomalySeconds: 20, SevereAnomalySeconds: 10},
+			Upload: generated.UploadPolicy{
+				NormalSeconds: 900, AnomalySeconds: 240, SevereAnomalyInitialSeconds: 90,
+				CriticalEventsImmediate: &immediate,
+			},
+			AnomalyDetection: &generated.AnomalyPolicy{
+				Enabled:                        &enabled,
+				WindowSamples:                  &window,
+				MadMultiplierWarning:           &warning,
+				MadMultiplierCritical:          &critical,
+				ConsecutiveConfirmationSamples: &confirmation,
+				RecoveryThresholdRatio:         &recovery,
+			},
+		},
+	}
+	revision, err := config.FromSnapshot(snapshot, testNow)
+	if err != nil {
+		t.Fatalf("FromSnapshot: %v", err)
+	}
+	if revision.SamplingAnomaly != 20*time.Second || revision.SamplingSevere != 10*time.Second {
+		t.Errorf("sampling tiers = %s/%s, want 20s/10s",
+			revision.SamplingAnomaly, revision.SamplingSevere)
+	}
+	if revision.UploadAnomaly != 4*time.Minute || revision.UploadSevereInitial != 90*time.Second {
+		t.Errorf("upload tiers = %s/%s, want 4m/90s",
+			revision.UploadAnomaly, revision.UploadSevereInitial)
+	}
+	if revision.CriticalEventsImmediate {
+		t.Error("the server's false critical-events-immediate switch was not applied")
+	}
+	if revision.Anomaly.WindowSamples != 240 || revision.Anomaly.MADMultiplierWarning != 2.5 ||
+		revision.Anomaly.MADMultiplierCritical != 8 || revision.Anomaly.ConsecutiveConfirmationSamples != 4 ||
+		revision.Anomaly.RecoveryThresholdRatio != 0.5 {
+		t.Errorf("anomaly policy = %+v", revision.Anomaly)
+	}
+}

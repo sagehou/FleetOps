@@ -21,6 +21,7 @@
 //	migrations/identity/  0009_identity_key_lifecycle.sql         (Issue #30)
 //	migrations/audit/     0010_audit_integrity.sql                (Issue #33)
 //	migrations/rbac/      0011_rbac.sql                           (Issue #31)
+//	migrations/telemetry/ 0012_metric_aggregates.sql              (Issue #32)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and

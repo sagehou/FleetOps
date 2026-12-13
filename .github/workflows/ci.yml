@@ -706,6 +706,15 @@ jobs:
           set -o pipefail
           make telemetry-test-repeat
 
+      - name: Adaptive sampling, MAD baseline and aggregate fixtures
+        # The full telemetry suite above already runs these packages. This focused pass makes
+        # the Issue #32 evidence explicit in the job log and artifact, so a renamed or skipped
+        # adaptive test is caught by the assertion step below.
+        shell: bash
+        run: |
+          set -o pipefail
+          make adaptive-test
+
       - name: Telemetry coverage summary
         if: always()
         run: |
@@ -745,6 +754,21 @@ jobs:
             TestProcCollectorSamplesMetrics
             TestHeartbeatHintIsAuthoritativeAndClamped
             TestTelemetryHeartbeatUsesTheStoredIdentityAndHint
+            TestAdaptiveSamplingTiersUsePolicyCadence
+            TestAdaptiveCadenceOverrideTakesEffect
+            TestUploadBackoffRaisesAndRecovers
+            TestSevereAnomalyRearmsUploadBackoff
+            TestMultiMetricJointWarningEscalates
+            TestMADDetectorColdStartAndConfirmation
+            TestMADDetectorRecoveryThresholdAndLearningPause
+            TestMADDetectorExpiresAndRelearns
+            TestAggregateGaugeCounterAndStateWindows
+            TestIngestionAggregatesNormalAndUploadsAnomalyRaw
+            TestMetricAggregatesPersistAndDeduplicate
+            TestMetricBatchValidatesAggregates
+            TestHighFrequencyMetricWritesStayWithinLatencyTarget
+            TestOutboxPreservesAnomalyRawOverNormalMetrics
+            TestOutboxCriticalEventSurvivesMetricFlood
           )
           log=dist/telemetry/test.log
           missing=0

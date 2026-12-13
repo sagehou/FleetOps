@@ -330,6 +330,32 @@ ON CONFLICT (agent_id, sample_id) DO NOTHING`,
 			inserted += int(affected)
 		}
 
+		aggregates := 0
+		for _, aggregate := range batch.Aggregates {
+			stateValue := aggregate.StateValue
+			insert, err := tx.ExecContext(ctx, `
+INSERT INTO metric_aggregates (
+    batch_id, node_id, agent_id, series_key, kind, unit,
+    window_start, window_end, sample_count, min, max, avg, last,
+    delta, rate_per_second, state_value, transitions, received_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (batch_id, series_key, window_start, window_end) DO NOTHING`,
+				batch.BatchID, batch.NodeID, batch.AgentID, aggregate.SeriesKey,
+				string(aggregate.Kind), string(aggregate.Unit),
+				formatTime(aggregate.WindowStart), formatTime(aggregate.WindowEnd),
+				aggregate.SampleCount, aggregate.Min, aggregate.Max, aggregate.Avg,
+				aggregate.Last, aggregate.Delta, aggregate.RatePerSecond,
+				stateValue, aggregate.Transitions, formatTime(receivedAt))
+			if err != nil {
+				return fmt.Errorf("record metric aggregate %s: %w", aggregate.SeriesKey, err)
+			}
+			affected, err := insert.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count metric aggregate %s: %w", aggregate.SeriesKey, err)
+			}
+			aggregates += int(affected)
+		}
+
 		// The stored count is what a replay is acknowledged with, so it must describe rows
 		// that exist, not rows that were offered.
 		if _, err := tx.ExecContext(ctx,
@@ -338,8 +364,9 @@ ON CONFLICT (agent_id, sample_id) DO NOTHING`,
 			return fmt.Errorf("finalise metric batch count: %w", err)
 		}
 		result = persistence.MetricBatchResult{
-			AcceptedSamples: inserted,
-			RejectedSamples: len(batch.Samples) - inserted,
+			AcceptedSamples:    inserted,
+			RejectedSamples:    len(batch.Samples) - inserted,
+			AcceptedAggregates: aggregates,
 		}
 		return nil
 	})

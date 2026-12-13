@@ -745,3 +745,41 @@ func TestDatabaseFilePermissions(t *testing.T) {
 		t.Errorf("database path = %q, want %q", db.Path(), want)
 	}
 }
+
+// TestRevisionStoreRoundTripsAdaptivePolicy proves the accepted adaptive policy survives a
+// restart, so an offline Agent keeps the cadences and thresholds it last accepted.
+func TestRevisionStoreRoundTripsAdaptivePolicy(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := openTestDB(t)
+	revision := config.DefaultRevision(testNow)
+	revision.Revision = 3
+	revision.SamplingAnomaly = 20 * time.Second
+	revision.SamplingSevere = 7 * time.Second
+	revision.UploadAnomaly = 4 * time.Minute
+	revision.UploadSevereInitial = 2 * time.Minute
+	revision.CriticalEventsImmediate = false
+	revision.Anomaly.WindowSamples = 240
+	revision.Anomaly.MADMultiplierWarning = 2.5
+	if err := state.NewRevisionStore(db).SaveRevision(ctx, revision.ToStored()); err != nil {
+		t.Fatalf("SaveRevision: %v", err)
+	}
+	stored, err := state.NewRevisionStore(db).LoadRevision(ctx)
+	if err != nil {
+		t.Fatalf("LoadRevision: %v", err)
+	}
+	restored := stored.ToRevision()
+	if restored.SamplingAnomaly != 20*time.Second || restored.SamplingSevere != 7*time.Second ||
+		restored.UploadAnomaly != 4*time.Minute || restored.UploadSevereInitial != 2*time.Minute {
+		t.Errorf("adaptive cadences = %s/%s/%s/%s",
+			restored.SamplingAnomaly, restored.SamplingSevere,
+			restored.UploadAnomaly, restored.UploadSevereInitial)
+	}
+	if restored.CriticalEventsImmediate {
+		t.Error("critical_events_immediate was not restored as false")
+	}
+	if restored.Anomaly.WindowSamples != 240 || restored.Anomaly.MADMultiplierWarning != 2.5 {
+		t.Errorf("anomaly policy = %+v", restored.Anomaly)
+	}
+}

@@ -277,6 +277,48 @@ func TestMetricBatchReplayIsAcknowledgedWithoutDoubleCounting(t *testing.T) {
 	}
 }
 
+// TestMetricBatchValidatesAggregates proves the kind-specific rollup shapes are enforced
+// before persistence, so a malformed aggregate cannot become unreadable evidence.
+func TestMetricBatchValidatesAggregates(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	minimum, maximum, average, last := 1.0, 3.0, 2.0, 3.0
+	batch := f.metricBatch("batch-aggregate", metricSample("sample-aggregate", instant()))
+	batch.Aggregates = []domain.MetricAggregate{{
+		SeriesKey:   "system.cpu.usage_percent",
+		Kind:        contract.MetricKindGauge,
+		Unit:        contract.MetricUnitPercent,
+		WindowStart: instant().Add(-time.Minute),
+		WindowEnd:   instant(),
+		SampleCount: 3,
+		Min:         &minimum,
+		Max:         &maximum,
+		Avg:         &average,
+		Last:        &last,
+	}}
+	if _, err := f.service.SubmitMetricBatch(ctx, f.agentActor(), batch); err != nil {
+		t.Fatalf("submit aggregate batch: %v", err)
+	}
+	var stored int
+	if err := f.store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM metric_aggregates`).Scan(&stored); err != nil {
+		t.Fatalf("count aggregates: %v", err)
+	}
+	if stored != 1 {
+		t.Fatalf("stored aggregates = %d, want 1", stored)
+	}
+
+	invalid := batch
+	invalid.BatchID = "batch-aggregate-invalid"
+	invalid.Aggregates = append([]domain.MetricAggregate(nil), batch.Aggregates...)
+	invalid.Aggregates[0].Min = nil
+	if _, err := f.service.SubmitMetricBatch(ctx, f.agentActor(), invalid); !errors.Is(err, controltelemetry.ErrInvalidReport) {
+		t.Fatalf("invalid aggregate returned %v, want ErrInvalidReport", err)
+	}
+}
+
 // TestConnectivitySweepTransitionsOnceAndEmitsRecovery proves the 15m/30m defaults, the
 // no-op repeat, and the recovery event.
 func TestConnectivitySweepTransitionsOnceAndEmitsRecovery(t *testing.T) {

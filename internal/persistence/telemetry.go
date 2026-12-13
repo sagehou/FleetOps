@@ -108,9 +108,10 @@ type HeartbeatState struct {
 
 // MetricBatchResult is the durable acknowledgement of one metric batch.
 type MetricBatchResult struct {
-	Duplicate       bool
-	AcceptedSamples int
-	RejectedSamples int
+	Duplicate          bool
+	AcceptedSamples    int
+	RejectedSamples    int
+	AcceptedAggregates int
 }
 
 // EventReportResult is the durable acknowledgement of one event report.

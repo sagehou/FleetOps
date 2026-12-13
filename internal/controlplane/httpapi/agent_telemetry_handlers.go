@@ -185,6 +185,7 @@ func domainMetricBatch(batch generated.MetricBatch) domain.MetricBatch {
 		Tier:           domain.UploadTier(batch.Tier),
 		ConfigRevision: 0,
 		Samples:        make([]domain.MetricSample, 0, len(batch.Samples)),
+		Aggregates:     make([]domain.MetricAggregate, 0, len(batch.Aggregates)),
 	}
 	if batch.ConfigRevision != nil {
 		out.ConfigRevision = *batch.ConfigRevision
@@ -209,6 +210,29 @@ func domainMetricBatch(batch generated.MetricBatch) domain.MetricBatch {
 			mapped.Labels[key] = value
 		}
 		out.Samples = append(out.Samples, mapped)
+	}
+	for _, aggregate := range batch.Aggregates {
+		mapped := domain.MetricAggregate{
+			SeriesKey:     aggregate.SeriesKey,
+			Kind:          domain.MetricKind(aggregate.Kind),
+			Unit:          domain.MetricUnit(aggregate.Unit),
+			WindowStart:   aggregate.WindowStart,
+			WindowEnd:     aggregate.WindowEnd,
+			SampleCount:   int(aggregate.SampleCount),
+			Min:           aggregate.Min,
+			Max:           aggregate.Max,
+			Avg:           aggregate.Avg,
+			Last:          aggregate.Last,
+			Delta:         aggregate.Delta,
+			RatePerSecond: aggregate.RatePerSecond,
+		}
+		if aggregate.StateValue != nil {
+			mapped.StateValue = *aggregate.StateValue
+		}
+		if aggregate.Transitions != nil {
+			mapped.Transitions = *aggregate.Transitions
+		}
+		out.Aggregates = append(out.Aggregates, mapped)
 	}
 	return out
 }

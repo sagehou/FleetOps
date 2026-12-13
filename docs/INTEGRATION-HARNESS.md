@@ -168,7 +168,7 @@ successful retry.
 | MCP 2026-07-28 transport over the product binary | #34 | landed; `mcp/product-transport` drives the real binary and is the MCP transport evidence, not this enrollment slice |
 | Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |
 | WebAuthn/passkeys | #8 follow-up | TOTP and recovery codes are the shipped second factors |
-| Task Engine, approvals, evidence export, adaptive sampling | #20/#25/#32/#42–#49 | later product slices |
+| Task Engine, approvals and evidence export | #20/#25/#42–#49 | later product slices |
 
 The acceptance report has two explicit sections — **Accepted (verified)** and **Not covered
 (blocked / later Issues)** — so a green run cannot be read as "the whole product is
