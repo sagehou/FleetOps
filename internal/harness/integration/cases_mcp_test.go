@@ -306,17 +306,21 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Step("the 2025-11-25 handshake, session requirement, 2026-method refusal and termination are isolated")
 
 	// --- Agent identity and server-side re-authorization ---------------------
-	c.Step("the signed Agent saw only the tools its baseline permissions allow")
+	c.Step("the signed Agent saw only the tools its resolved permissions allow")
 
 	agentList := signed.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 31, "tools/call", map[string]any{
 		"name": "fleetops_list_nodes", "arguments": map[string]any{},
 	}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_list_nodes"))
 	c.Require(agentList.status == http.StatusOK, "the Agent list call returned %d, want 200", agentList.status)
 	agentListResult := mcpResultMap(c, decodeMCPEnvelope(c, agentList, "Agent list call"), "Agent list call")
-	c.Require(agentListResult["isError"] == true, "the Agent list call was not denied: %v", agentListResult)
-	agentListProblem, _ := agentListResult["fleetops_problem"].(map[string]any)
-	c.Require(agentListProblem["code"] == "permission_denied",
-		"the Agent list call reported %v, want permission_denied", agentListProblem["code"])
+	c.Require(agentListResult["isError"] != true, "the Agent list call was denied: %v", agentListResult)
+	agentListContent, _ := agentListResult["structuredContent"].(map[string]any)
+	agentListItems, _ := agentListContent["items"].([]any)
+	c.Require(len(agentListItems) == 1, "the Agent list returned %d nodes, want its own node only", len(agentListItems))
+	if len(agentListItems) == 1 {
+		item, _ := agentListItems[0].(map[string]any)
+		c.Require(item["id"] == string(node.ID), "the Agent list returned node %v, want %v", item["id"], node.ID)
+	}
 
 	agentOther := signed.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 32, "tools/call", map[string]any{
 		"name": "fleetops_get_node_status", "arguments": map[string]any{"node_id": string(otherNode.ID)},
@@ -345,7 +349,7 @@ func TestMCPProductTransport(t *testing.T) {
 	agentResourceEnvelope := decodeMCPEnvelope(c, agentResource, "Agent out-of-scope resource")
 	c.Require(agentResourceEnvelope.Error != nil && agentResourceEnvelope.Error.Code == -32602,
 		"the Agent out-of-scope resource returned %+v, want -32602", agentResourceEnvelope.Error)
-	c.Step("a signed Agent sees the catalogue but every node read is re-authorized and denied")
+	c.Step("a signed Agent lists only its own node; every other node read is re-authorized and denied")
 
 	listenBody := func(id int) string {
 		return mcpRequestBody(t, id, "subscriptions/listen", map[string]any{
