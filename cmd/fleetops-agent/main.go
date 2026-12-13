@@ -6,8 +6,10 @@
 // this file stays small enough to read in one sitting.
 //
 // The Agent is unprivileged by design. It opens one local database, initiates only
-// outbound connections, and has no inbound listener: there is no flag, environment
-// variable or configuration field that runs a command.
+// outbound connections, and has no inbound listener. The only process execution in the
+// binary is the systemd adapter's fixed-argv query, wired here at the entrypoint behind a
+// typed runner: there is no flag, environment variable or configuration field that runs a
+// caller-supplied command.
 package main
 
 import (
@@ -27,6 +29,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent"
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/collector"
+	"github.com/sagehou/FleetOps/internal/agent/docker"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/host/execrun"
 	"github.com/sagehou/FleetOps/internal/host/systemd"
@@ -126,7 +129,7 @@ func run(args []string, stdout io.Writer) error {
 	defer stop()
 
 	scope := adapters.UnitScope{Patterns: splitPatterns(*systemdUnits), Limit: *systemdLimit}
-	host, err := systemHost(scope)
+	host, err := systemHost(scope, hostOptions{})
 	if err != nil {
 		return err
 	}
@@ -180,12 +183,35 @@ func splitPatterns(raw string) []string {
 // no socket and writes nothing; collection itself starts only once an authenticated telemetry
 // transport is injected (#9/#30), but the capabilities are present from process start so a
 // missing adapter is visible in health and the first collection cycle has a real source.
-func systemHost(scope adapters.UnitScope) (adapters.Host, error) {
+//
+// Docker discovery (#17) is attached on every host, including one without Docker. That is
+// deliberate: "Docker is not installed" is a fact the Agent must *report*, not a reason to
+// omit the adapter. Omitting it would leave the Control Plane unable to tell a host without
+// Docker from a host whose containers were never read. Constructing the adapter reads
+// nothing; the socket is probed on the first collection and the client can only issue GET
+// requests, so a host without an Engine simply reports `not_installed`.
+//
+// The systemd adapter (#18) is attached only when a unit scope was registered: an unbounded
+// "every unit on this host" read is not expressible, so no scope means no collector.
+func systemHost(scope adapters.UnitScope, options hostOptions) (adapters.Host, error) {
 	source, err := collector.NewProcCollector(collector.Config{})
 	if err != nil {
 		return adapters.Host{}, fmt.Errorf("build procfs collector: %w", err)
 	}
 	host := adapters.Host{OS: source, Metrics: source}
+
+	// Docker discovery is attached even when no Engine exists: the state is reported, not the
+	// adapter omitted.
+	socketPath := options.DockerSocketPath
+	if socketPath == "" {
+		socketPath = docker.DefaultSocketPath
+	}
+	dockerRuntime, err := docker.NewRuntime(docker.Config{SocketPath: socketPath})
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build docker adapter: %w", err)
+	}
+	host.Docker = dockerRuntime
+
 	if len(scope.Patterns) == 0 {
 		// No registered scope means no systemd collector at all: an unbounded "every unit on this
 		// host" read is not expressible, and an adapter with no scope would fail at construction.
@@ -207,6 +233,15 @@ func systemHost(scope adapters.UnitScope) (adapters.Host, error) {
 	}
 	host.Systemd = units
 	return host, nil
+}
+
+// hostOptions carries the deployment choices the host adapters need.
+//
+// They are explicit arguments rather than package variables so a test can point the adapter
+// at a fixture socket without changing process-wide state.
+type hostOptions struct {
+	// DockerSocketPath overrides the Engine socket path. Empty uses the standard one.
+	DockerSocketPath string
 }
 
 // runCheck opens local state, prints a health report and exits.

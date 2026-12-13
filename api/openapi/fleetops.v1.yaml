@@ -2381,6 +2381,180 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/nodes/{nodeId}/collectors:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    get:
+      operationId: listNodeCollectors
+      tags: [nodes]
+      summary: Read the reported availability of one node's collectors
+      description: |
+        Returns what each collector last reported, including `not_installed`,
+        `permission_denied`, `restricted`, `unsupported_version` and `query_failed`. The
+        distinct states exist because they call for different action: a host without Docker
+        needs nothing, an unreadable socket needs a service-account fix, and a restricted
+        deployment needs a deliberate decision. Only `available` means an empty inventory is
+        an empty host.
+
+        Reported data. A collector state grants nothing and changes no lifecycle.
+      responses:
+        '200':
+          description: Collector availability, ordered by collector name.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/discovery.yaml#/schemas/CollectorStatusList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/discovery:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+    get:
+      operationId: listDiscoveryDecisions
+      tags: [nodes]
+      summary: List the decided Compose projects for one node
+      description: |
+        Returns only projects a human has decided about. A project with no decision is
+        `discovered` and is visible through the node's inventory resources rather than this
+        list, so an unreviewed project is never hidden and this list stays bounded by what
+        was actually decided.
+      responses:
+        '200':
+          description: Decided projects, ordered by project name.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/discovery.yaml#/schemas/DiscoveryDecisionList'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/discovery/{project}:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+      - name: project
+        in: path
+        required: true
+        description: Compose project name as reported by the Agent label.
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9_.-]+$'
+    get:
+      operationId: getDiscoveryDecision
+      tags: [nodes]
+      summary: Read one Compose project's discovery decision
+      responses:
+        '200':
+          description: The decision, or the discovered default when nothing was decided.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/discovery.yaml#/schemas/DiscoveryDecision'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/discovery/{project}/transitions:
+    parameters:
+      - name: nodeId
+        in: path
+        required: true
+        schema:
+          $ref: './components/common.yaml#/schemas/NodeId'
+      - name: project
+        in: path
+        required: true
+        description: Compose project name as reported by the Agent label.
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9_.-]+$'
+    post:
+      operationId: transitionDiscovery
+      tags: [nodes]
+      summary: Apply one discovery lifecycle trigger
+      description: |
+        The only way to change a discovery state. The body names a trigger, never a target
+        state: the server resolves the single legal outcome from the current state. An
+        undeclared trigger, or one that is illegal from the current state, fails with
+        `409 conflict` and leaves the decision untouched.
+
+        Only a human principal may call this. An Agent can report observations but cannot
+        decide what they mean, which is what makes `managed` require a human confirmation.
+      parameters:
+        - $ref: './components/common.yaml#/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/discovery.yaml#/schemas/DiscoveryTransitionRequest'
+      responses:
+        '200':
+          description: The decision after the transition.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/discovery.yaml#/schemas/DiscoveryDecision'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/events:
     get:
       operationId: listEvents
@@ -3269,6 +3443,16 @@ components:
           default: false
         server_time:
           $ref: './components/common.yaml#/schemas/Timestamp'
+        discovery_projects:
+          type: array
+          maxItems: 5000
+          description: |
+            The discovery state FleetOps decided for this node's Compose projects. The Agent
+            reports these on its next snapshot, so a project a human confirmed as `managed` is
+            reported as managed rather than as discovered. Omitting the field means the caller
+            should keep the state it already has.
+          items:
+            $ref: './components/discovery.yaml#/schemas/ProjectDecision'
 
     CollectionPolicyList:
       type: object

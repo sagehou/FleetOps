@@ -47,6 +47,8 @@ const (
 	MaxEventsPerReport = 500
 	// MaxInventoryResources is the contract's maximum resources per snapshot.
 	MaxInventoryResources = 5000
+	// maxAckProjects is the contract's maximum decided projects per acknowledgement.
+	maxAckProjects = 5000
 	// maxLabelsPerSample bounds low-cardinality dimensions.
 	maxLabelsPerSample = 32
 	// maxLabelLength bounds one label key or value.
@@ -88,6 +90,17 @@ type Config struct {
 	// effective configuration revision and sets config_changed when it differs from the
 	// revision the Agent durably applied.
 	ConfigRevisions ConfigRevisionSource
+	// Decisions is optional. When set, an inventory acknowledgement carries the decided
+	// discovery state per Compose project, which is how a human confirmation reaches the node.
+	Decisions DecisionSource
+}
+
+// DecisionSource reads the decided discovery state for one node.
+//
+// It is a narrow port rather than the whole discovery service so telemetry ingestion depends
+// only on the read it needs.
+type DecisionSource interface {
+	ListDecisions(ctx context.Context, nodeID domain.NodeID) ([]persistence.ProjectDecision, error)
 }
 
 // Service implements the telemetry and heartbeat application surfaces.
@@ -100,6 +113,7 @@ type Service struct {
 	maxEvents       int
 	maxRes          int
 	configRevisions ConfigRevisionSource
+	decisions       DecisionSource
 }
 
 var (
@@ -141,6 +155,7 @@ func New(config Config) (*Service, error) {
 		maxEvents:       config.MaxEvents,
 		maxRes:          config.MaxResources,
 		configRevisions: config.ConfigRevisions,
+		decisions:       config.Decisions,
 	}
 	if service.maxSamples <= 0 || service.maxSamples > MaxSamplesPerBatch {
 		service.maxSamples = MaxSamplesPerBatch
@@ -307,12 +322,47 @@ func (s *Service) SubmitInventory(ctx context.Context, actor app.Actor, report d
 	if err != nil {
 		return domain.InventoryAck{}, fmt.Errorf("apply inventory report: %w", err)
 	}
+	// The decided discovery state travels back with the acknowledgement. This is the only
+	// channel that tells the node what a human decided, so a project confirmed as managed is
+	// reported as managed on the next snapshot instead of staying discovered forever.
+	decisions, err := s.decidedProjectStates(ctx, report.NodeID)
+	if err != nil {
+		return domain.InventoryAck{}, err
+	}
 	return domain.InventoryAck{
-		BatchID:    report.BatchID,
-		Accepted:   true,
-		Duplicate:  result.Duplicate,
-		ServerTime: now,
+		BatchID:           report.BatchID,
+		Accepted:          true,
+		Duplicate:         result.Duplicate,
+		ServerTime:        now,
+		DiscoveryProjects: decisions,
 	}, nil
+}
+
+// decidedProjectStates returns the decided discovery state for every project on a node.
+//
+// An empty result is not an error: it means no decision exists, and the Agent keeps reporting
+// what it has. The list is bounded by the acknowledgement's maxItems, which the contract
+// declares, so a node with more decided projects than the contract allows is truncated rather
+// than producing an undeliverable response.
+func (s *Service) decidedProjectStates(ctx context.Context, nodeID domain.NodeID) ([]domain.ProjectDiscoveryState, error) {
+	if s.decisions == nil {
+		return nil, nil
+	}
+	decisions, err := s.decisions.ListDecisions(ctx, nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("read discovery decisions: %w", err)
+	}
+	states := make([]domain.ProjectDiscoveryState, 0, len(decisions))
+	for _, decision := range decisions {
+		if len(states) >= maxAckProjects {
+			break
+		}
+		states = append(states, domain.ProjectDiscoveryState{
+			Project: decision.Project,
+			State:   domain.DiscoveryState(decision.State),
+		})
+	}
+	return states, nil
 }
 
 // ListEvents returns one page of events for an authorized human caller.
@@ -602,6 +652,11 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 		if _, err := contract.ParseResourceKind(string(resource.Kind)); err != nil {
 			return fmt.Errorf("resource %d: %w", index, err)
 		}
+		if resource.DiscoveryState != "" {
+			if _, err := contract.ParseDiscoveryState(string(resource.DiscoveryState)); err != nil {
+				return fmt.Errorf("resource %d: %w", index, err)
+			}
+		}
 		if _, err := contract.ParseResourceVisibility(string(resource.Visibility)); err != nil {
 			return fmt.Errorf("resource %d: %w", index, err)
 		}
@@ -610,6 +665,33 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 		}
 		if resource.NodeID != nil && *resource.NodeID != report.NodeID {
 			return fmt.Errorf("resource %d: belongs to a different node", index)
+		}
+	}
+	// A collector report is the only way the Control Plane learns that an empty container list
+	// means "Docker is not installed" rather than "this host has no containers". An undeclared
+	// state would be stored as text and could never be rendered, so it is refused here.
+	seenCollectors := make(map[string]struct{}, len(report.Collectors))
+	for index, collector := range report.Collectors {
+		if strings.TrimSpace(collector.Collector) == "" || len(collector.Collector) > 64 {
+			return fmt.Errorf("collector %d: a name of 1-64 characters is required", index)
+		}
+		if _, duplicate := seenCollectors[collector.Collector]; duplicate {
+			return fmt.Errorf("collector %d: %q is reported twice", index, collector.Collector)
+		}
+		seenCollectors[collector.Collector] = struct{}{}
+		if _, err := contract.ParseCollectorAvailability(collector.State); err != nil {
+			return fmt.Errorf("collector %d: %w", index, err)
+		}
+		if len(collector.ServerVersion) > 64 || len(collector.APIVersion) > 32 ||
+			len(collector.OSType) > 32 || len(collector.Architecture) > 32 {
+			return fmt.Errorf("collector %d: an identity field exceeds its contract length", index)
+		}
+		// An identity field on a collector that read nothing would report a version nobody
+		// observed. The Agent already omits them; this keeps a malformed report from storing
+		// one.
+		if collector.State != string(contract.CollectorAvailabilityAvailable) &&
+			(collector.ServerVersion != "" || collector.APIVersion != "") {
+			return fmt.Errorf("collector %d: a version is reported for an unavailable collector", index)
 		}
 	}
 	return nil

@@ -177,6 +177,55 @@ var CollectionPolicyScopeValues = []CollectionPolicyScope{
 	"node",
 }
 
+// CollectorAvailability is the generated form of the CollectorAvailability schema.
+type CollectorAvailability string
+
+// CollectorAvailability values generated from the CollectorAvailability schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	CollectorAvailabilityAvailable          CollectorAvailability = "available"
+	CollectorAvailabilityNotInstalled       CollectorAvailability = "not_installed"
+	CollectorAvailabilityPermissionDenied   CollectorAvailability = "permission_denied"
+	CollectorAvailabilityRestricted         CollectorAvailability = "restricted"
+	CollectorAvailabilityUnsupportedVersion CollectorAvailability = "unsupported_version"
+	CollectorAvailabilityQueryFailed        CollectorAvailability = "query_failed"
+)
+
+// CollectorAvailabilityValues lists every legal CollectorAvailability value once.
+var CollectorAvailabilityValues = []CollectorAvailability{
+	"available",
+	"not_installed",
+	"permission_denied",
+	"restricted",
+	"unsupported_version",
+	"query_failed",
+}
+
+// CollectorAvailabilityExtensible reports whether unknown values must be tolerated by clients.
+const CollectorAvailabilityExtensible = true
+
+// DiscoveryState is the generated form of the DiscoveryState schema.
+type DiscoveryState string
+
+// DiscoveryState values generated from the DiscoveryState schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	DiscoveryStateDiscovered DiscoveryState = "discovered"
+	DiscoveryStateManaged    DiscoveryState = "managed"
+	DiscoveryStateIgnored    DiscoveryState = "ignored"
+	DiscoveryStateSystem     DiscoveryState = "system"
+)
+
+// DiscoveryStateValues lists every legal DiscoveryState value once.
+var DiscoveryStateValues = []DiscoveryState{
+	"discovered",
+	"managed",
+	"ignored",
+	"system",
+}
+
 // EnrollmentStatus is the generated form of the EnrollmentStatus schema.
 type EnrollmentStatus string
 
@@ -2621,6 +2670,28 @@ func ParseCollectionPolicyScope(raw string) (CollectionPolicyScope, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown CollectionPolicyScope value %q", raw)
+}
+
+// ParseCollectorAvailability validates untrusted input against the declared CollectorAvailability values.
+func ParseCollectorAvailability(raw string) (CollectorAvailability, error) {
+	value := CollectorAvailability(strings.TrimSpace(raw))
+	for _, candidate := range CollectorAvailabilityValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown CollectorAvailability value %q", raw)
+}
+
+// ParseDiscoveryState validates untrusted input against the declared DiscoveryState values.
+func ParseDiscoveryState(raw string) (DiscoveryState, error) {
+	value := DiscoveryState(strings.TrimSpace(raw))
+	for _, candidate := range DiscoveryStateValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown DiscoveryState value %q", raw)
 }
 
 // ParseErrorCode validates untrusted input against the declared ErrorCode values.

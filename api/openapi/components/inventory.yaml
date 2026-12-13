@@ -306,6 +306,8 @@ schemas:
         maxLength: 256
       visibility:
         $ref: '#/schemas/ResourceVisibility'
+      discovery_state:
+        $ref: './discovery.yaml#/schemas/DiscoveryState'
       provenance:
         $ref: '#/schemas/ResourceProvenance'
 
@@ -355,6 +357,16 @@ schemas:
         maxItems: 20000
         items:
           $ref: '#/schemas/ResourceRelationship'
+      collectors:
+        type: array
+        maxItems: 32
+        description: |
+          Availability of every host collector this Agent attempted, including the ones that
+          read nothing. A reported state is what lets the Control Plane distinguish "no
+          containers" from "could not read the host"; leaving it out would make an
+          unreadable Docker socket look like an empty one.
+        items:
+          $ref: './discovery.yaml#/schemas/CollectorStatus'
       incomplete:
         type: boolean
         description: True when a collector failed. Partial reports never delete previously known resources.

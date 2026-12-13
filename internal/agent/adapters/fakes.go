@@ -35,12 +35,25 @@ func (f *FakeOS) Info(_ context.Context) (OSInfo, error) {
 
 // FakeDocker is a settable DockerRuntime.
 type FakeDocker struct {
-	VersionValue string
-	VersionErr   error
-	Containers   []ContainerState
-	ListErr      error
-	mu           sync.Mutex
-	ListCalls    int
+	VersionValue    string
+	VersionErr      error
+	Containers      []ContainerState
+	ListErr         error
+	CapabilityValue DockerCapability
+	mu              sync.Mutex
+	ListCalls       int
+}
+
+// Capability implements DockerRuntime.
+func (f *FakeDocker) Capability(_ context.Context) DockerCapability {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.CapabilityValue.State == "" {
+		// A fake that was not configured still reports a usable Engine, so existing tests
+		// that only care about containers do not have to set a state.
+		return DockerCapability{State: CapabilityStateAvailable, APIVersion: f.VersionValue}
+	}
+	return f.CapabilityValue
 }
 
 // Version implements DockerRuntime.

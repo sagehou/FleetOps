@@ -176,6 +176,11 @@ func (s *Store) Telemetry() persistence.TelemetryRepository {
 	return &telemetryRepo{r: &repos{store: s}}
 }
 
+// Discovery returns the discovery decision store owned by Issue #17.
+func (s *Store) Discovery() persistence.DiscoveryRepository {
+	return &discoveryRepo{r: &repos{store: s}}
+}
+
 // Notifications returns the notification queue and its attempt ledger.
 func (s *Store) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: &repos{store: s}}
@@ -476,6 +481,7 @@ func (r *repos) Nodes() persistence.NodeRepository             { return &nodeRep
 func (r *repos) Agents() persistence.AgentRepository           { return &agentRepo{r: r} }
 func (r *repos) Enrollments() persistence.EnrollmentRepository { return &enrollmentRepo{r: r} }
 func (r *repos) Telemetry() persistence.TelemetryRepository    { return &telemetryRepo{r: r} }
+func (r *repos) Discovery() persistence.DiscoveryRepository    { return &discoveryRepo{r: r} }
 func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
