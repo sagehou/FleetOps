@@ -42,25 +42,19 @@ INSERT INTO log_sources (id, node_id, kind, target, display_name, created_by, cr
 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			source.ID, source.NodeID, string(source.Kind), source.Target,
 			source.DisplayName, source.CreatedBy, formatTime(source.CreatedAt)); err != nil {
-			if isLogSourceConflict(err) {
-				return persistence.ErrLogSourceConflict
-			}
-			return fmt.Errorf("insert log source: %w", err)
+			return err
 		}
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, persistence.ErrConflict) {
+			// The unique (node, kind, target) rule is what makes a repeated registration
+			// replayable rather than a driver error.
+			return domain.LogSource{}, persistence.ErrLogSourceConflict
+		}
 		return domain.LogSource{}, err
 	}
 	return l.GetLogSource(ctx, source.NodeID, source.ID)
-}
-
-// isLogSourceConflict reports a unique (node, kind, target) violation.
-//
-// The database is the authority; the service re-reads the target after this error, so a
-// concurrent duplicate is replayed instead of surfacing a driver detail.
-func isLogSourceConflict(err error) bool {
-	return errors.Is(err, persistence.ErrConflict) || errors.Is(err, persistence.ErrLogSourceConflict)
 }
 
 // ListLogSources returns one node's registrations.

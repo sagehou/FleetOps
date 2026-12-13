@@ -52,6 +52,11 @@ type PollerConfig struct {
 	Source adapters.LogSource
 	// MaxLines returns the accepted Agent line limit. Nil uses the domain ceiling.
 	MaxLines func() int
+	// Enabled reports whether the accepted configuration grants a log capability. Nil
+	// means enabled, which keeps the poller usable in an isolated test. A disabled poller
+	// does not claim: an Agent with no log grant would otherwise get a 403 every poll and
+	// fill the Control Plane audit chain with denial noise.
+	Enabled func() bool
 	// Logger receives operational lines without content.
 	Logger *slog.Logger
 	// Interval is the idle poll cadence. Zero uses DefaultPollInterval.
@@ -105,6 +110,7 @@ func NewPoller(config PollerConfig) (*Poller, error) {
 		client:   config.Client,
 		source:   config.Source,
 		maxLines: config.MaxLines,
+		enabled:  config.Enabled,
 		logger:   config.Logger,
 		interval: config.Interval,
 		sem:      make(chan struct{}, concurrency),
@@ -146,6 +152,10 @@ func (p *Poller) loop(ctx context.Context) {
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+		if p.enabled != nil && !p.enabled() {
+			p.sleep(ctx)
+			continue
 		}
 		select {
 		case p.sem <- struct{}{}:

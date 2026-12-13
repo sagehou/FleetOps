@@ -24,6 +24,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
+	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -231,6 +232,11 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 			Source: options.Host.LogSource,
 			MaxLines: func() int {
 				return configStore.Active().Limits.MaxLogLinesPerRequest
+			},
+			Enabled: func() bool {
+				active := configStore.Active()
+				return active.HasCapability(generated.AgentCapabilityKindLogQuery) ||
+					active.HasCapability(generated.AgentCapabilityKindLogStream)
 			},
 			Logger: options.Logger,
 		})
