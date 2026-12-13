@@ -2581,6 +2581,17 @@
         ],
         "summary": "Rotate an agent signing key",
         "description": "The Agent proves possession of its current key and submits a new public key. The\nprevious key remains valid only until `overlap_until`, then it is rejected. Private\nkeys never leave the Agent and are never sent to the Control Plane.\n",
+        "security": [
+          {
+            "agentSignature": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"

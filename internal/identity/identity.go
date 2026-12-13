@@ -10,10 +10,10 @@
 //   - the Control Plane receives a public key plus a non-secret fingerprint, and the
 //     storage layer reserves fields for future mTLS metadata.
 //
-// When #30 lands it replaces Provider, SignedAuthorization and FileStore with its key
-// lifecycle implementation. The enrollment payload and the API do not change: the
-// contract already carries key_algorithm and public_key, and the extra fields are
-// additive.
+// Issue #30 extends these seams with a crash-safe local rotation, the dual-key overlap
+// verifier and signed operation authorization. The enrollment payload and the API do not
+// change: the contract already carries key_algorithm and public_key, and the extra fields
+// are additive.
 package identity
 
 import (
@@ -115,12 +115,21 @@ func keyPairFromPrivate(private *mldsa.PrivateKey) (KeyPair, error) {
 	}, nil
 }
 
-// Sign signs message with the identity key and the authorization context.
+// Sign signs message with the identity key and the signed-authorization context.
 func (k KeyPair) Sign(message []byte) ([]byte, error) {
+	return k.SignContext(signingContext, message)
+}
+
+// SignContext signs message with an explicit domain-separation context.
+//
+// A signature made for one purpose must never verify for another. The package keeps one
+// context for operation authorization and a separate one for key rotation, and callers use
+// this method only through those purpose-specific helpers.
+func (k KeyPair) SignContext(context string, message []byte) ([]byte, error) {
 	if k.private == nil {
 		return nil, ErrInvalidPrivateKey
 	}
-	signature, err := k.private.Sign(rand.Reader, message, &mldsa.Options{Context: signingContext})
+	signature, err := k.private.Sign(rand.Reader, message, &mldsa.Options{Context: context})
 	if err != nil {
 		return nil, fmt.Errorf("sign with ml-dsa-65: %w", err)
 	}
@@ -179,8 +188,13 @@ func ParsePublicKeyBase64(algorithm contract.AgentKeyAlgorithm, value string) ([
 	return public, fingerprint, nil
 }
 
-// Verify verifies an ML-DSA-65 signature over message with the supplied public key.
+// Verify verifies an ML-DSA-65 signature over message in the signed-authorization context.
 func Verify(publicKey, message, signature []byte) error {
+	return VerifyContext(signingContext, publicKey, message, signature)
+}
+
+// VerifyContext verifies an ML-DSA-65 signature with an explicit domain-separation context.
+func VerifyContext(context string, publicKey, message, signature []byte) error {
 	public, err := (MLDSA65Provider{}).ParsePublicKey(publicKey)
 	if err != nil {
 		return err
@@ -189,7 +203,7 @@ func Verify(publicKey, message, signature []byte) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidPublicKey, err)
 	}
-	if err := mldsa.Verify(parsed, message, signature, &mldsa.Options{Context: signingContext}); err != nil {
+	if err := mldsa.Verify(parsed, message, signature, &mldsa.Options{Context: context}); err != nil {
 		return fmt.Errorf("verify ML-DSA-65 signature: %w", err)
 	}
 	return nil

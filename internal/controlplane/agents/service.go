@@ -7,8 +7,9 @@
 // that creates the pending identity, consumes the token, activates the identity and
 // moves the node, so a crash or a concurrent attempt leaves either all of it or none.
 //
-// Issue #30 owns signing keys and signed operation authorization. This package stores
-// the public key plus a non-secret fingerprint and reserves the mTLS field; it never
+// Issue #30 extends this package with key rotation, the dual-key overlap verifier and
+// signed operation authorization. The Control Plane stores only public key material,
+// non-secret fingerprints, key history and single-use authorization nonces; it never
 // implements a parallel token-only identity.
 package agents
 
@@ -51,6 +52,9 @@ var (
 	// ErrIdempotencyConflict reports a reused creation key. The token is never stored, so
 	// the original response cannot be replayed after a restart.
 	ErrIdempotencyConflict = errors.New("enrollment idempotency key was already used")
+	// ErrAuthorizationRejected reports a signed operation authorization that is expired,
+	// replayed, bound to a different operation or signed by a key outside its window.
+	ErrAuthorizationRejected = errors.New("signed operation authorization is not valid")
 )
 
 // Enrollment limits. They mirror the frozen contract.
@@ -69,6 +73,11 @@ const (
 	replayTTL = 5 * time.Minute
 	// replayEntries bounds the in-memory plaintext cache.
 	replayEntries = 1024
+	// DefaultKeyRotationInterval is how long an active Agent key may be used before the
+	// Agent rotates it. The Control Plane records the deadline; the Agent enforces it.
+	DefaultKeyRotationInterval = 90 * 24 * time.Hour
+	// DefaultKeyOverlap is the dual-key window returned by a rotation.
+	DefaultKeyOverlap = identity.DefaultKeyOverlap
 )
 
 // bootstrapCapabilities are the read-only capabilities an Agent receives at enrollment.
@@ -95,6 +104,12 @@ type Config struct {
 	Random io.Reader
 	// Logger receives operational lines without token material.
 	Logger *slog.Logger
+	// RotationInterval is the key lifetime recorded after an enrollment or rotation. Zero
+	// uses DefaultKeyRotationInterval.
+	RotationInterval time.Duration
+	// KeyOverlap is the dual-key verifier window after a rotation. Zero uses
+	// DefaultKeyOverlap; values outside (0, identity.MaxKeyOverlap] are rejected.
+	KeyOverlap time.Duration
 }
 
 // Service implements app.AgentService.
@@ -104,8 +119,10 @@ type Service struct {
 	newID  func() (string, error)
 	random io.Reader
 
-	replayMu sync.Mutex
-	replays  map[string]replayEntry
+	replayMu         sync.Mutex
+	replays          map[string]replayEntry
+	rotationInterval time.Duration
+	keyOverlap       time.Duration
 
 	nonceMu sync.Mutex
 	nonces  map[string]time.Time
@@ -133,13 +150,24 @@ func New(config Config) (*Service, error) {
 	if config.Random == nil {
 		config.Random = rand.Reader
 	}
+	if config.RotationInterval <= 0 {
+		config.RotationInterval = DefaultKeyRotationInterval
+	}
+	if config.KeyOverlap <= 0 {
+		config.KeyOverlap = DefaultKeyOverlap
+	}
+	if config.KeyOverlap > identity.MaxKeyOverlap {
+		return nil, fmt.Errorf("agents: key overlap exceeds %s", identity.MaxKeyOverlap)
+	}
 	return &Service{
-		store:   config.Store,
-		clock:   config.Clock,
-		newID:   config.NewID,
-		random:  config.Random,
-		replays: make(map[string]replayEntry),
-		nonces:  make(map[string]time.Time),
+		store:            config.Store,
+		clock:            config.Clock,
+		newID:            config.NewID,
+		random:           config.Random,
+		replays:          make(map[string]replayEntry),
+		rotationInterval: config.RotationInterval,
+		keyOverlap:       config.KeyOverlap,
+		nonces:           make(map[string]time.Time),
 	}, nil
 }
 
@@ -378,6 +406,8 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.EnrollmentCo
 		agent.AgentVersion = input.AgentVersion
 		agent.PublicKey = base64.RawURLEncoding.EncodeToString(publicKey)
 		agent.Capabilities = append([]domain.AgentCapability(nil), bootstrapCapabilities...)
+		rotationDue := now.Add(s.rotationInterval)
+		agent.RotationDueAt = &rotationDue
 		if createErr := repos.Agents().CreateAgentIdentity(ctx, *agent, enrollment.CreatedBy.ID); createErr != nil {
 			return createErr
 		}
@@ -396,6 +426,24 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.EnrollmentCo
 		node.UpdatedAt = now
 		if updateErr := repos.Nodes().UpdateNode(ctx, node); updateErr != nil {
 			return updateErr
+		}
+		agentIDValue := agent.ID
+		owningUser := enrollment.CreatedBy.ID
+		if auditErr := s.recordAudit(ctx, repos, domain.AuditActor{
+			Principal:             domain.Principal{Kind: contract.PrincipalKindAgent, ID: agent.ID, DisplayName: agent.DisplayName},
+			PrincipalKind:         contract.PrincipalKindAgent,
+			OwningUserID:          &owningUser,
+			AgentID:               &agentIDValue,
+			CredentialFingerprint: agent.PublicKeyFingerprint,
+		}, domain.AuditActionAgentEnrolled, []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: node.ID}},
+			domain.TransportAgent, map[string]any{
+				"agent_id":               agent.ID,
+				"node_id":                node.ID,
+				"key_algorithm":          string(agent.KeyAlgorithm),
+				"public_key_fingerprint": agent.PublicKeyFingerprint,
+				"rotation_due_at":        formatAuditTime(rotationDue),
+			}); auditErr != nil {
+			return auditErr
 		}
 		eventID, eventErr := s.newID()
 		if eventErr != nil {
@@ -433,15 +481,241 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.EnrollmentCo
 	return result, nil
 }
 
-// RotateCredential is owned by #30. It fails closed instead of inventing a parallel key
-// rotation scheme or accepting a token as proof of possession.
-func (s *Service) RotateCredential(ctx context.Context, actor app.Actor, id domain.AgentIdentityID, input app.CredentialRotation) (app.IdempotentResult[domain.AgentIdentity], error) {
-	_ = ctx
-	_ = actor
-	_ = id
-	_ = input
-	return app.IdempotentResult[domain.AgentIdentity]{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
-		"credential rotation is owned by #30; enrollment does not implement a second key lifecycle")
+// RotateCredential replaces the Agent signing key after proof of possession.
+//
+// The current key signs a canonical rotation proof that binds the Agent, node, old and new
+// fingerprints, requested instant and Idempotency-Key. The old key stays verifiable only until
+// the returned overlap deadline. A retry after a lost response is idempotent: the new
+// fingerprint is already active, and the proof is checked against the superseded key that is
+// still inside its overlap window.
+func (s *Service) RotateCredential(ctx context.Context, actor app.Actor, id domain.AgentIdentityID,
+	input app.CredentialRotation) (app.IdempotentResult[app.CredentialRotationResult], error) {
+	if actor.Principal.Kind != contract.PrincipalKindAgent || actor.Principal.ID != id {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"only the Agent that owns the identity may rotate its key")
+	}
+	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, err
+	}
+	if input.NewKeyAlgorithm != identity.AlgorithmMLDSA65 {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, validationError("new_key_algorithm", "the key algorithm is not approved")
+	}
+	newPublicKey, newFingerprint, err := identity.ParsePublicKeyBase64(input.NewKeyAlgorithm, input.NewPublicKey)
+	if err != nil {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, validationError("new_public_key", "the new public key is not a valid ML-DSA-65 encoding")
+	}
+	signature, err := decodeRotationSignature(input.CurrentKeySignature)
+	if err != nil {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, validationError("current_key_signature", "the current-key signature is not valid base64url")
+	}
+	requestedAt := input.RequestedRotationAt.UTC()
+	if requestedAt.IsZero() {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, validationError("requested_rotation_at", "a signed rotation instant is required")
+	}
+	now := s.now()
+	requestedSkew := now.Sub(requestedAt)
+	if requestedSkew < 0 {
+		requestedSkew = -requestedSkew
+	}
+	if requestedSkew > identity.RotationProofMaxAge {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, validationError("requested_rotation_at", "the rotation proof is outside its accepted window")
+	}
+
+	agent, err := s.store.Agents().GetAgentIdentity(ctx, id)
+	if err != nil {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, mapStoreError(err)
+	}
+	switch agent.Status() {
+	case contract.AgentIdentityStatusActive, contract.AgentIdentityStatusRotationRequired:
+	case contract.AgentIdentityStatusRevoked:
+		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeConflict, "a revoked Agent identity cannot rotate its key")
+	default:
+		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeConflict, "the Agent identity cannot rotate its key from its current state")
+	}
+	keys, err := s.store.Agents().ListAgentIdentityKeys(ctx, id)
+	if err != nil {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, mapStoreError(err)
+	}
+	active, ok := activeAgentKey(keys)
+	if !ok {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeConflict, "the Agent identity has no active key")
+	}
+
+	proof := identity.RotationProof{
+		AgentID:               agent.ID,
+		NodeID:                agent.NodeID,
+		SupersededFingerprint: active.Fingerprint,
+		NewPublicKey:          input.NewPublicKey,
+		NewKeyAlgorithm:       input.NewKeyAlgorithm,
+		RequestedAt:           requestedAt.Format(time.RFC3339Nano),
+		IdempotencyKey:        input.IdempotencyKey,
+	}
+
+	// A durable Idempotency-Key record distinguishes a lost-response retry from a second
+	// rotation. The same key with the same new fingerprint replays; the same key with a
+	// different new fingerprint is an idempotency conflict.
+	record, recordErr := s.store.Agents().GetAgentKeyRotation(ctx, id, input.IdempotencyKey)
+	if recordErr != nil && !errors.Is(recordErr, persistence.ErrNotFound) {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, mapStoreError(recordErr)
+	}
+	if recordErr == nil {
+		if record.NewFingerprint != newFingerprint {
+			return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeIdempotencyConflict,
+				"the rotation idempotency key was already used with a different new key")
+		}
+		if agent.PublicKeyFingerprint != record.NewFingerprint {
+			return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeConflict,
+				"the rotation has already been superseded by a later key")
+		}
+		for _, key := range keys {
+			if key.Fingerprint != record.SupersededFingerprint || !key.IsVerifiableAt(now) {
+				continue
+			}
+			keyPublic, parseErr := decodeAgentKey(key)
+			if parseErr != nil {
+				continue
+			}
+			candidate := proof
+			candidate.SupersededFingerprint = record.SupersededFingerprint
+			if verifyErr := identity.VerifyRotation(keyPublic, candidate, signature, now); verifyErr != nil {
+				continue
+			}
+			return app.IdempotentResult[app.CredentialRotationResult]{
+				Value: app.CredentialRotationResult{
+					Agent:                 agent,
+					SupersededFingerprint: record.SupersededFingerprint,
+					OverlapUntil:          record.OverlapUntil,
+				},
+				Replayed: true,
+			}, nil
+		}
+		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeUnauthenticated,
+			"the rotation retry does not match the accepted proof")
+	}
+
+	// A lost response from a rotation recorded before the idempotency table existed can still be
+	// recovered while the old key is inside its overlap window.
+	if newFingerprint == active.Fingerprint {
+		for _, key := range keys {
+			if key.Status != domain.AgentKeyStatusSuperseded || !key.IsVerifiableAt(now) {
+				continue
+			}
+			keyPublic, parseErr := decodeAgentKey(key)
+			if parseErr != nil {
+				continue
+			}
+			candidate := proof
+			candidate.SupersededFingerprint = key.Fingerprint
+			if verifyErr := identity.VerifyRotation(keyPublic, candidate, signature, now); verifyErr != nil {
+				continue
+			}
+			overlapUntil := now
+			if key.OverlapUntil != nil {
+				overlapUntil = *key.OverlapUntil
+			}
+			return app.IdempotentResult[app.CredentialRotationResult]{
+				Value: app.CredentialRotationResult{
+					Agent:                 agent,
+					SupersededFingerprint: key.Fingerprint,
+					OverlapUntil:          overlapUntil,
+				},
+				Replayed: true,
+			}, nil
+		}
+		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeUnauthenticated,
+			"the new key is already active but the proof does not match a superseded key")
+	}
+
+	activePublic, err := decodeAgentKey(active)
+	if err != nil {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, err
+	}
+	if err := identity.VerifyRotation(activePublic, proof, signature, now); err != nil {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeUnauthenticated,
+			"the current-key signature is not valid")
+	}
+
+	overlapUntil := now.Add(s.keyOverlap)
+	newKey := domain.AgentIdentityKey{
+		AgentID:     agent.ID,
+		Fingerprint: newFingerprint,
+		Algorithm:   input.NewKeyAlgorithm,
+		PublicKey:   base64.RawURLEncoding.EncodeToString(newPublicKey),
+		Status:      domain.AgentKeyStatusActive,
+		CreatedAt:   now,
+	}
+	expectedStatus := agent.Status()
+	agent.KeyAlgorithm = input.NewKeyAlgorithm
+	agent.PublicKeyFingerprint = newFingerprint
+	agent.PublicKey = newKey.PublicKey
+	agent.KeyCreatedAt = now
+	rotationDue := now.Add(s.rotationInterval)
+	agent.RotationDueAt = &rotationDue
+	agent.UpdatedAt = now
+	if agent.Status() == contract.AgentIdentityStatusRotationRequired {
+		if err := agent.ApplyTrigger("rotation_completed", now); err != nil {
+			return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodeConflict, "the Agent identity cannot complete rotation from its current state")
+		}
+	}
+
+	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		// Re-read inside the write transaction so a concurrent revocation or another rotation
+		// cannot be overwritten by the stale status gathered above.
+		current, loadErr := repos.Agents().GetAgentIdentity(ctx, agent.ID)
+		if loadErr != nil {
+			return loadErr
+		}
+		if current.Status() != expectedStatus || current.PublicKeyFingerprint != active.Fingerprint {
+			return persistence.ErrConflict
+		}
+		if rotateErr := repos.Agents().RotateAgentIdentityKey(ctx, agent.ID, active.Fingerprint, newKey, overlapUntil); rotateErr != nil {
+			return rotateErr
+		}
+		if updateErr := repos.Agents().UpdateAgentIdentity(ctx, agent); updateErr != nil {
+			return updateErr
+		}
+		if recordErr := repos.Agents().CreateAgentKeyRotation(ctx, domain.AgentKeyRotation{
+			AgentID:               agent.ID,
+			IdempotencyKey:        input.IdempotencyKey,
+			NewFingerprint:        newFingerprint,
+			SupersededFingerprint: active.Fingerprint,
+			OverlapUntil:          overlapUntil,
+			CreatedAt:             now,
+		}); recordErr != nil {
+			if errors.Is(recordErr, persistence.ErrConflict) {
+				return ErrIdempotencyConflict
+			}
+			return recordErr
+		}
+		agentIDValue := agent.ID
+		owningUser := agent.OwningUserID
+		return s.recordAudit(ctx, repos, domain.AuditActor{
+			Principal:             domain.Principal{Kind: contract.PrincipalKindAgent, ID: agent.ID, DisplayName: agent.DisplayName},
+			PrincipalKind:         contract.PrincipalKindAgent,
+			OwningUserID:          &owningUser,
+			AgentID:               &agentIDValue,
+			CredentialFingerprint: newFingerprint,
+		}, domain.AuditActionAgentKeyRotated, []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}},
+			domain.TransportAgent, map[string]any{
+				"agent_id":               agent.ID,
+				"node_id":                agent.NodeID,
+				"superseded_fingerprint": active.Fingerprint,
+				"new_fingerprint":        newFingerprint,
+				"key_algorithm":          string(input.NewKeyAlgorithm),
+				"overlap_until":          formatAuditTime(overlapUntil),
+				"rotation_due_at":        formatAuditTime(rotationDue),
+			})
+	})
+	if err != nil {
+		return app.IdempotentResult[app.CredentialRotationResult]{}, mapStoreError(err)
+	}
+	return app.IdempotentResult[app.CredentialRotationResult]{
+		Value: app.CredentialRotationResult{
+			Agent:                 agent,
+			SupersededFingerprint: active.Fingerprint,
+			OverlapUntil:          overlapUntil,
+		},
+	}, nil
 }
 
 // RevokeAgent revokes an identity immediately and terminally.
@@ -476,7 +750,23 @@ func (s *Service) RevokeAgent(ctx context.Context, actor app.Actor, id domain.Ag
 		if updateErr := repos.Agents().UpdateAgentIdentity(ctx, agent); updateErr != nil {
 			return updateErr
 		}
-		return repos.Agents().RevokeAgentKeys(ctx, agent.ID, revokedAt)
+		if revokeErr := repos.Agents().RevokeAgentKeys(ctx, agent.ID, revokedAt); revokeErr != nil {
+			return revokeErr
+		}
+		agentIDValue := agent.ID
+		return s.recordAudit(ctx, repos, domain.AuditActor{
+			Principal:     actor.Principal,
+			PrincipalKind: actor.Principal.Kind,
+			OwningUserID:  actor.OwningUserID,
+			AgentID:       &agentIDValue,
+		}, domain.AuditActionAgentRevoked, []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}},
+			actor.Transport, map[string]any{
+				"agent_id":    agent.ID,
+				"node_id":     agent.NodeID,
+				"reason_code": reasonCode,
+				"revoked_at":  formatAuditTime(revokedAt),
+				"fingerprint": agent.PublicKeyFingerprint,
+			})
 	}); err != nil {
 		return app.IdempotentResult[domain.AgentIdentity]{}, mapStoreError(err)
 	}
@@ -719,6 +1009,182 @@ func validateIdempotencyKey(key string) error {
 		}
 	}
 	return nil
+}
+
+// SignedAuthorizationRequest is one Agent-signed operation envelope plus the bindings the
+// target handler knows independently.
+type SignedAuthorizationRequest struct {
+	Authorization identity.SignedAuthorization
+	Signature     []byte
+	Expected      identity.AuthorizationExpectation
+}
+
+// SignedAuthorizationDecision is the verified Agent identity and the key that signed it.
+type SignedAuthorizationDecision struct {
+	Agent          domain.AgentIdentity
+	KeyFingerprint string
+}
+
+// VerifySignedAuthorization verifies a signed operation at the Control Plane's injected clock.
+//
+// It re-reads the identity and its key history on every call, so revocation and the end of a
+// rotation overlap take effect on the next request without a cache to invalidate. The nonce is
+// consumed only after the signature verified, so an attacker cannot burn an Agent's nonce with a
+// forged envelope.
+func (s *Service) VerifySignedAuthorization(ctx context.Context, request SignedAuthorizationRequest) (SignedAuthorizationDecision, error) {
+	authorization := request.Authorization
+	now := s.now()
+	if err := authorization.Validate(now); err != nil {
+		return SignedAuthorizationDecision{}, fmt.Errorf("%w: %w", ErrAuthorizationRejected, err)
+	}
+	if err := authorization.VerifyBindings(request.Expected); err != nil {
+		return SignedAuthorizationDecision{}, fmt.Errorf("%w: %w", ErrAuthorizationRejected, err)
+	}
+	if len(request.Signature) == 0 {
+		return SignedAuthorizationDecision{}, fmt.Errorf("%w: signature is missing", ErrAuthorizationRejected)
+	}
+	agent, err := s.store.Agents().GetAgentIdentity(ctx, authorization.AgentID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return SignedAuthorizationDecision{}, fmt.Errorf("%w: identity is not active", ErrAuthorizationRejected)
+		}
+		return SignedAuthorizationDecision{}, fmt.Errorf("read Agent identity: %w", err)
+	}
+	if agent.Status() != contract.AgentIdentityStatusActive {
+		return SignedAuthorizationDecision{}, fmt.Errorf("%w: identity is not active", ErrAuthorizationRejected)
+	}
+	if authorization.NodeID != agent.NodeID {
+		return SignedAuthorizationDecision{}, fmt.Errorf("%w: identity does not own the signed node", ErrAuthorizationRejected)
+	}
+	issuedAt, err := time.Parse(time.RFC3339Nano, authorization.IssuedAt)
+	if err != nil {
+		return SignedAuthorizationDecision{}, fmt.Errorf("%w: issued_at is not a valid instant", ErrAuthorizationRejected)
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, authorization.ExpiresAt)
+	if err != nil {
+		return SignedAuthorizationDecision{}, fmt.Errorf("%w: expires_at is not a valid instant", ErrAuthorizationRejected)
+	}
+	keys, err := s.store.Agents().ListAgentIdentityKeys(ctx, agent.ID)
+	if err != nil {
+		return SignedAuthorizationDecision{}, fmt.Errorf("read Agent key history: %w", err)
+	}
+	if len(keys) == 0 {
+		// A record enrolled before the key-history migration has only the identity row. It is
+		// still a valid active key, but it has no overlap history to offer.
+		keys = []domain.AgentIdentityKey{{
+			AgentID:     agent.ID,
+			Fingerprint: agent.PublicKeyFingerprint,
+			Algorithm:   agent.KeyAlgorithm,
+			PublicKey:   agent.PublicKey,
+			Status:      domain.AgentKeyStatusActive,
+			CreatedAt:   agent.KeyCreatedAt,
+		}}
+	}
+	verifier := identity.MLDSA65Verifier{}
+	for _, key := range keys {
+		if authorization.KeyFingerprint != "" && authorization.KeyFingerprint != key.Fingerprint {
+			continue
+		}
+		if !key.IsVerifiableAt(now) || !key.WasCreatedAtOrBefore(issuedAt.Add(identity.MaxClockSkew)) {
+			continue
+		}
+		publicKey, parseErr := decodeAgentKey(key)
+		if parseErr != nil {
+			continue
+		}
+		if verifyErr := verifier.VerifyAuthorizationAt(authorization, request.Signature, publicKey, now); verifyErr != nil {
+			continue
+		}
+		accepted, consumeErr := s.store.Agents().ConsumeAuthorizationNonce(ctx, agent.ID,
+			authorization.Nonce, now, expiresAt.Add(identity.MaxClockSkew))
+		if consumeErr != nil {
+			return SignedAuthorizationDecision{}, fmt.Errorf("record authorization nonce: %w", consumeErr)
+		}
+		if !accepted {
+			return SignedAuthorizationDecision{}, fmt.Errorf("%w: nonce has already been used", ErrAuthorizationRejected)
+		}
+		return SignedAuthorizationDecision{Agent: agent, KeyFingerprint: key.Fingerprint}, nil
+	}
+	return SignedAuthorizationDecision{}, fmt.Errorf("%w: no eligible key verified the signature", ErrAuthorizationRejected)
+}
+
+// activeAgentKey returns the one active key. More than one active key is a corrupt history and
+// is treated as no active key rather than choosing one arbitrarily.
+func activeAgentKey(keys []domain.AgentIdentityKey) (domain.AgentIdentityKey, bool) {
+	var active domain.AgentIdentityKey
+	found := false
+	for _, key := range keys {
+		if key.Status != domain.AgentKeyStatusActive {
+			continue
+		}
+		if found {
+			return domain.AgentIdentityKey{}, false
+		}
+		active = key
+		found = true
+	}
+	return active, found
+}
+
+// decodeAgentKey validates the stored public key against its fingerprint.
+func decodeAgentKey(key domain.AgentIdentityKey) ([]byte, error) {
+	publicKey, fingerprint, err := identity.ParsePublicKeyBase64(key.Algorithm, key.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("parse stored Agent public key: %w", err)
+	}
+	if fingerprint != key.Fingerprint {
+		return nil, errors.New("stored Agent public key does not match its fingerprint")
+	}
+	return publicKey, nil
+}
+
+// decodeRotationSignature accepts the contract's base64 string in raw or padded form.
+func decodeRotationSignature(value string) ([]byte, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, errors.New("signature is empty")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(value)
+	if err == nil {
+		return decoded, nil
+	}
+	return base64.StdEncoding.DecodeString(value)
+}
+
+// recordAudit appends one identity key event inside the caller's write transaction.
+func (s *Service) recordAudit(ctx context.Context, repos persistence.Repositories, actor domain.AuditActor,
+	action string, target []domain.ResourceScope, transport domain.TransportKind, detail map[string]any) error {
+	eventID, err := s.newID()
+	if err != nil {
+		return fmt.Errorf("generate audit event id: %w", err)
+	}
+	if actor.PrincipalKind == "" {
+		actor.PrincipalKind = actor.Principal.Kind
+	}
+	if transport == "" {
+		transport = domain.TransportInternal
+	}
+	now := s.now()
+	event := domain.AuditEvent{
+		ID:          eventID,
+		OccurredAt:  now,
+		RecordedAt:  now,
+		Action:      action,
+		Outcome:     contract.AuditOutcomeSuccess,
+		Actor:       actor,
+		Target:      target,
+		Transport:   transport,
+		Sensitivity: contract.SensitivitySensitive,
+		Detail:      detail,
+	}
+	if _, err := repos.Auth().AppendAuditEvent(ctx, event); err != nil {
+		return fmt.Errorf("append identity audit event: %w", err)
+	}
+	return nil
+}
+
+func formatAuditTime(value time.Time) string {
+	return value.UTC().Format(time.RFC3339Nano)
 }
 
 func validationError(field, detail string) *app.AuthError {

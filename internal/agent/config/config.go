@@ -60,6 +60,9 @@ const (
 	// A heartbeat acknowledgement that reports config_changed triggers an immediate sync;
 	// this timer is the safety net for a missed hint or a long reconnect.
 	DefaultConfigSyncInterval = 15 * time.Minute
+	// DefaultIdentityCheckInterval is how often the Agent checks whether its key is due for
+	// rotation. The key lifetime is measured in months; this is only a wake-up cadence.
+	DefaultIdentityCheckInterval = time.Hour
 )
 
 // Bounds the Agent enforces locally. A revision outside these bounds is rejected
@@ -377,6 +380,8 @@ func (r Revision) Interval(loop string) time.Duration {
 		return r.HealthInterval
 	case LoopConfig:
 		return DefaultConfigSyncInterval
+	case LoopIdentity:
+		return DefaultIdentityCheckInterval
 	default:
 		return 0
 	}
@@ -496,6 +501,9 @@ const LoopHealth = "health"
 // LoopConfig is the configuration sync loop.
 const LoopConfig = "config"
 
+// LoopIdentity is the Agent identity key rotation loop.
+const LoopIdentity = "identity"
+
 // AllLoops lists every loop the runtime schedules, in a stable order.
 func AllLoops() []string {
 	return []string{
@@ -507,5 +515,6 @@ func AllLoops() []string {
 		LoopTaskPoll,
 		LoopHealth,
 		LoopConfig,
+		LoopIdentity,
 	}
 }
