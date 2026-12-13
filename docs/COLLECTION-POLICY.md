@@ -28,7 +28,7 @@ Not delivered here:
 | Mounting `GET /api/v1/agent/config` and the policy REST routes; Agent request authentication | #9, #30 |
 | Policy UI | #12 |
 | Hash-chained audit persistence | #33 |
-| Per-collector cadences for Docker, systemd, package updates, certificates and logs | #17, #19, #32 (systemd's local default and category gate are recorded in [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md)) |
+| Per-collector cadences for Docker, systemd, package updates, certificates and logs | #17, #19, #32 (systemd's local default and category gate are recorded in [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md); package updates use a six-hour local default in [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md)) |
 | Cross-metric aggregate read route | #3 contract follow-up (#32 delivers policy-driven joint judgment, the CP aggregate store and the admin baseline reset; see [TELEMETRY.md](TELEMETRY.md)) |
 | Node-group membership edits triggering a configuration revision | #9 (node service) |
 
@@ -55,6 +55,11 @@ disables its samples, and its loop runs on a documented local default because no
 carries a per-collector cadence. It did not add a field to `CollectionPolicy`; when a
 per-category cadence block is approved, the Agent reads it there instead of the constant. The
 details are in [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md).
+
+Issue #24 follows the same rule for package updates. The package loop runs on a documented
+six-hour local default and reports aggregate metrics without a declared metric category, because
+the contract's category set does not include packages. It never adds a `CollectionPolicy` field;
+the details are in [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md).
 
 ## Tiers and precedence
 

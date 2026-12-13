@@ -112,6 +112,7 @@ internal/persistence/sqlitestore/migrations/
   logs/          0017_log_sources.sql
   credentials/   0018_mcp_credentials.sql
   resourcegraph/ 0019_resource_graph.sql
+  packages/      0020_package_update_state.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -144,7 +145,8 @@ internal/persistence/sqlitestore/migrations/
 | 0017 | #19 registered log file allowlist | shipped |
 | 0018 | #37 MCP Agent credentials and hash-only static/client/access-token secrets | shipped |
 | 0019 | #40 typed relationships, conflict candidates, history and resource tombstones | shipped |
-| 0020+ | next feature Issue | append in a new directory |
+| 0020 | #24 package-update current-state projection and additive event type | shipped |
+| 0021+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -229,6 +231,8 @@ Issue adds only its repository:
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
 | `log_sources` (migration 0017) | #19 |
 | `mcp_credentials`, `mcp_credential_secrets` (migration 0018) | #37 |
+| `resource_relationships`, `resource_relationship_candidates`, `resource_relationship_history`, `resource_tombstones`, `collector_ownership` (migration 0019) | #40 |
+| `package_update_state` (migration 0020) | #24 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,

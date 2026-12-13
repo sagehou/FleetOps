@@ -34,6 +34,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/host/execrun"
 	"github.com/sagehou/FleetOps/internal/host/journal"
+	packageadapter "github.com/sagehou/FleetOps/internal/host/packages"
 	"github.com/sagehou/FleetOps/internal/host/systemd"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/identity"
@@ -85,6 +86,7 @@ func run(args []string, stdout io.Writer) error {
 			"`nginx.*,certbot.timer`; empty disables systemd inventory because an unbounded scan "+
 			"is deliberately not expressible")
 	systemdLimit := fs.Int("systemd-limit", 64, "maximum systemd units one collection may return")
+	packageLimit := fs.Int("package-limit", 500, "maximum package updates one detection cycle may return")
 	logRoot := fs.String("log-root", "/var/log",
 		"root directory for registered log files; registrations are relative to it and "+
 			"absolute paths, traversal and symlinks are refused")
@@ -143,6 +145,7 @@ func run(args []string, stdout io.Writer) error {
 		Logger:            logger,
 		Host:              host,
 		SystemdScope:      scope,
+		PackageLimit:      *packageLimit,
 		ServerURL:         *server,
 		AllowInsecureHTTP: *allowInsecureHTTP,
 		TLSMode:           *tlsMode,
@@ -242,6 +245,18 @@ func systemHost(scope adapters.UnitScope, options hostOptions) (adapters.Host, e
 		Files:   fileSource,
 	}
 
+	// Package detection is attached on every Linux host, including one with no supported
+	// manager: "apt/dnf is absent" is a state the Agent must report, not a reason to omit the
+	// adapter. The runner executes only the adapter's fixed argv with an absolute binary path.
+	packagesAdapter, err := packageadapter.New(packageadapter.Config{
+		Runner: execrun.NewPackageRunner(),
+		Limit:  options.PackageLimit,
+	})
+	if err != nil {
+		return adapters.Host{}, fmt.Errorf("build package adapter: %w", err)
+	}
+	host.Packages = packagesAdapter
+
 	if len(scope.Patterns) == 0 {
 		// No registered scope means no systemd collector at all: an unbounded "every unit on this
 		// host" read is not expressible, and an adapter with no scope would fail at construction.
@@ -274,6 +289,8 @@ type hostOptions struct {
 	DockerSocketPath string
 	// LogRoot is the root a registered file path is resolved against. Empty uses /var/log.
 	LogRoot string
+	// PackageLimit caps one package-update detection cycle.
+	PackageLimit int
 }
 
 // runCheck opens local state, prints a health report and exits.

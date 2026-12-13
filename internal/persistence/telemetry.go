@@ -100,6 +100,11 @@ type TelemetryRepository interface {
 	// DeleteTaskResultsBefore clears the result payload of finished tasks older than cutoff.
 	// The task row itself is audit evidence and is never deleted here.
 	DeleteTaskResultsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
+	// GetResource returns one current resource by ID.
+	//
+	// It resolves a resource target to its node for authorization and execution. It does not
+	// expose relationships or history; those remain #40/#41's graph queries.
+	GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error)
 
 	// ListResources returns one cursor page of current resources.
 	//

@@ -850,7 +850,7 @@ export interface EventReportAck {
  * Stable event type identifiers. Values are machine identifiers and never localized.
  * Event types are additive; renaming one is a breaking change requiring a new API version.
  */
-export type EventType = "node.enrolled" | "node.retired" | "node.disabled" | "node.enabled" | "node.unreachable" | "node.recovered" | "agent.rotation_due" | "agent.suspended" | "agent.revoked" | "metric.anomaly.detected" | "metric.anomaly.recovered" | "task.created" | "task.awaiting_approval" | "task.approved" | "task.claimed" | "task.cancelled" | "task.unknown" | "task.succeeded" | "task.failed" | "approval.granted" | "approval.rejected" | "approval.expired" | "policy.revision_changed" | "config.drift_detected" | "config.drift_cleared" | "export.requested" | "export.completed" | "export.failed" | "backup.completed" | "backup.failed";
+export type EventType = "node.enrolled" | "node.retired" | "node.disabled" | "node.enabled" | "node.unreachable" | "node.recovered" | "agent.rotation_due" | "agent.suspended" | "agent.revoked" | "metric.anomaly.detected" | "metric.anomaly.recovered" | "task.created" | "task.awaiting_approval" | "task.approved" | "task.claimed" | "task.cancelled" | "task.unknown" | "task.succeeded" | "task.failed" | "approval.granted" | "approval.rejected" | "approval.expired" | "policy.revision_changed" | "config.drift_detected" | "config.drift_cleared" | "package.updates_detected" | "export.requested" | "export.completed" | "export.failed" | "backup.completed" | "backup.failed";
 
 /**
  * `manifest.json` inside every evidence ZIP. It has its own schema version, independent

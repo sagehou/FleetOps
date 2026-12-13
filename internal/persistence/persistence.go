@@ -128,6 +128,9 @@ type Repositories interface {
 	// rows and the approval lifecycle. It shares the tasks aggregate because a plan exists to be
 	// approved and bound to exactly one execution task.
 	Plans() PlanRepository
+	// Packages is the additive surface owned by Issue #24: the current package-update
+	// projection the Control Plane builds from the accepted event stream.
+	Packages() PackageRepository
 }
 
 // AuditEventFilter is a declared audit list filter.

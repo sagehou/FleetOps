@@ -79,6 +79,9 @@ type Config struct {
 	// Systemd collects the registered systemd unit scope. A nil collector disables systemd
 	// inventory; the capability accounting then reports it as absent.
 	Systemd *collector.SystemdCollector
+	// Packages collects available package upgrades. A nil collector disables package detection
+	// and omits the capability instead of reporting an empty update list.
+	Packages *collector.PackageCollector
 	// Projects is the discovery lifecycle decision per Compose project, as the Control Plane
 	// last decided it. A nil cache treats every project as `discovered`; it can never make a
 	// project managed on its own.
@@ -140,6 +143,13 @@ type Manager struct {
 	// systemdLogged deduplicates the availability log so a permanently restricted
 	// container logs once instead of every cycle.
 	systemdLogged string
+	// packageInventory is the most recent detection, shared by health, inventory and the
+	// package loop so one collection answer is used everywhere.
+	packageInventory *collector.PackageInventory
+	// packageState is the health/inventory view of the last detection.
+	packageState *PackageState
+	// packageLogged deduplicates the availability log.
+	packageLogged string
 }
 
 // NewManager validates the configuration and returns a manager.
@@ -675,6 +685,20 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 	if len(report.Relationships) > domain.MaxInventoryRelationships {
 		report.Relationships = report.Relationships[:domain.MaxInventoryRelationships]
 		report.Incomplete = boolPointer(true)
+	}
+
+	// Package updates join the same snapshot so a plan's package targets resolve against the
+	// inventory. A non-available detection marks the snapshot incomplete and contributes no
+	// package resource, which keeps "could not ask" distinct from "no updates".
+	packageResources, packageStatus, packageIncomplete := m.packageResources(ctx, now)
+	if packageIncomplete {
+		report.Incomplete = boolPointer(true)
+	}
+	if packageStatus != nil {
+		report.Collectors = append(report.Collectors, *packageStatus)
+	}
+	if len(packageResources) > 0 {
+		report.Resources = append(report.Resources, generatedResources(packageResources)...)
 	}
 
 	payload, err := json.Marshal(report)

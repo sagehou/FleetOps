@@ -450,6 +450,12 @@ VALUES (?, ?, ?, 0, ?)`,
 				return err
 			}
 			if stored {
+				// The package projection is written in the same transaction as its event, so a
+				// stored event always has a current-state row and a replayed event cannot create a
+				// second snapshot.
+				if err := applyPackageUpdateProjection(ctx, tx, event, receivedAt); err != nil {
+					return err
+				}
 				inserted++
 			}
 		}
