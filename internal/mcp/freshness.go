@@ -218,7 +218,7 @@ func (c *resourceCache) read(ctx context.Context, key string, mode freshnessMode
 	c.mu.Lock()
 	entry, hasEntry := c.entries[key]
 	fresh := hasEntry && c.now().Sub(entry.storedAt) < entry.ttl
-	if mode != freshnessRequireLive && fresh {
+	if mode == freshnessCache && fresh {
 		c.mu.Unlock()
 		return entry.body, nil
 	}

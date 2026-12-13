@@ -52,7 +52,6 @@ func listResourcesSchema() map[string]any {
 			"limit": map[string]any{
 				"type":        "integer",
 				"minimum":     1,
-				"maximum":     maxPageLimit,
 				"default":     defaultPageLimit,
 				"description": "Page size. Larger requests are clamped to the maximum.",
 			},
@@ -110,7 +109,6 @@ func listRelationshipsSchema() map[string]any {
 			"limit": map[string]any{
 				"type":    "integer",
 				"minimum": 1,
-				"maximum": maxPageLimit,
 				"default": defaultPageLimit,
 			},
 			"cursor": map[string]any{
@@ -139,7 +137,6 @@ func listPoliciesSchema() map[string]any {
 			"limit": map[string]any{
 				"type":    "integer",
 				"minimum": 1,
-				"maximum": maxPageLimit,
 				"default": defaultPageLimit,
 			},
 			"cursor": map[string]any{
@@ -210,7 +207,6 @@ func listDriftsSchema() map[string]any {
 			"limit": map[string]any{
 				"type":    "integer",
 				"minimum": 1,
-				"maximum": maxPageLimit,
 				"default": defaultPageLimit,
 			},
 			"cursor": map[string]any{
@@ -296,7 +292,6 @@ func listTasksSchema() map[string]any {
 			"limit": map[string]any{
 				"type":    "integer",
 				"minimum": 1,
-				"maximum": maxPageLimit,
 				"default": defaultPageLimit,
 			},
 			"cursor": map[string]any{

@@ -271,7 +271,6 @@ func listNodesSchema() map[string]any {
 			"limit": map[string]any{
 				"type":        "integer",
 				"minimum":     1,
-				"maximum":     maxPageLimit,
 				"default":     defaultPageLimit,
 				"description": "Page size. Larger requests are clamped to the maximum.",
 			},
