@@ -477,7 +477,7 @@ func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (
 			return app.Actor{}, unauthenticated("the Agent request signature is not valid")
 		}
 		actor.Transport = domain.TransportMCP
-		actor.RequestID = domain.RequestID(requestID)
+		actor.RequestID = requestID
 		return actor, nil
 	}
 	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
@@ -490,7 +490,7 @@ func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (
 			return app.Actor{}, unauthenticated("the session is not valid for this endpoint")
 		}
 		actor := actx.Actor(domain.TransportMCP)
-		actor.RequestID = domain.RequestID(requestID)
+		actor.RequestID = requestID
 		return actor, nil
 	}
 	if bearer := strings.TrimSpace(r.Header.Get("Authorization")); bearer != "" {

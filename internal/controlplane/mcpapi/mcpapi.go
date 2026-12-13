@@ -158,7 +158,7 @@ func mayReadNode(actor app.Actor, id domain.NodeID) bool {
 		case contract.ScopeTypeInstance:
 			return true
 		case contract.ScopeTypeNode:
-			if scope.ID == string(id) {
+			if scope.ID == id {
 				return true
 			}
 		case contract.ScopeTypeNodeGroup:

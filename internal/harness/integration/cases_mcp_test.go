@@ -40,7 +40,7 @@ func TestMCPProductTransport(t *testing.T) {
 		c.Fail("start the real Control Plane: %v", err)
 	}
 	controlPlaneURL := topo.ControlPlaneURL()
-	if err := waitForHTTPStatus(ctx, controlPlaneURL+"/api/v1/health/live", 30*time.Second); err != nil {
+	if err := waitForHTTPStatus(ctx, controlPlaneURL+"/api/v1/health/live", 20*time.Second); err != nil {
 		c.Fail("Control Plane did not become live: %v", err)
 	}
 

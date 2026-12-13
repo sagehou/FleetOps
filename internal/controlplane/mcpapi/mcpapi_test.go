@@ -50,10 +50,10 @@ func TestAuthorizerProjection(t *testing.T) {
 	ownNode := domain.NodeID("node-1")
 	otherNode := domain.NodeID("node-2")
 	instanceScoped := humanActor(domain.RoleOwner, domain.InstanceScope())
-	nodeScoped := humanActor(domain.RoleViewer, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: string(ownNode)})
+	nodeScoped := humanActor(domain.RoleViewer, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: ownNode})
 	groupScoped := humanActor(domain.RoleViewer, domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: "group-1"})
 	roleOnly := humanActor(domain.RoleViewer)
-	agent := agentActor(string(ownNode))
+	agent := agentActor(ownNode)
 	authorizer := Authorizer{}
 
 	cases := []struct {

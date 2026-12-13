@@ -175,18 +175,18 @@ func (a *Adapter) Handle(ctx context.Context, actor app.Actor, body []byte, sess
 	case "initialize":
 		return a.initialize(actor, request, sessionID, requestID)
 	case "notifications/initialized":
-		if _, ok := a.touch(actor, sessionID); !ok {
+		if !a.touch(actor, sessionID) {
 			return uninitialized()
 		}
 		return Result{Status: 202}
 	case "ping":
-		if _, ok := a.touch(actor, sessionID); !ok {
+		if !a.touch(actor, sessionID) {
 			return uninitialized()
 		}
 		return Result{Status: 200, Body: &mcp.ResponseBody{JSONRPC: "2.0", ID: request.ID, Result: map[string]any{}}}
 	}
 
-	if _, ok := a.touch(actor, sessionID); !ok {
+	if !a.touch(actor, sessionID) {
 		return uninitialized()
 	}
 	if !isTranslatedMethod(request.Method) {
@@ -282,9 +282,9 @@ func (a *Adapter) open(actor app.Actor) (string, error) {
 }
 
 // touch validates and refreshes one session for the caller.
-func (a *Adapter) touch(actor app.Actor, sessionID string) (*session, bool) {
+func (a *Adapter) touch(actor app.Actor, sessionID string) bool {
 	if sessionID == "" {
-		return nil, false
+		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -292,16 +292,16 @@ func (a *Adapter) touch(actor app.Actor, sessionID string) (*session, bool) {
 	a.pruneLocked(now)
 	existing, ok := a.sessions[sessionID]
 	if !ok {
-		return nil, false
+		return false
 	}
 	// A session belongs to the principal that opened it. Binding it prevents one
 	// authenticated caller from continuing another caller's handshake while still
 	// requiring every request to authenticate independently.
 	if existing.principalID != actor.Principal.ID || existing.principalKind != actor.Principal.Kind {
-		return nil, false
+		return false
 	}
 	existing.lastSeen = now
-	return existing, true
+	return true
 }
 
 // pruneLocked drops expired sessions. The caller holds the mutex.
