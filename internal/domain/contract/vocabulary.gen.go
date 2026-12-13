@@ -73,6 +73,40 @@ var AgentCapabilityStatusValues = []AgentCapabilityStatus{
 	"revoked",
 }
 
+// AgentCredentialKind is the generated form of the AgentCredentialKind schema.
+type AgentCredentialKind string
+
+// AgentCredentialKind values generated from the AgentCredentialKind schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	AgentCredentialKindStaticToken AgentCredentialKind = "static_token"
+	AgentCredentialKindOauthClient AgentCredentialKind = "oauth_client"
+)
+
+// AgentCredentialKindValues lists every legal AgentCredentialKind value once.
+var AgentCredentialKindValues = []AgentCredentialKind{
+	"static_token",
+	"oauth_client",
+}
+
+// AgentCredentialStatus is the generated form of the AgentCredentialStatus schema.
+type AgentCredentialStatus string
+
+// AgentCredentialStatus values generated from the AgentCredentialStatus schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	AgentCredentialStatusActive  AgentCredentialStatus = "active"
+	AgentCredentialStatusRevoked AgentCredentialStatus = "revoked"
+)
+
+// AgentCredentialStatusValues lists every legal AgentCredentialStatus value once.
+var AgentCredentialStatusValues = []AgentCredentialStatus{
+	"active",
+	"revoked",
+}
+
 // AgentIdentityStatus is the generated form of the AgentIdentityStatus schema.
 type AgentIdentityStatus string
 
@@ -275,6 +309,9 @@ const (
 	ErrorCodeSetupRequired           ErrorCode = "setup_required"
 	ErrorCodeSetupClosed             ErrorCode = "setup_closed"
 	ErrorCodeOidcFailed              ErrorCode = "oidc_failed"
+	ErrorCodeInvalidClient           ErrorCode = "invalid_client"
+	ErrorCodeInvalidGrant            ErrorCode = "invalid_grant"
+	ErrorCodeUnsupportedGrantType    ErrorCode = "unsupported_grant_type"
 	ErrorCodePlanFingerprintMismatch ErrorCode = "plan_fingerprint_mismatch"
 	ErrorCodePlanNotExecutable       ErrorCode = "plan_not_executable"
 	ErrorCodeTaskNotCancellable      ErrorCode = "task_not_cancellable"
@@ -307,6 +344,9 @@ var ErrorCodeValues = []ErrorCode{
 	"setup_required",
 	"setup_closed",
 	"oidc_failed",
+	"invalid_client",
+	"invalid_grant",
+	"unsupported_grant_type",
 	"plan_fingerprint_mismatch",
 	"plan_not_executable",
 	"task_not_cancellable",
@@ -2688,6 +2728,28 @@ func ParseAgentCapabilityKind(raw string) (AgentCapabilityKind, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown AgentCapabilityKind value %q", raw)
+}
+
+// ParseAgentCredentialKind validates untrusted input against the declared AgentCredentialKind values.
+func ParseAgentCredentialKind(raw string) (AgentCredentialKind, error) {
+	value := AgentCredentialKind(strings.TrimSpace(raw))
+	for _, candidate := range AgentCredentialKindValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown AgentCredentialKind value %q", raw)
+}
+
+// ParseAgentCredentialStatus validates untrusted input against the declared AgentCredentialStatus values.
+func ParseAgentCredentialStatus(raw string) (AgentCredentialStatus, error) {
+	value := AgentCredentialStatus(strings.TrimSpace(raw))
+	for _, candidate := range AgentCredentialStatusValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown AgentCredentialStatus value %q", raw)
 }
 
 // ParseAgentKeyAlgorithm validates untrusted input against the declared AgentKeyAlgorithm values.

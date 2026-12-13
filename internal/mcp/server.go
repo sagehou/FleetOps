@@ -49,7 +49,7 @@ type ServerInfo struct {
 type Config struct {
 	Services   app.Services
 	Authorizer Authorizer
-	// RateLimiter defaults to Unlimited when nil. #37 replaces it with the real policy.
+	// RateLimiter defaults to Unlimited when nil; the production binary supplies the #37 policy.
 	RateLimiter RateLimiter
 	// Metrics is the node metric read port. When nil the metric tool stays advertised but
 	// reports a stable `dependency_unavailable` result instead of inventing a data source.
@@ -141,12 +141,14 @@ func (s *Server) Handle(ctx context.Context, call Call) Reply {
 		return reject(methodNotFound(headerMethod), nil)
 	}
 
-	decision, err := s.limiter.Allow(ctx, call.Actor, rateClassFor(headerMethod, call.Name))
-	if err != nil {
-		return reject(internalFailure(), nil)
-	}
-	if !decision.Allowed {
-		return reject(rateLimited(decision), nil)
+	if !call.SkipRateLimit {
+		decision, err := s.limiter.Allow(ctx, call.Actor, rateClassFor(headerMethod, call.Name))
+		if err != nil {
+			return reject(internalFailure(), nil)
+		}
+		if !decision.Allowed {
+			return reject(rateLimited(decision), nil)
+		}
 	}
 
 	request, failure := parseEnvelope(call.Body)

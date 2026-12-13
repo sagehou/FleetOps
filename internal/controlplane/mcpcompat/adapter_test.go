@@ -349,3 +349,66 @@ func TestTasksMethodsAreRefusedOnThe2025Profile(t *testing.T) {
 		t.Errorf("the 2025 adapter forwarded a tasks method to the core: %+v", core.calls)
 	}
 }
+
+// quotaLimiter returns a fixed decision and records calls.
+type quotaLimiter struct {
+	allowed bool
+	retry   int
+	calls   int
+}
+
+// Allow implements mcp.RateLimiter.
+func (q *quotaLimiter) Allow(context.Context, app.Actor, mcp.RateClass) (mcp.LimitDecision, error) {
+	q.calls++
+	return mcp.LimitDecision{Allowed: q.allowed, RetryAfterSeconds: q.retry}, nil
+}
+
+// TestCompatibilityInitializeIsRateLimited proves the 2025-11-25 handshake is not a quota
+// bypass: an over-quota old client receives 429 rate_limited before a session is opened.
+func TestCompatibilityInitializeIsRateLimited(t *testing.T) {
+	t.Parallel()
+
+	limiter := &quotaLimiter{allowed: false, retry: 7}
+	adapter, core := newAdapter(t, Config{RateLimiter: limiter})
+	result := adapter.Handle(context.Background(), humanActor("user-1"),
+		initializeRequest("2025-11-25"), "", "request-init")
+	if result.Status != 429 || result.Rejection != codeRateLimited {
+		t.Fatalf("initialize = %+v, want 429 %s", result, codeRateLimited)
+	}
+	if result.RetryAfterSeconds != 7 {
+		t.Fatalf("Retry-After = %d, want 7", result.RetryAfterSeconds)
+	}
+	if result.Session != "" {
+		t.Fatal("a rate-limited initialize opened a session")
+	}
+	if len(core.calls) != 0 {
+		t.Fatalf("a rate-limited request reached the core (%d calls)", len(core.calls))
+	}
+	if limiter.calls != 1 {
+		t.Fatalf("limiter calls = %d, want 1", limiter.calls)
+	}
+}
+
+// TestCompatibilityTranslatedRequestDoesNotDoubleChargeTheQuota proves the adapter spends the
+// quota once and tells the core not to spend it again for the translated call.
+func TestCompatibilityTranslatedRequestDoesNotDoubleChargeTheQuota(t *testing.T) {
+	t.Parallel()
+
+	limiter := &quotaLimiter{allowed: true}
+	adapter, core := newAdapter(t, Config{RateLimiter: limiter})
+	actor := humanActor("user-1")
+	session := openedSession(t, adapter, actor)
+	result := adapter.Handle(context.Background(), actor, toolsListRequest(), session, "request-tools")
+	if result.Status != 200 {
+		t.Fatalf("tools/list = %d, want 200", result.Status)
+	}
+	if limiter.calls != 2 {
+		t.Fatalf("limiter calls = %d, want 2 (initialize + tools/list)", limiter.calls)
+	}
+	if len(core.calls) != 1 {
+		t.Fatalf("core calls = %d, want 1", len(core.calls))
+	}
+	if !core.calls[0].SkipRateLimit {
+		t.Fatal("the translated core call would spend the same quota a second time")
+	}
+}

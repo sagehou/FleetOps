@@ -58,6 +58,105 @@ export interface AgentConfigSnapshot {
 }
 
 /**
+ * Credential metadata. No field contains a presented value: `fingerprint` is a short,
+ * non-reversible digest prefix used for display and audit. The current plaintext is returned
+ * exactly once by the create or rotate response.
+ */
+export interface AgentCredential {
+  /**
+   * Stable credential UUID.
+   */
+  id: string;
+  agent_id: AgentIdentityId;
+  kind: AgentCredentialKind;
+  name: string;
+  status: AgentCredentialStatus;
+  /**
+   * OAuth client identifier. Public, not a secret. Present only for an oauth_client.
+   */
+  client_id?: string | undefined;
+  /**
+   * FleetOps issuer this OAuth client is bound to. A token request must name the same
+   * issuer; a mismatch is rejected as `invalid_client`. Static tokens omit it.
+   */
+  issuer?: string | undefined;
+  expires_at?: Timestamp | undefined;
+  created_by?: UserId | undefined;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  revoked_at?: Timestamp | undefined;
+  /**
+   * Stable reason code, not free-form operator text.
+   */
+  revocation_reason?: string | undefined;
+  secret_rotated_at?: Timestamp | undefined;
+  reminded_at?: Timestamp | undefined;
+  /**
+   * Short digest prefix of the current secret. Not a credential.
+   */
+  fingerprint?: string | undefined;
+}
+
+/**
+ * Create a static token or OAuth client. Exactly one expiry form is allowed: a preset
+ * `expires_in_days`, a custom `expires_at`, or `permanent: true`. When none is supplied the
+ * documented default is 90 days.
+ */
+export interface AgentCredentialCreate {
+  kind: AgentCredentialKind;
+  name: string;
+  /**
+   * OAuth issuer binding. Omitted means the instance issuer. A static token must omit it.
+   */
+  issuer?: string | undefined;
+  expires_in_days?: 30 | 90 | 180 | 365 | undefined;
+  expires_at?: Timestamp | undefined;
+  permanent?: boolean | undefined;
+}
+
+/**
+ * One-time secret presentation. The server keeps only a hash; this response is the only time
+ * the plaintext is readable. `previous_secret_expires_at` is set only for an OAuth client
+ * rotation and bounds the old secret's overlap window.
+ */
+export interface AgentCredentialIssued {
+  credential: AgentCredential;
+  secret: string;
+  /**
+   * OAuth client identifier, present only for an oauth_client.
+   */
+  client_id?: string | undefined;
+  previous_secret_expires_at?: Timestamp | undefined;
+}
+
+/**
+ * Credential kind. A static token is a bearer value with a configured expiry or no expiry;
+ * an OAuth client exchanges its secret for a short-lived opaque access token. The client
+ * secret itself is never accepted as a bearer token.
+ */
+export type AgentCredentialKind = "static_token" | "oauth_client";
+
+/**
+ * Credentials attached to one Agent, newest first.
+ */
+export interface AgentCredentialList {
+  items: AgentCredential[];
+}
+
+/**
+ * Optional revocation reason. The service supplies `operator_revoked` when omitted.
+ */
+export interface AgentCredentialRevoke {
+  reason?: string | undefined;
+}
+
+/**
+ * Credential lifecycle. Revocation is terminal and effective on the next request; expiry is
+ * derived from `expires_at` and does not require a background sweep.
+ */
+export type AgentCredentialStatus = "active" | "revoked";
+
+/**
  * Device-specific Agent identity. The private key never leaves the Agent and is
  * never part of any API payload. The Control Plane stores only public key material
  * and salted fingerprints.
@@ -683,7 +782,7 @@ export type EnrollmentStatus = "issued" | "consumed" | "expired" | "revoked";
  * API v1. Clients localize from this code; `Problem.detail` is a safe English
  * message and must not be shown verbatim when a localized catalog entry exists.
  */
-export type ErrorCode = "validation_failed" | "unauthenticated" | "permission_denied" | "not_found" | "conflict" | "idempotency_conflict" | "idempotency_key_required" | "rate_limited" | "payload_too_large" | "unsupported_media_type" | "version_unsupported" | "state_transition_rejected" | "approval_required" | "approval_expired" | "mfa_required" | "mfa_invalid" | "session_expired" | "step_up_required" | "setup_required" | "setup_closed" | "oidc_failed" | "plan_fingerprint_mismatch" | "plan_not_executable" | "task_not_cancellable" | "task_unknown_outcome" | "precondition_failed" | "dependency_unavailable" | "internal_error";
+export type ErrorCode = "validation_failed" | "unauthenticated" | "permission_denied" | "not_found" | "conflict" | "idempotency_conflict" | "idempotency_key_required" | "rate_limited" | "payload_too_large" | "unsupported_media_type" | "version_unsupported" | "state_transition_rejected" | "approval_required" | "approval_expired" | "mfa_required" | "mfa_invalid" | "session_expired" | "step_up_required" | "setup_required" | "setup_closed" | "oidc_failed" | "invalid_client" | "invalid_grant" | "unsupported_grant_type" | "plan_fingerprint_mismatch" | "plan_not_executable" | "task_not_cancellable" | "task_unknown_outcome" | "precondition_failed" | "dependency_unavailable" | "internal_error";
 
 /**
  * Durable event. Event bodies carry structured, language-neutral payloads and point at
@@ -1869,6 +1968,32 @@ export interface NodeUpdate {
   node_group_id?: string | null | undefined;
   tags?: string[] | undefined;
   collection_policy_id?: string | null | undefined;
+}
+
+/**
+ * Short-lived opaque access token. `expires_in` is seconds; the token is a bearer value and
+ * must never be stored in ordinary configuration or a Skill file.
+ */
+export interface OAuthAccessToken {
+  access_token: string;
+  token_type: "Bearer";
+  expires_in: number;
+}
+
+/**
+ * OAuth 2.0 Client Credentials grant. Sent as `application/x-www-form-urlencoded` per RFC
+ * 6749 or, for FleetOps clients, as this JSON shape. The secret belongs in the body or an
+ * HTTP Basic header, never in a URL.
+ */
+export interface OAuthClientCredentialsRequest {
+  grant_type: "client_credentials";
+  /**
+   * FleetOps issuer the client credential was created for. The token endpoint refuses a
+   * credential presented under a different issuer.
+   */
+  issuer: string;
+  client_id: string;
+  client_secret: string;
 }
 
 /**
@@ -3218,6 +3343,7 @@ export type ApiOperationId =
   | "completeMfaChallenge"
   | "completeOidcAuthorization"
   | "confirmTotpEnrollment"
+  | "createAgentCredential"
   | "createCollectionPolicy"
   | "createEnrollment"
   | "createNode"
@@ -3247,7 +3373,9 @@ export type ApiOperationId =
   | "getReadiness"
   | "getTask"
   | "getVersion"
+  | "issueOAuthAccessToken"
   | "listAgentCapabilities"
+  | "listAgentCredentials"
   | "listAgents"
   | "listAuditEvents"
   | "listAuthSessions"
@@ -3274,9 +3402,12 @@ export type ApiOperationId =
   | "retireNode"
   | "reviseCollectionPolicy"
   | "revokeAgent"
+  | "revokeAgentCredential"
   | "revokeAuthSession"
   | "revokeEnrollment"
   | "rotateAgentCredential"
+  | "rotateAgentCredentialSecret"
+  | "rotateOAuthClientSecret"
   | "streamNodeLogs"
   | "submitAgentLogChunk"
   | "submitEnrollment"
@@ -3317,6 +3448,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "completeMfaChallenge", method: "POST", path: "/api/v1/auth/mfa/verify", tag: "auth", deprecated: false },
   { operationId: "completeOidcAuthorization", method: "GET", path: "/api/v1/auth/oidc/callback", tag: "auth", deprecated: false },
   { operationId: "confirmTotpEnrollment", method: "POST", path: "/api/v1/auth/mfa/totp/confirm", tag: "auth", deprecated: false },
+  { operationId: "createAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/credentials", tag: "agents", deprecated: false },
   { operationId: "createCollectionPolicy", method: "POST", path: "/api/v1/collection-policies", tag: "telemetry", deprecated: false },
   { operationId: "createEnrollment", method: "POST", path: "/api/v1/agents/enrollments", tag: "agents", deprecated: false },
   { operationId: "createNode", method: "POST", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
@@ -3346,7 +3478,9 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "getReadiness", method: "GET", path: "/api/v1/health/ready", tag: "meta", deprecated: false },
   { operationId: "getTask", method: "GET", path: "/api/v1/tasks/{taskId}", tag: "operations", deprecated: false },
   { operationId: "getVersion", method: "GET", path: "/api/v1/version", tag: "meta", deprecated: false },
+  { operationId: "issueOAuthAccessToken", method: "POST", path: "/api/v1/oauth/token", tag: "agents", deprecated: false },
   { operationId: "listAgentCapabilities", method: "GET", path: "/api/v1/agents/{agentId}/capabilities", tag: "agents", deprecated: false },
+  { operationId: "listAgentCredentials", method: "GET", path: "/api/v1/agents/{agentId}/credentials", tag: "agents", deprecated: false },
   { operationId: "listAgents", method: "GET", path: "/api/v1/agents", tag: "agents", deprecated: false },
   { operationId: "listAuditEvents", method: "GET", path: "/api/v1/audit-events", tag: "operations", deprecated: false },
   { operationId: "listAuthSessions", method: "GET", path: "/api/v1/auth/sessions", tag: "auth", deprecated: false },
@@ -3373,9 +3507,12 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "retireNode", method: "DELETE", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "reviseCollectionPolicy", method: "PUT", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
   { operationId: "revokeAgent", method: "POST", path: "/api/v1/agents/{agentId}/revoke", tag: "agents", deprecated: false },
+  { operationId: "revokeAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/credentials/{credentialId}/revoke", tag: "agents", deprecated: false },
   { operationId: "revokeAuthSession", method: "DELETE", path: "/api/v1/auth/sessions/{sessionId}", tag: "auth", deprecated: false },
   { operationId: "revokeEnrollment", method: "POST", path: "/api/v1/agents/enrollments/{enrollmentId}/revoke", tag: "agents", deprecated: false },
   { operationId: "rotateAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/rotate-credential", tag: "agents", deprecated: false },
+  { operationId: "rotateAgentCredentialSecret", method: "POST", path: "/api/v1/agents/{agentId}/credentials/{credentialId}/rotate", tag: "agents", deprecated: false },
+  { operationId: "rotateOAuthClientSecret", method: "POST", path: "/api/v1/oauth/rotate", tag: "agents", deprecated: false },
   { operationId: "streamNodeLogs", method: "GET", path: "/api/v1/nodes/{nodeId}/logs/stream", tag: "logs", deprecated: false },
   { operationId: "submitAgentLogChunk", method: "POST", path: "/api/v1/agent/log-requests/{requestId}/chunks", tag: "agents", deprecated: false },
   { operationId: "submitEnrollment", method: "POST", path: "/api/v1/agent/enroll", tag: "agents", deprecated: false },

@@ -68,6 +68,12 @@ type harness struct {
 // record commit together" is exercised against the component that enforces it.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil)
+}
+
+// newHarnessWith builds the same real engine with a test-specific configuration.
+func newHarnessWith(t *testing.T, configure func(*tasks.Config)) *harness {
+	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
@@ -89,14 +95,18 @@ func newHarness(t *testing.T) *harness {
 	}
 	events := tasks.NewBroker(64)
 	t.Cleanup(events.Close)
-	engine, err := tasks.New(tasks.Config{
+	cfg := tasks.Config{
 		Store:   store,
 		AuditTx: auditService,
 		Tx:      store,
 		ReadTx:  store,
 		Clock:   clock,
 		Events:  events,
-	})
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	engine, err := tasks.New(cfg)
 	if err != nil {
 		t.Fatalf("build task engine: %v", err)
 	}

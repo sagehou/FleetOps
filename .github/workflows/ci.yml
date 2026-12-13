@@ -324,6 +324,68 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # MCP Agent credentials and rate limits (Issue #37): static-token and OAuth
+  # client-credentials lifecycle, hash-only storage, secret rotation overlap,
+  # immediate revocation, owner-disable and permission-reduction re-checks, expiry
+  # reminders, bounded global/per-principal quotas, the client refresh/backoff path
+  # and the MCP transport bearer branch.
+  #
+  # Every case uses temporary SQLite directories or httptest. No real issuer,
+  # production credential, container or VPS is involved.
+  # ---------------------------------------------------------------------------
+  credentials:
+    name: credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Credential, token, rotation, revocation, reminder and quota tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make credentials-verify
+
+      - name: Credential coverage summary
+        if: always()
+        run: |
+          if [ -s dist/credentials/coverage.out ]; then
+            {
+              echo '### Credential coverage'
+              echo '```text'
+              go tool cover -func=dist/credentials/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named credential acceptance test ran
+        run: |
+          set -euo pipefail
+          count=$(grep -c -- '--- PASS: Test' dist/credentials/test.log)
+          echo "credentials: ${count} named acceptance tests passed"
+          test "$count" -ge 45
+
+      - name: Upload credential reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: credentials-reports
+          path: dist/credentials/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Bootstrap and enrollment (Issue #9): one-time node-bound tokens, hash-only
   # storage, atomic consumption, expiry/replay/cross-node/concurrent/revocation
   # negatives, public-key validation and the Agent key store.
@@ -2313,6 +2375,7 @@ jobs:
       - mcp
       - auth
       - rbac
+      - credentials
       - audit
       - persistence
       - telemetry
@@ -2342,6 +2405,7 @@ jobs:
         mcp=${{ needs.mcp.result }}
         auth=${{ needs.auth.result }}
         rbac=${{ needs.rbac.result }}
+        credentials=${{ needs.credentials.result }}
         audit=${{ needs.audit.result }}
         persistence=${{ needs.persistence.result }}
         telemetry=${{ needs.telemetry.result }}

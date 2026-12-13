@@ -199,10 +199,10 @@ competing contract.
 
 | Owner | What is missing | Current behaviour |
 | --- | --- | --- |
-| #8 | Real credential resolution beyond sessions and signed Agent requests | Sessions and signed Agent requests are resolved by #8; a static bearer token is refused explicitly (#37). The MCP surface constructs `mcp.PermissionAuthorizer` in `internal/controlplane/mcpapi`. |
+| #8 | Real credential resolution beyond sessions and signed Agent requests | Sessions and signed Agent requests are resolved by #8. Issue #37 adds opaque static/OAuth bearer credentials; the MCP transport resolves them through `app.CredentialService`, and the surface constructs `mcp.PermissionAuthorizer` in `internal/controlplane/mcpapi`. |
 | #10, #35 | A metric query path. The contract publishes metric *ingestion* and `app.TelemetryService` has no read method. | `fleetops_get_node_metrics` is advertised and returns `dependency_unavailable` with `recovery: contact_owner`. `NodeMetricsReader` is the port; do not add a second metric schema. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
-| #37 | Rate limiting policy | `Unlimited` is the placeholder. The Tasks methods already spend the `read`/`write` class the policy will enforce; no threshold is invented. |
+| #37 | Rate limiting policy | Installed: the production binary supplies the bounded global/Agent limiter; `Unlimited` remains only as a library test seam. See [MCP-CREDENTIALS.md](MCP-CREDENTIALS.md). |
 | #33 | Audit sink for tool calls | The actor carries `Transport` and `RequestID` so the service records with MCP attribution. |
 
 The #34 and #36 rows are closed: `internal/controlplane/mcphttp` mounts the transport, keeps

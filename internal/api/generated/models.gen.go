@@ -79,6 +79,96 @@ type AgentConfigSnapshot struct {
 	Limits                   *AgentRuntimeLimits       `json:"limits,omitempty"`
 }
 
+// AgentCredential is the generated Go form of the `AgentCredential` schema.
+// Credential metadata. No field contains a presented value: `fingerprint` is a short,
+// non-reversible digest prefix used for display and audit. The current plaintext is returned
+// exactly once by the create or rotate response.
+type AgentCredential struct {
+	// Stable credential UUID.
+	// OAuth client identifier. Public, not a secret. Present only for an oauth_client.
+	// FleetOps issuer this OAuth client is bound to. A token request must name the same
+	// issuer; a mismatch is rejected as `invalid_client`. Static tokens omit it.
+	// Stable reason code, not free-form operator text.
+	// Short digest prefix of the current secret. Not a credential.
+	ID               string                `json:"id"`
+	AgentID          AgentIdentityID       `json:"agent_id"`
+	Kind             AgentCredentialKind   `json:"kind"`
+	Name             string                `json:"name"`
+	Status           AgentCredentialStatus `json:"status"`
+	ClientID         *string               `json:"client_id,omitempty"`
+	Issuer           *string               `json:"issuer,omitempty"`
+	ExpiresAt        *Timestamp            `json:"expires_at,omitempty"`
+	CreatedBy        *UserID               `json:"created_by,omitempty"`
+	CreatedAt        Timestamp             `json:"created_at"`
+	UpdatedAt        Timestamp             `json:"updated_at"`
+	RevokedAt        *Timestamp            `json:"revoked_at,omitempty"`
+	RevocationReason *string               `json:"revocation_reason,omitempty"`
+	SecretRotatedAt  *Timestamp            `json:"secret_rotated_at,omitempty"`
+	RemindedAt       *Timestamp            `json:"reminded_at,omitempty"`
+	Fingerprint      *string               `json:"fingerprint,omitempty"`
+}
+
+// AgentCredentialCreate is the generated Go form of the `AgentCredentialCreate` schema.
+// Create a static token or OAuth client. Exactly one expiry form is allowed: a preset
+// `expires_in_days`, a custom `expires_at`, or `permanent: true`. When none is supplied the
+// documented default is 90 days.
+type AgentCredentialCreate struct {
+	// OAuth issuer binding. Omitted means the instance issuer. A static token must omit it.
+	Kind          AgentCredentialKind `json:"kind"`
+	Name          string              `json:"name"`
+	Issuer        *string             `json:"issuer,omitempty"`
+	ExpiresInDays *int64              `json:"expires_in_days,omitempty"`
+	ExpiresAt     *Timestamp          `json:"expires_at,omitempty"`
+	Permanent     *bool               `json:"permanent,omitempty"`
+}
+
+// AgentCredentialIssued is the generated Go form of the `AgentCredentialIssued` schema.
+// One-time secret presentation. The server keeps only a hash; this response is the only time
+// the plaintext is readable. `previous_secret_expires_at` is set only for an OAuth client
+// rotation and bounds the old secret's overlap window.
+type AgentCredentialIssued struct {
+	// OAuth client identifier, present only for an oauth_client.
+	Credential              AgentCredential `json:"credential"`
+	Secret                  string          `json:"secret"`
+	ClientID                *string         `json:"client_id,omitempty"`
+	PreviousSecretExpiresAt *Timestamp      `json:"previous_secret_expires_at,omitempty"`
+}
+
+// AgentCredentialKind is the generated Go form of the `AgentCredentialKind` enum.
+// Credential kind. A static token is a bearer value with a configured expiry or no expiry;
+// an OAuth client exchanges its secret for a short-lived opaque access token. The client
+// secret itself is never accepted as a bearer token.
+type AgentCredentialKind string
+
+// Allowed values for the generated enum.
+const (
+	AgentCredentialKindStaticToken AgentCredentialKind = "static_token"
+	AgentCredentialKindOauthClient AgentCredentialKind = "oauth_client"
+)
+
+// AgentCredentialList is the generated Go form of the `AgentCredentialList` schema.
+// Credentials attached to one Agent, newest first.
+type AgentCredentialList struct {
+	Items []AgentCredential `json:"items"`
+}
+
+// AgentCredentialRevoke is the generated Go form of the `AgentCredentialRevoke` schema.
+// Optional revocation reason. The service supplies `operator_revoked` when omitted.
+type AgentCredentialRevoke struct {
+	Reason *string `json:"reason,omitempty"`
+}
+
+// AgentCredentialStatus is the generated Go form of the `AgentCredentialStatus` enum.
+// Credential lifecycle. Revocation is terminal and effective on the next request; expiry is
+// derived from `expires_at` and does not require a background sweep.
+type AgentCredentialStatus string
+
+// Allowed values for the generated enum.
+const (
+	AgentCredentialStatusActive  AgentCredentialStatus = "active"
+	AgentCredentialStatusRevoked AgentCredentialStatus = "revoked"
+)
+
 // AgentIdentity is the generated Go form of the `AgentIdentity` schema.
 // Device-specific Agent identity. The private key never leaves the Agent and is
 // never part of any API payload. The Control Plane stores only public key material
@@ -688,6 +778,9 @@ const (
 	ErrorCodeSetupRequired           ErrorCode = "setup_required"
 	ErrorCodeSetupClosed             ErrorCode = "setup_closed"
 	ErrorCodeOidcFailed              ErrorCode = "oidc_failed"
+	ErrorCodeInvalidClient           ErrorCode = "invalid_client"
+	ErrorCodeInvalidGrant            ErrorCode = "invalid_grant"
+	ErrorCodeUnsupportedGrantType    ErrorCode = "unsupported_grant_type"
 	ErrorCodePlanFingerprintMismatch ErrorCode = "plan_fingerprint_mismatch"
 	ErrorCodePlanNotExecutable       ErrorCode = "plan_not_executable"
 	ErrorCodeTaskNotCancellable      ErrorCode = "task_not_cancellable"
@@ -1820,6 +1913,28 @@ type NodeUpdate struct {
 	NodeGroupID        string   `json:"node_group_id,omitempty"`
 	Tags               []string `json:"tags,omitempty"`
 	CollectionPolicyID string   `json:"collection_policy_id,omitempty"`
+}
+
+// OAuthAccessToken is the generated Go form of the `OAuthAccessToken` schema.
+// Short-lived opaque access token. `expires_in` is seconds; the token is a bearer value and
+// must never be stored in ordinary configuration or a Skill file.
+type OAuthAccessToken struct {
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	ExpiresIn   int64  `json:"expires_in"`
+}
+
+// OAuthClientCredentialsRequest is the generated Go form of the `OAuthClientCredentialsRequest` schema.
+// OAuth 2.0 Client Credentials grant. Sent as `application/x-www-form-urlencoded` per RFC
+// 6749 or, for FleetOps clients, as this JSON shape. The secret belongs in the body or an
+// HTTP Basic header, never in a URL.
+type OAuthClientCredentialsRequest struct {
+	// FleetOps issuer the client credential was created for. The token endpoint refuses a
+	// credential presented under a different issuer.
+	GrantType    string `json:"grant_type"`
+	Issuer       string `json:"issuer"`
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
 }
 
 // OidcAuthorizeRequest is the generated Go form of the `OidcAuthorizeRequest` schema.
