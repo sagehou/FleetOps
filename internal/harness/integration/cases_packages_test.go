@@ -204,7 +204,7 @@ func TestPackageUpdateReadAndPlan(t *testing.T) {
 INSERT INTO resources (id, kind, node_id, display_name, visibility, provenance_source,
                        provenance_observed_at, provenance_confidence, updated_at)
 VALUES (?, 'package', ?, ?, 'active', 'agent_discovery', ?, 1.0, ?)`,
-		string(resourceID), string(nodeID), update.Name, observed, observed); err != nil {
+		resourceID, nodeID, update.Name, observed, observed); err != nil {
 		c.Fail("seed the package inventory resource: %v", err)
 	}
 	result, err := packageService.CreateUpgradePlan(ctx, actor, app.PackagePlanInput{NodeID: nodeID})
@@ -217,12 +217,12 @@ VALUES (?, 'package', ?, ?, 'active', 'agent_discovery', ?, 1.0, ?)`,
 	c.Require(plan.Risk == contract.RiskLevelHigh && plan.RequiresApproval,
 		"plan risk = %q requires_approval=%t, want a high plan that needs approval", plan.Risk, plan.RequiresApproval)
 	c.Require(len(plan.Targets) == 2 && plan.Targets[0].Type == contract.ScopeTypeNode &&
-		plan.Targets[1].Type == contract.ScopeTypeResource && plan.Targets[1].ID == string(resourceID),
+		plan.Targets[1].Type == contract.ScopeTypeResource && plan.Targets[1].ID == resourceID,
 		"plan targets = %+v, want the node and the package resource", plan.Targets)
 	c.Step("the production service created a fingerprinted high-risk upgrade plan for %s", update.Name)
 
 	c.Detail("planID", plan.ID)
-	c.Detail("packageResourceID", string(resourceID))
+	c.Detail("packageResourceID", resourceID)
 	c.Pass()
 }
 
