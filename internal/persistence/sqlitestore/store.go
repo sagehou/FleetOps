@@ -300,15 +300,17 @@ func (s *Store) Migrate(ctx context.Context) (persistence.MigrationResult, error
 	applied, err := s.migrations.Apply(ctx, s.db.Writer(), migrate.Options{
 		Logger: s.logf,
 	})
+	// Applied, not Pending: under concurrency another process may have recorded a version while this
+	// one waited for the write lock, and reporting it as ours would overstate what this call did.
+	// Record the committed prefix even when the run ends in ErrBusy: those versions are durable,
+	// and a caller that retries must not lose them from its accounting.
+	for _, migration := range applied.Applied {
+		result.Applied = append(result.Applied, migration.Version)
+	}
 	if err != nil {
 		return result, fmt.Errorf("%w: %w", persistence.ErrMigrationFailed, mapError(err))
 	}
 	result.BackupPath = backupPath
-	// Applied, not Pending: under concurrency another process may have recorded a version while this
-	// one waited for the write lock, and reporting it as ours would overstate what this call did.
-	for _, migration := range applied.Applied {
-		result.Applied = append(result.Applied, migration.Version)
-	}
 	// Nothing applied by this call means nothing was applied, even though the plan had pending work
 	// when it was computed. Reporting a migration that this process did not perform would be a lie
 	// that a caller could mistake for "my upgrade ran".
