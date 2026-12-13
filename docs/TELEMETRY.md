@@ -110,10 +110,14 @@ leaves the ready queue, stays inside the bounded buffer as evidence, is counted 
 acknowledgement would claim a server confirmation that never happened.
 
 An inventory snapshot is stored as history even when it arrives after a newer one. Current
-resource values are protected by a per-resource observation-time comparison, so a late
-snapshot cannot overwrite a newer observation. A partial (`incomplete = true`) snapshot never
-deletes previously known resources; nothing in this Issue deletes resources, because removal
-is a Resource Graph decision (#40/#41).
+resource values are protected by a per-source-priority and observation-time comparison, so a
+late snapshot cannot overwrite a newer observation and an Agent cannot overwrite an
+administrator correction. Missing detection is per collector: only a collector that ran and
+reported `available` may tombstone its own resource kinds, and an unconfigured, unavailable or
+failed collector keeps the previous graph values. Relationship aging additionally requires the
+snapshot not be `incomplete`, because the Agent truncates the whole relationship list at the
+contract cap. An offline Agent sends no snapshot and changes nothing. Issue #40 owns that
+decision and the tombstone. See [RESOURCE-GRAPH.md](RESOURCE-GRAPH.md).
 
 ## Liveness
 

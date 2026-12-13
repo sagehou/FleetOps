@@ -17,7 +17,7 @@ Delivered:
   delivery of drift events through the existing event/outbox path.
 - `internal/agent/state` migration level 8 — the Agent's durable baseline, pending episodes and
   per-kind "baseline established" marker.
-- `internal/persistence/sqlitestore` migration `0018` — the Control Plane's `config_drift`
+- `internal/persistence/sqlitestore` migration `0019` — the Control Plane's `config_drift`
   projection, written in the same transaction as the drift event.
 - `internal/controlplane/drift` — the authorized read-back service: list, get and aggregate by
   resource kind, state and classification.
@@ -174,7 +174,7 @@ Agent (`agent-state.db`, migration level 8):
 | `agent_drift_pending` | the current debounced episode, its observation count and whether it was announced |
 | `agent_drift_kind` | the "first complete observation established the baseline" marker |
 
-Control Plane (`controlplane.sqlite`, migration `0018`):
+Control Plane (`controlplane.sqlite`, migration `0019`):
 
 `config_drift` is the current-state projection keyed by `(node, resource_kind, resource_key)`. The
 event remains the append-only history. The projection is written inside the same ingestion

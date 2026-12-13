@@ -187,6 +187,11 @@ func (s *Store) Telemetry() persistence.TelemetryRepository {
 	return &telemetryRepo{r: &repos{store: s}}
 }
 
+// ResourceGraph returns the typed relationship and tombstone repository.
+func (s *Store) ResourceGraph() persistence.ResourceGraphRepository {
+	return &resourceGraphRepo{r: &repos{store: s}}
+}
+
 // Discovery returns the discovery decision store owned by Issue #17.
 func (s *Store) Discovery() persistence.DiscoveryRepository {
 	return &discoveryRepo{r: &repos{store: s}}
@@ -513,6 +518,9 @@ func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
 }
 func (r *repos) Tasks() persistence.TaskRepository { return &taskRepo{r: r} }
+func (r *repos) ResourceGraph() persistence.ResourceGraphRepository {
+	return &resourceGraphRepo{r: r}
+}
 func (r *repos) Plans() persistence.PlanRepository { return &planRepo{r: r} }
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.

@@ -400,6 +400,7 @@ func run(args []string, stdout io.Writer) error {
 		// not need the discovery application service (built later) and cannot accidentally
 		// decide anything on the Agent's behalf.
 		Decisions: store.Discovery(),
+		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)
