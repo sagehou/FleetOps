@@ -65,6 +65,7 @@ type SystemdState struct {
 // without systemd, a restricted container and a permission refusal are all normal operating
 // conditions, and turning them into loop failures would make every such node look broken.
 func (m *Manager) CollectSystemd(ctx context.Context) error {
+	m.refreshPolicy()
 	if m.config.Systemd == nil {
 		return ErrSystemdUnavailable
 	}
@@ -89,7 +90,7 @@ func (m *Manager) CollectSystemd(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	m.appendSamples(samples)
+	m.ingestSamples(samples)
 	return nil
 }
 
@@ -217,30 +218,78 @@ func (m *Manager) systemdSamples(inventory collector.SystemdInventory) ([]genera
 // A non-available collection contributes nothing and marks the snapshot incomplete instead.
 // Contributing an empty list would publish "this node has no units", which is exactly the false
 // claim the four availability states exist to prevent.
-func (m *Manager) systemdResources(ctx context.Context, collectedAt domain.Timestamp) ([]domain.Resource, bool) {
+func (m *Manager) systemdResources(ctx context.Context, collectedAt domain.Timestamp) ([]domain.Resource, []domain.RelationshipObservation, []generated.CollectorStatus, bool) {
 	if m.config.Systemd == nil {
-		return nil, false
+		// An unconfigured collector did not run. It contributes no status, so the Control
+		// Plane must not read its absence as an empty host or age its resources.
+		return nil, nil, nil, false
 	}
 	inventory, err := m.config.Systemd.Collect(ctx)
 	if err != nil {
 		// A cancelled context is the caller's decision, not an incomplete host. Reporting it as
 		// incomplete would mark a shutdown as a partial snapshot.
 		if ctx.Err() != nil {
-			return nil, false
+			return nil, nil, nil, false
 		}
 		m.logger.Warn("systemd inventory collection failed", slog.String("error", err.Error()))
-		return nil, true
+		return nil, nil, []generated.CollectorStatus{
+			collectorFailureForError(CollectorNameSystemd, err, collectedAt),
+		}, true
 	}
 	state := SystemdState{State: inventory.State, Detail: inventory.Detail, Units: len(inventory.Units)}
 	m.mu.Lock()
 	m.systemd = &state
 	m.mu.Unlock()
+	status := systemdCollectorStatus(inventory, collectedAt)
 	if !inventory.Available() {
 		// No units are contributed, and the snapshot is marked incomplete so a reader does not
 		// mistake an unanswerable collector for a bare host.
-		return nil, true
+		return nil, nil, []generated.CollectorStatus{status}, true
 	}
-	return inventory.Resources(m.config.NodeID, collectedAt), false
+	return inventory.Resources(m.config.NodeID, collectedAt),
+		inventory.Relationships(m.config.NodeID, collectedAt),
+		[]generated.CollectorStatus{status}, false
+}
+
+// systemdCollectorStatus renders the systemd collector's availability for the snapshot.
+func systemdCollectorStatus(inventory collector.SystemdInventory,
+	collectedAt domain.Timestamp) generated.CollectorStatus {
+	observedAt := inventory.CollectedAt
+	if observedAt.IsZero() {
+		observedAt = collectedAt
+	}
+	return generated.CollectorStatus{
+		Collector:  CollectorNameSystemd,
+		State:      collectorAvailability(inventory.State),
+		ObservedAt: timestampPointer(observedAt.UTC()),
+	}
+}
+
+// CollectorNameSystemd is the stable collector name for systemd inventory.
+const CollectorNameSystemd = domain.CollectorSystemd
+
+// generatedRelationships converts domain relationship observations into the contract wire shape.
+//
+// The conversion is explicit for the same reason as generatedResources: a new contract field must
+// be a deliberate edit here rather than a silently omitted value.
+func generatedRelationships(observations []domain.RelationshipObservation) []generated.ResourceRelationship {
+	out := make([]generated.ResourceRelationship, 0, len(observations))
+	for _, observation := range observations {
+		converted := generated.ResourceRelationship{
+			FromResourceID:   generated.ResourceID(observation.FromResourceID),
+			ToResourceID:     generated.ResourceID(observation.ToResourceID),
+			RelationshipType: generated.RelationshipType(observation.Type),
+			Visibility:       generated.ResourceVisibility(observation.Visibility),
+			Source:           generated.RelationshipSource(observation.Source),
+			ObservedAt:       timestampPointer(observation.ObservedAt),
+		}
+		if observation.Confidence != 0 {
+			confidence := observation.Confidence
+			converted.Confidence = &confidence
+		}
+		out = append(out, converted)
+	}
+	return out
 }
 
 // generatedResources converts domain resources into the contract wire shape.

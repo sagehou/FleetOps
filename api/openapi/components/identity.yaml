@@ -182,6 +182,42 @@ schemas:
       revoked_at:
         $ref: './common.yaml#/schemas/Timestamp'
 
+  AgentCapabilityGrantItem:
+    type: object
+    description: |
+      One capability an authorized operator grants explicitly. Mutating capabilities such as
+      docker_lifecycle and systemd_lifecycle are never granted by enrollment.
+    required: [kind]
+    additionalProperties: false
+    properties:
+      kind:
+        $ref: '#/schemas/AgentCapabilityKind'
+      scope:
+        type: array
+        maxItems: 64
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      constraints:
+        type: object
+        additionalProperties:
+          type: string
+          maxLength: 256
+
+  AgentCapabilityGrant:
+    type: object
+    description: |
+      Replacement capability grant. The full set is written atomically; an omitted capability is
+      revoked. The service intersects every mapped permission with the caller's and owning user's
+      current ceilings.
+    required: [capabilities]
+    additionalProperties: false
+    properties:
+      capabilities:
+        type: array
+        maxItems: 128
+        items:
+          $ref: '#/schemas/AgentCapabilityGrantItem'
+
   EnrollmentStatus:
     type: string
     description: |

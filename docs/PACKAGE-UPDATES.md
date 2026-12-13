@@ -22,10 +22,9 @@ Delivered:
   upgrade-plan builder.
 - `internal/controlplane/packages` — the authorized service that reads the projection and calls
   #25's `CreatePlan`; it does not run a package manager or approve its own plan.
-- `internal/persistence/sqlitestore/migrations/packages/0018_package_update_state.sql` — the
-  current-state projection and the additive event-type CHECK. This branch uses 0018 so its own
-  history is contiguous while #22/#40's 0018/0019 are in flight; the merge owner renumbers it to
-  0020 when those land.
+- `internal/persistence/sqlitestore/migrations/packages/0021_package_update_state.sql` — the
+  current-state projection and the additive event-type CHECK. 0016-0020 belong to #19, #37, #40,
+  #22 and #32, so this Issue takes the next free number.
 - `config.LoopPackages` — an independent six-hour local cadence; the first cycle runs at start.
 
 Deliberately **not** delivered:
@@ -186,7 +185,7 @@ service never approves, submits or executes it.
 
 ## Persistence and read-back
 
-Migration `0018_package_update_state.sql` on this branch (renumbered to `0020` at merge) adds `package_update_state`, keyed by node, with the
+Migration `0021_package_update_state.sql` adds `package_update_state`, keyed by node, with the
 availability, manager/distribution, counts, reboot/disk evidence, the validated payload and the
 receive instant. It also rebuilds the `events` table's CHECK constraint to accept the additive
 `package.updates_detected` type; SQLite cannot alter a CHECK in place, so the table is recreated

@@ -156,14 +156,22 @@ What is frozen, and what the claim enforces, is the declared parameter **shape**
    required parameter must be present and the count must be within that schema's limit
    (`TestValidateSchemaEnforcesARegisteredOperationSchema`).
 
-The registry is empty until the operation catalogue lands, and it is empty *deliberately*: a guessed
-required-parameter list would refuse valid work or, worse, accept a step that cannot execute.
-`RegisterStepOperationSchema` is the one-line seam #21/#26/#52 fill.
-`TestClaimRefusesATaskWhoseParametersViolateTheSchema` keeps the claim-side check honest.
+The registry is still empty, and it is empty *deliberately*: a guessed required-parameter list
+would refuse valid work or, worse, accept a step that cannot execute. Issue #21 validates the one
+parameter its controlled plans declare (`resource_id`) in the plan service, where the value is
+present and can be bound; the claim still enforces every contract bound. An operation whose
+parameters must be checked by value at claim time cannot do so without a contract change that
+persists them, so `RegisterStepOperationSchema` remains the seam #26/#52 fill when such values
+exist. `TestClaimRefusesATaskWhoseParametersViolateTheSchema` keeps the claim-side check honest.
 
 The Agent identity, node, capabilities and scopes all come from the authenticated request. The body
 names an `agent_id`, but the service refuses a claim where the authenticated principal is not that
 Agent, so a signed Agent cannot claim on another's behalf.
+
+A claimed task exposes each step's `parameters_hash` (added additively for #21). The controlled
+operation executor recomputes the binding from the target and refuses a mismatch before calling a
+host adapter; the local attempt ledger also records the plan fingerprint, so a later delivery with
+different approved content is refused.
 
 ## Idempotency
 
@@ -315,7 +323,9 @@ the whole instance are left claimable by another node's Agent.
 
 `internal/agent` polls through `telemetry.TaskClient` (the same signed transport as telemetry) and
 executes through a `TaskExecutor`. The executor interface is the seam #21/#26/#52 implement; this
-package never runs a shell.
+package never runs a shell. Issue #21 supplies the first executor: it resolves the plan's Resource
+IDs against the Agent's own observation, runs one fixed adapter method per step, verifies the
+post-condition and reports structured step outcomes. See [OPERATIONS.md](OPERATIONS.md).
 
 - One task at a time. A duplicate claim is exactly how one operation runs twice.
 - An executor that returns no outcome produces `unknown`, and a panic in an executor is recovered
@@ -356,7 +366,8 @@ twice" is not an in-memory assertion. The required check is `tasks`; see
   approval, so a task reaches `approved` without visiting `awaiting_approval`; the state and its
   edges remain supported for the later flow.
 - Unknown reconciliation and emergency overrides: #43.
-- The concrete Docker/systemd/package operations and the privileged helper: #21/#26/#52.
+- The narrow Docker/systemd lifecycle slice is #21 and is documented in
+  [OPERATIONS.md](OPERATIONS.md); package operations and the privileged helper are #26/#52.
 - MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states
   and its post-commit events; it never writes a task state of its own.
 - Task retention and archival: #28.

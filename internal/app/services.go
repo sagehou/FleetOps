@@ -241,6 +241,11 @@ type AgentService interface {
 	// the owning user's current ceiling and it cannot grant a permission the caller does not
 	// hold. A permission increase on the owner is reflected only when this method runs again.
 	SetGrants(ctx context.Context, actor Actor, id domain.AgentIdentityID, input AgentGrantInput) (CapabilityView, error)
+	// SetCapabilities replaces the Agent's granted capability families. It is a separate action
+	// from permission grants because a capability decides which fixed task types the Agent may
+	// claim, not which human permission it holds. Mutating lifecycle capabilities are therefore
+	// never granted by enrollment; an authorized operator must add them explicitly.
+	SetCapabilities(ctx context.Context, actor Actor, id domain.AgentIdentityID, capabilities []domain.AgentCapability) (CapabilityView, error)
 }
 
 // AgentGrantInput narrows an Agent's own permission and resource scope.
@@ -341,6 +346,13 @@ type TelemetryService interface {
 	// This is not the Resource Graph (#40/#41). It answers "what does the current snapshot say
 	// this node has" and exposes no relationships; graph queries stay with their owner.
 	ListResources(ctx context.Context, actor Actor, filter ResourceFilter, page PageRequest) (ListResult[domain.Resource], error)
+	// RequestBaselineReset records an administrator request to clear one node's learned
+	// anomaly baselines and returns the opaque token the Agent will observe. Authorization is
+	// the existing nodes.write permission plus the node's scope.
+	RequestBaselineReset(ctx context.Context, actor Actor, nodeID domain.NodeID) (string, error)
+	// BaselineResetToken returns the latest reset token for the calling Agent. The Agent
+	// configuration adapter places it on the response, including a conditional 304.
+	BaselineResetToken(ctx context.Context, actor Actor) (string, error)
 }
 
 // ResourceFilter is the declared resource list filter.
@@ -387,6 +399,33 @@ type DiscoveryService interface {
 	// installed, that the account may not read the socket, or that a deployment restricted
 	// it, instead of inferring "no containers" from an empty inventory.
 	ListCollectors(ctx context.Context, actor Actor, node domain.NodeID) ([]domain.CollectorStatus, error)
+}
+
+// DriftService owns the configuration-drift read surface (#22).
+//
+// The Agent detects drift and reports it as an event; this service reads the Control Plane's
+// projection of those events under the caller's scope. There is no method that can create or
+// resolve drift here: an expected rollout is adopted on the node, and an operator confirmation is
+// a future plan/approval action (#25), not a read-side mutation.
+type DriftService interface {
+	// ListDrifts returns one page of current drift records.
+	ListDrifts(ctx context.Context, actor Actor, filter DriftFilter, page PageRequest) (ListResult[domain.DriftRecord], error)
+	// SummarizeDrifts returns counts grouped by kind, state and classification.
+	SummarizeDrifts(ctx context.Context, actor Actor, filter DriftFilter) ([]domain.DriftSummary, error)
+	// GetDrift returns one resource's current drift record.
+	GetDrift(ctx context.Context, actor Actor, nodeID domain.NodeID, kind string, resourceKey string) (domain.DriftRecord, error)
+}
+
+// DriftFilter is the declared configuration-drift list filter.
+//
+// There is no free-form query language: each field is a closed set or an exact identifier, so a
+// filter cannot become an injection surface.
+type DriftFilter struct {
+	NodeID          *domain.NodeID
+	Kinds           []string
+	States          []domain.DriftState
+	Classifications []string
+	ResourceKey     string
 }
 
 // LogService owns bounded log access (Issue #19).
@@ -582,6 +621,33 @@ type TaskService interface {
 	// ReportTaskResult records an idempotent result. A late or duplicate report never
 	// overwrites a terminal state, and an uncertain outcome is stored as unknown.
 	ReportTaskResult(ctx context.Context, actor Actor, report TaskResultReport) (domain.Task, error)
+}
+
+// OperationService owns the fixed, allowlisted lifecycle operations of Issue #21.
+//
+// It is a thin application-service layer over PlanService and TaskService, not a second task
+// pipeline: it validates the operation catalogue, resolves the exact observed targets and then
+// calls the same CreatePlan/SubmitTask methods REST uses. That is what makes an MCP operation and
+// a REST plan share one approval binding and one audit chain.
+type OperationService interface {
+	// PlanAction creates a Dry Run plan for one controlled operation against observed resources
+	// on one node. It never executes anything and never approves its own plan.
+	PlanAction(ctx context.Context, actor Actor, input ActionPlanInput) (IdempotentResult[domain.Plan], error)
+	// ExecuteApprovedAction binds an already approved operation plan to its single execution
+	// task. It rechecks the operation catalogue and executes no plan that is not approved.
+	ExecuteApprovedAction(ctx context.Context, actor Actor, planID domain.PlanID, expectedFingerprint string, idempotencyKey string) (IdempotentResult[domain.Task], error)
+}
+
+// ActionPlanInput is one controlled-operation Dry Run request.
+//
+// Targets are `resource` scopes for containers, Compose services or systemd units. The node is
+// separate because the Agent claim has to see an explicit node target; a resource id alone cannot
+// authorize execution on a node.
+type ActionPlanInput struct {
+	Operation      string
+	NodeID         domain.NodeID
+	Targets        []domain.ResourceScope
+	IdempotencyKey string
 }
 
 // TaskFilter is the declared task list filter.
@@ -905,6 +971,7 @@ type Services struct {
 	Agents         AgentService
 	Telemetry      TelemetryService
 	Discovery      DiscoveryService
+	Drift          DriftService
 	Logs           LogService
 	Heartbeat      HeartbeatService
 	Notify         NotificationService
@@ -913,10 +980,68 @@ type Services struct {
 	Tasks          TaskService
 	Plans          PlanService
 	Packages       PackageService
+	Operations     OperationService
 	Audit          AuditService
 	AuditIntegrity AuditIntegrityService
 	Evidence       EvidenceService
 	MCP            McpService
 	Health         HealthService
 	Roles          RoleService
+}
+
+// ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).
+//
+// Inventory ingestion writes observations through persistence; this service is the authorized
+// entry point for reading the graph, correcting an edge and resolving a same-priority conflict.
+// The frozen contract publishes no resource-graph route yet (#3/#41 own that surface), so the
+// service is deliberately not mounted by an adapter; when the route lands it is a thin mapping
+// over these methods rather than a second implementation.
+//
+// FullGraph is the Control Plane's internal view and has no actor. It must never be reachable
+// from an adapter: the authorized List method is the only caller-facing read.
+type ResourceGraphService interface {
+	// ListRelationships returns one page of edges visible to the caller. Both endpoints must be
+	// in scope; an edge whose target is outside the caller's scope is omitted, not redacted.
+	ListRelationships(ctx context.Context, actor Actor, filter ResourceGraphFilter, page PageRequest) (ListResult[domain.Relationship], error)
+
+	// ListConflicts returns the same-priority candidates awaiting an administrator.
+	ListConflicts(ctx context.Context, actor Actor, filter RelationshipConflictFilter, page PageRequest) (ListResult[domain.RelationshipConflict], error)
+
+	// ResolveConflict confirms or rejects one candidate. Confirming replaces the effective target
+	// and records the administrator as the source; the state change and audit event commit
+	// together.
+	ResolveConflict(ctx context.Context, actor Actor, conflictID string, approve bool) (domain.RelationshipConflict, error)
+
+	// RecordAdminRelationship creates or confirms one edge with administrator authority. The
+	// source is forced to admin, so the result cannot be overwritten by a later Agent report and
+	// is never auto-cleaned.
+	RecordAdminRelationship(ctx context.Context, actor Actor, observation domain.RelationshipObservation) (domain.Relationship, error)
+
+	// RecordOperationRelationships records explicit edges declared by an operation executor.
+	// Only an internal service principal may call it; an Agent cannot promote its observation to
+	// this authority.
+	RecordOperationRelationships(ctx context.Context, actor Actor, observations []domain.RelationshipObservation) ([]domain.Relationship, error)
+
+	// FullGraph returns the complete stored graph with no caller filtering. It exists for Control
+	// Plane internals (impact analysis, plan fingerprints) and for tests that prove the authorized
+	// view is narrower.
+	FullGraph(ctx context.Context, filter ResourceGraphFilter, page PageRequest) (ListResult[domain.Relationship], error)
+}
+
+// ResourceGraphFilter narrows a graph read. Its fields are contract identifiers, never free text.
+type ResourceGraphFilter struct {
+	Types          []domain.RelationshipType
+	Sources        []domain.RelationshipSource
+	Visibilities   []domain.ResourceVisibility
+	FromResourceID *domain.ResourceID
+	ToResourceID   *domain.ResourceID
+	NodeID         *domain.NodeID
+	IncludeRemoved bool
+}
+
+// RelationshipConflictFilter narrows the administrator's conflict queue.
+type RelationshipConflictFilter struct {
+	// States defaults to open candidates when empty.
+	States []domain.RelationshipConflictState
+	NodeID *domain.NodeID
 }

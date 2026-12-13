@@ -24,6 +24,72 @@ type MetricBatch struct {
 	Tier           UploadTier
 	ConfigRevision int64
 	Samples        []MetricSample
+	Aggregates     []MetricAggregate
+}
+
+// MetricAggregate is one series rollup over an upload window.
+//
+// Aggregation semantics are part of the wire contract: a gauge carries min/max/avg/last, a
+// counter carries delta and rate, and a state metric carries the last state and the number of
+// transitions. The Agent computes the rollup locally; the Control Plane stores it as evidence
+// rather than re-deriving it from raw samples that normal mode does not send.
+type MetricAggregate struct {
+	SeriesKey     string
+	Kind          MetricKind
+	Unit          MetricUnit
+	WindowStart   Timestamp
+	WindowEnd     Timestamp
+	SampleCount   int
+	Min           *float64
+	Max           *float64
+	Avg           *float64
+	Last          *float64
+	Delta         *float64
+	RatePerSecond *float64
+	StateValue    string
+	Transitions   int64
+}
+
+// MaxMetricAggregates is the contract's MetricBatch.aggregates maximum.
+const MaxMetricAggregates = 2000
+
+// Validate checks the kind-specific aggregate shape.
+func (a MetricAggregate) Validate() error {
+	if a.SeriesKey == "" {
+		return errors.New("aggregate series key is required")
+	}
+	if a.Kind == "" || a.Unit == "" {
+		return errors.New("aggregate kind and unit are required")
+	}
+	if a.WindowStart.IsZero() || a.WindowEnd.IsZero() {
+		return errZeroTimestamp
+	}
+	if a.WindowEnd.Before(a.WindowStart) {
+		return fmt.Errorf("aggregate window ends before it starts")
+	}
+	if a.SampleCount < 1 {
+		return fmt.Errorf("aggregate %q has no samples", a.SeriesKey)
+	}
+	switch a.Kind {
+	case contract.MetricKindGauge:
+		if a.Min == nil || a.Max == nil || a.Avg == nil || a.Last == nil {
+			return fmt.Errorf("gauge aggregate %q requires min, max, avg and last", a.SeriesKey)
+		}
+	case contract.MetricKindCounter:
+		if a.Delta == nil || a.RatePerSecond == nil {
+			return fmt.Errorf("counter aggregate %q requires delta and rate", a.SeriesKey)
+		}
+	case contract.MetricKindState:
+		if a.StateValue == "" {
+			return fmt.Errorf("state aggregate %q requires a state value", a.SeriesKey)
+		}
+		if a.Transitions < 0 {
+			return fmt.Errorf("state aggregate %q has a negative transition count", a.SeriesKey)
+		}
+	default:
+		return fmt.Errorf("aggregate %q has an undeclared kind %q", a.SeriesKey, a.Kind)
+	}
+	return nil
 }
 
 // Validate checks the batch envelope and every sample before any write occurs.
@@ -42,6 +108,21 @@ func (b MetricBatch) Validate(maxSamples int) error {
 	}
 	if maxSamples > 0 && len(b.Samples) > maxSamples {
 		return fmt.Errorf("metric batch has %d samples, limit is %d", len(b.Samples), maxSamples)
+	}
+	if len(b.Aggregates) > MaxMetricAggregates {
+		return fmt.Errorf("metric batch has %d aggregates, limit is %d",
+			len(b.Aggregates), MaxMetricAggregates)
+	}
+	seenAggregates := make(map[string]struct{}, len(b.Aggregates))
+	for index, aggregate := range b.Aggregates {
+		if err := aggregate.Validate(); err != nil {
+			return fmt.Errorf("aggregate %d: %w", index, err)
+		}
+		key := aggregate.SeriesKey + "\x00" + aggregate.WindowStart.String() + "\x00" + aggregate.WindowEnd.String()
+		if _, duplicate := seenAggregates[key]; duplicate {
+			return fmt.Errorf("aggregate %d: duplicate series window %q", index, aggregate.SeriesKey)
+		}
+		seenAggregates[key] = struct{}{}
 	}
 	seen := make(map[string]struct{}, len(b.Samples))
 	for index, sample := range b.Samples {
@@ -97,6 +178,9 @@ func (r EventReport) Validate() error {
 	return nil
 }
 
+// MaxInventoryRelationships is the contract's maximum relationships in one inventory snapshot.
+const MaxInventoryRelationships = 20000
+
 // EventReportAck acknowledges delivered events.
 type EventReportAck struct {
 	BatchID          BatchID
@@ -114,6 +198,10 @@ type InventoryReport struct {
 	Platform    PlatformInfo
 	ClockSync   ClockSyncState
 	Resources   []Resource
+	// Relationships are the typed directed edges the Agent observed in this snapshot. They are
+	// untrusted observations: ingestion reconciles them against source precedence and never
+	// lets an Agent confirm an edge or overwrite an administrator's correction.
+	Relationships []RelationshipObservation
 	// Collectors reports every attempted collector's availability, including the ones that
 	// read nothing. Without it an unreadable host and an empty host look identical.
 	Collectors []CollectorStatus
@@ -134,6 +222,10 @@ func (r InventoryReport) Validate(maxResources int) error {
 	if maxResources > 0 && len(r.Resources) > maxResources {
 		return fmt.Errorf("inventory report has %d resources, limit is %d", len(r.Resources), maxResources)
 	}
+	if len(r.Relationships) > MaxInventoryRelationships {
+		return fmt.Errorf("inventory report has %d relationships, limit is %d",
+			len(r.Relationships), MaxInventoryRelationships)
+	}
 	seen := make(map[ResourceID]struct{}, len(r.Resources))
 	for index, resource := range r.Resources {
 		if resource.ID == "" {
@@ -143,6 +235,29 @@ func (r InventoryReport) Validate(maxResources int) error {
 			return fmt.Errorf("resource %d: duplicate resource id %q", index, resource.ID)
 		}
 		seen[resource.ID] = struct{}{}
+	}
+	// A relationship may only connect resources this snapshot observed, plus the node itself.
+	// Without this an Agent could assert an edge to another node's identity, which would leak
+	// that identity into its own graph.
+	seen[r.NodeID] = struct{}{}
+	edges := make(map[RelationshipKey]struct{}, len(r.Relationships))
+	for index, relationship := range r.Relationships {
+		if err := relationship.Validate(); err != nil {
+			return fmt.Errorf("relationship %d: %w", index, err)
+		}
+		if _, found := seen[relationship.FromResourceID]; !found {
+			return fmt.Errorf("relationship %d: source endpoint was not observed in this snapshot", index)
+		}
+		if _, found := seen[relationship.ToResourceID]; !found {
+			return fmt.Errorf("relationship %d: target endpoint was not observed in this snapshot", index)
+		}
+		key := RelationshipKey{From: relationship.FromResourceID,
+			To: relationship.ToResourceID, Type: relationship.Type}
+		if _, duplicate := edges[key]; duplicate {
+			return fmt.Errorf("relationship %d: duplicate edge %s -[%s]-> %s",
+				index, relationship.FromResourceID, relationship.Type, relationship.ToResourceID)
+		}
+		edges[key] = struct{}{}
 	}
 	return nil
 }

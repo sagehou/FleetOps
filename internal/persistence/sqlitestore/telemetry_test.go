@@ -2,6 +2,7 @@ package sqlitestore_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -400,6 +401,110 @@ func TestMetricBatchDeduplicatesBatchAndSampleIDs(t *testing.T) {
 	}
 }
 
+// TestMetricAggregatesPersistAndDeduplicate proves a rollup is stored in the same transaction
+// as its batch and a replay cannot double-count it.
+func TestMetricAggregatesPersistAndDeduplicate(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"45111111-1111-1111-1111-111111111111",
+		"45222222-2222-2222-2222-222222222222",
+		"45333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("45333333-3333-3333-3333-333333333333")
+	instant := timeAt(t)
+	minimum, maximum, average, last := 1.0, 3.0, 2.0, 3.0
+	batch := domain.MetricBatch{
+		BatchID: "batch-aggregate",
+		NodeID:  nodeID,
+		AgentID: agentID,
+		Tier:    contract.UploadTierNormal,
+		Samples: []domain.MetricSample{
+			metricSample("aggregate-sample-1", "system.cpu.usage_percent", 3, instant),
+		},
+		Aggregates: []domain.MetricAggregate{{
+			SeriesKey:   "system.cpu.usage_percent",
+			Kind:        contract.MetricKindGauge,
+			Unit:        contract.MetricUnitPercent,
+			WindowStart: instant.Add(-time.Minute),
+			WindowEnd:   instant,
+			SampleCount: 3,
+			Min:         &minimum,
+			Max:         &maximum,
+			Avg:         &average,
+			Last:        &last,
+		}},
+	}
+	first, err := store.Telemetry().ApplyMetricBatch(ctx, batch, instant)
+	if err != nil {
+		t.Fatalf("apply batch: %v", err)
+	}
+	if first.AcceptedAggregates != 1 || first.AcceptedSamples != 1 {
+		t.Fatalf("first result = %+v, want one sample and one aggregate", first)
+	}
+	replay, err := store.Telemetry().ApplyMetricBatch(ctx, batch, instant.Add(time.Second))
+	if err != nil {
+		t.Fatalf("replay batch: %v", err)
+	}
+	if !replay.Duplicate {
+		t.Fatalf("replay = %+v, want duplicate", replay)
+	}
+	var aggregates int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM metric_aggregates`).Scan(&aggregates); err != nil {
+		t.Fatalf("count aggregates: %v", err)
+	}
+	if aggregates != 1 {
+		t.Fatalf("aggregates after replay = %d, want 1", aggregates)
+	}
+}
+
+// TestHighFrequencyMetricWritesStayWithinLatencyTarget proves a window of ordinary batches is
+// written in bounded transactions rather than one statement per sample across the network.
+func TestHighFrequencyMetricWritesStayWithinLatencyTarget(t *testing.T) {
+	// This case measures elapsed write time. Running it in the parallel pool would make the
+	// number depend on concurrent backup/corruption tests, so it stays sequential.
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	nodeID := seedTelemetryAgent(t, store,
+		"46111111-1111-1111-1111-111111111111",
+		"46222222-2222-2222-2222-222222222222",
+		"46333333-3333-3333-3333-333333333333")
+	agentID := domain.AgentIdentityID("46333333-3333-3333-3333-333333333333")
+	instant := timeAt(t)
+	start := time.Now()
+	for batchIndex := 0; batchIndex < 20; batchIndex++ {
+		samples := make([]domain.MetricSample, 0, 100)
+		for sampleIndex := 0; sampleIndex < 100; sampleIndex++ {
+			samples = append(samples, metricSample(
+				fmt.Sprintf("latency-%d-%d", batchIndex, sampleIndex),
+				"system.load.1", float64(sampleIndex), instant))
+		}
+		batch := domain.MetricBatch{
+			BatchID: fmt.Sprintf("latency-batch-%d", batchIndex),
+			NodeID:  nodeID,
+			AgentID: agentID,
+			Tier:    contract.UploadTierNormal,
+			Samples: samples,
+		}
+		if _, err := store.Telemetry().ApplyMetricBatch(ctx, batch, instant); err != nil {
+			t.Fatalf("apply latency batch %d: %v", batchIndex, err)
+		}
+	}
+	elapsed := time.Since(start)
+	if elapsed > 10*time.Second {
+		t.Fatalf("20 batches of 100 samples took %s, over the 10s latency target", elapsed)
+	}
+	t.Logf("20 batches of 100 samples applied in %s", elapsed)
+}
+
 // TestEventReportDeduplicatesEventIDs proves replaying a report does not create a second event.
 func TestEventReportDeduplicatesEventIDs(t *testing.T) {
 	t.Parallel()
@@ -499,14 +604,14 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 			},
 		}},
 	}
-	first, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant)
+	first, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant, domain.RelationshipPolicy{})
 	if err != nil {
 		t.Fatalf("apply inventory: %v", err)
 	}
 	if first.Duplicate || !first.Applied || first.Resources != 1 {
 		t.Fatalf("first inventory = %+v", first)
 	}
-	replay, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant.Add(time.Second))
+	replay, err := store.Telemetry().ApplyInventoryReport(ctx, newer, instant.Add(time.Second), domain.RelationshipPolicy{})
 	if err != nil {
 		t.Fatalf("replay inventory: %v", err)
 	}
@@ -528,7 +633,7 @@ func TestInventoryDeduplicatesAndRespectsCollectionOrder(t *testing.T) {
 			ObservedAt: late.CollectedAt,
 		},
 	}}
-	result, err := store.Telemetry().ApplyInventoryReport(ctx, late, instant.Add(time.Minute))
+	result, err := store.Telemetry().ApplyInventoryReport(ctx, late, instant.Add(time.Minute), domain.RelationshipPolicy{})
 	if err != nil {
 		t.Fatalf("apply late inventory: %v", err)
 	}

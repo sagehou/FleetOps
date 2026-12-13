@@ -11,11 +11,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/harness/mcpclient"
 	"github.com/sagehou/FleetOps/internal/harness/mock"
 	"github.com/sagehou/FleetOps/internal/harness/topology"
 	"github.com/sagehou/FleetOps/internal/identity"
 	"github.com/sagehou/FleetOps/internal/mcp"
+	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
 // TestMCPProductTransport is the Issue #34 acceptance: the real Control Plane binary serves
@@ -134,8 +136,8 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(tools.header.Get(mock.HeaderSessionID) == "", "tools/list returned Mcp-Session-Id on the stateless profile")
 	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "tools/list"), "tools/list")
 	toolItems, _ := toolsResult["tools"].([]any)
-	c.Require(len(toolItems) == 5, "tools/list returned %d tools, want 5 (three reads plus the two task fallbacks)", len(toolItems))
-	c.Step("tools/list returned the three read-only tools and the two task fallback tools")
+	c.Require(len(toolItems) == 9, "tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(toolItems))
+	c.Step("tools/list returned three read tools, two task fallbacks and four controlled-operation tools")
 
 	listCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 3, "tools/call", map[string]any{
 		"name": "fleetops_list_nodes", "arguments": map[string]any{},
@@ -278,7 +280,7 @@ func TestMCPProductTransport(t *testing.T) {
 		"2025 tools/list returned %d, want 200 (body: %s)", compatibilityTools.status, truncateForReport(string(compatibilityTools.payload), 300))
 	compatibilityToolsResult := mcpResultMap(c, decodeMCPEnvelope(c, compatibilityTools, "2025 tools/list"), "2025 tools/list")
 	compatibilityToolItems, _ := compatibilityToolsResult["tools"].([]any)
-	c.Require(len(compatibilityToolItems) == 5, "2025 tools/list returned %d tools, want 5 (three reads plus the two task fallbacks)", len(compatibilityToolItems))
+	c.Require(len(compatibilityToolItems) == 9, "2025 tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(compatibilityToolItems))
 
 	withoutSession := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 22, "tools/list", map[string]any{}),
 		map[string]string{mock.HeaderProtocolRev: mock.MCPRevision2025})
@@ -350,6 +352,160 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(agentResourceEnvelope.Error != nil && agentResourceEnvelope.Error.Code == -32602,
 		"the Agent out-of-scope resource returned %+v, want -32602", agentResourceEnvelope.Error)
 	c.Step("a signed Agent lists only its own node; every other node read is re-authorized and denied")
+
+	// --- #21: capability grant -> MCP plan -> approval -> MCP execute -> task -----------------
+	//
+	// The host side is simulated: CI has no systemd or Docker daemon, so this proves the
+	// product pipeline and the capability gate, not a real service-manager mutation. The Agent
+	// claim/result calls use the real signed Agent transport and the real Task Engine.
+	operationStart := time.Now()
+	unitResourceID := resourceid.Unit(domain.NodeID(node.ID), "nginx.service")
+	inventory := generated.InventoryReport{
+		BatchID:         generated.BatchID(uuid.NewString()),
+		NodeID:          node.ID,
+		AgentIdentityID: generated.AgentIdentityID(agentID),
+		CollectedAt:     time.Now().UTC(),
+		Resources: []generated.Resource{{
+			ID:          generated.ResourceID(unitResourceID),
+			Kind:        generated.ResourceKindSystemdUnit,
+			NodeID:      &node.ID,
+			DisplayName: "nginx.service",
+			Visibility:  generated.ResourceVisibilityActive,
+		}},
+	}
+	status, raw := signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey, "/api/v1/agent/inventory", inventory)
+	c.Require(status == http.StatusOK, "the signed Agent inventory report returned %d, want 200 (body %s)",
+		status, problemText(raw))
+
+	heartbeat := generated.HeartbeatRequest{
+		AgentID:        generated.AgentIdentityID(agentID),
+		SentAt:         time.Now().UTC(),
+		AgentVersion:   "mcp-harness",
+		ConfigRevision: 0,
+	}
+	status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey, "/api/v1/agent/heartbeat", heartbeat)
+	c.Require(status == http.StatusOK, "the signed Agent heartbeat returned %d, want 200 (body %s)",
+		status, problemText(raw))
+
+	grant := generated.AgentCapabilityGrant{Capabilities: []generated.AgentCapabilityGrantItem{
+		{Kind: generated.AgentCapabilityKindInventory},
+		{Kind: generated.AgentCapabilityKindMetrics},
+		{Kind: generated.AgentCapabilityKindEvents},
+		{Kind: generated.AgentCapabilityKindConfigSnapshot},
+		{Kind: generated.AgentCapabilityKindSystemdLifecycle},
+	}}
+	status, raw, err = browser.do(ctx, http.MethodPost, "/api/v1/agents/"+agentID+"/capabilities", grant, "")
+	c.Require(err == nil && status == http.StatusOK,
+		"granting systemd_lifecycle returned status=%d err=%v (body %s)", status, err, problemText(raw))
+
+	planCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 50, "tools/call", map[string]any{
+		"name": "fleetops_plan_action",
+		"arguments": map[string]any{
+			"operation":       "systemd.unit.restart",
+			"node_id":         node.ID,
+			"targets":         []string{unitResourceID},
+			"idempotency_key": "op-plan-case",
+		},
+	}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_plan_action"))
+	c.Require(planCall.status == http.StatusOK, "MCP plan_action returned %d (body %s)",
+		planCall.status, truncateForReport(string(planCall.payload), 300))
+	planResult := mcpResultMap(c, decodeMCPEnvelope(c, planCall, "MCP plan_action"), "MCP plan_action")
+	c.Require(planResult["isError"] != true, "MCP plan_action returned an error: %v", planResult)
+	planView, _ := planResult["structuredContent"].(map[string]any)
+	planID, _ := planView["plan_id"].(string)
+	planFingerprint, _ := planView["fingerprint"].(string)
+	c.Require(planID != "" && planFingerprint != "", "MCP plan_action returned no plan id/fingerprint: %v", planView)
+	c.Require(planView["requires_approval"] == true, "MCP plan_action did not require approval: %v", planView)
+
+	decisionReason := "approved by the MCP operation acceptance case"
+	approval := generated.ApprovalDecision{
+		Decision:            "approve",
+		StepUpMethod:        generated.StepUpMethodTOTP,
+		Reason:              &decisionReason,
+		ExpectedFingerprint: &planFingerprint,
+	}
+	status, raw, err = browser.do(ctx, http.MethodPost, "/api/v1/plans/"+planID+"/approval", approval, "")
+	c.Require(err == nil && status == http.StatusOK,
+		"REST plan approval returned status=%d err=%v (body %s)", status, err, problemText(raw))
+
+	executeCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 51, "tools/call", map[string]any{
+		"name": "fleetops_execute_approved_action",
+		"arguments": map[string]any{
+			"plan_id":          planID,
+			"plan_fingerprint": planFingerprint,
+			"idempotency_key":  "op-exec-case",
+		},
+	}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_execute_approved_action"))
+	c.Require(executeCall.status == http.StatusOK, "MCP execute_approved_action returned %d (body %s)",
+		executeCall.status, truncateForReport(string(executeCall.payload), 300))
+	executeResult := mcpResultMap(c, decodeMCPEnvelope(c, executeCall, "MCP execute_approved_action"), "MCP execute_approved_action")
+	c.Require(executeResult["isError"] != true, "MCP execute_approved_action returned an error: %v", executeResult)
+	taskView, _ := executeResult["structuredContent"].(map[string]any)
+	taskID, _ := taskView["task_id"].(string)
+	c.Require(taskID != "", "MCP execute_approved_action returned no task id: %v", taskView)
+
+	claimRequest := generated.AgentTaskClaimRequest{
+		AgentID:               generated.AgentIdentityID(agentID),
+		WaitSeconds:           0,
+		SupportedCapabilities: []generated.AgentCapabilityKind{generated.AgentCapabilityKindSystemdLifecycle},
+	}
+	status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey, "/api/v1/agent/tasks/claim", claimRequest)
+	c.Require(status == http.StatusOK, "the signed Agent task claim returned %d (body %s)", status, problemText(raw))
+	var claim generated.AgentTaskClaimResponse
+	if err := json.Unmarshal(raw, &claim); err != nil {
+		c.Fail("decode the signed Agent task claim: %v", err)
+	}
+	c.Require(len(claim.Tasks) == 1, "the Agent claimed %d tasks, want the one created by the MCP execution", len(claim.Tasks))
+	if len(claim.Tasks) == 1 {
+		claimed := claim.Tasks[0]
+		c.Require(string(claimed.ID) == taskID, "the Agent claimed task %s, want %s", claimed.ID, taskID)
+		c.Require(len(claimed.Steps) == 1, "the claimed task has %d steps, want 1", len(claimed.Steps))
+		attempt := int64(1)
+		progress := generated.TaskProgressReport{
+			TaskID:          claimed.ID,
+			AgentID:         generated.AgentIdentityID(agentID),
+			Attempt:         &attempt,
+			ReportedAt:      time.Now().UTC(),
+			ProgressPercent: 50,
+			CurrentStepID:   &claimed.Steps[0].StepID,
+		}
+		status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey,
+			"/api/v1/agent/tasks/"+string(claimed.ID)+"/progress", progress)
+		c.Require(status == http.StatusAccepted, "the signed Agent progress report returned %d (body %s)",
+			status, problemText(raw))
+		step := claimed.Steps[0]
+		step.Status = generated.StepStatusSucceeded
+		result := generated.TaskResultReport{
+			TaskID:     claimed.ID,
+			AgentID:    generated.AgentIdentityID(agentID),
+			Attempt:    1,
+			ReportedAt: time.Now().UTC(),
+			Result: generated.TaskResult{
+				Outcome:        "succeeded",
+				CompletedSteps: []string{step.StepID},
+				FailedSteps:    []string{},
+				ExitSummary:    map[string]any{"observed_state": "active"},
+			},
+			StepOutcomes: []generated.TaskStep{step},
+		}
+		status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey,
+			"/api/v1/agent/tasks/"+string(claimed.ID)+"/result", result)
+		c.Require(status == http.StatusOK, "the signed Agent result report returned %d (body %s)",
+			status, problemText(raw))
+	}
+	status, raw, err = browser.do(ctx, http.MethodGet, "/api/v1/tasks/"+taskID, nil, "")
+	c.Require(err == nil && status == http.StatusOK,
+		"reading the executed task returned status=%d err=%v (body %s)", status, err, problemText(raw))
+	var readback generated.Task
+	if err := json.Unmarshal(raw, &readback); err != nil {
+		c.Fail("decode the executed task readback: %v", err)
+	}
+	c.Require(readback.Status == generated.TaskStatusSucceeded,
+		"the executed task is %s, want succeeded", readback.Status)
+	c.Require(len(readback.Steps) == 1 && readback.Steps[0].Status == generated.StepStatusSucceeded,
+		"the executed task steps are %+v, want one succeeded step", readback.Steps)
+	c.Step("capability grant -> MCP plan -> REST approval -> MCP execute -> signed Agent claim/result -> task readback completed in %s",
+		time.Since(operationStart).Round(time.Millisecond))
 
 	listenBody := func(id int) string {
 		return mcpRequestBody(t, id, "subscriptions/listen", map[string]any{
@@ -429,7 +585,7 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(forgedRequest.status == http.StatusUnauthorized,
 		"a request signed by another key returned %d, want 401", forgedRequest.status)
 
-	status, raw, err := browser.do(ctx, http.MethodPost, "/api/v1/agents/"+agentID+"/revoke",
+	status, raw, err = browser.do(ctx, http.MethodPost, "/api/v1/agents/"+agentID+"/revoke",
 		generated.AgentRevocationRequest{ReasonCode: "harness_revocation"}, "mcp-revoke-agent")
 	if err != nil || status != http.StatusOK {
 		c.Fail("revoke the enrolled Agent: status=%d err=%v body=%s", status, err, problemText(raw))

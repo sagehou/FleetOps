@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify packages-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, package update, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify packages-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify ops-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, package update, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval, controlled-operation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -351,6 +351,104 @@ approval-verify: approval-test approval-coverage ## Run the approval gate and as
 	echo "approval: $$count named acceptance tests ran and passed"
 
 
+## --- controlled operations (Issue #21) -------------------------------------
+#
+# The operation gate is separate from `approval` and `tasks` because its evidence is the first
+# host-mutating path: the closed catalogue, target-to-node scope resolution, the protected-target
+# preflight, the fixed Docker POST endpoints, the fixed systemd argv inside the registered scope,
+# the Agent's post-condition verification and the MCP tools that must never approve. Every test
+# uses a fake Engine/systemd runner or the real SQLite store in a temporary directory, so no test
+# needs Docker, a live systemd, a privileged runner or a VPS.
+#
+# The named list below is asserted exactly as the other feature gates do: a renamed or removed test
+# fails `ops-verify` instead of quietly shrinking the evidence.
+
+OPS_DIR ?= $(DIST_DIR)/ops
+OPS_PACKAGES := ./internal/domain/... ./internal/resourceid/... ./internal/controlplane/operations/... ./internal/controlplane/tasks/... ./internal/controlplane/agents/... ./internal/controlplane/httpapi/... ./internal/agent/... ./internal/host/systemd/... ./internal/mcp/... ./cmd/fleetops-agent ./cmd/fleetops-controlplane
+OPS_TEST_RUN ?= TestControlledOperation|TestControlledPlanValidation|TestControlledPlanShape|TestControlledPlanRejectsAParameter|TestApprovedPlanReaches|TestOperationParameterChange|TestValidateOperationParameters|TestProtectedTarget|TestResourceIDsMatchTheCollectors|TestPlanAction|TestExecuteRequiresApproval|TestExecuteRejectsFingerprint|TestExecuteRefusesAnUnknownHeartbeat|TestOperationPlanAndExecutionAreAudited|TestExecutor|TestTaskLoopRefusesAChangedPlanFingerprint|TestLifecycle|TestCapabilityInterfacesHaveNoExecSurface|TestObservationInterfacesAreReadOnly|TestSetCapabilitiesGrantsLifecycleAndAudits|TestMCPWriteTools|TestMCPPlanAction|TestMCPRestartService|TestMCPExecute|TestMCPOperationTools|TestMCPPermissionAuthorizer|TestResultReconcilesAPendingStep|TestPermissionDenialsAreAudited|TestAgentCapabilityGrantRoute
+
+.PHONY: ops-test
+ops-test: ## Run the controlled-operation catalogue, execution and MCP tests
+	mkdir -p $(OPS_DIR)
+	$(GO) test -race -count=1 -v -timeout 20m -covermode=atomic \
+		-coverprofile=$(OPS_DIR)/coverage.out \
+		-run '$(OPS_TEST_RUN)' $(OPS_PACKAGES) 2>&1 | tee $(OPS_DIR)/test.log
+
+.PHONY: ops-coverage
+ops-coverage: ## Report controlled-operation coverage from the last run
+	@if [ -s $(OPS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(OPS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make ops-test first"; exit 1; \
+	fi
+
+.PHONY: ops-verify
+ops-verify: ops-test ops-coverage ## Run the controlled-operation gate and assert named evidence
+	@count=0; for test in \
+		TestControlledOperationCatalogueIsClosed \
+		TestControlledOperationTargetKinds \
+		TestProtectedTargetDenylistIsAFloor \
+		TestResourceIDsMatchTheCollectors \
+		TestPlanActionBuildsTheApprovalPipeline \
+		TestPlanActionRefusesUnknownOperation \
+		TestPlanActionRefusesUnobservedTarget \
+		TestPlanActionEnforcesNodeScope \
+		TestPlanActionRefusesProtectedAndUnmanagedTargets \
+		TestPlanActionAcceptsAManagedComposeService \
+		TestControlledPlanRejectsAParameterValueThatDoesNotMatchTheTarget \
+		TestValidateOperationParameters \
+		TestPlanActionBatchesAreChained \
+		TestExecuteRequiresApprovalAndBindsOnce \
+		TestExecuteRejectsFingerprintMismatch \
+		TestExecuteRefusesAnUnknownHeartbeat \
+		TestControlledPlanValidationAlsoAppliesToTheGenericPlanRoute \
+		TestControlledPlanShape \
+		TestApprovedPlanReachesTheAgentExecutorAndAudit \
+		TestOperationParameterChangeInvalidatesTheApproval \
+		TestPermissionDenialsAreAudited \
+		TestOperationPlanAndExecutionAreAudited \
+		TestExecutorRestartsAContainerAndVerifiesState \
+		TestExecutorStopsAContainerAndVerifiesState \
+		TestExecutorFailsFastAndSkipsDependents \
+		TestExecutorReportsUnknownOnAnUncertainFailure \
+		TestExecutorRefusesProtectedTargetsBeforeAnyMutation \
+		TestExecutorReportsAStateVerificationFailure \
+		TestExecutorStopsBeforeExecutingWhenAlreadyCancelled \
+		TestExecutorRestartsASystemdUnit \
+		TestExecutorResolvesAComposeService \
+		TestExecutorRefusesAnUnknownTaskType \
+		TestExecutorRefusesATargetThatIsNoLongerObserved \
+		TestExecutorRefusesAStepThatDoesNotMatchTheTaskType \
+		TestExecutorRefusesAStepWithAMismatchedParameterHash \
+		TestTaskLoopRefusesAChangedPlanFingerprint \
+		TestLifecycleUsesOnlyFixedPostEndpoints \
+		TestLifecycleRejectsAnInvalidContainerID \
+		TestLifecycleClassifiesEngineOutcomes \
+		TestLifecycleUsesAFixedArgvAndRegisteredScope \
+		TestLifecycleRefusesUnitsOutsideTheRegistration \
+		TestLifecycleRefusesUnsafeUnitNames \
+		TestLifecycleClassifiesRunnerFailures \
+		TestLifecycleInterfacesAreFixedAndTyped \
+		TestCapabilityInterfacesHaveNoExecSurface \
+		TestObservationInterfacesAreReadOnly \
+		TestSetCapabilitiesGrantsLifecycleAndAudits \
+		TestResultReconcilesAPendingStepThroughRunning \
+		TestMCPWriteToolsAreVisibleOnlyWithWriteGrants \
+		TestMCPPlanActionUsesTheSharedOperationService \
+		TestMCPRestartServiceOnlyPlans \
+		TestMCPExecuteRequiresFingerprintAndBindsThePlan \
+		TestMCPOperationToolsRejectUnknownArguments \
+		TestMCPOperationToolsFailClosedWithoutTheService \
+		TestMCPExecuteReportsAnUnapprovedPlan \
+		TestMCPPermissionAuthorizerEnforcesMatrix \
+		TestAgentCapabilityGrantRouteGrantsAndAudits \
+		TestAgentCapabilityGrantRouteRefusesAViewer; do \
+		grep -q -- "--- PASS: $$test" $(OPS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "ops: $$count named acceptance tests ran and passed"
+
+
 ## --- persistence (Issue #4) ------------------------------------------------
 #
 # Persistence has its own verifiable gate because its acceptance criteria are runtime properties,
@@ -432,6 +530,26 @@ telemetry-coverage: ## Report telemetry coverage from the last run
 .PHONY: telemetry-verify
 telemetry-verify: telemetry-test telemetry-coverage ## Run the telemetry gate
 
+## --- adaptive telemetry (Issue #32) ---------------------------------------
+#
+# The adaptive gate proves the tier state machine, the severe-anomaly backoff, median/MAD
+# detection, the three aggregation shapes, the offline priority ordering and the Control Plane
+# aggregate store. Every test uses a fake clock and a temporary SQLite database; no real host,
+# network or systemd is involved. The full telemetry gate still runs these packages, so this
+# target is the focused evidence set the CI step asserts by name.
+
+ADAPTIVE_DIR ?= $(DIST_DIR)/telemetry
+ADAPTIVE_PACKAGES := ./internal/agent/telemetry/... ./internal/agent/config/... ./internal/agent/state/... ./internal/agent/scheduler/... ./internal/controlplane/telemetry/... ./internal/persistence/sqlitestore/... ./internal/domain/...
+
+.PHONY: adaptive-test
+adaptive-test: ## Run the adaptive sampling, aggregation and anomaly tests
+	mkdir -p $(ADAPTIVE_DIR)
+	$(GO) test -race -count=1 -v -timeout 10m \
+		-run 'TestAdaptive|TestUploadBackoff|TestSevereAnomaly|TestMultiMetric|TestMAD|TestAggregate|TestIngestion|TestMetricAggregates|TestHighFrequency|TestOutboxPreserves|TestOutboxCritical|TestBaseline|TestRetention|TestJoint|TestSyncerStoresBaseline|TestFetchConfigCapturesBaseline|TestPolicyRevisionUpdatesBaselinePolicy|TestBaselineResetRouteDrivesAgentRelearn|TestBaselineResetLogOmitsTheToken' \
+		$(ADAPTIVE_PACKAGES) 2>&1 | tee $(ADAPTIVE_DIR)/adaptive.log
+
+.PHONY: adaptive-verify
+adaptive-verify: adaptive-test ## Run the adaptive telemetry gate
 ## --- Docker and Compose discovery (Issue #17) -----------------------------
 #
 # The discovery gate covers parsing of recorded Engine documents, the six availability
@@ -517,6 +635,7 @@ docker-verify: docker-test docker-test-repeat docker-coverage ## Run the discove
 	done; \
 	echo "docker: $$count named acceptance tests ran and passed"
 
+
 ## --- systemd inventory (Issue #18) ----------------------------------------
 #
 # The systemd gate exercises the read-only adapter, the parser, the registered scope boundary,
@@ -569,6 +688,48 @@ systemd-coverage: ## Report systemd coverage from the last run
 systemd-verify: systemd-test systemd-readback-test systemd-coverage ## Run the systemd gate
 
 
+
+## --- Resource Graph (Issue #40) ------------------------------------------
+#
+# The graph gate covers the pure precedence/conflict/lifecycle rules, the typed edges derived by
+# Docker and systemd discovery, the inventory-path reconciliation against a real SQLite store and
+# the authorized read/adjudication service. Nothing here needs a Docker daemon, a live systemd, a
+# VPS or a privileged runner: the store uses a temporary directory and the collectors use
+# fixtures.
+
+RESOURCEGRAPH_DIR ?= $(DIST_DIR)/resourcegraph
+RESOURCEGRAPH_PACKAGES := ./internal/domain/... ./internal/agent/discovery/... ./internal/agent/collector/... ./internal/agent/telemetry/... ./internal/controlplane/resourcegraph/... ./internal/controlplane/telemetry/... ./internal/persistence/sqlitestore/...
+# The store package is included for the graph repository, but the whole persistence suite has
+# its own `persistence` job. The filter keeps this gate focused on the Issue #40 evidence and
+# avoids turning an unrelated migration-concurrency test into a second required run.
+RESOURCEGRAPH_TEST_RUN ?= TestRelationship|TestGraph|TestConflict|TestContainerRebuild|TestCompleteSnapshots|TestLateSnapshot|TestTombstone|TestAdmin|TestFullGraph|TestResolveConflict|TestHigherPriority|TestSamePriority|TestDeriveReports|TestInventoryApplies|TestInventoryReports|TestRediscovered|TestRemovedRelationship|TestFunctionalTarget|TestCollector|TestOffline|TestUnavailableCollector
+
+.PHONY: resourcegraph-test
+resourcegraph-test: ## Run Resource Graph precedence, conflict, lifecycle and tombstone tests
+	mkdir -p $(RESOURCEGRAPH_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(RESOURCEGRAPH_DIR)/coverage.out \
+		-run '$(RESOURCEGRAPH_TEST_RUN)' \
+		$(RESOURCEGRAPH_PACKAGES) 2>&1 | tee $(RESOURCEGRAPH_DIR)/test.log
+
+.PHONY: resourcegraph-test-repeat
+resourcegraph-test-repeat: ## Re-run the identity, conflict, aging and tombstone tests
+	mkdir -p $(RESOURCEGRAPH_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(RESOURCEGRAPH_TEST_RUN)' \
+		$(RESOURCEGRAPH_PACKAGES) 2>&1 | tee $(RESOURCEGRAPH_DIR)/repeat.log
+
+.PHONY: resourcegraph-coverage
+resourcegraph-coverage: ## Report Resource Graph coverage from the last run
+	@if [ -s $(RESOURCEGRAPH_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(RESOURCEGRAPH_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make resourcegraph-test first"; exit 1; \
+	fi
+
+.PHONY: resourcegraph-verify
+resourcegraph-verify: resourcegraph-test resourcegraph-test-repeat resourcegraph-coverage ## Run the Resource Graph gate
 
 ## --- Package update detection and planning (Issue #24) --------------------
 #
@@ -689,6 +850,71 @@ logs-verify: logs-test logs-test-repeat logs-coverage ## Run the bounded log gat
 		count=$$((count + 1)); \
 	done; \
 	echo "logs: $$count named acceptance tests ran and passed"
+
+
+## --- configuration drift (Issue #22) --------------------------------------
+#
+# The drift gate exercises fingerprint stability, structured add/remove/modify/permission
+# changes, sensitive-value redaction, the debounce window, restart consistency and the
+# Control Plane's projection/read-back. Everything uses package-level fixtures and temporary
+# files; no Docker daemon, systemd host or privileged runner is involved.
+
+DRIFT_DIR ?= $(DIST_DIR)/drift
+DRIFT_PACKAGES := ./internal/drift/... ./internal/agent/files/... ./internal/agent/state/... ./internal/agent/telemetry/... ./internal/agent ./cmd/fleetops-agent/...
+DRIFT_READBACK_PACKAGES := ./internal/persistence/sqlitestore ./internal/controlplane/drift ./internal/controlplane/telemetry
+DRIFT_READBACK_RUN ?= TestDriftProjection|TestDriftList|TestDriftService|TestDriftEventRoutes
+
+.PHONY: drift-test
+drift-test: ## Run fingerprint, diff, redaction, debounce and Agent persistence tests
+	mkdir -p $(DRIFT_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(DRIFT_DIR)/coverage.out \
+		$(DRIFT_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/test.log
+
+.PHONY: drift-test-repeat
+drift-test-repeat: ## Re-run the identity, debounce and restart tests with the race detector
+	mkdir -p $(DRIFT_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestFingerprint|TestDiff|TestDebounce|TestEngine|TestRecovery|TestExpected|TestFirstObservation|TestContentDiff|TestSensitive|TestRegistered|TestFileFingerprint|TestDriftStore|TestDriftProjection|TestDriftList' \
+		$(DRIFT_PACKAGES) $(DRIFT_READBACK_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/repeat.log
+
+.PHONY: drift-readback-test
+drift-readback-test: ## Run the Control Plane projection and authorized read-back tests
+	mkdir -p $(DRIFT_DIR)
+	$(GO) test -race -count=1 -v -timeout 10m \
+		-run '$(DRIFT_READBACK_RUN)' \
+		$(DRIFT_READBACK_PACKAGES) 2>&1 | tee $(DRIFT_DIR)/readback.log
+
+.PHONY: drift-coverage
+drift-coverage: ## Report configuration-drift coverage from the last run
+	@if [ -s $(DRIFT_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(DRIFT_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make drift-test first"; exit 1; \
+	fi
+
+.PHONY: drift-verify
+drift-verify: drift-test drift-readback-test drift-coverage ## Run the Issue #22 gate
+	@count=0; for test in \
+		TestFingerprintIsOrderAndObservationTimestampIndependent \
+		TestDebounceWindowAndThresholdSuppressAFlappingChange \
+		TestRecoveryClearsAnAnnouncedDriftExactlyOnce \
+		TestEngineRestartDoesNotReannounceAnEpisode \
+		TestSensitiveValuesNeverReachADiffOrPayload \
+		TestSensitiveFileIsHashedButItsContentIsNeverKept \
+		TestRegisteredSymlinkIsRefusedAndDoesNotLookDeleted \
+		TestLargeFileIsMetadataOnly \
+		TestDriftStoreSurvivesRestart \
+		TestDriftEventIsDeliveredThroughTheEventPipeline \
+		TestDriftProjectionStoresAndReadsBackTheStructuredDiff \
+		TestDriftServiceIsDenyByDefault; do \
+		grep -qh -- "--- PASS: $$test" $(DRIFT_DIR)/*.log || \
+			{ echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "drift: $$count named acceptance tests ran and passed"
+
 
 
 ## --- collection policy (Issue #11) ---------------------------------------

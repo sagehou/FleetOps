@@ -52,10 +52,17 @@ type TelemetryRepository interface {
 	// earlier delivery did.
 	ApplyEventReport(ctx context.Context, report domain.EventReport, receivedAt domain.Timestamp) (EventReportResult, error)
 
-	// ApplyInventoryReport stores one snapshot and the resources it observed. A replayed
-	// batch is a Duplicate. An older snapshot that arrives after a newer one is retained as
-	// history but does not overwrite current resource values.
-	ApplyInventoryReport(ctx context.Context, report domain.InventoryReport, receivedAt domain.Timestamp) (InventoryReportResult, error)
+	// ApplyInventoryReport stores one snapshot, the resources it observed and its typed
+	// relationships in one transaction. A replayed batch is a Duplicate. An older snapshot that
+	// arrives after a newer one is retained as history but does not overwrite current values and
+	// never ages the graph.
+	//
+	// A complete snapshot ages auto-discovered relationships that were not observed and
+	// tombstones auto-discovered resources that disappeared. An incomplete snapshot only adds
+	// evidence: a collector failure must never look like a deletion. The policy bounds the
+	// repeated-miss count and the grace period.
+	ApplyInventoryReport(ctx context.Context, report domain.InventoryReport,
+		receivedAt domain.Timestamp, policy domain.RelationshipPolicy) (InventoryReportResult, error)
 
 	// RecordEvent stores one system-generated event. Agent reports go through
 	// ApplyEventReport; this entry point exists for events the Control Plane itself
@@ -67,11 +74,32 @@ type TelemetryRepository interface {
 	// after confirming an instance-wide scope.
 	ListEvents(ctx context.Context, filter EventFilter, page Page) (EventPage, error)
 
-	// GetResource returns one current resource by ID.
-	//
-	// It resolves a resource target to its node for authorization and execution. It does not
-	// expose relationships or history; those remain #40/#41's graph queries.
-	GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error)
+	// RequestBaselineReset records the opaque token an administrator released for one node.
+	// Baselines live on the Agent, so the Control Plane stores the request and delivers the
+	// token on the next configuration response. Replacing an older token is intentional: the
+	// newest reset wins and the Agent compares the token it last applied.
+	RequestBaselineReset(ctx context.Context, nodeID domain.NodeID, token string, requestedAt domain.Timestamp, requestedBy string) error
+
+	// BaselineResetToken returns the latest reset token for one node, or "" when none exists.
+	BaselineResetToken(ctx context.Context, nodeID domain.NodeID) (string, error)
+
+	// NodeGroupID resolves a node's group for authorization scope checks. A node without a
+	// group returns "" and no error.
+	NodeGroupID(ctx context.Context, nodeID domain.NodeID) (domain.NodeGroupID, error)
+
+	// DeleteMetricSamplesBefore removes raw metric samples older than cutoff. It is the
+	// per-category retention entry point; metric batches and aggregates are separate classes.
+	DeleteMetricSamplesBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
+
+	// DeleteMetricAggregatesBefore removes aggregated rollups whose window ended before cutoff.
+	DeleteMetricAggregatesBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
+
+	// DeleteEventsBefore removes events observed before cutoff.
+	DeleteEventsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
+
+	// DeleteTaskResultsBefore clears the result payload of finished tasks older than cutoff.
+	// The task row itself is audit evidence and is never deleted here.
+	DeleteTaskResultsBefore(ctx context.Context, cutoff domain.Timestamp) (int64, error)
 
 	// ListResources returns one cursor page of current resources.
 	//
@@ -82,6 +110,14 @@ type TelemetryRepository interface {
 	// method is deliberately limited to the current snapshot: no relationships, no history and
 	// no cross-node traversal, so it cannot grow into a second graph API by accident.
 	ListResources(ctx context.Context, filter ResourceFilter, page Page) (ResourcePage, error)
+
+	// GetResource returns one current resource by its stable identity.
+	//
+	// Issue #21 needs this narrow lookup to authorize a plan target and to resolve which node an
+	// operation addresses. It is the same current-snapshot row ListResources reads, not a graph
+	// query, and a missing row is reported as ErrNotFound rather than as an empty resource: an
+	// operation must never be planned against an object nobody observed.
+	GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error)
 }
 
 // AgentBinding is the stored link between an Agent identity and its node.
@@ -114,9 +150,10 @@ type HeartbeatState struct {
 
 // MetricBatchResult is the durable acknowledgement of one metric batch.
 type MetricBatchResult struct {
-	Duplicate       bool
-	AcceptedSamples int
-	RejectedSamples int
+	Duplicate          bool
+	AcceptedSamples    int
+	RejectedSamples    int
+	AcceptedAggregates int
 }
 
 // EventReportResult is the durable acknowledgement of one event report.
@@ -130,8 +167,17 @@ type EventReportResult struct {
 type InventoryReportResult struct {
 	Duplicate bool
 	// Applied is false when the snapshot was older than the stored current inventory.
-	Applied   bool
+	Applied bool
+	// Resources is how many resources the snapshot contained.
 	Resources int
+	// Relationships is how many effective edges the snapshot applied or refreshed.
+	Relationships int
+	// Conflicts is how many same-priority candidates the snapshot opened or refreshed.
+	Conflicts int
+	// RemovedResources is how many auto-discovered resources this complete snapshot tombstoned.
+	RemovedResources int
+	// RemovedRelationships is how many auto-discovered edges this complete snapshot removed.
+	RemovedRelationships int
 }
 
 // EventFilter is the declared event list filter at the storage boundary.

@@ -38,6 +38,9 @@ func (s *RevisionStore) LoadRevision(ctx context.Context) (config.StoredRevision
 SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
        heartbeat_interval_seconds, task_poll_interval_seconds,
        collection_interval_seconds, upload_interval_seconds,
+       sampling_anomaly_seconds, sampling_severe_seconds,
+       upload_anomaly_seconds, upload_severe_initial_seconds,
+       critical_events_immediate, anomaly_policy,
        inventory_interval_seconds, systemd_interval_seconds, event_interval_seconds,
        health_interval_seconds, jitter_fraction,
        offline_retention_seconds, offline_buffer_max_bytes,
@@ -46,11 +49,13 @@ SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
  WHERE singleton = 1`
 
 	var (
-		stored              config.StoredRevision
-		generatedAt         string
-		acceptedAt          string
-		enabledCapabilities string
-		enabledCategories   string
+		stored                  config.StoredRevision
+		generatedAt             string
+		acceptedAt              string
+		criticalEventsImmediate int
+		anomalyPolicy           string
+		enabledCapabilities     string
+		enabledCategories       string
 	)
 
 	err := s.db.sql.QueryRowContext(ctx, query).Scan(
@@ -62,6 +67,12 @@ SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
 		&stored.TaskPollIntervalSec,
 		&stored.CollectionIntervalSec,
 		&stored.UploadIntervalSec,
+		&stored.SamplingAnomalySec,
+		&stored.SamplingSevereSec,
+		&stored.UploadAnomalySec,
+		&stored.UploadSevereInitialSec,
+		&criticalEventsImmediate,
+		&anomalyPolicy,
 		&stored.InventoryIntervalSec,
 		&stored.SystemdIntervalSec,
 		&stored.EventIntervalSec,
@@ -96,6 +107,12 @@ SELECT revision, etag, COALESCE(generated_at, ''), accepted_at,
 	if err := json.Unmarshal([]byte(enabledCategories), &stored.EnabledCategories); err != nil {
 		return config.StoredRevision{}, fmt.Errorf("decode enabled categories: %w", err)
 	}
+	stored.CriticalEventsImmediate = criticalEventsImmediate != 0
+	if anomalyPolicy != "" {
+		if err := json.Unmarshal([]byte(anomalyPolicy), &stored.Anomaly); err != nil {
+			return config.StoredRevision{}, fmt.Errorf("decode anomaly policy: %w", err)
+		}
+	}
 	return stored, nil
 }
 
@@ -114,6 +131,14 @@ func (s *RevisionStore) SaveRevision(ctx context.Context, revision config.Stored
 	if err != nil {
 		return fmt.Errorf("encode enabled categories: %w", err)
 	}
+	encodedAnomaly, err := json.Marshal(revision.Anomaly)
+	if err != nil {
+		return fmt.Errorf("encode anomaly policy: %w", err)
+	}
+	criticalEventsImmediate := 0
+	if revision.CriticalEventsImmediate {
+		criticalEventsImmediate = 1
+	}
 
 	generatedAt := ""
 	if !revision.GeneratedAt.IsZero() {
@@ -125,11 +150,14 @@ INSERT INTO agent_config_revision (
     singleton, revision, etag, generated_at, accepted_at,
     heartbeat_interval_seconds, task_poll_interval_seconds,
     collection_interval_seconds, upload_interval_seconds,
+    sampling_anomaly_seconds, sampling_severe_seconds,
+    upload_anomaly_seconds, upload_severe_initial_seconds,
+    critical_events_immediate, anomaly_policy,
     inventory_interval_seconds, systemd_interval_seconds, event_interval_seconds,
     health_interval_seconds, jitter_fraction,
     offline_retention_seconds, offline_buffer_max_bytes,
     max_log_lines_per_request, enabled_capabilities, enabled_categories
-  ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (singleton) DO UPDATE SET
     revision = excluded.revision,
     etag = excluded.etag,
@@ -139,6 +167,12 @@ ON CONFLICT (singleton) DO UPDATE SET
     task_poll_interval_seconds = excluded.task_poll_interval_seconds,
     collection_interval_seconds = excluded.collection_interval_seconds,
     upload_interval_seconds = excluded.upload_interval_seconds,
+    sampling_anomaly_seconds = excluded.sampling_anomaly_seconds,
+    sampling_severe_seconds = excluded.sampling_severe_seconds,
+    upload_anomaly_seconds = excluded.upload_anomaly_seconds,
+    upload_severe_initial_seconds = excluded.upload_severe_initial_seconds,
+    critical_events_immediate = excluded.critical_events_immediate,
+    anomaly_policy = excluded.anomaly_policy,
     inventory_interval_seconds = excluded.inventory_interval_seconds,
     systemd_interval_seconds = excluded.systemd_interval_seconds,
     event_interval_seconds = excluded.event_interval_seconds,
@@ -165,6 +199,12 @@ ON CONFLICT (singleton) DO UPDATE SET
 		revision.TaskPollIntervalSec,
 		revision.CollectionIntervalSec,
 		revision.UploadIntervalSec,
+		revision.SamplingAnomalySec,
+		revision.SamplingSevereSec,
+		revision.UploadAnomalySec,
+		revision.UploadSevereInitialSec,
+		criticalEventsImmediate,
+		string(encodedAnomaly),
 		revision.InventoryIntervalSec,
 		revision.SystemdIntervalSec,
 		revision.EventIntervalSec,

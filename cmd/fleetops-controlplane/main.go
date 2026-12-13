@@ -31,12 +31,14 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/credentials"
 	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
+	controldrift "github.com/sagehou/FleetOps/internal/controlplane/drift"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
+	operationService "github.com/sagehou/FleetOps/internal/controlplane/operations"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/controlplane/ratelimit"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
@@ -78,6 +80,10 @@ func run(args []string, stdout io.Writer) error {
 	sessionIdle := fs.Duration("session-idle", 0, "global idle session lifetime (default 30m)")
 	sessionAbsolute := fs.Duration("session-absolute", 0, "global absolute session lifetime (default 12h)")
 	livenessInterval := fs.Duration("liveness-interval", time.Minute, "cadence of the missing-heartbeat sweep")
+	retentionRawSamples := fs.Duration("retention-raw-samples", 0, "raw metric sample retention (0 keeps forever)")
+	retentionAggregates := fs.Duration("retention-aggregates", 0, "aggregated metric retention (0 keeps forever)")
+	retentionEvents := fs.Duration("retention-events", 0, "event retention (0 keeps forever)")
+	retentionTaskResults := fs.Duration("retention-task-results", 0, "finished task result retention (0 keeps forever)")
 	heartbeatHint := fs.Duration("heartbeat-hint", 5*time.Minute, "heartbeat cadence returned to every Agent (15s-1h)")
 	gotifyURL := fs.String("gotify-url", "", "optional Gotify base URL for event notifications")
 	gotifyTokenFile := fs.String("gotify-token-file", "", "file holding the Gotify application token (mode 0600)")
@@ -176,6 +182,15 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *livenessInterval <= 0 {
 		return fmt.Errorf("liveness interval must be positive, got %s", *livenessInterval)
+	}
+	retention := telemetry.RetentionPolicy{
+		RawSamples:  *retentionRawSamples,
+		Aggregates:  *retentionAggregates,
+		Events:      *retentionEvents,
+		TaskResults: *retentionTaskResults,
+	}
+	if err := retention.Validate(); err != nil {
+		return fmt.Errorf("retention policy: %w", err)
 	}
 	if *heartbeatHint < 15*time.Second || *heartbeatHint > time.Hour {
 		return fmt.Errorf("heartbeat hint is outside [15s, 1h]: %s", *heartbeatHint)
@@ -399,14 +414,17 @@ func run(args []string, stdout io.Writer) error {
 		// not need the discovery application service (built later) and cannot accidentally
 		// decide anything on the Agent's behalf.
 		Decisions: store.Discovery(),
+		Retention: retention,
+		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)
 	}
 	sweeper, err := telemetry.NewSweeper(telemetry.SweeperConfig{
-		Service:  heartbeats,
-		Interval: *livenessInterval,
-		Logger:   logger,
+		Service:   heartbeats,
+		Retention: heartbeats,
+		Interval:  *livenessInterval,
+		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build liveness sweep: %w", err)
@@ -483,9 +501,22 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
+	operationsService, err := operationService.New(operationService.Config{
+		Store:   store,
+		Plans:   taskService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build controlled operation service: %w", err)
+	}
 	discoveryService, err := discovery.New(discovery.Config{Store: store, Logger: logger})
 	if err != nil {
 		return fmt.Errorf("build discovery service: %w", err)
+	}
+	driftService, err := controldrift.New(controldrift.Config{Store: store})
+	if err != nil {
+		return fmt.Errorf("build configuration drift service: %w", err)
 	}
 	logService, err := controllogs.New(controllogs.Config{
 		Store:  store,
@@ -549,6 +580,7 @@ func run(args []string, stdout io.Writer) error {
 		Nodes:          nodeService,
 		Tasks:          taskService,
 		TaskEvents:     taskEvents,
+		Operations:     operationsService,
 		Sessions:       service,
 		AgentAuth:      agentService,
 		BearerAuth:     credentialService,
@@ -604,7 +636,25 @@ func run(args []string, stdout io.Writer) error {
 		logger.Info("notification delivery disabled: no Gotify URL configured")
 	}
 
+	applicationServices := app.Services{
+		Nodes:       nodeService,
+		Agents:      agentService,
+		Telemetry:   heartbeats,
+		Discovery:   discoveryService,
+		Drift:       driftService,
+		Logs:        logService,
+		Heartbeat:   heartbeats,
+		Policies:    policyService,
+		AgentConfig: policyService,
+		Tasks:       taskService,
+		Plans:       taskService,
+		Audit:       auditService,
+	}
+	if notificationService != nil {
+		applicationServices.Notify = notificationService
+	}
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
+		Services:      applicationServices,
 		PublicOrigin:  *publicOrigin,
 		SecureCookies: *secureCookies,
 		WebDir:        *webDir,

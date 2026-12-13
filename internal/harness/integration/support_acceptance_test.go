@@ -557,7 +557,7 @@ func (r *acceptanceReport) write(path string) error {
 	builder.WriteString("- A headless browser driving the rendered Web wizard or console DOM. The case drives the exact JSON endpoints the Web client calls, and the Web unit/e2e tests cover the DOM path.\n")
 	builder.WriteString("- MCP Tasks/MRTR (#36) and credential presentation (#37). This case exercises the #34 methods only; the #36 methods are proved by the `mcptasks` job. Credential lifecycle and quotas are covered by the `credentials` job.\n")
 	builder.WriteString("- Metrics read API. The frozen contract has no node-metrics read endpoint yet (#3/#32); the case proves ingestion in SQLite instead of inventing one.\n")
-	builder.WriteString("- WebAuthn/passkeys, Agent extension points owned by #36, adaptive sampling (#32), Task Engine (#20), approval/plan execution (#25/#42/#43) and evidence export (#44–#49).\n")
+	builder.WriteString("- WebAuthn/passkeys, Agent extension points owned by #36, Task Engine (#20), approval/plan execution (#25/#42/#43) and evidence export (#44–#49).\n")
 	builder.WriteString("- A real VPS, production credential or physical ARM hardware. None is required by design.\n")
 
 	if r.Failure != "" {

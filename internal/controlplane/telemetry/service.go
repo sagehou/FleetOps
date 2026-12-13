@@ -19,12 +19,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/drift"
 	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/packages"
 	"github.com/sagehou/FleetOps/internal/persistence"
@@ -50,6 +52,8 @@ const (
 	MaxInventoryResources = 5000
 	// maxAckProjects is the contract's maximum decided projects per acknowledgement.
 	maxAckProjects = 5000
+	// MaxInventoryRelationships is the contract's maximum relationships per snapshot.
+	MaxInventoryRelationships = domain.MaxInventoryRelationships
 	// maxLabelsPerSample bounds low-cardinality dimensions.
 	maxLabelsPerSample = 32
 	// maxLabelLength bounds one label key or value.
@@ -84,9 +88,13 @@ type Config struct {
 	HeartbeatHintSeconds domain.Seconds
 	// MaxSamples and MaxResources let an operator lower the contract maxima for a smaller
 	// instance. Zero means the contract maximum, not "unlimited".
-	MaxSamples   int
-	MaxEvents    int
-	MaxResources int
+	MaxSamples       int
+	MaxEvents        int
+	MaxResources     int
+	MaxRelationships int
+	// RelationshipPolicy bounds the Resource Graph presence lifecycle. Its zero value uses the
+	// documented repeated-miss threshold and grace period.
+	RelationshipPolicy domain.RelationshipPolicy
 	// ConfigRevisions is optional. When set, a heartbeat acknowledgement reports the current
 	// effective configuration revision and sets config_changed when it differs from the
 	// revision the Agent durably applied.
@@ -94,6 +102,11 @@ type Config struct {
 	// Decisions is optional. When set, an inventory acknowledgement carries the decided
 	// discovery state per Compose project, which is how a human confirmation reaches the node.
 	Decisions DecisionSource
+	// Retention is the per-category Control Plane retention policy. A zero duration keeps
+	// that category forever; the sweeper applies each non-zero category independently.
+	Retention RetentionPolicy
+	// Logger receives operational lines. It never receives a relationship payload.
+	Logger *slog.Logger
 }
 
 // DecisionSource reads the decided discovery state for one node.
@@ -106,15 +119,19 @@ type DecisionSource interface {
 
 // Service implements the telemetry and heartbeat application surfaces.
 type Service struct {
-	repository      persistence.TelemetryRepository
-	policy          domain.ConnectivityPolicy
-	clock           domain.Clock
-	hint            domain.Seconds
-	maxSamples      int
-	maxEvents       int
-	maxRes          int
-	configRevisions ConfigRevisionSource
-	decisions       DecisionSource
+	repository         persistence.TelemetryRepository
+	policy             domain.ConnectivityPolicy
+	clock              domain.Clock
+	hint               domain.Seconds
+	maxSamples         int
+	maxEvents          int
+	maxRes             int
+	configRevisions    ConfigRevisionSource
+	decisions          DecisionSource
+	retention          RetentionPolicy
+	maxRelationships   int
+	relationshipPolicy domain.RelationshipPolicy
+	logger             *slog.Logger
 }
 
 var (
@@ -148,16 +165,31 @@ func New(config Config) (*Service, error) {
 		return nil, fmt.Errorf("heartbeat hint %d is outside [15, 3600] seconds", hint)
 	}
 	service := &Service{
-		repository:      config.Repository,
-		policy:          policy,
-		clock:           clock,
-		hint:            hint,
-		maxSamples:      config.MaxSamples,
-		maxEvents:       config.MaxEvents,
-		maxRes:          config.MaxResources,
-		configRevisions: config.ConfigRevisions,
-		decisions:       config.Decisions,
+		repository:         config.Repository,
+		policy:             policy,
+		clock:              clock,
+		hint:               hint,
+		maxSamples:         config.MaxSamples,
+		maxEvents:          config.MaxEvents,
+		maxRes:             config.MaxResources,
+		configRevisions:    config.ConfigRevisions,
+		decisions:          config.Decisions,
+		retention:          config.Retention,
+		maxRelationships:   config.MaxRelationships,
+		relationshipPolicy: config.RelationshipPolicy,
+		logger:             config.Logger,
 	}
+	if err := config.Retention.Validate(); err != nil {
+		return nil, fmt.Errorf("retention policy: %w", err)
+	}
+	if service.logger == nil {
+		service.logger = slog.New(slog.DiscardHandler)
+	}
+	relationshipPolicy, policyErr := service.relationshipPolicy.Normalized()
+	if policyErr != nil {
+		return nil, fmt.Errorf("relationship policy: %w", policyErr)
+	}
+	service.relationshipPolicy = relationshipPolicy
 	if service.maxSamples <= 0 || service.maxSamples > MaxSamplesPerBatch {
 		service.maxSamples = MaxSamplesPerBatch
 	}
@@ -166,6 +198,9 @@ func New(config Config) (*Service, error) {
 	}
 	if service.maxRes <= 0 || service.maxRes > MaxInventoryResources {
 		service.maxRes = MaxInventoryResources
+	}
+	if service.maxRelationships <= 0 || service.maxRelationships > MaxInventoryRelationships {
+		service.maxRelationships = MaxInventoryRelationships
 	}
 	return service, nil
 }
@@ -316,12 +351,19 @@ func (s *Service) SubmitInventory(ctx context.Context, actor app.Actor, report d
 			ErrForbidden, report.NodeID)
 	}
 	now := s.now()
-	if err := validateInventory(report, s.maxRes, now); err != nil {
+	if err := validateInventory(report, s.maxRes, s.maxRelationships, now); err != nil {
 		return domain.InventoryAck{}, fmt.Errorf("%w: %w", ErrInvalidReport, err)
 	}
-	result, err := s.repository.ApplyInventoryReport(ctx, report, now)
+	result, err := s.repository.ApplyInventoryReport(ctx, report, now, s.relationshipPolicy)
 	if err != nil {
 		return domain.InventoryAck{}, fmt.Errorf("apply inventory report: %w", err)
+	}
+	if result.Conflicts > 0 {
+		// The candidate is in the administrator's queue; the log line is only an operational
+		// signal. It carries counts and identifiers, never relationship content.
+		s.logger.Warn("relationship conflicts recorded",
+			slog.String("node_id", report.NodeID),
+			slog.Int("conflicts", result.Conflicts))
 	}
 	// The decided discovery state travels back with the acknowledgement. This is the only
 	// channel that tells the node what a human decided, so a project confirmed as managed is
@@ -364,6 +406,60 @@ func (s *Service) decidedProjectStates(ctx context.Context, nodeID domain.NodeID
 		})
 	}
 	return states, nil
+}
+
+// RequestBaselineReset records an administrator reset request for one node.
+//
+// Baselines are learned locally by the Agent, so the Control Plane cannot clear them by
+// writing a table. It stores an opaque token instead; the Agent configuration response carries
+// the latest token and the Agent resets its detector when the token changes. The method uses
+// the existing nodes.write permission and node scope, not a second authorization model.
+func (s *Service) RequestBaselineReset(ctx context.Context, actor app.Actor, nodeID domain.NodeID) (string, error) {
+	if nodeID == "" || actor.Principal.ID == "" || actor.Principal.IsAgent() ||
+		!actor.Can(domain.PermissionNodesWrite) {
+		return "", ErrForbidden
+	}
+	groupID, err := s.repository.NodeGroupID(ctx, nodeID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return "", ErrForbidden
+		}
+		return "", fmt.Errorf("read node group: %w", err)
+	}
+	var group *domain.NodeGroupID
+	if groupID != "" {
+		group = &groupID
+	}
+	if !domain.ScopeCoversNode(actor.Scopes, nodeID, group) {
+		return "", ErrForbidden
+	}
+	token, err := idgen.UUID()
+	if err != nil {
+		return "", fmt.Errorf("generate baseline reset token: %w", err)
+	}
+	if err := s.repository.RequestBaselineReset(ctx, nodeID, token, s.now(), actor.Principal.ID); err != nil {
+		return "", fmt.Errorf("record baseline reset: %w", err)
+	}
+	return token, nil
+}
+
+// BaselineResetToken returns the latest reset token for the calling Agent.
+//
+// The token is delivered in a response header on the configuration route, including a 304:
+// a conditional response is still an opportunity to tell the Agent that an administrator
+// asked for a reset, and the Agent compares the token it last applied rather than assuming
+// every response is new.
+func (s *Service) BaselineResetToken(ctx context.Context, actor app.Actor) (string, error) {
+	agentID := actor.Principal.ID
+	binding, err := s.authorizeAgent(ctx, actor, agentID)
+	if err != nil {
+		return "", err
+	}
+	token, err := s.repository.BaselineResetToken(ctx, binding.NodeID)
+	if err != nil {
+		return "", fmt.Errorf("read baseline reset token: %w", err)
+	}
+	return token, nil
 }
 
 // ListEvents returns one page of events for an authorized human caller.
@@ -566,6 +662,23 @@ func validateMetricBatch(batch domain.MetricBatch, maxSamples int, now domain.Ti
 	if _, err := contract.ParseUploadTier(string(batch.Tier)); err != nil {
 		return err
 	}
+	for index, aggregate := range batch.Aggregates {
+		if len(aggregate.SeriesKey) > maxSeriesKeyLength {
+			return fmt.Errorf("aggregate %d: series key exceeds %d characters", index, maxSeriesKeyLength)
+		}
+		if _, err := contract.ParseMetricKind(string(aggregate.Kind)); err != nil {
+			return fmt.Errorf("aggregate %d: %w", index, err)
+		}
+		if _, err := contract.ParseMetricUnit(string(aggregate.Unit)); err != nil {
+			return fmt.Errorf("aggregate %d: %w", index, err)
+		}
+		if len(aggregate.StateValue) > 64 {
+			return fmt.Errorf("aggregate %d: state value exceeds 64 characters", index)
+		}
+		if aggregate.WindowEnd.After(now.Add(maxFutureSkew)) {
+			return fmt.Errorf("aggregate %d: window ends in the future", index)
+		}
+	}
 	for index, sample := range batch.Samples {
 		if len(sample.SeriesKey) > maxSeriesKeyLength {
 			return fmt.Errorf("sample %d: series key exceeds %d characters", index, maxSeriesKeyLength)
@@ -611,6 +724,21 @@ func validateEventReport(report domain.EventReport, maxEvents int, now domain.Ti
 		if _, err := contract.ParseEventType(string(event.Type)); err != nil {
 			return fmt.Errorf("event %d: %w", index, err)
 		}
+		if event.Type == contract.EventTypeConfigDriftDetected ||
+			event.Type == contract.EventTypeConfigDriftCleared {
+			payload, err := drift.ParsePayload(event.Payload)
+			if err != nil {
+				return fmt.Errorf("event %d: %w", index, err)
+			}
+			if event.Type == contract.EventTypeConfigDriftDetected &&
+				payload.ChangeType == drift.ChangeRecovered {
+				return fmt.Errorf("event %d: a detected drift cannot carry a recovered change", index)
+			}
+			if event.Type == contract.EventTypeConfigDriftCleared &&
+				payload.ChangeType != drift.ChangeRecovered {
+				return fmt.Errorf("event %d: a cleared drift must carry a recovered change", index)
+			}
+		}
 		if _, err := contract.ParseSeverity(string(event.Severity)); err != nil {
 			return fmt.Errorf("event %d: %w", index, err)
 		}
@@ -643,12 +771,16 @@ func validateEventReport(report domain.EventReport, maxEvents int, now domain.Ti
 }
 
 // validateInventory applies the contract bounds for an inventory snapshot.
-func validateInventory(report domain.InventoryReport, maxResources int, now domain.Timestamp) error {
+func validateInventory(report domain.InventoryReport, maxResources, maxRelationships int, now domain.Timestamp) error {
 	if err := report.Validate(maxResources); err != nil {
 		return err
 	}
 	if report.CollectedAt.After(now.Add(maxFutureSkew)) {
 		return errors.New("collected_at is in the future")
+	}
+	if maxRelationships > 0 && len(report.Relationships) > maxRelationships {
+		return fmt.Errorf("inventory report has %d relationships, limit is %d",
+			len(report.Relationships), maxRelationships)
 	}
 	platform := report.Platform
 	if len(platform.OS) > 64 || len(platform.OSVersion) > 128 ||
@@ -673,11 +805,33 @@ func validateInventory(report domain.InventoryReport, maxResources int, now doma
 		if _, err := contract.ParseResourceVisibility(string(resource.Visibility)); err != nil {
 			return fmt.Errorf("resource %d: %w", index, err)
 		}
+		// Provenance is a trust boundary, not metadata. An Agent may report what it observed;
+		// it may not claim an administrator or operation-executor origin, which would let it
+		// overwrite a human correction through the resource priority rule.
+		if resource.Provenance.Source != "" &&
+			resource.Provenance.Source != domain.RelationshipSourceAgentDiscovery {
+			return fmt.Errorf("resource %d: an Agent may only report agent_discovery provenance", index)
+		}
 		if len(resource.DisplayName) > 256 {
 			return fmt.Errorf("resource %d: display name exceeds 256 characters", index)
 		}
 		if resource.NodeID != nil && *resource.NodeID != report.NodeID {
 			return fmt.Errorf("resource %d: belongs to a different node", index)
+		}
+	}
+	for index, relationship := range report.Relationships {
+		// An Agent may observe an edge; it may never assert a human confirmation or an operation
+		// executor's declaration. The source is part of the trust boundary, not metadata.
+		if relationship.Source != domain.RelationshipSourceAgentDiscovery {
+			return fmt.Errorf("relationship %d: an Agent may only report agent_discovery relationships",
+				index)
+		}
+		if relationship.Visibility != "" &&
+			relationship.Visibility != domain.RelationshipVisibilityUnverified {
+			return fmt.Errorf("relationship %d: an Agent observation must be unverified", index)
+		}
+		if relationship.ConfirmedAt != nil || relationship.ConfirmedBy != "" {
+			return fmt.Errorf("relationship %d: an Agent cannot confirm a relationship", index)
 		}
 	}
 	// A collector report is the only way the Control Plane learns that an empty container list

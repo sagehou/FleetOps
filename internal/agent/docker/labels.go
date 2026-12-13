@@ -194,6 +194,9 @@ func validContainerID(value string) bool {
 	if trimmed == "" || len(trimmed) > 128 {
 		return false
 	}
+	if strings.HasPrefix(trimmed, "-") {
+		return false
+	}
 	if trimmed != path.Clean(trimmed) || trimmed != path.Base(trimmed) {
 		return false
 	}

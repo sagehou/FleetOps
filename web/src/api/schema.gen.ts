@@ -23,6 +23,25 @@ export interface AgentCapability {
 }
 
 /**
+ * Replacement capability grant. The full set is written atomically; an omitted capability is
+ * revoked. The service intersects every mapped permission with the caller's and owning user's
+ * current ceilings.
+ */
+export interface AgentCapabilityGrant {
+  capabilities: AgentCapabilityGrantItem[];
+}
+
+/**
+ * One capability an authorized operator grants explicitly. Mutating capabilities such as
+ * docker_lifecycle and systemd_lifecycle are never granted by enrollment.
+ */
+export interface AgentCapabilityGrantItem {
+  kind: AgentCapabilityKind;
+  scope?: ResourceScope[] | undefined;
+  constraints?: Record<string, string> | undefined;
+}
+
+/**
  * Fixed capability families an Agent may hold. Capabilities are advisory for
  * discovery but authoritative for task claims; the server rechecks on every call.
  */
@@ -2877,6 +2896,11 @@ export interface TaskStep {
    * Fixed typed operation name. Arbitrary commands are impossible by contract.
    */
   operation: string;
+  /**
+   * Hash of the canonicalized step parameters copied from the approved plan. The Agent
+   * recomputes the binding from the task target and refuses execution on a mismatch.
+   */
+  parameters_hash?: string | undefined;
   depends_on?: string[] | undefined;
   failure_policy: TaskStepFailurePolicy;
   status: StepStatus;
@@ -3398,6 +3422,7 @@ export type ApiOperationId =
   | "regenerateRecoveryCodes"
   | "reportTaskProgress"
   | "reportTaskResult"
+  | "resetNodeTelemetryBaselines"
   | "resetUserCredentials"
   | "retireNode"
   | "reviseCollectionPolicy"
@@ -3408,6 +3433,7 @@ export type ApiOperationId =
   | "rotateAgentCredential"
   | "rotateAgentCredentialSecret"
   | "rotateOAuthClientSecret"
+  | "setAgentCapabilities"
   | "streamNodeLogs"
   | "submitAgentLogChunk"
   | "submitEnrollment"
@@ -3503,6 +3529,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "regenerateRecoveryCodes", method: "POST", path: "/api/v1/auth/recovery-codes", tag: "auth", deprecated: false },
   { operationId: "reportTaskProgress", method: "POST", path: "/api/v1/agent/tasks/{taskId}/progress", tag: "operations", deprecated: false },
   { operationId: "reportTaskResult", method: "POST", path: "/api/v1/agent/tasks/{taskId}/result", tag: "operations", deprecated: false },
+  { operationId: "resetNodeTelemetryBaselines", method: "POST", path: "/api/v1/nodes/{nodeId}/telemetry/baselines/reset", tag: "telemetry", deprecated: false },
   { operationId: "resetUserCredentials", method: "POST", path: "/api/v1/users/{userId}/reset-credentials", tag: "users", deprecated: false },
   { operationId: "retireNode", method: "DELETE", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "reviseCollectionPolicy", method: "PUT", path: "/api/v1/collection-policies/{policyId}", tag: "telemetry", deprecated: false },
@@ -3513,6 +3540,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "rotateAgentCredential", method: "POST", path: "/api/v1/agents/{agentId}/rotate-credential", tag: "agents", deprecated: false },
   { operationId: "rotateAgentCredentialSecret", method: "POST", path: "/api/v1/agents/{agentId}/credentials/{credentialId}/rotate", tag: "agents", deprecated: false },
   { operationId: "rotateOAuthClientSecret", method: "POST", path: "/api/v1/oauth/rotate", tag: "agents", deprecated: false },
+  { operationId: "setAgentCapabilities", method: "POST", path: "/api/v1/agents/{agentId}/capabilities", tag: "agents", deprecated: false },
   { operationId: "streamNodeLogs", method: "GET", path: "/api/v1/nodes/{nodeId}/logs/stream", tag: "logs", deprecated: false },
   { operationId: "submitAgentLogChunk", method: "POST", path: "/api/v1/agent/log-requests/{requestId}/chunks", tag: "agents", deprecated: false },
   { operationId: "submitEnrollment", method: "POST", path: "/api/v1/agent/enroll", tag: "agents", deprecated: false },

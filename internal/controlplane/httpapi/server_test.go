@@ -44,7 +44,7 @@ func (c *fakeClock) Advance(duration time.Duration) {
 	c.now = c.now.Add(duration)
 }
 
-func newTestServer(t *testing.T) (*httpapi.Server, *authsvc.Service, *fakeClock) {
+func newTestServer(t *testing.T, options ...func(*httpapi.Config)) (*httpapi.Server, *authsvc.Service, *fakeClock) {
 	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -70,11 +70,15 @@ func newTestServer(t *testing.T) (*httpapi.Server, *authsvc.Service, *fakeClock)
 		_ = store.Close()
 		t.Fatalf("new service: %v", err)
 	}
-	server, err := httpapi.New(service, service, service, httpapi.Config{
+	config := httpapi.Config{
 		PublicOrigin:  testOrigin,
 		SecureCookies: false,
 		Logger:        slog.New(slog.DiscardHandler),
-	})
+	}
+	for _, apply := range options {
+		apply(&config)
+	}
+	server, err := httpapi.New(service, service, service, config)
 	if err != nil {
 		_ = store.Close()
 		t.Fatalf("new http server: %v", err)

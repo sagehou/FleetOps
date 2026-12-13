@@ -374,6 +374,12 @@ func (s *Service) authorizeTask(ctx context.Context, actor app.Actor, task domai
 				return app.NewAuthError(app.AuthCodePermissionDenied, "the task is outside the caller's resource scope")
 			}
 			covered++
+		case contract.ScopeTypeResource:
+			nodeID, groupID, ok := s.resourceNode(ctx, target.ID)
+			if !ok || !scope.AllowsNode(nodeID, groupID) {
+				return app.NewAuthError(app.AuthCodePermissionDenied, "the task targets a resource outside the caller's resource scope")
+			}
+			covered++
 		default:
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the task targets a resource the caller cannot see")
 		}
@@ -1225,15 +1231,19 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 		if err := repos.Tasks().SetTaskState(ctx, task, previous); err != nil {
 			return err
 		}
+		completedIDs, failedIDs := stepIDsByStatus(task.Steps)
 		if err := s.recordAudit(ctx, repos, actor, domain.AuditActionTaskTransitioned, task,
 			&trigger, map[string]any{
-				"from":         string(previous),
-				"to":           string(task.Status()),
-				"attempt":      report.Attempt,
-				"outcome":      string(report.Result.Outcome),
-				"finished_at":  formatTimestamp(finished),
-				"completed":    len(report.Result.CompletedSteps),
-				"failed_steps": len(report.Result.FailedSteps),
+				"from":            string(previous),
+				"to":              string(task.Status()),
+				"attempt":         report.Attempt,
+				"outcome":         string(report.Result.Outcome),
+				"finished_at":     formatTimestamp(finished),
+				"completed":       len(completedIDs),
+				"failed_steps":    len(failedIDs),
+				"completed_steps": completedIDs,
+				"failed_step_ids": failedIDs,
+				"step_count":      len(task.Steps),
 			}); err != nil {
 			return err
 		}
@@ -1249,6 +1259,27 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 	}
 	s.publish(stored)
 	return stored, nil
+}
+
+// stepIDsByStatus returns the succeeded and failed step identifiers of a stored task.
+//
+// The identifiers come from the task's own validated steps, never from the Agent's free-form
+// result arrays, so an undeclared string cannot enter the audit chain.
+func stepIDsByStatus(steps []domain.TaskStep) ([]string, []string) {
+	completed := make([]string, 0, len(steps))
+	failed := make([]string, 0, len(steps))
+	for _, step := range steps {
+		switch step.Status() {
+		case contract.StepStatusSucceeded:
+			completed = append(completed, step.StepID)
+		case contract.StepStatusFailed, contract.StepStatusUnknown, contract.StepStatusBlocked:
+			failed = append(failed, step.StepID)
+		default:
+			// Pending, running and skipped steps are counted by the task outcome, not listed as
+			// completed or failed.
+		}
+	}
+	return completed, failed
 }
 
 // applyStepOutcomes merges reported step states onto the task's steps.
@@ -1298,6 +1329,18 @@ func reconcileStepStatus(step *domain.TaskStep, target domain.TaskStepStatus, no
 	if contract.TaskStepLifecycleIsTerminal(step.Status()) {
 		// A finished step is immutable: a late outcome cannot reopen it.
 		return nil
+	}
+	// A result report can be the first thing the Control Plane hears about a step. The Agent
+	// reports progress best-effort, and a dropped progress report must not leave the stored step
+	// in `pending` while the result says it completed: the declared `running` state is applied
+	// first, then the reported terminal state. Blocked and skipped steps did not start, so they
+	// keep their direct pending edge.
+	if step.Status() == contract.StepStatusPending &&
+		(target == contract.StepStatusSucceeded || target == contract.StepStatusFailed ||
+			target == contract.StepStatusUnknown) {
+		if err := step.ApplyTrigger("step_started", now); err != nil {
+			return err
+		}
 	}
 	trigger, ok := stepTrigger(step.Status(), target)
 	if !ok {
@@ -1782,7 +1825,10 @@ func (s *Service) actorHasScopesFor(ctx context.Context, actor app.Actor, target
 			}
 		case contract.ScopeTypeResource:
 			nodeID, groupID, ok := s.resourceNode(ctx, target.ID)
-			if !ok || !scope.AllowsNode(nodeID, groupID) {
+			if !ok {
+				return false
+			}
+			if !scope.AllowsNode(nodeID, groupID) {
 				return false
 			}
 		default:

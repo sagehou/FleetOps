@@ -34,6 +34,8 @@ func TestCapabilityInterfacesHaveNoExecSurface(t *testing.T) {
 		reflect.TypeOf((*adapters.OSHost)(nil)).Elem(),
 		reflect.TypeOf((*adapters.DockerRuntime)(nil)).Elem(),
 		reflect.TypeOf((*adapters.SystemdUnits)(nil)).Elem(),
+		reflect.TypeOf((*adapters.ContainerLifecycle)(nil)).Elem(),
+		reflect.TypeOf((*adapters.UnitLifecycle)(nil)).Elem(),
 		reflect.TypeOf((*adapters.PackageManager)(nil)).Elem(),
 		reflect.TypeOf((*adapters.Filesystem)(nil)).Elem(),
 		reflect.TypeOf((*adapters.Clock)(nil)).Elem(),
@@ -91,6 +93,60 @@ func TestObservationInterfacesAreReadOnly(t *testing.T) {
 					t.Errorf("%s.%s exposes a mutating operation; lifecycle changes belong to the task pipeline",
 						iface.Name(), methodName)
 				}
+			}
+		}
+	}
+}
+
+// TestLifecycleInterfacesAreFixedAndTyped pins the mutation surface: exactly start, stop and
+// restart, one typed target, and no raw string that could carry a command or an Engine path.
+func TestLifecycleInterfacesAreFixedAndTyped(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		interfaceType reflect.Type
+		names         []string
+		reference     reflect.Type
+	}{
+		{
+			interfaceType: reflect.TypeOf((*adapters.ContainerLifecycle)(nil)).Elem(),
+			names:         []string{"RestartContainer", "StartContainer", "StopContainer"},
+			reference:     reflect.TypeOf(adapters.ContainerRef{}),
+		},
+		{
+			interfaceType: reflect.TypeOf((*adapters.UnitLifecycle)(nil)).Elem(),
+			names:         []string{"RestartUnit", "StartUnit", "StopUnit"},
+			reference:     reflect.TypeOf(adapters.UnitRef{}),
+		},
+	}
+	for _, testCase := range cases {
+		iface := testCase.interfaceType
+		if iface.NumMethod() != len(testCase.names) {
+			t.Errorf("%s has %d methods, want %d", iface.Name(), iface.NumMethod(), len(testCase.names))
+		}
+		for index := 0; index < iface.NumMethod(); index++ {
+			method := iface.Method(index)
+			matched := false
+			for _, name := range testCase.names {
+				if method.Name == name {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Errorf("%s.%s is not a declared fixed lifecycle verb", iface.Name(), method.Name)
+			}
+			if method.Type.NumIn() != 2 {
+				t.Errorf("%s.%s takes %d arguments, want context plus one typed reference",
+					iface.Name(), method.Name, method.Type.NumIn()-1)
+				continue
+			}
+			argument := method.Type.In(1)
+			if argument != testCase.reference {
+				t.Errorf("%s.%s takes %s, want %s", iface.Name(), method.Name, argument, testCase.reference)
+			}
+			if argument.Kind() == reflect.String {
+				t.Errorf("%s.%s takes a raw string", iface.Name(), method.Name)
 			}
 		}
 	}

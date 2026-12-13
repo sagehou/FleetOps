@@ -792,6 +792,77 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Controlled operations (Issue #21): the first host-mutating path.
+  #
+  # The evidence is runtime behaviour: the closed operation catalogue, target-to-node scope
+  # resolution, the protected-target preflight, the fixed Docker POST endpoints, the fixed
+  # systemd argv inside the registered scope, the Agent's post-condition verification and the
+  # MCP tools that must never approve. Every test uses a fake Engine/systemd runner or the real
+  # SQLite store in a temporary directory, so the job needs no Docker daemon, live systemd,
+  # privilege or VPS.
+  # ---------------------------------------------------------------------------
+  ops:
+    name: ops
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Controlled-operation catalogue, execution and MCP tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p dist/ops
+          make ops-verify 2>&1 | tee dist/ops/verify.log
+
+      - name: Operation coverage summary
+        if: always()
+        run: |
+          if [ -s dist/ops/coverage.out ]; then
+            {
+              echo '### Controlled-operation coverage'
+              echo '```text'
+              go tool cover -func=dist/ops/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # `ops-verify` greps each acceptance name and prints the count it verified. This step
+        # re-reads that number so a shortened list is visible and a renamed test fails here
+        # instead of quietly shrinking the gate.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^ops: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/ops/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the controlled-operation acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "ops: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 58
+
+      - name: Upload controlled-operation reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ops-reports
+          path: dist/ops/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Persistence (Issue #4): migrations, concurrency, restart, WAL lifecycle and
   # backup/restore verification.
   #
@@ -985,6 +1056,15 @@ jobs:
           set -o pipefail
           make telemetry-test-repeat
 
+      - name: Adaptive sampling, MAD baseline and aggregate fixtures
+        # The full telemetry suite above already runs these packages. This focused pass makes
+        # the Issue #32 evidence explicit in the job log and artifact, so a renamed or skipped
+        # adaptive test is caught by the assertion step below.
+        shell: bash
+        run: |
+          set -o pipefail
+          make adaptive-test
+
       - name: Telemetry coverage summary
         if: always()
         run: |
@@ -1024,6 +1104,32 @@ jobs:
             TestProcCollectorSamplesMetrics
             TestHeartbeatHintIsAuthoritativeAndClamped
             TestTelemetryHeartbeatUsesTheStoredIdentityAndHint
+            TestAdaptiveSamplingTiersUsePolicyCadence
+            TestAdaptiveCadenceOverrideTakesEffect
+            TestUploadBackoffRaisesAndRecovers
+            TestSevereAnomalyRearmsUploadBackoff
+            TestMultiMetricJointWarningEscalates
+            TestMADDetectorColdStartAndConfirmation
+            TestMADDetectorRecoveryThresholdAndLearningPause
+            TestMADDetectorExpiresAndRelearns
+            TestAggregateGaugeCounterAndStateWindows
+            TestIngestionAggregatesNormalAndUploadsAnomalyRaw
+            TestMetricAggregatesPersistAndDeduplicate
+            TestMetricBatchValidatesAggregates
+            TestHighFrequencyMetricWritesStayWithinLatencyTarget
+            TestOutboxPreservesAnomalyRawOverNormalMetrics
+            TestOutboxCriticalEventSurvivesMetricFlood
+            TestResetBaselineRouteUsesExistingMutationAndScope
+            TestBaselineResetRequestIsScopedAndDelivered
+            TestFetchConfigCapturesBaselineResetOnConditionalResponse
+            TestSyncerStoresBaselineResetTokenOn304
+            TestBaselineResetTokenClearsAndRelearns
+            TestBaselineResetRouteDrivesAgentRelearn
+            TestBaselineResetLogOmitsTheToken
+            TestJointWarningThresholdIsPolicyDriven
+            TestBaselineExpiryIsDerivedFromPolicy
+            TestPolicyRevisionUpdatesBaselinePolicy
+            TestRetentionCategoriesExpireIndependently
           )
           log=dist/telemetry/test.log
           missing=0
@@ -1367,6 +1473,134 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Resource Graph (Issue #40): typed directed edges, source precedence,
+  # same-priority conflict candidates, the Unverified/Stale/Removed presence
+  # lifecycle and stable-identity tombstones. The suite uses a temporary SQLite
+  # directory, recorded Docker/systemd fixtures and in-process actors, so it
+  # needs no daemon, VPS or privileged runner. The named-test assertion treats a
+  # skipped test as missing.
+  # ---------------------------------------------------------------------------
+  resourcegraph:
+    name: resourcegraph
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/resourcegraph
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "docker_binary=$(command -v docker || echo none)"
+            echo "systemd_runtime_dir=$([ -d /run/systemd/system ] && echo present || echo absent)"
+          } | tee dist/resourcegraph/build-metadata.txt
+
+      - name: Domain, discovery, ingestion and tombstone tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make resourcegraph-test
+
+      - name: Repeat identity, conflict and aging tests
+        # A single pass is not evidence that precedence is stable or that an older
+        # snapshot cannot age the graph. The repeat run exercises the same cases
+        # with the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make resourcegraph-test-repeat
+
+      - name: Resource Graph coverage summary
+        if: always()
+        run: |
+          if [ -s dist/resourcegraph/coverage.out ]; then
+            {
+              echo '### Resource Graph coverage'
+              echo '```text'
+              go tool cover -func=dist/resourcegraph/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves every item.
+        # A skipped test is treated as missing, so "skipped = passed" cannot happen here.
+        run: |
+          set -euo pipefail
+          required=(
+            TestRelationshipTypesDirectionsAndSourcePriorityAreDeclared
+            TestHigherPrioritySourceReplacesALowerPriorityRelationship
+            TestSamePriorityConflictKeepsTheEffectiveEdgeAndRecordsTheCandidate
+            TestSamePriorityOlderObservationIsIgnored
+            TestRelationshipMissLifecycleFollowsTheDeclaredStateMachine
+            TestAdminConfirmedAndExplicitRelationshipsAreNotAutoCleaned
+            TestRediscoveredStaleRelationshipReturnsToTheActiveGraph
+            TestRemovedRelationshipIsTerminal
+            TestRelationshipObservationRejectsUndeclaredOrImpossibleValues
+            TestTombstoneStatesAreDeclaredAndValidated
+            TestDeriveReportsTypedDirectedRelationships
+            TestRelationshipIdentitySurvivesRenameAndRebuild
+            TestRelationshipSetIsSortedAndDeduplicated
+            TestInventoryAppliesAgentRelationshipsAndRefusesAuthority
+            TestRelationshipPriorityKeepsHigherSourceAndRecordsHistory
+            TestSamePriorityConflictKeepsEffectiveEdgeAndCreatesCandidate
+            TestCompleteSnapshotsAgeRelationshipsAndIncompleteDoNot
+            TestAdminConfirmedRelationshipSurvivesMissingSnapshots
+            TestContainerRebuildTombstonesTheOldIdentity
+            TestLateSnapshotDoesNotChangeRelationships
+            TestRelationshipReadRequiresBothEndpointsInScope
+            TestTombstoneStatesCoverArchivedAndTerminated
+            TestRelationshipEndpointMustBeObserved
+            TestFullGraphReturnsEveryEdgeButTheAuthorizedViewFiltersBothEndpoints
+            TestGraphReadIsDenyByDefault
+            TestConflictResolutionIsAuditedAndUpdatesTheEffectiveEdge
+            TestAdminCorrectionWinsOverDiscoveryAndOperation
+            TestResolveConflictRejectsAnOutOfScopeEndpoint
+            TestCollectorCompletenessRequiresARunAndAvailableRead
+            TestCollectorOwnershipMapsResourceKinds
+            TestCollectorOwnershipMapsRelationshipEndpoints
+            TestUnavailableCollectorKeepsItsResources
+            TestCollectorUnconfiguredKeepsSystemdResources
+            TestOfflineAgentDoesNotDeleteAndAgesByGrace
+          )
+          log=dist/resourcegraph/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload Resource Graph reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resourcegraph-reports
+          path: dist/resourcegraph/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+
+  # ---------------------------------------------------------------------------
   # Package updates (Issue #24): fixed-argv apt/dnf detection on the local metadata
   # cache, the four availability states plus lock/metadata/timeout/output details, the
   # versioned event payload, package resources, the Control Plane projection and the
@@ -1680,6 +1914,157 @@ jobs:
         with:
           name: logs-reports
           path: dist/logs/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Configuration fingerprints and drift (Issue #22): canonical, order-independent
+  # fingerprints for Docker, Compose, systemd and registered files; structured
+  # add/remove/modify/permission diffs; redaction proven against real secret
+  # fixtures; the debounce window; restart consistency; and the Control Plane's
+  # projection and authorized read-back. Every fixture is a temporary file tree,
+  # a recorded adapter fake or an in-process SQLite database, so no Docker daemon,
+  # systemd host or privileged runner is involved.
+  # ---------------------------------------------------------------------------
+  drift:
+    name: drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/drift
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/drift/build-metadata.txt
+
+      - name: Fingerprint, diff, redaction, debounce and persistence tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-test
+
+      - name: Repeat the identity, debounce and restart tests with the race detector
+        # A single green pass is not evidence that a baseline is stable or that a restart
+        # cannot reannounce an episode.
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-test-repeat
+
+      - name: Control Plane projection and authorized read-back tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make drift-readback-test
+
+      - name: Configuration drift coverage summary
+        if: always()
+        run: |
+          if [ -s dist/drift/coverage.out ]; then
+            {
+              echo '### Configuration drift coverage'
+              echo '```text'
+              go tool cover -func=dist/drift/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # A skipped test proves nothing about the behaviour it names, so a SKIP is a hard
+        # failure alongside a missing PASS.
+        run: |
+          set -euo pipefail
+          required=(
+            TestFingerprintIsOrderAndObservationTimestampIndependent
+            TestDiffClassifiesAddedRemovedAndModified
+            TestPermissionOnlyChangeIsClassified
+            TestSensitiveValuesNeverReachADiffOrPayload
+            TestCredentialTableRowsAreRedacted
+            TestContentDiffIsStructuredRedactedAndBounded
+            TestPrivateKeyLineIsRedacted
+            TestPayloadParsingRejectsAnotherVersionAndWrongShapes
+            TestFirstObservationEstablishesBaselineWithoutDrift
+            TestDebounceWindowAndThresholdSuppressAFlappingChange
+            TestRecoveryClearsAnAnnouncedDriftExactlyOnce
+            TestEngineRestartDoesNotReannounceAnEpisode
+            TestExpectedChangeIsAdoptedWithoutDebounce
+            TestAnIncompleteObservationNeverInfersRemoval
+            TestConfirmAdoptsTheCurrentChangeWithoutAnAlert
+            TestFileFingerprintReportsMetadataAndStableHash
+            TestSensitiveFileIsHashedButItsContentIsNeverKept
+            TestCredentialTableFilesAreHashedButNeverDiffed
+            TestKnownCredentialTablePathsAreSensitive
+            TestRegisteredSymlinkIsRefusedAndDoesNotLookDeleted
+            TestRegistrationRejectsTraversalAndRelativePaths
+            TestLargeFileIsMetadataOnly
+            TestBinaryFileDoesNotProduceAContentDiff
+            TestCollectorReportsAMissingFileByOmission
+            TestDriftStoreSurvivesRestart
+            TestDriftStoreIsIdempotentAndReplacesValues
+            TestDriftFingerprintsIgnoreRuntimeStateAndContainerOrder
+            TestComposeServiceFingerprintIsOrderIndependent
+            TestDriftEventIsDeliveredThroughTheEventPipeline
+            TestUnavailableDockerCollectorDoesNotReportRemovals
+            TestSystemdFingerprintIgnoresRuntimeStateAndTimestamps
+            TestAgentConfigFingerprintTreatsRevisionAsExpected
+            TestDriftProjectionStoresAndReadsBackTheStructuredDiff
+            TestDriftProjectionIsIdempotentAndAggregatesByResource
+            TestDriftProjectionClearsOnRecovery
+            TestDriftProjectionRefusesAMalformedPayload
+            TestDriftListAppliesTheNodeScopeBeforePaging
+            TestDriftServiceReadsBackUnderTheCallersScope
+            TestDriftServiceIsDenyByDefault
+            TestDriftServiceRefusesANodeOutsideTheScope
+            TestDriftServiceRefusesUndeclaredFilterValues
+            TestDriftEventRoutesToTheNotificationPipeline
+          )
+          failing=0
+          skipped=()
+          missing=()
+          for name in "${required[@]}"; do
+            if grep -qh -- "--- SKIP: ${name}" dist/drift/*.log; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -qh -- "--- PASS: ${name}" dist/drift/*.log; then
+              missing+=("${name}")
+              failing=1
+            fi
+          done
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          if [ "$failing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests passed"
+
+      - name: Upload configuration drift reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drift-reports
+          path: dist/drift/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -2562,6 +2947,8 @@ jobs:
       - telemetry
       - docker
       - systemd
+      - resourcegraph
+      - drift
       - packages
       - logs
       - policy
@@ -2571,6 +2958,7 @@ jobs:
       - tasks
       - mcptasks
       - approval
+      - ops
       - web
       - cross-build
       - integration
@@ -2593,6 +2981,8 @@ jobs:
         telemetry=${{ needs.telemetry.result }}
         docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}
+        resourcegraph=${{ needs.resourcegraph.result }}
+        drift=${{ needs.drift.result }}
         packages=${{ needs.packages.result }}
         logs=${{ needs.logs.result }}
         policy=${{ needs.policy.result }}
@@ -2602,6 +2992,7 @@ jobs:
         tasks=${{ needs.tasks.result }}
         mcptasks=${{ needs.mcptasks.result }}
         approval=${{ needs.approval.result }}
+        ops=${{ needs.ops.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}

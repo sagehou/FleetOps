@@ -20,3 +20,30 @@ description = "FleetOps deployment placeholders"
 regexes = [
     '''^\{\{[A-Z][A-Z0-9_]*_[a-z0-9]{8}\}\}$''',
 ]
+
+# The MCP product-transport case once used two synthetic idempotency key strings that the
+# generic-api-key rule mistook for credentials. They are test-only labels, not secrets; the
+# current source no longer contains them, but the pre-fix commits are in this branch's history.
+# Keep the suppression to that exact file and those exact values so a real key in the same file
+# is still reported.
+[[allowlists]]
+description = "Synthetic MCP integration idempotency keys"
+condition = "AND"
+paths = ['''^internal/harness/integration/cases_mcp_test\.go$''']
+regexes = ['''^mcp-operation-(plan|execute)-1$''']
+
+# The default `sourcegraph-access-token` rule pre-filters a file on the keyword
+# "sourcegraph". The Issue #40 CI job id `resourcegraph` contains that substring, so every
+# pinned GitHub Action commit SHA in `.github/workflows/ci.yml` looks like a 40-hex
+# Sourcegraph token. The values below are public action commit ids, not credentials. The
+# allowlist is value-scoped rather than path-scoped, so a real token anywhere still fails.
+[[allowlists]]
+description = "Pinned public GitHub Action commit SHAs"
+regexes = [
+    '''^3d3c42e5aac5ba805825da76410c181273ba90b1$''',
+    '''^8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce$''',
+    '''^99012661954931238ded8c8b007157a8430204e1$''',
+    '''^ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a$''',
+    '''^cf430e030ddbb5b0abf93d22962f4752f3646cd9$''',
+    '''^d8cbb8045d7f43706b9177cceb36c1f91a6644d5$''',
+]

@@ -20,15 +20,13 @@
 package discovery
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
 // State is the discovery lifecycle state of a discovered resource.
@@ -129,6 +127,10 @@ type Result struct {
 	Projects []Project
 	// Services are the discovered Compose service resources, sorted by project then name.
 	Services []Resource
+	// Relationships are the typed directed edges implied by this observation, sorted by
+	// (from, type, to). Discovery reports `unverified` edges from agent_discovery; it cannot
+	// confirm one, and it cannot overwrite an administrator's correction.
+	Relationships []domain.RelationshipObservation
 	// Incomplete reports that a collector failed, so the snapshot is partial.
 	//
 	// A partial snapshot never means "these resources are gone": it means "these are the
@@ -148,6 +150,8 @@ func Derive(nodeID domain.NodeID, containers []adapters.ContainerState, known Pr
 		return result
 	}
 
+	edges := newRelationshipSet(now)
+	nodeResourceID := nodeID
 	projects := make(map[string]*projectBuilder)
 	containers = append([]adapters.ContainerState(nil), containers...)
 	sort.Slice(containers, func(i, j int) bool { return containers[i].ID < containers[j].ID })
@@ -163,8 +167,9 @@ func Derive(nodeID domain.NodeID, containers []adapters.ContainerState, known Pr
 		}
 		seenContainerIDs[id] = struct{}{}
 
+		containerID := ContainerResourceID(nodeID, id)
 		result.Containers = append(result.Containers, Resource{
-			ID:          ContainerResourceID(nodeID, id),
+			ID:          containerID,
 			Kind:        contract.ResourceKindContainer,
 			NodeID:      nodeID,
 			DisplayName: containerDisplayName(container),
@@ -175,9 +180,21 @@ func Derive(nodeID domain.NodeID, containers []adapters.ContainerState, known Pr
 			Provenance: provenance(now),
 		})
 
+		// The containment tree and the runtime placement are both declared edge types. They
+		// are not redundant: `contains` is the ownership hierarchy, `runs_on` is where the
+		// process actually runs. Reporting both keeps impact analysis from having to infer one
+		// from the other.
+		edges.add(nodeResourceID, containerID, domain.RelationshipTypeContains)
+		edges.add(containerID, nodeResourceID, domain.RelationshipTypeRunsOn)
+
 		project := strings.TrimSpace(container.ComposeProject)
 		if project == "" {
 			continue
+		}
+		service := strings.TrimSpace(container.ComposeService)
+		if service != "" {
+			edges.add(ServiceResourceID(nodeID, project, service), containerID,
+				domain.RelationshipTypeContains)
 		}
 		builder, exists := projects[project]
 		if !exists {
@@ -203,8 +220,10 @@ func Derive(nodeID domain.NodeID, containers []adapters.ContainerState, known Pr
 		}
 
 		services := builder.serviceNames()
+		projectID := ProjectResourceID(nodeID, name)
+		edges.add(nodeResourceID, projectID, domain.RelationshipTypeContains)
 		projectResource := Resource{
-			ID:          ProjectResourceID(nodeID, name),
+			ID:          projectID,
 			Kind:        contract.ResourceKindComposeProject,
 			NodeID:      nodeID,
 			DisplayName: name,
@@ -221,8 +240,12 @@ func Derive(nodeID domain.NodeID, containers []adapters.ContainerState, known Pr
 		})
 
 		for _, service := range services {
+			serviceID := ServiceResourceID(nodeID, name, service)
+			edges.add(projectID, serviceID, domain.RelationshipTypeContains)
+			edges.add(nodeResourceID, serviceID, domain.RelationshipTypeContains)
+			edges.add(serviceID, nodeResourceID, domain.RelationshipTypeRunsOn)
 			result.Services = append(result.Services, Resource{
-				ID:          ServiceResourceID(nodeID, name, service),
+				ID:          serviceID,
 				Kind:        contract.ResourceKindComposeService,
 				NodeID:      nodeID,
 				DisplayName: name + "/" + service,
@@ -233,7 +256,62 @@ func Derive(nodeID domain.NodeID, containers []adapters.ContainerState, known Pr
 		}
 	}
 
+	result.Relationships = edges.list()
 	return result
+}
+
+// relationshipSet deduplicates and deterministically orders the edges of one observation.
+//
+// Deduplication matters because two containers can name the same Compose service or a project
+// can be observed through several containers; the same typed edge must appear once.
+type relationshipSet struct {
+	now   domain.Timestamp
+	edges map[domain.RelationshipKey]domain.RelationshipObservation
+}
+
+// newRelationshipSet returns an empty set that stamps every edge with one observation instant.
+func newRelationshipSet(now domain.Timestamp) *relationshipSet {
+	return &relationshipSet{
+		now:   now,
+		edges: make(map[domain.RelationshipKey]domain.RelationshipObservation),
+	}
+}
+
+// add records one Agent-discovered edge.
+func (s *relationshipSet) add(from, to domain.ResourceID, kind domain.RelationshipType) {
+	if from == "" || to == "" || from == to {
+		return
+	}
+	key := domain.RelationshipKey{From: from, To: to, Type: kind}
+	if _, exists := s.edges[key]; exists {
+		return
+	}
+	s.edges[key] = domain.RelationshipObservation{
+		FromResourceID: from,
+		ToResourceID:   to,
+		Type:           kind,
+		Source:         domain.RelationshipSourceAgentDiscovery,
+		Visibility:     domain.RelationshipVisibilityUnverified,
+		ObservedAt:     s.now,
+	}
+}
+
+// list returns the edges sorted by (from, type, to).
+func (s *relationshipSet) list() []domain.RelationshipObservation {
+	out := make([]domain.RelationshipObservation, 0, len(s.edges))
+	for _, edge := range s.edges {
+		out = append(out, edge)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].FromResourceID != out[j].FromResourceID {
+			return out[i].FromResourceID < out[j].FromResourceID
+		}
+		if out[i].Type != out[j].Type {
+			return out[i].Type < out[j].Type
+		}
+		return out[i].ToResourceID < out[j].ToResourceID
+	})
+	return out
 }
 
 // projectBuilder accumulates one project's observations.
@@ -330,49 +408,19 @@ func truncate(value string, limit int) string {
 // ID stays the same, so history and relationships follow the container instead of orphaning.
 // The node is part of the derivation because container IDs are only unique per daemon.
 func ContainerResourceID(nodeID domain.NodeID, containerID string) domain.ResourceID {
-	return derivedID("container", nodeID, containerID)
+	return resourceid.Container(nodeID, containerID)
 }
 
 // ProjectResourceID derives the stable Resource UUID for a Compose project.
 //
 // The project name is only unique per node, so the node participates in the identity.
 func ProjectResourceID(nodeID domain.NodeID, project string) domain.ResourceID {
-	return derivedID("compose_project", nodeID, project)
+	return resourceid.Project(nodeID, project)
 }
 
 // ServiceResourceID derives the stable Resource UUID for a Compose service.
 func ServiceResourceID(nodeID domain.NodeID, project, service string) domain.ResourceID {
-	return derivedID("compose_service", nodeID, project, service)
-}
-
-// derivedID builds a deterministic UUID in the name-based shape from the identity parts.
-//
-// A name-based UUID is used rather than a random one so the same observation always yields
-// the same resource: a restart, a second Agent or a re-collection produces the same ID
-// instead of a duplicate resource. The separator is a NUL byte, which cannot appear in a
-// node ID, a project name or a container ID, so two different tuples cannot collide by
-// concatenation.
-func derivedID(kind string, parts ...string) domain.ResourceID {
-	digest := sha256.New()
-	digest.Write([]byte("fleetops-discovery\x00"))
-	digest.Write([]byte(kind))
-	for _, part := range parts {
-		digest.Write([]byte{0})
-		digest.Write([]byte(part))
-	}
-	sum := digest.Sum(nil)
-
-	// Format as a version-5-style UUID so the value satisfies the contract's `format: uuid`
-	// while remaining a pure function of the identity parts.
-	var raw [16]byte
-	copy(raw[:], sum[:16])
-	raw[6] = (raw[6] & 0x0f) | 0x50
-	raw[8] = (raw[8] & 0x3f) | 0x80
-
-	hexed := make([]byte, 32)
-	hex.Encode(hexed, raw[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s",
-		hexed[0:8], hexed[8:12], hexed[12:16], hexed[16:20], hexed[20:32])
+	return resourceid.Service(nodeID, project, service)
 }
 
 // ProjectStates answers the discovery state of a project as last decided by a human.

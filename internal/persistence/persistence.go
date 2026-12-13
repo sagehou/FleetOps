@@ -95,6 +95,10 @@ type Repositories interface {
 	// about a discovered Compose project separately from the observed resources, so a newer
 	// observation can never overwrite an operator's choice.
 	Discovery() DiscoveryRepository
+	// Drift is the current configuration-drift projection owned by Issue #22. History stays in
+	// the events table; this repository answers "what is different right now" under the caller's
+	// scope.
+	Drift() DriftRepository
 	// Logs is the additive surface owned by Issue #19. It stores only the registered file
 	// sources; log content is never persisted.
 	Logs() LogRepository
@@ -119,6 +123,11 @@ type Repositories interface {
 	// existed since 0001; this repository is what makes it the queue's source of truth instead
 	// of an in-memory list.
 	Tasks() TaskRepository
+	// ResourceGraph is the additive surface owned by Issue #40: typed directed edges with
+	// provenance, same-priority conflict candidates and resource tombstones. Inventory
+	// ingestion writes edges through this repository in the snapshot transaction; graph reads
+	// and administrator adjudication use it directly.
+	ResourceGraph() ResourceGraphRepository
 	// Plans is the additive surface owned by Issue #25: immutable Dry Run plans, their approval
 	// rows and the approval lifecycle. It shares the tasks aggregate because a plan exists to be
 	// approved and bound to exactly one execution task.
@@ -543,6 +552,10 @@ type AgentRepository interface {
 	// fail to compile rather than reach the database with an empty value.
 	CreateAgentIdentity(ctx context.Context, identity domain.AgentIdentity, owningUserID domain.UserID) error
 	UpdateAgentIdentity(ctx context.Context, identity domain.AgentIdentity) error
+	// SetAgentCapabilities replaces the identity's capability grants atomically. The caller has
+	// already authorized the change and applied the owning user's ceiling; this method owns only
+	// the durable replacement, so there is no window where the identity has no capability row.
+	SetAgentCapabilities(ctx context.Context, id domain.AgentIdentityID, capabilities []domain.AgentCapability, grantedBy domain.UserID, now domain.Timestamp) error
 	// CountAgentIdentitiesByStatus reports identity counts per lifecycle state.
 	CountAgentIdentitiesByStatus(ctx context.Context) (map[domain.AgentIdentityStatus]int, error)
 	// HasActiveAgentForNode reports whether a node already has an identity that is not

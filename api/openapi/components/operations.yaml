@@ -218,6 +218,12 @@ schemas:
         type: string
         maxLength: 128
         description: Fixed typed operation name. Arbitrary commands are impossible by contract.
+      parameters_hash:
+        type: string
+        maxLength: 128
+        description: |
+          Hash of the canonicalized step parameters copied from the approved plan. The Agent
+          recomputes the binding from the task target and refuses execution on a mismatch.
       depends_on:
         type: array
         maxItems: 64

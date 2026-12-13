@@ -88,7 +88,7 @@ func (m *Manager) CollectPackages(ctx context.Context) error {
 	if sampleErr != nil {
 		return sampleErr
 	}
-	m.appendSamples(samples)
+	m.ingestSamples(samples)
 
 	event, eventErr := m.packageEvent(inventory)
 	if eventErr != nil {

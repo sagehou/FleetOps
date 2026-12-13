@@ -23,6 +23,23 @@ type AgentCapability struct {
 	RevokedAt   *Timestamp            `json:"revoked_at,omitempty"`
 }
 
+// AgentCapabilityGrant is the generated Go form of the `AgentCapabilityGrant` schema.
+// Replacement capability grant. The full set is written atomically; an omitted capability is
+// revoked. The service intersects every mapped permission with the caller's and owning user's
+// current ceilings.
+type AgentCapabilityGrant struct {
+	Capabilities []AgentCapabilityGrantItem `json:"capabilities"`
+}
+
+// AgentCapabilityGrantItem is the generated Go form of the `AgentCapabilityGrantItem` schema.
+// One capability an authorized operator grants explicitly. Mutating capabilities such as
+// docker_lifecycle and systemd_lifecycle are never granted by enrollment.
+type AgentCapabilityGrantItem struct {
+	Kind        AgentCapabilityKind `json:"kind"`
+	Scope       []ResourceScope     `json:"scope,omitempty"`
+	Constraints map[string]string   `json:"constraints,omitempty"`
+}
+
 // AgentCapabilityKind is the generated Go form of the `AgentCapabilityKind` enum.
 // Fixed capability families an Agent may hold. Capabilities are advisory for
 // discovery but authoritative for task claims; the server rechecks on every call.
@@ -2804,10 +2821,13 @@ const (
 type TaskStep struct {
 	// Stable step identifier inside the plan. Never localized.
 	// Fixed typed operation name. Arbitrary commands are impossible by contract.
+	// Hash of the canonicalized step parameters copied from the approved plan. The Agent
+	// recomputes the binding from the task target and refuses execution on a mismatch.
 	// Opaque resumable checkpoint, persisted for resume after restart.
 	// Structured, language-neutral step result metadata.
 	StepID          string                `json:"step_id"`
 	Operation       string                `json:"operation"`
+	ParametersHash  *string               `json:"parameters_hash,omitempty"`
 	DependsOn       []string              `json:"depends_on,omitempty"`
 	FailurePolicy   TaskStepFailurePolicy `json:"failure_policy"`
 	Status          StepStatus            `json:"status"`

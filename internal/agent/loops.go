@@ -66,6 +66,7 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			Name:       config.LoopCollection,
 			Job:        runtime.collectionJob(),
 			RunOnStart: true,
+			Cadence:    runtime.collectionCadence,
 		},
 		{
 			// The first sync runs at start so a restarted Agent picks up the newest policy
@@ -81,6 +82,7 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			Name:       config.LoopUpload,
 			Job:        runtime.uploadJob(),
 			RunOnStart: true,
+			Cadence:    runtime.uploadCadence,
 		},
 		{
 			// Inventory is a full snapshot, but the first one belongs to startup: an
@@ -94,6 +96,14 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			// start so a freshly enrolled node shows its units without waiting one cadence.
 			Name:       config.LoopSystemd,
 			Job:        runtime.systemdJob(),
+			RunOnStart: true,
+		},
+		{
+			// Configuration fingerprints run at start so the first complete observation becomes
+			// the baseline immediately. No event is produced by that first observation; only a
+			// later change can be drift.
+			Name:       config.LoopDrift,
+			Job:        runtime.driftJob(),
 			RunOnStart: true,
 		},
 		{
@@ -190,6 +200,26 @@ func (r *Runtime) configJob() scheduler.Job {
 	}
 }
 
+// collectionCadence reports the adaptive sampling interval.
+//
+// The scheduler asks for the cadence before every wait, so a severe anomaly switches the
+// next collection from 60s to 5s without restarting the loop. The Manager wakes the runner
+// when the tier changes; reading the value here keeps the decision in one place.
+func (r *Runtime) collectionCadence(revision config.Revision) time.Duration {
+	if r.telemetryManager != nil {
+		return r.telemetryManager.SamplingInterval()
+	}
+	return revision.CollectionInterval
+}
+
+// uploadCadence reports the adaptive upload interval.
+func (r *Runtime) uploadCadence(revision config.Revision) time.Duration {
+	if r.telemetryManager != nil {
+		return r.telemetryManager.UploadInterval()
+	}
+	return revision.UploadInterval
+}
+
 // collectionJob samples host metrics into the bounded in-memory buffer.
 func (r *Runtime) collectionJob() scheduler.Job {
 	return func(ctx context.Context) error {
@@ -208,6 +238,7 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 			r.logger.Debug("inventory skipped: telemetry is disabled")
 			return nil
 		}
+		started := time.Now()
 		err := r.telemetryManager.CollectInventory(ctx)
 		if errors.Is(err, telemetry.ErrInventoryUnavailable) {
 			// A host without the OS adapter is a capability gap, not a loop failure.
@@ -217,6 +248,8 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 		if err != nil {
 			return err
 		}
+		r.logger.Info("inventory snapshot queued",
+			slog.Duration("elapsed", time.Since(started)))
 		// The inventory loop and the upload loop both run at start, and the upload may
 		// drain the outbox before this snapshot is enqueued. Deliver the snapshot now
 		// instead of making a fresh enrollment wait a full upload interval; the outbox
@@ -224,7 +257,10 @@ func (r *Runtime) inventoryJob() scheduler.Job {
 		if uploadErr := r.telemetryManager.Upload(ctx); uploadErr != nil {
 			r.logger.Warn("inventory delivery did not complete; it remains buffered",
 				slog.String("error", uploadErr.Error()))
+			return nil
 		}
+		r.logger.Info("inventory snapshot delivery pass completed",
+			slog.Duration("total_elapsed", time.Since(started)))
 		return nil
 	}
 }
@@ -252,6 +288,20 @@ func (r *Runtime) systemdJob() scheduler.Job {
 		}
 		r.reportSystemdCapability()
 		return nil
+	}
+}
+
+// driftJob observes configuration fingerprints and publishes due drift events.
+//
+// Every collector contributes a complete or incomplete observation; a host condition is not a
+// loop failure. The engine itself bounds the work to the registered scope and content limits.
+func (r *Runtime) driftJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("configuration drift skipped: telemetry is disabled")
+			return nil
+		}
+		return r.telemetryManager.CollectDrift(ctx)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/collector"
 	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/files"
 	"github.com/sagehou/FleetOps/internal/agent/health"
 	agentlogs "github.com/sagehou/FleetOps/internal/agent/logs"
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
@@ -36,6 +37,14 @@ const DefaultShutdownTimeout = 30 * time.Second
 
 // initialConfigSyncTimeout bounds the one fetch before the scheduler starts.
 const initialConfigSyncTimeout = 10 * time.Second
+
+// Default drift debounce settings. A change must persist across two observations and for five
+// minutes before it is announced. The window is deliberately at least one drift cadence, so a
+// single flapping sample cannot open an alert.
+const (
+	DefaultDriftWindow    = 5 * time.Minute
+	DefaultDriftThreshold = 2
+)
 
 // defaultMaxOutboxItems bounds the buffer row count in addition to its byte budget.
 //
@@ -56,6 +65,18 @@ type Options struct {
 	// An empty scope disables the collector: an unbounded "every unit on this host" read is
 	// deliberately not expressible, so a missing registration collects nothing.
 	SystemdScope adapters.UnitScope
+	// DriftFiles are the operator-registered files whose configuration is fingerprinted (#22).
+	// Empty disables file collection; Docker, systemd and the Agent's own configuration are
+	// still fingerprinted when their adapters exist.
+	DriftFiles []files.Registration
+	// DriftWindow and DriftThreshold are the unplanned-change debounce controls. Zero uses the
+	// documented defaults.
+	DriftWindow    time.Duration
+	DriftThreshold int
+	// DriftMaxDiffLines and DriftMaxDiffBytes bound one content diff. Zero uses the package
+	// defaults.
+	DriftMaxDiffLines int
+	DriftMaxDiffBytes int
 	// PackageLimit caps one package-update detection cycle (#24). Zero uses the collector
 	// default; the adapter applies its own registered bound as well.
 	PackageLimit int
@@ -94,6 +115,18 @@ type Options struct {
 	// TaskExecutor runs claimed work. Without an executor the loop claims nothing, because an
 	// Agent that takes a lease on work it cannot perform strands it until the lease expires.
 	TaskExecutor TaskExecutor
+	// DockerLifecycle is the fixed container mutation adapter. When it and Host.Docker are set,
+	// the runtime builds the controlled-operation executor.
+	DockerLifecycle adapters.ContainerLifecycle
+	// SystemdLifecycle is the fixed systemd mutation adapter. When it and Host.Systemd are set,
+	// the runtime builds the controlled-operation executor.
+	SystemdLifecycle adapters.UnitLifecycle
+	// DeniedOperationContainers and DeniedOperationUnits extend the default protected-target
+	// lists for lifecycle operations. The defaults cannot be removed.
+	DeniedOperationContainers []string
+	DeniedOperationUnits      []string
+	// OperationStepTimeout bounds one lifecycle host call. Zero uses the executor default.
+	OperationStepTimeout time.Duration
 	// TaskPollWaitSeconds is the long-poll hint sent with each claim (0..60). Zero uses 25, the
 	// contract default.
 	TaskPollWaitSeconds int64
@@ -287,6 +320,11 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		return nil, fmt.Errorf("build scheduler: %w", err)
 	}
 	runtime.runner = runner
+	if manager != nil {
+		// A tier or backoff change must interrupt a pending wait, otherwise the first
+		// severe upload could sit behind a 15-minute normal timer.
+		manager.SetCadenceNotifier(runner.NotifyConfigChanged)
+	}
 
 	return runtime, nil
 }
@@ -539,6 +577,27 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 	if err != nil {
 		return nil, fmt.Errorf("load discovery project states: %w", err)
 	}
+	driftStore, err := state.NewDriftStore(db)
+	if err != nil {
+		return nil, fmt.Errorf("open drift baseline store: %w", err)
+	}
+	var driftFiles *files.Collector
+	if len(options.DriftFiles) > 0 {
+		driftFiles, err = files.New(files.Config{
+			Registrations: options.DriftFiles,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("build registered-file collector: %w", err)
+		}
+	}
+	driftWindow := options.DriftWindow
+	if driftWindow <= 0 {
+		driftWindow = DefaultDriftWindow
+	}
+	driftThreshold := options.DriftThreshold
+	if driftThreshold <= 0 {
+		driftThreshold = DefaultDriftThreshold
+	}
 	manager, err := telemetry.NewManager(telemetry.Config{
 		AgentID:          identity.AgentIdentityID,
 		NodeID:           identity.NodeID,
@@ -553,8 +612,16 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 		Packages:         packageCollector(options),
 		Projects:         projectStates,
 		ProjectDecisions: projectStates,
-		Now:              options.Now,
-		Logger:           options.Logger,
+		Drift: &telemetry.DriftSettings{
+			Store:        driftStore,
+			Files:        driftFiles,
+			Window:       driftWindow,
+			Threshold:    driftThreshold,
+			MaxDiffLines: options.DriftMaxDiffLines,
+			MaxDiffBytes: options.DriftMaxDiffBytes,
+		},
+		Now:    options.Now,
+		Logger: options.Logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build telemetry manager: %w", err)
