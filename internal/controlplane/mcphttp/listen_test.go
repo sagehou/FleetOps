@@ -421,7 +421,7 @@ func TestListenRevocationEndsStream(t *testing.T) {
 
 	headers := mcpHeaders("subscriptions/listen", "")
 	headers["X-FleetOps-Agent-Id"] = "agent-1"
-	stream := openListenSSE(t, server.Client(), server.URL+"/mcp", listenRequestBody, headers, false)
+	stream := openListenSSE(t, server.Client(), server.URL+"/mcp", headers, false)
 	defer stream.close()
 	if ack := decodeNotification(t, stream.next(t, time.Second)); ack.Method != mcp.NotificationSubscriptionsAcknowledged {
 		t.Fatalf("ack = %q", ack.Method)
