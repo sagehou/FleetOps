@@ -20,3 +20,14 @@ description = "FleetOps deployment placeholders"
 regexes = [
     '''^\{\{[A-Z][A-Z0-9_]*_[a-z0-9]{8}\}\}$''',
 ]
+
+# The MCP product-transport case once used two synthetic idempotency key strings that the
+# generic-api-key rule mistook for credentials. They are test-only labels, not secrets; the
+# current source no longer contains them, but the pre-fix commits are in this branch's history.
+# Keep the suppression to that exact file and those exact values so a real key in the same file
+# is still reported.
+[[allowlists]]
+description = "Synthetic MCP integration idempotency keys"
+condition = "AND"
+paths = ['''^internal/harness/integration/cases_mcp_test\.go$''']
+regexes = ['''^mcp-operation-(plan|execute)-1$''']
