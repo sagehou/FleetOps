@@ -81,6 +81,11 @@ const (
 	statusReadTimeout  = 5 * time.Second
 	assetReadTimeout   = 10 * time.Second
 	complexReadTimeout = 30 * time.Second
+
+	// maxResourceCacheEntries bounds memory. A grant change permanently retires an old
+	// fingerprint entry, so the cache evicts the oldest entry instead of growing with every
+	// authorization edit.
+	maxResourceCacheEntries = 512
 )
 
 // ttl returns the cache window for the class.

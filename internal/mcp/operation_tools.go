@@ -43,7 +43,7 @@ func operationCatalogue() []toolDescriptor {
 			InputSchema: planActionSchema(),
 			Annotations: writeAnnotations("Plan a controlled operation", false, false),
 			FleetOps: toolMetadata{
-				Risk:            domain.RiskLevelLow,
+				Risk:            contract.RiskLevelLow,
 				DryRunSupported: true,
 				Retryable:       false,
 				ImpactScope:     "fleet",
@@ -59,7 +59,7 @@ func operationCatalogue() []toolDescriptor {
 			InputSchema: restartServiceSchema(),
 			Annotations: writeAnnotations("Plan a systemd service restart", false, false),
 			FleetOps: toolMetadata{
-				Risk:            domain.RiskLevelMedium,
+				Risk:            contract.RiskLevelMedium,
 				DryRunSupported: true,
 				Retryable:       false,
 				ImpactScope:     "node",
@@ -75,7 +75,7 @@ func operationCatalogue() []toolDescriptor {
 			InputSchema: restartContainerSchema(),
 			Annotations: writeAnnotations("Plan a container restart", false, false),
 			FleetOps: toolMetadata{
-				Risk:            domain.RiskLevelMedium,
+				Risk:            contract.RiskLevelMedium,
 				DryRunSupported: true,
 				Retryable:       false,
 				ImpactScope:     "node",
@@ -91,7 +91,7 @@ func operationCatalogue() []toolDescriptor {
 			InputSchema: executeApprovedActionSchema(),
 			Annotations: writeAnnotations("Execute an approved operation plan", true, true),
 			FleetOps: toolMetadata{
-				Risk:             domain.RiskLevelHigh,
+				Risk:             contract.RiskLevelHigh,
 				RequiresApproval: true,
 				Destructive:      true,
 				DryRunSupported:  false,

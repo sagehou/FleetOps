@@ -4,7 +4,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // In-package tests.
@@ -110,7 +110,7 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 		}
 		switch descriptor.Name {
 		case ToolCancelTask, ToolExecuteApprovedAction:
-			if descriptor.FleetOps.Risk != domain.RiskLevelHigh {
+			if descriptor.FleetOps.Risk != contract.RiskLevelHigh {
 				t.Errorf("%s risk = %q, want high", descriptor.Name, descriptor.FleetOps.Risk)
 			}
 			if !descriptor.FleetOps.Destructive {
@@ -139,7 +139,7 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 				t.Errorf("%s declares idempotentHint without a caller key", descriptor.Name)
 			}
 		default:
-			if descriptor.FleetOps.Risk != domain.RiskLevelLow {
+			if descriptor.FleetOps.Risk != contract.RiskLevelLow {
 				t.Errorf("%s risk = %q, want low", descriptor.Name, descriptor.FleetOps.Risk)
 			}
 			if descriptor.FleetOps.Destructive || descriptor.Annotations.DestructiveHint {

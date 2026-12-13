@@ -54,7 +54,7 @@ type toolMetadata struct {
 // readOnlyMetadata returns the extension block for a read tool.
 func readOnlyMetadata(impactScope string) toolMetadata {
 	return toolMetadata{
-		Risk:            domain.RiskLevelLow,
+		Risk:            contract.RiskLevelLow,
 		Retryable:       true,
 		DryRunSupported: false,
 		ImpactScope:     impactScope,
@@ -218,7 +218,7 @@ func catalogue() []toolDescriptor {
 				OpenWorldHint:   false,
 			},
 			FleetOps: toolMetadata{
-				Risk:             domain.RiskLevelHigh,
+				Risk:             contract.RiskLevelHigh,
 				Destructive:      true,
 				DryRunSupported:  false,
 				Retryable:        true,
