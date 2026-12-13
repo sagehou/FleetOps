@@ -328,7 +328,11 @@ func (c *HTTPClient) post(ctx context.Context, path string, payload, response an
 	defer func() { _ = httpResponse.Body.Close() }()
 
 	if httpResponse.StatusCode < 200 || httpResponse.StatusCode >= 300 {
-		return classifyStatus(httpResponse.StatusCode)
+		// The problem body is read (bounded) so the caller can classify the failure by its stable
+		// code instead of by prose or by status alone: 409 covers a stale attempt, an unknown
+		// outcome and a not-cancellable task, and each needs a different reaction.
+		return withProblemCode(classifyStatus(httpResponse.StatusCode),
+			decodeProblemCode(httpResponse.Body, c.maxResponse))
 	}
 	if length := httpResponse.ContentLength; length > c.maxResponse {
 		return fmt.Errorf("%w: response is %d bytes, limit is %d", ErrPermanent, length, c.maxResponse)
@@ -340,6 +344,36 @@ func (c *HTTPClient) post(ctx context.Context, path string, payload, response an
 	return nil
 }
 
+// withProblemCode attaches the stable problem code to a status error.
+func withProblemCode(err error, code string) error {
+	if code == "" {
+		return err
+	}
+	var statusErr *statusError
+	if errors.As(err, &statusErr) {
+		statusErr.code = code
+	}
+	return err
+}
+
+// decodeProblemCode reads the bounded problem body and returns its stable `code`.
+//
+// An unreadable or non-JSON body yields "" rather than an error: a failure to describe a failure
+// must not replace the failure itself, and the status still classifies the error.
+func decodeProblemCode(body io.Reader, limit int64) string {
+	if body == nil {
+		return ""
+	}
+	if limit <= 0 {
+		limit = DefaultMaxResponseBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, limit))
+	if err != nil {
+		return ""
+	}
+	return ProblemCode(raw)
+}
+
 // statusError is a non-2xx response with its status code preserved.
 //
 // The delivery taxonomy is carried by the wrapped sentinel, so a caller that only cares "retry or
@@ -347,12 +381,23 @@ func (c *HTTPClient) post(ctx context.Context, path string, payload, response an
 // treat 409 as "you already hold work" rather than "permanent failure", and the problem body is
 // only meaningful once the status is known.
 type statusError struct {
-	status  int
+	status int
+	// code is the stable machine value from the problem body (`code` in RFC 9457), or "" when the
+	// body carried none. It is never localized text and is never logged raw.
+	code    string
 	wrapped error
 }
 
 // Error implements error.
 func (e *statusError) Error() string { return e.wrapped.Error() }
+
+// problemCode reports the stable problem code, or "" when the response had none.
+func (e *statusError) problemCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.code
+}
 
 // Unwrap exposes the delivery sentinel.
 func (e *statusError) Unwrap() error { return e.wrapped }

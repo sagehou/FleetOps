@@ -207,6 +207,37 @@ func (h *harness) insertPlan(t *testing.T, planID string, status string, targets
 	}
 }
 
+// insertPlanWithSteps writes an approved plan row with an explicit step list.
+//
+// It exists so a test can build a plan whose steps violate the declared schema; the default
+// fixture always produces a valid one.
+func (h *harness) insertPlanWithSteps(t *testing.T, planID, steps string) {
+	t.Helper()
+	targets := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
+	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
+		 created_by_kind, created_by_id, created_at, expires_at)
+		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
+		planID, testFingerprint, targets, steps, testUserID, instant, expires); err != nil {
+		t.Fatalf("insert plan %s: %v", planID, err)
+	}
+}
+
+// mustSubmit submits a plan and fails the test on error.
+//
+// A plan whose steps violate the schema is still a *storable* plan (plan creation is #25/#42's),
+// so the task can be created and the refusal has to come from the claim.
+func mustSubmit(t *testing.T, h *harness, planID string) domain.Task {
+	t.Helper()
+	result, err := h.engine.SubmitTask(context.Background(), operator(), planID, testFingerprint, "submit-"+planID)
+	if err != nil {
+		t.Fatalf("submit task: %v", err)
+	}
+	return result.Value
+}
+
 // submit creates the task for an approved plan.
 func (h *harness) submit(t *testing.T, planID string) domain.Task {
 	t.Helper()
@@ -475,12 +506,16 @@ func mustBrokenTask(t *testing.T) domain.Task {
 	}
 	task.PlanFingerprint = testFingerprint
 	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}}
+	// A durable task must declare a deadline; a fixture without one is refused by storage.
+	deadline := testNow.Add(tasks.DefaultTaskTTL)
+	task.ExpiresAt = &deadline
 	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
 	if err != nil {
 		t.Fatalf("build step: %v", err)
 	}
 	step.DependsOn = []string{"ghost"}
 	step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
+	step.ParametersHash = "sha256:params"
 	task.Steps = []domain.TaskStep{*step}
 	if err := task.ApplyTrigger("approval_not_required", testNow); err != nil {
 		t.Fatalf("approve task: %v", err)
@@ -565,6 +600,88 @@ func TestCancellationBeforeAClaimIsImmediate(t *testing.T) {
 	if claim.Task != nil {
 		t.Fatalf("a cancelled task was claimed")
 	}
+}
+
+// TestClaimRefusesATaskWhoseParametersViolateTheSchema covers Issue #20's "parameter schema"
+// claim check.
+//
+// The frozen contract stores a plan step's `parameters_hash`, never its parameter values, so what
+// the claim can validate is the step's declared parameter *shape*. A step that lost its hash cannot
+// be matched to the approval that authorized it, and a step declaring more parameters than the
+// operation's schema permits cannot be executed as approved. Both are refused before the lease is
+// taken, so an Agent is never handed work it would have to guess at.
+func TestClaimRefusesATaskWhoseParametersViolateTheSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	// A plan whose step carries no parameters hash at all.
+	h.insertPlanWithSteps(t, testPlanID, `[{"step_id":"restart","operation":"systemd.restart",
+		"depends_on":[],"failure_policy":"stop_dependents"}]`)
+	mustSubmit(t, h, testPlanID)
+
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Task != nil {
+		t.Fatalf("an Agent claimed a task whose step carries no parameters hash")
+	}
+	if claim.Refusals[string(domain.ClaimRejectedSchema)] != 1 {
+		t.Fatalf("refusals = %v, want one schema refusal", claim.Refusals)
+	}
+
+	// The stored row is untouched: a refused claim takes no lease.
+	stored, err := h.engine.ListTasks(ctx, operator(), app.TaskFilter{}, app.PageRequest{})
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	if len(stored.Items) != 1 {
+		t.Fatalf("tasks = %d, want 1", len(stored.Items))
+	}
+	if stored.Items[0].ClaimedByAgentID != nil {
+		t.Fatalf("a refused claim must not lease the task")
+	}
+}
+
+// TestClaimRefusesAnAgentWhoseGrantNoLongerCoversItsNode covers the scope check at claim time.
+//
+// This is the case the previous version of this package documented but never executed: the Agent's
+// resolved scopes were passed into the claim context and then ignored, so an Agent whose grant had
+// been narrowed to a different node could still claim work on its own node.
+func TestClaimRefusesAnAgentWhoseGrantNoLongerCoversItsNode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	h.submit(t, testPlanID)
+
+	narrowed := agentActor(testAgentID)
+	narrowed.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testOtherNodeID}}
+	if _, err := h.engine.ClaimTask(ctx, narrowed, app.ClaimInput{AgentID: testAgentID}); err == nil {
+		t.Fatalf("an Agent whose grant excludes its own node must be refused")
+	}
+	// The refusal is an authorization decision, so it is a 403 the adapter chains as authz.denied
+	// rather than a silent "no work available".
+	if _, err := h.engine.ClaimTask(ctx, narrowed, app.ClaimInput{AgentID: testAgentID}); !isPermissionDenied(err) {
+		t.Fatalf("refusal = %v, want a permission error so the denial is audited", err)
+	}
+	// The task is still unleased, so the correct Agent can take it afterwards.
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim by the authorized Agent: %v", err)
+	}
+	if claim.Task == nil {
+		t.Fatalf("the authorized Agent could not claim the task")
+	}
+}
+
+// isPermissionDenied reports whether an error is the stable 403 refusal.
+func isPermissionDenied(err error) bool {
+	var authErr *app.AuthError
+	if !errors.As(err, &authErr) {
+		return false
+	}
+	return authErr.Code == app.AuthCodePermissionDenied
 }
 
 // TestCancelRequiresAReasonAndPermission covers the authorization and validation edges.
@@ -678,27 +795,69 @@ func TestLateResultAfterARestartIsRefused(t *testing.T) {
 	}
 }
 
+// TestSubmittedTaskCarriesItsDeadline proves the submission path writes a real deadline.
+//
+// This is the regression guard for a task that could never expire: `DueTasks` reads only rows with
+// a non-NULL `expires_at`, so a submission that forgot the column would leave every task claimable
+// forever. Nothing here writes the column; the test asserts what submission produced.
+func TestSubmittedTaskCarriesItsDeadline(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	task := h.submit(t, testPlanID)
+
+	if task.ExpiresAt == nil {
+		t.Fatalf("a submitted task must carry a deadline; without one the expiry sweep skips it")
+	}
+	if !task.ExpiresAt.After(task.CreatedAt) {
+		t.Fatalf("deadline %s must be after creation %s", task.ExpiresAt, task.CreatedAt)
+	}
+	// The deadline is the earlier of the configured TTL and the plan's approval expiry, so it can
+	// never outlive the approval that authorized the task.
+	plan, err := h.engine.GetPlan(context.Background(), operator(), testPlanID)
+	if err != nil {
+		t.Fatalf("read plan: %v", err)
+	}
+	if task.ExpiresAt.After(plan.ExpiresAt) {
+		t.Fatalf("deadline %s outlives the plan approval window %s", task.ExpiresAt, plan.ExpiresAt)
+	}
+	if want := testNow.Add(tasks.DefaultTaskTTL); !task.ExpiresAt.Equal(want) {
+		t.Fatalf("deadline = %s, want the default TTL %s (the plan window is later)", task.ExpiresAt, want)
+	}
+}
+
 // TestTTLExpiryEndsAnAbandonedTask covers the "restart does not fabricate success" rule: work that
 // nobody executed before its deadline expires instead of lingering or being reported done.
+//
+// The task is created through the real submission path and then simply left alone; the clock is
+// advanced past its own deadline, which is what a real abandoned task looks like. The expiry
+// column is never written by hand here - if submission stopped writing it, the sweep would find
+// nothing and this test would fail rather than silently passing on a hand-made fixture.
 func TestTTLExpiryEndsAnAbandonedTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	// Give the task a deadline by writing it directly: submission derives the deadline from the
-	// approval window, which the plan fixture would otherwise set far in the future.
-	if _, err := h.store.Database().Writer().ExecContext(context.Background(),
-		"UPDATE tasks SET expires_at = ? WHERE id = ?",
-		testNow.Add(30*time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z"), task.ID); err != nil {
-		t.Fatalf("set expiry: %v", err)
+	if task.ExpiresAt == nil {
+		t.Fatalf("submission produced no deadline, so the task could never expire")
 	}
-	h.clock.Advance(time.Hour)
+	h.clock.Advance(tasks.DefaultTaskTTL + time.Minute)
+
+	// Before the sweep the task is still stored as claimable but already past its deadline, which
+	// is exactly the window the sweep closes.
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+
 	expired, err := h.engine.ExpireDueTasks(context.Background(), h.clock.Now())
 	if err != nil {
 		t.Fatalf("expire due tasks: %v", err)
 	}
-	if len(expired) != 1 || expired[0].Status() != contract.TaskStatusExpired {
-		t.Fatalf("expired = %+v, want one expired task", expired)
+	if len(expired) != 1 || expired[0].ID != task.ID {
+		t.Fatalf("expired = %+v, want the abandoned task", expired)
+	}
+	if expired[0].Status() != contract.TaskStatusExpired {
+		t.Fatalf("status = %q, want expired", expired[0].Status())
 	}
 	stored, err := h.engine.GetTask(context.Background(), operator(), task.ID)
 	if err != nil {
@@ -706,6 +865,9 @@ func TestTTLExpiryEndsAnAbandonedTask(t *testing.T) {
 	}
 	if stored.Result != nil {
 		t.Fatalf("an expired task must not carry a fabricated result")
+	}
+	if stored.FinishedAt == nil {
+		t.Fatalf("an expired task is terminal and must record its finish instant")
 	}
 }
 

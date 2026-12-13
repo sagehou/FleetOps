@@ -162,6 +162,10 @@ type PlanStepRecord struct {
 	DependsOn      []string
 	FailurePolicy  domain.TaskStepFailurePolicy
 	ParametersHash string
+	// Parameters are the declared parameter *names* of the step. Values are never stored: the
+	// hash binds them to the approval. They exist so a claim can validate the step's parameter
+	// schema against the operation that will run it.
+	Parameters []string
 }
 
 // StoredPlan is the read-only plan projection the Task Engine binds an execution to.

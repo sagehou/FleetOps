@@ -101,8 +101,29 @@ An Agent is offered a candidate only if all of these hold. Each failure has its 
 | no live lease | `task_leased` | another Agent holds it |
 | TTL not passed | `task_expired` | checked against the server clock |
 | target covers the Agent's node | `task_node_mismatch` | node, node-group or instance target |
-| capability for the task type | `task_capability_missing` | `domain.CapabilityForTaskType`; an unmapped type is refused, never assumed harmless |
+| the Agent's own grant covers its node | `agent_scope_revoked` | checked before the scan and returned as `403`, so a narrowed grant is audited instead of reported as "no work" |
 | steps are executable | `task_integrity_failed` | non-empty, unique, no self-dependency, no cycle, no dangling dependency, every step has an operation and a declared failure policy, and the plan fingerprint is present |
+| parameters satisfy the declared schema | `task_schema_invalid` | every step carries a bounded `parameters_hash`, a schema-safe `step_id`, a bounded operation and no more than 64 unique dependencies |
+| capability for the task type | `task_capability_missing` | `domain.CapabilityForTaskType`; an unmapped type is refused, never assumed harmless |
+
+Integrity is checked before the schema so a structurally broken task is not reported as a parameter
+problem; both are refusals and neither takes a lease.
+
+### The parameter schema the contract actually defines
+
+Issue #20 requires the claim to validate the task's "parameter schema". The frozen contract does
+**not** publish per-operation parameter schemas: a plan step carries `parameters_hash` — a hash of
+the canonicalized parameters — and deliberately never the values, so a plan can be fingerprinted
+without persisting secrets. Parameter *values* therefore do not exist at claim time, and a
+values-level check is not implementable without a contract change owned by #3.
+
+What is frozen, and what the claim enforces, is the declared parameter **shape**: `parameters_hash`
+present and ≤128 bytes, `step_id` matching the contract's pattern, `operation` ≤128 bytes, and
+`depends_on` ≤64 unique entries. Those are copied from the plan step onto the task step at creation
+(migration 0012) so the claim validates what it will hand the Agent rather than what a plan used to
+say. A per-operation value schema belongs to the operation catalogue in #21/#26/#52; when it lands,
+`domain.StepOperationSchema` is the seam it fills, and `TestClaimRefusesATaskWhoseParametersViolateTheSchema`
+is the test that keeps the current check honest.
 
 The Agent identity, node, capabilities and scopes all come from the authenticated request. The body
 names an `agent_id`, but the service refuses a claim where the authenticated principal is not that
@@ -124,6 +145,26 @@ Two keys, and they are not interchangeable:
 
 `unknown` is terminal for *reporting*: a further plain result is refused with `task_unknown_outcome`
 until #43 reconciles it. `unknown` is not a failure and never carries a `finished_at`.
+
+## Expiry and TTL
+
+Every submitted task gets a deadline, written by the submission path as
+`min(now + DefaultTaskTTL, plan.expires_at)`. Two properties follow:
+
+- **A task can never outlive its approval.** The plan's approval window bounds execution, so a task
+  whose deadline would fall later is clamped to it. Executing after the window closed would be
+  executing on a lapsed authorization.
+- **A task can never live forever.** Without a deadline the expiry sweep would skip the row (it
+  reads only `expires_at IS NOT NULL`), and an accepted-but-abandoned operation would stay claimable
+  indefinitely — pickable hours later, against a situation it was never planned for.
+
+The storage layer refuses a task with no `expires_at` (`ErrInvalidRecord`), so "every task expires"
+is an invariant of the boundary rather than a convention the submission path is trusted to follow.
+`DueTasks` finds `queued`/`awaiting_approval`/`approved` rows past their deadline and applies
+`ttl_elapsed` (`approval_expired` while awaiting approval) to `expired`, which is terminal. A task
+that already ran keeps its result: expiry only ends work nobody started.
+
+The TTL is configurable with `--task-ttl` (1m..24h, default 2h).
 
 ## Restart recovery
 
@@ -148,11 +189,22 @@ permission or a state, and it is never copied into the audit chain.
 
 ## Audit
 
-Every accepted transition, every claim and every cancellation decision is appended through the
-Issue #33 chain in the same write transaction as the state change. The actions are
-`task.created` and `task.transitioned`; the detail carries stable machine values (`from`, `to`,
-`trigger`, `attempt`, `lease_expires_at`, `node_id`, `reason_code`) and the task id, never task
-parameters or log text.
+Every accepted transition and every cancellation decision is appended through the Issue #33 chain
+in the same write transaction as the state change. The actions are `task.created` and
+`task.transitioned`; the detail carries stable machine values (`from`, `to`, `trigger`, `attempt`,
+`lease_expires_at`, `node_id`, `reason_code`) and the task id, never task parameters or log text.
+
+A refusal is audited when it is a decision about the *caller*:
+
+| Refusal | Audited | Why |
+|---|---|---|
+| not an Agent, claiming for another identity, inactive identity | yes, `authz.denied` (403) | an identity assertion the Control Plane rejected |
+| the Agent's grant no longer covers its node | yes, `authz.denied` (403) | a narrowed grant must be visible, not reported as an empty queue |
+| a candidate for another node, another Agent's live lease, an expired task, a Capability the Agent lacks, a broken task | **no** — counted and logged | the candidate list is global, so every poll legitimately skips work that is not for this Agent; chaining those would write an event per candidate per poll and bury the denials that matter |
+
+The counts are returned to the Agent as `refusals` and logged with the candidate count, so an Agent
+that keeps polling against work it can never run is still diagnosable — from its own log and from
+the Control Plane's, without turning a routine poll into audit-chain noise.
 
 `TestAuditFailureRollsBackTheStateChange` injects an audit writer that always fails and asserts that
 no task row and no plan binding survive. That is the rule from `docs/SECURITY-INVARIANTS.md`:
@@ -164,7 +216,7 @@ no task row and no plan binding survive. That is the rule from `docs/SECURITY-IN
 |---|---|
 | list / get | `tasks.read` plus every target inside the caller's scope; a partially covered target set is refused rather than returned |
 | submit / cancel | `tasks.operate` plus every plan or task target inside the caller's scope |
-| claim / progress / result | the authenticated principal must be the leased Agent itself |
+| claim / progress / result | the authenticated principal must be the leased Agent itself, and its resolved grant must cover the node it runs on |
 
 An Agent sees only the task it holds. A narrow human caller sees no task that targets a node outside
 its scope, and list filtering is applied in SQL before the page is cut, so a page boundary cannot
@@ -177,6 +229,7 @@ that Agent are cancelled immediately and running ones move to `cancelling` at a 
 
 | Limit | Value | Why |
 |---|---|---|
+| task TTL | 2h (`--task-ttl`, 1m..24h) | clamped to the plan approval window; a task never outlives its approval |
 | default lease | 60s (`--task-lease`, 15s..10m) | short enough to recover fast, long enough to survive a slow step |
 | sweep cadence | 15s (`--task-sweep-interval`) | bounds how long work sits behind a dead lease |
 | claim candidates per poll | 32 | bounds one poll's work while keeping refusal diagnostics meaningful |

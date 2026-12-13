@@ -29,8 +29,6 @@ var (
 	// Agent must stop working on the task instead of retrying the report: a retry would be
 	// applied to whatever attempt holds the lease now.
 	ErrTaskLeaseLost = errors.New("the task lease is no longer held by this attempt")
-	// ErrTaskNotCancellable reports a cancellation the task state refused.
-	ErrTaskNotCancellable = errors.New("the task cannot be cancelled in its current state")
 	// ErrTaskUnknownOutcome reports a result report against an unknown outcome that must be
 	// reconciled instead.
 	ErrTaskUnknownOutcome = errors.New("the task outcome is unknown and requires reconciliation")
@@ -128,34 +126,53 @@ func (c *HTTPClient) ReportTaskResult(ctx context.Context, taskID string, report
 //
 // The transport's taxonomy classifies a 409 as permanent, which is right for a report but wrong for
 // a claim: a claim conflict means "you already hold work", not "this request will never succeed".
+//
+// It reads the preserved status rather than the message text: every non-2xx response is turned into
+// a statusError by classifyStatus, so matching on prose would be both fragile and unnecessary.
 func isConflict(err error) bool {
-	if err == nil {
-		return false
-	}
 	var statusErr *statusError
 	if errors.As(err, &statusErr) {
 		return statusErr.status == 409
 	}
-	return strings.Contains(err.Error(), "status 409")
+	return false
 }
 
 // classifyTaskError refines a generic delivery error with the task-specific meaning.
 //
-// The classification reads the problem code from the response body rather than the status alone,
-// because 409 covers a stale attempt, an unknown outcome and a not-cancellable task, and the Agent
-// must react differently to each: stop, reconcile, or report.
+// The classification reads the stable problem code from the response body rather than the status
+// alone, because one status covers several situations the Agent must react to differently:
+//
+//   - `state_transition_rejected` means this attempt no longer owns the lease, so the Agent must
+//     stop instead of retrying a report against whatever attempt owns the task now;
+//   - `task_unknown_outcome` means the task is already uncertain, and only reconciliation may
+//     resolve it, so reporting again would be refused forever;
+//   - `permission_denied` on a progress or result report means the task is not leased to this
+//     Agent, which is the same situation as a stale attempt: stop, do not retry.
+//
+// A code this package does not recognize is passed through unchanged, so a new Control Plane code
+// degrades to the underlying delivery taxonomy instead of being silently misread as one of these.
 func classifyTaskError(err error) error {
 	if err == nil {
 		return nil
 	}
-	switch {
-	case errors.Is(err, ErrTaskLeaseLost), errors.Is(err, ErrTaskUnknownOutcome), errors.Is(err, ErrTaskNotCancellable):
-		return err
-	case errors.Is(err, ErrPermanent):
-		return err
+	code := taskProblemCode(err)
+	switch code {
+	case "state_transition_rejected", "permission_denied":
+		return fmt.Errorf("%w: %w", ErrTaskLeaseLost, err)
+	case "task_unknown_outcome":
+		return fmt.Errorf("%w: %w", ErrTaskUnknownOutcome, err)
 	default:
 		return err
 	}
+}
+
+// taskProblemCode reads the stable problem code carried by a delivery error, or "".
+func taskProblemCode(err error) string {
+	var statusErr *statusError
+	if errors.As(err, &statusErr) {
+		return statusErr.problemCode()
+	}
+	return ""
 }
 
 // ProblemCode extracts the stable `code` from an RFC 9457 problem body.

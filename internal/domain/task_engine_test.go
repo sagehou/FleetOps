@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ func taskEngineTask(t *testing.T, status domain.TaskStatus) *domain.Task {
 		t.Fatalf("build step: %v", err)
 	}
 	step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
+	step.ParametersHash = "sha256:claim-rules"
 	task.Steps = []domain.TaskStep{*step}
 	// Walk the declared path rather than assigning a status. Every state the fixture does not
 	// need is listed explicitly so an added state cannot silently fall through here.
@@ -55,11 +57,15 @@ func taskEngineTask(t *testing.T, status domain.TaskStatus) *domain.Task {
 }
 
 // claimContext builds a matching Agent claim context.
+//
+// The grant is explicit: a claim is evaluated against the Agent's resolved scopes, so a fixture
+// without them is refused as an authorized-grant failure before any task-specific check runs.
 func claimContext() domain.ClaimContext {
 	return domain.ClaimContext{
 		AgentID:      "agent-1",
 		NodeID:       "node-1",
 		Capabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+		Scopes:       []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "node-1"}},
 		Now:          fixedNow,
 	}
 }
@@ -160,6 +166,89 @@ func TestClaimRulesRefuseEachPrecondition(t *testing.T) {
 				t.Fatalf("a claim refusal must wrap ErrClaimRejected")
 			}
 		})
+	}
+}
+
+// TestClaimRulesRefuseAParameterSchemaViolation covers the "parameter schema" precondition.
+//
+// The frozen contract stores a step's parameters hash rather than its parameter values, so the
+// schema this check enforces is the declared shape: the hash that binds the step to its approval,
+// the operation bounds, and the declared parameter names. Each case is a step the engine could
+// otherwise hand to an Agent and have it guess at.
+func TestClaimRulesRefuseAParameterSchemaViolation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		mutate func(*domain.Task)
+	}{
+		{"missing parameters hash", func(task *domain.Task) { task.Steps[0].ParametersHash = "" }},
+		{"oversized parameters hash", func(task *domain.Task) {
+			task.Steps[0].ParametersHash = strings.Repeat("h", 129)
+		}},
+		{"unsafe step id", func(task *domain.Task) { task.Steps[0].StepID = "Restart Now" }},
+		{"oversized operation", func(task *domain.Task) {
+			task.Steps[0].Operation = strings.Repeat("o", 129)
+		}},
+		{"too many dependencies", func(task *domain.Task) {
+			deps := make([]string, 65)
+			for index := range deps {
+				deps[index] = "dep"
+			}
+			task.Steps[0].DependsOn = deps
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			task := taskEngineTask(t, contract.TaskStatusApproved)
+			testCase.mutate(task)
+			err := task.Claimable(claimContext())
+			var claimErr *domain.ClaimError
+			if !errors.As(err, &claimErr) {
+				t.Fatalf("err = %v, want a ClaimError", err)
+			}
+			// A structurally broken step is reported as an integrity fault; a well-formed step with
+			// a bad parameter declaration is reported as a schema fault. Both are refusals, and
+			// the test accepts either so it pins "refused" without pinning the exact label.
+			switch claimErr.Reason {
+			case domain.ClaimRejectedSchema, domain.ClaimRejectedIntegrity:
+			default:
+				t.Fatalf("reason = %q, want a schema or integrity refusal", claimErr.Reason)
+			}
+		})
+	}
+	// The unmodified fixture is claimable, so the cases above fail for the stated reason only.
+	if err := taskEngineTask(t, contract.TaskStatusApproved).Claimable(claimContext()); err != nil {
+		t.Fatalf("the valid fixture must be claimable: %v", err)
+	}
+}
+
+// TestClaimRulesRefuseAnAgentWhoseGrantExcludesItsNode covers the scope precondition.
+func TestClaimRulesRefuseAnAgentWhoseGrantExcludesItsNode(t *testing.T) {
+	t.Parallel()
+	task := taskEngineTask(t, contract.TaskStatusApproved)
+
+	narrowed := claimContext()
+	narrowed.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "node-2"}}
+	err := task.Claimable(narrowed)
+	var claimErr *domain.ClaimError
+	if !errors.As(err, &claimErr) || claimErr.Reason != domain.ClaimRejectedScope {
+		t.Fatalf("err = %v, want a scope refusal", err)
+	}
+
+	// An unresolved grant is refused rather than treated as instance-wide.
+	unresolved := claimContext()
+	unresolved.Scopes = nil
+	if err := task.Claimable(unresolved); err == nil {
+		t.Fatalf("an Agent with no resolved scope must not claim")
+	}
+
+	// The instance scope covers every node.
+	instance := claimContext()
+	instance.Scopes = nil
+	instance.CoversAnyNode = true
+	if err := task.Claimable(instance); err != nil {
+		t.Fatalf("an instance-scoped Agent must be able to claim: %v", err)
 	}
 }
 

@@ -32,9 +32,16 @@
 //
 // # Audit
 //
-// Every accepted transition, refused claim and cancellation decision is appended through the
-// Issue #33 chain in the same transaction as the state change it describes. A task change that
-// cannot be audited does not commit, which is the rule from docs/SECURITY-INVARIANTS.md.
+// Every accepted transition and every cancellation decision is appended through the Issue #33
+// chain in the same transaction as the state change it describes. A task change that cannot be
+// audited does not commit, which is the rule from docs/SECURITY-INVARIANTS.md.
+//
+// A refusal is audited when it is an authorization decision about the caller: an Agent whose own
+// grant no longer covers its node is refused with 403, and the HTTP adapter chains that as
+// `authz.denied`. A refusal that is only queue dynamics — the candidate list is global, so every
+// Agent sees tasks targeted at other nodes — is counted and logged instead of chained. Chaining
+// those would write an audit event per candidate per poll, which turns a routine poll into chain
+// noise and buries the denials that matter.
 package tasks
 
 import (
@@ -102,6 +109,17 @@ const (
 
 	// SweepBatch bounds how many rows one expiry pass touches.
 	SweepBatch = 100
+
+	// DefaultTaskTTL is how long a submitted task stays claimable when its plan declares no
+	// shorter window. It is a hard ceiling rather than a suggestion: a task that nobody claims
+	// must stop being claimable, or an accepted-but-abandoned operation would sit in the queue
+	// forever and could be picked up long after the situation it was planned for changed.
+	DefaultTaskTTL = 2 * time.Hour
+	// MinTaskTTL and MaxTaskTTL bound the configured value. A shorter TTL than MinTaskTTL would
+	// expire work between submission and the first poll; a longer one would let an abandoned task
+	// outlive the approval that authorized it.
+	MinTaskTTL = 1 * time.Minute
+	MaxTaskTTL = 24 * time.Hour
 )
 
 // AuditTxRecorder appends one audit event inside the caller's write transaction.
@@ -136,6 +154,10 @@ type Config struct {
 	NewID func() (string, error)
 	// LeaseDuration is the default claim lease. Zero uses DefaultLease.
 	LeaseDuration time.Duration
+	// TaskTTL is the maximum lifetime of a submitted task. Zero uses DefaultTaskTTL. The task's
+	// deadline is the earlier of this and the plan's approval expiry, so a task can never outlive
+	// the approval that authorized it.
+	TaskTTL time.Duration
 	// MaxLogLinesPerTask is the per-task log budget. Zero uses MaxLogLinesPerTask.
 	MaxLogLinesPerTask int
 	// Logger receives operational lines. It never receives task parameters, log text or secrets.
@@ -156,6 +178,7 @@ type Service struct {
 	clock       domain.Clock
 	newID       func() (string, error)
 	lease       time.Duration
+	taskTTL     time.Duration
 	maxLogLines int
 	logger      *slog.Logger
 }
@@ -190,6 +213,13 @@ func New(config Config) (*Service, error) {
 	if lease < MinLease || lease > MaxLease {
 		return nil, fmt.Errorf("tasks: lease duration %s is outside the documented range %s..%s", lease, MinLease, MaxLease)
 	}
+	taskTTL := config.TaskTTL
+	if taskTTL <= 0 {
+		taskTTL = DefaultTaskTTL
+	}
+	if taskTTL < MinTaskTTL || taskTTL > MaxTaskTTL {
+		return nil, fmt.Errorf("tasks: task TTL %s is outside the documented range %s..%s", taskTTL, MinTaskTTL, MaxTaskTTL)
+	}
 	maxLogLines := config.MaxLogLinesPerTask
 	if maxLogLines <= 0 {
 		maxLogLines = MaxLogLinesPerTask
@@ -209,6 +239,7 @@ func New(config Config) (*Service, error) {
 		clock:       config.Clock,
 		newID:       config.NewID,
 		lease:       lease,
+		taskTTL:     taskTTL,
 		maxLogLines: maxLogLines,
 		logger:      logger,
 	}, nil
@@ -554,6 +585,10 @@ func (s *Service) buildTask(id string, plan persistence.StoredPlan, actor app.Ac
 		}
 		hydrated.DependsOn = append([]string(nil), step.DependsOn...)
 		hydrated.FailurePolicy = step.FailurePolicy
+		// The parameter binding travels with the step: the hash ties it to the approval, and the
+		// declared names let the claim validate the step's parameter schema before it is leased.
+		hydrated.ParametersHash = step.ParametersHash
+		hydrated.Parameters = append([]string(nil), step.Parameters...)
 		steps = append(steps, *hydrated)
 	}
 	task.Steps = steps
@@ -569,6 +604,18 @@ func (s *Service) buildTask(id string, plan persistence.StoredPlan, actor app.Ac
 	if err := approveNewTask(task, plan.RequiresApproval, now); err != nil {
 		return nil, err
 	}
+	// Every task gets a deadline. Without one the expiry sweep skips the row (it only reads rows
+	// with a non-NULL `expires_at`), so a submitted-but-never-claimed task would stay claimable
+	// forever and could be executed long after the situation it was planned for changed.
+	//
+	// The deadline is the earlier of the configured TTL and the plan's approval expiry: executing
+	// after the approval window closed would be executing on a lapsed authorization, so the task
+	// must not outlive it even when the TTL is longer.
+	deadline := now.Add(s.taskTTL)
+	if plan.ExpiresAt.Before(deadline) {
+		deadline = plan.ExpiresAt
+	}
+	task.ExpiresAt = &deadline
 	task.UpdatedAt = now
 	return task, nil
 }
@@ -788,9 +835,15 @@ func errNotCancellable(task domain.Task) error {
 // ClaimTask is the Agent long poll.
 //
 // The claim is one transaction: the service selects candidates, validates each against the
-// Agent's identity, node, capabilities, TTL and task integrity, takes the lease on the first
-// acceptable one and appends the audit record. A candidate that fails validation is skipped and
-// recorded as a refusal reason, so an empty result carries a diagnosis instead of silence.
+// Agent's identity, node, scope, parameter schema, capabilities and task integrity, takes the
+// lease on the first acceptable one and appends the audit record. A candidate that fails
+// validation is skipped and counted under its stable reason, so an empty result carries a
+// diagnosis instead of silence.
+//
+// The caller-level authorization checks run before the scan and fail the poll instead of being
+// counted: a non-Agent principal, an Agent claiming for another identity, an inactive identity and
+// a revoked node grant are all decisions about the caller, and each is returned as a refusal the
+// adapter audits.
 func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.ClaimInput) (app.TaskClaim, error) {
 	agentID, err := s.authorizeAgentCaller(ctx, actor, input.AgentID)
 	if err != nil {
@@ -810,6 +863,14 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 	claimContext, err := s.claimContext(ctx, actor, agentID, now)
 	if err != nil {
 		return app.TaskClaim{}, err
+	}
+	// An Agent whose own grant no longer covers its node cannot execute anything this poll could
+	// return, so this is a caller-level authorization decision rather than a per-candidate skip.
+	// It is surfaced as 403 so the adapter chains it as `authz.denied`: a narrowed grant must be
+	// visible in the audit trail, not silently reported as "no work available".
+	if !claimContext.CoversNode() {
+		return app.TaskClaim{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the Agent grant no longer covers the node this Agent runs on")
 	}
 	candidates, err := s.store.Tasks().ClaimCandidates(ctx, now, MaxClaimCandidates)
 	if err != nil {
@@ -914,11 +975,12 @@ func (s *Service) claimContext(ctx context.Context, actor app.Actor, agentID dom
 		capabilities = append(capabilities, capability.Kind)
 	}
 	claim := &domain.ClaimContext{
-		AgentID:      agent.ID,
-		NodeID:       agent.NodeID,
-		Capabilities: capabilities,
-		Scopes:       actor.Scopes,
-		Now:          now,
+		AgentID:       agent.ID,
+		NodeID:        agent.NodeID,
+		Capabilities:  capabilities,
+		Scopes:        actor.Scopes,
+		CoversAnyNode: actor.HasInstanceScope(),
+		Now:           now,
 	}
 	node, nodeErr := s.store.Nodes().GetNode(ctx, agent.NodeID)
 	if nodeErr == nil {
@@ -1760,6 +1822,12 @@ func claimProblem(err *domain.ClaimError) error {
 		return app.NewAuthError(app.AuthCodePreconditionFailed, "the task expired before it could be claimed")
 	case domain.ClaimRejectedLeased:
 		return app.NewAuthError(app.AuthCodeConflict, "the task is leased to another Agent")
+	case domain.ClaimRejectedScope:
+		return app.NewAuthError(app.AuthCodePermissionDenied,
+			"the Agent grant no longer covers the node this task targets")
+	case domain.ClaimRejectedSchema:
+		return app.NewAuthError(app.AuthCodePreconditionFailed,
+			"the task parameters do not satisfy the declared schema")
 	default:
 		return app.NewAuthError(app.AuthCodePreconditionFailed, "the task cannot be claimed")
 	}

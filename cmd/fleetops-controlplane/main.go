@@ -102,6 +102,7 @@ func run(args []string, stdout io.Writer) error {
 	taskLease := fs.Duration("task-lease", tasks.DefaultLease, "task claim lease duration (15s-10m)")
 	taskSweep := fs.Duration("task-sweep-interval", 15*time.Second, "cadence of the expired-lease and expired-TTL sweep (0 disables it)")
 	taskMaxLogLines := fs.Int("task-max-log-lines", tasks.MaxLogLinesPerTask, "per-task stored log budget (hard cap 500)")
+	taskTTL := fs.Duration("task-ttl", tasks.DefaultTaskTTL, "maximum lifetime of a submitted task (1m-24h, clamped to the plan approval window)")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -466,6 +467,7 @@ func run(args []string, stdout io.Writer) error {
 		Tx:                 store,
 		ReadTx:             store,
 		LeaseDuration:      *taskLease,
+		TaskTTL:            *taskTTL,
 		MaxLogLinesPerTask: *taskMaxLogLines,
 		Logger:             logger,
 	})

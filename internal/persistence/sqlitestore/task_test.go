@@ -133,11 +133,16 @@ func newTaskFixture(t *testing.T, id string) domain.Task {
 	task.PlanID = &planID
 	task.PlanFingerprint = taskTestFingerprint
 	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: taskTestNodeID}}
+	// A durable task always carries a deadline: the storage boundary refuses one without it, so a
+	// fixture that omitted it would test a row the product cannot create.
+	deadline := taskTestNow.Add(2 * time.Hour)
+	task.ExpiresAt = &deadline
 	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
 	if err != nil {
 		t.Fatalf("build step: %v", err)
 	}
 	step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
+	step.ParametersHash = "sha256:params"
 	task.Steps = []domain.TaskStep{*step}
 	if err := task.ApplyTrigger("approval_not_required", taskTestNow); err != nil {
 		t.Fatalf("approve the fixture task: %v", err)

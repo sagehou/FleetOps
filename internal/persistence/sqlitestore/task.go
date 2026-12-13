@@ -76,6 +76,12 @@ func (t *taskRepo) CreateTask(ctx context.Context, task domain.Task) error {
 				return err
 			}
 		}
+		if task.ExpiresAt == nil {
+			// A task without a deadline is never sweepable, so it would stay claimable forever.
+			// Refusing at the storage boundary is what makes "every task expires" an invariant
+			// rather than a convention the submission path is trusted to follow.
+			return fmt.Errorf("%w: a durable task must declare expires_at", persistence.ErrInvalidRecord)
+		}
 		for _, step := range task.Steps {
 			if step.StepID == "" || step.Operation == "" {
 				return fmt.Errorf("%w: task step needs an id and an operation", persistence.ErrInvalidRecord)
@@ -95,13 +101,19 @@ func (t *taskRepo) CreateTask(ctx context.Context, task domain.Task) error {
 			if sumErr != nil {
 				return sumErr
 			}
+			parametersJSON, paramErr := marshalJSON(step.Parameters, "[]")
+			if paramErr != nil {
+				return paramErr
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO task_steps
 				(task_id, step_id, operation, depends_on, failure_policy, status, progress,
-				 started_at, finished_at, checkpoint, result_summary, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				 started_at, finished_at, checkpoint, result_summary, parameters_hash, parameters,
+				 updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				task.ID, step.StepID, step.Operation, dependsOn, string(step.FailurePolicy),
 				string(step.Status()), step.Progress, formatTimePtr(step.StartedAt),
-				formatTimePtr(step.FinishedAt), checkpoint, summary, formatTime(task.UpdatedAt)); err != nil {
+				formatTimePtr(step.FinishedAt), checkpoint, summary,
+				step.ParametersHash, parametersJSON, formatTime(task.UpdatedAt)); err != nil {
 				return err
 			}
 		}
@@ -157,7 +169,8 @@ func (t *taskRepo) readTask(ctx context.Context, query string, args ...any) (dom
 // readSteps loads the steps of one task ordered by step id.
 func (t *taskRepo) readSteps(ctx context.Context, taskID domain.TaskID) ([]domain.TaskStep, error) {
 	rows, err := t.r.read().QueryContext(ctx, `SELECT step_id, operation, depends_on, failure_policy,
-			status, progress, started_at, finished_at, checkpoint, result_summary
+			status, progress, started_at, finished_at, checkpoint, result_summary,
+			parameters_hash, parameters
 		  FROM task_steps WHERE task_id = ? ORDER BY step_id`, taskID)
 	if err != nil {
 		return nil, mapError(err)
@@ -168,15 +181,16 @@ func (t *taskRepo) readSteps(ctx context.Context, taskID domain.TaskID) ([]domai
 		var (
 			stepID, operation, failurePolicy, status string
 			dependsOn, checkpoint, summary           string
+			parametersHash, parameters               string
 			progress                                 float64
 			startedAt, finishedAt                    sql.NullString
 		)
 		if err := rows.Scan(&stepID, &operation, &dependsOn, &failurePolicy, &status, &progress,
-			&startedAt, &finishedAt, &checkpoint, &summary); err != nil {
+			&startedAt, &finishedAt, &checkpoint, &summary, &parametersHash, &parameters); err != nil {
 			return nil, mapError(err)
 		}
 		step, err := hydrateTaskStep(stepID, status, operation, dependsOn, failurePolicy,
-			progress, startedAt, finishedAt, checkpoint, summary)
+			progress, startedAt, finishedAt, checkpoint, summary, parametersHash, parameters)
 		if err != nil {
 			return nil, err
 		}
@@ -1104,7 +1118,7 @@ func scanTaskRow(scanner interface{ Scan(...any) error }) (domain.Task, error) {
 
 // hydrateTaskStep rebuilds one stored step through the domain.
 func hydrateTaskStep(stepID, status, operation, dependsOn, failurePolicy string, progress float64,
-	startedAt, finishedAt sql.NullString, checkpoint, summary string) (domain.TaskStep, error) {
+	startedAt, finishedAt sql.NullString, checkpoint, summary, parametersHash, parameters string) (domain.TaskStep, error) {
 	step, err := domain.HydrateTaskStep(stepID, domain.TaskStepStatus(status), operation)
 	if err != nil {
 		return domain.TaskStep{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
@@ -1113,6 +1127,10 @@ func hydrateTaskStep(stepID, status, operation, dependsOn, failurePolicy string,
 		return domain.TaskStep{}, fmt.Errorf("%w: step dependency: %w", persistence.ErrCorrupt, err)
 	}
 	step.FailurePolicy = domain.TaskStepFailurePolicy(failurePolicy)
+	step.ParametersHash = parametersHash
+	if err := unmarshalJSON(parameters, &step.Parameters); err != nil {
+		return domain.TaskStep{}, fmt.Errorf("%w: step parameters: %w", persistence.ErrCorrupt, err)
+	}
 	step.Progress = progress
 	if startedAt.Valid && startedAt.String != "" {
 		started, parseErr := parseTime(startedAt.String)
@@ -1165,6 +1183,9 @@ func decodePlanSteps(raw string) ([]persistence.PlanStepRecord, error) {
 		DependsOn      []string `json:"depends_on"`
 		FailurePolicy  string   `json:"failure_policy"`
 		ParametersHash string   `json:"parameters_hash"`
+		// Parameters is optional in the stored plan JSON: a plan written before #20 carries only
+		// the hash, which the claim treats as "no declared parameter names" rather than as valid.
+		Parameters []string `json:"parameters"`
 	}
 	if err := unmarshalJSON(raw, &entries); err != nil {
 		return nil, fmt.Errorf("%w: plan steps: %w", persistence.ErrCorrupt, err)
@@ -1177,6 +1198,7 @@ func decodePlanSteps(raw string) ([]persistence.PlanStepRecord, error) {
 			DependsOn:      entry.DependsOn,
 			FailurePolicy:  domain.TaskStepFailurePolicy(entry.FailurePolicy),
 			ParametersHash: entry.ParametersHash,
+			Parameters:     entry.Parameters,
 		})
 	}
 	return steps, nil

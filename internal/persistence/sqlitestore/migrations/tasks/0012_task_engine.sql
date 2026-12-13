@@ -111,8 +111,39 @@ CREATE TABLE task_logs (
 	CHECK (length(occurred_at) >= 20 AND substr(occurred_at, -1) = 'Z')
 ) STRICT;
 
+-- ---------------------------------------------------------------------------
+-- Step parameter schema
+-- ---------------------------------------------------------------------------
+--
+-- Issue #20 requires the claim to validate the task's parameter *schema*. The frozen contract
+-- carries a plan step's `parameters_hash` (a hash of the canonicalized parameters) and never the
+-- values, because storing values would persist secrets a plan deliberately hashes away.
+--
+-- What the engine can therefore validate at claim time is the declared parameter shape: which
+-- parameters exist, how many, and whether the step still carries the hash that binds it to its
+-- approval. Two columns make that checkable without inventing a second contract:
+--
+--   * parameters_hash — the plan step's hash, copied onto the task step when the task is created.
+--     Without it a step cannot be matched to the approval that authorized it, so a step that lost
+--     its hash is not executable and must be refused rather than half-run.
+--
+--   * parameters — the declared parameter *names* (never values), capped at 64 entries. An
+--     operation adapter uses these to assert the step carries what its operation requires; the
+--     Control Plane uses them to reject a step whose shape cannot satisfy its operation.
+--
+-- Both are additive: 0001 created `task_steps` without them, and a pre-existing row reads back as
+-- "no hash, no declared parameters", which the claim refuses with `task_schema_invalid` instead of
+-- treating as valid.
+ALTER TABLE task_steps ADD COLUMN parameters_hash TEXT NOT NULL DEFAULT ''
+	CHECK (length(parameters_hash) <= 128);
+ALTER TABLE task_steps ADD COLUMN parameters TEXT NOT NULL DEFAULT '[]'
+	CHECK (json_valid(parameters) AND json_type(parameters) = 'array' AND json_array_length(parameters) <= 64);
+
 -- The claim scan: oldest approved task that has not already passed its TTL.
 CREATE INDEX tasks_claim_idx ON tasks (status, expires_at, created_at);
 
 -- The expiry sweep: approved/queued/awaiting_approval rows whose TTL is due.
+-- The predicate is `expires_at IS NOT NULL` because the sweep only ever reads rows that have a
+-- deadline. The submission path always writes one (see TaskEngine's default TTL), so a NULL here
+-- means a row written before this Issue rather than a task that never expires.
 CREATE INDEX tasks_expiry_idx ON tasks (status, expires_at) WHERE expires_at IS NOT NULL;

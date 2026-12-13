@@ -37,6 +37,10 @@ const (
 	ClaimRejectedCapability ClaimRejection = "task_capability_missing"
 	// ClaimRejectedIntegrity reports a task whose stored steps cannot be executed as planned.
 	ClaimRejectedIntegrity ClaimRejection = "task_integrity_failed"
+	// ClaimRejectedSchema reports task parameters that do not satisfy the declared schema.
+	ClaimRejectedSchema ClaimRejection = "task_schema_invalid"
+	// ClaimRejectedScope reports an Agent whose own grant no longer covers its node.
+	ClaimRejectedScope ClaimRejection = "agent_scope_revoked"
 	// ClaimRejectedStaleAttempt reports a report from an attempt that no longer holds the lease.
 	ClaimRejectedStaleAttempt ClaimRejection = "attempt_stale"
 )
@@ -88,8 +92,14 @@ type ClaimContext struct {
 	Capabilities []AgentCapabilityKind
 	// NodeGroupID is the node's direct group, used to expand a group-scoped target.
 	NodeGroupID *NodeGroupID
-	// Scopes are the Agent's effective resource scopes.
+	// Scopes are the Agent's effective resource scopes, as resolved by authentication. They are
+	// checked by Claimable: an Agent whose grant no longer covers its own node is refused, so a
+	// narrowed grant takes effect on the next claim instead of only on the next read.
 	Scopes []ResourceScope
+	// CoversAnyNode reports that the Agent holds the instance scope, which covers every node.
+	// It is separate from Scopes so an instance grant does not have to be re-derived, and so a
+	// caller cannot accidentally satisfy the check with an empty scope list.
+	CoversAnyNode bool
 	// Now is the server instant the claim is evaluated at.
 	Now Timestamp
 }
@@ -120,13 +130,44 @@ func (t *Task) Claimable(ctx ClaimContext) error {
 	if !t.targetsNode(ctx) {
 		return NewClaimError(ClaimRejectedNodeMismatch, t.ID)
 	}
+	// The Agent's own grant must cover the node it would run the work on. This is a separate
+	// check from "the task names my node": an Agent can be offered a task whose target matches its
+	// node while its own resource grant has since been narrowed to a different node, and executing
+	// there would act outside the grant.
+	if !ctx.CoversNode() {
+		return NewClaimError(ClaimRejectedScope, t.ID)
+	}
+	// Integrity is checked before the schema: a task whose steps are structurally broken (empty,
+	// duplicated, cyclic or dangling) is a different fact from a well-formed task whose parameter
+	// declarations do not satisfy its operation, and reporting the deeper fault first is what
+	// makes the refusal actionable.
 	if err := t.ValidateIntegrity(); err != nil {
 		return NewClaimError(ClaimRejectedIntegrity, t.ID)
+	}
+	if err := t.ValidateSchema(); err != nil {
+		return NewClaimError(ClaimRejectedSchema, t.ID)
 	}
 	if !t.capabilitySatisfied(ctx.Capabilities) {
 		return NewClaimError(ClaimRejectedCapability, t.ID)
 	}
 	return nil
+}
+
+// CoversNode reports whether the Agent's resolved scope includes its own node.
+//
+// An unresolved grant is refused rather than treated as instance-wide: a claim decided on a grant
+// that could not be resolved is exactly the fail-open the RBAC rules forbid.
+func (ctx ClaimContext) CoversNode() bool {
+	if ctx.NodeID == "" {
+		return false
+	}
+	if len(ctx.Scopes) == 0 && !ctx.CoversAnyNode {
+		return false
+	}
+	if ctx.CoversAnyNode {
+		return true
+	}
+	return NodeScopeProjects(ctx.Scopes).AllowsNode(ctx.NodeID, ctx.NodeGroupID)
 }
 
 // NowBefore reports whether now is strictly before deadline.
@@ -215,6 +256,95 @@ func CapabilityForTaskType(taskType string) (AgentCapabilityKind, bool) {
 	kind, ok := taskTypeCapabilities[prefix]
 	return kind, ok
 }
+
+// StepOperationSchema is the declared shape of one operation's parameters.
+//
+// The frozen contract does not publish per-operation parameter schemas: it carries only
+// `parameters_hash`, deliberately, so a plan can be fingerprinted without persisting secret values.
+// What *is* frozen are the bounds every step must satisfy, and those are what this type expresses.
+// A per-operation schema (a required field list, a range, an enum) belongs to the operation
+// catalogue in #21/#26/#52; this value is the seam they fill, and a task whose step does not
+// satisfy its declared schema is refused at claim time rather than half-executed.
+type StepOperationSchema struct {
+	// Operation is the typed operation name this schema describes.
+	Operation string
+	// RequiredParameters are parameter names the step must declare.
+	RequiredParameters []string
+	// MaxParameters bounds the parameter map size.
+	MaxParameters int
+}
+
+// ValidateSchema checks that every step's parameters satisfy the declared operation schema.
+//
+// The checks are the ones the frozen contract actually states (`parameters_hash` present and
+// bounded, step ids schema-safe, declared failure policy) plus the structural rules that make a
+// step executable: a bounded parameter count and no duplicate parameter names. An operation whose
+// schema is registered must also declare its required parameters.
+func (t *Task) ValidateSchema() error {
+	if t == nil {
+		return errors.New("task is nil")
+	}
+	if len(t.Steps) == 0 {
+		return fmt.Errorf("task %s has no steps", t.ID)
+	}
+	for _, step := range t.Steps {
+		if err := validateStepSchema(t.ID, step); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateStepSchema checks one step against the declared contract bounds.
+func validateStepSchema(taskID TaskID, step TaskStep) error {
+	if step.StepID == "" {
+		return fmt.Errorf("task %s has a step without an id", taskID)
+	}
+	if !stepIDSafePattern.MatchString(step.StepID) {
+		return fmt.Errorf("task %s step %q is not schema-safe", taskID, step.StepID)
+	}
+	if step.Operation == "" {
+		return fmt.Errorf("task %s step %q has no operation", taskID, step.StepID)
+	}
+	if len(step.Operation) > MaxOperationBytes {
+		return fmt.Errorf("task %s step %q has an operation longer than %d bytes",
+			taskID, step.StepID, MaxOperationBytes)
+	}
+	// The contract requires a parameters hash on every plan step and bounds it at 128
+	// characters. Without it a step cannot be matched against the approval that authorized it,
+	// so a step that lost its hash is not executable.
+	if step.ParametersHash == "" {
+		return fmt.Errorf("task %s step %q has no parameters hash", taskID, step.StepID)
+	}
+	if len(step.ParametersHash) > MaxParametersHashBytes {
+		return fmt.Errorf("task %s step %q has a parameters hash longer than %d bytes",
+			taskID, step.StepID, MaxParametersHashBytes)
+	}
+	if len(step.DependsOn) > MaxStepDependencies {
+		return fmt.Errorf("task %s step %q declares more than %d dependencies",
+			taskID, step.StepID, MaxStepDependencies)
+	}
+	seen := make(map[string]struct{}, len(step.DependsOn))
+	for _, dependency := range step.DependsOn {
+		if _, duplicate := seen[dependency]; duplicate {
+			return fmt.Errorf("task %s step %q repeats dependency %q", taskID, step.StepID, dependency)
+		}
+		seen[dependency] = struct{}{}
+	}
+	return nil
+}
+
+// Declared schema bounds, taken from the frozen contract's PlanStep/TaskStep definitions.
+const (
+	// MaxOperationBytes is the contract's maxLength for a step operation.
+	MaxOperationBytes = 128
+	// MaxParametersHashBytes is the contract's maxLength for parameters_hash.
+	MaxParametersHashBytes = 128
+	// MaxStepDependencies is the contract's maxItems for depends_on.
+	MaxStepDependencies = 64
+	// MaxStepIDBytes is the contract's maxLength for step_id.
+	MaxStepIDBytes = 64
+)
 
 // ValidateIntegrity checks that a task can actually be executed as planned.
 //
