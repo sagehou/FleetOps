@@ -1177,7 +1177,7 @@ func (s *Service) recordAudit(ctx context.Context, repos persistence.Repositorie
 		Sensitivity: contract.SensitivitySensitive,
 		Detail:      detail,
 	}
-	if _, err := repos.Auth().AppendAuditEvent(ctx, event); err != nil {
+	if _, err := repos.Audit().AppendAuditEvent(ctx, event); err != nil {
 		return fmt.Errorf("append identity audit event: %w", err)
 	}
 	return nil

@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,9 +21,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/app"
+	auditcore "github.com/sagehou/FleetOps/internal/audit"
 	"github.com/sagehou/FleetOps/internal/bootstrap"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
@@ -31,7 +35,9 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
+	"github.com/sagehou/FleetOps/internal/identity"
 	"github.com/sagehou/FleetOps/internal/logging"
+	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
@@ -68,6 +74,19 @@ func run(args []string, stdout io.Writer) error {
 	gotifyTokenFile := fs.String("gotify-token-file", "", "file holding the Gotify application token (mode 0600)")
 	allowInsecureGotify := fs.Bool("allow-insecure-gotify", false, "allow a loopback plain-HTTP Gotify URL (integration harness only)")
 	notificationInterval := fs.Duration("notification-interval", 30*time.Second, "cadence of the notification delivery pass")
+	auditCheckpointEvents := fs.Int64("audit-checkpoint-events", 1000, "create a signed audit checkpoint after this many events (0 disables the count trigger)")
+	auditCheckpointInterval := fs.Duration("audit-checkpoint-interval", 24*time.Hour, "maximum age of an audit checkpoint (0 disables the interval trigger)")
+	auditAnchorFile := fs.String("audit-anchor-file", "", "optional 0600 append-only file that mirrors signed audit checkpoints")
+	verifyAudit := fs.Bool("verify-audit", false, "verify the retained audit chain, print a JSON report and exit")
+	auditCheckpointNow := fs.Bool("audit-checkpoint-now", false, "create one signed audit checkpoint and exit")
+	auditVerifyMaxEvents := fs.Int("audit-verify-max-events", 50000, "maximum retained audit events one verification run recomputes (truncated is reported, not broken)")
+	auditRetentionDefault := fs.Duration("audit-retention-default", 0, "default audit retention (0 keeps events indefinitely)")
+	auditRetentionAuth := fs.Duration("audit-retention-auth", 0, "retention for auth.* audit events (0 keeps indefinitely)")
+	auditRetentionPolicy := fs.Duration("audit-retention-policy", 0, "retention for policy.* and collection_policy.* audit events (0 keeps indefinitely)")
+	auditRetentionTask := fs.Duration("audit-retention-task", 0, "retention for task.* audit events (0 keeps indefinitely)")
+	auditRetentionAgent := fs.Duration("audit-retention-agent", 0, "retention for agent.* audit events (0 keeps indefinitely)")
+	auditRetentionSecurity := fs.Duration("audit-retention-security", 0, "retention for security.* audit events (0 keeps indefinitely)")
+	auditRetentionInterval := fs.Duration("audit-retention-sweep-interval", time.Hour, "retention sweep cadence (0 disables background sweeps)")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -122,6 +141,36 @@ func run(args []string, stdout io.Writer) error {
 	if *notificationInterval <= 0 {
 		return fmt.Errorf("notification interval must be positive, got %s", *notificationInterval)
 	}
+	if *verifyAudit && *auditCheckpointNow {
+		return errors.New("--verify-audit and --audit-checkpoint-now are mutually exclusive")
+	}
+	if *auditCheckpointEvents < 0 {
+		return fmt.Errorf("audit checkpoint event threshold must not be negative")
+	}
+	if *auditCheckpointInterval < 0 {
+		return fmt.Errorf("audit checkpoint interval must not be negative")
+	}
+	if *auditCheckpointEvents == 0 && *auditCheckpointInterval == 0 {
+		return errors.New("at least one audit checkpoint trigger must be positive; both zero would never create a checkpoint")
+	}
+	if *auditVerifyMaxEvents < 0 {
+		return fmt.Errorf("audit verification event cap must not be negative")
+	}
+	if *auditRetentionInterval < 0 {
+		return fmt.Errorf("audit retention sweep interval must not be negative")
+	}
+	for name, retention := range map[string]time.Duration{
+		"default":  *auditRetentionDefault,
+		"auth":     *auditRetentionAuth,
+		"policy":   *auditRetentionPolicy,
+		"task":     *auditRetentionTask,
+		"agent":    *auditRetentionAgent,
+		"security": *auditRetentionSecurity,
+	} {
+		if retention < 0 {
+			return fmt.Errorf("audit retention %s must not be negative", name)
+		}
+	}
 	if *dataDir == "" {
 		return errors.New("data directory is required")
 	}
@@ -155,6 +204,108 @@ func run(args []string, stdout io.Writer) error {
 		slog.String("schema_to", fmt.Sprintf("%d", migration.To)),
 		slog.Duration("liveness_interval", *livenessInterval))
 
+	// Audit verification is read-only and needs only the public verifier. Signing a
+	// checkpoint needs the isolated 0600 key, so the key is created only on the serving path.
+	auditVerifier := identity.PurposeVerifier{Purpose: identity.SigningContextAuditCheckpoint}
+	if *verifyAudit {
+		// Verification pins the configured checkpoint key when it is present. An offline
+		// verifier can still check a checkpoint's self-consistency without it, but a
+		// deployment that wants signer authenticity must keep this file.
+		if existingKey, keyErr := identity.NewNamedFileStore(*dataDir, identity.AuditKeyFileName).Load(); keyErr == nil {
+			auditVerifier.KeyID = existingKey.Fingerprint
+		} else if !errors.Is(keyErr, identity.ErrKeyMissing) {
+			return fmt.Errorf("load audit checkpoint key for verification: %w", keyErr)
+		}
+	}
+	var auditAnchor auditcore.Anchor = auditcore.NoopAnchor{}
+	if *auditAnchorFile != "" {
+		auditAnchor = auditcore.NewFileAnchor(*auditAnchorFile)
+	}
+	var auditSigner auditcore.Signer
+	if !*verifyAudit {
+		auditKey, _, keyErr := identity.NewNamedFileStore(*dataDir, identity.AuditKeyFileName).LoadOrCreate()
+		if keyErr != nil {
+			return fmt.Errorf("load audit checkpoint key: %w", keyErr)
+		}
+		// The checkpoint key is a separate file from the Agent identity key: an Agent key
+		// compromise must not let an attacker sign audit checkpoints.
+		auditSigner = identity.PurposeSigner{
+			Key:     auditKey,
+			Purpose: identity.SigningContextAuditCheckpoint,
+		}
+		auditVerifier.KeyID = auditKey.Fingerprint
+	}
+	auditRetention := domain.AuditRetentionPolicy{Default: *auditRetentionDefault}
+	addRetention := func(name, prefix string, retain time.Duration) {
+		if retain > 0 {
+			auditRetention.Categories = append(auditRetention.Categories, domain.AuditRetentionCategory{
+				Name:           name,
+				ActionPrefixes: []string{prefix},
+				Retain:         retain,
+			})
+		}
+	}
+	addRetention("auth", "auth.", *auditRetentionAuth)
+	addRetention("policy", "policy.", *auditRetentionPolicy)
+	addRetention("collection_policy", "collection_policy.", *auditRetentionPolicy)
+	addRetention("task", "task.", *auditRetentionTask)
+	addRetention("agent", "agent.", *auditRetentionAgent)
+	addRetention("security", "security.", *auditRetentionSecurity)
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{
+		Store:    store,
+		Signer:   auditSigner,
+		Verifier: auditVerifier,
+		Checkpoint: controlplaneaudit.CheckpointPolicy{
+			MaxEvents:   *auditCheckpointEvents,
+			MaxInterval: *auditCheckpointInterval,
+		},
+		Retention: auditRetention,
+		Anchor:    auditAnchor,
+		Logger:    logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build audit service: %w", err)
+	}
+	if *auditCheckpointNow {
+		checkpoint, checkpointErr := auditService.CreateCheckpoint(ctx, app.Actor{
+			Principal: domain.Principal{Kind: domain.PrincipalKindUser, ID: "controlplane", DisplayName: "Control Plane"},
+			Role:      domain.RoleOwner,
+			Scopes:    []domain.ResourceScope{domain.InstanceScope()},
+			Transport: domain.TransportInternal,
+		})
+		if checkpointErr != nil {
+			return fmt.Errorf("create audit checkpoint: %w", checkpointErr)
+		}
+		return json.NewEncoder(stdout).Encode(checkpoint)
+	}
+	if *verifyAudit {
+		if auditVerifier.KeyID == "" {
+			if _, checkpointErr := store.Audit().LatestCheckpoint(ctx); checkpointErr == nil {
+				return errors.New("audit checkpoint key is missing; refusing to verify signatures without a trusted key")
+			} else if !errors.Is(checkpointErr, persistence.ErrNotFound) {
+				return fmt.Errorf("read audit checkpoint for key pinning: %w", checkpointErr)
+			}
+		}
+		report, verifyErr := auditService.Verify(ctx, app.AuditVerificationOptions{
+			VerifyAnchors: true,
+			MaxEvents:     *auditVerifyMaxEvents,
+		})
+		if encodeErr := json.NewEncoder(stdout).Encode(report); encodeErr != nil {
+			return fmt.Errorf("write audit verification report: %w", encodeErr)
+		}
+		if verifyErr != nil {
+			return fmt.Errorf("verify audit chain: %w", verifyErr)
+		}
+		if report.Status == domain.AuditVerificationBroken {
+			return errors.New("audit chain verification failed")
+		}
+		return nil
+	}
+	go auditService.RunCheckpointLoop(ctx, time.Minute)
+	if *auditRetentionInterval > 0 && (auditRetention.Default > 0 || len(auditRetention.Categories) > 0) {
+		go auditService.RunRetentionLoop(ctx, *auditRetentionInterval)
+	}
+
 	// Policy resolution runs before telemetry construction because heartbeat acknowledgements
 	// carry the current configuration revision. The Agent uses that token to fetch an updated
 	// policy immediately instead of waiting for the periodic sync.
@@ -163,6 +314,9 @@ func run(args []string, stdout io.Writer) error {
 		Nodes:      store.Nodes(),
 		Groups:     store.NodeGroups(),
 		Agents:     store.Agents(),
+		Audit:      auditService,
+		AuditTx:    auditService,
+		Tx:         store,
 		// The configuration snapshot and the heartbeat acknowledgement must speak the same
 		// cadence. Using one flag keeps them from disagreeing after a restart.
 		HeartbeatInterval: domain.Seconds(*heartbeatHint / time.Second),
@@ -195,7 +349,7 @@ func run(args []string, stdout io.Writer) error {
 	}
 	defer sweeper.Stop()
 
-	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: sessionPolicy, Logger: logger})
+	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: sessionPolicy, Logger: logger, Audit: auditService})
 	if err != nil {
 		return fmt.Errorf("initialise authentication: %w", err)
 	}

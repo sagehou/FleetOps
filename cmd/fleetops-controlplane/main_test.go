@@ -31,6 +31,15 @@ func TestRunVersionPrintsBuildJSON(t *testing.T) {
 	}
 }
 
+func TestRunRejectsBothAuditCheckpointTriggersZero(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	if err := run([]string{"-audit-checkpoint-events", "0", "-audit-checkpoint-interval", "0"}, &out); err == nil {
+		t.Fatal("expected an error when both checkpoint triggers are zero")
+	}
+}
+
 func TestRunRejectsUnknownLogFormat(t *testing.T) {
 	t.Parallel()
 

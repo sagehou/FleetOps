@@ -281,27 +281,47 @@ func copySeconds(value *domain.Seconds) *domain.Seconds {
 	return &copied
 }
 
-// recordAudit appends one policy change to the audit sink when one is configured.
+// recordAudit appends one policy change to the non-transactional audit sink.
 //
-// The immutable revision row is the durable audit trail even when #33's hash-chain service is
-// not wired yet. An audit failure is logged and does not fail the already-committed policy
-// change: the change itself is durable and visible in revision history, and a retry cannot
-// re-audit a replayed idempotent create.
+// This is the compatibility path for a service built without a transaction runner. The
+// control plane always wires AuditTx and Tx, so an accepted change and its audit record are
+// committed together.
 func (s *Service) recordAudit(ctx context.Context, actor app.Actor, action string, policy domain.CollectionPolicy, summary string) {
 	if s.audit == nil {
 		return
 	}
+	event, err := s.buildAuditEvent(actor, action, policy, summary)
+	if err != nil {
+		s.logger.Warn("policy audit event is invalid",
+			slog.String("action", action), slog.String("policy_id", policy.ID), slog.String("error", err.Error()))
+		return
+	}
+	if _, err := s.audit.Record(ctx, event); err != nil {
+		s.logger.Warn("policy audit record failed",
+			slog.String("action", action),
+			slog.String("policy_id", policy.ID),
+			slog.String("error", err.Error()))
+	}
+}
+
+// recordAuditTx appends the audit record inside the policy mutation's write transaction.
+func (s *Service) recordAuditTx(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, policy domain.CollectionPolicy, summary string) error {
+	event, err := s.buildAuditEvent(actor, action, policy, summary)
+	if err != nil {
+		return err
+	}
+	_, err = s.auditTx.RecordTx(ctx, repos, event)
+	return err
+}
+
+func (s *Service) buildAuditEvent(actor app.Actor, action string, policy domain.CollectionPolicy, summary string) (domain.AuditEvent, error) {
 	eventID, err := idgen.UUID()
 	if err != nil {
-		s.logger.Warn("policy audit id generation failed",
-			slog.String("action", action), slog.String("policy_id", policy.ID))
-		return
+		return domain.AuditEvent{}, fmt.Errorf("generate policy audit id: %w", err)
 	}
 	target, err := resourceScopeForPolicy(policy)
 	if err != nil {
-		s.logger.Warn("policy audit target is invalid",
-			slog.String("action", action), slog.String("policy_id", policy.ID))
-		return
+		return domain.AuditEvent{}, fmt.Errorf("policy audit target: %w", err)
 	}
 	now := s.now()
 	detail := map[string]any{
@@ -314,7 +334,7 @@ func (s *Service) recordAudit(ctx context.Context, actor app.Actor, action strin
 	if policy.ScopeID != nil {
 		detail["scope_id"] = *policy.ScopeID
 	}
-	event := domain.AuditEvent{
+	return domain.AuditEvent{
 		ID:         eventID,
 		OccurredAt: now,
 		RecordedAt: now,
@@ -330,13 +350,7 @@ func (s *Service) recordAudit(ctx context.Context, actor app.Actor, action strin
 		Transport:   actor.Transport,
 		Sensitivity: contract.SensitivityInternal,
 		Detail:      detail,
-	}
-	if _, err := s.audit.Record(ctx, event); err != nil {
-		s.logger.Warn("policy audit record failed",
-			slog.String("action", action),
-			slog.String("policy_id", policy.ID),
-			slog.String("error", err.Error()))
-	}
+	}, nil
 }
 
 // resourceScopeForPolicy maps a policy scope onto the audit target vocabulary.

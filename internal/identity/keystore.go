@@ -17,6 +17,10 @@ import (
 // KeyFileName is the private key file inside the Agent data directory.
 const KeyFileName = "agent-identity.key"
 
+// AuditKeyFileName is the isolated checkpoint-signing key file. It is deliberately not the
+// Agent identity key: a compromised Agent key must not be able to forge audit checkpoints.
+const AuditKeyFileName = "audit-checkpoint.key"
+
 // keyFileMode is the only acceptable permission for a private key file.
 const keyFileMode os.FileMode = 0o600
 
@@ -82,11 +86,20 @@ type Rotation struct {
 // Agent.
 type FileStore struct {
 	Directory string
+	// FileName overrides the default Agent identity file name. It exists so audit
+	// checkpoint keys can be stored under a separate 0600 file without a second key
+	// format or a second primitive.
+	FileName string
 }
 
 // NewFileStore returns a key store rooted at directory.
 func NewFileStore(directory string) FileStore {
 	return FileStore{Directory: directory}
+}
+
+// NewNamedFileStore returns a key store that uses fileName inside directory.
+func NewNamedFileStore(directory, fileName string) FileStore {
+	return FileStore{Directory: directory, FileName: fileName}
 }
 
 // Load reads the active key without creating one.
@@ -296,7 +309,11 @@ func (s FileStore) AbortRotation() error {
 
 // Path is the key file path.
 func (s FileStore) Path() string {
-	return filepath.Join(s.Directory, KeyFileName)
+	fileName := s.FileName
+	if fileName == "" {
+		fileName = KeyFileName
+	}
+	return filepath.Join(s.Directory, fileName)
 }
 
 // createExclusive writes the document only when the path does not exist.

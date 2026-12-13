@@ -264,8 +264,7 @@ type AuthRepository interface {
 	ConsumeOIDCTransaction(ctx context.Context, stateHash string, at time.Time) error
 	DeleteExpiredOIDCTransactions(ctx context.Context, now time.Time) (int, error)
 
-	// Audit and create idempotency.
-	AppendAuditEvent(ctx context.Context, event domain.AuditEvent) (domain.AuditEvent, error)
+	// Create idempotency.
 	GetIdempotency(ctx context.Context, userID, endpoint, keyHash string) (IdempotencyRecord, error)
 	PutIdempotency(ctx context.Context, record IdempotencyRecord) error
 }
