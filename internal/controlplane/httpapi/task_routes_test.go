@@ -1,0 +1,271 @@
+package httpapi_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/app"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
+	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/persistence"
+	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+)
+
+// Task route fixtures.
+const (
+	routeUserID  = "11111111-2222-4333-8444-555555555555"
+	routeNodeID  = "22222222-3333-4444-8555-666666666666"
+	routeAgentID = "33333333-4444-4555-8666-777777777777"
+	routePlanID  = "44444444-5555-4666-8777-888888888888"
+)
+
+// routeNow is the fixed clock for the route fixture. The plan's approval window is relative to it,
+// so the test does not start failing merely because the wall clock passed the fixture's expiry.
+var routeNow = time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)
+
+// routeClock is the fixed clock handed to both Task Engine instances.
+type routeClock struct{ now time.Time }
+
+// Now implements domain.Clock.
+func (c routeClock) Now() domain.Timestamp { return c.now }
+
+// routeAuth, routeSetup and routeOIDC are non-nil placeholders for the auth-only services that the
+// task routes never call. They exist because httpapi.New refuses a nil service, not because this
+// test exercises authentication: that is covered by the auth job and the integration harness.
+type routeAuth struct{ app.AuthService }
+type routeSetup struct{ app.SetupService }
+type routeOIDC struct{ app.OIDCService }
+
+// routeAgentAuth authenticates every Agent request as one fixed identity.
+//
+// The real signature verification is covered by the identity and RBAC jobs; this test is about
+// whether the route exists, decodes the contract shape and reaches the service.
+type routeAgentAuth struct {
+	actor app.Actor
+}
+
+// AuthenticateAgentRequest implements httpapi.AgentAuthenticator.
+func (a routeAgentAuth) AuthenticateAgentRequest(context.Context, *http.Request, []byte) (app.Actor, error) {
+	return a.actor, nil
+}
+
+// newTaskRouteServer wires the real Task Engine behind the real HTTP adapter.
+func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app.Actor) {
+	t.Helper()
+	ctx := context.Background()
+	directory := t.TempDir()
+	store, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
+		BackupDirectory:  filepath.Join(directory, "backups"),
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	now := routeNow
+	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID: routeUserID, Username: "task-route-owner", Status: persistence.UserStatusActive,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	node, err := domain.NewNode(routeNodeID, "route-node", now)
+	if err != nil {
+		t.Fatalf("build node: %v", err)
+	}
+	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	identity, err := domain.NewAgentIdentity(routeAgentID, routeNodeID, "fingerprint-route",
+		contract.AgentKeyAlgorithmMLDsaX65, now)
+	if err != nil {
+		t.Fatalf("build agent: %v", err)
+	}
+	if err := identity.ApplyTrigger("enrollment_consumed", now); err != nil {
+		t.Fatalf("activate agent: %v", err)
+	}
+	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindSystemdLifecycle}}
+	if err := store.Agents().CreateAgentIdentity(ctx, *identity, routeUserID); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	targets := `[{"scope_type":"node","scope_id":"` + routeNodeID + `"}]`
+	if _, err := store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
+		 created_by_kind, created_by_id, created_at, expires_at)
+		VALUES (?, 'systemd.restart', 'high', 'approved', 'sha256:route', ?, ?, '{}', 1,
+		        'user', ?, ?, ?)`,
+		routePlanID, targets, steps, routeUserID,
+		now.UTC().Format("2006-01-02T15:04:05.000000000Z"),
+		now.Add(2*time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")); err != nil {
+		t.Fatalf("insert plan: %v", err)
+	}
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store})
+	if err != nil {
+		t.Fatalf("build audit service: %v", err)
+	}
+	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: auditService, Tx: store, ReadTx: store, Clock: routeClock{now: now}})
+	if err != nil {
+		t.Fatalf("build task engine: %v", err)
+	}
+	owner := domain.UserID(routeUserID)
+	agentActor := app.Actor{
+		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: routeAgentID},
+		OwningUserID:   &owner,
+		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+		GrantsResolved: true,
+		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: routeNodeID}},
+		Transport:      domain.TransportAgent,
+	}
+	handler, err := httpapi.New(routeAuth{}, routeSetup{}, routeOIDC{}, httpapi.Config{
+		Tasks:      engine,
+		Plans:      engine,
+		TaskEngine: engine,
+		AgentAuth:  routeAgentAuth{actor: agentActor},
+	})
+	if err != nil {
+		t.Fatalf("build HTTP server: %v", err)
+	}
+	httpServer := httptest.NewServer(handler)
+	t.Cleanup(httpServer.Close)
+	operator := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: routeUserID},
+		Role:      domain.RoleOperator,
+		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
+	}
+	return httpServer, store, operator
+}
+
+// TestTaskRoutesAreMountedAndReachTheEngine covers the adapter wiring: the frozen paths exist, the
+// Agent claim and report reach the service, and a terminal task refuses a second cancellation with
+// the contract's code rather than a generic error.
+func TestTaskRoutesAreMountedAndReachTheEngine(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	httpSrv, store, operator := newTaskRouteServer(t)
+
+	// Submission through the operator surface would need a browser session; the service is the
+	// same one the route calls, so the task is created through it and the Agent routes are
+	// exercised over HTTP.
+	engine := tasksEngine(t, store)
+	submitted, err := engine.SubmitTask(ctx, operator, routePlanID, "sha256:route", "route-submit-key")
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	taskID := submitted.Value.ID
+
+	claimBody := `{"agent_id":"` + routeAgentID + `","wait_seconds":0,"supported_capabilities":["systemd_lifecycle"]}`
+	claim := postAgent(t, httpSrv, "/api/v1/agent/tasks/claim", claimBody)
+	if claim.Code != http.StatusOK {
+		t.Fatalf("claim status = %d, want 200 (body %s)", claim.Code, claim.Body.String())
+	}
+	var claimed struct {
+		Tasks []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(claim.Body.Bytes(), &claimed); err != nil {
+		t.Fatalf("decode claim: %v", err)
+	}
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].ID != taskID {
+		t.Fatalf("claim = %+v, want the submitted task", claimed.Tasks)
+	}
+	if claimed.Tasks[0].Status != string(contract.TaskStatusClaimed) {
+		t.Fatalf("claimed status = %q", claimed.Tasks[0].Status)
+	}
+
+	progressBody := `{"task_id":"` + taskID + `","agent_id":"` + routeAgentID +
+		`","attempt":1,"reported_at":"2026-12-13T11:00:10Z","progress_percent":25}`
+	progress := postAgent(t, httpSrv, "/api/v1/agent/tasks/"+taskID+"/progress", progressBody)
+	if progress.Code != http.StatusAccepted {
+		t.Fatalf("progress status = %d, want 202 (body %s)", progress.Code, progress.Body.String())
+	}
+
+	resultBody := `{"task_id":"` + taskID + `","agent_id":"` + routeAgentID +
+		`","attempt":1,"reported_at":"2026-12-13T11:00:20Z",` +
+		`"result":{"outcome":"succeeded","completed_steps":["restart"],"failed_steps":[]}}`
+	result := postAgent(t, httpSrv, "/api/v1/agent/tasks/"+taskID+"/result", resultBody)
+	if result.Code != http.StatusOK {
+		t.Fatalf("result status = %d, want 200 (body %s)", result.Code, result.Body.String())
+	}
+	var stored struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(result.Body.Bytes(), &stored); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if stored.Status != string(contract.TaskStatusSucceeded) {
+		t.Fatalf("status after result = %q, want succeeded", stored.Status)
+	}
+
+	// A late report for the now-terminal task is acknowledged without rewriting the outcome.
+	late := postAgent(t, httpSrv, "/api/v1/agent/tasks/"+taskID+"/result",
+		strings.Replace(resultBody, `"succeeded"`, `"failed"`, 1))
+	if late.Code != http.StatusOK {
+		t.Fatalf("late result status = %d, want 200 (body %s)", late.Code, late.Body.String())
+	}
+	var lateStored struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(late.Body.Bytes(), &lateStored); err != nil {
+		t.Fatalf("decode late result: %v", err)
+	}
+	if lateStored.Status != string(contract.TaskStatusSucceeded) {
+		t.Fatalf("a late report overwrote the terminal state: %q", lateStored.Status)
+	}
+
+	// The operator routes exist and require a session; an unauthenticated call is a 401, not a
+	// 404, which is what proves the route is mounted.
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil)
+	recorder := httptest.NewRecorder()
+	httpSrv.Config.Handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusUnauthorized && recorder.Code != http.StatusForbidden {
+		t.Fatalf("GET /api/v1/tasks without a session = %d, want 401/403 (body %s)",
+			recorder.Code, recorder.Body.String())
+	}
+}
+
+// postAgent sends one signed-Agent-shaped request.
+func postAgent(t *testing.T, server *httptest.Server, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, server.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	server.Config.Handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+// tasksEngine rebuilds the same engine the server was wired with.
+//
+// The adapter owns no business rule, so using the service directly to create the fixture is not a
+// shortcut around a route: the route under test is the Agent claim and report path, and the
+// operator submission path is covered by the service tests.
+func tasksEngine(t *testing.T, store *sqlitestore.Store) *tasks.Service {
+	t.Helper()
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store})
+	if err != nil {
+		t.Fatalf("build audit service: %v", err)
+	}
+	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: auditService, Tx: store, ReadTx: store, Clock: routeClock{now: routeNow}})
+	if err != nil {
+		t.Fatalf("build task engine: %v", err)
+	}
+	return engine
+}

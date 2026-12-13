@@ -1,9 +1,19 @@
 package integration
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/sagehou/FleetOps/internal/app"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/harness/fixtures"
+	"github.com/sagehou/FleetOps/internal/persistence"
+	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
 // TestAuthorizationNegativeMatrix is the acceptance check for the multi-user and
@@ -81,11 +91,150 @@ func TestUnknownExecutionResultIsReconciled(t *testing.T) {
 }
 
 // TestRevocationCancelsPendingTasks covers identity invariant 8.
+//
+// It runs the composed path against a real migrated SQLite database, the real audit chain and the
+// real Task Engine: a task an Agent has leased is stopped the moment its grant is revoked, and a
+// pending task is cancelled outright. The remaining #31 half is the account edit that triggers the
+// call; the engine half is what this case asserts.
 func TestRevocationCancelsPendingTasks(t *testing.T) {
 	c := newCase(t, "revocation-cancels-pending", "e2e", "#31", "identity.8",
 		"a permission revocation immediately cancels pending tasks")
 
-	c.Skip("pending #20/#31: the task engine and immediate revocation are not merged yet")
+	ctx := context.Background()
+	directory := t.TempDir()
+	store, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:             filepath.Join(directory, "controlplane.sqlite"),
+		BackupDirectory:  filepath.Join(directory, "backups"),
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	})
+	if err != nil {
+		c.Fail("open store: %v", err)
+		return
+	}
+	defer func() { _ = store.Close() }()
+	if _, err := store.Migrate(ctx); err != nil {
+		c.Fail("migrate: %v", err)
+		return
+	}
+	userID := domain.UserID("11111111-1111-4111-8111-111111111111")
+	nodeID := domain.NodeID("22222222-2222-4222-8222-222222222222")
+	agentID := domain.AgentIdentityID("33333333-3333-4333-8333-333333333333")
+	planID := domain.PlanID("44444444-4444-4444-8444-444444444444")
+	instant := time.Now().UTC()
+	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID: userID, Username: "revoker", DisplayName: "Revoker",
+		Status: persistence.UserStatusActive, CreatedAt: instant, UpdatedAt: instant,
+	}); err != nil {
+		c.Fail("create user: %v", err)
+		return
+	}
+	node, err := domain.NewNode(nodeID, "revocation-node", instant)
+	if err != nil {
+		c.Fail("build node: %v", err)
+		return
+	}
+	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
+		c.Fail("create node: %v", err)
+		return
+	}
+	identity, err := domain.NewAgentIdentity(agentID, nodeID, "fingerprint-revocation",
+		contract.AgentKeyAlgorithmMLDsaX65, instant)
+	if err != nil {
+		c.Fail("build agent: %v", err)
+		return
+	}
+	if err := identity.ApplyTrigger("enrollment_consumed", instant); err != nil {
+		c.Fail("activate agent: %v", err)
+		return
+	}
+	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindSystemdLifecycle}}
+	if err := store.Agents().CreateAgentIdentity(ctx, *identity, userID); err != nil {
+		c.Fail("create agent: %v", err)
+		return
+	}
+	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	if _, err := store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
+		 created_by_kind, created_by_id, created_at, expires_at)
+		VALUES (?, 'systemd.restart', 'high', 'approved', 'sha256:revocation',
+		        json_array(json_object('scope_type','node','scope_id',?)), ?, '{}', 1,
+		        'user', ?, ?, ?)`,
+		planID, nodeID, steps, userID,
+		instant.Format("2006-01-02T15:04:05.000000000Z"),
+		instant.Add(2*time.Hour).Format("2006-01-02T15:04:05.000000000Z")); err != nil {
+		c.Fail("insert plan: %v", err)
+		return
+	}
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store})
+	if err != nil {
+		c.Fail("build audit service: %v", err)
+		return
+	}
+	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: auditService, Tx: store, ReadTx: store})
+	if err != nil {
+		c.Fail("build task engine: %v", err)
+		return
+	}
+	owner := userID
+	operator := app.Actor{
+		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: userID},
+		Role:      domain.RoleOperator,
+		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
+		Transport: domain.TransportREST,
+	}
+	agentActor := app.Actor{
+		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
+		OwningUserID:   &owner,
+		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+		GrantsResolved: true,
+		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
+		Transport:      domain.TransportAgent,
+	}
+
+	submitted, err := engine.SubmitTask(ctx, operator, planID, "sha256:revocation", "revocation-case-key")
+	c.NoError(err, "submit the task")
+	if err != nil {
+		return
+	}
+	taskID := submitted.Value.ID
+	claim, err := engine.ClaimTask(ctx, agentActor, app.ClaimInput{AgentID: agentID})
+	c.NoError(err, "claim the task")
+	c.Require(claim.Task != nil, "the Agent must be able to claim the task before the revocation")
+	if claim.Task == nil {
+		return
+	}
+	c.Step("task %s is leased to the Agent", taskID)
+
+	// The permission is revoked while the Agent holds the lease.
+	cancelled, err := engine.CancelOnPermissionRevocation(ctx, agentID, "permission_revoked")
+	c.NoError(err, "apply the revocation")
+	c.Require(cancelled == 1, "revocation must stop the held task, stopped %d", cancelled)
+
+	stored, err := engine.GetTask(ctx, operator, taskID)
+	c.NoError(err, "read the task back")
+	c.Require(stored.Status() == contract.TaskStatusCancelled,
+		"a claimed task must be cancelled immediately, got %q", stored.Status())
+	c.Require(stored.CancellationRequested != nil,
+		"a revocation must record when the stop was requested")
+	c.Step("revoked work stopped at %s", stored.Status())
+
+	// The revocation is idempotent: a replayed account edit must not double-count.
+	again, err := engine.CancelOnPermissionRevocation(ctx, agentID, "permission_revoked")
+	c.NoError(err, "replay the revocation")
+	c.Require(again == 0, "a replayed revocation must be a no-op, stopped %d", again)
+
+	// The decision is audited, not merely applied.
+	events, err := store.Audit().ListAuditEvents(ctx, persistence.AuditEventFilter{TaskID: &taskID}, persistence.Page{Limit: 100})
+	c.NoError(err, "read the audit trail")
+	found := false
+	for _, event := range events.Items {
+		if event.Detail["trigger"] == "permission_revoked" {
+			found = true
+			break
+		}
+	}
+	c.Require(found, "the revocation must be recorded in the audit chain with its trigger")
+	c.Pass()
 }
 
 // TestMCPAuthorizationRecheckedOnCall covers the MCP re-checking invariant.
