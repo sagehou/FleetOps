@@ -62,6 +62,12 @@ schemas:
           to: cancelled
           trigger: approval_rejected
         - from: awaiting_approval
+          to: cancelled
+          trigger: cancelled_before_start
+          description: |
+            The requester or an operator withdraws the task before any approval decision. An
+            approval decision itself is recorded through `approval_rejected` (#43).
+        - from: awaiting_approval
           to: expired
           trigger: approval_expired
         - from: awaiting_approval
@@ -71,6 +77,12 @@ schemas:
         - from: approved
           to: claimed
           trigger: agent_claimed
+        - from: approved
+          to: cancelled
+          trigger: cancelled_before_start
+          description: |
+            Accepted work that no Agent has leased cancels immediately. Nothing has been
+            delivered, so there is no execution to stop and no checkpoint to wait for.
         - from: approved
           to: cancelled
           trigger: permission_revoked
@@ -84,6 +96,13 @@ schemas:
           to: approved
           trigger: lease_expired
           description: An expired lease makes the task claimable again; it is not a failure.
+        - from: claimed
+          to: cancelling
+          trigger: cancel_requested
+          description: |
+            A leased task is stopped cooperatively: the Control Plane no longer authorizes it to
+            run, and the Agent confirms at a safe checkpoint. It becomes `cancelled` only on
+            `stopped_at_checkpoint`, or on `lease_expired` when the Agent never confirms.
         - from: claimed
           to: cancelled
           trigger: permission_revoked
@@ -114,6 +133,17 @@ schemas:
         - from: cancelling
           to: partially_succeeded
           trigger: stopped_at_checkpoint_with_partial_application
+        - from: cancelling
+          to: cancelled
+          trigger: lease_expired
+          description: |
+            The Agent holding the lease never confirmed the stop and its lease lapsed. The
+            Control Plane stops authorizing the attempt, so a late result is refused as a stale
+            attempt instead of being applied.
+        - from: cancelling
+          to: failed
+          trigger: failed
+          description: A step failed before the safe checkpoint was reached.
         - from: cancelling
           to: unknown
           trigger: stop_unconfirmed

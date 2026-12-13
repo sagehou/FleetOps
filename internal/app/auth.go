@@ -35,6 +35,15 @@ const (
 	AuthCodeOIDCFailed             = "oidc_failed"
 	AuthCodeDependencyUnavailable  = "dependency_unavailable"
 	AuthCodeInternal               = "internal_error"
+	// Task Engine codes (#20). They mirror the frozen ErrorCode enum; a task failure must be
+	// reported with the same value every adapter publishes, not with an invented string.
+	AuthCodeStateTransitionRejected = "state_transition_rejected"
+	AuthCodeTaskNotCancellable      = "task_not_cancellable"
+	AuthCodeTaskUnknownOutcome      = "task_unknown_outcome"
+	AuthCodePlanFingerprintMismatch = "plan_fingerprint_mismatch"
+	AuthCodePlanNotExecutable       = "plan_not_executable"
+	AuthCodeApprovalExpired         = "approval_expired"
+	AuthCodePreconditionFailed      = "precondition_failed"
 )
 
 // AuthError is a safe, stable failure.
@@ -83,6 +92,10 @@ func authStatusFor(code string) int {
 		return 401
 	case AuthCodeDependencyUnavailable:
 		return 503
+	case AuthCodeStateTransitionRejected, AuthCodeTaskNotCancellable, AuthCodeTaskUnknownOutcome,
+		AuthCodePlanFingerprintMismatch, AuthCodePlanNotExecutable, AuthCodeApprovalExpired,
+		AuthCodePreconditionFailed:
+		return 409
 	default:
 		return 500
 	}

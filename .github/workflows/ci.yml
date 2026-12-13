@@ -514,6 +514,82 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Durable Task Engine (Issue #20): the state machine, the SQLite queue and its
+  # leases, claim validation, idempotent creation and result reporting, cancellation
+  # races, TTL expiry, lease renewal, Control Plane restart recovery and the audit
+  # record committing in the same transaction as the state change it describes.
+  #
+  # Everything here is runtime behaviour against a real migrated SQLite database and
+  # the real audit chain, so it cannot be covered by a compile-only check. Every test
+  # writes to the runner's own temporary directory; no service, container, privilege
+  # or network filesystem is involved.
+  # ---------------------------------------------------------------------------
+  tasks:
+    name: tasks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Task state machine, lease, idempotency and audit tests
+        shell: bash
+        run: |
+          set -o pipefail
+          # The log directory is created here because the pipe opens the tee target before
+          # make runs; a missing directory would fail the step before any test started.
+          mkdir -p dist/tasks
+          make tasks-verify 2>&1 | tee dist/tasks/verify.log
+
+      - name: Task Engine coverage summary
+        if: always()
+        run: |
+          if [ -s dist/tasks/coverage.out ]; then
+            {
+              echo '### Task Engine coverage'
+              echo '```text'
+              go tool cover -func=dist/tasks/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # `make tasks-verify` greps each acceptance name and prints the count it verified.
+        # This step re-reads that number so a shortened list is visible in the job log and
+        # a test renamed away fails here instead of quietly shrinking the gate. It counts
+        # the named acceptance list, not every test in the packages, so the number matches
+        # the Issue's acceptance criteria rather than growing with unrelated coverage.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^tasks: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/tasks/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "tasks: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 66
+
+      - name: Upload Task Engine reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tasks-reports
+          path: dist/tasks/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Persistence (Issue #4): migrations, concurrency, restart, WAL lifecycle and
   # backup/restore verification.
   #
@@ -2119,6 +2195,7 @@ jobs:
       - notifications
       - bootstrap
       - identity
+      - tasks
       - web
       - cross-build
       - integration
@@ -2145,6 +2222,7 @@ jobs:
         notifications=${{ needs.notifications.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}
+        tasks=${{ needs.tasks.result }}
         web=${{ needs.web.result }}
         cross-build=${{ needs.cross-build.result }}
         integration=${{ needs.integration.result }}
