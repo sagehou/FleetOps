@@ -28,6 +28,16 @@ const (
 	routePlanID  = "44444444-5555-4666-8777-888888888888"
 )
 
+// routeNow is the fixed clock for the route fixture. The plan's approval window is relative to it,
+// so the test does not start failing merely because the wall clock passed the fixture's expiry.
+var routeNow = time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)
+
+// routeClock is the fixed clock handed to both Task Engine instances.
+type routeClock struct{ now time.Time }
+
+// Now implements domain.Clock.
+func (c routeClock) Now() domain.Timestamp { return c.now }
+
 // routeAuth, routeSetup and routeOIDC are non-nil placeholders for the auth-only services that the
 // task routes never call. They exist because httpapi.New refuses a nil service, not because this
 // test exercises authentication: that is covered by the auth job and the integration harness.
@@ -65,7 +75,7 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	now := time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)
+	now := routeNow
 	if err := store.Users().CreateUser(ctx, persistence.UserAccount{
 		ID: routeUserID, Username: "task-route-owner", Status: persistence.UserStatusActive,
 		CreatedAt: now, UpdatedAt: now,
@@ -107,7 +117,7 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 	if err != nil {
 		t.Fatalf("build audit service: %v", err)
 	}
-	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: auditService, Tx: store, ReadTx: store})
+	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: auditService, Tx: store, ReadTx: store, Clock: routeClock{now: now}})
 	if err != nil {
 		t.Fatalf("build task engine: %v", err)
 	}
@@ -253,7 +263,7 @@ func tasksEngine(t *testing.T, store *sqlitestore.Store) *tasks.Service {
 	if err != nil {
 		t.Fatalf("build audit service: %v", err)
 	}
-	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: auditService, Tx: store, ReadTx: store})
+	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: auditService, Tx: store, ReadTx: store, Clock: routeClock{now: routeNow}})
 	if err != nil {
 		t.Fatalf("build task engine: %v", err)
 	}
