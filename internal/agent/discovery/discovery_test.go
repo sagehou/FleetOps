@@ -18,7 +18,7 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 const testNodeID = domain.NodeID("11111111-1111-4111-8111-111111111111")
 
 // observedAt is the fixed collection instant used by every test.
-var observedAt = domain.Timestamp(time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC))
+var observedAt = time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
 
 // composeStack is a two-service project plus a standalone container.
 func composeStack() []adapters.ContainerState {
@@ -96,7 +96,7 @@ func TestDeriveBuildsContainersProjectsAndServices(t *testing.T) {
 		if _, err := contract.ParseResourceVisibility(string(resource.Visibility)); err != nil {
 			t.Errorf("visibility %q: %v", resource.Visibility, err)
 		}
-		if !uuidPattern.MatchString(string(resource.ID)) {
+		if !uuidPattern.MatchString(resource.ID) {
 			t.Errorf("resource id %q is not a UUID", resource.ID)
 		}
 		if resource.NodeID != testNodeID {
@@ -210,7 +210,6 @@ func TestDiscoveryStatesFollowTheStateMachine(t *testing.T) {
 	}
 
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -444,7 +443,7 @@ func TestLongDisplayNameIsTruncated(t *testing.T) {
 		t.Errorf("display name length = %d, want at most 256", got)
 	}
 	// The identity is unaffected, so the resource is still addressable.
-	if !uuidPattern.MatchString(string(result.Containers[0].ID)) {
+	if !uuidPattern.MatchString(result.Containers[0].ID) {
 		t.Errorf("id = %q, want a UUID", result.Containers[0].ID)
 	}
 }

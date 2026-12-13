@@ -330,19 +330,19 @@ func truncate(value string, limit int) string {
 // ID stays the same, so history and relationships follow the container instead of orphaning.
 // The node is part of the derivation because container IDs are only unique per daemon.
 func ContainerResourceID(nodeID domain.NodeID, containerID string) domain.ResourceID {
-	return derivedID("container", string(nodeID), containerID)
+	return derivedID("container", nodeID, containerID)
 }
 
 // ProjectResourceID derives the stable Resource UUID for a Compose project.
 //
 // The project name is only unique per node, so the node participates in the identity.
 func ProjectResourceID(nodeID domain.NodeID, project string) domain.ResourceID {
-	return derivedID("compose_project", string(nodeID), project)
+	return derivedID("compose_project", nodeID, project)
 }
 
 // ServiceResourceID derives the stable Resource UUID for a Compose service.
 func ServiceResourceID(nodeID domain.NodeID, project, service string) domain.ResourceID {
-	return derivedID("compose_service", string(nodeID), project, service)
+	return derivedID("compose_service", nodeID, project, service)
 }
 
 // derivedID builds a deterministic UUID in the name-based shape from the identity parts.
@@ -371,8 +371,8 @@ func derivedID(kind string, parts ...string) domain.ResourceID {
 
 	hexed := make([]byte, 32)
 	hex.Encode(hexed, raw[:])
-	return domain.ResourceID(fmt.Sprintf("%s-%s-%s-%s-%s",
-		hexed[0:8], hexed[8:12], hexed[12:16], hexed[16:20], hexed[20:32]))
+	return fmt.Sprintf("%s-%s-%s-%s-%s",
+		hexed[0:8], hexed[8:12], hexed[12:16], hexed[16:20], hexed[20:32])
 }
 
 // ProjectStates answers the discovery state of a project as last decided by a human.

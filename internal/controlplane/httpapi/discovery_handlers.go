@@ -17,7 +17,7 @@ import (
 // handleListDiscoveryDecisions returns the decided projects for one node.
 func (s *Server) handleListDiscoveryDecisions(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	decisions, err := s.cfg.Discovery.ListDecisions(r.Context(),
-		actx.Actor(domain.TransportREST), domain.NodeID(r.PathValue("nodeId")))
+		actx.Actor(domain.TransportREST), r.PathValue("nodeId"))
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -32,7 +32,7 @@ func (s *Server) handleListDiscoveryDecisions(w http.ResponseWriter, r *http.Req
 // handleGetDiscoveryDecision returns one project's decision.
 func (s *Server) handleGetDiscoveryDecision(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	decision, err := s.cfg.Discovery.GetDecision(r.Context(),
-		actx.Actor(domain.TransportREST), domain.NodeID(r.PathValue("nodeId")), r.PathValue("project"))
+		actx.Actor(domain.TransportREST), r.PathValue("nodeId"), r.PathValue("project"))
 	if err != nil {
 		problem(w, r, err)
 		return
@@ -53,7 +53,7 @@ func (s *Server) handleTransitionDiscovery(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	decision, err := s.cfg.Discovery.ApplyTransition(r.Context(),
-		actx.Actor(domain.TransportREST), domain.NodeID(r.PathValue("nodeId")),
+		actx.Actor(domain.TransportREST), r.PathValue("nodeId"),
 		r.PathValue("project"), request.Trigger)
 	if err != nil {
 		problem(w, r, err)

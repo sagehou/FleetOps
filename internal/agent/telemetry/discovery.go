@@ -8,7 +8,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/discovery"
 	"github.com/sagehou/FleetOps/internal/api/generated"
-	"github.com/sagehou/FleetOps/internal/domain"
 )
 
 // DockerDiscovery is the discovery input an inventory snapshot consumes.
@@ -47,14 +46,14 @@ func (m *Manager) collectDiscovery(ctx context.Context, now time.Time) (discover
 	containers, err := m.config.Docker.Discover(ctx)
 	if err != nil {
 		// A failed discovery is partial evidence, not an empty host.
-		partial := discovery.Derive(domain.NodeID(m.config.NodeID), containers, m.projectStates(), domain.Timestamp(now.UTC()))
+		partial := discovery.Derive(m.config.NodeID, containers, m.projectStates(), now.UTC())
 		return discoveredResources{
 			Resources:  discoveryResources(partial),
 			Incomplete: true,
 		}, err
 	}
 
-	result := discovery.Derive(domain.NodeID(m.config.NodeID), containers, m.projectStates(), domain.Timestamp(now.UTC()))
+	result := discovery.Derive(m.config.NodeID, containers, m.projectStates(), now.UTC())
 	return discoveredResources{
 		Resources:  discoveryResources(result),
 		Incomplete: result.Incomplete,

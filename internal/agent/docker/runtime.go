@@ -231,8 +231,9 @@ type inspectResult struct {
 		Memory int64 `json:"Memory"`
 		// NanoCPUs is the CPU quota in units of 1e-9 CPU. Zero means unlimited.
 		NanoCPUs int64 `json:"NanoCPUs"`
-		// CpuShares is the relative CPU weight, legacy but still reported.
-		CpuShares int64 `json:"CpuShares"`
+		// CPUShares is the relative CPU weight, legacy but still reported. The Go name is
+		// the initialism form; the JSON tag keeps the Engine's own spelling.
+		CPUShares int64 `json:"CpuShares"`
 		// PidsLimit bounds processes. Nil means unlimited.
 		PidsLimit *int64 `json:"PidsLimit"`
 	} `json:"HostConfig"`
@@ -276,7 +277,7 @@ func (r *Runtime) containerState(ctx context.Context, summary containerSummary) 
 		Limits: adapters.ResourceLimits{
 			MemoryBytes: detail.HostConfig.Memory,
 			NanoCPUs:    detail.HostConfig.NanoCPUs,
-			CPUShares:   detail.HostConfig.CpuShares,
+			CPUShares:   detail.HostConfig.CPUShares,
 			PidsLimit:   detail.HostConfig.PidsLimit,
 		},
 		Mounts: mountMetadata(detail.Mounts),

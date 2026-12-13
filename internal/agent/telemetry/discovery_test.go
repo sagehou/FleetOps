@@ -194,7 +194,6 @@ func TestDiscoveryFailureMarksSnapshotIncomplete(t *testing.T) {
 	}
 
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -255,13 +254,13 @@ func TestDiscoveryIsIdempotentAcrossCollections(t *testing.T) {
 	fixture.clock.Advance(time.Minute)
 	second := collectInventory(t, fixture)
 
-	firstIDs := make([]string, 0, len(first.Resources))
+	firstIDs := make([]generated.ResourceID, 0, len(first.Resources))
 	for _, resource := range first.Resources {
-		firstIDs = append(firstIDs, string(resource.ID))
+		firstIDs = append(firstIDs, resource.ID)
 	}
-	secondIDs := make([]string, 0, len(second.Resources))
+	secondIDs := make([]generated.ResourceID, 0, len(second.Resources))
 	for _, resource := range second.Resources {
-		secondIDs = append(secondIDs, string(resource.ID))
+		secondIDs = append(secondIDs, resource.ID)
 	}
 	if len(firstIDs) != len(secondIDs) {
 		t.Fatalf("resource count changed: %d -> %d", len(firstIDs), len(secondIDs))
@@ -298,10 +297,10 @@ func TestManagedProjectStateFlowsThroughInventory(t *testing.T) {
 	// The visibility of a discovered resource stays unverified even when a human manages the
 	// project: adoption is a discovery-lifecycle decision, and promoting the graph edge is a
 	// separate confirmation owned by the Control Plane.
-	projectID := string(discovery.ProjectResourceID(nodeID, "shop"))
+	projectID := generated.ResourceID(discovery.ProjectResourceID(nodeID, "shop"))
 	found := false
 	for _, resource := range report.Resources {
-		if string(resource.ID) != projectID {
+		if resource.ID != projectID {
 			continue
 		}
 		found = true

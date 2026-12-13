@@ -60,7 +60,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	nodeID := domain.NodeID("22222222-2222-4222-8222-222222222222")
-	node, err := domain.NewNode(nodeID, "node-1", domain.Timestamp(fixedNow))
+	node, err := domain.NewNode(nodeID, "node-1", fixedNow)
 	if err != nil {
 		t.Fatalf("build node: %v", err)
 	}
@@ -124,13 +124,13 @@ func TestConfirmationMakesAProjectManaged(t *testing.T) {
 	if decision.State != string(discovery.StateManaged) {
 		t.Errorf("state = %q, want managed", decision.State)
 	}
-	if decision.DecidedBy != string(fixture.owner.Principal.ID) {
+	if decision.DecidedBy != fixture.owner.Principal.ID {
 		t.Errorf("decided by = %q", decision.DecidedBy)
 	}
 	if !decision.DecidedYet {
 		t.Error("a confirmed project must report a decision")
 	}
-	if decision.DecidedAt != domain.Timestamp(fixedNow) {
+	if decision.DecidedAt != fixedNow {
 		t.Errorf("decided at = %s", decision.DecidedAt)
 	}
 
@@ -162,7 +162,6 @@ func TestIgnoredAndSystemProjectsAreRecorded(t *testing.T) {
 	}
 
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.trigger, func(t *testing.T) {
 			t.Parallel()
 
@@ -441,8 +440,8 @@ func TestDecisionForUnknownNodeIsRefused(t *testing.T) {
 		Project:   "shop",
 		State:     string(discovery.StateManaged),
 		DecidedBy: "someone",
-		DecidedAt: domain.Timestamp(fixedNow),
-		UpdatedAt: domain.Timestamp(fixedNow),
+		DecidedAt: fixedNow,
+		UpdatedAt: fixedNow,
 	})
 	if !errors.Is(err, persistence.ErrNotFound) {
 		t.Errorf("error = %v, want ErrNotFound", err)

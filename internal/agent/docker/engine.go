@@ -236,14 +236,14 @@ func classifyTransportError(err error) error {
 		message := strings.ToLower(pathErr.Error())
 		switch {
 		case strings.Contains(message, "permission denied"):
-			return fmt.Errorf("%w: %v", ErrPermissionDenied, err)
+			return fmt.Errorf("%w: %w", ErrPermissionDenied, err)
 		case strings.Contains(message, "no such file"), strings.Contains(message, "connection refused"):
-			return fmt.Errorf("%w: %v", ErrNotInstalled, err)
+			return fmt.Errorf("%w: %w", ErrNotInstalled, err)
 		}
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return fmt.Errorf("%w: the Engine did not answer before the deadline", ErrQuery)
 	}
-	return fmt.Errorf("%w: %v", ErrQuery, err)
+	return fmt.Errorf("%w: %w", ErrQuery, err)
 }

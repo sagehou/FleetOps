@@ -175,7 +175,7 @@ func (s *Service) ApplyTransition(ctx context.Context, actor app.Actor, nodeID d
 		NodeID:    node.ID,
 		Project:   trimmed,
 		State:     string(target),
-		DecidedBy: string(actor.Principal.ID),
+		DecidedBy: actor.Principal.ID,
 		DecidedAt: now,
 		UpdatedAt: now,
 	})
@@ -184,7 +184,7 @@ func (s *Service) ApplyTransition(ctx context.Context, actor app.Actor, nodeID d
 	}
 
 	s.logger.Info("discovery decision recorded",
-		slog.String("node_id", string(node.ID)),
+		slog.String("node_id", node.ID),
 		slog.String("trigger", trimmedTrigger),
 		slog.String("from", string(from)),
 		slog.String("to", string(target)))

@@ -41,19 +41,10 @@ func newFixtureServer(t *testing.T, handler func(w http.ResponseWriter, r *http.
 	}))
 	t.Cleanup(fixture.server.Close)
 
-	client, err := docker.New(docker.Config{
-		Transport: fixture.server.Client().Transport,
-		// The pinned version is part of the request path, so the test asserts on the
-		// real prefix rather than a test-only one.
-		APIVersion: "1.44",
-		Now:        func() time.Time { return time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC) },
-	})
-	if err != nil {
-		t.Fatalf("build client: %v", err)
-	}
 	// The fixture server's transport dials its own address, so the placeholder host in the
-	// request URL is replaced rather than ignored by a unix dialer.
-	client, err = docker.New(docker.Config{
+	// request URL is rewritten rather than ignored by a unix dialer. The pinned version stays
+	// "1.44" so the assertions exercise the real request prefix.
+	client, err := docker.New(docker.Config{
 		Transport:  rewriteTransport{base: fixture.server.Client().Transport, target: fixture.server.URL},
 		APIVersion: "1.44",
 		Now:        func() time.Time { return time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC) },
@@ -227,12 +218,12 @@ func TestSensitiveFieldsAreNeverCollected(t *testing.T) {
 	inspectDB := readFixture(t, "inspect_db.json")
 
 	_, client := newFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v1.44/version":
+		switch r.URL.Path {
+		case "/v1.44/version":
 			writeJSON(w, version)
-		case r.URL.Path == "/v1.44/info":
+		case "/v1.44/info":
 			writeJSON(w, info)
-		case r.URL.Path == "/v1.44/containers/json":
+		case "/v1.44/containers/json":
 			writeJSON(w, list)
 		default:
 			if strings.HasPrefix(r.URL.Path, "/v1.44/containers/") && strings.HasSuffix(r.URL.Path, "/json") {
@@ -367,7 +358,6 @@ func TestUnavailableStatesAreDistinct(t *testing.T) {
 	}
 
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -466,7 +456,6 @@ func TestMalformedResponsesFailClosed(t *testing.T) {
 	}
 
 	for name, body := range cases {
-		body := body
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -528,12 +517,12 @@ func TestRequestsAreReadOnly(t *testing.T) {
 	inspect := readFixture(t, "inspect_web.json")
 
 	fixture, client := newFixtureServer(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v1.44/version":
+		switch r.URL.Path {
+		case "/v1.44/version":
 			writeJSON(w, version)
-		case r.URL.Path == "/v1.44/info":
+		case "/v1.44/info":
 			writeJSON(w, info)
-		case r.URL.Path == "/v1.44/containers/json":
+		case "/v1.44/containers/json":
 			writeJSON(w, list)
 		default:
 			writeJSON(w, inspect)
