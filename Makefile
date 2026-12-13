@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, logs, notification, identity, audit, RBAC, MCP, Task Engine, approval and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify docker-verify systemd-verify packages-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, Docker discovery, systemd, package update, logs, notification, identity, audit, RBAC, MCP, Task Engine, approval and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -569,6 +569,42 @@ systemd-coverage: ## Report systemd coverage from the last run
 systemd-verify: systemd-test systemd-readback-test systemd-coverage ## Run the systemd gate
 
 
+
+## --- Package update detection and planning (Issue #24) --------------------
+#
+# The package gate covers the fixed-argv adapter, the os-release manager choice, every parser,
+# the four availability states plus the lock/metadata/timeout/output details, the collector's
+# stable package resources, the versioned event payload, the inventory/reporting path, the
+# Control Plane projection and the package-upgrade plan builder. Every adapter test injects a
+# runner; no test constructs the production runner or calls apt/dnf/rpm.
+
+PACKAGES_DIR ?= $(DIST_DIR)/packages
+PACKAGES_PACKAGES := ./internal/packages/... ./internal/host/packages/... ./internal/host/execrun/... ./internal/agent/adapters/... ./internal/agent/collector/... ./internal/agent/telemetry/... ./internal/agent/... ./cmd/fleetops-agent/...
+PACKAGES_SERVICE_PACKAGES := ./internal/controlplane/packages/... ./internal/controlplane/telemetry/... ./internal/persistence/sqlitestore/... ./internal/controlplane/tasks/...
+PACKAGES_SERVICE_RUN ?= TestGetPackageUpdates|TestCreateUpgradePlan|TestValidateEventReport|TestPackageProjection|TestPackageUpdateState|TestPackageMigration|TestPackageProjectionIsIdempotent|TestPackageProjectionRefuses
+
+.PHONY: packages-test
+packages-test: ## Run the package adapter, parser, collector, event and plan-builder tests
+	mkdir -p $(PACKAGES_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic 		-coverprofile=$(PACKAGES_DIR)/coverage.out 		$(PACKAGES_PACKAGES) 2>&1 | tee $(PACKAGES_DIR)/test.log
+
+.PHONY: packages-test-repeat
+packages-test-repeat: ## Re-run the parser, state and plan tests with the race detector
+	mkdir -p $(PACKAGES_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m 		-run 'TestDetectUpdates|TestParse|TestPackageCollector|TestPackageCollection|TestPackageInventory|TestPackageMetrics|TestPackageState|TestBuildUpgradePlan|TestBatchDigest|TestClassifyPackage' 		$(PACKAGES_PACKAGES) 2>&1 | tee $(PACKAGES_DIR)/repeat.log
+
+.PHONY: packages-service-test
+packages-service-test: ## Run the projection, event-validation and package-plan service tests
+	mkdir -p $(PACKAGES_DIR)
+	$(GO) test -race -count=1 -v -timeout 15m 		-run '$(PACKAGES_SERVICE_RUN)' 		$(PACKAGES_SERVICE_PACKAGES) 2>&1 | tee $(PACKAGES_DIR)/service.log
+
+.PHONY: packages-coverage
+packages-coverage: ## Report package-update coverage from the last run
+	@if [ -s $(PACKAGES_DIR)/coverage.out ]; then 		$(GO) tool cover -func=$(PACKAGES_DIR)/coverage.out | tail -n 1; 	else 		echo "no coverage profile; run make packages-test first"; exit 1; 	fi
+
+.PHONY: packages-verify
+packages-verify: packages-test packages-test-repeat packages-service-test packages-coverage ## Run the package-update gate
 
 ## --- Bounded logs (Issue #19) ---------------------------------------------
 #

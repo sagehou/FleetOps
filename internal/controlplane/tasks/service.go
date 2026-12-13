@@ -465,7 +465,7 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 			return app.IdempotentResult[domain.Task]{}, mapStoreError(keyErr)
 		}
 	}
-	if !actorHasScopesFor(actor, plan.Targets) {
+	if !s.actorHasScopesFor(ctx, actor, plan.Targets) {
 		return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a node outside the caller's resource scope")
 	}
@@ -1736,7 +1736,13 @@ func validationError(field, detail string) *app.AuthError {
 }
 
 // actorHasScopesFor reports whether every target of a plan is inside the caller's scope.
-func actorHasScopesFor(actor app.Actor, targets []domain.ResourceScope) bool {
+//
+// A `resource` target is resolved to its node before the scope check. Resource-scoped grants do
+// not widen to a node in this release (docs/RBAC.md records #40 as the owner of that mapping), so
+// an operator with only a resource grant can read the inventory row but cannot authorize an
+// operation through it. Resolving the node is still required: otherwise a plan could name any
+// resource id and inherit a node grant it never proved.
+func (s *Service) actorHasScopesFor(ctx context.Context, actor app.Actor, targets []domain.ResourceScope) bool {
 	if actor.HasInstanceScope() {
 		return true
 	}
@@ -1756,11 +1762,32 @@ func actorHasScopesFor(actor app.Actor, targets []domain.ResourceScope) bool {
 			if !grantCoversGroup(scope, target.ID) {
 				return false
 			}
+		case contract.ScopeTypeResource:
+			nodeID, groupID, ok := s.resourceNode(ctx, target.ID)
+			if !ok || !scope.AllowsNode(nodeID, groupID) {
+				return false
+			}
 		default:
 			return false
 		}
 	}
 	return true
+}
+
+// resourceNode resolves the node and group a current resource belongs to.
+func (s *Service) resourceNode(ctx context.Context, id domain.ResourceID) (domain.NodeID, *domain.NodeGroupID, bool) {
+	if strings.TrimSpace(id) == "" {
+		return "", nil, false
+	}
+	resource, err := s.store.Telemetry().GetResource(ctx, id)
+	if err != nil || resource.NodeID == nil || *resource.NodeID == "" {
+		return "", nil, false
+	}
+	node, err := s.store.Nodes().GetNode(ctx, *resource.NodeID)
+	if err != nil {
+		return "", nil, false
+	}
+	return node.ID, node.NodeGroupID, true
 }
 
 // systemActor is the attribution for a scheduler-driven transition.

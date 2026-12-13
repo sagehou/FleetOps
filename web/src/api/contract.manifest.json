@@ -221,6 +221,7 @@
         "policy.revision_changed",
         "config.drift_detected",
         "config.drift_cleared",
+        "package.updates_detected",
         "export.requested",
         "export.completed",
         "export.failed",

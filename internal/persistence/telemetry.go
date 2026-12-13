@@ -67,6 +67,12 @@ type TelemetryRepository interface {
 	// after confirming an instance-wide scope.
 	ListEvents(ctx context.Context, filter EventFilter, page Page) (EventPage, error)
 
+	// GetResource returns one current resource by ID.
+	//
+	// It resolves a resource target to its node for authorization and execution. It does not
+	// expose relationships or history; those remain #40/#41's graph queries.
+	GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error)
+
 	// ListResources returns one cursor page of current resources.
 	//
 	// This is a read-back port, not the Resource Graph. Issue #40 owns graph storage,

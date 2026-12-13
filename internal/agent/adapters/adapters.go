@@ -52,6 +52,21 @@ var (
 	// ErrDenied reports a request that the Agent refuses by policy before any host
 	// access happens, for example a path outside the registered allowlist.
 	ErrDenied = errors.New("request denied by agent policy")
+	// ErrPackageManagerLocked reports that another process holds the package manager's lock.
+	//
+	// A lock is transient and is reported as the `failed` availability state with the stable
+	// detail `package_manager_locked`. It is a separate sentinel so the collector can tell a
+	// retryable lock from a broken manager without reading command output.
+	ErrPackageManagerLocked = errors.New("package manager is locked by another process")
+	// ErrPackageMetadataUnavailable reports that the package manager has no usable local
+	// metadata cache. Detection must not refresh it, so this is a host condition to report.
+	ErrPackageMetadataUnavailable = errors.New("package manager metadata is unavailable")
+	// ErrPackageQueryTimeout reports that a fixed package-manager command exceeded the
+	// collector's timeout.
+	ErrPackageQueryTimeout = errors.New("package manager query timed out")
+	// ErrPackageOutputTooLarge reports that a package-manager command produced more output
+	// than the collector's bound.
+	ErrPackageOutputTooLarge = errors.New("package manager output exceeded its bound")
 )
 
 // Provenance records where a piece of collected data came from.
@@ -321,13 +336,88 @@ type Package struct {
 	Architecture string
 }
 
-// PackageManager observes installed packages.
+// PackageUpdate is one available package upgrade as observed.
+type PackageUpdate struct {
+	// Name is the package name.
+	Name string
+	// Architecture is the package architecture, or empty when unknown.
+	Architecture string
+	// CurrentVersion is the installed version.
+	CurrentVersion string
+	// CandidateVersion is the version the manager would install.
+	CandidateVersion string
+	// Repository is the source repository identifier, never a full URL.
+	Repository string
+	// Security reports that the update is classified as a security update.
+	Security bool
+	// SecuritySource records the evidence for Security: repository, advisory or none.
+	SecuritySource string
+	// Kind is the bounded risk-relevant package class.
+	Kind string
+}
+
+// PackageDistribution is the host distribution identity.
+type PackageDistribution struct {
+	// ID is the os-release ID, for example `ubuntu`.
+	ID string
+	// Version is the os-release VERSION_ID, or empty.
+	Version string
+	// Like is the os-release ID_LIKE list.
+	Like []string
+}
+
+// PackageDisk is the free-space evidence for the package manager's target filesystem.
+type PackageDisk struct {
+	// Known reports whether the values were observed.
+	Known bool
+	// Path is the inspected filesystem path.
+	Path string
+	// FreeBytes is the available capacity.
+	FreeBytes uint64
+	// TotalBytes is the total capacity.
+	TotalBytes uint64
+}
+
+// PackageSnapshot is one read-only package-update observation.
+//
+// The snapshot is returned even when a host condition prevents a complete answer: Manager,
+// Distribution and Supported describe what was detected, while the error tells the collector
+// which availability state to report. That split keeps "no supported manager" from being stored
+// as "no updates".
+type PackageSnapshot struct {
+	// Manager is `apt`, `dnf` or `unsupported`.
+	Manager string
+	// Distribution is the os-release identity.
+	Distribution PackageDistribution
+	// Supported reports whether the distribution is in the supported set.
+	Supported bool
+	// Updates are the available upgrades.
+	Updates []PackageUpdate
+	// RebootRequired reports the host's reboot-required signal.
+	RebootRequired bool
+	// RebootRequiredSource is the signal's evidence.
+	RebootRequiredSource string
+	// Disk is the free-space evidence.
+	Disk PackageDisk
+	// MetadataCacheOnly reports that detection never refreshed the metadata cache.
+	MetadataCacheOnly bool
+	// Truncated reports that the update list hit the configured bound.
+	Truncated bool
+}
+
+// PackageManager observes installed packages and available updates.
 //
 // Read-only by construction: there is no Install or Upgrade, because a package
 // change is an approved operation (#24/#26), not a collection step.
 type PackageManager interface {
 	// ListInstalled returns installed packages. It is bounded by limit.
 	ListInstalled(ctx context.Context, limit int) ([]Package, error)
+	// DetectUpdates reports the current package-update snapshot.
+	//
+	// A returned error is one of the package sentinels, so the collector can tell an absent
+	// manager, a restricted environment, a permission problem, a lock and a failed query apart.
+	// An empty snapshot with a nil error means the manager answered and no update is available.
+	DetectUpdates(ctx context.Context, limit int) (PackageSnapshot, error)
 }
 
 // FileKind classifies a file without reading its contents.

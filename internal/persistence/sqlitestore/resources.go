@@ -3,6 +3,7 @@ package sqlitestore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,30 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
+
+// GetResource returns one current resource by ID.
+//
+// The scanner validates the stored kind, visibility and provenance source exactly as the list
+// path does: a row written by a newer build or edited outside the application fails closed
+// instead of being coerced into a resource the caller might authorize against.
+func (t *telemetryRepo) GetResource(ctx context.Context, id domain.ResourceID) (domain.Resource, error) {
+	if strings.TrimSpace(string(id)) == "" {
+		return domain.Resource{}, fmt.Errorf("%w: a resource id is required", persistence.ErrInvalidRecord)
+	}
+	const query = `
+SELECT id, kind, node_id, display_name, visibility,
+       provenance_source, provenance_observed_at, provenance_confidence
+  FROM resources
+ WHERE id = ?`
+	resource, err := scanResource(t.r.read().QueryRowContext(ctx, query, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.Resource{}, persistence.ErrNotFound
+		}
+		return domain.Resource{}, err
+	}
+	return resource, nil
+}
 
 // ListResources returns one cursor page of current resources.
 //
@@ -142,7 +167,7 @@ SELECT id, kind, node_id, display_name, visibility,
 // An undeclared stored value is reported as corruption instead of being coerced: a resource kind
 // or visibility the build does not know about means the row was written by a newer build or
 // edited outside the application, and silently mapping it would hide both.
-func scanResource(rows *sql.Rows) (domain.Resource, error) {
+func scanResource(row interface{ Scan(dest ...any) error }) (domain.Resource, error) {
 	var (
 		resourceID  string
 		kind        string
@@ -153,7 +178,7 @@ func scanResource(rows *sql.Rows) (domain.Resource, error) {
 		observedAt  string
 		confidence  float64
 	)
-	if err := rows.Scan(&resourceID, &kind, &nodeID, &displayName, &visibility,
+	if err := row.Scan(&resourceID, &kind, &nodeID, &displayName, &visibility,
 		&source, &observedAt, &confidence); err != nil {
 		return domain.Resource{}, fmt.Errorf("scan resource: %w", err)
 	}

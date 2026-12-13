@@ -18,6 +18,8 @@ Delivered:
 - `internal/controlplane/telemetry` — application-service ingestion for heartbeats, metric
   batches, events and inventory, plus the missing-heartbeat sweep and the `Sweeper` that runs
   it on a fixed cadence.
+- `internal/agent/telemetry/packages.go` — Issue #24's read-only package-update event, inventory
+  resources and aggregate metrics (see [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md)).
 - `internal/persistence/sqlitestore/telemetry.go` and migration `0003` — the Control Plane
   repository and its liveness tables.
 - `HeartbeatService` in `internal/app` — the application surface adapters call.
@@ -44,6 +46,7 @@ Deliberately **not** delivered:
 | Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
 | systemd Service and Timer inventory | Delivered by #18; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
+| Package update detection and upgrade planning | Delivered by #24; see [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md) |
 
 ## Defaults
 
@@ -58,6 +61,7 @@ project baseline and the contract.
 | Normal batch upload | 15 minutes | `config.DefaultUploadInterval` |
 | Full inventory | 24 hours | `config.DefaultInventoryInterval` |
 | systemd inventory | 15 minutes | `config.DefaultSystemdInterval` (see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md)) |
+| Package update detection | 6 hours | `config.DefaultPackagesInterval` (see [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md)) |
 | Event flush | 30 seconds | `config.DefaultEventInterval` |
 | Jitter | ±10% | `config.DefaultJitter` |
 | Offline buffer retention | 7 days | `config.DefaultOfflineBufferRetention` |

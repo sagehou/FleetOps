@@ -64,6 +64,13 @@ const (
 	// unchanged host produces almost no new evidence. The policy control for this collector
 	// is the `systemd` category gate, not this constant.
 	DefaultSystemdInterval = 15 * time.Minute
+	// DefaultPackagesInterval is the fallback package-update detection cadence.
+	//
+	// Distribution metadata usually changes a few times a day, and detection is a read-only
+	// simulation against the local cache. Six hours keeps a security update visible within a
+	// working day without running the package manager every minute; the contract has no
+	// per-collector cadence field, so this is a documented local default.
+	DefaultPackagesInterval = 6 * time.Hour
 	// DefaultConfigSyncInterval is the fallback cadence of the configuration sync loop.
 	// A heartbeat acknowledgement that reports config_changed triggers an immediate sync;
 	// this timer is the safety net for a missed hint or a long reconnect.
@@ -393,6 +400,8 @@ func (r Revision) Interval(loop string) time.Duration {
 		return r.InventoryInterval
 	case LoopSystemd:
 		return r.SystemdInterval
+	case LoopPackages:
+		return DefaultPackagesInterval
 	case LoopEvent:
 		return r.EventInterval
 	case LoopTaskPoll:
@@ -513,6 +522,9 @@ const LoopInventory = "inventory"
 // LoopSystemd is the independent systemd inventory loop.
 const LoopSystemd = "systemd"
 
+// LoopPackages is the independent package-update detection loop.
+const LoopPackages = "packages"
+
 // LoopEvent is the independent event delivery loop.
 const LoopEvent = "event"
 
@@ -536,6 +548,7 @@ func AllLoops() []string {
 		LoopUpload,
 		LoopInventory,
 		LoopSystemd,
+		LoopPackages,
 		LoopEvent,
 		LoopTaskPoll,
 		LoopHealth,

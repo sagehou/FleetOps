@@ -104,8 +104,14 @@ func (f *FakeSystemd) ListUnits(_ context.Context, scope UnitScope) ([]UnitState
 type FakePackages struct {
 	Installed []Package
 	Err       error
+	// SnapshotValue is returned by DetectUpdates when DetectErr is nil.
+	SnapshotValue PackageSnapshot
+	// DetectErr is returned by DetectUpdates.
+	DetectErr error
 	mu        sync.Mutex
 	Lists     int
+	Detects   int
+	Limits    []int
 }
 
 // ListInstalled implements PackageManager.
@@ -121,6 +127,24 @@ func (f *FakePackages) ListInstalled(_ context.Context, limit int) ([]Package, e
 		packages = packages[:limit]
 	}
 	return packages, nil
+}
+
+// DetectUpdates implements PackageManager.
+func (f *FakePackages) DetectUpdates(_ context.Context, limit int) (PackageSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Detects++
+	f.Limits = append(f.Limits, limit)
+	if f.DetectErr != nil {
+		return f.SnapshotValue, f.DetectErr
+	}
+	snapshot := f.SnapshotValue
+	snapshot.Updates = append([]PackageUpdate(nil), snapshot.Updates...)
+	if limit > 0 && len(snapshot.Updates) > limit {
+		snapshot.Updates = snapshot.Updates[:limit]
+		snapshot.Truncated = true
+	}
+	return snapshot, nil
 }
 
 // FakeFilesystem is a settable Filesystem with an explicit root allowlist.

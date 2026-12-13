@@ -49,6 +49,22 @@ Documented escalations raise the highest class by one level, capped at critical:
 low 24h, medium 2h, high 30m, critical 15m. A low-risk plan is approved by policy
 (`approval_not_required`); it still expires with its window.
 
+### Package upgrade plans (Issue #24)
+
+A package upgrade plan uses the existing rules rather than a parallel risk scale:
+
+- the task type and step operation are `package.upgrade`, a `deploy` operation, so the floor is
+  `high`;
+- the node plus one stable package `resource` target per update form the target set. A batch
+  larger than five targets reaches the documented `many_targets` escalation, and a large
+  direct-impact snapshot reaches `large_direct_impact`;
+- a kernel, driver or firmware update, or a host reboot-required signal, records the node in the
+  frozen impact snapshot and in the step parameters. Those facts do not choose a level; #25 does.
+
+The package service creates the plan and never approves, submits or executes it. The step binds a
+canonical batch digest of the exact package set; a changed candidate version makes the approved
+parameter hash no longer match.
+
 The assessment returns stable reason codes (`base_operation_class`, `broad_target_scope`,
 `many_targets`, `irreversible_operation`, `impact_depth_limit_reached`, `large_direct_impact`) so a
 screen and the audit chain can explain the level rather than showing an unexplained label.

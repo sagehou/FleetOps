@@ -66,7 +66,7 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 	if err != nil {
 		return app.IdempotentResult[domain.Plan]{}, err
 	}
-	if !actorHasScopesFor(actor, targets) {
+	if !s.actorHasScopesFor(ctx, actor, targets) {
 		return app.IdempotentResult[domain.Plan]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -77,12 +77,19 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 
 	now := s.Now()
 	// The impact snapshot is frozen at Dry Run time. Resource Graph traversal (#40/#41) fills the
-	// arrays; until then the empty snapshot is explicit rather than a guessed impact.
+	// arrays; a caller that already has a real snapshot (the package planner in #24) supplies it.
+	// A nil input keeps the explicit empty snapshot rather than a guessed impact.
 	impact := domain.ImpactSnapshot{
 		CapturedAt:           now,
 		DirectlyChanged:      []domain.ImpactedResource{},
 		IndirectlyAffected:   []domain.ImpactedResource{},
 		BlockedRelationships: []domain.ResourceRelationship{},
+	}
+	if input.Impact != nil {
+		impact, err = validatePlanImpact(*input.Impact, now)
+		if err != nil {
+			return app.IdempotentResult[domain.Plan]{}, err
+		}
 	}
 	assessment, err := domain.AssessRisk(operations, targets, impact)
 	if err != nil {
@@ -229,7 +236,7 @@ func (s *Service) GetPlan(ctx context.Context, actor app.Actor, id domain.PlanID
 	if err != nil {
 		return domain.Plan{}, mapPlanStoreError(err)
 	}
-	if !actorHasScopesFor(actor, plan.Targets) {
+	if !s.actorHasScopesFor(ctx, actor, plan.Targets) {
 		return domain.Plan{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -268,7 +275,7 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 	if err != nil {
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
-	if !actorHasScopesFor(actor, storedPlan.Targets) {
+	if !s.actorHasScopesFor(ctx, actor, storedPlan.Targets) {
 		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -431,7 +438,7 @@ func (s *Service) RevokeApproval(ctx context.Context, actor app.Actor, planID do
 	if err != nil {
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
-	if !actorHasScopesFor(actor, storedPlan.Targets) {
+	if !s.actorHasScopesFor(ctx, actor, storedPlan.Targets) {
 		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -780,6 +787,69 @@ func approvalFromStorage(stored persistence.StoredApproval) (domain.Approval, er
 		approval.StepUp = &stepUp
 	}
 	return *approval, nil
+}
+
+// validatePlanImpact validates a caller-supplied frozen impact snapshot.
+//
+// The contract bounds are enforced here because the snapshot is part of the approval binding:
+// an oversized or malformed snapshot would either be rejected by the storage layer after a plan
+// id was allocated, or worse, be fingerprinted as content no contract could represent.
+func validatePlanImpact(input domain.ImpactSnapshot, now domain.Timestamp) (domain.ImpactSnapshot, error) {
+	if len(input.DirectlyChanged) > 2000 {
+		return domain.ImpactSnapshot{}, validationError("impact.directly_changed",
+			"the directly changed list exceeds the contract limit of 2000")
+	}
+	if len(input.IndirectlyAffected) > 5000 {
+		return domain.ImpactSnapshot{}, validationError("impact.indirectly_affected",
+			"the indirectly affected list exceeds the contract limit of 5000")
+	}
+	if len(input.BlockedRelationships) > 500 {
+		return domain.ImpactSnapshot{}, validationError("impact.blocked_relationships",
+			"the blocked relationship list exceeds the contract limit of 500")
+	}
+	impact := domain.ImpactSnapshot{
+		CapturedAt:           input.CapturedAt,
+		DirectlyChanged:      append([]domain.ImpactedResource{}, input.DirectlyChanged...),
+		IndirectlyAffected:   append([]domain.ImpactedResource{}, input.IndirectlyAffected...),
+		DepthLimitReached:    input.DepthLimitReached,
+		BlockedRelationships: append([]domain.ResourceRelationship{}, input.BlockedRelationships...),
+	}
+	if impact.CapturedAt.IsZero() {
+		impact.CapturedAt = now
+	}
+	for index, resource := range impact.DirectlyChanged {
+		if err := validateImpactedResource(resource); err != nil {
+			return domain.ImpactSnapshot{}, validationError(fmt.Sprintf("impact.directly_changed[%d]", index), err.Error())
+		}
+	}
+	for index, resource := range impact.IndirectlyAffected {
+		if err := validateImpactedResource(resource); err != nil {
+			return domain.ImpactSnapshot{}, validationError(fmt.Sprintf("impact.indirectly_affected[%d]", index), err.Error())
+		}
+	}
+	return impact, nil
+}
+
+// validateImpactedResource checks one snapshot entry.
+func validateImpactedResource(resource domain.ImpactedResource) error {
+	if strings.TrimSpace(resource.ResourceID) == "" {
+		return fmt.Errorf("a resource id is required")
+	}
+	if _, err := contract.ParseResourceKind(string(resource.Kind)); err != nil {
+		return err
+	}
+	if _, err := contract.ParseImpactConfidence(string(resource.Confidence)); err != nil {
+		return err
+	}
+	if len(resource.Path) > 10 {
+		return fmt.Errorf("the impact path exceeds the contract limit of 10")
+	}
+	for _, step := range resource.Path {
+		if strings.TrimSpace(step) == "" {
+			return fmt.Errorf("an impact path entry is empty")
+		}
+	}
+	return nil
 }
 
 // validatePlanTaskType applies the contract bound and rejects an empty type.
