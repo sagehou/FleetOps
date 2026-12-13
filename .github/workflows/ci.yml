@@ -407,6 +407,71 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Audit integrity (Issue #33): canonical hash chain, signed checkpoints,
+  # external-anchor failure isolation, explainable retention and redaction.
+  #
+  # Every case is runtime behaviour: the verifier recomputes hashes from stored
+  # bytes, a tampered/deleted/reordered row is simulated in a temporary database,
+  # and checkpoint signatures are checked with both the correct and an explicitly
+  # wrong ML-DSA-65 key. No external timestamp service, credential or VPS is used.
+  # ---------------------------------------------------------------------------
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Audit chain, checkpoint, anchor and retention tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make audit-verify
+
+      - name: Audit coverage summary
+        if: always()
+        run: |
+          if [ -s dist/audit/coverage.out ]; then
+            {
+              echo '### Audit integrity coverage'
+              echo '```text'
+              go tool cover -func=dist/audit/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue lists insertion/deletion/reorder/tamper detection, offline
+        # signature failure, retained-chain verification after cleanup, anchor
+        # failure isolation and category retention. The target already asserts
+        # the names; this step records the count in the run log for review.
+        run: |
+          set -euo pipefail
+          count=$(grep -c -- '--- PASS: Test' dist/audit/test.log)
+          echo "audit: ${count} named tests passed"
+          test "$count" -ge 15
+
+      - name: Upload audit reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-reports
+          path: dist/audit/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Persistence (Issue #4): migrations, concurrency, restart, WAL lifecycle and
   # backup/restore verification.
   #
@@ -734,6 +799,7 @@ jobs:
             TestCollectionPolicyRejectsInvalidAndDuplicateContent
             TestCollectionPolicyCreateIsIdempotent
             TestCollectionPolicyAuditRecordsEveryAcceptedChange
+            TestCollectionPolicyAuditIsTransactional
             TestEffectivePolicyForNodeAuthorization
             TestEffectivePolicyForNodeWithoutPolicy
             TestAgentConfigSnapshotAndConditionalETag
@@ -1533,6 +1599,7 @@ jobs:
       - go
       - mcp
       - auth
+      - audit
       - persistence
       - telemetry
       - policy
@@ -1554,6 +1621,7 @@ jobs:
         go=${{ needs.go.result }}
         mcp=${{ needs.mcp.result }}
         auth=${{ needs.auth.result }}
+        audit=${{ needs.audit.result }}
         persistence=${{ needs.persistence.result }}
         telemetry=${{ needs.telemetry.result }}
         policy=${{ needs.policy.result }}

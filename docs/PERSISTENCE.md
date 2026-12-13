@@ -102,6 +102,7 @@ internal/persistence/sqlitestore/migrations/
   auth/          0007_auth.sql
   bootstrap/     0008_bootstrap_enrollment.sql
   identity/      0009_identity_key_lifecycle.sql
+  audit/         0010_audit_integrity.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -124,7 +125,8 @@ internal/persistence/sqlitestore/migrations/
 | 0007 | #8 credentials, MFA, sessions, setup state and OIDC bindings | shipped |
 | 0008 | #9 bootstrap enrollment, public key metadata, key history and node-create idempotency | shipped |
 | 0009 | #30 key rotation overlap deadline, idempotency records and durable signed-authorization nonces | shipped |
-| 0010+ | next feature Issue | append in a new directory |
+| 0010 | #33 audit chain state, signed checkpoints, anchor receipts and retention segments | shipped |
+| 0011+ | next feature Issue | append in a new directory |
 
 ### Runner behaviour
 
@@ -172,8 +174,10 @@ the sort would return the first page forever.
 
 | Invariant | Mechanism |
 |---|---|
-| Audit is append-only | `BEFORE UPDATE`/`BEFORE DELETE` triggers on `audit_events` raise `ABORT` |
-| Audit events carry chain linkage | `hash` and `prev_hash` are `NOT NULL` with a 64-hex `CHECK` |
+| Audit is append-only | `BEFORE UPDATE` is refused; `BEFORE DELETE` is refused unless a matching `audit_retention_segments` row covers the sequence. The trigger itself checks only that sequence range. |
+| Audit events carry chain linkage | `hash` and `prev_hash` are `NOT NULL` with a 64-hex `CHECK`; `audit_chain_state` serializes the next sequence and head |
+| Signed audit checkpoints are immutable | `BEFORE UPDATE`/`BEFORE DELETE` triggers on `audit_checkpoints` raise `ABORT` |
+| Retention cannot leave an unexplained gap | the trigger guards the sequence range; the audit verifier additionally requires the segment to match its signed checkpoint id/hash and rejects overlap with retained rows |
 | Agent audit records its owning user | `CHECK (actor_kind <> 'agent' OR owning_user_id <> '')` |
 | A granted capability keeps its scope and constraints | `agent_capabilities.scopes` / `.constraints` are JSON columns written and read back unchanged; scope types are CHECKed against the contract |
 | Plan content is immutable | trigger rejects any change to fingerprint, type, risk, targets, steps, impact or author |
@@ -200,7 +204,7 @@ Issue adds only its repository:
 | `collection_policies`, `collection_policy_revisions` (repository in `0006`) | #11 |
 | `tasks`, `task_steps` | #20 |
 | `plans`, `approvals` | #25/#42/#43 |
-| `audit_events` (append-only triggers live in 0001) | #33 |
+| `audit_events` (append-only triggers live in 0001), `audit_chain_state`, `audit_checkpoints`, `audit_checkpoint_anchors`, `audit_retention_segments` (migration 0010) | #33 |
 | `exports`, `export_manifests` | #44–#49 |
 | `users` credentials, MFA, sessions, OIDC bindings | #8 |
 

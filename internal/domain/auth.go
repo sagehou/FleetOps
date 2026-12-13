@@ -181,6 +181,7 @@ const (
 	PermissionFleetOperate     Permission = "fleet.operate"
 	PermissionFleetMetricsRead Permission = "fleet.metrics.read"
 	PermissionEvidenceRead     Permission = "evidence.read"
+	PermissionAuditRead        Permission = "audit.read"
 )
 
 // permissionsByRole is the baseline role matrix.
@@ -190,11 +191,13 @@ const (
 var permissionsByRole = map[Role][]Permission{
 	RoleOwner: {
 		PermissionUsersManage, PermissionOIDCManage, PermissionSessionsAdmin,
-		PermissionFleetRead, PermissionFleetOperate, PermissionFleetMetricsRead, PermissionEvidenceRead,
+		PermissionFleetRead, PermissionFleetOperate, PermissionFleetMetricsRead,
+		PermissionEvidenceRead, PermissionAuditRead,
 	},
 	RoleAdmin: {
 		PermissionUsersManage, PermissionOIDCManage, PermissionSessionsAdmin,
-		PermissionFleetRead, PermissionFleetOperate, PermissionFleetMetricsRead, PermissionEvidenceRead,
+		PermissionFleetRead, PermissionFleetOperate, PermissionFleetMetricsRead,
+		PermissionEvidenceRead, PermissionAuditRead,
 	},
 	RoleOperator: {
 		PermissionFleetRead, PermissionFleetOperate, PermissionFleetMetricsRead, PermissionEvidenceRead,
