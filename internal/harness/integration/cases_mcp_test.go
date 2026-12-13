@@ -103,7 +103,9 @@ func TestMCPProductTransport(t *testing.T) {
 	if err != nil {
 		c.Fail("the signed Agent tools/list through the shared client: %v", err)
 	}
-	c.Require(len(agentTools) == 3, "the shared Agent client saw %d tools, want 3", len(agentTools))
+	// The Agent has no metrics permission in the baseline role matrix, so its catalogue
+	// contains the list and node-status tools only.
+	c.Require(len(agentTools) == 2, "the shared Agent client saw %d tools, want 2", len(agentTools))
 	c.Step("the shared harness client completed discovery, tool and resource reads")
 
 	// --- 2026-07-28: stateless discovery and routing metadata ----------------
@@ -355,7 +357,7 @@ func TestMCPProductTransport(t *testing.T) {
 	if err != nil {
 		c.Fail("open the owner listen stream: %v", err)
 	}
-	ownerAck, isKeepAlive, err := ownerStream.nextMessage(ctx, 2*time.Second)
+	ownerAck, isKeepAlive, err := ownerStream.nextMessage(ctx)
 	if err != nil {
 		c.Fail("read the owner listen acknowledgement: %v", err)
 	}
@@ -373,7 +375,7 @@ func TestMCPProductTransport(t *testing.T) {
 	if err != nil {
 		c.Fail("reconnect the owner listen stream: %v", err)
 	}
-	reconnectedAck, isKeepAlive, err := reconnected.nextMessage(ctx, 2*time.Second)
+	reconnectedAck, isKeepAlive, err := reconnected.nextMessage(ctx)
 	if err != nil {
 		c.Fail("read the reconnected acknowledgement: %v", err)
 	}
@@ -392,7 +394,7 @@ func TestMCPProductTransport(t *testing.T) {
 	if err != nil {
 		c.Fail("open the Agent listen stream: %v", err)
 	}
-	agentAck, isKeepAlive, err := agentStream.nextMessage(ctx, 2*time.Second)
+	agentAck, isKeepAlive, err := agentStream.nextMessage(ctx)
 	if err != nil {
 		c.Fail("read the Agent listen acknowledgement: %v", err)
 	}
@@ -403,7 +405,7 @@ func TestMCPProductTransport(t *testing.T) {
 		"the Agent listen first notification = %q", agentAck.Method)
 	seenKeepAlive := false
 	for !seenKeepAlive {
-		_, isKeepAlive, err = agentStream.nextMessage(ctx, 2*time.Second)
+		_, isKeepAlive, err = agentStream.nextMessage(ctx)
 		if err != nil {
 			c.Fail("read an Agent listen keep-alive: %v", err)
 		}
@@ -428,7 +430,7 @@ func TestMCPProductTransport(t *testing.T) {
 	}
 	closed := false
 	for !closed {
-		message, isKeepAlive, readErr := agentStream.nextMessage(ctx, 2*time.Second)
+		message, isKeepAlive, readErr := agentStream.nextMessage(ctx)
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				c.Fail("the Agent listen stream closed abruptly instead of sending the graceful result")

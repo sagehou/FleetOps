@@ -400,8 +400,8 @@ func (s *productListenStream) nextFrame(ctx context.Context, timeout time.Durati
 }
 
 // nextMessage reads the next JSON-RPC message, reporting keep-alive comments separately.
-func (s *productListenStream) nextMessage(ctx context.Context, timeout time.Duration) (listenMessage, bool, error) {
-	frame, err := s.nextFrame(ctx, timeout)
+func (s *productListenStream) nextMessage(ctx context.Context) (listenMessage, bool, error) {
+	frame, err := s.nextFrame(ctx, 2*time.Second)
 	if err != nil {
 		return listenMessage{}, false, err
 	}
