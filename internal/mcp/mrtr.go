@@ -78,10 +78,9 @@ type mrtrState struct {
 // The returned arguments are the ones the tool executes with. A non-nil result is returned to
 // the client as-is (input_required, or a decline/cancel tool result). A nil result and
 // arguments means "execute normally".
-func (s *Server) resolveToolInput(_ context.Context, actor app.Actor, descriptor toolDescriptor, call toolCallParams) (map[string]any, *toolResult, *protocolFailure) {
+func (s *Server) resolveToolInput(_ context.Context, actor app.Actor, descriptor toolDescriptor, call toolCallParams) (map[string]any, any, *protocolFailure) {
 	if descriptor.RequiresApproval {
-		result := approvalRequiredResult()
-		return nil, &result, nil
+		return nil, approvalRequiredResult(), nil
 	}
 	arguments := call.Arguments
 	if arguments == nil {

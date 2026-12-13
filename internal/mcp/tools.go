@@ -368,7 +368,7 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 		return nil, failure
 	}
 	if mrtrResult != nil {
-		return *mrtrResult, nil
+		return mrtrResult, nil
 	}
 	if err := rejectUnknownArguments(descriptor.Name, arguments); err != nil {
 		failure := invalidParams(err.Error())
