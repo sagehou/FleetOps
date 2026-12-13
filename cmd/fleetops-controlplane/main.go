@@ -38,6 +38,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/controlplane/ratelimit"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
@@ -124,6 +125,9 @@ func run(args []string, stdout io.Writer) error {
 	auditRetentionAgent := fs.Duration("audit-retention-agent", 0, "retention for agent.* audit events (0 keeps indefinitely)")
 	auditRetentionSecurity := fs.Duration("audit-retention-security", 0, "retention for security.* audit events (0 keeps indefinitely)")
 	auditRetentionInterval := fs.Duration("audit-retention-sweep-interval", time.Hour, "retention sweep cadence (0 disables background sweeps)")
+	taskLease := fs.Duration("task-lease", tasks.DefaultLease, "task claim lease duration (15s-10m)")
+	taskSweep := fs.Duration("task-sweep-interval", 15*time.Second, "cadence of the expired-lease and expired-TTL sweep (0 disables it)")
+	taskTTL := fs.Duration("task-ttl", tasks.DefaultTaskTTL, "maximum lifetime of a submitted task (1m-24h, clamped to the plan approval window)")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -441,7 +445,35 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build node service: %w", err)
 	}
-	agentService, err := agents.New(agents.Config{Store: store, Logger: logger})
+
+	// The Task Engine is constructed after the audit service: every state change it accepts is
+	// chained in the same transaction, so a task change that cannot be audited does not commit.
+	taskService, err := tasks.New(tasks.Config{
+		Store:         store,
+		AuditTx:       auditService,
+		Tx:            store,
+		ReadTx:        store,
+		LeaseDuration: *taskLease,
+		TaskTTL:       *taskTTL,
+		Logger:        logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build task engine: %w", err)
+	}
+	taskSweeper, err := tasks.NewSweeper(tasks.SweeperConfig{
+		Engine:   taskService,
+		Interval: *taskSweep,
+		Logger:   logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build task sweep: %w", err)
+	}
+	if err := taskSweeper.Start(ctx); err != nil {
+		return fmt.Errorf("start task sweep: %w", err)
+	}
+	defer taskSweeper.Stop()
+
+	agentService, err := agents.New(agents.Config{Store: store, Logger: logger, TaskRevoker: taskService})
 	if err != nil {
 		return fmt.Errorf("build agent enrollment service: %w", err)
 	}
@@ -570,6 +602,9 @@ func run(args []string, stdout io.Writer) error {
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,
+		Tasks:        taskService,
+		Plans:        taskService,
+		TaskEngine:   taskService,
 		MCP:          mcpHandler,
 		Credentials:  credentialService,
 		Denials:      service,

@@ -35,7 +35,7 @@ another.
 
 ## Storage
 
-Migration `0014_mcp_credentials.sql` adds two STRICT tables:
+Migration `0015_mcp_credentials.sql` adds two STRICT tables:
 
 - `mcp_credentials` — kind, operator label, status, client id, issuer, expiry, revocation and
   reminder state.
@@ -188,7 +188,9 @@ revocation and listen-stream limits.
 - Timed server rotation needs a delivery sink; enabling it with no client that reads that sink
   would leave the old secret usable only until the overlap ends. The client-authenticated path is
   the default for automation.
-- **Task continuation after token expiry depends on #20.** The credential layer only refuses new
-  authentication; it never cancels an accepted Task. The bounded test in
-  `TestAcceptedTaskSurvivesTokenExpiryButNewRequestsFail` holds an accepted actor while the token
-  expires, and the full end-to-end guarantee becomes claimable only when the #20 Task Engine lands.
+- **Task continuation after token expiry depends on #20, now merged into main.** The credential
+  layer only refuses new authentication; it never cancels an accepted Task. The bounded credential
+  test `TestAcceptedTaskSurvivesTokenExpiryButNewRequestsFail` holds an accepted actor while the
+  token expires and proves new authentication fails while the held work remains usable. The full
+  end-to-end guarantee is exercised by the Task Engine's own `tasks` job; this PR does not
+  duplicate that state machine.

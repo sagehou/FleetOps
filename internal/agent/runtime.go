@@ -78,6 +78,16 @@ type Options struct {
 	// Rotation enables automatic Agent key rotation when its Client is set. The runtime fills
 	// the identity identifiers from durable state when it builds the signed transport.
 	Rotation *RotationOptions
+	// TaskClient is the signed Agent transport the task polling loop claims through. It is
+	// optional for the same reason as Uploader: an Agent with no signed transport cannot claim
+	// work, and must not pretend it is idle on purpose.
+	TaskClient telemetry.TaskClient
+	// TaskExecutor runs claimed work. Without an executor the loop claims nothing, because an
+	// Agent that takes a lease on work it cannot perform strands it until the lease expires.
+	TaskExecutor TaskExecutor
+	// TaskPollWaitSeconds is the long-poll hint sent with each claim (0..60). Zero uses 25, the
+	// contract default.
+	TaskPollWaitSeconds int64
 	// Now is the clock. A nil function uses the system clock.
 	Now func() time.Time
 	// ShutdownTimeout bounds the ordered shutdown. Zero uses DefaultShutdownTimeout.
@@ -99,6 +109,7 @@ type Runtime struct {
 	rotation         *RotationOptions
 	timeout          time.Duration
 	now              func() time.Time
+	taskLoop         *TaskLoop
 
 	shutdownOnce sync.Once
 	shutdownErr  error
@@ -207,6 +218,12 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		options.Logger.Debug("configuration sync disabled: no control-plane transport configured")
 	}
 
+	taskLoop, err := buildTaskLoop(ctx, options, db, active)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	runtime := &Runtime{
 		logger:           options.Logger,
 		dataDir:          options.DataDir,
@@ -220,6 +237,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		rotation:         options.Rotation,
 		timeout:          options.ShutdownTimeout,
 		now:              options.Now,
+		taskLoop:         taskLoop,
 	}
 
 	runner, err := scheduler.NewRunner(scheduler.Options{

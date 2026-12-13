@@ -1743,6 +1743,12 @@
         },
         {
           "from": "awaiting_approval",
+          "to": "cancelled",
+          "trigger": "cancelled_before_start",
+          "description": "The requester or an operator withdraws the task before any approval decision. An\napproval decision itself is recorded through `approval_rejected` (#43).\n"
+        },
+        {
+          "from": "awaiting_approval",
           "to": "expired",
           "trigger": "approval_expired",
           "description": ""
@@ -1758,6 +1764,12 @@
           "to": "claimed",
           "trigger": "agent_claimed",
           "description": ""
+        },
+        {
+          "from": "approved",
+          "to": "cancelled",
+          "trigger": "cancelled_before_start",
+          "description": "Accepted work that no Agent has leased cancels immediately. Nothing has been\ndelivered, so there is no execution to stop and no checkpoint to wait for.\n"
         },
         {
           "from": "approved",
@@ -1782,6 +1794,12 @@
           "to": "approved",
           "trigger": "lease_expired",
           "description": "An expired lease makes the task claimable again; it is not a failure."
+        },
+        {
+          "from": "claimed",
+          "to": "cancelling",
+          "trigger": "cancel_requested",
+          "description": "A leased task is stopped cooperatively: the Control Plane no longer authorizes it to\nrun, and the Agent confirms at a safe checkpoint. It becomes `cancelled` only on\n`stopped_at_checkpoint`, or on `lease_expired` when the Agent never confirms.\n"
         },
         {
           "from": "claimed",
@@ -1842,6 +1860,18 @@
           "to": "partially_succeeded",
           "trigger": "stopped_at_checkpoint_with_partial_application",
           "description": ""
+        },
+        {
+          "from": "cancelling",
+          "to": "cancelled",
+          "trigger": "lease_expired",
+          "description": "The Agent holding the lease never confirmed the stop and its lease lapsed. The\nControl Plane stops authorizing the attempt, so a late result is refused as a stale\nattempt instead of being applied.\n"
+        },
+        {
+          "from": "cancelling",
+          "to": "failed",
+          "trigger": "failed",
+          "description": "A step failed before the safe checkpoint was reached."
         },
         {
           "from": "cancelling",
