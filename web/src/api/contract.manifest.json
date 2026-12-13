@@ -279,6 +279,29 @@
       "extensible": false
     },
     {
+      "schema": "LogSourceKind",
+      "go_type": "LogSourceKind",
+      "ts_type": "LogSourceKind",
+      "values": [
+        "docker",
+        "journal",
+        "file"
+      ],
+      "extensible": true
+    },
+    {
+      "schema": "LogStreamName",
+      "go_type": "LogStreamName",
+      "ts_type": "LogStreamName",
+      "values": [
+        "stdout",
+        "stderr",
+        "journal",
+        "file"
+      ],
+      "extensible": true
+    },
+    {
       "schema": "ManifestEntryStatus",
       "go_type": "ManifestEntryStatus",
       "ts_type": "ManifestEntryStatus",
@@ -2037,6 +2060,21 @@
       ]
     },
     {
+      "operation_id": "claimAgentLogRequest",
+      "method": "POST",
+      "path": "/api/v1/agent/log-requests/claim",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "422",
+        "429",
+        "503"
+      ]
+    },
+    {
       "operation_id": "claimAgentTask",
       "method": "POST",
       "path": "/api/v1/agent/tasks/claim",
@@ -2199,6 +2237,22 @@
       ]
     },
     {
+      "operation_id": "createNodeLogSource",
+      "method": "POST",
+      "path": "/api/v1/nodes/{nodeId}/log-sources",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "createOidcProvider",
       "method": "POST",
       "path": "/api/v1/oidc-providers",
@@ -2251,6 +2305,21 @@
       "deprecated": false,
       "problem_statuses": [
         "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "deleteNodeLogSource",
+      "method": "DELETE",
+      "path": "/api/v1/nodes/{nodeId}/log-sources/{sourceId}",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
         "401",
         "403",
         "404",
@@ -2673,6 +2742,19 @@
       ]
     },
     {
+      "operation_id": "listNodeLogSources",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/log-sources",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "500"
+      ]
+    },
+    {
       "operation_id": "listNodes",
       "method": "GET",
       "path": "/api/v1/nodes",
@@ -2747,6 +2829,23 @@
         "403",
         "422",
         "500"
+      ]
+    },
+    {
+      "operation_id": "queryNodeLogs",
+      "method": "POST",
+      "path": "/api/v1/nodes/{nodeId}/logs/query",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "429",
+        "503"
       ]
     },
     {
@@ -2942,6 +3041,39 @@
         "422",
         "429",
         "500"
+      ]
+    },
+    {
+      "operation_id": "streamNodeLogs",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/logs/stream",
+      "tag": "logs",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "429"
+      ]
+    },
+    {
+      "operation_id": "submitAgentLogChunk",
+      "method": "POST",
+      "path": "/api/v1/agent/log-requests/{requestId}/chunks",
+      "tag": "agents",
+      "deprecated": false,
+      "problem_statuses": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "422",
+        "429"
       ]
     },
     {

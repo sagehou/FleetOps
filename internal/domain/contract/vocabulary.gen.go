@@ -521,6 +521,52 @@ var ImpactConfidenceValues = []ImpactConfidence{
 	"stale",
 }
 
+// LogSourceKind is the generated form of the LogSourceKind schema.
+type LogSourceKind string
+
+// LogSourceKind values generated from the LogSourceKind schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	LogSourceKindDocker  LogSourceKind = "docker"
+	LogSourceKindJournal LogSourceKind = "journal"
+	LogSourceKindFile    LogSourceKind = "file"
+)
+
+// LogSourceKindValues lists every legal LogSourceKind value once.
+var LogSourceKindValues = []LogSourceKind{
+	"docker",
+	"journal",
+	"file",
+}
+
+// LogSourceKindExtensible reports whether unknown values must be tolerated by clients.
+const LogSourceKindExtensible = true
+
+// LogStreamName is the generated form of the LogStreamName schema.
+type LogStreamName string
+
+// LogStreamName values generated from the LogStreamName schema.
+//
+// These constants are wire and persisted values: never rename or translate them.
+const (
+	LogStreamNameStdout  LogStreamName = "stdout"
+	LogStreamNameStderr  LogStreamName = "stderr"
+	LogStreamNameJournal LogStreamName = "journal"
+	LogStreamNameFile    LogStreamName = "file"
+)
+
+// LogStreamNameValues lists every legal LogStreamName value once.
+var LogStreamNameValues = []LogStreamName{
+	"stdout",
+	"stderr",
+	"journal",
+	"file",
+}
+
+// LogStreamNameExtensible reports whether unknown values must be tolerated by clients.
+const LogStreamNameExtensible = true
+
 // ManifestEntryStatus is the generated form of the ManifestEntryStatus schema.
 type ManifestEntryStatus string
 
@@ -2803,6 +2849,28 @@ func ParseImpactConfidence(raw string) (ImpactConfidence, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown ImpactConfidence value %q", raw)
+}
+
+// ParseLogSourceKind validates untrusted input against the declared LogSourceKind values.
+func ParseLogSourceKind(raw string) (LogSourceKind, error) {
+	value := LogSourceKind(strings.TrimSpace(raw))
+	for _, candidate := range LogSourceKindValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown LogSourceKind value %q", raw)
+}
+
+// ParseLogStreamName validates untrusted input against the declared LogStreamName values.
+func ParseLogStreamName(raw string) (LogStreamName, error) {
+	value := LogStreamName(strings.TrimSpace(raw))
+	for _, candidate := range LogStreamNameValues {
+		if candidate == value {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("unknown LogStreamName value %q", raw)
 }
 
 // ParseManifestEntryStatus validates untrusted input against the declared ManifestEntryStatus values.

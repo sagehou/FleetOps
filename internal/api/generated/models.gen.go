@@ -231,6 +231,41 @@ const (
 	AgentKeyAlgorithmMLDsaX65 AgentKeyAlgorithm = "ml-dsa-65"
 )
 
+// AgentLogChunkAck is the generated Go form of the `AgentLogChunkAck` schema.
+// The control-plane answer to one chunk. canceled ends the Agent's read immediately.
+type AgentLogChunkAck struct {
+	Accepted          bool   `json:"accepted"`
+	Canceled          bool   `json:"canceled"`
+	RetryAfterSeconds *int64 `json:"retry_after_seconds,omitempty"`
+}
+
+// AgentLogChunkRequest is the generated Go form of the `AgentLogChunkRequest` schema.
+// One idempotent chunk from an Agent. An empty chunk renews the lease and keeps a quiet stream open.
+type AgentLogChunkRequest struct {
+	// A stable failure code. Empty means the read ended normally.
+	Sequence  int64     `json:"sequence"`
+	Lines     []LogLine `json:"lines,omitempty"`
+	Done      bool      `json:"done"`
+	Truncated *bool     `json:"truncated,omitempty"`
+	Reason    *string   `json:"reason,omitempty"`
+	Failure   *string   `json:"failure,omitempty"`
+}
+
+// AgentLogRequest is the generated Go form of the `AgentLogRequest` schema.
+// One leased read request delivered to the owning Agent. The Agent clamps the line and byte bounds to its accepted local limits.
+type AgentLogRequest struct {
+	RequestID string        `json:"request_id"`
+	NodeID    NodeID        `json:"node_id"`
+	Source    LogSourceKind `json:"source"`
+	Target    string        `json:"target"`
+	Lines     int64         `json:"lines"`
+	Since     Timestamp     `json:"since"`
+	Until     Timestamp     `json:"until"`
+	Follow    bool          `json:"follow"`
+	MaxBytes  int64         `json:"max_bytes"`
+	Deadline  Timestamp     `json:"deadline"`
+}
+
 // AgentRevocationRequest is the generated Go form of the `AgentRevocationRequest` schema.
 // Revocation payload. The reason is a stable code plus optional note.
 type AgentRevocationRequest struct {
@@ -1203,6 +1238,102 @@ type LinkedIdentityList struct {
 // enum here: adding a locale is a catalog-only change (owned by #57) that must not
 // require a contract or client release.
 type LocalePreference string
+
+// LogLine is the generated Go form of the `LogLine` schema.
+// One redacted log line. A line that exceeded the per-line bound is marked truncated and carries only the retained prefix.
+type LogLine struct {
+	Timestamp *Timestamp    `json:"timestamp,omitempty"`
+	Stream    LogStreamName `json:"stream"`
+	Message   string        `json:"message"`
+	Truncated *bool         `json:"truncated,omitempty"`
+}
+
+// LogQueryRequest is the generated Go form of the `LogQueryRequest` schema.
+// A bounded log query. The service enforces a line, byte and time-window ceiling regardless of the requested values.
+type LogQueryRequest struct {
+	// Container id or name for docker, unit name for journal, or the registered file target when source_id is supplied.
+	// Registered file source identifier. Required when source is file and rejected for every other source.
+	// Live delivery. Only the stream endpoint accepts true.
+	Source   LogSourceKind `json:"source"`
+	Target   *string       `json:"target,omitempty"`
+	SourceID *string       `json:"source_id,omitempty"`
+	Lines    int64         `json:"lines"`
+	Since    *Timestamp    `json:"since,omitempty"`
+	Until    *Timestamp    `json:"until,omitempty"`
+	Follow   *bool         `json:"follow,omitempty"`
+	MaxBytes *int64        `json:"max_bytes,omitempty"`
+}
+
+// LogQueryResult is the generated Go form of the `LogQueryResult` schema.
+// The bounded, redacted result of one log query. Truncation is a normal success, not an error.
+type LogQueryResult struct {
+	NodeID    NodeID        `json:"node_id"`
+	Source    LogSourceKind `json:"source"`
+	Target    *string       `json:"target,omitempty"`
+	Lines     []LogLine     `json:"lines"`
+	Truncated bool          `json:"truncated"`
+	Bytes     int64         `json:"bytes"`
+	StartedAt Timestamp     `json:"started_at"`
+	EndedAt   Timestamp     `json:"ended_at"`
+}
+
+// LogSource is the generated Go form of the `LogSource` schema.
+// One registered file source. The target is relative to the Agent's configured log root and is never an absolute path.
+type LogSource struct {
+	ID          string        `json:"id"`
+	NodeID      NodeID        `json:"node_id"`
+	Kind        LogSourceKind `json:"kind"`
+	Target      string        `json:"target"`
+	DisplayName string        `json:"display_name"`
+	CreatedBy   *UserID       `json:"created_by,omitempty"`
+	CreatedAt   Timestamp     `json:"created_at"`
+}
+
+// LogSourceCreateRequest is the generated Go form of the `LogSourceCreateRequest` schema.
+// A new registered file source. Only the file kind is registrable; Docker and journal targets come from observed inventory.
+type LogSourceCreateRequest struct {
+	Kind        LogSourceKind `json:"kind"`
+	Target      string        `json:"target"`
+	DisplayName *string       `json:"display_name,omitempty"`
+}
+
+// LogSourceKind is the generated Go form of the `LogSourceKind` enum.
+// The three log sources a node may read. Docker and journal targets are observed identifiers; file targets are pre-registered paths.
+type LogSourceKind string
+
+// Allowed values for the generated enum.
+const (
+	LogSourceKindDocker  LogSourceKind = "docker"
+	LogSourceKindJournal LogSourceKind = "journal"
+	LogSourceKindFile    LogSourceKind = "file"
+)
+
+// LogSourceList is the generated Go form of the `LogSourceList` schema.
+// The registered file sources of one node.
+type LogSourceList struct {
+	Items []LogSource `json:"items"`
+}
+
+// LogStreamFrame is the generated Go form of the `LogStreamFrame` schema.
+// One WebSocket frame. Line frames carry redacted content; keepalive frames prove the stream is alive without content; end closes a completed stream; error closes after a stable reason code.
+type LogStreamFrame struct {
+	Type      string   `json:"type"`
+	Line      *LogLine `json:"line,omitempty"`
+	Reason    *string  `json:"reason,omitempty"`
+	Truncated *bool    `json:"truncated,omitempty"`
+}
+
+// LogStreamName is the generated Go form of the `LogStreamName` enum.
+// The output stream a line came from. It is a stable machine value, never a localized label.
+type LogStreamName string
+
+// Allowed values for the generated enum.
+const (
+	LogStreamNameStdout  LogStreamName = "stdout"
+	LogStreamNameStderr  LogStreamName = "stderr"
+	LogStreamNameJournal LogStreamName = "journal"
+	LogStreamNameFile    LogStreamName = "file"
+)
 
 // LoginRequest is the generated Go form of the `LoginRequest` schema.
 // Native credential login. Exactly one of `username` or `email` identifies the account;

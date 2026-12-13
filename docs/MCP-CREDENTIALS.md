@@ -35,7 +35,7 @@ another.
 
 ## Storage
 
-Migration `0016_mcp_credentials.sql` adds two STRICT tables:
+Migration `0017_mcp_credentials.sql` adds two STRICT tables:
 
 - `mcp_credentials` — kind, operator label, status, client id, issuer, expiry, revocation and
   reminder state.

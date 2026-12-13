@@ -32,6 +32,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/credentials"
 	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
+	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
@@ -481,6 +482,15 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build discovery service: %w", err)
 	}
+	logService, err := controllogs.New(controllogs.Config{
+		Store:  store,
+		Audit:  auditService,
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build log service: %w", err)
+	}
+	defer logService.Close()
 	issuer := strings.TrimSpace(*mcpIssuer)
 	if issuer == "" {
 		issuer = strings.TrimSpace(*publicOrigin)
@@ -599,6 +609,7 @@ func run(args []string, stdout io.Writer) error {
 		AgentAuth:    agentService,
 		Telemetry:    heartbeats,
 		Discovery:    discoveryService,
+		Logs:         logService,
 		Heartbeat:    heartbeats,
 		Policies:     policyService,
 		AgentConfig:  policyService,

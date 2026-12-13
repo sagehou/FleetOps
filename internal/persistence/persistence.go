@@ -95,6 +95,9 @@ type Repositories interface {
 	// about a discovered Compose project separately from the observed resources, so a newer
 	// observation can never overwrite an operator's choice.
 	Discovery() DiscoveryRepository
+	// Logs is the additive surface owned by Issue #19. It stores only the registered file
+	// sources; log content is never persisted.
+	Logs() LogRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
 	// Auth is the additive authentication surface owned by Issue #8. It is separate from
