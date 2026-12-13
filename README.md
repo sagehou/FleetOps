@@ -27,6 +27,7 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 5. Read [Security invariants](docs/SECURITY-INVARIANTS.md).
 6. Read [Human authentication](docs/AUTH.md) before touching the setup wizard, login, MFA, sessions or OIDC.
 7. Read [Bootstrap and Agent enrollment](docs/BOOTSTRAP.md) before touching node registration, identity keys or the `enroll` command.
+8. Read [Agent identity and TLS policy](docs/IDENTITY.md) before touching key rotation, signed operation authorization or the TLS mode.
 8. Read [MCP protocol profile](docs/MCP-2026-07-28.md) before MCP work, then the
    [read-only MCP surface](docs/MCP-READONLY.md) for what is implemented.
 9. Read [Evidence export specification](docs/EVIDENCE-EXPORT.md) before evidence work.

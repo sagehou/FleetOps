@@ -167,8 +167,9 @@ type AgentService interface {
 	// CompleteEnrollment consumes a one-time bootstrap token. A consumed, expired or revoked
 	// token fails instead of re-enrolling.
 	CompleteEnrollment(ctx context.Context, input EnrollmentCompletion) (EnrollmentIssued2, error)
-	// RotateCredential replaces the Agent signing key after proof of possession.
-	RotateCredential(ctx context.Context, actor Actor, id domain.AgentIdentityID, input CredentialRotation) (IdempotentResult[domain.AgentIdentity], error)
+	// RotateCredential replaces the Agent signing key after proof of possession. It returns
+	// the accepted identity plus the old fingerprint and the end of the dual-key overlap.
+	RotateCredential(ctx context.Context, actor Actor, id domain.AgentIdentityID, input CredentialRotation) (IdempotentResult[CredentialRotationResult], error)
 	// RevokeAgent is immediate and terminal. Pending tasks are cancelled and running tasks
 	// stop at safe checkpoints.
 	RevokeAgent(ctx context.Context, actor Actor, id domain.AgentIdentityID, reasonCode string, reasonNote string) (IdempotentResult[domain.AgentIdentity], error)
@@ -221,7 +222,17 @@ type CredentialRotation struct {
 	CurrentKeySignature string
 	NewPublicKey        string
 	NewKeyAlgorithm     domain.AgentKeyAlgorithm
+	// RequestedRotationAt is the signed instant. It is required: the Agent signs the exact
+	// value it sent, and the Control Plane rejects a proof outside its bounded freshness window.
+	RequestedRotationAt domain.Timestamp
 	IdempotencyKey      string
+}
+
+// CredentialRotationResult is the accepted rotation and its overlap deadline.
+type CredentialRotationResult struct {
+	Agent                 domain.AgentIdentity
+	SupersededFingerprint string
+	OverlapUntil          domain.Timestamp
 }
 
 // CapabilityView is an Agent's granted capabilities plus the effective scope after the

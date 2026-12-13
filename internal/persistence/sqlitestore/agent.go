@@ -305,7 +305,10 @@ func (a *agentRepo) HasActiveAgentForNode(ctx context.Context, nodeID domain.Nod
 	return count > 0, nil
 }
 
-// RevokeAgentKeys marks every active key of an identity revoked.
+// RevokeAgentKeys marks every key of an identity that is not already revoked as revoked.
+//
+// A superseded key inside its overlap window is included: revocation is immediate and must not
+// leave an old key able to verify a signature until its overlap expires.
 func (a *agentRepo) RevokeAgentKeys(ctx context.Context, id domain.AgentIdentityID, now domain.Timestamp) error {
 	if id == "" {
 		return fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
@@ -315,10 +318,152 @@ func (a *agentRepo) RevokeAgentKeys(ctx context.Context, id domain.AgentIdentity
 	}
 	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		_, err := tx.ExecContext(ctx, `UPDATE agent_identity_keys
-			SET status = 'revoked', revoked_at = ? WHERE agent_id = ? AND status = 'active'`,
+			SET status = 'revoked', revoked_at = ? WHERE agent_id = ? AND status <> 'revoked'`,
 			formatTime(now), id)
 		return err
 	})
+}
+
+// ListAgentIdentityKeys returns the key history of one identity, oldest first.
+func (a *agentRepo) ListAgentIdentityKeys(ctx context.Context, id domain.AgentIdentityID) ([]domain.AgentIdentityKey, error) {
+	if id == "" {
+		return nil, fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
+	}
+	rows, err := a.r.read().QueryContext(ctx, `SELECT fingerprint, algorithm, public_key, status,
+			created_at, superseded_at, revoked_at, overlap_until
+		FROM agent_identity_keys WHERE agent_id = ? ORDER BY created_at, fingerprint`, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var keys []domain.AgentIdentityKey
+	for rows.Next() {
+		var (
+			key          domain.AgentIdentityKey
+			algorithm    string
+			status       string
+			createdAt    string
+			supersededAt sql.NullString
+			revokedAt    sql.NullString
+			overlapUntil sql.NullString
+		)
+		if err := rows.Scan(&key.Fingerprint, &algorithm, &key.PublicKey, &status,
+			&createdAt, &supersededAt, &revokedAt, &overlapUntil); err != nil {
+			return nil, mapError(err)
+		}
+		key.AgentID = id
+		key.Algorithm = domain.AgentKeyAlgorithm(algorithm)
+		key.Status = domain.AgentKeyStatus(status)
+		parsedCreated, parseErr := parseTime(createdAt)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		key.CreatedAt = parsedCreated
+		if key.SupersededAt, parseErr = parseTimePtr(supersededAt); parseErr != nil {
+			return nil, parseErr
+		}
+		if key.RevokedAt, parseErr = parseTimePtr(revokedAt); parseErr != nil {
+			return nil, parseErr
+		}
+		if key.OverlapUntil, parseErr = parseTimePtr(overlapUntil); parseErr != nil {
+			return nil, parseErr
+		}
+		if err := key.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: invalid agent key history: %w", persistence.ErrCorrupt, err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return keys, nil
+}
+
+// RotateAgentIdentityKey atomically supersedes the expected active key and inserts the new one.
+//
+// The compare-and-set on expectedFingerprint is the concurrency guard: two Agents or two
+// operators racing the same rotation produce exactly one winner, and the loser sees a conflict
+// instead of leaving two active keys in the history.
+func (a *agentRepo) RotateAgentIdentityKey(ctx context.Context, id domain.AgentIdentityID,
+	expectedFingerprint string, newKey domain.AgentIdentityKey, overlapUntil domain.Timestamp) error {
+	if id == "" || expectedFingerprint == "" {
+		return fmt.Errorf("%w: agent identity and expected key fingerprint are required", persistence.ErrInvalidRecord)
+	}
+	if newKey.AgentID != id || newKey.Status != domain.AgentKeyStatusActive || newKey.Fingerprint == "" {
+		return fmt.Errorf("%w: a rotation requires a new active key for the same identity", persistence.ErrInvalidRecord)
+	}
+	if newKey.CreatedAt.IsZero() {
+		newKey.CreatedAt = a.r.store.clock.Now()
+	}
+	if overlapUntil.IsZero() || !overlapUntil.After(newKey.CreatedAt) {
+		return fmt.Errorf("%w: the overlap window must end after the new key is created", persistence.ErrInvalidRecord)
+	}
+	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx, `UPDATE agent_identity_keys
+			SET status = 'superseded', superseded_at = ?, overlap_until = ?
+			WHERE agent_id = ? AND fingerprint = ? AND status = 'active'`,
+			formatTime(newKey.CreatedAt), formatTime(overlapUntil), id, expectedFingerprint)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			return fmt.Errorf("%w: the expected active key is no longer active", persistence.ErrConflict)
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO agent_identity_keys
+			(agent_id, fingerprint, algorithm, public_key, status, created_at, overlap_until)
+			VALUES (?, ?, ?, ?, 'active', ?, NULL)`,
+			id, newKey.Fingerprint, string(newKey.Algorithm), newKey.PublicKey, formatTime(newKey.CreatedAt))
+		return err
+	})
+}
+
+// ConsumeAuthorizationNonce records one nonce and reports whether it was new.
+//
+// The insert is the replay check. Expired rows for the same identity are pruned first, so the
+// table stays bounded by the authorization window rather than growing with request volume.
+func (a *agentRepo) ConsumeAuthorizationNonce(ctx context.Context, id domain.AgentIdentityID,
+	nonce string, now, expiresAt domain.Timestamp) (bool, error) {
+	if id == "" {
+		return false, fmt.Errorf("%w: agent identity id is required", persistence.ErrInvalidRecord)
+	}
+	if len(nonce) < 16 || len(nonce) > 128 {
+		return false, fmt.Errorf("%w: authorization nonce length is invalid", persistence.ErrInvalidRecord)
+	}
+	if now.IsZero() {
+		now = a.r.store.clock.Now()
+	}
+	if expiresAt.IsZero() || !expiresAt.After(now) {
+		return false, fmt.Errorf("%w: authorization nonce expiry is in the past", persistence.ErrInvalidRecord)
+	}
+	accepted := false
+	err := a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM agent_authorization_nonces WHERE agent_id = ? AND expires_at <= ?`,
+			id, formatTime(now)); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `INSERT INTO agent_authorization_nonces
+			(agent_id, nonce, expires_at, created_at) VALUES (?, ?, ?, ?)
+			ON CONFLICT (agent_id, nonce) DO NOTHING`,
+			id, nonce, formatTime(expiresAt), formatTime(now))
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		accepted = affected == 1
+		return nil
+	})
+	if err != nil {
+		return false, mapError(err)
+	}
+	return accepted, nil
 }
 
 // ListAgentIdentities returns one page of identities.

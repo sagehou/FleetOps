@@ -1,11 +1,15 @@
 package agents_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -367,18 +371,262 @@ func TestAuthorizationAndInvalidPublicKey(t *testing.T) {
 	}
 }
 
-func TestRotateCredentialFailsClosedUntilThirty(t *testing.T) {
+// agentActorFor returns the principal the Control Plane derives from a signed Agent request.
+func agentActorFor(f *fixture, agent domain.AgentIdentity) app.Actor {
+	owning := f.actor.Principal.ID
+	return app.Actor{
+		Principal:    domain.Principal{Kind: contract.PrincipalKindAgent, ID: agent.ID, DisplayName: agent.DisplayName},
+		OwningUserID: &owning,
+		Scopes:       []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}},
+		Transport:    domain.TransportAgent,
+	}
+}
+
+func signedOperation(t *testing.T, key identity.KeyPair, agent domain.AgentIdentity,
+	target, operation, planFingerprint string, at time.Time) (identity.SignedAuthorization, []byte, identity.AuthorizationExpectation) {
+	t.Helper()
+	parametersHash, err := identity.ParametersFingerprint(map[string]string{
+		"target": target, "operation": operation,
+	})
+	if err != nil {
+		t.Fatalf("parameters fingerprint: %v", err)
+	}
+	authorization, err := identity.NewSignedAuthorization(agent.ID, agent.NodeID, target, operation,
+		parametersHash, planFingerprint, at)
+	if err != nil {
+		t.Fatalf("new authorization: %v", err)
+	}
+	authorization.KeyFingerprint = key.Fingerprint
+	signature, err := (identity.Signer{Key: key}).SignAuthorizationAt(authorization, at)
+	if err != nil {
+		t.Fatalf("sign authorization: %v", err)
+	}
+	return authorization, signature, identity.AuthorizationExpectation{
+		Target: target, Operation: operation, ParametersHash: parametersHash,
+		PlanFingerprint: planFingerprint, NodeID: agent.NodeID,
+	}
+}
+
+func TestKeyRotationOverlapAcceptsOldKeyThenRejectsAfterWindow(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	pair, _ := (identity.MLDSA65Provider{}).Generate()
-	issued := issue(t, f, "idem-rotate")
-	completed, err := complete(t, f, issued.BootstrapToken, pair)
+	oldKey, _ := (identity.MLDSA65Provider{}).Generate()
+	issued := issue(t, f, "idem-rotate-overlap")
+	completed, err := complete(t, f, issued.BootstrapToken, oldKey)
 	if err != nil {
 		t.Fatalf("complete: %v", err)
 	}
-	_, err = f.agents.RotateCredential(f.ctx, f.actor, completed.Agent.ID, app.CredentialRotation{})
-	if !isAuthCode(err, app.AuthCodeDependencyUnavailable) {
-		t.Fatalf("rotate error = %v, want dependency unavailable", err)
+	newKey, _ := (identity.MLDSA65Provider{}).Generate()
+	now := f.clock.Now()
+	const idempotencyKey = "rotate-overlap-1"
+	proof := identity.NewRotationProof(completed.Agent.ID, completed.Agent.NodeID,
+		oldKey.Fingerprint, newKey.PublicKeyBase64(), identity.AlgorithmMLDSA65, idempotencyKey, now)
+	signature, err := identity.SignRotation(proof, oldKey, now)
+	if err != nil {
+		t.Fatalf("sign rotation proof: %v", err)
+	}
+	rotated, err := f.agents.RotateCredential(f.ctx, agentActorFor(f, completed.Agent), completed.Agent.ID,
+		app.CredentialRotation{
+			CurrentKeySignature: base64.RawURLEncoding.EncodeToString(signature),
+			NewPublicKey:        newKey.PublicKeyBase64(),
+			NewKeyAlgorithm:     identity.AlgorithmMLDSA65,
+			RequestedRotationAt: now,
+			IdempotencyKey:      idempotencyKey,
+		})
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if rotated.Value.SupersededFingerprint != oldKey.Fingerprint {
+		t.Fatalf("superseded fingerprint = %q, want %q", rotated.Value.SupersededFingerprint, oldKey.Fingerprint)
+	}
+	if !rotated.Value.OverlapUntil.Equal(now.Add(agents.DefaultKeyOverlap)) {
+		t.Fatalf("overlap until = %v, want %v", rotated.Value.OverlapUntil, now.Add(agents.DefaultKeyOverlap))
+	}
+	if rotated.Value.Agent.PublicKeyFingerprint != newKey.Fingerprint {
+		t.Fatalf("active fingerprint = %q, want %q", rotated.Value.Agent.PublicKeyFingerprint, newKey.Fingerprint)
+	}
+
+	// The old key is accepted inside the overlap window.
+	inside := now.Add(4 * time.Minute)
+	oldAuthorization, oldSignature, expected := signedOperation(t, oldKey, completed.Agent,
+		"resource-1", "systemd.restart", "plan-hash", inside)
+	f.clock.Advance(4 * time.Minute)
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, agents.SignedAuthorizationRequest{
+		Authorization: oldAuthorization, Signature: oldSignature, Expected: expected,
+	}); err != nil {
+		t.Fatalf("old key inside overlap: %v", err)
+	}
+
+	// A second, distinct authorization proves the old key is rejected once the window closes,
+	// even though the authorization itself is still inside its own validity window.
+	laterAuthorization, laterSignature, laterExpected := signedOperation(t, oldKey, completed.Agent,
+		"resource-2", "systemd.restart", "plan-hash", inside)
+	f.clock.Advance(time.Minute + time.Second)
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, agents.SignedAuthorizationRequest{
+		Authorization: laterAuthorization, Signature: laterSignature, Expected: laterExpected,
+	}); !errors.Is(err, agents.ErrAuthorizationRejected) {
+		t.Fatalf("old key after overlap error = %v, want authorization rejected", err)
+	}
+
+	// The new key is accepted at the same instant.
+	f.clock.Advance(-time.Minute - time.Second)
+	newAuthorization, newSignature, newExpected := signedOperation(t, newKey, completed.Agent,
+		"resource-3", "systemd.restart", "plan-hash", now.Add(4*time.Minute))
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, agents.SignedAuthorizationRequest{
+		Authorization: newAuthorization, Signature: newSignature, Expected: newExpected,
+	}); err != nil {
+		t.Fatalf("new key after rotation: %v", err)
+	}
+}
+
+func TestAuthorizationNonceReplayIsRejected(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	key, _ := (identity.MLDSA65Provider{}).Generate()
+	issued := issue(t, f, "idem-replay-auth")
+	completed, err := complete(t, f, issued.BootstrapToken, key)
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	authorization, signature, expected := signedOperation(t, key, completed.Agent,
+		"resource-1", "systemd.restart", "plan-hash", f.clock.Now())
+	request := agents.SignedAuthorizationRequest{Authorization: authorization, Signature: signature, Expected: expected}
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, request); err != nil {
+		t.Fatalf("first verification: %v", err)
+	}
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, request); !errors.Is(err, agents.ErrAuthorizationRejected) {
+		t.Fatalf("replay error = %v, want authorization rejected", err)
+	}
+}
+
+func TestSignedAuthorizationRejectsExpiredAndTamperedBindings(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	key, _ := (identity.MLDSA65Provider{}).Generate()
+	issued := issue(t, f, "idem-bindings")
+	completed, err := complete(t, f, issued.BootstrapToken, key)
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	authorization, signature, expected := signedOperation(t, key, completed.Agent,
+		"resource-1", "systemd.restart", "plan-hash", f.clock.Now())
+	target := expected
+	target.Target = "resource-2"
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, agents.SignedAuthorizationRequest{
+		Authorization: authorization, Signature: signature, Expected: target,
+	}); !errors.Is(err, agents.ErrAuthorizationRejected) {
+		t.Fatalf("changed target error = %v, want authorization rejected", err)
+	}
+	parameters := expected
+	parameters.ParametersHash = "sha256:changed"
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, agents.SignedAuthorizationRequest{
+		Authorization: authorization, Signature: signature, Expected: parameters,
+	}); !errors.Is(err, agents.ErrAuthorizationRejected) {
+		t.Fatalf("changed parameters error = %v, want authorization rejected", err)
+	}
+	f.clock.Advance(identity.MaxAuthorizationValidity + identity.MaxClockSkew + time.Second)
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, agents.SignedAuthorizationRequest{
+		Authorization: authorization, Signature: signature, Expected: expected,
+	}); !errors.Is(err, agents.ErrAuthorizationRejected) {
+		t.Fatalf("expired authorization error = %v, want authorization rejected", err)
+	}
+}
+
+func TestRevocationRejectsSignaturesImmediately(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	key, _ := (identity.MLDSA65Provider{}).Generate()
+	issued := issue(t, f, "idem-revoke-signature")
+	completed, err := complete(t, f, issued.BootstrapToken, key)
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	authorization, signature, expected := signedOperation(t, key, completed.Agent,
+		"resource-1", "systemd.restart", "plan-hash", f.clock.Now())
+	if _, err := f.agents.RevokeAgent(f.ctx, f.actor, completed.Agent.ID, "operator", "test"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if _, err := f.agents.VerifySignedAuthorization(f.ctx, agents.SignedAuthorizationRequest{
+		Authorization: authorization, Signature: signature, Expected: expected,
+	}); !errors.Is(err, agents.ErrAuthorizationRejected) {
+		t.Fatalf("revoked authorization error = %v, want authorization rejected", err)
+	}
+}
+
+func TestKeyEventsAreAuditedWithoutPrivateMaterial(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	oldKey, _ := (identity.MLDSA65Provider{}).Generate()
+	issued := issue(t, f, "idem-audit")
+	completed, err := complete(t, f, issued.BootstrapToken, oldKey)
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	newKey, _ := (identity.MLDSA65Provider{}).Generate()
+	now := f.clock.Now()
+	const idempotencyKey = "rotate-audit-1"
+	proof := identity.NewRotationProof(completed.Agent.ID, completed.Agent.NodeID,
+		oldKey.Fingerprint, newKey.PublicKeyBase64(), identity.AlgorithmMLDSA65, idempotencyKey, now)
+	signature, err := identity.SignRotation(proof, oldKey, now)
+	if err != nil {
+		t.Fatalf("sign rotation proof: %v", err)
+	}
+	rotated, err := f.agents.RotateCredential(f.ctx, agentActorFor(f, completed.Agent), completed.Agent.ID,
+		app.CredentialRotation{
+			CurrentKeySignature: base64.RawURLEncoding.EncodeToString(signature),
+			NewPublicKey:        newKey.PublicKeyBase64(),
+			NewKeyAlgorithm:     identity.AlgorithmMLDSA65,
+			RequestedRotationAt: now,
+			IdempotencyKey:      idempotencyKey,
+		})
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	apiShape, err := json.Marshal(rotated.Value.Agent)
+	if err != nil {
+		t.Fatalf("marshal agent response shape: %v", err)
+	}
+	for _, secret := range []string{
+		base64.RawURLEncoding.EncodeToString(oldKey.Seed()),
+		base64.RawURLEncoding.EncodeToString(newKey.Seed()),
+	} {
+		if bytes.Contains(apiShape, []byte(secret)) {
+			t.Fatal("API response shape contained private key material")
+		}
+	}
+	if _, err := f.agents.RevokeAgent(f.ctx, f.actor, completed.Agent.ID, "operator", "audit"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	rows, err := f.store.Database().Reader().QueryContext(f.ctx,
+		`SELECT action, detail FROM audit_events WHERE action IN (?, ?, ?) ORDER BY sequence`,
+		domain.AuditActionAgentEnrolled, domain.AuditActionAgentKeyRotated, domain.AuditActionAgentRevoked)
+	if err != nil {
+		t.Fatalf("query audit: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var action, detail string
+		if err := rows.Scan(&action, &detail); err != nil {
+			t.Fatalf("scan audit: %v", err)
+		}
+		seen[action] = true
+		for _, secret := range []string{
+			base64.RawURLEncoding.EncodeToString(oldKey.Seed()),
+			base64.RawURLEncoding.EncodeToString(newKey.Seed()),
+		} {
+			if strings.Contains(detail, secret) {
+				t.Fatalf("%s audit detail contained private key material", action)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate audit: %v", err)
+	}
+	for _, action := range []string{domain.AuditActionAgentEnrolled, domain.AuditActionAgentKeyRotated, domain.AuditActionAgentRevoked} {
+		if !seen[action] {
+			t.Errorf("audit action %q was not recorded", action)
+		}
 	}
 }
 

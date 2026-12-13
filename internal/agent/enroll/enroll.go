@@ -8,7 +8,6 @@ package enroll
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -45,6 +44,10 @@ type Options struct {
 	// CACertFile optionally adds a private CA to the system trust store. TLS
 	// verification is always on; there is no insecure-skip-verify option.
 	CACertFile string
+	// TLSMode selects strict (hybrid post-quantum required) or fallback (hybrid preferred)
+	// TLS policy. Empty uses the documented default. Certificate verification is never
+	// configurable.
+	TLSMode string
 	// Timeout bounds the preflight and enrollment requests.
 	Timeout time.Duration
 	// Now is injectable for tests.
@@ -291,10 +294,11 @@ func responseError(response *http.Response) error {
 }
 
 func newHTTPClient(options Options) (*http.Client, error) {
-	tlsConfig := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		// InsecureSkipVerify is deliberately absent and there is no option that sets it.
+	mode, err := identity.ParseTLSMode(options.TLSMode)
+	if err != nil {
+		return nil, err
 	}
+	policy := identity.TLSPolicy{Mode: mode}
 	if options.CACertFile != "" {
 		pem, err := os.ReadFile(options.CACertFile)
 		if err != nil {
@@ -307,7 +311,11 @@ func newHTTPClient(options Options) (*http.Client, error) {
 		if !pool.AppendCertsFromPEM(pem) {
 			return nil, errors.New("the CA file does not contain a PEM certificate")
 		}
-		tlsConfig.RootCAs = pool
+		policy.RootCAs = pool
+	}
+	tlsConfig, err := policy.ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("build TLS policy: %w", err)
 	}
 	timeout := options.Timeout
 	if timeout <= 0 {
