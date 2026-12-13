@@ -111,11 +111,9 @@ func TestMRTRRejectsTamperedState(t *testing.T) {
 
 	first := resultOf(t, server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), nil, "")))
 	state := first["requestState"].(string)
-	replacement := byte('A')
-	if state[len(state)-1] == replacement {
-		replacement = 'B'
-	}
-	tampered := state[:len(state)-1] + string(replacement)
+	// Appending to the signature changes the decoded MAC bytes; changing only the final
+	// base64 character can leave the decoded bytes identical because of padding bits.
+	tampered := state + "A"
 	answer := map[string]any{"node_id": map[string]any{"action": "accept", "content": map[string]any{"node_id": "n1"}}}
 	reply := server.Handle(context.Background(), mrtrCall(actor, map[string]any{}, elicitationCapability(), answer, tampered))
 	if reply.Status != 400 {
