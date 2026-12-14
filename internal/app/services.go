@@ -920,6 +920,47 @@ type EvidenceService interface {
 	ReleaseLegalHold(ctx context.Context, actor Actor, id domain.ExportID, reason string) (domain.Export, error)
 }
 
+// EvidenceSnapshotService owns frozen evidence collection (Issue #44).
+//
+// It is separate from EvidenceService on purpose. That interface is the export lifecycle: a
+// package, its manifest and its Legal Hold, which #46-#49 implement. This one freezes the evidence
+// a package is built from. A snapshot is collected once, is immutable, and may be packaged more than
+// once, so the two have different lifecycles and different owners.
+//
+// The frozen contract publishes no snapshot route yet (#3 owns that surface), so no adapter mounts
+// this interface. The business half is complete and tested here, following the #18/#22 precedent.
+type EvidenceSnapshotService interface {
+	// Collect freezes one snapshot of a task's core evidence. It requires the export permission,
+	// because collection reads task, approval and audit evidence and prepares it for delivery.
+	Collect(ctx context.Context, actor Actor, request EvidenceCollectRequest) (domain.EvidenceSnapshot, error)
+	// Get returns one frozen snapshot after authorizing every scope it covers.
+	Get(ctx context.Context, actor Actor, id domain.EvidenceSnapshotID) (domain.EvidenceSnapshot, error)
+	// List returns one scope-filtered page. A task filter outside the caller's scope is refused
+	// rather than narrowed, so an empty page cannot be mistaken for "that task has no evidence".
+	List(ctx context.Context, actor Actor, filter EvidenceSnapshotFilter,
+		page PageRequest) (ListResult[domain.EvidenceSnapshot], error)
+	// Verify recomputes the frozen content digest. It reports a mismatch and never repairs it.
+	Verify(ctx context.Context, actor Actor, id domain.EvidenceSnapshotID) (domain.EvidenceSnapshot, error)
+}
+
+// EvidenceCollectRequest is one evidence collection request.
+type EvidenceCollectRequest struct {
+	// TaskID is the task the evidence documents.
+	TaskID domain.TaskID
+	// Scope is the coverage the caller asks for. Every identity is authorized against the caller's
+	// own resource scope.
+	Scope []domain.ResourceScope
+	// CutoffAt freezes the evidence window. Zero uses the collection instant.
+	CutoffAt domain.Timestamp
+}
+
+// EvidenceSnapshotFilter narrows an evidence snapshot list.
+type EvidenceSnapshotFilter struct {
+	TaskID *domain.TaskID
+	From   *domain.Timestamp
+	To     *domain.Timestamp
+}
+
 // ExportFilter is the declared export list filter. Legal hold filtering is explicit rather than
 // a free-form query so a hold cannot be hidden behind a display filter.
 type ExportFilter struct {
@@ -1026,10 +1067,13 @@ type Services struct {
 	Audit          AuditService
 	AuditIntegrity AuditIntegrityService
 	Evidence       EvidenceService
-	ResourceGraph  ResourceGraphService
-	MCP            McpService
-	Health         HealthService
-	Roles          RoleService
+	// EvidenceSnapshots is the frozen-snapshot surface owned by Issue #44. It is separate from
+	// Evidence for the same reason the two interfaces are separate.
+	EvidenceSnapshots EvidenceSnapshotService
+	ResourceGraph     ResourceGraphService
+	MCP               McpService
+	Health            HealthService
+	Roles             RoleService
 }
 
 // ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).

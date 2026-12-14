@@ -33,6 +33,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
 | `notifications` | Event routing, episode deduplication/aggregation, recovery notices, bounded retry, queue expiry, localized/redacted text, the attempt ledger, migration 0005 and the Gotify adapter against the shared mock, plus a repeated duplicate/retry run | an aggregation, recovery, retry, expiry, redaction, authorization or adapter test fails; a named acceptance test did not run |
 | `healthchecks` | Healthchecks.io adapter classification and secret hygiene, managed-check creation and existing-check binding without remote rewrites, duplicate-binding refusal, pause/unbind, disabled-node reconciliation, task start/terminal check-in timing, deduplication, bounded retry, failure-threshold observability, audit and migration 0025, plus a repeated dedup/retry/transition run | an adapter, binding, secret, timing, dedup, retry, isolation, audit or migration test fails; a named acceptance test did not run |
+| `evidence` | Evidence snapshot model and storage: a write-once snapshot that refuses UPDATE and DELETE in the schema, a content digest that detects a changed item and is order-independent, the per-task core set that cannot be missing or partial, declared gaps for auxiliary evidence, provenance (source class, source id, collector, source instant, source time, clock trust) on every item, retained disagreements between sources, the #33 audit interval as a reference, the authorized collection and read, and the 403 plus `authz.denied` for an out-of-scope read, plus a repeated write-once/digest/conflict run | an immutability, digest, core-completeness, provenance, conflict, audit-reference, authorization or migration test fails; or a named acceptance test did not run |
 | `bootstrap` | One-time node-bound enrollment: hash-only token storage, atomic consumption, replay, expiry, concurrent redemption, reissue, revocation, re-enrollment, public-key validation, Agent key-store and preflight tests, plus the versioned-artifact checksum path | a token lifecycle, authorization, key-store or checksum test fails; a named acceptance test did not run |
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, the mocked-API end-to-end flow, production build | any lint, format, type or test failure, the mocked flow fails, or coverage below 80% |
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
@@ -195,6 +196,13 @@ episode, one recovery per closed episode, a bounded retry schedule, visible expi
 token that never reaches a stored error or a message. Its SQLite tests use temporary directories and
 its notifier is the Issue #53 in-process Gotify mock on loopback, so it needs no real Gotify server,
 secret or VPS. See [NOTIFICATIONS.md](NOTIFICATIONS.md).
+
+`evidence` is separate because its guarantees are runtime properties of a real database: that the
+schema itself refuses to rewrite a frozen row, that a digest still matches the rows it covers after a
+restart, and that an out-of-scope read is refused with a durable `authz.denied` record. It runs
+against a temporary SQLite directory, the real audit chain and the real #22 drift projection, so no
+VPS, credential or privileged runner is involved, and it stops at the frozen snapshot: packaging,
+redaction and delivery are #45–#49. See [EVIDENCE.md](EVIDENCE.md).
 
 `healthchecks` is separate because its evidence spans an external protocol, a durable queue and the
 Task Engine boundary: the adapter must classify each status, the API key must never reach storage,
