@@ -144,7 +144,8 @@ func TestMigrateEmptyDatabase(t *testing.T) {
 		"agent_capabilities", "enrollments", "metric_batches", "metric_samples", "event_batches",
 		"events", "inventory_snapshots", "resources", "collection_policies",
 		"collection_policy_revisions", "tasks", "task_steps", "plans", "approvals", "audit_events",
-		"exports", "export_manifests",
+		"exports", "export_manifests", "export_scope_nodes", "export_attempts",
+		"export_cleanup_queue", "export_downloads",
 		"rbac_custom_roles", "rbac_custom_role_permissions", "rbac_user_role_bindings",
 		"rbac_agent_permission_grants", "rbac_agent_grant_state", "rbac_agent_scope_grants",
 	}

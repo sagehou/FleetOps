@@ -3891,6 +3891,121 @@ jobs:
 
 
   # ---------------------------------------------------------------------------
+  # Evidence export jobs, private temporary storage, queue quotas and cleanup
+  # (Issue #47). Packaging is the issue-local container; #46 owns the normative
+  # ZIP/AES writer and #48 owns MCP delivery.
+  # ---------------------------------------------------------------------------
+  exportjobs:
+    name: exportjobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/exportjobs
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "storage=private temporary directory under a test-owned data dir"
+          } | tee dist/exportjobs/build-metadata.txt
+
+      - name: Export job, quota, storage, delivery and cleanup tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make exportjobs-verify 2>&1 | tee dist/exportjobs/verify.log
+
+      - name: Export-job coverage summary
+        if: always()
+        run: |
+          if [ -s dist/exportjobs/coverage.out ]; then
+            {
+              echo '### Export-job coverage'
+              echo '```text'
+              go tool cover -func=dist/exportjobs/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # Issue #47's checklist is only meaningful if a named test proves each item. This fails
+        # when a test is renamed or removed, so the checklist cannot go stale after merge.
+        run: |
+          set -euo pipefail
+          required=(
+            TestExportJobStateMachineAndCancellation
+            TestExportDuplicateIdempotencyKeyReturnsOriginal
+            TestExportIdempotencyKeyConflictWithDifferentRequest
+            TestExportQuotaLimits
+            TestExportConcurrencyLimitIsEnforced
+            TestExportExecutionQuotaIsRechecked
+            TestExportCancelRunningAtCheckpoint
+            TestExportTTLExpiresAndCleanupDeletesArtifact
+            TestExportCleanupDoesNotDeleteUnexpiredArtifact
+            TestExportArtifactSHA256IsVerified
+            TestExportDownloadRangeAndETag
+            TestExportRefusesPathTraversalAndAbsolutePaths
+            TestExportAuthorizationDeniedIsAudited
+            TestExportFailureCodesAreDistinct
+            TestExportStoragePermissionsArePrivate
+            TestExportDeleteRevokesAccessAndRetainsMetadata
+            TestExportRestartRecoversQueuedJob
+            TestExportInterruptedLeaseFailsAndSchedulesCleanup
+            TestExportLegalHoldSeamSkipsExpiry
+            TestExportExpiryBlocksNewDownloads
+            TestExportCleanupRetriesAndDoesNotBlockOtherArtifacts
+            TestExportCleanupFailureBecomesTerminalAndNotifies
+            TestExportFairQueueRoundRobinsUsers
+            TestExportStorageCreatesPrivateDirectories
+            TestExportStagingVerifiesDigestsAndPermissions
+            TestExportStorageRefusesPathEscape
+            TestBundlePackagerIsDeterministicAndRejectsAES
+            TestExportCleanupFailureDoesNotBlockRetentionCategories
+            TestMigrationHistoryIsContiguousThrough0034
+          )
+          log=dist/exportjobs/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name} " "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^exportjobs: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/exportjobs/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the export-job acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran (gate verified ${count})"
+
+      - name: Upload export-job reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exportjobs-reports
+          path: dist/exportjobs/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Web: ESLint, Prettier, typecheck, unit tests and production build.
   # ---------------------------------------------------------------------------
   web:
@@ -4674,6 +4789,7 @@ jobs:
       - healthchecks
       - evidence
       - redaction
+      - exportjobs
       - helper
       - bootstrap
       - identity
@@ -4722,6 +4838,7 @@ jobs:
         healthchecks=${{ needs.healthchecks.result }}
         evidence=${{ needs.evidence.result }}
         redaction=${{ needs.redaction.result }}
+        exportjobs=${{ needs.exportjobs.result }}
         helper=${{ needs.helper.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}

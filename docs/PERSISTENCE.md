@@ -126,6 +126,7 @@ internal/persistence/sqlitestore/migrations/
   redaction/     0031_evidence_redaction.sql
   compose/       0032_compose_config.sql
   disasterrecovery/ 0033_disaster_recovery.sql
+  exportjobs/    0034_export_jobs.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -183,12 +184,40 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0030 | #43 append-only task reconciliation ledger (decision, evidence snapshot, attempt, operator, step-up, corrections) | shipped |
 | 0031 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | shipped |
 | 0032 | #55 safe Compose snapshot projection and immutable dry-run restore plans | shipped |
-| 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | this PR |
-| 0034+ | next feature Issue | append in a new directory |
+| 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | shipped |
+| 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | this PR |
+| 0035+ | next feature Issue | append in a new directory |
 
-Issue #51 appended 0033 after #43, #45 and #55 were merged, so the global sequence is contiguous from
-1 to 0033 with no gap-filler files. A build that skipped a number would fail to load, so the branch
+Issue #47 appended 0034 after #51, #45 and #55 were merged, so the global sequence is contiguous from
+1 to 0034 with no gap-filler files. A build that skipped a number would fail to load, so the branch
 that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+
+### Evidence export jobs (Issue #47)
+
+`0034_export_jobs.sql` keeps the frozen `exports` identity and rebuilds it with the job columns:
+snapshot binding, attempt and lease, two-stage progress, failure code, private storage/staging key,
+reserved bytes, the frozen creator authorization, cancellation/deletion timestamps, download grace
+and the artifact-deletion marker. The rebuild also relaxes the 0001 CHECK that forced `ready_at`
+and `integrity_sha256` to NULL on expiry: #47 must retain the package digest and manifest after the
+ZIP is removed, while a ready/held row still must have both. `export_manifests` is rebuilt with the
+parent so its foreign key follows the rename; every existing row is copied. The pattern is the same
+one migration 0026 used for the notification pair.
+
+Four additive tables make the lifecycle durable without a second export identity:
+
+- `export_scope_nodes` is the list-query visibility index; `scope_instance` on the export row
+  covers an instance-scoped package, which no node row can represent.
+- `export_attempts` is the claim/lease ledger. A claim and its attempt commit together, and a
+  replacement claim increments the attempt so the old worker's compare-and-set fails.
+- `export_cleanup_queue` is one durable retry row per `(export, artifact|staging)`, with a lease,
+  attempt count, `next_attempt_at` and a terminal `failed` state.
+- `export_downloads` is the append-only authorized-delivery ledger. It stores the range bounds and
+  the package digest, never package content.
+
+The export row is never deleted: cleanup removes bytes, marks `artifact_deleted_at` and keeps the
+Export ID, task binding, redaction record, manifest and SHA-256. The unique
+`exports_idempotency_idx` is scoped to `(created_by_kind, created_by_id, idempotency_key)` and is
+partial on non-empty keys, so a duplicate request cannot create a second job.
 
 Issue #50 (the Restic off-host adapter) adds no migration: it stores no repository, plan or
 snapshot table. The verified restic snapshot ID and checksum live in the mode-`0600` maintenance

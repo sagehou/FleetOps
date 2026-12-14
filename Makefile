@@ -1260,6 +1260,83 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 	done; \
 	echo "redaction: $$count named acceptance tests ran and passed"
 
+## --- Evidence export jobs, temporary storage, quotas and cleanup (Issue #47) ---
+#
+# The export gate covers the published lifecycle projection, the durable claim and attempt ledger,
+# idempotent replay and conflict, queue/daily/size/storage quotas (at admission and before
+# generation), cancellation at a safe checkpoint, TTL expiry with a grace window, the retryable
+# cleanup queue and its backoff, orphan scan safety, private 0700/0600 storage, package SHA-256,
+# path traversal refusals, Range/ETag delivery, delete-before-cleanup and the authz.denied record.
+#
+# The package builder here is the issue-local container; #46 owns the normative ZIP manifest
+# layout and AES-256 writer. No test needs a real VPS, external storage or a privileged runner.
+
+EXPORTJOBS_DIR ?= $(DIST_DIR)/exportjobs
+EXPORTJOBS_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/controlplane/maintenance/... ./internal/persistence/sqlitestore/... ./internal/domain/... ./cmd/fleetops-controlplane
+EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0034
+EXPORTJOBS_REPEAT_RUN ?= TestExportDuplicateIdempotencyKey|TestExportJobStateMachine|TestExportTTL|TestExportCleanupRetries|TestExportArtifactSHA256|TestExportConcurrency|TestExportFairQueue
+
+.PHONY: exportjobs-test
+exportjobs-test: ## Run export job, storage, quota, delivery and cleanup tests
+	mkdir -p $(EXPORTJOBS_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(EXPORTJOBS_DIR)/coverage.out \
+		-run '$(EXPORTJOBS_TEST_RUN)' \
+		$(EXPORTJOBS_PACKAGES) 2>&1 | tee $(EXPORTJOBS_DIR)/test.log
+
+.PHONY: exportjobs-test-repeat
+exportjobs-test-repeat: ## Re-run the state, idempotency, cleanup and digest cases to catch flakiness
+	mkdir -p $(EXPORTJOBS_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(EXPORTJOBS_REPEAT_RUN)' \
+		$(EXPORTJOBS_PACKAGES) 2>&1 | tee $(EXPORTJOBS_DIR)/repeat.log
+
+.PHONY: exportjobs-coverage
+exportjobs-coverage: ## Report export-job coverage from the last run
+	@if [ -s $(EXPORTJOBS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(EXPORTJOBS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make exportjobs-test first"; exit 1; \
+	fi
+
+.PHONY: exportjobs-verify
+exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ## Run the export-job gate and assert named evidence
+	@count=0; for test in \
+		TestExportJobStateMachineAndCancellation \
+		TestExportDuplicateIdempotencyKeyReturnsOriginal \
+		TestExportIdempotencyKeyConflictWithDifferentRequest \
+		TestExportQuotaLimits \
+		TestExportConcurrencyLimitIsEnforced \
+		TestExportExecutionQuotaIsRechecked \
+		TestExportCancelRunningAtCheckpoint \
+		TestExportTTLExpiresAndCleanupDeletesArtifact \
+		TestExportCleanupDoesNotDeleteUnexpiredArtifact \
+		TestExportArtifactSHA256IsVerified \
+		TestExportDownloadRangeAndETag \
+		TestExportRefusesPathTraversalAndAbsolutePaths \
+		TestExportAuthorizationDeniedIsAudited \
+		TestExportFailureCodesAreDistinct \
+		TestExportStoragePermissionsArePrivate \
+		TestExportDeleteRevokesAccessAndRetainsMetadata \
+		TestExportRestartRecoversQueuedJob \
+		TestExportInterruptedLeaseFailsAndSchedulesCleanup \
+		TestExportLegalHoldSeamSkipsExpiry \
+		TestExportExpiryBlocksNewDownloads \
+		TestExportCleanupRetriesAndDoesNotBlockOtherArtifacts \
+		TestExportCleanupFailureBecomesTerminalAndNotifies \
+		TestExportFairQueueRoundRobinsUsers \
+		TestExportStorageCreatesPrivateDirectories \
+		TestExportStagingVerifiesDigestsAndPermissions \
+		TestExportStorageRefusesPathEscape \
+		TestBundlePackagerIsDeterministicAndRejectsAES \
+		TestExportCleanupFailureDoesNotBlockRetentionCategories \
+		TestMigrationHistoryIsContiguousThrough0034; do \
+		grep -q -- "--- PASS: $$test" $(EXPORTJOBS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "exportjobs: $$count named acceptance tests ran and passed"
+
 ## --- Package update detection and planning (Issue #24) --------------------
 #
 # The package gate covers the fixed-argv adapter, the os-release manager choice, every parser,

@@ -88,6 +88,20 @@ type DeferredRetention struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// ExportCleanupReport is the Issue #47 contribution to one retention run.
+type ExportCleanupReport struct {
+	Status           string `json:"status"`
+	Expired          int    `json:"expired,omitempty"`
+	Interrupted      int    `json:"interrupted,omitempty"`
+	ArtifactsDeleted int    `json:"artifacts_deleted,omitempty"`
+	StagingDeleted   int    `json:"staging_deleted,omitempty"`
+	CleanupRetried   int    `json:"cleanup_retried,omitempty"`
+	CleanupFailed    int    `json:"cleanup_failed,omitempty"`
+	OrphansDeleted   int    `json:"orphans_deleted,omitempty"`
+	DurationMS       int64  `json:"duration_ms"`
+	ErrorCode        string `json:"error_code,omitempty"`
+}
+
 // RetentionReport is the durable summary of the latest retention work.
 type RetentionReport struct {
 	LastRun RunReport `json:"last_run"`
@@ -101,6 +115,9 @@ type RetentionReport struct {
 	// Deferred lists evidence-lifecycle windows that are configured but not cleaned by this
 	// package. The explicit status keeps a switch from looking like a no-op.
 	Deferred map[string]DeferredRetention `json:"deferred,omitempty"`
+	// Exports is the Issue #47 cleanup contribution. A failed export cleanup is reported here and
+	// does not stop the category sweeps that already ran.
+	Exports *ExportCleanupReport `json:"exports,omitempty"`
 }
 
 // ResticRun describes the off-host copy of one #28 snapshot.
@@ -165,6 +182,15 @@ type State struct {
 	UpdatedAt string          `json:"updated_at,omitempty"`
 	Retention RetentionReport `json:"retention"`
 	Backup    BackupReport    `json:"backup"`
+}
+
+// exportReportPtr stores a report only when the export cleaner actually ran.
+func exportReportPtr(report ExportCleanupReport) *ExportCleanupReport {
+	if report.Status == "" {
+		return nil
+	}
+	copy := report
+	return &copy
 }
 
 // LoadState reads the status document, returning an empty state when it does not exist.

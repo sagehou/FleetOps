@@ -8,7 +8,9 @@ result; the Control Plane stores only its digests, and packaging owns the copy's
 
 At-rest decision (accepted in ADR-0009): both ZIP formats are stored in a private temporary directory (directory 0700, files 0600). Production deployments should use host/volume encryption. FleetOps does not add a second application-encryption layer or KMS. The ordinary ZIP is strict-redacted but is not application-encrypted at rest; never describe permissions or redaction as encryption. No static file serving; delivery is only through authenticated handlers.
 
-This document is normative for Issues #44–#49.
+This document is normative for Issues #44–#49. The durable job, private temporary storage, queue
+and storage quotas, TTL and cleanup queue are implemented in
+[EVIDENCE-JOBS.md](EVIDENCE-JOBS.md); #46 owns the normative package layout and #49 owns Legal Hold.
 
 ## Evidence model and snapshot
 
@@ -83,9 +85,10 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Keep Export ID, Task ID, creator, timestamps, format, SHA-256, redaction profile, download history and cleanup result after ZIP deletion. Do not retain ZIP content, password or sensitive file content.
 - Export metadata and download logs have independent retention settings; security audit follows global audit retention.
 - #28 adds the policy switches `--retention-export-metadata`, `--retention-download-records` and
-  `--retention-evidence-artifacts` and records them as `deferred` in the maintenance status. Their
-  actual cleanup, queue/quota handling and Legal Hold remain owned by #47/#48/#49; the switch is
-  not a promise that this build deletes an export row.
+  `--retention-evidence-artifacts` and records them as `deferred` in the maintenance status. #47 now
+  owns the artifact TTL, the durable cleanup queue and the maintenance hook; #48 owns delivery
+  records and #49 owns Legal Hold. The switches remain configurable intent for the metadata and
+  download-record windows rather than a promise that this build deletes an export row.
 
 ## Legal Hold
 

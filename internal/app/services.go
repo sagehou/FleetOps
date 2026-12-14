@@ -1184,6 +1184,11 @@ type Services struct {
 	// EvidenceRedaction is the two-stage redaction, attachment and quarantine surface owned by
 	// Issue #45. It consumes EvidenceSnapshots' frozen evidence.
 	EvidenceRedaction EvidenceRedactionService
+	// Exports is the durable export-job, temporary-storage, quota and cleanup surface owned by
+	// Issue #47. It consumes the frozen snapshot and the redaction run.
+	Exports ExportJobService
+	// ExportMaintenance is the scheduler entry point implemented by the export service.
+	ExportMaintenance ExportMaintenanceService
 	ResourceGraph     ResourceGraphService
 	MCP               McpService
 	Health            HealthService
