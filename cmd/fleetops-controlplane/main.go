@@ -32,6 +32,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/credentials"
 	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
 	controldrift "github.com/sagehou/FleetOps/internal/controlplane/drift"
+	controlevidence "github.com/sagehou/FleetOps/internal/controlplane/evidence"
 	"github.com/sagehou/FleetOps/internal/controlplane/healthchecks"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
@@ -549,6 +550,18 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build resource graph service: %w", err)
 	}
 
+	// The evidence snapshot service reads task, approval, audit, node and configuration-drift state,
+	// so it is built after those are available and before the Task Engine starts serving.
+	evidenceService, err := controlevidence.New(controlevidence.Config{
+		Store:   store,
+		Audit:   auditService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build evidence snapshot service: %w", err)
+	}
+
 	// Healthchecks is constructed before the Task Engine because the engine calls its observer
 	// after every committed transition. The observer only enqueues a local row; the delivery pass
 	// below owns every external call, so an outage cannot fail or delay a task.
@@ -787,21 +800,22 @@ func run(args []string, stdout io.Writer) error {
 	}
 
 	applicationServices := app.Services{
-		Nodes:         nodeService,
-		Agents:        agentService,
-		Telemetry:     heartbeats,
-		Discovery:     discoveryService,
-		Drift:         driftService,
-		Watchtower:    watchtowerService,
-		Packages:      packageService,
-		Logs:          logService,
-		Heartbeat:     heartbeats,
-		Policies:      policyService,
-		AgentConfig:   policyService,
-		Tasks:         taskService,
-		Plans:         taskService,
-		ResourceGraph: resourceGraphService,
-		Audit:         auditService,
+		Nodes:             nodeService,
+		Agents:            agentService,
+		Telemetry:         heartbeats,
+		Discovery:         discoveryService,
+		Drift:             driftService,
+		Watchtower:        watchtowerService,
+		Packages:          packageService,
+		Logs:              logService,
+		Heartbeat:         heartbeats,
+		Policies:          policyService,
+		AgentConfig:       policyService,
+		Tasks:             taskService,
+		Plans:             taskService,
+		ResourceGraph:     resourceGraphService,
+		Audit:             auditService,
+		EvidenceSnapshots: evidenceService,
 	}
 	if applicationServices.Packages == nil {
 		return errors.New("package update service is not wired into the application services")

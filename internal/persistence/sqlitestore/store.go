@@ -230,6 +230,9 @@ func (s *Store) Healthchecks() persistence.HealthcheckRepository {
 	return &healthcheckRepo{r: &repos{store: s}}
 }
 
+// Evidence returns the frozen evidence snapshot surface owned by Issue #44.
+func (s *Store) Evidence() persistence.EvidenceRepository { return &evidenceRepo{r: &repos{store: s}} }
+
 // Maintenance returns the bounded retention surface owned by Issue #28.
 func (s *Store) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: &repos{store: s}}
@@ -631,6 +634,9 @@ func (r *repos) Healthchecks() persistence.HealthcheckRepository {
 func (r *repos) Tasks() persistence.TaskRepository { return &taskRepo{r: r} }
 func (r *repos) ResourceGraph() persistence.ResourceGraphRepository {
 	return &resourceGraphRepo{r: r}
+}
+func (r *repos) Evidence() persistence.EvidenceRepository {
+	return &evidenceRepo{r: r}
 }
 func (r *repos) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: r}

@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, package update, logs, notification, watchtower, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify evidence-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -869,6 +869,52 @@ impact-coverage: ## Report dependency and impact coverage from the last run
 
 .PHONY: impact-verify
 impact-verify: impact-test impact-test-repeat impact-coverage ## Run the dependency-query and impact-analysis gate
+
+## --- Evidence snapshot, core evidence and provenance (Issue #44) ----------
+#
+# The evidence gate covers the frozen-snapshot model and its storage: a write-once snapshot that
+# refuses UPDATE and DELETE at the schema, a content digest that detects a changed item, a core set
+# that cannot be missing or partial, provenance on every item, retained disagreements between
+# sources, and the audit-chain interval as a reference rather than a copy. The service half adds
+# the authorized collection, the 403 plus authz.denied for an out-of-scope read, and the integrity
+# re-check on read.
+#
+# Every test uses a temporary SQLite directory, the real audit chain and the real #22 drift
+# projection. No packaging, redaction pass, ZIP writer or delivery path is involved: those are
+# #45-#49 and add their own gate.
+
+EVIDENCE_DIR ?= $(DIST_DIR)/evidence
+EVIDENCE_PACKAGES := ./internal/domain/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/...
+# The persistence suite owns the migration and concurrency cases; this filter keeps the evidence
+# gate on the Issue #44 evidence and avoids a second full run of the storage suite.
+EVIDENCE_TEST_RUN ?= TestEvidence
+
+.PHONY: evidence-test
+evidence-test: ## Run evidence snapshot, provenance, integrity and authorization tests
+	mkdir -p $(EVIDENCE_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(EVIDENCE_DIR)/coverage.out \
+		-run '$(EVIDENCE_TEST_RUN)' \
+		$(EVIDENCE_PACKAGES) 2>&1 | tee $(EVIDENCE_DIR)/test.log
+
+.PHONY: evidence-test-repeat
+evidence-test-repeat: ## Re-run the write-once, digest and conflict tests to catch flakiness
+	mkdir -p $(EVIDENCE_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(EVIDENCE_TEST_RUN)' \
+		$(EVIDENCE_PACKAGES) 2>&1 | tee $(EVIDENCE_DIR)/repeat.log
+
+.PHONY: evidence-coverage
+evidence-coverage: ## Report evidence coverage from the last run
+	@if [ -s $(EVIDENCE_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(EVIDENCE_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make evidence-test first"; exit 1; \
+	fi
+
+.PHONY: evidence-verify
+evidence-verify: evidence-test evidence-test-repeat evidence-coverage ## Run the evidence snapshot gate
 
 ## --- Package update detection and planning (Issue #24) --------------------
 #
