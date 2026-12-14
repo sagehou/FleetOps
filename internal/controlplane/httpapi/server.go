@@ -89,6 +89,10 @@ type Config struct {
 	Tasks      app.TaskService
 	Plans      app.PlanService
 	TaskEngine app.TaskEngineService
+	// WriteFreezeFile is the path of the disaster-recovery write-freeze marker (Issue #51). When
+	// it exists and is set, mutating requests are refused with a stable dependency_unavailable
+	// problem until the workflow resumes writes. A missing or empty value leaves the gate open.
+	WriteFreezeFile string
 }
 
 // AgentAuthenticator proves the ML-DSA-65 signature on one Agent request and returns the
@@ -304,7 +308,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("FleetOps Control Plane\n"))
 }
 
-// withCommon sets the request id, safe response headers and panic recovery.
+// withCommon sets the request id, safe response headers, the write-freeze gate and panic recovery.
 func (s *Server) withCommon(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := requestID(r)
@@ -315,6 +319,10 @@ func (s *Server) withCommon(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
+		if err := s.checkWriteFreeze(r); err != nil {
+			problem(w, r, err)
+			return
+		}
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				s.cfg.Logger.Error("http handler panic")
@@ -323,6 +331,32 @@ func (s *Server) withCommon(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// checkWriteFreeze refuses a mutating request while a disaster-recovery workflow holds the
+// durable write-freeze marker. Read-only requests and health probes stay available so an operator
+// can still inspect the instance while writes are paused.
+func (s *Server) checkWriteFreeze(r *http.Request) error {
+	if s.cfg.WriteFreezeFile == "" || !isMutatingRequest(r.Method) {
+		return nil
+	}
+	if _, err := os.Stat(s.cfg.WriteFreezeFile); err == nil {
+		return app.NewAuthError(app.AuthCodeDependencyUnavailable,
+			"writes are paused for a disaster-recovery workflow; resume the workflow before mutating the Control Plane")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return app.NewAuthError(app.AuthCodeDependencyUnavailable,
+			"the write-freeze marker cannot be read; check the configured freeze path")
+	}
+	return nil
+}
+
+func isMutatingRequest(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) public(next http.HandlerFunc) http.HandlerFunc {
