@@ -121,9 +121,22 @@ operation.
 
 What the recomputation proves is that the content the Agent claims is the content the approved
 fingerprint covers. It does not prove the Control Plane approved it: the approval and the
-fingerprint's authority stay with the Control Plane (#25) and the Agent's preflight (#21). A
-lifecycle plan that gained a non-empty impact snapshot (#42) is refused until the snapshot travels
-with the request — the helper will not accept a plan it cannot re-fingerprint.
+fingerprint's authority stay with the Control Plane (#25) and the Agent's preflight (#21).
+
+### The frozen impact snapshot is not yet on the wire
+
+#42 freezes a Resource Graph impact snapshot into every plan whose target set has a graph seed, and
+that snapshot is part of the fingerprint. The task a claim delivers still carries only the plan's
+type, risk, target scopes and step identities, so the Agent cannot reconstruct the snapshot and the
+helper cannot re-fingerprint such a plan: it refuses with `plan_fingerprint_mismatch` rather than
+accepting content it cannot prove.
+
+The shipped Control Plane wires the #41 analyzer, so **this is a real limit, not a corner case**:
+helper mode currently serves plans whose impact snapshot is empty (no analyzer, an embedder, or a
+target set with no graph seed). Before it can serve graph-frozen plans, the frozen plan binding has
+to travel to the Agent — a task-payload field populated by the task engine (#20) from the plan
+(#42), owned by the shared contract (#3). Until then the refusal is deliberate: silently skipping
+the impact would turn the proof back into a format check.
 
 The `parameter_names`/`reversible`/`requires_approval` derivation and the empty impact snapshot are
 what make the recomputation exact for the six catalogued operations.
