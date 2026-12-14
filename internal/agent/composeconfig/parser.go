@@ -652,7 +652,7 @@ func parseMount(spec string) (Mount, bool) {
 		// A bind source is a host path. It is dropped; only the destination and mode remain.
 		return Mount{Type: "bind", Target: target, ReadOnly: readOnly}, true
 	}
-	if !validateKeyName(source) {
+	if _, ok := validateKeyName(source); !ok {
 		return Mount{}, false
 	}
 	return Mount{Type: "volume", Name: source, Target: target, ReadOnly: readOnly}, true
@@ -717,10 +717,10 @@ func validateEnvName(name string) bool {
 }
 
 // validateKeyName accepts a bounded Compose object name.
-func validateKeyName(value string) bool {
+func validateKeyName(value string) (string, bool) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || len(trimmed) > MaxNameLength {
-		return false
+		return "", false
 	}
 	for _, character := range trimmed {
 		switch {
@@ -729,10 +729,10 @@ func validateKeyName(value string) bool {
 		case character >= '0' && character <= '9':
 		case character == '.' || character == '_' || character == '-':
 		default:
-			return false
+			return "", false
 		}
 	}
-	return true
+	return trimmed, true
 }
 
 // validateReference accepts a relative Compose file reference without traversal.
