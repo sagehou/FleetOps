@@ -3153,6 +3153,153 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Two-stage redaction, attachment validation, ClamAV and quarantine (Issue #45).
+  # ---------------------------------------------------------------------------
+  redaction:
+    name: redaction
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/redaction
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "clamav=not-installed (adapter is exercised against an in-process clamd double)"
+          } | tee dist/redaction/build-metadata.txt
+
+      - name: Two-stage redaction, attachment, scanner and quarantine tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make redaction-verify 2>&1 | tee dist/redaction/verify.log
+
+      - name: Redaction coverage summary
+        if: always()
+        run: |
+          if [ -s dist/redaction/coverage.out ]; then
+            {
+              echo '### Redaction coverage'
+              echo '```text'
+              go tool cover -func=dist/redaction/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # Issue #45's checklist is only meaningful if a named test proves each item. This fails when
+        # a test is renamed or removed, so the checklist cannot go stale after the PR is merged.
+        run: |
+          set -euo pipefail
+          required=(
+            TestRedactionRequiresBothPasses
+            TestRedactionPreviewCarriesNoPlaintext
+            TestRedactionRejectsAMixedRuleSetVersion
+            TestRedactionCategoriesAreProfileDependent
+            TestAttachmentInfectedIsAlwaysQuarantined
+            TestScanOutcomesAreExplicitStates
+            TestUnscannedPolicyFollowsTheFormat
+            TestUnavailableScannerRefusesTheExport
+            TestAttachmentPathRefusesTraversalAndSpecialShapes
+            TestRedactionRunRefusesAnUnquarantinedInfectedAttachment
+            TestRedactionRunDigestIsOrderIndependent
+            TestQuarantineReleaseRequiresEveryCondition
+            TestArchiveScanStatsRejectAnUndeclaredLimit
+            TestRedactionAlwaysRunsBothPasses
+            TestRedactionExportPassCatchesWhatCollectionMissed
+            TestRedactionRuleSetVersionChangeIsDetected
+            TestRedactionProfilesHideDifferentCategories
+            TestRedactionKeepsReadableMetadata
+            TestRedactionRulesCoverKnownCredentialShapes
+            TestRedactionPassRejectsAnotherProfile
+            TestAttachmentAllowlistAcceptsDeclaredTypes
+            TestAttachmentUnknownTypeIsRefusedByDefault
+            TestAttachmentBudgetIsEnforcedBeforeScanning
+            TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk
+            TestArchiveInspectionIsBounded
+            TestArchiveInspectionDetectsNestedDepthLimit
+            TestArchiveInspectionExpandedBoundStopsABomb
+            TestArchiveInspectionMarksEncryptedMembers
+            TestArchiveInspectionGzipAndTar
+            TestArchiveLimitsRejectUnsafeConfiguration
+            TestArchiveDetectionMatchesDeclaredType
+            TestDisabledScannerReportsExplicitly
+            TestScannerUnavailableRefusesExport
+            TestScannerFailureAndTimeoutAreNotClean
+            TestScannerInfectedIsQuarantined
+            TestClamAVAdapterSpeaksTheInstreamFrame
+            TestClamAVAdapterReportsProtocolFailure
+            TestClamAVAdapterUnreachableIsUnavailable
+            TestClamAVAdapterRequiresAnExplicitRemoteAddress
+            TestClamAVSignatureStaleness
+            TestCollectorRunsTheCollectionStage
+            TestEvidenceRedactionRunsBothStagesAndAudits
+            TestEvidenceRedactionPreviewShowsCountsNotPlaintext
+            TestEvidenceRedactionScannerUnavailableRefusesExport
+            TestEvidenceRedactionQuarantinesAnInfectedAttachment
+            TestEvidenceRedactionExcludesUnscannedFromTheOrdinaryZip
+            TestEvidenceRedactionMarksAnEncryptedArchiveUnscanned
+            TestEvidenceRedactionRefusesANonWhitelistedAttachment
+            TestEvidenceRedactionRefusesASuppliedRuleSetMismatch
+            TestEvidenceRedactionReadIsForbiddenAndAudited
+            TestEvidenceQuarantineReportIsOwnerOnlyAndScoped
+            TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature
+            TestEvidenceRedactionRunIsWriteOnce
+            TestRedactionMigrationIsAdditiveAndContiguous
+            TestRedactionStoreRejectsAnUnstorableRun
+            TestRedactionRunSurvivesRestartWithItsDigest
+            TestRedactionRunIsWriteOnce
+            TestRedactionRunStoresEveryScanField
+            TestRedactionRunReadRefusesTamperedRows
+            TestQuarantineListIsScopeFilteredAndAllOrNothing
+            TestQuarantineReleaseIsAppendedAndConditioned
+            TestRedactionMigrationIsRegisteredInTheStore
+          )
+          log=dist/redaction/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name} " "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^redaction: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/redaction/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the redaction acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran (gate verified ${count})"
+
+      - name: Upload redaction reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: redaction-reports
+          path: dist/redaction/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+
+  # ---------------------------------------------------------------------------
   # Web: ESLint, Prettier, typecheck, unit tests and production build.
   # ---------------------------------------------------------------------------
   web:
@@ -3816,6 +3963,7 @@ jobs:
       - notifications
       - healthchecks
       - evidence
+      - redaction
       - bootstrap
       - identity
       - tasks
@@ -3857,6 +4005,7 @@ jobs:
         notifications=${{ needs.notifications.result }}
         healthchecks=${{ needs.healthchecks.result }}
         evidence=${{ needs.evidence.result }}
+        redaction=${{ needs.redaction.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}
         tasks=${{ needs.tasks.result }}
