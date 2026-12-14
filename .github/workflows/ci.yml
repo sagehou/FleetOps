@@ -1916,6 +1916,110 @@ jobs:
 
 
   # ---------------------------------------------------------------------------
+  # Dry Run plan, frozen impact and execution binding (Issue #42): immutable
+  # plan content and provenance, the real #41 snapshot and its reproducible graph
+  # version, new-plan versioning, one-plan/one-task binding, duplicate replay,
+  # expiry refusal, and the fingerprint/approval/target/impact execution precheck
+  # with a denied plan.execution_refused audit record. Every test uses a temporary
+  # SQLite directory, the real Resource Graph and Task services and the real audit
+  # chain, so no VPS, daemon or privileged runner is involved. A skipped named test
+  # is treated as missing.
+  # ---------------------------------------------------------------------------
+  dryrun:
+    name: dryrun
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/dryrun
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/dryrun/build-metadata.txt
+
+      - name: Immutable plan, impact provenance and execution precheck tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make dryrun-verify 2>&1 | tee dist/dryrun/verify.log
+
+      - name: Dry Run coverage summary
+        if: always()
+        run: |
+          if [ -s dist/dryrun/coverage.out ]; then
+            {
+              echo '### Dry Run coverage'
+              echo '```text'
+              go tool cover -func=dist/dryrun/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # `dryrun-verify` greps each acceptance name and prints the count it verified.
+        # This step re-reads that number so a shortened list is visible and a renamed test
+        # fails here instead of quietly shrinking the gate.
+        run: |
+          set -euo pipefail
+          required=(
+            TestDryRunPlanIsImmutableAndVersioned
+            TestDryRunImpactSnapshotIsCapturedAndReproducible
+            TestDryRunExecutionBindsOnePlanOnce
+            TestDryRunExpiredPlanIsRefused
+            TestDryRunExecutionRefusesImpactDrift
+            TestDryRunExecutionRefusesFingerprintDrift
+            TestDryRunExecutionRefusesTargetDrift
+            TestDryRunExecutionChecksAreAudited
+            TestDryRunTaskCreationRequiresAnApprovedUnboundPlan
+            TestDryRunExecutionRefusesMissingProvenance
+            TestDryRunPlanImmutabilityCoversEveryColumn
+            TestDryRunNewVersionSupersedesOlderPlan
+          )
+          log=dist/dryrun/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^dryrun: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/dryrun/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the Dry Run acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "dryrun: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 12
+
+      - name: Upload Dry Run reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dryrun-reports
+          path: dist/dryrun/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Package updates (Issue #24) and upgrade execution (Issue #26): fixed-argv apt/dnf
   # detection on the local metadata cache, the four availability states plus
   # lock/metadata/timeout/output details, the versioned event payload, package
@@ -3572,6 +3676,7 @@ jobs:
       - systemd
       - resourcegraph
       - impact
+      - dryrun
       - drift
       - packages
       - watchtower
@@ -3611,6 +3716,7 @@ jobs:
         systemd=${{ needs.systemd.result }}
         resourcegraph=${{ needs.resourcegraph.result }}
         impact=${{ needs.impact.result }}
+        dryrun=${{ needs.dryrun.result }}
         drift=${{ needs.drift.result }}
         packages=${{ needs.packages.result }}
         watchtower=${{ needs.watchtower.result }}

@@ -61,6 +61,10 @@ candidates, a presence lifecycle and stable-identity tombstones. Read
 [docs/RESOURCE-GRAPH.md](docs/RESOURCE-GRAPH.md) for identity keys, provenance rules and the
 authorization boundary between the internal full graph and the caller-facing view.
 
+Dry Run plans freeze that graph analysis into an immutable, fingerprinted plan and revalidate the
+fingerprint, target set and impact snapshot before binding the plan to its one task. Read
+[docs/DRY-RUN.md](docs/DRY-RUN.md) for the provenance, refusal reason codes and the #43 boundary.
+
 ## Persistence
 
 `internal/persistence` is the storage contract and `internal/persistence/sqlitestore` is the SQLite

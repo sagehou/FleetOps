@@ -160,13 +160,15 @@ const (
 	// Plan and approval actions (Issue #25). The request action is separate from the decision
 	// actions so an approver's queue can be reconstructed from the chain without reading plan
 	// content, which deliberately lives outside the audit record.
-	AuditActionPlanCreated       = "plan.created"
-	AuditActionPlanExpired       = "plan.expired"
-	AuditActionPlanInvalidated   = "plan.invalidated"
-	AuditActionApprovalRequested = "approval.requested"
-	AuditActionApprovalGranted   = "approval.granted"
-	AuditActionApprovalRejected  = "approval.rejected"
-	AuditActionApprovalExpired   = "approval.expired"
-	AuditActionApprovalRevoked   = "approval.revoked"
-	AuditActionApprovalFailed    = "approval.failed"
+	AuditActionPlanCreated          = "plan.created"
+	AuditActionPlanExpired          = "plan.expired"
+	AuditActionPlanInvalidated      = "plan.invalidated"
+	AuditActionPlanExecutionRefused = "plan.execution_refused"
+	AuditActionPlanSuperseded       = "plan.superseded"
+	AuditActionApprovalRequested    = "approval.requested"
+	AuditActionApprovalGranted      = "approval.granted"
+	AuditActionApprovalRejected     = "approval.rejected"
+	AuditActionApprovalExpired      = "approval.expired"
+	AuditActionApprovalRevoked      = "approval.revoked"
+	AuditActionApprovalFailed       = "approval.failed"
 )

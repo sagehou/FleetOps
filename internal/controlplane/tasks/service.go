@@ -138,6 +138,17 @@ type ReadRunner interface {
 	ReadTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error
 }
 
+// ImpactAnalyzer is the narrow Issue #41 port the plan service uses.
+//
+// It is deliberately two methods, not the whole Resource Graph surface: plan creation captures a
+// read-only snapshot, and submission re-runs the same analysis as an execution precondition. A
+// nil analyzer is valid for embedders and focused tests; in that case a plan records the explicit
+// empty snapshot rather than guessing impact. The Control Plane wires the real graph service.
+type ImpactAnalyzer interface {
+	AnalyzeImpact(ctx context.Context, actor app.Actor, request app.ImpactRequest) (app.ImpactAnalysis, error)
+	VerifyImpactComplete(ctx context.Context, actor app.Actor, request app.ImpactRequest) (domain.ImpactSnapshot, error)
+}
+
 // Config configures the Task Engine.
 type Config struct {
 	// Store is the persistence surface. It is required.
@@ -162,6 +173,9 @@ type Config struct {
 	// deadline is the earlier of this and the plan's approval expiry, so a task can never outlive
 	// the approval that authorized it.
 	TaskTTL time.Duration
+	// Impact captures and revalidates the #41 impact snapshot. Nil records the explicit empty
+	// snapshot; the Control Plane always wires the Resource Graph service.
+	Impact ImpactAnalyzer
 	// Logger receives operational lines. It never receives task parameters, log text or secrets.
 	Logger *slog.Logger
 	// Events receives post-commit task changes for the MCP subscription channel. Nil is valid:
@@ -189,6 +203,7 @@ type Service struct {
 	lease       time.Duration
 	maxAttempt  time.Duration
 	taskTTL     time.Duration
+	impact      ImpactAnalyzer
 	logger      *slog.Logger
 	events      EventSink
 	transitions domain.TaskTransitionObserver
@@ -253,6 +268,7 @@ func New(config Config) (*Service, error) {
 		lease:       lease,
 		maxAttempt:  maxAttempt,
 		taskTTL:     taskTTL,
+		impact:      config.Impact,
 		logger:      logger,
 		events:      config.Events,
 		transitions: config.Transitions,
@@ -467,6 +483,16 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	} else if !errors.Is(existingErr, persistence.ErrNotFound) {
 		return app.IdempotentResult[domain.Task]{}, mapStoreError(existingErr)
 	}
+	if plan.SupersededBy != nil && *plan.SupersededBy != "" {
+		domainPlan, hydrateErr := planFromStorage(plan)
+		if hydrateErr != nil {
+			return app.IdempotentResult[domain.Task]{}, mapStoreError(hydrateErr)
+		}
+		return app.IdempotentResult[domain.Task]{}, s.refusePlanExecution(ctx, actor, domainPlan,
+			"plan_superseded", app.AuthCodePlanNotExecutable, map[string]any{
+				"superseded_by": *plan.SupersededBy,
+			})
+	}
 	if err := executable(plan, now); err != nil {
 		return app.IdempotentResult[domain.Task]{}, err
 	}
@@ -489,6 +515,13 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	if !s.actorHasScopesFor(ctx, actor, plan.Targets) {
 		return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a node outside the caller's resource scope")
+	}
+	// The executable checks above answer "is the lifecycle open?". They are necessary but not
+	// sufficient: the plan was approved against a target set, a graph snapshot and a fingerprint,
+	// and all three can drift before this instant. The precheck re-derives them and refuses with a
+	// stable reason instead of binding work nobody approved.
+	if err := s.revalidatePlanForExecution(ctx, actor, plan, now); err != nil {
+		return app.IdempotentResult[domain.Task]{}, err
 	}
 
 	taskID, idErr := s.newID()
@@ -513,13 +546,15 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 			}
 		}
 		return s.recordAudit(ctx, repos, actor, domain.AuditActionTaskCreated, *task, nil, map[string]any{
-			"plan_id":           planID,
-			"plan_fingerprint":  plan.Fingerprint,
-			"task_type":         task.Type,
-			"risk":              string(task.Risk),
-			"step_count":        len(task.Steps),
-			"requires_approval": plan.RequiresApproval,
-			"status":            string(task.Status()),
+			"plan_id":              planID,
+			"plan_fingerprint":     plan.Fingerprint,
+			"impact_source":        string(plan.ImpactProvenance.Source),
+			"impact_graph_version": plan.ImpactProvenance.GraphVersion,
+			"task_type":            task.Type,
+			"risk":                 string(task.Risk),
+			"step_count":           len(task.Steps),
+			"requires_approval":    plan.RequiresApproval,
+			"status":               string(task.Status()),
 		})
 	})
 	if err != nil {
@@ -530,6 +565,11 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 			if existing, existingErr := s.store.Tasks().FindTaskByPlan(ctx, planID); existingErr == nil {
 				return app.IdempotentResult[domain.Task]{Value: existing, Replayed: true}, nil
 			}
+			// The plan binding is a compare-and-set on `approved` inside the same transaction as
+			// the task insert. A conflict with no other task means the plan moved between the
+			// precheck and the write (for example, it was revoked or expired concurrently).
+			return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePlanNotExecutable,
+				"the plan is no longer approved, unexpired and unbound")
 		}
 		return app.IdempotentResult[domain.Task]{}, mapStoreError(err)
 	}
@@ -543,6 +583,10 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 
 // executable reports whether a plan may be bound to an execution now.
 func executable(plan persistence.StoredPlan, now domain.Timestamp) error {
+	if plan.SupersededBy != nil && *plan.SupersededBy != "" {
+		return app.NewAuthError(app.AuthCodePlanNotExecutable,
+			"the plan was superseded by a newer version")
+	}
 	if plan.DryRunOnly {
 		return app.NewAuthError(app.AuthCodePlanNotExecutable, "a dry-run-only plan cannot be executed")
 	}

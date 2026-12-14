@@ -197,6 +197,35 @@ func TestTaskCreationIsPersistedBeforeAcknowledgment(t *testing.T) {
 	}
 }
 
+// TestDryRunTaskCreationRequiresAnApprovedUnboundPlan proves the execution binding is a compare-and-set
+// on the plan's lifecycle, not a separate read followed by an insert.
+func TestDryRunTaskCreationRequiresAnApprovedUnboundPlan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	seedTaskGraph(t, store)
+	insertTaskPlan(ctx, t, store)
+	if _, err := store.Database().Writer().ExecContext(ctx,
+		"UPDATE plans SET status = 'invalidated' WHERE id = ?", taskTestPlanID); err != nil {
+		t.Fatalf("invalidate plan: %v", err)
+	}
+	task := newTaskFixture(t, taskTestTaskID)
+	if err := store.Tasks().CreateTask(ctx, task); !errors.Is(err, persistence.ErrConflict) {
+		t.Fatalf("CreateTask on an invalidated plan = %v, want ErrConflict", err)
+	}
+	var count int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM tasks WHERE plan_id = ?", taskTestPlanID).Scan(&count); err != nil {
+		t.Fatalf("count tasks: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("a refused binding left %d task rows", count)
+	}
+}
+
 // TestTaskClaimIsCompareAndSet is the concurrency acceptance case: many claimers race for one task
 // and exactly one wins, with one attempt row written.
 func TestTaskClaimIsCompareAndSet(t *testing.T) {
