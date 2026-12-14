@@ -675,7 +675,7 @@ func TestDependencyQueryPaginationAndStableOrdering(t *testing.T) {
 	f := newGraphFixture(t)
 	extra := make([]domain.Resource, 0, 5)
 	for index := 1; index <= 5; index++ {
-		id := domain.ResourceID(fmt.Sprintf("impact-%d", index))
+		id := fmt.Sprintf("impact-%d", index)
 		extra = append(extra, seedResource(id, contract.ResourceKindContainer, f.nodeA))
 	}
 	if _, err := f.store.Telemetry().ApplyInventoryReport(ctx, domain.InventoryReport{
@@ -767,7 +767,7 @@ func TestImpactLimitsRejectOversizedInputs(t *testing.T) {
 	}
 	targets := make([]domain.ResourceID, domain.MaxImpactDirectTargets+1)
 	for index := range targets {
-		targets[index] = domain.ResourceID(fmt.Sprintf("target-%05d", index))
+		targets[index] = fmt.Sprintf("target-%05d", index)
 	}
 	if _, err := f.service.AnalyzeImpact(ctx, f.instanceActor(), app.ImpactRequest{
 		Targets: targets,
