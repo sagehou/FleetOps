@@ -198,6 +198,97 @@ func RequiredEvidenceKinds(snapshot EvidenceSnapshot) []EvidenceKind {
 	return required
 }
 
+// ItemNodeID returns the node identity one item is about, or "" when it names none.
+//
+// The identity comes from the subject when the item is about a node, and otherwise from the
+// kind-specific reference, which names the node whose record the item points at. A task, plan,
+// approval or audit-interval item is about the work rather than a host and has no node identity.
+func ItemNodeID(item EvidenceItem) NodeID {
+	if item.Subject.NodeID != nil && *item.Subject.NodeID != "" {
+		return *item.Subject.NodeID
+	}
+	switch {
+	case item.NodeStatus != nil:
+		return item.NodeStatus.NodeID
+	case item.ConfigDrift != nil:
+		return item.ConfigDrift.NodeID
+	case item.LogFragment != nil:
+		return item.LogFragment.NodeID
+	default:
+		return ""
+	}
+}
+
+// NodeIdentities returns every node identity the snapshot references.
+//
+// The set is the union of the frozen scope and the nodes the items and declared gaps are about.
+// The write path requires the second to be a subset of the first, so in a valid snapshot this is
+// exactly the scope's node set. It is computed as a union anyway because the read path must not
+// depend on that invariant holding: an authorization decision that trusted a stored scope while the
+// rows behind it named other nodes would hand out evidence outside the caller's reach.
+//
+// The result is sorted and de-duplicated so it is stable for comparison and for storage.
+func (s EvidenceSnapshot) NodeIdentities() []NodeID {
+	seen := make(map[NodeID]struct{}, len(s.Scope)+len(s.Items))
+	for _, scope := range s.Scope {
+		if scope.Type == contract.ScopeTypeNode && scope.ID != "" {
+			seen[scope.ID] = struct{}{}
+		}
+	}
+	for _, item := range s.Items {
+		if nodeID := ItemNodeID(item); nodeID != "" {
+			seen[nodeID] = struct{}{}
+		}
+	}
+	for _, missing := range s.Missing {
+		if missing.Subject.NodeID != nil && *missing.Subject.NodeID != "" {
+			seen[*missing.Subject.NodeID] = struct{}{}
+		}
+	}
+	nodes := make([]NodeID, 0, len(seen))
+	for nodeID := range seen {
+		nodes = append(nodes, nodeID)
+	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i] < nodes[j] })
+	return nodes
+}
+
+// ValidateScope reports whether every referenced node is inside the frozen scope.
+//
+// This is the write-path half of the authorization rule. A snapshot is readable only when the
+// reader's scope covers everything it contains, so a snapshot that contains a node outside its own
+// declared scope would be permanently unreadable-but-readable: the scope would authorize one set of
+// nodes while the rows disclosed another, and because a snapshot is write-once the widening could
+// never be undone. Refusing at construction is the only place the mistake is still cheap.
+func (s EvidenceSnapshot) ValidateScope() error {
+	allowed := make(map[NodeID]struct{}, len(s.Scope))
+	for _, scope := range s.Scope {
+		if scope.Type == contract.ScopeTypeNode && scope.ID != "" {
+			allowed[scope.ID] = struct{}{}
+		}
+	}
+	for _, item := range s.Items {
+		nodeID := ItemNodeID(item)
+		if nodeID == "" {
+			continue
+		}
+		if _, covered := allowed[nodeID]; !covered {
+			return fmt.Errorf("%w: evidence item %q names node %q outside the frozen scope",
+				ErrEvidenceInvalid, item.ID, nodeID)
+		}
+	}
+	for _, missing := range s.Missing {
+		if missing.Subject.NodeID == nil || *missing.Subject.NodeID == "" {
+			continue
+		}
+		if _, covered := allowed[*missing.Subject.NodeID]; !covered {
+			return fmt.Errorf("%w: declared gap %q names node %q outside the frozen scope",
+				ErrEvidenceInvalid, missing.Kind, *missing.Subject.NodeID)
+		}
+	}
+	return nil
+}
+
 // EvidenceGapReason is the stable machine reason a piece of evidence is absent.
 //
 // It mirrors the contract's `ExportMissingEvidence.reason` enum so a missing-evidence record can
@@ -912,6 +1003,9 @@ func NewEvidenceSnapshot(request EvidenceSnapshotRequest, now Timestamp) (*Evide
 		}
 		declaredGaps[key] = struct{}{}
 	}
+	if err := snapshot.ValidateScope(); err != nil {
+		return nil, err
+	}
 	if err := snapshot.ValidateCore(); err != nil {
 		return nil, err
 	}
@@ -1292,12 +1386,19 @@ func canonicalItems(items []EvidenceItem) []EvidenceItem {
 	return out
 }
 
-// canonicalMissing sorts gaps by kind, source and instant.
+// canonicalMissing sorts gaps so the digest does not depend on the order they were declared in.
+//
+// The kind alone is not enough: one snapshot may declare the same kind of gap for several subjects,
+// which is exactly why the storage primary key is an explicit position. Ordering by kind, subject,
+// source and instant makes two equal gap sets produce one encoding whatever order they arrived in.
 func canonicalMissing(missing []EvidenceMissingEvidence) []EvidenceMissingEvidence {
 	out := append([]EvidenceMissingEvidence(nil), missing...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind
+		}
+		if left, right := subjectKey(out[i].Subject), subjectKey(out[j].Subject); left != right {
+			return left < right
 		}
 		if out[i].Source != out[j].Source {
 			return out[i].Source < out[j].Source

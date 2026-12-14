@@ -2994,6 +2994,8 @@ jobs:
             TestEvidenceSnapshotContentDigestDetectsATamperedItem
             TestEvidenceSnapshotDigestIsOrderIndependent
             TestEvidenceSnapshotDigestIgnoresTheCollectionInstant
+            TestEvidenceSnapshotDigestIsOrderIndependentForGaps
+            TestEvidenceSnapshotRefusesAnItemOutsideItsScope
             TestEvidenceCoreKindCannotBeMissingOrPartial
             TestEvidenceOptionalKindMayBeMissingWithReason
             TestEvidenceItemRequiresATraceableSource
@@ -3007,6 +3009,7 @@ jobs:
             TestEvidenceSnapshotReadRefusesTamperedRows
             TestEvidenceSnapshotRejectsAnIncompleteCore
             TestEvidenceGapsForSeveralSubjectsAreAllStored
+            TestEvidenceSnapshotListIsAllOrNothing
             TestEvidenceSnapshotListIsScopeFiltered
             TestEvidenceSnapshotLookupByTask
             TestEvidenceMigrationIsAdditiveAndContiguous
@@ -3015,6 +3018,11 @@ jobs:
             TestEvidenceSnapshotRejectsACutoffBeforeTheTaskFinished
             TestEvidenceSnapshotVerifiesAndReportsTampering
             TestEvidenceDistinctConfigurationRecordsAreNotAConflict
+            TestEvidenceCollectRefusesATargetOutsideTheScope
+            TestEvidenceMixedScopeSnapshotIsNotReadable
+            TestEvidenceMixedScopeSnapshotIsNotListed
+            TestEvidenceSnapshotRejectsAnApprovalLandingAfterTheCutoff
+            TestEvidenceSnapshotRejectsANodeUpdatedAfterTheCutoff
             TestEvidenceReadIsForbiddenAndAudited
             TestEvidenceListIsScopeFiltered
           )

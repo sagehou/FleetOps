@@ -47,6 +47,9 @@ func (e *evidenceRepo) CreateSnapshot(ctx context.Context, snapshot domain.Evide
 	if err := snapshot.Verify(); err != nil {
 		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
+	if err := snapshot.ValidateScope(); err != nil {
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
+	}
 	if err := snapshot.ValidateCore(); err != nil {
 		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
@@ -72,6 +75,13 @@ INSERT INTO evidence_snapshots (
 		)
 		if err != nil {
 			return fmt.Errorf("create evidence snapshot: %w", err)
+		}
+		for _, nodeID := range snapshot.NodeIdentities() {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO evidence_snapshot_nodes (snapshot_id, node_id) VALUES (?, ?)`,
+				snapshot.ID, nodeID); err != nil {
+				return fmt.Errorf("create evidence snapshot node %q: %w", nodeID, err)
+			}
 		}
 		for _, item := range snapshot.Items {
 			if err := insertEvidenceItem(ctx, tx, snapshot.ID, item); err != nil {
@@ -225,6 +235,9 @@ func (e *evidenceRepo) GetSnapshot(ctx context.Context,
 	if err := snapshot.Verify(); err != nil {
 		return domain.EvidenceSnapshot{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
 	}
+	if err := e.verifyNodeIndex(ctx, e.r.read(), snapshot); err != nil {
+		return domain.EvidenceSnapshot{}, err
+	}
 	return snapshot, nil
 }
 
@@ -246,6 +259,9 @@ func (e *evidenceRepo) GetSnapshotForTask(ctx context.Context,
 	}
 	if err := snapshot.Verify(); err != nil {
 		return domain.EvidenceSnapshot{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	if err := e.verifyNodeIndex(ctx, e.r.read(), snapshot); err != nil {
+		return domain.EvidenceSnapshot{}, err
 	}
 	return snapshot, nil
 }
@@ -522,18 +538,7 @@ func (e *evidenceRepo) ListSnapshots(ctx context.Context, filter persistence.Evi
 		args  []any
 	)
 	query.WriteString(`SELECT` + evidenceSnapshotColumns + ` FROM evidence_snapshots s WHERE 1 = 1`)
-	if filter.TaskID != nil {
-		query.WriteString(" AND s.task_id = ?")
-		args = append(args, *filter.TaskID)
-	}
-	if filter.From != nil {
-		query.WriteString(" AND s.collected_at >= ?")
-		args = append(args, formatTime(*filter.From))
-	}
-	if filter.To != nil {
-		query.WriteString(" AND s.collected_at <= ?")
-		args = append(args, formatTime(*filter.To))
-	}
+	appendEvidenceFilters(&query, &args, filter)
 	appendEvidenceScope(&query, &args, filter)
 	if cursor, err := decodeEvidenceCursor(page.Cursor); err != nil {
 		return persistence.EvidenceSnapshotPage{}, err
@@ -546,13 +551,23 @@ func (e *evidenceRepo) ListSnapshots(ctx context.Context, filter persistence.Evi
 	query.WriteString(" ORDER BY s.collected_at DESC, s.id DESC LIMIT ?")
 	args = append(args, limit+1)
 
+	// Count the snapshots the grant only partly covers before reading a page: the caller has to be
+	// able to tell "nothing else exists" from "part of this is not yours".
+	partiallyVisible, err := e.countPartiallyVisible(ctx, filter)
+	if err != nil {
+		return persistence.EvidenceSnapshotPage{}, err
+	}
+
 	rows, err := e.r.read().QueryContext(ctx, query.String(), args...)
 	if err != nil {
 		return persistence.EvidenceSnapshotPage{}, fmt.Errorf("list evidence snapshots: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	result := persistence.EvidenceSnapshotPage{Items: make([]domain.EvidenceSnapshot, 0, limit)}
+	result := persistence.EvidenceSnapshotPage{
+		Items:            make([]domain.EvidenceSnapshot, 0, limit),
+		PartiallyVisible: partiallyVisible,
+	}
 	for rows.Next() {
 		snapshot, err := scanEvidenceHeader(rows)
 		if err != nil {
@@ -570,6 +585,75 @@ func (e *evidenceRepo) ListSnapshots(ctx context.Context, filter persistence.Evi
 		result.NextCursor = encodeEvidenceCursor(last.CollectedAt, last.ID)
 	}
 	return result, nil
+}
+
+// verifyNodeIndex checks that the node index matches the nodes the snapshot actually references.
+//
+// evidence_snapshot_nodes exists so the list query can decide visibility without parsing item
+// references. That only helps if the index and the rows agree: an index that omitted a node would
+// let the list return a snapshot the single-snapshot read refuses, so a mismatch is reported as
+// corruption rather than quietly preferred one way or the other.
+func (e *evidenceRepo) verifyNodeIndex(ctx context.Context, reader dbTX,
+	snapshot domain.EvidenceSnapshot) error {
+	rows, err := reader.QueryContext(ctx,
+		`SELECT node_id FROM evidence_snapshot_nodes WHERE snapshot_id = ? ORDER BY node_id ASC`,
+		snapshot.ID)
+	if err != nil {
+		return fmt.Errorf("read evidence snapshot nodes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	stored := make([]domain.NodeID, 0, 4)
+	for rows.Next() {
+		var nodeID string
+		if err := rows.Scan(&nodeID); err != nil {
+			return fmt.Errorf("scan evidence snapshot node: %w", err)
+		}
+		stored = append(stored, nodeID)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate evidence snapshot nodes: %w", err)
+	}
+	expected := snapshot.NodeIdentities()
+	if len(stored) != len(expected) {
+		return fmt.Errorf("%w: evidence snapshot %s indexes %d node(s) but references %d",
+			persistence.ErrCorrupt, snapshot.ID, len(stored), len(expected))
+	}
+	for index := range expected {
+		if stored[index] != expected[index] {
+			return fmt.Errorf("%w: evidence snapshot %s node index disagrees at position %d",
+				persistence.ErrCorrupt, snapshot.ID, index)
+		}
+	}
+	return nil
+}
+
+// countPartiallyVisible counts the snapshots a scoped filter matched but cannot return in full.
+//
+// It is skipped for an unrestricted caller, who by definition cannot leave anything out.
+func (e *evidenceRepo) countPartiallyVisible(ctx context.Context,
+	filter persistence.EvidenceSnapshotFilter) (int, error) {
+	if filter.Unrestricted {
+		return 0, nil
+	}
+	if !filter.Scoped && len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedNodeGroupIDs) == 0 {
+		return 0, nil
+	}
+	if len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedNodeGroupIDs) == 0 {
+		return 0, nil
+	}
+	var (
+		query strings.Builder
+		args  []any
+	)
+	query.WriteString(`SELECT COUNT(*) FROM evidence_snapshots s WHERE 1 = 1`)
+	appendEvidenceFilters(&query, &args, filter)
+	appendPartiallyVisible(&query, &args, filter)
+	var count int
+	if err := e.r.read().QueryRowContext(ctx, query.String(), args...).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count partially visible evidence snapshots: %w", err)
+	}
+	return count, nil
 }
 
 // scanEvidenceHeader reads one snapshot header from a list query.
@@ -611,10 +695,33 @@ func scanEvidenceHeader(row scanRow) (domain.EvidenceSnapshot, error) {
 	return snapshot, nil
 }
 
+// appendEvidenceFilters renders the filters that are not part of the authorization decision.
+func appendEvidenceFilters(query *strings.Builder, args *[]any,
+	filter persistence.EvidenceSnapshotFilter) {
+	if filter.TaskID != nil {
+		query.WriteString(" AND s.task_id = ?")
+		*args = append(*args, *filter.TaskID)
+	}
+	if filter.From != nil {
+		query.WriteString(" AND s.collected_at >= ?")
+		*args = append(*args, formatTime(*filter.From))
+	}
+	if filter.To != nil {
+		query.WriteString(" AND s.collected_at <= ?")
+		*args = append(*args, formatTime(*filter.To))
+	}
+}
+
 // appendEvidenceScope applies the caller's node scope before a page is cut.
 //
-// A scoped filter with no grant matches nothing rather than everything, which is the fail-closed
-// answer the rest of the storage layer uses.
+// The rule is all-or-nothing and deliberately *not* "any item matches": a snapshot is readable only
+// when every node it references is inside the caller's grant. An EXISTS over matching items would
+// return a snapshot that also holds out-of-scope evidence, which is exactly the leak a write-once
+// snapshot cannot recover from.
+//
+// A scoped caller with no grant matches nothing rather than everything, and a snapshot that
+// references no node at all is invisible to a node-scoped caller because there is nothing to
+// authorize it against.
 func appendEvidenceScope(query *strings.Builder, args *[]any,
 	filter persistence.EvidenceSnapshotFilter) {
 	if filter.Unrestricted {
@@ -627,9 +734,55 @@ func appendEvidenceScope(query *strings.Builder, args *[]any,
 		query.WriteString(" AND 0 = 1")
 		return
 	}
-	query.WriteString(" AND EXISTS (SELECT 1 FROM evidence_items i WHERE i.snapshot_id = s.id AND (")
+	// The snapshot must reference at least one node ...
+	query.WriteString(" AND EXISTS (SELECT 1 FROM evidence_snapshot_nodes n WHERE n.snapshot_id = s.id)")
+	// ... and no referenced node may fall outside the grant.
+	query.WriteString(" AND NOT EXISTS (SELECT 1 FROM evidence_snapshot_nodes n")
+	query.WriteString(" WHERE n.snapshot_id = s.id")
+	query.WriteString(" AND ")
+	appendOutsideGrant(query, args, filter, "n.node_id")
+	query.WriteString(")")
+}
+
+// appendPartiallyVisible matches snapshots the grant only partly covers.
+//
+// Such a snapshot must never be returned (see appendEvidenceScope), and a caller asking for a list
+// that contains one must be refused rather than handed a silently narrower answer: an empty or
+// short page would look like "there is nothing else", which is a different claim from "you may not
+// see all of this".
+func appendPartiallyVisible(query *strings.Builder, args *[]any,
+	filter persistence.EvidenceSnapshotFilter) {
+	query.WriteString(" AND EXISTS (SELECT 1 FROM evidence_snapshot_nodes n WHERE n.snapshot_id = s.id AND ")
+	appendInsideGrant(query, args, filter, "n.node_id")
+	query.WriteString(")")
+	query.WriteString(" AND EXISTS (SELECT 1 FROM evidence_snapshot_nodes n WHERE n.snapshot_id = s.id AND ")
+	appendOutsideGrant(query, args, filter, "n.node_id")
+	query.WriteString(")")
+}
+
+// appendInsideGrant renders "column is inside the caller's grant".
+func appendInsideGrant(query *strings.Builder, args *[]any,
+	filter persistence.EvidenceSnapshotFilter, column string) {
+	query.WriteString("(")
+	appendGrantPredicate(query, args, filter, column)
+	query.WriteString(")")
+}
+
+// appendOutsideGrant renders "column is outside the caller's grant".
+func appendOutsideGrant(query *strings.Builder, args *[]any,
+	filter persistence.EvidenceSnapshotFilter, column string) {
+	query.WriteString("NOT (")
+	appendGrantPredicate(query, args, filter, column)
+	query.WriteString(")")
+}
+
+// appendGrantPredicate renders the granted-node predicate for one column.
+func appendGrantPredicate(query *strings.Builder, args *[]any,
+	filter persistence.EvidenceSnapshotFilter, column string) {
+	query.WriteString("(")
+	wrote := false
 	if len(filter.AllowedNodeIDs) > 0 {
-		query.WriteString("i.subject_node_id IN (")
+		query.WriteString(column + " IN (")
 		for index, nodeID := range filter.AllowedNodeIDs {
 			if index > 0 {
 				query.WriteString(", ")
@@ -638,12 +791,13 @@ func appendEvidenceScope(query *strings.Builder, args *[]any,
 			*args = append(*args, nodeID)
 		}
 		query.WriteString(")")
+		wrote = true
 	}
 	if len(filter.AllowedNodeGroupIDs) > 0 {
-		if len(filter.AllowedNodeIDs) > 0 {
+		if wrote {
 			query.WriteString(" OR ")
 		}
-		query.WriteString("i.subject_node_id IN (SELECT id FROM nodes WHERE node_group_id IN (")
+		query.WriteString(column + " IN (SELECT id FROM nodes WHERE node_group_id IN (")
 		for index, groupID := range filter.AllowedNodeGroupIDs {
 			if index > 0 {
 				query.WriteString(", ")
@@ -653,7 +807,7 @@ func appendEvidenceScope(query *strings.Builder, args *[]any,
 		}
 		query.WriteString("))")
 	}
-	query.WriteString("))")
+	query.WriteString(")")
 }
 
 // decodeEvidenceCursor reads the opaque (collection instant, id) keyset cursor.

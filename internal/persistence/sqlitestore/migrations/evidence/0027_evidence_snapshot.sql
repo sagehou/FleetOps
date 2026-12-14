@@ -2,7 +2,7 @@
 --
 -- Issue #44: the evidence snapshot, its core evidence items and their source provenance.
 --
--- This migration is additive. It creates four tables and their indexes; no existing table changes
+-- This migration is additive. It creates five tables and their indexes; no existing table changes
 -- meaning. Packaging, redaction passes, ZIP writing and delivery are #45-#49 and add their own
 -- migrations.
 --
@@ -144,6 +144,29 @@ CREATE TABLE evidence_items (
 CREATE INDEX evidence_items_kind_idx ON evidence_items (snapshot_id, kind);
 
 -- ---------------------------------------------------------------------------
+-- Node identities: every node one snapshot references.
+--
+-- A snapshot is readable only when the caller's scope covers all of it, so an authorization check
+-- has to ask "which nodes does this snapshot mention" without parsing item references. That set is
+-- the union of the frozen scope and the nodes the items are about; the model requires the second to
+-- be a subset of the first (EvidenceSnapshot.ValidateScope), so in a valid snapshot this table is
+-- exactly the scope's node set.
+--
+-- Keeping it normalized makes the list filter a plain NOT EXISTS over an indexed column instead of a
+-- JSON path over `scope`, which is both faster and readable. It also makes "any item is visible"
+-- impossible to express by accident: the query must check that *no* node is outside the grant.
+CREATE TABLE evidence_snapshot_nodes (
+	snapshot_id TEXT NOT NULL
+		REFERENCES evidence_snapshots (id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+	node_id     TEXT NOT NULL,
+	PRIMARY KEY (snapshot_id, node_id),
+	CHECK (length(node_id) BETWEEN 1 AND 128)
+) STRICT;
+
+-- The list filter scans this table per candidate snapshot, so it leads with the node.
+CREATE INDEX evidence_snapshot_nodes_node_idx ON evidence_snapshot_nodes (node_id, snapshot_id);
+
+-- ---------------------------------------------------------------------------
 -- Declared gaps: the optional evidence that is absent, with source, reason and time.
 --
 -- Core evidence never appears here. The CHECK below restricts the kind set to the auxiliary kinds,
@@ -234,6 +257,18 @@ CREATE TRIGGER evidence_items_no_delete
 BEFORE DELETE ON evidence_items
 BEGIN
 	SELECT RAISE(ABORT, 'evidence items are retained: delete refused');
+END;
+
+CREATE TRIGGER evidence_snapshot_nodes_immutable
+BEFORE UPDATE ON evidence_snapshot_nodes
+BEGIN
+	SELECT RAISE(ABORT, 'evidence snapshot node identities are write-once: update refused');
+END;
+
+CREATE TRIGGER evidence_snapshot_nodes_no_delete
+BEFORE DELETE ON evidence_snapshot_nodes
+BEGIN
+	SELECT RAISE(ABORT, 'evidence snapshot node identities are retained: delete refused');
 END;
 
 CREATE TRIGGER evidence_missing_immutable

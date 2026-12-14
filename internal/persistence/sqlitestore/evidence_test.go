@@ -36,6 +36,9 @@ const evidenceTestNodeID = "11111111-1111-1111-1111-111111111111"
 // evidenceTestTaskID avoids repeating the identity literal.
 const evidenceTestTaskID = "22222222-2222-2222-2222-222222222222"
 
+// evidenceSecondNodeID is the second node a two-node snapshot covers.
+const evidenceSecondNodeID = "55555555-5555-4555-8555-555555555555"
+
 // evidenceTestSnapshotID is the frozen identity used by these tests.
 const evidenceTestSnapshotID = "33333333-3333-3333-3333-333333333333"
 
@@ -632,6 +635,89 @@ func TestEvidenceSnapshotListIsScopeFiltered(t *testing.T) {
 	}
 }
 
+// TestEvidenceSnapshotListIsAllOrNothing covers the list filter rule: a snapshot covering two nodes is
+// returned only to a caller granted both, and a caller granted one gets neither the snapshot nor a
+// quietly shorter page.
+//
+// The "any item matches" filter this replaced would have returned the snapshot, handing out the
+// second node's evidence to a caller scoped to the first.
+func TestEvidenceSnapshotListIsAllOrNothing(t *testing.T) {
+	ctx := context.Background()
+	store := migrateEvidenceStore(t)
+	snapshot := newTwoNodeEvidenceSnapshot(t)
+	if err := store.Evidence().CreateSnapshot(ctx, snapshot); err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+	first, second := domain.NodeID(evidenceTestNodeID), domain.NodeID(evidenceSecondNodeID)
+
+	cases := []struct {
+		name        string
+		allowed     []domain.NodeID
+		wantItems   int
+		wantPartial int
+	}{
+		{"both nodes granted", []domain.NodeID{first, second}, 1, 0},
+		{"only the first node", []domain.NodeID{first}, 0, 1},
+		{"only the second node", []domain.NodeID{second}, 0, 1},
+		{"neither node", []domain.NodeID{"99999999-9999-4999-8999-999999999999"}, 0, 0},
+	}
+	for _, testCase := range cases {
+		result, err := store.Evidence().ListSnapshots(ctx, persistence.EvidenceSnapshotFilter{
+			Scoped: true, AllowedNodeIDs: testCase.allowed,
+		}, persistence.Page{})
+		if err != nil {
+			t.Fatalf("%s: ListSnapshots: %v", testCase.name, err)
+		}
+		if len(result.Items) != testCase.wantItems {
+			t.Errorf("%s: items = %d, want %d", testCase.name, len(result.Items), testCase.wantItems)
+		}
+		if result.PartiallyVisible != testCase.wantPartial {
+			t.Errorf("%s: partially visible = %d, want %d",
+				testCase.name, result.PartiallyVisible, testCase.wantPartial)
+		}
+	}
+
+	// The single-snapshot read applies the same rule over the nodes the rows actually name.
+	loaded, err := store.Evidence().GetSnapshot(ctx, snapshot.ID)
+	if err != nil {
+		t.Fatalf("GetSnapshot: %v", err)
+	}
+	nodes := loaded.NodeIdentities()
+	if len(nodes) != 2 {
+		t.Fatalf("node identities = %v, want both nodes", nodes)
+	}
+}
+
+// newTwoNodeEvidenceSnapshot builds one valid snapshot covering two nodes.
+func newTwoNodeEvidenceSnapshot(t *testing.T) domain.EvidenceSnapshot {
+	t.Helper()
+	request := evidenceTestRequest(t)
+	request.ID = evidenceTestSnapshotID
+	second := domain.NodeID(evidenceSecondNodeID)
+	request.Scope = append(request.Scope,
+		domain.ResourceScope{Type: contract.ScopeTypeNode, ID: evidenceSecondNodeID})
+	secondItem := request.Items[0]
+	secondItem.ID = "item-node-second"
+	secondItem.Subject = domain.EvidenceSubject{NodeID: &second}
+	secondItem.SourceID = evidenceSecondNodeID
+	secondItem.NodeStatus = &domain.NodeStatusEvidenceReference{
+		NodeID: evidenceSecondNodeID, Status: contract.NodeStatusActive,
+	}
+	request.Items = append(request.Items, secondItem)
+	request.Missing = append(request.Missing, domain.EvidenceMissingEvidence{
+		Kind:       domain.EvidenceKindUserAttachment,
+		Subject:    domain.EvidenceSubject{NodeID: &second},
+		Source:     "user_attachments",
+		Reason:     domain.EvidenceGapNotCollected,
+		RecordedAt: evidenceTestAt,
+	})
+	snapshot, err := domain.NewEvidenceSnapshot(request, evidenceTestAt)
+	if err != nil {
+		t.Fatalf("NewEvidenceSnapshot: %v", err)
+	}
+	return *snapshot
+}
+
 // TestEvidenceSnapshotLookupByTask covers the task lookup and count the service uses.
 func TestEvidenceSnapshotLookupByTask(t *testing.T) {
 	ctx := context.Background()
@@ -688,7 +774,8 @@ func TestEvidenceMigrationIsAdditiveAndContiguous(t *testing.T) {
 	}
 	for _, table := range []string{
 		"CREATE TABLE evidence_snapshots", "CREATE TABLE evidence_items",
-		"CREATE TABLE evidence_missing", "CREATE TABLE evidence_conflicts",
+		"CREATE TABLE evidence_snapshot_nodes", "CREATE TABLE evidence_missing",
+		"CREATE TABLE evidence_conflicts",
 	} {
 		if !strings.Contains(migration.Statements, table) {
 			t.Errorf("0027 does not create %q", table)
@@ -698,6 +785,7 @@ func TestEvidenceMigrationIsAdditiveAndContiguous(t *testing.T) {
 	for _, trigger := range []string{
 		"evidence_snapshots_immutable", "evidence_snapshots_no_delete",
 		"evidence_items_immutable", "evidence_items_no_delete",
+		"evidence_snapshot_nodes_immutable", "evidence_snapshot_nodes_no_delete",
 	} {
 		if !strings.Contains(migration.Statements, trigger) {
 			t.Errorf("0027 does not create the %q trigger", trigger)

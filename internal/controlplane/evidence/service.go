@@ -168,12 +168,21 @@ func (s *Service) Collect(ctx context.Context, actor app.Actor,
 			"this task already has the maximum number of evidence snapshots")
 	}
 
+	if err := checkScope(task, request.Scope); err != nil {
+		// A request whose coverage is not the task's own targets would produce a snapshot whose
+		// declared scope disagrees with its rows. That cannot be repaired after freezing, so it is
+		// refused here and recorded.
+		s.recordRejection(ctx, actor, taskID, err)
+		return domain.EvidenceSnapshot{}, app.NewAuthError(app.AuthCodeValidationFailed,
+			"the evidence scope must cover exactly the task's own targets")
+	}
+
 	now := s.now()
 	cutoff := request.CutoffAt
 	if cutoff.IsZero() {
 		cutoff = now
 	}
-	items, missing, auditChain, planFingerprint, err := s.collectCore(ctx, task, cutoff)
+	items, missing, auditChain, planFingerprint, err := s.collectCore(ctx, task, request.Scope, cutoff)
 	if err != nil {
 		// A cutoff that closed before the evidence landed, or an interval that no longer resolves,
 		// is a refused collection rather than a silent empty snapshot. Recording it is what lets an
@@ -347,6 +356,18 @@ func (s *Service) List(ctx context.Context, actor app.Actor, filter app.Evidence
 		}
 		return app.ListResult[domain.EvidenceSnapshot]{}, fmt.Errorf("list evidence snapshots: %w", err)
 	}
+	if result.PartiallyVisible > 0 {
+		// The store never returns a partly covered snapshot, so the naive answer here would be a
+		// page that silently omits them. That would claim "this is everything you may see", which is
+		// a different statement from "part of this is not yours". Refuse and say so.
+		s.recordDenial(ctx, actor, "scope_not_granted")
+		return app.ListResult[domain.EvidenceSnapshot]{},
+			app.NewAuthError(app.AuthCodePermissionDenied,
+				"an evidence snapshot in this scope is only partly covered by the caller's resource scope")
+	}
+	if err := s.requireAllItemsVisible(ctx, actor, result.Items); err != nil {
+		return app.ListResult[domain.EvidenceSnapshot]{}, err
+	}
 	return app.ListResult[domain.EvidenceSnapshot]{
 		Items: result.Items,
 		Page: app.Page{
@@ -380,6 +401,25 @@ func (s *Service) Verify(ctx context.Context, actor app.Actor,
 		return domain.EvidenceSnapshot{}, fmt.Errorf("audit evidence verification: %w", err)
 	}
 	return snapshot, nil
+}
+
+// requireAllItemsVisible re-checks every returned snapshot against the caller's grant.
+//
+// The store already filters on the recorded node identities. This second pass runs the same rule the
+// single-snapshot read uses, so the two paths cannot drift apart: a snapshot whose rows name a node
+// the query did not know about is refused with 403 and an authz.denied record instead of being
+// returned by the list and refused by Get.
+func (s *Service) requireAllItemsVisible(ctx context.Context, actor app.Actor,
+	items []domain.EvidenceSnapshot) error {
+	for _, snapshot := range items {
+		if s.snapshotVisible(ctx, actor, snapshot) {
+			continue
+		}
+		s.recordDenial(ctx, actor, "scope_not_granted")
+		return app.NewAuthError(app.AuthCodePermissionDenied,
+			"an evidence snapshot is outside the caller's resource scope")
+	}
+	return nil
 }
 
 // integrityError reports a corrupted snapshot and audits the failure.
@@ -465,19 +505,28 @@ func (s *Service) taskVisible(ctx context.Context, actor app.Actor, task domain.
 	return true
 }
 
-// snapshotVisible reports whether the caller's scope covers the snapshot's frozen scope.
+// snapshotVisible reports whether the caller's grant covers everything the snapshot references.
 //
-// Every scope must be covered: a snapshot that mixes a visible and an invisible node is refused
-// whole, which is the same all-or-nothing rule #48 applies to a package.
+// The check is over the snapshot's *node identities*, not only its declared scope. The write path
+// requires the two to agree, and this deliberately does not rely on that: a scope read while the
+// rows behind it named other nodes would authorize an evidence disclosure, and a write-once
+// snapshot can never be narrowed afterwards. Checking what is actually there is the only safe side
+// to be wrong on.
+//
+// It is all-or-nothing: one node outside the grant makes the whole snapshot unreadable, which is the
+// same rule #48 applies to a package.
 func (s *Service) snapshotVisible(ctx context.Context, actor app.Actor,
 	snapshot domain.EvidenceSnapshot) bool {
 	if actor.HasInstanceScope() {
 		return true
 	}
-	if len(snapshot.Scope) == 0 {
+	nodes := snapshot.NodeIdentities()
+	if len(nodes) == 0 {
+		// Nothing to authorize the read against. A node-scoped caller cannot see it.
 		return false
 	}
-	for _, scope := range snapshot.Scope {
+	for _, nodeID := range nodes {
+		scope := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: nodeID}
 		if !s.authorized(ctx, actor, scope) {
 			return false
 		}

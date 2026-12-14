@@ -41,6 +41,12 @@ Two consequences follow, and both are structural rather than conventional:
 any item whose collection instant is after it, and the service refuses a cutoff that closed before
 the evidence landed rather than silently collecting a partial window.
 
+A record's collection instant is its **landing** instant — when the Control Plane last wrote the row —
+not the instant the row describes. A decision taken inside the window but persisted after it belongs
+to the later window, and claiming otherwise would put an approval or a node state into a snapshot that
+could not have observed it. The per-kind landing instants are the task's finish, the audit interval's
+last event, the approval row's `updated_at` and the node row's `updated_at`.
+
 ## Core evidence
 
 The core set is derived from what the task actually had, not assumed:
@@ -90,7 +96,7 @@ referenced original.
 | `source` | The source class. |
 | `source_id` | The stable identity of the original record in its own module. Never a display name. |
 | `collector` | The component that collected it: `control_plane`, or an Agent identity. |
-| `collected_at` | The instant the original record was produced — a task's finish, an approval's decision, an audit interval's last event. |
+| `collected_at` | The instant the original record landed — a task's finish, the approval row's last write, the node row's last write, an audit interval's last event. |
 | `source_time` | The source-local rendering and timezone, preserved next to the UTC instant. Provenance only. |
 | `clock_sync` | The node clock's trust state at collection time. It never changes a stored instant. |
 | `content_digest` | The digest of the original content, for detecting a change between collection and export. Not a copy of the content. |
@@ -165,29 +171,57 @@ The digest is recomputed at three points:
 | Operation | Permission | Scope |
 |---|---|---|
 | Collect | `evidence.export` | every requested scope must be covered |
-| Get, List, Verify | `evidence.read` | every scope the snapshot covers must be covered |
+| Get, List, Verify | `evidence.read` | every node the snapshot references must be covered |
 
 Collection requires the export permission rather than only the read one because it reads task,
 approval and audit evidence and freezes it for later delivery.
+
+### One rule, three places
+
+A snapshot is readable only when **every node it references** is inside the caller's scope. Anything
+less is refused whole — the same all-or-nothing rule #48 applies to a package. The rule is applied at
+each point it could be broken, because a write-once snapshot makes a wrong decision permanent:
+
+1. **Collection is limited to the frozen scope.** `Collect` iterates the scope it is about to freeze,
+   never the task's target list, so an item can only be collected for a node the snapshot will claim.
+   The requested coverage must also *equal* the task's own node targets: a narrower request would
+   freeze a small scope over evidence from a wider set, and a wider one would collect evidence about a
+   node the task never touched. A mismatch is refused and audited rather than recorded as a gap — a
+   partial collection of a task is a different, smaller claim, and a package built from it would look
+   complete while covering only part of the work.
+2. **The model refuses a snapshot whose contents exceed its scope.** `ValidateScope` rejects an item
+   or declared gap naming a node outside the frozen scope, so a mixed snapshot cannot be constructed.
+   The repository enforces the same rule, and `NewEvidenceSnapshot` records the frozen scope and the
+   items together — there is no window in which one exists without the other.
+3. **Every read re-checks what is actually there.** `Get` authorizes over the snapshot's node
+   *identities* (the union of its scope and the nodes its items and gaps name), not over the stored
+   `scope` column alone. A scope read while the rows behind it named other nodes would authorize a
+   disclosure this module could never undo.
+
+### Refusals
 
 An out-of-scope read returns **403** and writes `authz.denied`. This differs from the Resource Graph,
 which answers 404 to avoid confirming that an identity exists: a snapshot id is not an enumerable
 identity and the caller supplied it, so naming the refusal reveals nothing it did not already have.
 The denial record names no target for the same reason.
 
-A snapshot that mixes a covered and an uncovered node is refused whole — the same all-or-nothing rule
-#48 applies to a package. A list scoped to the caller applies the scope in the query before the page
-is cut, and a scoped caller with no grant sees nothing rather than everything.
+A list is filtered in the query before a page is cut, and a scoped caller with no grant sees nothing
+rather than everything. It is **not** narrowed silently: the store never returns a partly covered
+snapshot, and if the filter matched one the request is refused with 403 and `authz.denied` instead of
+returning a shorter page. A short page would claim "this is everything you may see", which is a
+different statement from "part of this is not yours". A snapshot that references no node at all is
+invisible to a node-scoped caller, because there is nothing to authorize the read against.
 
 ## Storage
 
-Migration 0027 (`migrations/evidence/0027_evidence_snapshot.sql`) adds four tables:
+Migration 0027 (`migrations/evidence/0027_evidence_snapshot.sql`) adds five tables:
 
 | Table | Contents |
 |---|---|
 | `evidence_snapshots` | Identity, frozen scope and cutoff, creator, audit position, digest, counts. |
 | `evidence_items` | One row per item: kind, provenance, source time, clock trust, sensitivity, gap, subject identities and the kind-specific reference. |
-| `evidence_missing` | Declared absences of auxiliary evidence: kind, subject, source, reason, time. |
+| `evidence_snapshot_nodes` | Every node identity the snapshot references, so visibility is an indexed `NOT EXISTS` rather than a JSON path over `scope`. Verified against the rows on read; a disagreement is corruption. |
+| `evidence_missing` | Declared absences of auxiliary evidence: kind, subject, source, reason, time, and an explicit position (one snapshot may declare the same kind for several subjects). |
 | `evidence_conflicts` | Retained disagreements: kind, subject and the JSON array of every item on every side. |
 
 Every table is `STRICT` and carries the write-once triggers. A snapshot and its items are written in
@@ -222,6 +256,9 @@ each named acceptance test actually ran, so a renamed test cannot quietly shrink
 | `TestEvidenceSnapshotFreezesScopeCutoffAndContent` | Scope, cutoff and digest are frozen; later evidence cannot join. |
 | `TestEvidenceSnapshotContentDigestDetectsATamperedItem` | A changed item fails verification. |
 | `TestEvidenceSnapshotDigestIsOrderIndependent` | The digest depends on content, not collection order. |
+| `TestEvidenceSnapshotDigestIsOrderIndependentForGaps` | Declared gaps are canonicalised too, including the same kind for several subjects. |
+| `TestEvidenceSnapshotDigestIgnoresTheCollectionInstant` | The freeze instant is provenance, not content. |
+| `TestEvidenceSnapshotRefusesAnItemOutsideItsScope` | A mixed-scope snapshot cannot be constructed. |
 | `TestEvidenceCoreKindCannotBeMissingOrPartial` | A missing or partial core blocks the snapshot. |
 | `TestEvidenceOptionalKindMayBeMissingWithReason` | Auxiliary gaps need source, reason and time. |
 | `TestEvidenceItemRequiresATraceableSource` | An item without provenance is refused. |
@@ -235,5 +272,11 @@ each named acceptance test actually ran, so a renamed test cannot quietly shrink
 | `TestEvidenceCollectFreezesACompleteCoreSnapshot` | The service freezes a complete core and audits it. |
 | `TestEvidenceSnapshotRejectsACutoffBeforeTheTaskFinished` | A cutoff that closed too early is refused and audited. |
 | `TestEvidenceSnapshotVerifiesAndReportsTampering` | `Verify` proves integrity and reports corruption. |
+| `TestEvidenceCollectRefusesATargetOutsideTheScope` | Collection is limited to the frozen scope, and a mismatched scope is refused and audited. |
+| `TestEvidenceMixedScopeSnapshotIsNotReadable` | `Get` authorizes over the nodes the rows name, not only the stored scope. |
+| `TestEvidenceMixedScopeSnapshotIsNotListed` | `List` refuses rather than returning a silently shorter page. |
+| `TestEvidenceSnapshotRejectsAnApprovalLandingAfterTheCutoff` | The approval cutoff uses the row's landing instant. |
+| `TestEvidenceSnapshotRejectsANodeUpdatedAfterTheCutoff` | The node cutoff uses the row's landing instant. |
 | `TestEvidenceReadIsForbiddenAndAudited` | An out-of-scope read returns 403 and writes `authz.denied`. |
 | `TestEvidenceListIsScopeFiltered` | The list is scope-filtered and fails closed. |
+| `TestEvidenceSnapshotListIsAllOrNothing` | The storage filter is all-or-nothing and counts what it withheld. |

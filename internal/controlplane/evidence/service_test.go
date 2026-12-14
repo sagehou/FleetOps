@@ -37,6 +37,18 @@ const (
 
 var evidenceNow = time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
 
+// The fixtures keep a record's *landing* instant distinct from the instant it describes, and keep the
+// landing instants ordered task < approval < audit < node. That ordering lets one cutoff isolate each
+// rule: the collection reads them in that order, so the first record that breaks the window is the
+// one under test.
+var (
+	evidenceTaskFinishedAt   = evidenceNow.Add(-70 * time.Minute)
+	evidenceAuditHappenedAt  = evidenceNow.Add(-60 * time.Minute)
+	evidenceApprovalLandedAt = evidenceNow.Add(-40 * time.Minute)
+	evidenceNodeHeartbeatAt  = evidenceNow.Add(-95 * time.Minute)
+	evidenceNodeLandedAt     = evidenceNow.Add(-20 * time.Minute)
+)
+
 // evidenceClock is a fixed clock so a snapshot instant is deterministic.
 type evidenceClock struct{ now time.Time }
 
@@ -142,11 +154,17 @@ func (h *evidenceHarness) seed(t *testing.T) {
 			groupID := domain.NodeGroupID(evidenceGroupID)
 			node.NodeGroupID = &groupID
 			node.ClockSync = domain.ClockSyncState{Synchronized: true, Confidence: "high"}
-			heartbeat := evidenceNow
+			heartbeat := evidenceNodeHeartbeatAt
 			node.LastHeartbeatAt = &heartbeat
 		}
 		if err := node.ApplyTrigger("enrollment_completed", evidenceNow); err != nil {
 			t.Fatalf("activate node: %v", err)
+		}
+		if nodeID == evidenceNodeID {
+			// The row itself is written later than the heartbeat it carries, so a test can tell the
+			// landing instant from the heartbeat instant. It is set after the trigger because a
+			// lifecycle transition stamps its own instant.
+			node.UpdatedAt = evidenceNodeLandedAt
 		}
 		if err := h.store.Nodes().CreateNode(ctx, *node); err != nil {
 			t.Fatalf("create node: %v", err)
@@ -208,7 +226,7 @@ func (h *evidenceHarness) createTask(t *testing.T) {
 	if err := h.store.Tasks().CreateTask(ctx, *task); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	if err := task.ApplyTrigger("completed", evidenceNow.Add(-30*time.Minute)); err != nil {
+	if err := task.ApplyTrigger("completed", evidenceTaskFinishedAt); err != nil {
 		t.Fatalf("finish task: %v", err)
 	}
 	if err := h.store.Tasks().SetTaskState(ctx, *task, contract.TaskStatusRunning); err != nil {
@@ -241,8 +259,10 @@ func (h *evidenceHarness) createTask(t *testing.T) {
 	}, plan, principal); err != nil {
 		t.Fatalf("decide approval: %v", err)
 	}
+	// The row lands later than the decision it records: an approval decision can be taken and only
+	// then persisted, and the cutoff rule judges the persisted instant.
 	if err := h.store.Plans().SetApprovalStatus(ctx, *approval,
-		contract.ApprovalStatusPending, decidedAt); err != nil {
+		contract.ApprovalStatusPending, evidenceApprovalLandedAt); err != nil {
 		t.Fatalf("store granted approval: %v", err)
 	}
 
@@ -254,7 +274,7 @@ func (h *evidenceHarness) createTask(t *testing.T) {
 		}
 		taskID := task.ID
 		if _, err := h.audit.Record(ctx, domain.AuditEvent{
-			ID: eventID, OccurredAt: evidenceNow.Add(-time.Hour), RecordedAt: evidenceNow.Add(-time.Hour),
+			ID: eventID, OccurredAt: evidenceAuditHappenedAt, RecordedAt: evidenceAuditHappenedAt,
 			Action: action, Outcome: contract.AuditOutcomeSuccess,
 			Actor:       domain.AuditActor{Principal: principal, PrincipalKind: principal.Kind},
 			TaskID:      &taskID,
@@ -491,8 +511,8 @@ func TestEvidenceSnapshotIsWriteOnceAtTheServiceLevel(t *testing.T) {
 func TestEvidenceSnapshotRejectsACutoffBeforeTheTaskFinished(t *testing.T) {
 	h := newEvidenceHarness(t)
 	request := collectRequest(t)
-	// The task finished 30 minutes before the collection instant.
-	request.CutoffAt = evidenceNow.Add(-45 * time.Minute)
+	// The task finished 70 minutes before the collection instant.
+	request.CutoffAt = evidenceNow.Add(-80 * time.Minute)
 	if _, err := h.service.Collect(h.ctx, ownerActor(t), request); err == nil {
 		t.Fatal("a snapshot with a cutoff before the task finished was accepted")
 	}
@@ -577,6 +597,211 @@ func TestEvidenceDistinctConfigurationRecordsAreNotAConflict(t *testing.T) {
 	}
 	if count := h.countAuditEvents(t, domain.AuditActionEvidenceConflictRecorded); count != 0 {
 		t.Fatalf("a false conflict produced %d audit records", count)
+	}
+}
+
+// TestEvidenceCollectRefusesATargetOutsideTheScope covers the write-side half of the authorization
+// rule: a request whose coverage is not the task's own targets is refused instead of producing a
+// snapshot whose declared scope is narrower than its rows.
+//
+// Widening is refused for the same reason. A write-once snapshot cannot be narrowed afterwards, so
+// an item collected from a node the scope does not name would be permanently readable by anyone the
+// scope admitted.
+func TestEvidenceCollectRefusesATargetOutsideTheScope(t *testing.T) {
+	h := newEvidenceHarness(t)
+	outside, err := domain.NewResourceScope(contract.ScopeTypeNode, evidenceOtherID)
+	if err != nil {
+		t.Fatalf("build scope: %v", err)
+	}
+	inside, err := domain.NewResourceScope(contract.ScopeTypeNode, evidenceNodeID)
+	if err != nil {
+		t.Fatalf("build scope: %v", err)
+	}
+
+	for name, scope := range map[string][]domain.ResourceScope{
+		"a node that is not a task target": {outside},
+		"a wider scope than the task":      {inside, outside},
+		"only part of the task":            {},
+	} {
+		request := collectRequest(t)
+		request.Scope = scope
+		_, err := h.service.Collect(h.ctx, ownerActor(t), request)
+		if err == nil {
+			t.Errorf("%s: the collection was accepted", name)
+			continue
+		}
+		authErr, ok := app.AsAuthError(err)
+		if !ok || authErr.Code != app.AuthCodeValidationFailed {
+			t.Errorf("%s: error = %v, want validation_failed", name, err)
+		}
+	}
+	if count := h.countAuditEvents(t, domain.AuditActionEvidenceSnapshotCreated); count != 0 {
+		t.Fatalf("a refused collection created %d snapshots", count)
+	}
+	if count := h.countAuditEvents(t, domain.AuditActionEvidenceSnapshotRejected); count == 0 {
+		t.Fatal("a refused collection left no audit record")
+	}
+}
+
+// TestEvidenceMixedScopeSnapshotIsNotReadable covers the read-side half: a snapshot whose rows name a
+// node outside its own scope is refused whole with 403 and an authz.denied record.
+//
+// The write path makes such a snapshot impossible, so the fixture simulates a row written before that
+// guard existed. The read path must not depend on the guard holding: a scope authorizing one node
+// while the rows disclosed another is exactly the disclosure a write-once snapshot cannot undo.
+func TestEvidenceMixedScopeSnapshotIsNotReadable(t *testing.T) {
+	h := newEvidenceHarness(t)
+	snapshot, err := h.service.Collect(h.ctx, ownerActor(t), collectRequest(t))
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	h.tamperIntoMixedScope(t, snapshot, domain.NodeID(evidenceOtherID))
+
+	before := h.countAuditEvents(t, domain.AuditActionAuthorizationDenied)
+	if _, err := h.service.Get(h.ctx, viewerActor(t, evidenceNodeID), snapshot.ID); err == nil {
+		t.Fatal("a mixed-scope snapshot was readable by a caller covering only part of it")
+	} else {
+		authErr, ok := app.AsAuthError(err)
+		if !ok || authErr.Status != 403 {
+			t.Fatalf("Get on a mixed-scope snapshot = %v, want a 403", err)
+		}
+	}
+	if h.countAuditEvents(t, domain.AuditActionAuthorizationDenied) <= before {
+		t.Fatal("the refusal wrote no authz.denied event")
+	}
+
+	// An instance-scoped owner still reads it: the snapshot is not corrupt, only out of reach.
+	if _, err := h.service.Get(h.ctx, ownerActor(t), snapshot.ID); err != nil {
+		t.Fatalf("an instance-scoped read of the mixed snapshot failed: %v", err)
+	}
+}
+
+// TestEvidenceMixedScopeSnapshotIsNotListed covers the same rule on the list path, where a silently
+// shorter page would claim "this is everything you may see" while withholding part of it.
+func TestEvidenceMixedScopeSnapshotIsNotListed(t *testing.T) {
+	h := newEvidenceHarness(t)
+	snapshot, err := h.service.Collect(h.ctx, ownerActor(t), collectRequest(t))
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	h.tamperIntoMixedScope(t, snapshot, domain.NodeID(evidenceOtherID))
+
+	before := h.countAuditEvents(t, domain.AuditActionAuthorizationDenied)
+	_, err = h.service.List(h.ctx, viewerActor(t, evidenceNodeID), app.EvidenceSnapshotFilter{},
+		app.PageRequest{})
+	if err == nil {
+		t.Fatal("a list containing a partly visible snapshot was answered")
+	}
+	authErr, ok := app.AsAuthError(err)
+	if !ok || authErr.Status != 403 {
+		t.Fatalf("List with a mixed-scope snapshot = %v, want a 403", err)
+	}
+	if h.countAuditEvents(t, domain.AuditActionAuthorizationDenied) <= before {
+		t.Fatal("the refusal wrote no authz.denied event")
+	}
+	// The unrestricted owner still lists it.
+	result, err := h.service.List(h.ctx, ownerActor(t), app.EvidenceSnapshotFilter{}, app.PageRequest{})
+	if err != nil {
+		t.Fatalf("an instance-scoped list failed: %v", err)
+	}
+	if len(result.Items) != 1 {
+		t.Fatalf("an instance-scoped list returned %d snapshots, want 1", len(result.Items))
+	}
+}
+
+// TestEvidenceSnapshotRejectsAnApprovalLandingAfterTheCutoff covers the cutoff rule for the approval
+// record: the window is judged by when the row landed, not by the decision instant it carries.
+func TestEvidenceSnapshotRejectsAnApprovalLandingAfterTheCutoff(t *testing.T) {
+	h := newEvidenceHarness(t)
+	request := collectRequest(t)
+	// After the decision, before the row landed in the Control Plane.
+	request.CutoffAt = evidenceApprovalLandedAt.Add(-time.Minute)
+	if !request.CutoffAt.Before(evidenceApprovalLandedAt) {
+		t.Fatal("the fixture cutoff does not precede the approval landing instant")
+	}
+	_, err := h.service.Collect(h.ctx, ownerActor(t), request)
+	if err == nil {
+		t.Fatal("a snapshot whose approval landed after the cutoff was accepted")
+	}
+	if count := h.countAuditEvents(t, domain.AuditActionEvidenceSnapshotRejected); count == 0 {
+		t.Fatal("the refusal left no audit record")
+	}
+	// A cutoff after every landing instant is accepted, so the check is not rejecting everything.
+	request.CutoffAt = evidenceNodeLandedAt.Add(time.Minute)
+	if _, err := h.service.Collect(h.ctx, ownerActor(t), request); err != nil {
+		t.Fatalf("a cutoff after the approval landing instant was refused: %v", err)
+	}
+}
+
+// TestEvidenceSnapshotRejectsANodeUpdatedAfterTheCutoff covers the same rule for the node record: the
+// window is judged by the node row's landing instant, not by the heartbeat instant it carries.
+func TestEvidenceSnapshotRejectsANodeUpdatedAfterTheCutoff(t *testing.T) {
+	h := newEvidenceHarness(t)
+	request := collectRequest(t)
+	// After the heartbeat, before the node row was last written.
+	request.CutoffAt = evidenceNodeLandedAt.Add(-time.Minute)
+	if !request.CutoffAt.After(evidenceNodeHeartbeatAt) {
+		t.Fatal("the fixture cutoff does not fall between the heartbeat and the node landing instant")
+	}
+	_, err := h.service.Collect(h.ctx, ownerActor(t), request)
+	if err == nil {
+		t.Fatal("a snapshot whose node row landed after the cutoff was accepted")
+	}
+	// A cutoff after the node's landing instant is accepted.
+	request.CutoffAt = evidenceNodeLandedAt.Add(time.Minute)
+	if _, err := h.service.Collect(h.ctx, ownerActor(t), request); err != nil {
+		t.Fatalf("a cutoff after the node landing instant was refused: %v", err)
+	}
+}
+
+// tamperIntoMixedScope rewrites one stored snapshot so its rows name a second node the scope omits.
+//
+// The write path refuses such a snapshot, so this simulates a row written before that guard existed.
+// The digest and the node index are both rewritten, so the only thing wrong with the row is the
+// property under test and the read path cannot dismiss it as ordinary corruption.
+func (h *evidenceHarness) tamperIntoMixedScope(t *testing.T, snapshot domain.EvidenceSnapshot,
+	extraNode domain.NodeID) {
+	t.Helper()
+	writer := h.store.Database().Writer()
+	for _, trigger := range []string{
+		"evidence_items_immutable", "evidence_snapshot_nodes_immutable",
+		"evidence_snapshots_immutable",
+	} {
+		if _, err := writer.ExecContext(h.ctx, "DROP TRIGGER "+trigger); err != nil {
+			t.Fatalf("drop trigger %s: %v", trigger, err)
+		}
+	}
+
+	// Move one node-scoped item onto the extra node.
+	target := ""
+	mutated := snapshot
+	for index, item := range mutated.Items {
+		if item.Kind != domain.EvidenceKindNodeStatus {
+			continue
+		}
+		target = item.ID
+		node := extraNode
+		mutated.Items[index].Subject.NodeID = &node
+		break
+	}
+	if target == "" {
+		t.Fatal("the fixture snapshot has no node status item to move")
+	}
+	if _, err := writer.ExecContext(h.ctx,
+		"UPDATE evidence_items SET subject_node_id = ? WHERE snapshot_id = ? AND id = ?",
+		extraNode, snapshot.ID, target); err != nil {
+		t.Fatalf("move item to the extra node: %v", err)
+	}
+	if _, err := writer.ExecContext(h.ctx,
+		"INSERT INTO evidence_snapshot_nodes (snapshot_id, node_id) VALUES (?, ?)",
+		snapshot.ID, extraNode); err != nil {
+		t.Fatalf("index the extra node: %v", err)
+	}
+	// Keep the digest coherent so the row is refused for its scope, not for looking corrupted.
+	digest := domain.EvidenceSnapshotDigest(mutated)
+	if _, err := writer.ExecContext(h.ctx,
+		"UPDATE evidence_snapshots SET content_digest = ? WHERE id = ?", digest, snapshot.ID); err != nil {
+		t.Fatalf("update the frozen digest: %v", err)
 	}
 }
 

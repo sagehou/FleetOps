@@ -285,6 +285,111 @@ func TestEvidenceSnapshotDigestIgnoresTheCollectionInstant(t *testing.T) {
 	}
 }
 
+// TestEvidenceSnapshotDigestIsOrderIndependentForGaps covers the gap half of the canonical encoding:
+// one snapshot may declare the same kind of gap for several subjects, so ordering by kind alone is
+// not enough and two equal gap sets must produce one digest whatever order they arrived in.
+func TestEvidenceSnapshotDigestIsOrderIndependentForGaps(t *testing.T) {
+	items := coreEvidenceItems(t, fixedNow)
+	nodeA, nodeB := domain.NodeID("node-a"), domain.NodeID("node-b")
+	first := domain.EvidenceMissingEvidence{
+		Kind: domain.EvidenceKindLogFragment, Subject: domain.EvidenceSubject{NodeID: &nodeA},
+		Source: "agent_logs", Reason: domain.EvidenceGapRetentionElapsed, RecordedAt: fixedNow,
+	}
+	second := domain.EvidenceMissingEvidence{
+		Kind: domain.EvidenceKindLogFragment, Subject: domain.EvidenceSubject{NodeID: &nodeB},
+		Source: "agent_logs", Reason: domain.EvidenceGapRetentionElapsed, RecordedAt: fixedNow,
+	}
+	third := domain.EvidenceMissingEvidence{
+		Kind: domain.EvidenceKindUserAttachment, Subject: domain.EvidenceSubject{NodeID: &nodeA},
+		Source: "user_attachments", Reason: domain.EvidenceGapNotCollected, RecordedAt: fixedNow,
+	}
+
+	build := func(id string, gaps []domain.EvidenceMissingEvidence) domain.EvidenceSnapshot {
+		request := snapshotRequest(t, id, items, fixedNow)
+		request.Scope = append(request.Scope,
+			domain.ResourceScope{Type: contract.ScopeTypeNode, ID: "node-a"},
+			domain.ResourceScope{Type: contract.ScopeTypeNode, ID: "node-b"},
+		)
+		request.Missing = gaps
+		snapshot, err := domain.NewEvidenceSnapshot(request, fixedNow)
+		if err != nil {
+			t.Fatalf("NewEvidenceSnapshot: %v", err)
+		}
+		return *snapshot
+	}
+
+	ordered := build("snapshot-1", []domain.EvidenceMissingEvidence{first, second, third})
+	shuffled := build("snapshot-1", []domain.EvidenceMissingEvidence{third, first, second})
+	if ordered.ContentDigest != shuffled.ContentDigest {
+		t.Fatalf("the digest depends on gap order: %s vs %s",
+			ordered.ContentDigest, shuffled.ContentDigest)
+	}
+	// A different gap set is different content.
+	changed := build("snapshot-1", []domain.EvidenceMissingEvidence{first, third})
+	if changed.ContentDigest == ordered.ContentDigest {
+		t.Fatal("dropping a declared gap did not change the digest")
+	}
+}
+
+// TestEvidenceSnapshotRefusesAnItemOutsideItsScope covers the write-path guard that makes a
+// mixed-scope snapshot impossible: an item about a node the frozen scope omits is refused, because a
+// write-once snapshot could never be narrowed afterwards and every read would disclose it.
+func TestEvidenceSnapshotRefusesAnItemOutsideItsScope(t *testing.T) {
+	items := coreEvidenceItems(t, fixedNow)
+	outside := domain.NodeID("node-outside")
+
+	// A node-status item for a node the scope does not name.
+	for index, item := range items {
+		if item.Kind != domain.EvidenceKindNodeStatus {
+			continue
+		}
+		moved := items[index]
+		moved.Subject = domain.EvidenceSubject{NodeID: &outside}
+		moved.NodeStatus = &domain.NodeStatusEvidenceReference{
+			NodeID: outside, Status: contract.NodeStatusActive,
+		}
+		broken := append(append([]domain.EvidenceItem(nil), items[:index]...),
+			append([]domain.EvidenceItem{moved}, items[index+1:]...)...)
+		if _, err := domain.NewEvidenceSnapshot(
+			snapshotRequest(t, "snapshot-1", broken, fixedNow), fixedNow); err == nil {
+			t.Fatal("an item about a node outside the frozen scope was accepted")
+		}
+	}
+
+	// The same rule for a kind whose node identity lives in its reference rather than its subject.
+	for index, item := range items {
+		if item.Kind != domain.EvidenceKindConfigFingerprint {
+			continue
+		}
+		moved := items[index]
+		moved.Subject = domain.EvidenceSubject{}
+		moved.Subject.TaskID = ptr(domain.TaskID("task-1"))
+		moved.ConfigDrift = &domain.ConfigFingerprintReference{
+			NodeID: outside, ResourceKind: "systemd_unit", ResourceKey: "sshd.service",
+			FingerprintVersion: "v1", DiffDigest: evidenceDigest("diff"), FieldCount: 1,
+		}
+		broken := append(append([]domain.EvidenceItem(nil), items[:index]...),
+			append([]domain.EvidenceItem{moved}, items[index+1:]...)...)
+		if _, err := domain.NewEvidenceSnapshot(
+			snapshotRequest(t, "snapshot-1", broken, fixedNow), fixedNow); err == nil {
+			t.Fatal("a reference to a node outside the frozen scope was accepted")
+		}
+	}
+
+	// A declared gap naming an out-of-scope node is refused too.
+	request := snapshotRequest(t, "snapshot-1", items, fixedNow)
+	request.Missing = []domain.EvidenceMissingEvidence{{
+		Kind:       domain.EvidenceKindLogFragment,
+		Subject:    domain.EvidenceSubject{NodeID: &outside},
+		Source:     "agent_logs",
+		Reason:     domain.EvidenceGapNotCollected,
+		RecordedAt: fixedNow,
+	}}
+	if _, err := domain.NewEvidenceSnapshot(request, fixedNow); err == nil {
+		t.Fatal("a declared gap for a node outside the frozen scope was accepted")
+	}
+}
+
 // TestEvidenceCoreKindCannotBeMissingOrPartial covers the mandatory-core rule.
 func TestEvidenceCoreKindCannotBeMissingOrPartial(t *testing.T) {
 	items := coreEvidenceItems(t, fixedNow)

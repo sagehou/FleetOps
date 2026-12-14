@@ -10,8 +10,12 @@ import (
 //
 // The repository is deliberately narrow: it creates once and reads. There is no update, no delete
 // and no item-append method, so "a frozen snapshot is immutable" is a property of the storage
-// surface rather than a rule a caller has to remember. Migration 0026 enforces the same rule with
+// surface rather than a rule a caller has to remember. Migration 0027 enforces the same rule with
 // triggers, so a direct UPDATE or DELETE is refused by the database as well.
+//
+// Reads are all-or-nothing: ListSnapshots returns a snapshot only when every node it references is
+// inside the caller's grant, and reports how many matched snapshots it had to leave out because the
+// grant covered them only in part.
 //
 // A snapshot and its items are written in one transaction. A partially stored snapshot would be
 // worse than no snapshot: a reader would see a digest that covers items the database never held.
@@ -35,7 +39,8 @@ type EvidenceRepository interface {
 	// ListSnapshots returns one scope-filtered cursor page, newest first by default.
 	//
 	// The scope predicate is applied in the query before the page is cut, so an out-of-scope row
-	// cannot consume a page slot or leak its existence through a cursor.
+	// cannot consume a page slot or leak its existence through a cursor. A snapshot is included only
+	// when the whole of it is in scope; Page.PartiallyVisible reports the ones that were not.
 	ListSnapshots(ctx context.Context, filter EvidenceSnapshotFilter,
 		page Page) (EvidenceSnapshotPage, error)
 
@@ -66,4 +71,9 @@ type EvidenceSnapshotPage struct {
 	Items      []domain.EvidenceSnapshot
 	NextCursor string
 	HasMore    bool
+	// PartiallyVisible counts snapshots the filter matched that the caller's grant covers only in
+	// part. They are never returned, because a snapshot is readable only when all of it is in scope.
+	// A non-zero value means the answer to the caller's question cannot be given in full, so the
+	// service refuses the request instead of returning a page that looks complete.
+	PartiallyVisible int
 }

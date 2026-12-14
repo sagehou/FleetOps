@@ -11,6 +11,9 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
+// errScopeMismatch reports a requested coverage that is not the task's own node targets.
+var errScopeMismatch = errors.New("evidence scope does not match the task targets")
+
 // collectCore reads the core evidence for one task and returns it ready to freeze.
 //
 // Every value is read from the module that owns it: the task from the Task Engine, the approval from
@@ -22,7 +25,7 @@ import (
 // finish, the approval's decision, the audit interval's last event). The snapshot's own
 // CollectedAt is the freeze instant. Keeping the two apart is what lets a cutoff that closed before
 // the freeze still describe a coherent window.
-func (s *Service) collectCore(ctx context.Context, task domain.Task,
+func (s *Service) collectCore(ctx context.Context, task domain.Task, scope []domain.ResourceScope,
 	cutoff domain.Timestamp) ([]domain.EvidenceItem, []domain.EvidenceMissingEvidence,
 	domain.AuditChainPosition, string, error) {
 	items := make([]domain.EvidenceItem, 0, 8)
@@ -48,14 +51,19 @@ func (s *Service) collectCore(ctx context.Context, task domain.Task,
 	}
 	items = append(items, auditItem)
 
-	// Node state and configuration fingerprint are collected per covered node. A node with no
-	// fingerprint is a declared gap rather than a failed collection: a freshly enrolled node may
-	// legitimately have no baseline yet.
-	for _, scope := range task.Targets {
-		if scope.Type != contract.ScopeTypeNode {
+	// Node state and configuration fingerprint are collected per node in the *frozen* scope, never
+	// per task target. The two are required to be the same set (see checkScope), but iterating the
+	// scope is what makes that property hold by construction rather than by a check that a later
+	// edit could forget: a snapshot is write-once, so an item collected outside its own scope could
+	// never be removed afterwards, and every read of the snapshot would then disclose it.
+	//
+	// A node with no fingerprint is a declared gap rather than a failed collection: a freshly
+	// enrolled node may legitimately have no baseline yet.
+	for _, entry := range scope {
+		if entry.Type != contract.ScopeTypeNode {
 			continue
 		}
-		nodeItems, nodeMissing, err := s.nodeEvidence(ctx, scope.ID, cutoff)
+		nodeItems, nodeMissing, err := s.nodeEvidence(ctx, entry.ID, cutoff)
 		if err != nil {
 			return nil, nil, domain.AuditChainPosition{}, "", err
 		}
@@ -64,6 +72,48 @@ func (s *Service) collectCore(ctx context.Context, task domain.Task,
 	}
 
 	return items, missing, position, task.PlanFingerprint, nil
+}
+
+// checkScope requires the requested coverage to be exactly the task's own node targets.
+//
+// Narrowing it is the bug this exists to prevent: the snapshot would be frozen with a narrow scope
+// while its evidence came from a wider set, so an authorization check on the scope would authorize
+// one set of nodes while the rows disclosed another. Widening it is also refused, because evidence
+// about a node the task never touched is not evidence of that task.
+//
+// Refusing is deliberate rather than recording a gap. A partial collection of a task is not a
+// snapshot of that task with some gaps; it is a different, smaller claim, and a package built from
+// it would look complete while covering only part of the work.
+func checkScope(task domain.Task, scope []domain.ResourceScope) error {
+	targets := make(map[domain.NodeID]struct{}, len(task.Targets))
+	for _, target := range task.Targets {
+		if target.Type == contract.ScopeTypeNode && target.ID != "" {
+			targets[target.ID] = struct{}{}
+		}
+	}
+	requested := make(map[domain.NodeID]struct{}, len(scope))
+	for _, entry := range scope {
+		if entry.Type == contract.ScopeTypeNode && entry.ID != "" {
+			requested[entry.ID] = struct{}{}
+		}
+	}
+	if len(targets) != len(requested) {
+		return fmt.Errorf("%w: the requested scope must cover exactly the task's %d node target(s)",
+			errScopeMismatch, len(targets))
+	}
+	for nodeID := range targets {
+		if _, ok := requested[nodeID]; !ok {
+			return fmt.Errorf("%w: node %q is a task target but outside the requested scope",
+				errScopeMismatch, nodeID)
+		}
+	}
+	for nodeID := range requested {
+		if _, ok := targets[nodeID]; !ok {
+			return fmt.Errorf("%w: node %q is in the requested scope but not a task target",
+				errScopeMismatch, nodeID)
+		}
+	}
+	return nil
 }
 
 // taskItem builds the task-record evidence.
@@ -125,13 +175,17 @@ func (s *Service) approvalItem(ctx context.Context, task domain.Task,
 	if err != nil {
 		return domain.EvidenceItem{}, fmt.Errorf("generate evidence item id: %w", err)
 	}
-	collectedAt := approval.RequestedAt
-	if approval.DecidedAt != nil {
-		collectedAt = *approval.DecidedAt
+	// The cutoff is judged against when the record landed in the Control Plane, not against the
+	// instant it describes. A decision taken inside the window but persisted after it belongs to the
+	// later window: an approval that a reader could still be waiting for is not evidence the earlier
+	// snapshot may claim.
+	collectedAt := approval.UpdatedAt
+	if collectedAt.IsZero() {
+		collectedAt = approval.RequestedAt
 	}
 	if collectedAt.After(cutoff) {
 		return domain.EvidenceItem{}, app.NewAuthError(app.AuthCodeValidationFailed,
-			"the approval was decided after the evidence cutoff; extend the cutoff and re-collect")
+			"the approval record landed after the evidence cutoff; extend the cutoff and re-collect")
 	}
 	approvalID := approval.ID
 	return domain.EvidenceItem{
@@ -268,13 +322,15 @@ func (s *Service) nodeEvidence(ctx context.Context, nodeID domain.NodeID,
 		}
 		return nil, nil, fmt.Errorf("read evidence node: %w", err)
 	}
-	collectedAt := node.CreatedAt
-	if node.LastHeartbeatAt != nil {
-		collectedAt = *node.LastHeartbeatAt
+	// Same rule as the approval: the node row's own landing instant, not the heartbeat instant it
+	// records. A node updated after the cutoff has state this window cannot claim.
+	collectedAt := node.UpdatedAt
+	if collectedAt.IsZero() {
+		collectedAt = node.CreatedAt
 	}
 	if collectedAt.After(cutoff) {
 		return nil, nil, app.NewAuthError(app.AuthCodeValidationFailed,
-			"a node was observed after the evidence cutoff; extend the cutoff and re-collect")
+			"the node row landed after the evidence cutoff; extend the cutoff and re-collect")
 	}
 
 	nodeItemID, err := s.newID()
