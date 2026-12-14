@@ -110,9 +110,9 @@ func (o *PrivilegedHelperOptions) Validate() error {
 // keeps the Agent's own adapters for the rest (preferred mode) or leaves them absent
 // (required mode). The handshake is signed, so a wrong pinned key, a protocol mismatch or a
 // stopped helper is reported here instead of on the first approved task.
-func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled state.AgentIdentity) (adapters.ContainerLifecycle, adapters.UnitLifecycle, HelperStatus, error) {
+func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled state.AgentIdentity) (adapters.ContainerLifecycle, adapters.UnitLifecycle, adapters.UnitDropin, HelperStatus, error) {
 	if options.PrivilegedHelper == nil {
-		return options.DockerLifecycle, options.SystemdLifecycle, HelperStatus{
+		return options.DockerLifecycle, options.SystemdLifecycle, options.SystemdDropin, HelperStatus{
 			State: HelperStateNotConfigured,
 			Error: "no restricted privileged helper is configured",
 		}, nil
@@ -126,10 +126,10 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 	// The rule lives here, not in the CLI: an embedding caller that asks for a required helper and
 	// also hands the Agent its own lifecycle adapters would otherwise execute locally, which is
 	// exactly the silent downgrade "required" forbids.
-	if mode == PrivilegedHelperModeRequired && (options.DockerLifecycle != nil || options.SystemdLifecycle != nil) {
+	if mode == PrivilegedHelperModeRequired && (options.DockerLifecycle != nil || options.SystemdLifecycle != nil || options.SystemdDropin != nil) {
 		status.State = HelperStateRefused
 		status.Error = "required mode forbids local lifecycle adapters"
-		return nil, nil, status, errors.New(
+		return nil, nil, nil, status, errors.New(
 			"the restricted privileged helper is required, but the agent was configured with its own " +
 				"lifecycle adapters; remove them or use preferred mode")
 	}
@@ -145,7 +145,7 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 	if err != nil {
 		status.State = HelperStateRefused
 		status.Error = err.Error()
-		return nil, nil, status, fmt.Errorf("build the restricted privileged helper client: %w", err)
+		return nil, nil, nil, status, fmt.Errorf("build the restricted privileged helper client: %w", err)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, helperProbeTimeout(config.Timeout))
 	defer cancel()
@@ -154,7 +154,7 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 		status.Error = handshakeErr.Error()
 		if mode == PrivilegedHelperModeRequired {
 			status.State = HelperStateRefused
-			return nil, nil, status, fmt.Errorf(
+			return nil, nil, nil, status, fmt.Errorf(
 				"the restricted privileged helper is required but unavailable at %s: %w",
 				config.SocketPath, handshakeErr)
 		}
@@ -163,7 +163,7 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 			slog.String("error", handshakeErr.Error()))
 		status.Fallback = true
 		status.State = HelperStateFallback
-		return options.DockerLifecycle, options.SystemdLifecycle, status, nil
+		return options.DockerLifecycle, options.SystemdLifecycle, options.SystemdDropin, status, nil
 	}
 	status.Connected = true
 	status.State = HelperStateConnected
@@ -186,19 +186,24 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 		docker = nil
 	}
 	unit := options.SystemdLifecycle
+	dropin := options.SystemdDropin
 	if served[domain.OperationSystemdStart] {
 		unit = client
+	}
+	if served[domain.OperationSystemdDropinApply] {
+		dropin = client
 	}
 	if served[domain.OperationSystemdStart] && options.Host.Systemd == nil {
 		options.Logger.Warn("restricted helper serves unit operations but the agent has no registered systemd scope; unit lifecycle stays unclaimed")
 		unit = nil
+		dropin = nil
 	}
 	options.Logger.Info("restricted privileged helper connected",
 		slog.String("socket", config.SocketPath),
 		slog.String("mode", mode),
 		slog.String("helper_version", handshake.HelperVersion),
 		slog.Int("operations", len(handshake.Capabilities)))
-	return docker, unit, status, nil
+	return docker, unit, dropin, status, nil
 }
 
 // helperProbeTimeout bounds the start-up handshake.

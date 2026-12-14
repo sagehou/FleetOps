@@ -2,6 +2,8 @@ package protocol_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -55,9 +57,13 @@ func validRequest(t *testing.T) protocol.Request {
 // testPlan builds the plan projection one catalogue request carries.
 func testPlan(t *testing.T, operation, parametersHash string) (protocol.Plan, string) {
 	t.Helper()
+	risk := "medium"
+	if operation == domain.OperationSystemdDropinApply {
+		risk = "high"
+	}
 	plan := protocol.Plan{
 		TaskType: operation,
-		Risk:     "medium",
+		Risk:     risk,
 		Targets: []protocol.PlanScope{
 			{Type: "node", ID: "node-1"},
 			{Type: "resource", ID: testResourceID},
@@ -87,12 +93,18 @@ func testPlan(t *testing.T, operation, parametersHash string) (protocol.Plan, st
 // into container calls in the Agent) and any package operation must be absent.
 func TestHelperCatalogueIsTheSingleObjectSliceOfThePlanCatalogue(t *testing.T) {
 	want := map[string]protocol.TargetKind{
-		domain.OperationDockerStart:    protocol.TargetKindContainer,
-		domain.OperationDockerStop:     protocol.TargetKindContainer,
-		domain.OperationDockerRestart:  protocol.TargetKindContainer,
-		domain.OperationSystemdStart:   protocol.TargetKindSystemdUnit,
-		domain.OperationSystemdStop:    protocol.TargetKindSystemdUnit,
-		domain.OperationSystemdRestart: protocol.TargetKindSystemdUnit,
+		domain.OperationDockerStart:         protocol.TargetKindContainer,
+		domain.OperationDockerStop:          protocol.TargetKindContainer,
+		domain.OperationDockerRestart:       protocol.TargetKindContainer,
+		domain.OperationSystemdStart:        protocol.TargetKindSystemdUnit,
+		domain.OperationSystemdStop:         protocol.TargetKindSystemdUnit,
+		domain.OperationSystemdRestart:      protocol.TargetKindSystemdUnit,
+		domain.OperationSystemdEnable:       protocol.TargetKindSystemdUnit,
+		domain.OperationSystemdDisable:      protocol.TargetKindSystemdUnit,
+		domain.OperationSystemdMask:         protocol.TargetKindSystemdUnit,
+		domain.OperationSystemdUnmask:       protocol.TargetKindSystemdUnit,
+		domain.OperationSystemdDaemonReload: protocol.TargetKindSystemdUnit,
+		domain.OperationSystemdDropinApply:  protocol.TargetKindSystemdUnit,
 	}
 	got := map[string]protocol.TargetKind{}
 	for _, operation := range protocol.Operations() {
@@ -109,7 +121,7 @@ func TestHelperCatalogueIsTheSingleObjectSliceOfThePlanCatalogue(t *testing.T) {
 	}
 	for _, name := range []string{
 		domain.OperationComposeRestart,
-		"systemd.unit.enable",
+		"systemd.unit.reload",
 		"docker.container.remove",
 		"package.upgrade",
 		protocol.DescribeOperation,
@@ -373,8 +385,8 @@ func TestHelperPlanProjectionRefusesMissingFields(t *testing.T) {
 		"no targets":             func(p *protocol.Plan) { p.Targets = nil },
 		"no steps":               func(p *protocol.Plan) { p.Steps = nil },
 		"no task type":           func(p *protocol.Plan) { p.TaskType = "" },
-		"undeclared task type":   func(p *protocol.Plan) { p.TaskType = "systemd.unit.enable" },
-		"operation not declared": func(p *protocol.Plan) { p.Steps[0].Operation = "systemd.unit.enable" },
+		"undeclared task type":   func(p *protocol.Plan) { p.TaskType = "systemd.unit.reload" },
+		"operation not declared": func(p *protocol.Plan) { p.Steps[0].Operation = "systemd.unit.reload" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -455,5 +467,79 @@ func TestHelperDecodeRejectsUnknownFields(t *testing.T) {
 	}
 	if err := protocol.DecodeStrict(document, &request); err != nil {
 		t.Fatalf("a well-formed request must decode: %v", err)
+	}
+}
+
+// dropinRequest builds one valid drop-in envelope request.
+func dropinRequest(t *testing.T) protocol.Request {
+	t.Helper()
+	content := "[Service]\nRestart=always\n"
+	sum := sha256.Sum256([]byte(content))
+	envelope := &protocol.Dropin{
+		Name:     "10-fleetops.conf",
+		Content:  content,
+		Revision: "sha256:" + hex.EncodeToString(sum[:]),
+		Before:   "unknown",
+	}
+	hash, err := protocol.ParametersHashFor(domain.OperationSystemdDropinApply, testResourceID, envelope)
+	if err != nil {
+		t.Fatalf("hash drop-in parameters: %v", err)
+	}
+	plan, fingerprint := testPlan(t, domain.OperationSystemdDropinApply, hash)
+	now := time.Now().UTC()
+	return protocol.Request{
+		Version: protocol.Version, RequestID: "request-dropin", AgentID: "agent-1",
+		NodeID: "node-1", TaskID: "task-1", StepID: "target-1",
+		Operation: domain.OperationSystemdDropinApply,
+		Target:    protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: "nginx.service", ResourceID: testResourceID},
+		Dropin:    envelope, Plan: plan, ParametersHash: hash, PlanFingerprint: fingerprint,
+		IssuedAt: now.Format(time.RFC3339Nano), NotBefore: now.Format(time.RFC3339Nano),
+		ExpiresAt: now.Add(time.Minute).Format(time.RFC3339Nano), Nonce: strings.Repeat("b", 32),
+		KeyFingerprint: "sha256:" + strings.Repeat("c", 64), Signature: "c2ln",
+	}
+}
+
+// TestDropinEnvelopeIsClosedAndPathFree proves the helper cannot receive a path and refuses a
+// name, digest or operation shape outside the declared drop-in envelope.
+func TestDropinEnvelopeIsClosedAndPathFree(t *testing.T) {
+	now := time.Now().UTC()
+	valid := dropinRequest(t)
+	if err := valid.Validate(now); err != nil {
+		t.Fatalf("the valid drop-in request was refused: %v", err)
+	}
+	typ := reflect.TypeOf(protocol.Dropin{})
+	for index := 0; index < typ.NumField(); index++ {
+		if strings.Contains(strings.ToLower(typ.Field(index).Name), "path") {
+			t.Fatalf("the drop-in envelope exposes a path field: %s", typ.Field(index).Name)
+		}
+	}
+	cases := []struct {
+		name   string
+		mutate func(*protocol.Request)
+	}{
+		{"missing envelope", func(r *protocol.Request) { r.Dropin = nil }},
+		{"traversal name", func(r *protocol.Request) { r.Dropin.Name = "../evil.conf" }},
+		{"subdirectory name", func(r *protocol.Request) { r.Dropin.Name = "sub/evil.conf" }},
+		{"absolute name", func(r *protocol.Request) { r.Dropin.Name = "/etc/evil.conf" }},
+		{"non-conf name", func(r *protocol.Request) { r.Dropin.Name = "evil.txt" }},
+		{"content digest mismatch", func(r *protocol.Request) { r.Dropin.Revision = "sha256:" + strings.Repeat("a", 64) }},
+		{"envelope on a lifecycle verb", func(r *protocol.Request) {
+			r.Operation = domain.OperationSystemdRestart
+			r.Plan.TaskType = domain.OperationSystemdRestart
+			r.Plan.Steps[0].Operation = domain.OperationSystemdRestart
+			r.ParametersHash, _ = protocol.ParametersHash(testResourceID)
+			r.Plan.Steps[0].ParametersHash = r.ParametersHash
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			request := valid
+			envelope := *valid.Dropin
+			request.Dropin = &envelope
+			testCase.mutate(&request)
+			if err := request.Validate(now); err == nil {
+				t.Fatal("the request was accepted")
+			}
+		})
 	}
 }

@@ -1817,6 +1817,92 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # systemd administration (Issue #54): the protected drop-in workflow and the
+  # administrative verbs. The evidence is runtime security behaviour: content is
+  # bound by a digest, a path escape is refused before any write, verification
+  # failure leaves no file, a failed daemon-reload restores the previous version,
+  # and the privileged helper receives no path at all. Every test uses a temporary
+  # directory, a fake systemctl/systemd-analyze runner and an in-process SQLite
+  # store, so the job needs no root, live service manager or VPS.
+  # ---------------------------------------------------------------------------
+  systemdadmin:
+    name: systemdadmin
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/systemdadmin
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "host_systemd=$(command -v systemctl || echo absent)"
+            echo "host_systemd_analyze=$(command -v systemd-analyze || echo absent)"
+          } | tee dist/systemdadmin/build-metadata.txt
+
+      - name: Assert the suite never invokes a real service manager
+        run: |
+          set -euo pipefail
+          if grep -rn --include='*_test.go' 'execrun\.New' internal/host internal/agent internal/privileged internal/operations; then
+            echo "::error title=Test uses the production runner::a test must inject a fixture runner"
+            exit 1
+          fi
+          echo "no test constructs the production systemd runner"
+
+      - name: Protected drop-in and administrative-verb tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make systemdadmin-verify 2>&1 | tee dist/systemdadmin/verify.log
+
+      - name: systemd administration coverage summary
+        if: always()
+        run: |
+          if [ -s dist/systemdadmin/coverage.out ]; then
+            {
+              echo '### systemd administration coverage'
+              echo '```text'
+              go tool cover -func=dist/systemdadmin/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^systemdadmin: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/systemdadmin/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the systemd administration acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "systemdadmin: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 22
+
+      - name: Upload systemd administration reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: systemdadmin-reports
+          path: dist/systemdadmin/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Resource Graph (Issue #40): typed directed edges, source precedence,
   # same-priority conflict candidates, the Unverified/Stale/Removed presence
   # lifecycle and stable-identity tombstones. The suite uses a temporary SQLite
@@ -4038,6 +4124,7 @@ jobs:
       - telemetry
       - docker
       - systemd
+      - systemdadmin
       - resourcegraph
       - impact
       - dryrun
@@ -4081,6 +4168,7 @@ jobs:
         telemetry=${{ needs.telemetry.result }}
         docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}
+        systemdadmin=${{ needs.systemdadmin.result }}
         resourcegraph=${{ needs.resourcegraph.result }}
         impact=${{ needs.impact.result }}
         dryrun=${{ needs.dryrun.result }}

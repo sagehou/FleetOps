@@ -54,12 +54,18 @@ type AuditRecord struct {
 	Operation string `json:"operation,omitempty"`
 	// Target identifies the object: kind, concrete id, resolved display name and approved
 	// stable Resource identity.
-	TargetKind  string `json:"target_kind,omitempty"`
-	TargetID    string `json:"target_id,omitempty"`
-	TargetName  string `json:"target_name,omitempty"`
-	ResourceID  string `json:"resource_id,omitempty"`
-	NonceDigest string `json:"nonce_sha256,omitempty"`
-	RequestHash string `json:"request_sha256,omitempty"`
+	TargetKind string `json:"target_kind,omitempty"`
+	TargetID   string `json:"target_id,omitempty"`
+	TargetName string `json:"target_name,omitempty"`
+	ResourceID string `json:"resource_id,omitempty"`
+	// Drop-in audit fields. They identify the file and the two versions by digest; content is
+	// never written to the journal.
+	DropinName   string `json:"dropin_name,omitempty"`
+	DropinPath   string `json:"dropin_path,omitempty"`
+	BeforeSHA256 string `json:"before_sha256,omitempty"`
+	AfterSHA256  string `json:"after_sha256,omitempty"`
+	NonceDigest  string `json:"nonce_sha256,omitempty"`
+	RequestHash  string `json:"request_sha256,omitempty"`
 	// DurationMillis is the measured host-call duration for a result record.
 	DurationMillis int64 `json:"duration_ms"`
 	// HelperVersion identifies the binary that took the decision.

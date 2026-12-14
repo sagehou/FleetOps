@@ -39,10 +39,10 @@
 //	migrations/dryrun/    0027_dryrun_impact_provenance.sql        (Issue #42)
 //	migrations/evidence/  0028_evidence_snapshot.sql              (Issue #44)
 //
-// 0026, 0027 and 0028 are contiguous after 0025: #23 took 0026 and #42 took 0027, so this Issue
-// renumbered to 0028. A build that skipped a number would fail to load, so the branch that lands
-// last renumbers — the same rule the package lock followed at 0022 -> 0024. docs/PERSISTENCE.md
-// records the rule and the history.
+// 0026, 0027, 0028 and 0029 are contiguous after 0025: #23 took 0026, #42 took 0027, #44 took
+// 0028 and #54 takes 0029. A build that skipped a number would fail to load, so the branch that
+// lands last renumbers — the same rule the package lock followed at 0022 -> 0024.
+// docs/PERSISTENCE.md records the rule and the history.
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -59,7 +59,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/systemdadmin/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -89,6 +89,7 @@ var migrationRoots = []string{
 	"migrations/watchtower",
 	"migrations/dryrun",
 	"migrations/evidence",
+	"migrations/systemdadmin",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

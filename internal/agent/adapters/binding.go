@@ -68,6 +68,10 @@ type OperationBinding struct {
 	// Plan is the approved plan content the call is bound to. It is required by a privileged
 	// adapter: a helper re-fingerprints it, so an operation without it is refused.
 	Plan PlanBinding
+	// Dropin is the exact content a drop-in step installs. It is separate from Plan because the
+	// content is bound by its digest in the approved parameter hash, not by the plan projection.
+	// A non-drop-in step leaves it nil.
+	Dropin *DropinSpec
 }
 
 // Complete reports whether the binding carries everything a privileged adapter needs.

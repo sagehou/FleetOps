@@ -523,7 +523,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 	}
 	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
 		active.EnabledCapabilities...)
-	dockerLifecycle, systemdLifecycle, helperStatus, err := resolveLifecycleAdapters(ctx, options, identity)
+	dockerLifecycle, systemdLifecycle, systemdDropin, helperStatus, err := resolveLifecycleAdapters(ctx, options, identity)
 	if err != nil {
 		return nil, helperStatus, err
 	}
@@ -573,6 +573,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 				DockerLifecycle:  dockerLifecycle,
 				Systemd:          options.Host.Systemd,
 				SystemdLifecycle: systemdLifecycle,
+				SystemdDropin:    systemdDropin,
 				SystemdScope:     options.SystemdScope,
 				DeniedContainers: options.DeniedOperationContainers,
 				DeniedUnits:      options.DeniedOperationUnits,
@@ -594,7 +595,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 			executor = operationExecutor
 		}
 	}
-	capabilities = locallyAvailableCapabilities(capabilities, options, dockerLifecycle, systemdLifecycle)
+	capabilities = locallyAvailableCapabilities(capabilities, options, dockerLifecycle, systemdLifecycle, systemdDropin)
 	wait := options.TaskPollWaitSeconds
 	if wait <= 0 {
 		wait = 25
@@ -644,9 +645,13 @@ func helperStatusNotReady(options Options, reason string) HelperStatus {
 // only fail, so the claim list is narrowed to the locally wired adapters while every other
 // capability is untouched.
 func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, options Options,
-	dockerLifecycle adapters.ContainerLifecycle, systemdLifecycle adapters.UnitLifecycle) []generated.AgentCapabilityKind {
+	dockerLifecycle adapters.ContainerLifecycle, systemdLifecycle adapters.UnitLifecycle,
+	systemdDropin adapters.UnitDropin) []generated.AgentCapabilityKind {
 	docker := dockerLifecycle != nil && options.Host.Docker != nil
-	systemd := systemdLifecycle != nil && options.Host.Systemd != nil
+	// The systemd capability covers the full management vocabulary, including the protected
+	// drop-in operation. An Agent that cannot apply a drop-in must not claim a task type it would
+	// then refuse; that would strand the task until its lease expired.
+	systemd := systemdLifecycle != nil && options.Host.Systemd != nil && systemdDropin != nil
 	packageUpgrade := options.PackageUpgrades && options.Host.Packages != nil
 	filtered := make([]generated.AgentCapabilityKind, 0, len(capabilities))
 	for _, capability := range capabilities {

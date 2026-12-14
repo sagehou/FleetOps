@@ -90,6 +90,10 @@ func (s *Service) PlanAction(ctx context.Context, actor app.Actor, input app.Act
 		return app.IdempotentResult[domain.Plan]{}, validationError("operation",
 			"the operation is not in the controlled operation catalogue")
 	}
+	if operation.Name == domain.OperationSystemdDropinApply {
+		return app.IdempotentResult[domain.Plan]{}, validationError("operation",
+			"the drop-in operation requires its content-bound planning service, not a resource-only action")
+	}
 	nodeID := strings.TrimSpace(input.NodeID)
 	if nodeID == "" {
 		return app.IdempotentResult[domain.Plan]{}, validationError("node_id", "a node id is required")
@@ -240,6 +244,16 @@ func (s *Service) resolveTargets(ctx context.Context, node domain.Node, operatio
 				return nil, app.NewAuthError(code, "the operation target is blocked by policy: "+reason)
 			}
 		}
+		if operationRequiresManagedUnit(operation.Name) {
+			management, managementErr := s.store.SystemdAdmin().UnitManagement(ctx, node.ID, resource.ID)
+			if managementErr != nil {
+				return nil, mapStoreError(managementErr)
+			}
+			if management.State != domain.DiscoveryStateManaged {
+				return nil, app.NewAuthError(app.AuthCodePlanNotExecutable,
+					"the unit is not adopted as managed; adopt it before an administrative operation")
+			}
+		}
 		resolved = append(resolved, domain.ResourceScope{Type: contract.ScopeTypeResource, ID: id})
 	}
 	if len(resolved) == 0 {
@@ -338,6 +352,20 @@ func (s *Service) recordDenial(ctx context.Context, actor app.Actor, nodeID doma
 	}
 	if err := s.denials.RecordDenial(ctx, actor, targets, reason); err != nil {
 		s.logger.Warn("operation denial audit failed", "reason", reason, "error", err.Error())
+	}
+}
+
+// operationRequiresManagedUnit reports whether an operation is part of the #54 administrative
+// surface. The #21 start/stop/restart path keeps its existing contract; enabling, disabling,
+// masking or reconfiguring a unit requires the operator's adoption decision first.
+func operationRequiresManagedUnit(operation string) bool {
+	switch operation {
+	case domain.OperationSystemdEnable, domain.OperationSystemdDisable,
+		domain.OperationSystemdMask, domain.OperationSystemdUnmask,
+		domain.OperationSystemdDaemonReload, domain.OperationSystemdDropinApply:
+		return true
+	default:
+		return false
 	}
 }
 
