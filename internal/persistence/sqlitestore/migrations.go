@@ -41,13 +41,13 @@
 //	migrations/systemdadmin/ 0029_systemd_admin.sql               (Issue #54)
 //	migrations/stepup/    0030_task_reconciliation.sql            (Issue #43)
 //	migrations/redaction/ 0031_evidence_redaction.sql             (Issue #45)
-//	migrations/disasterrecovery/ 0032_disaster_recovery.sql       (Issue #51)
+//	migrations/compose/   0032_compose_config.sql                 (Issue #55)
+//	migrations/disasterrecovery/ 0033_disaster_recovery.sql       (Issue #51)
 //
 // 0026, 0027, 0028 and 0029 are contiguous after 0025: #23 took 0026, #42 took 0027, #44 took
-// 0028 and #54 takes 0029. #43 then took 0030 and #45 renumbered to 0031, because the redaction
-// migration was reserved before either of them landed and a gap cannot be loaded. Issue #51
-// appended 0032 after #43 and #45 were merged. A build that skipped a number would fail to load,
-// so the branch that lands last renumbers — the same rule the package lock followed at
+// 0028 and #54 takes 0029. #43 then took 0030, #45 renumbered to 0031 and #55 took 0032. Issue #51
+// appended 0033 after #43, #45 and #55 were merged. A build that skipped a number would fail to
+// load, so the branch that lands last renumbers — the same rule the package lock followed at
 // 0022 -> 0024. docs/PERSISTENCE.md records the rule and the history.
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory

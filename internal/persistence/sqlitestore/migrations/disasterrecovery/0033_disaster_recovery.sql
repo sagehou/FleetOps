@@ -1,4 +1,4 @@
--- 0032_disaster_recovery.sql
+-- 0033_disaster_recovery.sql
 --
 -- Issue #51: application-consistent backup batches, restore drills and the disaster-recovery
 -- workflow checkpoints.
