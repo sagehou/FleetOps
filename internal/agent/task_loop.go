@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/health"
 	"github.com/sagehou/FleetOps/internal/agent/state"
@@ -507,31 +508,35 @@ func (l *TaskLoop) runExecutor(ctx context.Context, task generated.Task, progres
 // enrolled must not poll, and an Agent that has must use exactly the identity it enrolled with.
 // A loop with no transport or no executor is built but disabled, so the wiring is uniform and
 // Enabled() is the single place that decides whether work happens.
-func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, error) {
+func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, HelperStatus, error) {
 	if options.TaskClient == nil {
 		options.Logger.Debug("task polling disabled: no control-plane task transport configured")
-		return nil, nil
+		return nil, helperStatusNotReady(options, "task polling is disabled: no control-plane task transport is configured"), nil
 	}
 	identity, err := state.NewIdentityStore(db).Load(ctx)
 	if err != nil {
 		if errors.Is(err, state.ErrNoIdentity) {
 			options.Logger.Debug("task polling disabled: the Agent is not enrolled")
-			return nil, nil
+			return nil, helperStatusNotReady(options, "the Agent is not enrolled, so no helper handshake has run"), nil
 		}
-		return nil, fmt.Errorf("read Agent identity for task polling: %w", err)
+		return nil, helperStatusNotReady(options, "the Agent identity could not be read"), fmt.Errorf("read Agent identity for task polling: %w", err)
 	}
 	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
 		active.EnabledCapabilities...)
+	dockerLifecycle, systemdLifecycle, helperStatus, err := resolveLifecycleAdapters(ctx, options, identity)
+	if err != nil {
+		return nil, helperStatus, err
+	}
 	executor := options.TaskExecutor
 	if executor == nil {
 		var packageExecutor, operationExecutor TaskExecutor
 		if options.PackageUpgrades {
 			if options.Host.Packages == nil {
-				return nil, errors.New("package upgrades are enabled but no package adapter is configured")
+				return nil, helperStatus, errors.New("package upgrades are enabled but no package adapter is configured")
 			}
 			upgradeHost, ok := options.Host.Packages.(PackageUpgradeHost)
 			if !ok {
-				return nil, errors.New("package upgrades are enabled but the package adapter cannot apply upgrades")
+				return nil, helperStatus, errors.New("package upgrades are enabled but the package adapter cannot apply upgrades")
 			}
 			networkProbe := options.PackageUpgradeNetworkProbe
 			if networkProbe == nil {
@@ -557,17 +562,17 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 				Logger:           options.Logger,
 			})
 			if buildErr != nil {
-				return nil, fmt.Errorf("build package executor: %w", buildErr)
+				return nil, helperStatus, fmt.Errorf("build package executor: %w", buildErr)
 			}
 			packageExecutor = built
 		}
-		if options.DockerLifecycle != nil || options.SystemdLifecycle != nil {
+		if dockerLifecycle != nil || systemdLifecycle != nil {
 			built, buildErr := NewOperationExecutor(OperationExecutorOptions{
 				NodeID:           identity.NodeID,
 				Docker:           options.Host.Docker,
-				DockerLifecycle:  options.DockerLifecycle,
+				DockerLifecycle:  dockerLifecycle,
 				Systemd:          options.Host.Systemd,
-				SystemdLifecycle: options.SystemdLifecycle,
+				SystemdLifecycle: systemdLifecycle,
 				SystemdScope:     options.SystemdScope,
 				DeniedContainers: options.DeniedOperationContainers,
 				DeniedUnits:      options.DeniedOperationUnits,
@@ -576,7 +581,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 				Logger:           options.Logger,
 			})
 			if buildErr != nil {
-				return nil, fmt.Errorf("build operation executor: %w", buildErr)
+				return nil, helperStatus, fmt.Errorf("build operation executor: %w", buildErr)
 			}
 			operationExecutor = built
 		}
@@ -589,7 +594,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 			executor = operationExecutor
 		}
 	}
-	capabilities = locallyAvailableCapabilities(capabilities, options)
+	capabilities = locallyAvailableCapabilities(capabilities, options, dockerLifecycle, systemdLifecycle)
 	wait := options.TaskPollWaitSeconds
 	if wait <= 0 {
 		wait = 25
@@ -606,9 +611,30 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		Now:             options.Now,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("build task loop: %w", err)
+		return nil, helperStatus, fmt.Errorf("build task loop: %w", err)
 	}
-	return loop, nil
+	return loop, helperStatus, nil
+}
+
+// helperStatusNotReady is the decision for an Agent that never reached the helper handshake.
+//
+// The status still says whether a helper is configured and why it was not contacted, so a reader
+// never has to guess whether "not connected" means "no helper" or "the Agent is not ready yet".
+func helperStatusNotReady(options Options, reason string) HelperStatus {
+	if options.PrivilegedHelper == nil {
+		return HelperStatus{State: HelperStateNotConfigured, Error: "no restricted privileged helper is configured"}
+	}
+	mode := options.PrivilegedHelper.Mode
+	if mode == "" {
+		mode = PrivilegedHelperModeRequired
+	}
+	return HelperStatus{
+		Configured: true,
+		State:      HelperStateNotReady,
+		Mode:       mode,
+		Socket:     options.PrivilegedHelper.SocketPath,
+		Error:      reason,
+	}
 }
 
 // locallyAvailableCapabilities removes operation capabilities this Agent cannot execute.
@@ -617,9 +643,10 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 // configured. Advertising a capability without its adapter would make the Agent claim work it can
 // only fail, so the claim list is narrowed to the locally wired adapters while every other
 // capability is untouched.
-func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, options Options) []generated.AgentCapabilityKind {
-	docker := options.DockerLifecycle != nil && options.Host.Docker != nil
-	systemd := options.SystemdLifecycle != nil && options.Host.Systemd != nil
+func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, options Options,
+	dockerLifecycle adapters.ContainerLifecycle, systemdLifecycle adapters.UnitLifecycle) []generated.AgentCapabilityKind {
+	docker := dockerLifecycle != nil && options.Host.Docker != nil
+	systemd := systemdLifecycle != nil && options.Host.Systemd != nil
 	packageUpgrade := options.PackageUpgrades && options.Host.Packages != nil
 	filtered := make([]generated.AgentCapabilityKind, 0, len(capabilities))
 	for _, capability := range capabilities {

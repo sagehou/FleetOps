@@ -1,0 +1,114 @@
+# FleetOps restricted privileged helper systemd unit (example).
+#
+# This is a template, not a live unit: an operator copies it, replaces the REPLACE_
+# placeholders and installs the matching files first. It is kept in the repository so the
+# privilege boundary in docs/PRIVILEGED-HELPER.md is reviewable in the same pull request as
+# the code.
+#
+# Design points, each one deliberate:
+#
+#   * The helper is a separate program, not an elevated Agent. The Agent stays unprivileged;
+#     this unit is the only place that holds systemd's management interface and the Docker
+#     socket for lifecycle work.
+#   * The socket is 0660 root:fleetops-agent, so the kernel refuses every account that is not
+#     in the Agent's group before any protocol work happens. The helper additionally checks
+#     SO_PEERCRED and requires an ML-DSA-65 signature from the pinned Agent key.
+#   * The helper never trusts a key a request supplies: the public key is a root-owned file
+#     under /etc, and a rotation publishes both keys during the overlap.
+#   * The audit journal is append-only, 0600, fsynced per record and rotated at a size bound.
+#     A helper that cannot record an attempt refuses it.
+#   * ExecStartPost runs -check, so a helper that would serve no operation, or that cannot
+#     open its journal, fails the start instead of looking healthy.
+#   * No shell: ExecStart is a fixed argv. There is no ExecReload and no environment file
+#     that a caller could influence.
+
+[Unit]
+Description=FleetOps restricted privileged helper
+Documentation=https://github.com/sagehou/FleetOps/blob/main/docs/PRIVILEGED-HELPER.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=root
+
+# The socket directory and the journal directory. Both are created by systemd with the
+# stated mode, so the helper never has to create a privileged directory itself.
+RuntimeDirectory=fleetops-helper
+RuntimeDirectoryMode=0755
+LogsDirectory=fleetops-helper
+LogsDirectoryMode=0700
+StateDirectory=fleetops-helper
+StateDirectoryMode=0700
+
+# One fixed argv. There is no shell, no environment file and no caller-supplied text.
+ExecStart=/usr/local/bin/fleetops-helper \
+    --socket=/run/fleetops-helper/helper.sock \
+    --socket-mode=0660 \
+    --socket-group=fleetops-agent \
+    --agent-uid=REPLACE_WITH_AGENT_UID \
+    --agent-id=REPLACE_WITH_AGENT_ID \
+    --node-id=REPLACE_WITH_NODE_ID \
+    --agent-key-file=/etc/fleetops-helper/agent.pub \
+    --allow-unit=REPLACE_WITH_UNIT_GLOBS \
+    --allow-container=REPLACE_WITH_CONTAINER_GLOBS \
+    --audit-log=/var/log/fleetops-helper/audit.jsonl \
+    --operation-timeout=2m \
+    --max-concurrent=4
+
+# The preflight is the same configuration as a one-shot check. A missing pinned key, an empty
+# allowlist or an unwritable journal fails the unit here rather than on the first task.
+ExecStartPost=/usr/local/bin/fleetops-helper \
+    --check \
+    --socket=/run/fleetops-helper/helper.sock \
+    --socket-mode=0660 \
+    --socket-group=fleetops-agent \
+    --agent-uid=REPLACE_WITH_AGENT_UID \
+    --agent-id=REPLACE_WITH_AGENT_ID \
+    --node-id=REPLACE_WITH_NODE_ID \
+    --agent-key-file=/etc/fleetops-helper/agent.pub \
+    --allow-unit=REPLACE_WITH_UNIT_GLOBS \
+    --allow-container=REPLACE_WITH_CONTAINER_GLOBS \
+    --audit-log=/var/log/fleetops-helper/audit.jsonl
+
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# Hardening. The helper talks to the system bus and to the Docker socket, both Unix sockets,
+# and needs no network family, no device and no writable path beyond its journal directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0027
+
+# Exactly one writable path. ProtectSystem=strict makes everything else read-only; the Docker
+# socket and the system bus are existing Unix sockets, which a read-only mount does not block.
+ReadWritePaths=/var/log/fleetops-helper
+
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

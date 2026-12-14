@@ -98,6 +98,12 @@ func run(args []string, stdout io.Writer) error {
 		"additional protected Docker container names; the built-in safety denylist cannot be removed")
 	operationStepTimeout := fs.Duration("operation-step-timeout", 2*time.Minute,
 		"maximum duration of one lifecycle host call")
+	helperSocket := fs.String("privileged-helper", "",
+		"socket of the restricted privileged helper; empty keeps lifecycle operations in this process")
+	helperMode := fs.String("privileged-helper-mode", agent.PrivilegedHelperModeRequired,
+		"restricted helper policy: required refuses without it, preferred keeps the agent's own adapters")
+	helperTimeout := fs.Duration("privileged-helper-timeout", 2*time.Minute,
+		"maximum duration of one restricted-helper round trip")
 	driftFiles := fs.String("drift-files", "",
 		"comma-separated absolute paths whose configuration the Agent may fingerprint; empty "+
 			"disables file collection")
@@ -208,6 +214,10 @@ func run(args []string, stdout io.Writer) error {
 		PackageUpgrades:   *packageUpgrades,
 		LogRoot:           *logRoot,
 	}
+	helperOptions, err := parsePrivilegedHelper(*helperSocket, *helperMode, *helperTimeout)
+	if err != nil {
+		return err
+	}
 	host, err := systemHost(scope, hosting)
 	if err != nil {
 		return err
@@ -237,6 +247,7 @@ func run(args []string, stdout io.Writer) error {
 		TLSMode:                        *tlsMode,
 		DockerLifecycle:                dockerLifecycle,
 		SystemdLifecycle:               systemdLifecycle,
+		PrivilegedHelper:               helperOptions,
 		DeniedOperationUnits:           splitPatterns(*deniedUnits),
 		DeniedOperationContainers:      splitPatterns(*deniedContainers),
 		OperationStepTimeout:           *operationStepTimeout,
@@ -253,6 +264,32 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger.Info("agent stopped", slog.String("reason", "signal received"))
 	return nil
+}
+
+// parsePrivilegedHelper validates the restricted-helper flags (Issue #52).
+//
+// It only assembles the options: the rule that required mode forbids the Agent's own lifecycle
+// adapters is enforced by the runtime constructor, so an embedding caller through agent.Options
+// cannot bypass it. This function exists to reject a typo before the Agent opens any state.
+func parsePrivilegedHelper(socket, mode string, timeout time.Duration) (*agent.PrivilegedHelperOptions, error) {
+	socket = strings.TrimSpace(socket)
+	if socket == "" {
+		if mode != agent.PrivilegedHelperModeRequired && mode != agent.PrivilegedHelperModePreferred {
+			return nil, fmt.Errorf("unknown -privileged-helper-mode %q", mode)
+		}
+		return nil, nil
+	}
+	options := &agent.PrivilegedHelperOptions{SocketPath: socket, Mode: strings.TrimSpace(mode), Timeout: timeout}
+	if err := options.Validate(); err != nil {
+		return nil, err
+	}
+	if timeout <= 0 {
+		return nil, fmt.Errorf("-privileged-helper-timeout must be positive")
+	}
+	if options.Mode == "" {
+		options.Mode = agent.PrivilegedHelperModeRequired
+	}
+	return options, nil
 }
 
 // splitPatterns parses the comma-separated unit-pattern flag.

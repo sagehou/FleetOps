@@ -849,7 +849,7 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 	// work it is already running, and the attempt number would ratchet without a new attempt
 	// actually starting.
 	if held, heldErr := s.store.Tasks().TaskForAgent(ctx, agentID, now); heldErr == nil {
-		return s.claimResult(ctx, held, now), nil
+		return s.claimResult(ctx, held, now)
 	} else if !errors.Is(heldErr, persistence.ErrNotFound) {
 		return app.TaskClaim{}, mapStoreError(heldErr)
 	}
@@ -891,8 +891,7 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 			}
 			return app.TaskClaim{}, mapStoreError(grantErr)
 		}
-		result := s.claimResult(ctx, granted, now)
-		return result, nil
+		return s.claimResult(ctx, granted, now)
 	}
 	if len(candidates) > 0 {
 		s.logger.Info("task claim found no acceptable candidate",
@@ -903,13 +902,48 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 }
 
 // claimResult wraps a granted task with the attempt and lease the Agent needs.
-func (s *Service) claimResult(ctx context.Context, task domain.Task, now domain.Timestamp) app.TaskClaim {
+func (s *Service) claimResult(ctx context.Context, task domain.Task, now domain.Timestamp) (app.TaskClaim, error) {
+	if err := s.attachPlanBinding(ctx, &task); err != nil {
+		return app.TaskClaim{}, err
+	}
 	result := app.TaskClaim{Task: &task, ServerTime: now}
 	if attempt, err := s.store.Tasks().LatestAttempt(ctx, task.ID); err == nil {
 		result.Attempt = attempt.Attempt
 		result.LeaseExpiry = attempt.LeaseExpiresAt
 	}
-	return result
+	return result, nil
+}
+
+// attachPlanBinding publishes the frozen plan binding beside the task (Issue #52).
+//
+// The claim is the only place an Agent receives a task, and plan content is immutable, so the
+// binding is derived from the stored plan rather than duplicated into the task row: the values a
+// creation-time copy would hold are the same ones this reads back. The binding lets a privileged
+// executor prove the content it runs is the content the Control Plane froze, without receiving the
+// impact snapshot itself; a plan that cannot be read or bound therefore refuses the claim instead
+// of handing out work nobody can verify.
+func (s *Service) attachPlanBinding(ctx context.Context, task *domain.Task) error {
+	if task.PlanID == nil || *task.PlanID == "" {
+		return nil
+	}
+	stored, err := s.store.Plans().GetPlan(ctx, *task.PlanID)
+	if err != nil {
+		return mapStoreError(err)
+	}
+	plan, err := planFromStorage(stored)
+	if err != nil {
+		return mapStoreError(err)
+	}
+	binding, err := domain.PlanBindingDigest(&plan)
+	if err != nil {
+		return fmt.Errorf("derive the plan binding: %w", err)
+	}
+	captured := plan.Impact.CapturedAt
+	task.PlanBindingDigest = binding
+	task.ImpactDigest = domain.ImpactSnapshotDigest(plan.Impact)
+	task.ImpactGraphVersion = plan.ImpactProvenance.GraphVersion
+	task.ImpactCapturedAt = &captured
+	return nil
 }
 
 // grantClaim takes the lease and records the transition.

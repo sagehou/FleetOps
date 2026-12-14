@@ -2712,6 +2712,13 @@ type SupportedLocale struct {
 type Task struct {
 	// Stable task type identifier such as `systemd.restart`, `package.upgrade`.
 	// Fingerprint binding targets, steps, parameters and impact snapshot.
+	// Digest of the same plan content with the impact snapshot represented by its digest. A
+	// privileged executor recomputes it to prove the content it runs is the content this task
+	// binds, without receiving the snapshot itself.
+	// Content digest of the frozen impact snapshot the plan was approved with. Part of the
+	// plan binding digest; published so the executor can bind the analysis without its body.
+	// Resource Graph content digest the snapshot was captured at. Context for the audit record,
+	// not part of the plan digests.
 	// Caller-supplied key that made task creation replay-safe.
 	// Stable machine reason recorded when the outcome became unknown.
 	ID                      TaskID           `json:"id"`
@@ -2720,6 +2727,10 @@ type Task struct {
 	Risk                    RiskLevel        `json:"risk"`
 	PlanID                  *PlanID          `json:"plan_id,omitempty"`
 	PlanFingerprint         *string          `json:"plan_fingerprint,omitempty"`
+	PlanBindingDigest       *string          `json:"plan_binding_digest,omitempty"`
+	ImpactDigest            *string          `json:"impact_digest,omitempty"`
+	ImpactGraphVersion      *string          `json:"impact_graph_version,omitempty"`
+	ImpactCapturedAt        *Timestamp       `json:"impact_captured_at,omitempty"`
 	ApprovalID              *ApprovalID      `json:"approval_id,omitempty"`
 	IdempotencyKey          *string          `json:"idempotency_key,omitempty"`
 	CreatedBy               Principal        `json:"created_by"`

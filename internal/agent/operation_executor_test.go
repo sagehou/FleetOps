@@ -34,6 +34,7 @@ func containerTask(t *testing.T, operation, containerID string) generated.Task {
 	return generated.Task{
 		ID:              generated.TaskID("66666666-6666-4666-8666-666666666666"),
 		Type:            operation,
+		Risk:            generated.RiskLevelMedium,
 		PlanFingerprint: &fingerprint,
 		Targets: []generated.ResourceScope{
 			{ScopeType: generated.ScopeTypeNode, ScopeID: scope(executorNodeID)},
@@ -56,6 +57,7 @@ func batchContainerTask(t *testing.T, operation string, containers ...string) ge
 	task := generated.Task{
 		ID:              generated.TaskID("77777777-7777-4777-8777-777777777777"),
 		Type:            operation,
+		Risk:            generated.RiskLevelMedium,
 		PlanFingerprint: &fingerprint,
 		Targets: []generated.ResourceScope{
 			{ScopeType: generated.ScopeTypeNode, ScopeID: scope(executorNodeID)},

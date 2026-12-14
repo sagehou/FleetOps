@@ -31,7 +31,7 @@ Deliberately **not** delivered, because another Issue owns it:
 | Adaptive sampling tiers, aggregation and anomaly detection | Delivered by #32; see [TELEMETRY.md](TELEMETRY.md) |
 | Docker/Compose discovery | #17 |
 | Full systemd management (start, stop, enable) | #54 — read-only inventory is delivered, see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
-| Privileged helper operations | #52 |
+| Privileged helper operations | Delivered by #52; see [PRIVILEGED-HELPER.md](PRIVILEGED-HELPER.md) |
 | Narrow whitelisted container/unit start, stop and restart | #21, see [OPERATIONS.md](OPERATIONS.md) |
 | Agent identity keys and ML-DSA-65 | #30 |
 
@@ -135,6 +135,16 @@ The controlled lifecycle adapter (#21) is a separate type and is wired only with
 or one registered unit's start/stop/restart, and it never accepts a command, an Engine path or an
 unregistered unit. The plan/approval/task pipeline, the protected-target denylist, the capability
 grant and the current process-privilege boundary are documented in [OPERATIONS.md](OPERATIONS.md).
+
+The Agent can delegate those mutations to the restricted privileged helper (#52) instead. The
+helper is a separate root-owned program reached over a 0660 Unix socket; it requires `SO_PEERCRED`
+plus an ML-DSA-65 signature from the pinned Agent key, accepts only the catalogue, re-derives the
+approved Resource identity from the concrete target, recomputes the plan binding digest from the
+signed plan projection and the impact digest the claim published, and journals every attempt. The Agent keeps its read-only observation
+adapters and never gains the mutation privilege itself. `Runtime.PrivilegedHelperStatus()` reports
+the decision the Agent took at start-up (mode, connection, advertised operations, fallback). Modes,
+installation and the exact refusal vocabulary are in
+[PRIVILEGED-HELPER.md](PRIVILEGED-HELPER.md).
 
 ## Cross-architecture builds
 

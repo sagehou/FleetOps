@@ -32,7 +32,7 @@ Deliberately **not** delivered:
 | Resource Graph traversal and a populated impact snapshot | #40/#41/#42 |
 | MFA step-up policy beyond the existing approval window | #43 |
 | Unknown-outcome reconciliation workflow and evidence package | #43 |
-| Restricted privileged helper, caller signatures and typed IPC | #52 |
+| Compose service lifecycle through the restricted privileged helper | #52 follow-up (see below) |
 | Full systemd management: enable/disable, drop-ins, protected workflows | #54 |
 | Compose file editing, image updates, Watchtower replacement | out of scope for the release |
 | A REST route for granting a mutating capability | #3 contract extension (see "Capability grant") |
@@ -178,19 +178,46 @@ until the lease expired.
 
 ## Privilege boundary
 
-Operations execute with the Agent process's own privilege. The Agent is installed as an
-unprivileged systemd service; Docker access remains an explicit operator decision because socket
-access is root-equivalent, and systemd operations need whatever permission the host grants
-`systemctl`. There is no setuid path and no helper today. Issue #52 owns the restricted privileged
-helper and the caller identity/signature/nonce checks; when it lands, the executor switches its
-adapter implementation without changing the plan, task or audit contract.
+Issue #52 delivered the restricted privileged helper. Operations can execute in two ways:
+
+1. **With the Agent's own privilege** (the pre-#52 behaviour). The Agent is installed as an
+   unprivileged systemd service; Docker access remains an explicit operator decision because socket
+   access is root-equivalent, and systemd operations need whatever permission the host grants
+   `systemctl`.
+2. **Through `fleetops-helper`**, a separate root-owned program that accepts only the six
+   single-object operations in the catalogue, proves the caller with `SO_PEERCRED` plus an
+   ML-DSA-65 signature from the pinned Agent key, recomputes the plan binding digest from the signed
+   plan projection and the published impact digest, rejects any target outside its own allowlist or on the built-in denylist, and
+   records every attempt in its own append-only journal. See
+   [PRIVILEGED-HELPER.md](PRIVILEGED-HELPER.md).
+
+The executor switches its adapter implementation, not the plan, task or audit contract: the
+approved binding (task id, step id, plan fingerprint, approved Resource ID) travels with each
+adapter call, and the helper client refuses a call without one.
+
+`-privileged-helper-mode` decides what a missing helper means, and neither mode can silently give
+the Agent more privilege:
+
+| Mode | Start-up | A failed call |
+|---|---|---|
+| `off` (no `-privileged-helper`) | the Agent keeps its own adapters | — |
+| `required` (default with a socket) | the signed handshake must succeed or the Agent refuses to start | reported as a definite failure; never retried with the Agent's own privilege |
+| `preferred` | falls back to the Agent's own adapters and says so | reported as a definite failure; never retried locally |
+
+`required` refuses a configuration that also builds the Agent's own lifecycle adapters — the rule
+lives in the runtime constructor, so an embedding caller through `agent.Options` cannot bypass it —
+and a helper that serves only one kind narrows the capabilities the Agent advertises. The decision
+is readable through `Runtime.PrivilegedHelperStatus()`.
 
 The local flags are:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-docker-operations` | false | Build the fixed container lifecycle adapter. |
+| `-docker-operations` | false | Build the fixed container lifecycle adapter in-process. |
 | `-systemd-operations` | false | Build the fixed unit lifecycle adapter; requires `-systemd-units`. |
+| `-privileged-helper` | empty | Unix socket of the restricted helper; empty keeps operations in-process. |
+| `-privileged-helper-mode` | `required` | `required` refuses to start (or execute) without the helper; `preferred` keeps the Agent's own adapters when it is unavailable. |
+| `-privileged-helper-timeout` | 2m | Maximum duration of one helper round trip. |
 | `-operation-denied-units` | empty | Additional protected unit names. |
 | `-operation-denied-containers` | empty | Additional protected container names. |
 | `-operation-step-timeout` | 2m | Maximum duration of one host call. |
@@ -258,9 +285,11 @@ credential.
   #40/#41 must supply graph traversal; the fingerprint already includes the empty value.
 - **Unknown reconciliation.** The executor reports `unknown`, but only #43 may resolve it with
   evidence. A blind retry remains impossible by design.
-- **Privileged helper.** #52 owns the typed helper, caller identity and signature checks. Until
-  then the Agent's process privilege is the real boundary, and the docs say so rather than
-  implying a stronger one.
+- **Privileged helper coverage.** #52 delivered the helper for container and unit operations.
+  Compose service steps are expanded by the Agent into per-container calls whose approved identity
+  is the service, so the helper cannot bind them and refuses them in `required` mode; routing them
+  through the helper is a follow-up. Package upgrades remain #26's executor and are not in the
+  helper catalogue.
 - **Compose membership drift.** A Compose service target identifies the service, and execution
   applies to its current containers. Scaling a service between planning and execution changes the
   affected set; #42's impact snapshot is the owner of a material-change refusal.
