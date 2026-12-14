@@ -340,6 +340,12 @@ func packageDetail(err error) string {
 		return "package_query_timeout"
 	case errors.Is(err, adapters.ErrPackageOutputTooLarge):
 		return "package_output_too_large"
+	case errors.Is(err, adapters.ErrPackageDiskInsufficient):
+		return "package_disk_insufficient"
+	case errors.Is(err, adapters.ErrPackageManagerNeedsRepair):
+		return "package_manager_needs_repair"
+	case errors.Is(err, adapters.ErrPackageNetworkUnavailable):
+		return "package_network_unavailable"
 	case errors.Is(err, adapters.ErrCapabilityUnavailable):
 		return "package_manager_absent"
 	case errors.Is(err, adapters.ErrCapabilityRestricted):

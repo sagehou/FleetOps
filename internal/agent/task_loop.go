@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/health"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -506,7 +507,7 @@ func (l *TaskLoop) runExecutor(ctx context.Context, task generated.Task, progres
 // enrolled must not poll, and an Agent that has must use exactly the identity it enrolled with.
 // A loop with no transport or no executor is built but disabled, so the wiring is uniform and
 // Enabled() is the single place that decides whether work happens.
-func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision) (*TaskLoop, error) {
+func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, error) {
 	if options.TaskClient == nil {
 		options.Logger.Debug("task polling disabled: no control-plane task transport configured")
 		return nil, nil
@@ -522,24 +523,71 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
 		active.EnabledCapabilities...)
 	executor := options.TaskExecutor
-	if executor == nil && (options.DockerLifecycle != nil || options.SystemdLifecycle != nil) {
-		built, buildErr := NewOperationExecutor(OperationExecutorOptions{
-			NodeID:           identity.NodeID,
-			Docker:           options.Host.Docker,
-			DockerLifecycle:  options.DockerLifecycle,
-			Systemd:          options.Host.Systemd,
-			SystemdLifecycle: options.SystemdLifecycle,
-			SystemdScope:     options.SystemdScope,
-			DeniedContainers: options.DeniedOperationContainers,
-			DeniedUnits:      options.DeniedOperationUnits,
-			StepTimeout:      options.OperationStepTimeout,
-			Now:              options.Now,
-			Logger:           options.Logger,
-		})
-		if buildErr != nil {
-			return nil, fmt.Errorf("build operation executor: %w", buildErr)
+	if executor == nil {
+		var packageExecutor, operationExecutor TaskExecutor
+		if options.PackageUpgrades {
+			if options.Host.Packages == nil {
+				return nil, errors.New("package upgrades are enabled but no package adapter is configured")
+			}
+			upgradeHost, ok := options.Host.Packages.(PackageUpgradeHost)
+			if !ok {
+				return nil, errors.New("package upgrades are enabled but the package adapter cannot apply upgrades")
+			}
+			networkProbe := options.PackageUpgradeNetworkProbe
+			if networkProbe == nil {
+				networkProbe = controlPlaneNetworkProbe(options.ServerURL, 5*time.Second)
+			}
+			var readiness func() health.Report
+			if tracker != nil {
+				readiness = tracker.Readiness
+			}
+			built, buildErr := NewPackageExecutor(PackageExecutorOptions{
+				NodeID:           identity.NodeID,
+				Packages:         upgradeHost,
+				Systemd:          options.Host.Systemd,
+				SystemdScope:     options.SystemdScope,
+				Docker:           options.Host.Docker,
+				Health:           readiness,
+				NetworkProbe:     networkProbe,
+				BatchSize:        options.PackageUpgradeBatchSize,
+				StepTimeout:      options.PackageUpgradeStepTimeout,
+				HealthTimeout:    options.PackageUpgradeHealthTimeout,
+				MinDiskFreeBytes: options.PackageUpgradeMinDiskFreeBytes,
+				Now:              options.Now,
+				Logger:           options.Logger,
+			})
+			if buildErr != nil {
+				return nil, fmt.Errorf("build package executor: %w", buildErr)
+			}
+			packageExecutor = built
 		}
-		executor = built
+		if options.DockerLifecycle != nil || options.SystemdLifecycle != nil {
+			built, buildErr := NewOperationExecutor(OperationExecutorOptions{
+				NodeID:           identity.NodeID,
+				Docker:           options.Host.Docker,
+				DockerLifecycle:  options.DockerLifecycle,
+				Systemd:          options.Host.Systemd,
+				SystemdLifecycle: options.SystemdLifecycle,
+				SystemdScope:     options.SystemdScope,
+				DeniedContainers: options.DeniedOperationContainers,
+				DeniedUnits:      options.DeniedOperationUnits,
+				StepTimeout:      options.OperationStepTimeout,
+				Now:              options.Now,
+				Logger:           options.Logger,
+			})
+			if buildErr != nil {
+				return nil, fmt.Errorf("build operation executor: %w", buildErr)
+			}
+			operationExecutor = built
+		}
+		switch {
+		case packageExecutor != nil && operationExecutor != nil:
+			executor = NewRoutingExecutor(packageExecutor, operationExecutor)
+		case packageExecutor != nil:
+			executor = packageExecutor
+		case operationExecutor != nil:
+			executor = operationExecutor
+		}
 	}
 	capabilities = locallyAvailableCapabilities(capabilities, options)
 	wait := options.TaskPollWaitSeconds
@@ -572,12 +620,16 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, options Options) []generated.AgentCapabilityKind {
 	docker := options.DockerLifecycle != nil && options.Host.Docker != nil
 	systemd := options.SystemdLifecycle != nil && options.Host.Systemd != nil
+	packageUpgrade := options.PackageUpgrades && options.Host.Packages != nil
 	filtered := make([]generated.AgentCapabilityKind, 0, len(capabilities))
 	for _, capability := range capabilities {
 		if capability == generated.AgentCapabilityKindDockerLifecycle && !docker {
 			continue
 		}
 		if capability == generated.AgentCapabilityKindSystemdLifecycle && !systemd {
+			continue
+		}
+		if capability == generated.AgentCapabilityKindPackageUpgrade && !packageUpgrade {
 			continue
 		}
 		filtered = append(filtered, capability)

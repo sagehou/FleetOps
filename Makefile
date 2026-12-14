@@ -816,11 +816,20 @@ impact-verify: impact-test impact-test-repeat impact-coverage ## Run the depende
 # stable package resources, the versioned event payload, the inventory/reporting path, the
 # Control Plane projection and the package-upgrade plan builder. Every adapter test injects a
 # runner; no test constructs the production runner or calls apt/dnf/rpm.
+#
+# The upgrade-execution half (Issue #26) is the same gate because it is the same mutation surface:
+# the executor's batch fuse, preflight refusals, read-back verification and post-upgrade health,
+# the adapter's one fixed argv per manager and its refusal of unsafe operands, the submission
+# preflight, and the per-node upgrade lock. Fakes and a scripted runner stand in for the host, so
+# nothing here upgrades the runner.
 
 PACKAGES_DIR ?= $(DIST_DIR)/packages
 PACKAGES_PACKAGES := ./internal/packages/... ./internal/host/packages/... ./internal/host/execrun/... ./internal/agent/adapters/... ./internal/agent/collector/... ./internal/agent/telemetry/... ./internal/agent/... ./cmd/fleetops-agent/...
 PACKAGES_SERVICE_PACKAGES := ./internal/controlplane/packages/... ./internal/controlplane/telemetry/... ./internal/persistence/sqlitestore/... ./internal/controlplane/tasks/...
-PACKAGES_SERVICE_RUN ?= TestGetPackageUpdates|TestCreateUpgradePlan|TestValidateEventReport|TestPackageProjection|TestPackageUpdateState|TestPackageMigration|TestPackageProjectionIsIdempotent|TestPackageProjectionRefuses
+PACKAGES_SERVICE_RUN ?= TestGetPackageUpdates|TestCreateUpgradePlan|TestValidateEventReport|TestPackageProjection|TestPackageUpdateState|TestPackageMigration|TestPackageProjectionIsIdempotent|TestPackageProjectionRefuses|TestPackageUpgradeSubmission|TestPackageUpgradeFuse
+# Package upgrade execution (Issue #26). The executor and adapter are driven through fakes and a
+# scripted runner, so the gate never invokes apt, dnf or dpkg and never upgrades the runner host.
+PACKAGE_UPGRADE_RUN ?= TestPackageUpgrade|TestUpgrade|TestInstalledVersions|TestPackageUpgradeLock
 
 .PHONY: packages-test
 packages-test: ## Run the package adapter, parser, collector, event and plan-builder tests
@@ -842,8 +851,23 @@ packages-service-test: ## Run the projection, event-validation and package-plan 
 packages-coverage: ## Report package-update coverage from the last run
 	@if [ -s $(PACKAGES_DIR)/coverage.out ]; then 		$(GO) tool cover -func=$(PACKAGES_DIR)/coverage.out | tail -n 1; 	else 		echo "no coverage profile; run make packages-test first"; exit 1; 	fi
 
+.PHONY: packages-upgrade-test
+packages-upgrade-test: ## Run the package upgrade execution, adapter and lock tests
+	mkdir -p $(PACKAGES_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -timeout 15m \
+		-run '$(PACKAGE_UPGRADE_RUN)' \
+		$(PACKAGES_PACKAGES) $(PACKAGES_SERVICE_PACKAGES) 2>&1 | tee $(PACKAGES_DIR)/upgrade.log
+
+.PHONY: packages-upgrade-repeat
+packages-upgrade-repeat: ## Re-run the executor fuse, lock and adapter tests under the race detector
+	mkdir -p $(PACKAGES_DIR)
+	$(GO) test -race -v -count=3 -timeout 20m \
+		-run 'TestPackageUpgradeStopsAtTheFirstFailedBatch|TestPackageUpgradeLock|TestUpgradeAptUsesOneFixedArgv' \
+		$(PACKAGES_PACKAGES) $(PACKAGES_SERVICE_PACKAGES) 2>&1 | tee $(PACKAGES_DIR)/upgrade-repeat.log
+
 .PHONY: packages-verify
-packages-verify: packages-test packages-test-repeat packages-service-test packages-coverage ## Run the package-update gate
+packages-verify: packages-test packages-test-repeat packages-service-test packages-upgrade-test packages-upgrade-repeat packages-coverage ## Run the package-update and upgrade-execution gate
 
 ## --- Bounded logs (Issue #19) ---------------------------------------------
 #
@@ -1072,6 +1096,43 @@ notifications-coverage: ## Report notification coverage from the last run
 
 .PHONY: notifications-verify
 notifications-verify: notifications-test notifications-coverage ## Run the notification gate
+
+## --- healthchecks (Issue #27) ----------------------------------------------
+#
+# The gate proves the external edge: the API key is read from a Secret file and never stored or
+# logged, create/bind/pause never rewrite an existing check by default, disabled nodes pause
+# managed checks and unbind linked ones, task transitions enqueue the right check-in, delivery is
+# bounded and deduplicated, an outage never changes a task, and the failure threshold is
+# observable. Everything runs on loopback with httptest; no real Healthchecks account is needed.
+
+HEALTHCHECK_DIR ?= $(DIST_DIR)/healthchecks
+HEALTHCHECK_PACKAGES := ./internal/controlplane/healthchecks/...
+
+.PHONY: healthchecks-test
+healthchecks-test: ## Run Healthchecks binding, ping, retry, isolation and secret-hygiene tests
+	mkdir -p $(HEALTHCHECK_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(HEALTHCHECK_DIR)/coverage.out \
+		$(HEALTHCHECK_PACKAGES) 2>&1 | tee $(HEALTHCHECK_DIR)/test.log
+
+.PHONY: healthchecks-test-repeat
+healthchecks-test-repeat: ## Re-run the deduplication, retry and transition-timing tests
+	mkdir -p $(HEALTHCHECK_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestHealthcheck' \
+		$(HEALTHCHECK_PACKAGES) 2>&1 | tee $(HEALTHCHECK_DIR)/repeat.log
+
+.PHONY: healthchecks-coverage
+healthchecks-coverage: ## Report Healthchecks coverage from the last run
+	@if [ -s $(HEALTHCHECK_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(HEALTHCHECK_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make healthchecks-test first"; exit 1; \
+	fi
+
+.PHONY: healthchecks-verify
+healthchecks-verify: healthchecks-test healthchecks-coverage ## Run the Healthchecks gate
 
 .PHONY: go-mcp-conformance
 go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests

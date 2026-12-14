@@ -67,6 +67,26 @@ var (
 	// ErrPackageOutputTooLarge reports that a package-manager command produced more output
 	// than the collector's bound.
 	ErrPackageOutputTooLarge = errors.New("package manager output exceeded its bound")
+	// ErrPackageDiskInsufficient reports that the package manager refused or would refuse work
+	// because the target filesystem does not have enough free space. It is a definite refusal:
+	// nothing may have been applied, and the operator must free space.
+	ErrPackageDiskInsufficient = errors.New("package manager filesystem is out of space")
+	// ErrPackageManagerNeedsRepair reports a package database that requires an explicit repair
+	// (an interrupted dpkg or rpm transaction). The Agent never runs `dpkg --configure -a`,
+	// a forced downgrade or a rollback; a human decides.
+	ErrPackageManagerNeedsRepair = errors.New("package manager requires an explicit repair")
+	// ErrPackageNetworkUnavailable reports that the package manager could not reach its
+	// repository. It is a definite failure only when read-back proves no version changed.
+	ErrPackageNetworkUnavailable = errors.New("package repository is unreachable")
+	// ErrPackageUpgradeTimeout reports that an upgrade command exceeded its bound. The side
+	// effect may be partial, so the executor verifies installed versions before deciding.
+	ErrPackageUpgradeTimeout = errors.New("package upgrade timed out")
+	// ErrPackageUpgradeFailed reports a package manager that ran and exited non-zero without a
+	// more specific host condition.
+	ErrPackageUpgradeFailed = errors.New("package upgrade failed")
+	// ErrPackageUpgradeUnavailable reports that this Agent process was not configured to mutate
+	// packages. Detection remains available; the executor refuses before any host call.
+	ErrPackageUpgradeUnavailable = errors.New("package upgrades are not enabled on this Agent")
 	// ErrTargetNotFound reports that the fixed operation named an object the host no longer
 	// reports. It is a definite failure: nothing was changed.
 	ErrTargetNotFound = errors.New("operation target was not found")
@@ -447,6 +467,17 @@ type PackageSnapshot struct {
 	MetadataCacheOnly bool
 	// Truncated reports that the update list hit the configured bound.
 	Truncated bool
+}
+
+// PackageHostState is the post-upgrade host evidence the Agent reports.
+//
+// It is not an availability state: a snapshot already answers whether detection could run. This
+// value answers what the host looks like after an execution, so the executor can record the
+// reboot decision and the remaining disk capacity without a second detection.
+type PackageHostState struct {
+	RebootRequired bool
+	RebootSource   string
+	Disk           PackageDisk
 }
 
 // PackageManager observes installed packages and available updates.

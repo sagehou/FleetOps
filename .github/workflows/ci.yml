@@ -1915,11 +1915,14 @@ jobs:
 
 
   # ---------------------------------------------------------------------------
-  # Package updates (Issue #24): fixed-argv apt/dnf detection on the local metadata
-  # cache, the four availability states plus lock/metadata/timeout/output details, the
-  # versioned event payload, package resources, the Control Plane projection and the
-  # pure #25 plan builder. Every adapter test injects a runner, so the job needs no
-  # package manager and never upgrades the runner's host.
+  # Package updates (Issue #24) and upgrade execution (Issue #26): fixed-argv apt/dnf
+  # detection on the local metadata cache, the four availability states plus
+  # lock/metadata/timeout/output details, the versioned event payload, package
+  # resources, the Control Plane projection and the pure #25 plan builder; plus the
+  # upgrade executor's preflight refusals, batch fuse, read-back verification and
+  # post-upgrade health, the adapter's single fixed upgrade argv per manager, the
+  # submission preflight and the per-node upgrade lock. Every adapter test injects a
+  # runner, so the job needs no package manager and never upgrades the runner's host.
   # ---------------------------------------------------------------------------
   packages:
     name: packages
@@ -1983,6 +1986,37 @@ jobs:
         run: |
           set -o pipefail
           make packages-service-test
+
+      - name: Upgrade execution, fixed-argv adapter, submission and lock tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make packages-upgrade-test
+
+      - name: Repeat the batch fuse, lock and fixed-argv tests under the race detector
+        # One pass does not prove the fuse is order-independent or that the lock cannot be
+        # taken twice; the repeat run exercises both under the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make packages-upgrade-repeat
+
+      - name: Assert no upgrade test invokes a real package manager
+        # The upgrade path is the one place that could damage a runner. The suite must reach the
+        # host only through the injected runner, so a test that imports os/exec or constructs the
+        # production runner fails the job rather than upgrading the runner's packages.
+        run: |
+          set -euo pipefail
+          if grep -rn --include='*_test.go' 'NewPackageRunner' . ; then
+            echo "::error title=Test uses the production package runner::the upgrade suite must inject a scripted runner"
+            exit 1
+          fi
+          if grep -rn --include='*_test.go' -E '^[[:space:]]*(import[[:space:]]+)?"os/exec"' \
+               internal/host/packages internal/agent internal/controlplane/tasks ; then
+            echo "::error title=Test imports os/exec::the upgrade suite must not run a command"
+            exit 1
+          fi
+          echo "no upgrade test constructs the production runner or imports os/exec"
 
       - name: Package update coverage summary
         if: always()
@@ -2060,6 +2094,38 @@ jobs:
             TestPackageMigrationPreservesExistingEvents
             TestPackageProjectionIsIdempotentAndKeepsTheNewestObservation
             TestPackageProjectionRefusesAnInvalidPayload
+            TestPackageUpgradeAppliesTheApprovedTargetsInBatches
+            TestPackageUpgradeStopsAtTheFirstFailedBatch
+            TestPackageUpgradeRefusesALockedPackageManager
+            TestPackageUpgradeRefusesInsufficientDisk
+            TestPackageUpgradeReportsATimeoutAsUnknown
+            TestPackageUpgradeRecordsTheRebootRequirement
+            TestPackageUpgradeRefusesAChangedParameterBinding
+            TestPackageUpgradeRefusesATargetThatIsNoLongerPending
+            TestPackageUpgradeReportsPostUpgradeHealth
+            TestPackageUpgradeReportsADegradedUnitAsDegradedHealth
+            TestPackageUpgradeRefusesAnUnreadableVersionReadBack
+            TestPackageUpgradeRefusesATaskForAnotherNode
+            TestPackageUpgradeStopsAtACancellationCheckpoint
+            TestPackageUpgradeRequiresAnUpgradeCapableAdapter
+            TestUpgradeAptUsesOneFixedArgvWithExactVersions
+            TestUpgradeDNFUsesOneFixedArgvWithNEVRAOperands
+            TestUpgradeRefusesWhenTheAgentWasNotConfiguredForMutation
+            TestUpgradeRefusesAnUnsafeOperandBeforeTheRunner
+            TestUpgradeClassifiesANetworkFailure
+            TestUpgradeOutputIsBounded
+            TestInstalledVersionsReadsOnlyTheRequestedPackages
+            TestInstalledVersionsRefusesAWriteCommand
+            TestPackageUpgradeSubmissionRequiresALiveNode
+            TestPackageUpgradeSubmissionRefusesAVanishedTarget
+            TestPackageUpgradeSubmissionRefusesASecondLiveUpgrade
+            TestPackageUpgradeSubmissionIsRefusedForANonPackageTarget
+            TestPackageUpgradeFuseStopsAfterAFailedNodeUpgrade
+            TestPackageUpgradeLockAllowsOneLiveUpgradePerNode
+            TestPackageUpgradeLockReleasesOnATerminalTaskState
+            TestPackageUpgradeLockSurvivesAnUnknownOutcome
+            TestPackageUpgradeLockIsReleasedWhenTheTaskRowIsDeleted
+            TestPackageUpgradeLockRefusesAnIncompleteRequest
           )
           failing=0
           skipped=()
@@ -2606,6 +2672,115 @@ jobs:
         with:
           name: notifications-reports
           path: dist/notifications/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Healthchecks: the adapter, binding lifecycle and the task check-in queue.
+  #
+  # The evidence is runtime behaviour against a loopback mock: the API key comes
+  # from a Secret file and never reaches SQLite, a log line, a view or a ping URL;
+  # create/bind never rewrite an existing check; a disabled node pauses managed
+  # checks and unbinds linked ones; task transitions enqueue start/success/fail
+  # check-ins and a replayed transition is deduplicated; the retry budget is
+  # bounded; and an external 500 or timeout never changes a task terminal state.
+  # ---------------------------------------------------------------------------
+  healthchecks:
+    name: healthchecks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/healthchecks
+          {
+            echo "go=$(go version)"
+            echo "sqlite_driver=$(go list -m modernc.org/sqlite)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/healthchecks/build-metadata.txt
+
+      - name: Healthchecks adapter, binding and check-in tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make healthchecks-test
+
+      - name: Repeat deduplication, retry and transition-timing tests
+        # A single green pass is weak evidence for a retry/dedup state machine.
+        shell: bash
+        run: |
+          set -o pipefail
+          make healthchecks-test-repeat
+
+      - name: Healthchecks coverage summary
+        if: always()
+        run: |
+          if [ -s dist/healthchecks/coverage.out ]; then
+            {
+              echo '### Healthchecks coverage'
+              echo '```text'
+              go tool cover -func=dist/healthchecks/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # Issue #27's checklist is only meaningful if a named test proves each item.
+        # This fails when a test is renamed or removed, so the checklist cannot go
+        # stale after the PR is merged.
+        run: |
+          set -euo pipefail
+          required=(
+            TestHealthchecksAdapterClassifiesTransientAndPermanentFailures
+            TestHealthchecksAdapterNeverLeaksTheAPIKey
+            TestHealthchecksCreateCheckCreatesAndBindsWithoutUpdatingExistingChecks
+            TestHealthchecksBindExistingCheckRejectsASecondLiveBinding
+            TestHealthchecksUnbindKeepsTheRemoteCheckAndSurvivesAPauseFailure
+            TestHealthchecksPauseIsConfirmedBeforeTheLocalStateChanges
+            TestHealthchecksDisabledNodePausesManagedAndUnbindsLinkedChecks
+            TestHealthchecksPingsOnTaskStartAndEveryTerminalOutcome
+            TestHealthchecksPingDeduplicatesAReplayedTransition
+            TestHealthchecksRetryIsBoundedAndObservable
+            TestHealthchecksOutageDoesNotChangeTheTaskTerminalState
+            TestHealthchecksAPIKeyNeverReachesStorageLogsOrViews
+            TestHealthchecksBindingChangesAreAudited
+            TestHealthchecksPingFailureThresholdIsObservable
+            TestHealthchecksProcessIsolatesAnExternalOutageFromTheQueue
+            TestHealthcheckMigrationIsAdditiveAndContiguous
+          )
+          log=dist/healthchecks/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload healthcheck reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: healthchecks-reports
+          path: dist/healthchecks/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -3269,6 +3444,7 @@ jobs:
       - logs
       - policy
       - notifications
+      - healthchecks
       - bootstrap
       - identity
       - tasks
@@ -3306,6 +3482,7 @@ jobs:
         logs=${{ needs.logs.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}
+        healthchecks=${{ needs.healthchecks.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}
         tasks=${{ needs.tasks.result }}

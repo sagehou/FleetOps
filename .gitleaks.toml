@@ -32,6 +32,16 @@ condition = "AND"
 paths = ['''^internal/harness/integration/cases_mcp_test\.go$''']
 regexes = ['''^mcp-operation-(plan|execute)-1$''']
 
+# The Healthchecks tests need a distinctive synthetic API key to prove the Secret-file value
+# never reaches SQLite, a log line, a view or a ping URL. This is a test fixture, not a
+# credential. The suppression is path- and value-scoped, so a real key in the same file is still
+# reported; the entry also covers the pre-fix commit in this branch's history.
+[[allowlists]]
+description = "Synthetic Healthchecks test API key"
+condition = "AND"
+paths = ['''^internal/controlplane/healthchecks/client_test\.go$''']
+regexes = ['''^hc-test-api-key-[0-9a-f]{10}$''']
+
 # The default `sourcegraph-access-token` rule pre-filters a file on the keyword
 # "sourcegraph". The Issue #40 CI job id `resourcegraph` contains that substring, so every
 # pinned GitHub Action commit SHA in `.github/workflows/ci.yml` looks like a 40-hex

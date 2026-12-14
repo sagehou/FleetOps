@@ -33,6 +33,10 @@ var (
 	// ErrTaskAwaitingReconciliation reports a result report against an unknown outcome. Only a
 	// reconciliation (#43) may resolve `unknown`; a plain result must not be mistaken for one.
 	ErrTaskAwaitingReconciliation = errors.New("the task outcome is unknown and requires reconciliation")
+	// ErrPackageUpgradeInProgress reports that the node already has a live package upgrade.
+	// The package manager is a node-wide singleton; a second task would interleave or fail on
+	// the manager's own lock, so submission is refused before a task row exists.
+	ErrPackageUpgradeInProgress = errors.New("another package upgrade is active on this node")
 )
 
 // TaskCancellationOutcome values.
@@ -206,6 +210,10 @@ type TaskRepository interface {
 	// BindPlanTask sets plans.task_id once. A plan that is already bound fails with ErrConflict,
 	// which is the schema's write-once rule rather than a service convention.
 	BindPlanTask(ctx context.Context, planID domain.PlanID, taskID domain.TaskID) error
+	// AcquirePackageUpgradeLock takes the node-wide package-upgrade singleton for one task. The
+	// row is inserted in the caller's task-creation transaction and released by the migration's
+	// terminal-state trigger. A live upgrade on the node returns ErrPackageUpgradeInProgress.
+	AcquirePackageUpgradeLock(ctx context.Context, nodeID domain.NodeID, planID domain.PlanID, taskID domain.TaskID, acquiredAt domain.Timestamp) error
 
 	// ClaimCandidates returns the oldest approved, unexpired tasks an Agent may be offered.
 	ClaimCandidates(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error)
