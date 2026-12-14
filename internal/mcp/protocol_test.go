@@ -94,18 +94,17 @@ func TestDiscoveryPublishesNoSession(t *testing.T) {
 	if !ok {
 		t.Fatalf("capabilities is not an object: %v", result["capabilities"])
 	}
-	// A capability this server does not serve must not be advertised: a client that reads
-	// `completions` here would call `completion/complete` and receive -32601.
-	for _, forbidden := range []string{"logging", "sampling", "roots", "completions", "prompts", "extensions"} {
+	// A capability this server does not serve must not be advertised. Prompts and
+	// completion are served since Issue #35; transport-deprecated capabilities stay absent.
+	for _, forbidden := range []string{"logging", "sampling", "roots"} {
 		if _, present := capabilities[forbidden]; present {
 			t.Errorf("capabilities advertises %q, which this surface does not serve", forbidden)
 		}
 	}
-	if _, present := capabilities["tools"]; !present {
-		t.Error("capabilities does not advertise tools")
-	}
-	if _, present := capabilities["resources"]; !present {
-		t.Error("capabilities does not advertise resources")
+	for _, served := range []string{"tools", "resources", "prompts", "completions"} {
+		if _, present := capabilities[served]; !present {
+			t.Errorf("capabilities does not advertise %q", served)
+		}
 	}
 	// The contract pins this to `true` (`const: true` in mcp.yaml). The #34 transport serves
 	// the listen channel; #36 supplies task notifications on it.

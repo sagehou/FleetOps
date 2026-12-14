@@ -721,6 +721,74 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # MCP surface (Issue #35): tools, resources, resource templates, prompts and
+  # dynamic completion. The evidence is surface behaviour: enforced JSON schemas,
+  # authorization-negative calls with an audit record, every template resolving
+  # through the scope chain, cache/prefer-live/require-live bounds and coalescing,
+  # deterministic escaped prompts, scope-filtered completion, read/write quota
+  # classification and the 2025-11-25 translation.
+  # ---------------------------------------------------------------------------
+  mcpsurface:
+    name: mcpsurface
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: MCP tools, resources, prompts and completion tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p dist/mcpsurface
+          make mcpsurface-verify 2>&1 | tee dist/mcpsurface/verify.log
+
+      - name: Assert every named acceptance test ran
+        # The Makefile asserts each name; this step re-reads the count so a shortened
+        # list is visible in the job log and cannot quietly shrink the gate.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^mcpsurface: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/mcpsurface/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "mcpsurface: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 13
+
+      - name: MCP surface coverage summary
+        if: always()
+        run: |
+          if [ -s dist/mcpsurface/coverage.out ]; then
+            {
+              echo '### MCP surface coverage'
+              echo '```text'
+              go tool cover -func=dist/mcpsurface/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload MCP surface reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcpsurface-reports
+          path: dist/mcpsurface/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Approval (Issue #25): risk grading, immutable plan fingerprints, fresh-MFA
   # decisions, self-approval authority, fingerprint binding, expiry, rejection,
   # revocation and the audit trail.
@@ -1739,6 +1807,109 @@ jobs:
         with:
           name: resourcegraph-reports
           path: dist/resourcegraph/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Dependency query and impact analysis (Issue #41): typed direction rules,
+  # bounded multi-hop traversal, deterministic paths and hydration order, the
+  # frozen #25 snapshot and its content digest, the Active/Unverified/Stale/
+  # Removed semantics, scope filtering with a redacted denial audit, conflict
+  # annotation and tombstone exclusion. Every test uses a temporary SQLite
+  # directory and in-process actors, so the job needs no VPS, daemon or
+  # privileged runner. A skipped named test is treated as missing.
+  # ---------------------------------------------------------------------------
+  impact:
+    name: impact
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/impact
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/impact/build-metadata.txt
+
+      - name: Dependency query and impact analysis tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make impact-test
+
+      - name: Repeat deterministic traversal and snapshot tests
+        # A single pass is not evidence that the closure is deterministic or that
+        # pagination cannot repeat a resource. The repeat run uses the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make impact-test-repeat
+
+      - name: Dependency and impact coverage summary
+        if: always()
+        run: |
+          if [ -s dist/impact/coverage.out ]; then
+            {
+              echo '### Dependency and impact coverage'
+              echo '```text'
+              go tool cover -func=dist/impact/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # The Issue's acceptance list is only meaningful if a named test proves every item.
+        # A skipped test is treated as missing, so "skipped = passed" cannot happen here.
+        run: |
+          set -euo pipefail
+          required=(
+            TestImpactRulesMapDirectionsAndConfidence
+            TestImpactSnapshotDigestIsOrderAndTimeIndependent
+            TestDependencyQueryFollowsTypedDirectionsAndDepth
+            TestDependencyQueryDetectsCyclesAndDeduplicates
+            TestDependencyQueryPaginationAndStableOrdering
+            TestImpactAnalysisTransitiveClosureAndConfidence
+            TestImpactSnapshotIsReproducibleAndPlanReady
+            TestImpactScopeFilteringHidesResourcesAndPaths
+            TestImpactExcludesTombstonedResources
+            TestImpactAnnotatesOpenConflictsWithoutChoosingASide
+            TestImpactLimitsRejectOversizedInputs
+            TestIncidentRelationshipsAreBoundedAndOrdered
+          )
+          log=dist/impact/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload dependency and impact reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: impact-reports
+          path: dist/impact/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -3092,6 +3263,7 @@ jobs:
       - docker
       - systemd
       - resourcegraph
+      - impact
       - drift
       - packages
       - logs
@@ -3101,6 +3273,7 @@ jobs:
       - identity
       - tasks
       - mcptasks
+      - mcpsurface
       - approval
       - ops
       - web
@@ -3127,6 +3300,7 @@ jobs:
         docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}
         resourcegraph=${{ needs.resourcegraph.result }}
+        impact=${{ needs.impact.result }}
         drift=${{ needs.drift.result }}
         packages=${{ needs.packages.result }}
         logs=${{ needs.logs.result }}
@@ -3136,6 +3310,7 @@ jobs:
         identity=${{ needs.identity.result }}
         tasks=${{ needs.tasks.result }}
         mcptasks=${{ needs.mcptasks.result }}
+        mcpsurface=${{ needs.mcpsurface.result }}
         approval=${{ needs.approval.result }}
         ops=${{ needs.ops.result }}
         web=${{ needs.web.result }}

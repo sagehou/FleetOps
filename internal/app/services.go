@@ -984,6 +984,7 @@ type Services struct {
 	Audit          AuditService
 	AuditIntegrity AuditIntegrityService
 	Evidence       EvidenceService
+	ResourceGraph  ResourceGraphService
 	MCP            McpService
 	Health         HealthService
 	Roles          RoleService
@@ -1026,6 +1027,24 @@ type ResourceGraphService interface {
 	// Plane internals (impact analysis, plan fingerprints) and for tests that prove the authorized
 	// view is narrower.
 	FullGraph(ctx context.Context, filter ResourceGraphFilter, page PageRequest) (ListResult[domain.Relationship], error)
+
+	// QueryRelationships returns a bounded, paginated multi-hop traversal. Both endpoints of every
+	// returned edge must be visible to the caller; a path that would cross an invisible resource is
+	// dropped rather than truncated or redacted. A concrete root outside the caller's scope is
+	// refused with a redacted 403 and a denial audit.
+	QueryRelationships(ctx context.Context, actor Actor, query DependencyQuery) (DependencyResult, error)
+
+	// AnalyzeImpact computes the transitive closure of a proposed change and returns a frozen
+	// ImpactSnapshot that can be passed directly to PlanService.CreatePlan. Resources outside the
+	// caller's scope are omitted from the snapshot and from every path; they are never described in
+	// an error message.
+	AnalyzeImpact(ctx context.Context, actor Actor, request ImpactRequest) (ImpactAnalysis, error)
+
+	// VerifyImpactComplete re-runs an impact analysis as an execution precondition. When any
+	// affected resource is invisible to the caller, or the graph could not be traversed completely,
+	// it refuses with a redacted 403 and records authz.denied. It grants no write authority: the
+	// operation's own permission and approval checks still decide execution.
+	VerifyImpactComplete(ctx context.Context, actor Actor, request ImpactRequest) (domain.ImpactSnapshot, error)
 }
 
 // ResourceGraphFilter narrows a graph read. Its fields are contract identifiers, never free text.

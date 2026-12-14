@@ -42,6 +42,13 @@ func operationCatalogue() []toolDescriptor {
 				"fresh MFA, then submitted with fleetops_execute_approved_action.",
 			InputSchema: planActionSchema(),
 			Annotations: writeAnnotations("Plan a controlled operation", false, false),
+			FleetOps: toolMetadata{
+				Risk:            contract.RiskLevelLow,
+				DryRunSupported: true,
+				Retryable:       false,
+				ImpactScope:     "fleet",
+			},
+			Mutating: ptr(true),
 		},
 		{
 			Name:   ToolRestartService,
@@ -52,6 +59,13 @@ func operationCatalogue() []toolDescriptor {
 				"fleetops_execute_approved_action after a human approves it.",
 			InputSchema: restartServiceSchema(),
 			Annotations: writeAnnotations("Plan a systemd service restart", false, false),
+			FleetOps: toolMetadata{
+				Risk:            contract.RiskLevelMedium,
+				DryRunSupported: true,
+				Retryable:       false,
+				ImpactScope:     "node",
+			},
+			Mutating: ptr(true),
 		},
 		{
 			Name:   ToolRestartContainer,
@@ -62,6 +76,13 @@ func operationCatalogue() []toolDescriptor {
 				"fleetops_execute_approved_action after a human approves it.",
 			InputSchema: restartContainerSchema(),
 			Annotations: writeAnnotations("Plan a container restart", false, false),
+			FleetOps: toolMetadata{
+				Risk:            contract.RiskLevelMedium,
+				DryRunSupported: true,
+				Retryable:       false,
+				ImpactScope:     "node",
+			},
+			Mutating: ptr(true),
 		},
 		{
 			Name:   ToolExecuteApprovedAction,
@@ -72,6 +93,15 @@ func operationCatalogue() []toolDescriptor {
 				"approves and never retries an uncertain operation.",
 			InputSchema: executeApprovedActionSchema(),
 			Annotations: writeAnnotations("Execute an approved operation plan", true, true),
+			FleetOps: toolMetadata{
+				Risk:             contract.RiskLevelHigh,
+				RequiresApproval: true,
+				Destructive:      true,
+				DryRunSupported:  false,
+				Retryable:        false,
+				ImpactScope:      "node",
+			},
+			Mutating: ptr(true),
 		},
 	}
 }
@@ -233,6 +263,9 @@ func (s *Server) toolPlanAction(ctx context.Context, actor app.Actor, arguments 
 	if err != nil {
 		return serviceFailure(err), nil
 	}
+	// A plan creation (or an idempotent replay) changes the plan body. Invalidate it so a
+	// subsequent resource read observes the committed revision.
+	s.InvalidateResource(resourceRef{Kind: resourceKindPlan, ID: result.Value.ID}.canonicalURI())
 	return boundedResult(newOperationPlanView(result.Value, nodeID)), nil
 }
 
@@ -281,6 +314,9 @@ func (s *Server) planNamedRestart(ctx context.Context, actor app.Actor, argument
 	if err != nil {
 		return serviceFailure(err), nil
 	}
+	// A plan creation (or an idempotent replay) changes the plan body. Invalidate it so a
+	// subsequent resource read observes the committed revision.
+	s.InvalidateResource(resourceRef{Kind: resourceKindPlan, ID: result.Value.ID}.canonicalURI())
 	return boundedResult(newOperationPlanView(result.Value, nodeID)), nil
 }
 
@@ -306,6 +342,10 @@ func (s *Server) toolExecuteApprovedAction(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return serviceFailure(err), nil
 	}
+	// The plan moved from approved to executing and a task now exists. Drop both cached
+	// bodies after the service commits, so a resource read cannot serve the pre-execution view.
+	s.InvalidateResource(resourceRef{Kind: resourceKindPlan, ID: planID}.canonicalURI())
+	s.InvalidateResource(taskURI(result.Value.ID))
 	return boundedResult(newOperationTaskView(result.Value)), nil
 }
 
