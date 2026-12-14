@@ -38,7 +38,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 		return domain.Task{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"only a human principal may reconcile an unknown outcome")
 	}
-	taskID = domain.TaskID(strings.TrimSpace(taskID))
+	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return domain.Task{}, validationError("task_id", "a task id is required")
 	}
@@ -78,6 +78,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 		return domain.Task{}, err
 	}
 	if !domain.IsKnownReconciliationRole(actor.Role, task.Risk) {
+		s.recordReconciliationRefusal(ctx, actor, task, "role_not_permitted")
 		return domain.Task{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"only an Admin may reconcile Low/Medium/High outcomes and only an Owner may reconcile a Critical one")
 	}
