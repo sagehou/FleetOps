@@ -34,6 +34,7 @@ import (
 	controldrift "github.com/sagehou/FleetOps/internal/controlplane/drift"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
+	"github.com/sagehou/FleetOps/internal/controlplane/maintenance"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
@@ -83,8 +84,21 @@ func run(args []string, stdout io.Writer) error {
 	livenessInterval := fs.Duration("liveness-interval", time.Minute, "cadence of the missing-heartbeat sweep")
 	retentionRawSamples := fs.Duration("retention-raw-samples", 0, "raw metric sample retention (0 keeps forever)")
 	retentionAggregates := fs.Duration("retention-aggregates", 0, "aggregated metric retention (0 keeps forever)")
+	retentionHeartbeats := fs.Duration("retention-heartbeats", 0, "heartbeat ledger retention (0 keeps forever; current liveness is never deleted)")
 	retentionEvents := fs.Duration("retention-events", 0, "event retention (0 keeps forever)")
-	retentionTaskResults := fs.Duration("retention-task-results", 0, "finished task result retention (0 keeps forever)")
+	retentionTaskResults := fs.Duration("retention-task-results", 0, "finished task result retention (0 keeps forever; unfinished tasks are never touched)")
+	retentionNotificationDeliveries := fs.Duration("retention-notification-deliveries", 0, "terminal notification delivery retention (0 keeps forever; pending deliveries are never touched)")
+	retentionNotificationObservations := fs.Duration("retention-notification-observations", 7*24*time.Hour, "notification observation-marker retention; must cover the event lookback")
+	retentionResourceHistory := fs.Duration("retention-resource-history", 0, "resource relationship history retention (0 keeps forever; current graph state is never touched)")
+	retentionExportMetadata := fs.Duration("retention-export-metadata", 0, "export metadata retention intent (0 keeps forever; cleanup is owned by #47)")
+	retentionDownloadRecords := fs.Duration("retention-download-records", 0, "download record retention intent (0 keeps forever; cleanup is owned by #47/#48)")
+	retentionEvidenceArtifacts := fs.Duration("retention-evidence-artifacts", 0, "evidence artifact retention intent (0 keeps forever; cleanup and Legal Hold are owned by #46/#47/#49)")
+	retentionBatchSize := fs.Int("retention-batch-size", maintenance.DefaultBatchSize, "rows one retention delete batch may remove")
+	retentionMaxBatches := fs.Int("retention-max-batches", maintenance.DefaultMaxBatchesPerRun, "retention batches one sweep may run before returning")
+	retentionInterval := fs.Duration("retention-interval", 5*time.Minute, "cadence of the maintenance retention sweep (0 disables scheduled retention)")
+	backupInterval := fs.Duration("backup-interval", 24*time.Hour, "cadence of the verified Control Plane backup (0 disables scheduled backups)")
+	backupRetain := fs.Int("backup-retain", maintenance.DefaultBackupRetain, "number of scheduled restore points to keep")
+	backupVerifyRestore := fs.Bool("backup-verify-restore", true, "restore each snapshot into the isolated workspace and verify the migration ledger")
 	heartbeatHint := fs.Duration("heartbeat-hint", 5*time.Minute, "heartbeat cadence returned to every Agent (15s-1h)")
 	gotifyURL := fs.String("gotify-url", "", "optional Gotify base URL for event notifications")
 	gotifyTokenFile := fs.String("gotify-token-file", "", "file holding the Gotify application token (mode 0600)")
@@ -132,7 +146,6 @@ func run(args []string, stdout io.Writer) error {
 	auditRetentionTask := fs.Duration("audit-retention-task", 0, "retention for task.* audit events (0 keeps indefinitely)")
 	auditRetentionAgent := fs.Duration("audit-retention-agent", 0, "retention for agent.* audit events (0 keeps indefinitely)")
 	auditRetentionSecurity := fs.Duration("audit-retention-security", 0, "retention for security.* audit events (0 keeps indefinitely)")
-	auditRetentionInterval := fs.Duration("audit-retention-sweep-interval", time.Hour, "retention sweep cadence (0 disables background sweeps)")
 	taskLease := fs.Duration("task-lease", tasks.DefaultLease, "task claim lease duration (15s-10m)")
 	taskSweep := fs.Duration("task-sweep-interval", 15*time.Second, "cadence of the expired-lease and expired-TTL sweep (0 disables it)")
 	taskTTL := fs.Duration("task-ttl", tasks.DefaultTaskTTL, "maximum lifetime of a submitted task (1m-24h, clamped to the plan approval window)")
@@ -184,14 +197,34 @@ func run(args []string, stdout io.Writer) error {
 	if *livenessInterval <= 0 {
 		return fmt.Errorf("liveness interval must be positive, got %s", *livenessInterval)
 	}
-	retention := telemetry.RetentionPolicy{
-		RawSamples:  *retentionRawSamples,
-		Aggregates:  *retentionAggregates,
-		Events:      *retentionEvents,
-		TaskResults: *retentionTaskResults,
+	retentionPolicy := maintenance.RetentionPolicy{
+		MetricSamples:          *retentionRawSamples,
+		MetricAggregates:       *retentionAggregates,
+		Heartbeats:             *retentionHeartbeats,
+		Events:                 *retentionEvents,
+		TaskResults:            *retentionTaskResults,
+		NotificationDeliveries: *retentionNotificationDeliveries,
+		ResourceGraphHistory:   *retentionResourceHistory,
+		ExportMetadata:         *retentionExportMetadata,
+		DownloadRecords:        *retentionDownloadRecords,
+		EvidenceArtifacts:      *retentionEvidenceArtifacts,
+		BatchSize:              *retentionBatchSize,
+		MaxBatchesPerRun:       *retentionMaxBatches,
 	}
-	if err := retention.Validate(); err != nil {
+	if err := retentionPolicy.Normalize().Validate(); err != nil {
 		return fmt.Errorf("retention policy: %w", err)
+	}
+	if *retentionInterval < 0 {
+		return fmt.Errorf("retention interval must not be negative, got %s", *retentionInterval)
+	}
+	if *retentionNotificationObservations < time.Second {
+		return fmt.Errorf("notification observation retention must be at least one second, got %s", *retentionNotificationObservations)
+	}
+	if *backupInterval < 0 {
+		return fmt.Errorf("backup interval must not be negative, got %s", *backupInterval)
+	}
+	if *backupRetain < 0 || *backupRetain > maintenance.MaxBackupRetain {
+		return fmt.Errorf("backup retain is outside [0, %d] (0 uses the default): %d", maintenance.MaxBackupRetain, *backupRetain)
 	}
 	if *heartbeatHint < 15*time.Second || *heartbeatHint > time.Hour {
 		return fmt.Errorf("heartbeat hint is outside [15s, 1h]: %s", *heartbeatHint)
@@ -213,9 +246,6 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *auditVerifyMaxEvents < 0 {
 		return fmt.Errorf("audit verification event cap must not be negative")
-	}
-	if *auditRetentionInterval < 0 {
-		return fmt.Errorf("audit retention sweep interval must not be negative")
 	}
 	for name, retention := range map[string]time.Duration{
 		"default":  *auditRetentionDefault,
@@ -263,7 +293,7 @@ func run(args []string, stdout io.Writer) error {
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
 		Path:             filepath.Join(*dataDir, "fleetops.db"),
 		BackupDirectory:  filepath.Join(*dataDir, "backups"),
-		RestoreWorkspace: filepath.Join(*dataDir, "restore"),
+		RestoreWorkspace: filepath.Join(*dataDir, "restore", "store"),
 	})
 	if err != nil {
 		return fmt.Errorf("open control plane database: %w", err)
@@ -381,9 +411,6 @@ func run(args []string, stdout io.Writer) error {
 		return nil
 	}
 	go auditService.RunCheckpointLoop(ctx, time.Minute)
-	if *auditRetentionInterval > 0 && (auditRetention.Default > 0 || len(auditRetention.Categories) > 0) {
-		go auditService.RunRetentionLoop(ctx, *auditRetentionInterval)
-	}
 
 	// Policy resolution runs before telemetry construction because heartbeat acknowledgements
 	// carry the current configuration revision. The Agent uses that token to fetch an updated
@@ -415,17 +442,15 @@ func run(args []string, stdout io.Writer) error {
 		// not need the discovery application service (built later) and cannot accidentally
 		// decide anything on the Agent's behalf.
 		Decisions: store.Discovery(),
-		Retention: retention,
 		Logger:    logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build telemetry service: %w", err)
 	}
 	sweeper, err := telemetry.NewSweeper(telemetry.SweeperConfig{
-		Service:   heartbeats,
-		Retention: heartbeats,
-		Interval:  *livenessInterval,
-		Logger:    logger,
+		Service:  heartbeats,
+		Interval: *livenessInterval,
+		Logger:   logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build liveness sweep: %w", err)
@@ -434,6 +459,34 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("start liveness sweep: %w", err)
 	}
 	defer sweeper.Stop()
+
+	// One scheduler owns every retention category and the scheduled backup. Audit retention is
+	// wired only when a policy is configured; a disabled policy must not produce an hourly
+	// checkpoint-only run that looks like maintenance work.
+	var auditMaintenance maintenance.AuditRetention
+	if auditRetention.Default > 0 || len(auditRetention.Categories) > 0 {
+		auditMaintenance = auditService
+	}
+	maintenanceService, err := maintenance.New(maintenance.Config{
+		Store:                   store,
+		Audit:                   auditMaintenance,
+		BackupDirectory:         filepath.Join(*dataDir, "backups"),
+		RestoreWorkspace:        filepath.Join(*dataDir, "restore", "backup"),
+		StatePath:               filepath.Join(*dataDir, "maintenance", "status.json"),
+		Policy:                  retentionPolicy,
+		RetentionInterval:       *retentionInterval,
+		BackupInterval:          *backupInterval,
+		BackupRetain:            *backupRetain,
+		SkipRestoreVerification: !*backupVerifyRestore,
+		Logger:                  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build maintenance service: %w", err)
+	}
+	if err := maintenanceService.Start(ctx); err != nil {
+		return fmt.Errorf("start maintenance service: %w", err)
+	}
+	defer maintenanceService.Stop()
 
 	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: sessionPolicy, Logger: logger, Audit: auditService})
 	if err != nil {
@@ -634,9 +687,12 @@ func run(args []string, stdout io.Writer) error {
 		if senderErr != nil {
 			return fmt.Errorf("build Gotify sender: %w", senderErr)
 		}
+		queue := domain.DefaultNotificationQueuePolicy()
+		queue.SeenRetention = domain.Seconds(int64(*retentionNotificationObservations / time.Second))
 		notificationService, err = notify.New(notify.Config{
 			Repository: store.Notifications(),
 			Sender:     sender,
+			Queue:      queue,
 		})
 		if err != nil {
 			return fmt.Errorf("build notification service: %w", err)
@@ -795,12 +851,13 @@ func runNotificationLoop(ctx context.Context, service *notify.Service, interval 
 				logger.Warn("notification pass failed", slog.String("error", err.Error()))
 				continue
 			}
-			if result.Observed > 0 || result.Queued > 0 || result.Delivered > 0 {
+			if result.Observed > 0 || result.Queued > 0 || result.Delivered > 0 || result.PrunedSeen > 0 {
 				logger.Info("notification pass",
 					slog.Int("scanned", result.Scanned),
 					slog.Int("observed", result.Observed),
 					slog.Int("queued", result.Queued),
-					slog.Int("delivered", result.Delivered))
+					slog.Int("delivered", result.Delivered),
+					slog.Int("pruned_seen", result.PrunedSeen))
 			}
 		}
 	}

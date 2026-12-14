@@ -160,3 +160,51 @@ func TestRunRejectsUnknownVersionFormat(t *testing.T) {
 		t.Errorf("error = %q, want it to mention the unsupported version format", err)
 	}
 }
+
+func TestRunRejectsNegativeRetentionInterval(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	err := run([]string{"-retention-interval", "-1s"}, &out)
+	if err == nil {
+		t.Fatal("expected an error for a negative retention interval")
+	}
+	if !strings.Contains(err.Error(), "retention interval") {
+		t.Errorf("error = %q, want it to mention the retention interval", err)
+	}
+}
+
+func TestRunRejectsNegativeBackupInterval(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	err := run([]string{"-backup-interval", "-1s"}, &out)
+	if err == nil {
+		t.Fatal("expected an error for a negative backup interval")
+	}
+	if !strings.Contains(err.Error(), "backup interval") {
+		t.Errorf("error = %q, want it to mention the backup interval", err)
+	}
+}
+
+func TestRunRejectsInvalidBackupRetain(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	err := run([]string{"-backup-retain", "101"}, &out)
+	if err == nil {
+		t.Fatal("expected an error for an out-of-range backup retain count")
+	}
+	if !strings.Contains(err.Error(), "backup retain") {
+		t.Errorf("error = %q, want it to mention backup retain", err)
+	}
+}
+
+func TestRunRejectsSubSecondObservationRetention(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	err := run([]string{"-retention-notification-observations", "500ms"}, &out)
+	if err == nil {
+		t.Fatal("expected an error for a sub-second observation retention")
+	}
+	if !strings.Contains(err.Error(), "observation retention") {
+		t.Errorf("error = %q, want it to mention observation retention", err)
+	}
+}

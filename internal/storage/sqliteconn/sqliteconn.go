@@ -752,6 +752,27 @@ func (d *Database) IntegrityCheck(ctx context.Context) error {
 	return runIntegrityCheck(ctx, d.writer)
 }
 
+// Vacuum rewrites the database to reclaim free pages.
+//
+// VACUUM is an operator action, not a background one: it takes the writer for the whole
+// operation, needs room for a second copy of the file and can fail with SQLITE_FULL. It therefore
+// holds the same in-process write mutex as WriteTx, so a concurrent application write cannot
+// interleave with the rewrite. It must not run inside a transaction, and SQLite rejects it.
+func (d *Database) Vacuum(ctx context.Context) error {
+	if d == nil || d.writer == nil {
+		return ErrClosed
+	}
+	if d.closed.Load() {
+		return ErrClosed
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	if _, err := d.writer.ExecContext(ctx, "VACUUM"); err != nil {
+		return fmt.Errorf("vacuum database: %w", Classify(err))
+	}
+	return nil
+}
+
 // runIntegrityCheck is shared with the read-only inspection path in the backup package.
 func runIntegrityCheck(ctx context.Context, db *sql.DB) error {
 	rows, err := db.QueryContext(ctx, "PRAGMA integrity_check")
