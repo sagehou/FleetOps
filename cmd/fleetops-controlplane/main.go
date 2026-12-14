@@ -133,6 +133,22 @@ func run(args []string, stdout io.Writer) error {
 	allowInsecureHealthchecks := fs.Bool("allow-insecure-healthchecks", false, "allow a loopback plain-HTTP Healthchecks URL (integration harness only)")
 	healthchecksInterval := fs.Duration("healthchecks-interval", 30*time.Second, "cadence of the Healthchecks reconciliation and delivery pass")
 	healthchecksFailureThreshold := fs.Int("healthchecks-failure-threshold", 0, "consecutive terminal check-in failures before an alert (0 uses the service default)")
+	// Issue #45 malware scanning. ClamAV is optional and disabled by default; when it is disabled the
+	// run records `disabled` for every attachment, which excludes them from the ordinary ZIP rather
+	// than describing them as clean. A configured-but-unreachable scanner refuses the export.
+	clamavSocket := fs.String("clamav-socket", "", "optional clamd Unix socket for attachment scanning (enables scanning)")
+	clamavAddress := fs.String("clamav-address", "", "optional clamd host:port for attachment scanning (loopback unless --clamav-allow-remote)")
+	clamavAllowRemote := fs.Bool("clamav-allow-remote", false, "allow a non-loopback clamd TCP address")
+	clamavTimeout := fs.Duration("clamav-timeout", 30*time.Second, "deadline of one attachment scan (1s-5m)")
+	clamavStaleAfter := fs.Duration("clamav-signature-stale-after", 7*24*time.Hour, "age after which a signature database is reported stale")
+	clamavVersionCacheTTL := fs.Duration("clamav-version-cache-ttl", time.Minute, "how long a clamd VERSION reply is reused before asking again (1s-1h; a quarantine release always re-reads it)")
+	// Issue #45 archive inspection bounds. They are operator-adjustable within a hard ceiling, so a
+	// larger archive can be inspected on a bigger host without letting one attachment become an
+	// unbounded read. Zero keeps the baseline default; an out-of-range value fails startup.
+	archiveDepth := fs.Int("archive-max-depth", 0, "recursive archive inspection depth (0 uses the default 5; 1-32)")
+	archiveExpandedBytes := fs.Int64("archive-max-expanded-bytes", 0, "total expanded bytes per attachment (0 uses the default 500 MiB; at most 8 GiB)")
+	archiveFiles := fs.Int("archive-max-files", 0, "archive entries inspected per attachment (0 uses the default 5000; at most 1000000)")
+	archiveTimeout := fs.Duration("archive-timeout", 0, "wall-clock bound of one archive walk (0 uses the default 60s; 1s-10m)")
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
@@ -675,13 +691,45 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build resource graph service: %w", err)
 	}
 
+	// The malware scanner is resolved before the evidence service so a misconfigured ClamAV stops
+	// startup instead of appearing as an unexplained refusal at export time. An unconfigured scanner
+	// is deliberately not an error: it means "disabled", which the run record states explicitly.
+	scanner, err := buildScanner(scannerConfig{
+		SocketPath:      *clamavSocket,
+		Address:         *clamavAddress,
+		AllowRemote:     *clamavAllowRemote,
+		Timeout:         *clamavTimeout,
+		StaleAfter:      *clamavStaleAfter,
+		VersionCacheTTL: *clamavVersionCacheTTL,
+	})
+	if err != nil {
+		return fmt.Errorf("configure malware scanner: %w", err)
+	}
+	if scanner == nil {
+		logger.Info("malware scanning is disabled; unscanned attachments are excluded from the ordinary ZIP")
+	}
+	archiveLimits, err := buildArchiveLimits(archiveConfig{
+		Depth:         *archiveDepth,
+		ExpandedBytes: *archiveExpandedBytes,
+		Files:         *archiveFiles,
+		Timeout:       *archiveTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("configure archive inspection: %w", err)
+	}
+
 	// The evidence snapshot service reads task, approval, audit, node and configuration-drift state,
-	// so it is built after those are available and before the Task Engine starts serving.
+	// so it is built after those are available and before the Task Engine starts serving. It also
+	// owns the #45 export-preparation pass, which reuses the same store, audit chain and scope rules.
 	evidenceService, err := controlevidence.New(controlevidence.Config{
 		Store:   store,
 		Audit:   auditService,
 		Denials: service,
 		Logger:  logger,
+		Redaction: controlevidence.RedactionConfig{
+			Scanner:       scanner,
+			ArchiveLimits: archiveLimits,
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("build evidence snapshot service: %w", err)
@@ -941,6 +989,7 @@ func run(args []string, stdout io.Writer) error {
 		ResourceGraph:     resourceGraphService,
 		Audit:             auditService,
 		EvidenceSnapshots: evidenceService,
+		EvidenceRedaction: evidenceService,
 	}
 	if applicationServices.Packages == nil {
 		return errors.New("package update service is not wired into the application services")

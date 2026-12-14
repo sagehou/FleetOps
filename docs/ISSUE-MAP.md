@@ -49,7 +49,7 @@ Project progress tracker: [Issue #56](https://github.com/sagehou/FleetOps/issues
 | #42 | Immutable Dry Run plan, impact snapshot and idempotent execution |
 | #43 | Risk approval, MFA step-up and Unknown reconciliation |
 | #44 | [Evidence snapshot, core/optional evidence and provenance](EVIDENCE.md) |
-| #45 | Two-stage redaction, attachment validation, ClamAV and quarantine |
+| #45 | [Two-stage redaction, attachment validation, ClamAV and quarantine](EVIDENCE-REDACTION.md) |
 | #46 | AES-256 ZIP, strict-redacted ZIP, Manifest/README and SHA-256 |
 | #47 | Evidence task lifecycle, temp storage, queues, quotas and cleanup |
 | #48 | MCP evidence preauthorization, Strict ZIP and authenticated delivery |

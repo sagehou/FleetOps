@@ -5,7 +5,10 @@ built on: what a snapshot covers, which evidence is mandatory, how every record 
 row it came from, and how integrity is proved.
 
 Packaging, redaction passes, ZIP writing and delivery are #45–#49 and are described in
-[EVIDENCE-EXPORT.md](EVIDENCE-EXPORT.md). This page stops at the frozen snapshot those Issues read.
+[EVIDENCE-EXPORT.md](EVIDENCE-EXPORT.md). The two-stage redaction, attachment and quarantine
+pipeline that consumes this snapshot is documented in
+[EVIDENCE-REDACTION.md](EVIDENCE-REDACTION.md). This page stops at the frozen snapshot those Issues
+read.
 
 ## Why a snapshot is a separate artefact
 
@@ -29,7 +32,7 @@ Two consequences follow, and both are structural rather than conventional:
 | Field | Meaning |
 |---|---|
 | `id` | Immutable snapshot identity. Never reused. |
-| `task_id`, `plan_id`, `plan_fingerprint` | The work the evidence documents. |
+| `task_id`, `plan_id`, `plan_fingerprint` | The work the evidence documents. The task-record item also freezes the execution attempt, so an unknown outcome can be resolved only against the run it belongs to (#43). |
 | `scope` | The resource scopes the snapshot claims to cover. |
 | `cutoff_at` | The evidence cutoff. An item collected after it can never join. |
 | `collected_at` | The Control Plane instant the snapshot was frozen. This is not a source time. |
@@ -78,7 +81,7 @@ a reason and a time — so a reader can tell "not applicable" from "lost".
 | `collection_failed` | Collection ran and failed. |
 | `excluded_by_policy` | A policy excluded it, for example a scope or a cutoff. |
 | `permission_denied` | The collector was not authorized for the source. |
-| `quarantined` | A scan quarantined it (#45). |
+| `quarantined` | A scan quarantined it (#45; see [EVIDENCE-REDACTION.md](EVIDENCE-REDACTION.md)). |
 | `unsupported_type` | The type is not on the allowlist. |
 
 A configuration fingerprint is auxiliary rather than mandatory: a freshly enrolled node legitimately
@@ -235,7 +238,8 @@ know is reported as corruption rather than coerced.
 ## What this Issue does not do
 
 - No packaging, ZIP writer, encryption or checksum sidecar: #46.
-- No redaction pass, attachment validation or ClamAV: #45.
+- No redaction pass, attachment validation or ClamAV here: those are #45, implemented in
+  [EVIDENCE-REDACTION.md](EVIDENCE-REDACTION.md).
 - No export lifecycle, queue, quota or cleanup: #47.
 - No MCP preauthorization or authenticated delivery: #48.
 - No Legal Hold: #49.
