@@ -276,7 +276,7 @@ func TestDryRunExecutionRefusesImpactDrift(t *testing.T) {
 	if !isAuthCode(err, app.AuthCodePreconditionFailed) {
 		t.Fatalf("error = %v, want precondition_failed", err)
 	}
-	if !hasAuditReason(t, h, plan.ID, domain.AuditActionPlanExecutionRefused, "impact_snapshot_drift") {
+	if !hasAuditReason(t, h, plan.ID, "impact_snapshot_drift") {
 		t.Fatal("the impact drift refusal was not audited with its reason")
 	}
 }
@@ -291,7 +291,7 @@ func TestDryRunExecutionRefusesFingerprintDrift(t *testing.T) {
 	if !isAuthCode(err, app.AuthCodePreconditionFailed) {
 		t.Fatalf("error = %v, want precondition_failed", err)
 	}
-	if !hasAuditReason(t, h, testPlanID, domain.AuditActionPlanExecutionRefused, "plan_fingerprint_drift") {
+	if !hasAuditReason(t, h, testPlanID, "plan_fingerprint_drift") {
 		t.Fatal("the fingerprint drift refusal was not audited with its reason")
 	}
 }
@@ -318,7 +318,7 @@ func TestDryRunExecutionRefusesTargetDrift(t *testing.T) {
 	if !isAuthCode(err, app.AuthCodePreconditionFailed) {
 		t.Fatalf("error = %v, want precondition_failed", err)
 	}
-	if !hasAuditReason(t, h, plan.ID, domain.AuditActionPlanExecutionRefused, "plan_target_drift") {
+	if !hasAuditReason(t, h, plan.ID, "plan_target_drift") {
 		t.Fatal("the target drift refusal was not audited with its reason")
 	}
 }
@@ -384,7 +384,7 @@ func TestDryRunExecutionRefusesMissingProvenance(t *testing.T) {
 	if !isAuthCode(err, app.AuthCodePreconditionFailed) {
 		t.Fatalf("error = %v, want precondition_failed", err)
 	}
-	if !hasAuditReason(t, h, testPlanID, domain.AuditActionPlanExecutionRefused, "plan_provenance_missing") {
+	if !hasAuditReason(t, h, testPlanID, "plan_provenance_missing") {
 		t.Fatal("the missing-provenance refusal was not audited with its reason")
 	}
 }
@@ -486,7 +486,7 @@ func TestDryRunNewVersionSupersedesOlderPlan(t *testing.T) {
 	if _, err := h.engine.SubmitTask(ctx, planCreator(), older.ID, older.Fingerprint, "dryrun-old-version"); !isAuthCode(err, app.AuthCodePlanNotExecutable) {
 		t.Fatalf("old version submit error = %v, want plan_not_executable", err)
 	}
-	if !hasAuditReason(t, h, older.ID, domain.AuditActionPlanExecutionRefused, "plan_superseded") {
+	if !hasAuditReason(t, h, older.ID, "plan_superseded") {
 		t.Fatal("the superseded refusal was not audited with its reason")
 	}
 	if _, err := h.engine.SubmitTask(ctx, planCreator(), newer.ID, newer.Fingerprint, "dryrun-new-version"); err != nil {
@@ -550,11 +550,11 @@ func eventByAction(events []domain.AuditEvent, action string) *domain.AuditEvent
 	return nil
 }
 
-// hasAuditReason reports whether the plan has a refusal event with the stable reason.
-func hasAuditReason(t *testing.T, h *harness, planID domain.PlanID, action, reason string) bool {
+// hasAuditReason reports whether the plan has an execution-refusal event with the stable reason.
+func hasAuditReason(t *testing.T, h *harness, planID domain.PlanID, reason string) bool {
 	t.Helper()
 	for _, event := range auditEventsForPlan(t, h, planID) {
-		if event.Action == action && event.Detail["reason_code"] == reason {
+		if event.Action == domain.AuditActionPlanExecutionRefused && event.Detail["reason_code"] == reason {
 			return true
 		}
 	}

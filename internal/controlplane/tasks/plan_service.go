@@ -804,11 +804,7 @@ func (s *Service) recordPlanSuperseded(ctx context.Context, repos persistence.Re
 
 // planIDStrings renders plan identifiers for an audit detail array.
 func planIDStrings(ids []domain.PlanID) []string {
-	out := make([]string, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, id)
-	}
-	return out
+	return append([]string(nil), ids...)
 }
 
 // recordFailedDecision records a refused decision attempt. It is best-effort: the refusal is

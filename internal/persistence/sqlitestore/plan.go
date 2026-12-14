@@ -430,7 +430,7 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 		plan.TaskID = &value
 	}
 	if supersededBy.Valid && supersededBy.String != "" {
-		value := domain.PlanID(supersededBy.String)
+		value := supersededBy.String
 		plan.SupersededBy = &value
 	}
 	if supersededAt.Valid && supersededAt.String != "" {
