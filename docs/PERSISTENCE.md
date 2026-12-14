@@ -165,8 +165,8 @@ internal/persistence/sqlitestore/migrations/
 | 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
 | 0027 | #42 immutable plan columns, impact provenance and target-version supersession | shipped |
 | 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | shipped |
-| 0029 | #54 systemd unit management decisions and immutable drop-in revisions | this PR |
-| 0030 | #43 step-up approval, Owner one-time release and Unknown manual reconciliation | stacked on #45 |
+| 0029 | #54 systemd unit management decisions and immutable drop-in revisions | shipped |
+| 0030 | #43 append-only task reconciliation ledger (decision, evidence snapshot, attempt, operator, step-up, corrections) | stacked on #45 |
 | 0031 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | this PR |
 | 0032+ | next feature Issue | append in a new directory |
 

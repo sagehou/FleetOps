@@ -545,6 +545,19 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 				return lockErr
 			}
 		}
+		// A Critical plan that was blocked by uncertain relationships needed an Owner override.
+		// The plan to task binding above is the one and only use: recording the consumption in
+		// the same transaction makes "one-time" a committed fact rather than a promise.
+		if plan.Risk == contract.RiskLevelCritical && plan.ApprovalID != nil &&
+			len(plan.Impact.BlockingRelationships()) > 0 {
+			storedApproval, approvalErr := repos.Plans().GetApproval(ctx, *plan.ApprovalID)
+			if approvalErr != nil {
+				return approvalErr
+			}
+			if consumeErr := s.recordOverrideConsumption(ctx, repos, actor, *task, storedApproval); consumeErr != nil {
+				return consumeErr
+			}
+		}
 		return s.recordAudit(ctx, repos, actor, domain.AuditActionTaskCreated, *task, nil, map[string]any{
 			"plan_id":              planID,
 			"plan_fingerprint":     plan.Fingerprint,
@@ -698,19 +711,6 @@ func approveNewTask(task *domain.Task, requiresApproval bool, now domain.Timesta
 		return fmt.Errorf("grant approval: %w", err)
 	}
 	return nil
-}
-
-// ReconcileUnknown is owned by #43. It is declared as a refusal for the same reason as
-// DecideApproval: an absent implementation must not look like a resolution.
-func (s *Service) ReconcileUnknown(context.Context, app.Actor, domain.TaskID, app.ReconciliationResolution) (domain.Task, error) {
-	return domain.Task{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
-		"unknown-outcome reconciliation is not implemented in the Task Engine; Issue #43 owns it")
-}
-
-// GrantEmergencyOverride is owned by #43.
-func (s *Service) GrantEmergencyOverride(context.Context, app.Actor, domain.PlanID, domain.EmergencyOverride) (domain.Approval, error) {
-	return domain.Approval{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
-		"emergency overrides are not implemented in the Task Engine; Issue #43 owns them")
 }
 
 // ---------------------------------------------------------------------------
@@ -1228,7 +1228,7 @@ func verifyAttempt(repos persistence.Repositories, taskID domain.TaskID, attempt
 //   - a terminal task returns its stored state and never changes: a late or duplicate report can
 //     never overwrite `succeeded`, `failed`, `cancelled` or `expired`;
 //   - `unknown` is not a failure and is not resolvable here; a further report fails with
-//     `task_unknown_outcome` until #43 reconciles it;
+//     `task_unknown_outcome`; only an evidence-backed reconciliation resolves it (#43);
 //   - a report from a superseded attempt is refused as `attempt_stale`;
 //   - anything else is applied through the state machine, never by writing the status directly.
 func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report app.TaskResultReport) (domain.Task, error) {
@@ -1969,6 +1969,13 @@ func (s *Service) recordTransition(ctx context.Context, repos persistence.Reposi
 // and no free-form operator note. A task's content is evidence in its own right; duplicating it
 // into the audit chain would spread untrusted text into the one place that must stay verifiable.
 func (s *Service) recordAudit(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, task domain.Task, trigger *string, detail map[string]any) error {
+	return s.recordAuditOutcome(ctx, repos, actor, action, contract.AuditOutcomeSuccess, task, trigger, detail)
+}
+
+// recordAuditOutcome appends one task audit event with an explicit outcome. It exists for the
+// decisions whose semantics are not "success": a denied request and an unresolved reconciliation
+// are facts the chain has to state, not refusals the chain should dress as successes.
+func (s *Service) recordAuditOutcome(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, outcome contract.AuditOutcome, task domain.Task, trigger *string, detail map[string]any) error {
 	eventID, err := s.newID()
 	if err != nil {
 		return fmt.Errorf("generate task audit id: %w", err)
@@ -1998,7 +2005,7 @@ func (s *Service) recordAudit(ctx context.Context, repos persistence.Repositorie
 		OccurredAt:  now,
 		RecordedAt:  now,
 		Action:      action,
-		Outcome:     contract.AuditOutcomeSuccess,
+		Outcome:     outcome,
 		Actor:       auditActor,
 		Target:      append([]domain.ResourceScope(nil), task.Targets...),
 		TaskID:      &taskID,

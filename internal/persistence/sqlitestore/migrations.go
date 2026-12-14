@@ -64,7 +64,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/systemdadmin/*.sql migrations/redaction/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/systemdadmin/*.sql migrations/stepup/*.sql migrations/redaction/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -95,6 +95,7 @@ var migrationRoots = []string{
 	"migrations/dryrun",
 	"migrations/evidence",
 	"migrations/systemdadmin",
+	"migrations/stepup",
 	"migrations/redaction",
 }
 

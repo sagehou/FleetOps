@@ -172,6 +172,16 @@ func (s *Service) revalidatePlanForExecution(ctx context.Context, actor app.Acto
 }
 
 // revalidatePlanApproval checks the row that authorized the plan, not just the plan status.
+//
+// Three facts are re-derived, in this order, because each one answers a different question:
+//
+//  1. the approval is still granted for this exact plan and fingerprint and inside its window;
+//  2. for a deploy/admin plan, the fresh MFA presentation that justified the decision is still
+//     inside the step-up window. An approval can stay open for 30 minutes while its step-up lasts
+//     5, so "approved" alone is not "authorized to start now";
+//  3. a Critical plan still blocked by Unverified/Stale relationships carries an Owner override
+//     that clears exactly that block. Without it the frozen impact snapshot is an unresolved
+//     safety question, and starting the work would treat an unknown as a confirmed one.
 func (s *Service) revalidatePlanApproval(ctx context.Context, actor app.Actor,
 	plan domain.Plan, now domain.Timestamp) error {
 	if plan.ApprovalID == nil {
@@ -179,7 +189,7 @@ func (s *Service) revalidatePlanApproval(ctx context.Context, actor app.Actor,
 			return s.refusePlanExecution(ctx, actor, plan, planDriftApproval,
 				app.AuthCodePreconditionFailed, map[string]any{"reason": "required approval is missing"})
 		}
-		return nil
+		return s.requireEmergencyOverride(ctx, actor, plan, nil, now)
 	}
 	stored, err := s.store.Plans().GetApproval(ctx, *plan.ApprovalID)
 	if err != nil {
@@ -202,7 +212,10 @@ func (s *Service) revalidatePlanApproval(ctx context.Context, actor app.Actor,
 				"approval_expires_at": formatTimestamp(stored.ExpiresAt),
 			})
 	}
-	return nil
+	if err := s.requireApprovalStepUp(ctx, actor, plan, stored, now); err != nil {
+		return err
+	}
+	return s.requireEmergencyOverride(ctx, actor, plan, &stored, now)
 }
 
 // revalidatePlanTargets proves every target still exists and still belongs where it did at plan

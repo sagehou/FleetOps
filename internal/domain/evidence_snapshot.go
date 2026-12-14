@@ -562,9 +562,13 @@ func isKnownDriftKind(kind string) bool {
 
 // TaskEvidenceReference points at one durable task row.
 type TaskEvidenceReference struct {
-	TaskID          TaskID
-	TaskType        string
-	Status          TaskStatus
+	TaskID   TaskID
+	TaskType string
+	Status   TaskStatus
+	// Attempt is the execution attempt the frozen task row belongs to. An unknown outcome is an
+	// attempt-scoped fact, so reconciliation (#43) can refuse a snapshot that documented a
+	// different attempt than the one being resolved.
+	Attempt         int
 	PlanID          *PlanID
 	PlanFingerprint string
 	CreatedAt       Timestamp
@@ -584,6 +588,9 @@ func (r TaskEvidenceReference) Validate() error {
 	}
 	if r.CreatedAt.IsZero() {
 		return errors.New("task evidence requires a creation instant")
+	}
+	if r.Attempt < 0 {
+		return errors.New("task evidence attempt must not be negative")
 	}
 	return nil
 }
@@ -1256,6 +1263,8 @@ func writeItemReference(b *strings.Builder, item EvidenceItem) {
 		writeJSONString(b, item.Task.TaskType)
 		b.WriteString(`,"status":`)
 		writeJSONString(b, string(item.Task.Status))
+		b.WriteString(`,"attempt":`)
+		b.WriteString(strconv.Itoa(item.Task.Attempt))
 		b.WriteString(`,"plan_id":`)
 		writeOptionalString(b, item.Task.PlanID)
 		b.WriteString(`,"plan_fingerprint":`)

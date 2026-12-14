@@ -857,8 +857,12 @@ type PlanStepInput struct {
 }
 
 // ReconciliationResolution is an evidence-backed resolution of an unknown outcome.
+//
+// The four confirmed outcomes map onto the contract's four declared `unknown` edges;
+// `unknown` maps to the explicit `unresolved` decision, which records that a human looked and
+// could not confirm and keeps the task `unknown`. `Evidence` is a frozen #44 snapshot of the task
+// and `Note` is the operator's reason; both are required.
 type ReconciliationResolution struct {
-	// Outcome must be one of the declared task outcomes; unknown is not a valid resolution.
 	Outcome  domain.TaskOutcome
 	Evidence string
 	Note     string

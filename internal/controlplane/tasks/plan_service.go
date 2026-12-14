@@ -34,8 +34,9 @@ import (
 //
 // # Unknown outcomes
 //
-// ReconcileUnknown and GrantEmergencyOverride remain #43's work. They stay declared as refusals in
-// service.go so an adapter cannot treat a missing implementation as an approval.
+// ReconcileUnknown and GrantEmergencyOverride live in reconcile.go and override.go (#43). They are
+// decisions with their own authorization, evidence and audit rules, so they are not folded into the
+// approval decision.
 
 const (
 	// planSweepBatch bounds one expiry pass.
@@ -349,7 +350,13 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 	switch storedApproval.Status {
 	case contract.ApprovalStatusGranted:
 		if decision.Approve {
-			return approval, nil
+			// Re-approving a granted plan is how a deploy/admin execution re-verifies MFA
+			// without rewriting the decision: the request already proved a fresh factor, so it
+			// renews the fingerprint-bound step-up evidence and audits `approval.step_up`.
+			if !domain.RequiresExecutionStepUp(plan.Risk) {
+				return approval, nil
+			}
+			return s.renewExecutionStepUp(ctx, actor, storedPlan, plan, approval, now)
 		}
 		s.recordFailedDecision(ctx, actor, plan, &approval.ID, "already_approved")
 		return domain.Approval{}, app.NewAuthError(app.AuthCodeStateTransitionRejected,
