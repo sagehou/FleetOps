@@ -24,14 +24,26 @@
 -- The event type CHECK must also accept the eight additive Watchtower types. SQLite cannot
 -- alter a CHECK in place, so the events table is rebuilt with the same columns, foreign keys,
 -- bounds and indexes and every existing row is copied. This is the same additive pattern
--- migration 0021 used for `package.updates_detected`; no event type is removed.
+-- migration 0021 used for `package.updates_detected`: events has no child table, so it can be
+-- dropped and renamed on its own. `notifications` is handled differently below; no event type is
+-- removed.
 
--- The notification queue stores the routed event type in a CHECK. The six new alert types
--- must be accepted, and the table has an incoming foreign key from notification_attempts, so the
--- rebuild defers foreign-key enforcement until this transaction commits and recreates the same
--- parent ids under the same table name.
-PRAGMA defer_foreign_keys = ON;
-
+-- The notification queue stores the routed event type in a CHECK. The six new alert types must
+-- be accepted. `notifications` is not like `events`: it has a child table,
+-- `notification_attempts`, whose foreign key is `ON DELETE RESTRICT`. SQLite enforces RESTRICT
+-- immediately and `PRAGMA defer_foreign_keys = ON` does not relax it, so a parent-only rebuild
+-- would fail on any database that has ever delivered a notification. The pair is rebuilt
+-- together instead, child last:
+--
+--   1. create `notifications_new` with the extended CHECK and copy every queue row;
+--   2. create `notification_attempts_new` pointing at `notifications_new` and copy every attempt;
+--   3. drop the old child, then the old parent;
+--   4. rename the parent first, so SQLite rewrites the new child's FK to the final table name,
+--      then rename the child;
+--   5. recreate the queue indexes and the append-only attempt triggers.
+--
+-- Migration 0005 is already applied and is not edited. Every attempt row is preserved, and the
+-- foreign key on the rebuilt `notification_attempts` still targets `notifications`.
 CREATE TABLE notifications_new (
 	id              TEXT NOT NULL PRIMARY KEY,
 	dedup_key       TEXT NOT NULL,
@@ -97,8 +109,31 @@ SELECT
 	last_error_code, last_error, terminal_reason
 FROM notifications;
 
+CREATE TABLE notification_attempts_new (
+	notification_id TEXT NOT NULL
+		REFERENCES notifications_new (id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+	attempt         INTEGER NOT NULL CHECK (attempt >= 1),
+	attempted_at    TEXT NOT NULL,
+	outcome         TEXT NOT NULL
+		CHECK (outcome IN ('delivered', 'duplicate', 'retryable_failure', 'permanent_failure')),
+	status_code     INTEGER NOT NULL DEFAULT 0 CHECK (status_code >= 0),
+	error_code      TEXT NOT NULL DEFAULT '' CHECK (length(error_code) <= 64),
+	latency_ms      INTEGER NOT NULL DEFAULT 0 CHECK (latency_ms >= 0),
+	PRIMARY KEY (notification_id, attempt),
+	CHECK (length(attempted_at) >= 20 AND substr(attempted_at, -1) = 'Z')
+) STRICT;
+
+INSERT INTO notification_attempts_new (
+	notification_id, attempt, attempted_at, outcome, status_code, error_code, latency_ms
+)
+SELECT
+	notification_id, attempt, attempted_at, outcome, status_code, error_code, latency_ms
+FROM notification_attempts;
+
+DROP TABLE notification_attempts;
 DROP TABLE notifications;
 ALTER TABLE notifications_new RENAME TO notifications;
+ALTER TABLE notification_attempts_new RENAME TO notification_attempts;
 
 CREATE INDEX notifications_due_idx ON notifications (state, next_attempt_at);
 CREATE INDEX notifications_created_idx ON notifications (created_at, id);
@@ -107,6 +142,26 @@ CREATE INDEX notifications_node_idx ON notifications (node_id, created_at);
 CREATE INDEX notifications_retention_idx
 	ON notifications (updated_at)
 	WHERE state IN ('delivered', 'failed', 'expired');
+CREATE INDEX notification_attempts_time_idx ON notification_attempts (attempted_at);
+CREATE INDEX notification_attempts_failure_idx
+	ON notification_attempts (attempted_at)
+	WHERE outcome IN ('retryable_failure', 'permanent_failure');
+
+CREATE TRIGGER notification_attempts_no_update
+BEFORE UPDATE ON notification_attempts
+BEGIN
+	SELECT RAISE(ABORT, 'notification_attempts is append-only: UPDATE is not permitted');
+END;
+
+CREATE TRIGGER notification_attempts_no_delete
+BEFORE DELETE ON notification_attempts
+WHEN NOT EXISTS (
+	SELECT 1 FROM notification_retention_segments
+	 WHERE notification_id = OLD.notification_id
+)
+BEGIN
+	SELECT RAISE(ABORT, 'notification_attempts is append-only: DELETE is not permitted without a retention segment');
+END;
 
 CREATE TABLE events_new (
 	event_id        TEXT    NOT NULL PRIMARY KEY,

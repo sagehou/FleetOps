@@ -225,6 +225,11 @@ func (s *Store) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: &repos{store: s}}
 }
 
+// Healthchecks returns the Healthchecks.io binding and check-in queue repository (#27).
+func (s *Store) Healthchecks() persistence.HealthcheckRepository {
+	return &healthcheckRepo{r: &repos{store: s}}
+}
+
 // Maintenance returns the bounded retention surface owned by Issue #28.
 func (s *Store) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: &repos{store: s}}
@@ -619,6 +624,9 @@ func (r *repos) Logs() persistence.LogRepository               { return &logsRep
 func (r *repos) Policies() persistence.PolicyRepository        { return &policyRepo{r: r} }
 func (r *repos) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: r}
+}
+func (r *repos) Healthchecks() persistence.HealthcheckRepository {
+	return &healthcheckRepo{r: r}
 }
 func (r *repos) Tasks() persistence.TaskRepository { return &taskRepo{r: r} }
 func (r *repos) ResourceGraph() persistence.ResourceGraphRepository {

@@ -107,6 +107,10 @@ type Repositories interface {
 	Logs() LogRepository
 	Policies() PolicyRepository
 	Notifications() NotificationRepository
+	// Healthchecks is the additive surface owned by Issue #27. It stores node/task-type bindings
+	// and the durable check-in queue. It deliberately has no credential column: the API key is
+	// read from a Secret file by the adapter.
+	Healthchecks() HealthcheckRepository
 	// Auth is the additive authentication surface owned by Issue #8. It is separate from
 	// Users(): that repository is a plain account directory and deliberately has no credential
 	// column, while this one holds credentials, factors, sessions and OIDC bindings.

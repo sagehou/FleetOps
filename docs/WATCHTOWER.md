@@ -185,6 +185,24 @@ The read surface is `internal/controlplane/watchtower`:
   call and has no mutation method. When #3 publishes the route, the adapter's shape can change
   without touching the service.
 
+## Migration and upgrade
+
+Migration `0026_watchtower_observation.sql` adds the projection and extends the event and
+notification type CHECKs. The two rebuilds are deliberately different:
+
+- `events` has no child table, so it is rebuilt with the same single-table copy/drop/rename shape
+  that migration 0021 used for `package.updates_detected`.
+- `notifications` is referenced by `notification_attempts` with immediate
+  `ON DELETE RESTRICT`. Deferring foreign keys does not relax RESTRICT, so the parent and child are
+  rebuilt together: create the new parent and a new child pointing at it, copy every queue row and
+  every attempt, drop the old child and parent, rename the parent before the child, then recreate
+  the queue indexes and the append-only attempt triggers. Migration 0005 is not edited.
+
+`TestWatchtowerMigrationPreservesDeliveredNotificationsAndAttempts` builds the schema through
+version 0025, seeds a delivered notification with its attempt, upgrades through 0026, and asserts
+the attempt count is unchanged and `notification_attempts.notification_id` still references
+`notifications`.
+
 ## Audit
 
 Every stored correlation appends a `watchtower.update.recorded` record through the Issue #33

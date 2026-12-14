@@ -117,7 +117,8 @@ internal/persistence/sqlitestore/migrations/
   maintenance/   0022_notification_retention.sql
   maintenance/   0023_retention_indexes.sql
   packages/      0024_package_upgrade_lock.sql
-  watchtower/    0025_watchtower_observation.sql
+  healthchecks/  0025_healthchecks.sql
+  watchtower/    0026_watchtower_observation.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -155,14 +156,27 @@ internal/persistence/sqlitestore/migrations/
 | 0022 | #28 explainable notification-delivery retention segment and trigger exception | shipped |
 | 0023 | #28 indexes for the bounded retention queries | shipped |
 | 0024 | #26 exclusive package-upgrade lock (renumbered from 0022 after a merge-order collision) | shipped |
-| 0025 | #23 current Watchtower availability/instance projection and append-only update correlations | this PR |
-| 0026+ | next feature Issue | append in a new directory |
+| 0025 | #27 Healthchecks.io bindings and the durable check-in queue | shipped |
+| 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | this PR |
+| 0027+ | next feature Issue | append in a new directory |
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,
 `event_batches.received_at`, `tasks.finished_at` (partial) and a partial
 `notifications.updated_at` index for terminal deliveries. The existing composite indexes lead with
 a node/agent/series column and cannot serve a global oldest-first batch.
+
+`0026_watchtower_observation.sql` extends two event-type CHECK constraints, but the two tables
+cannot be rebuilt the same way. `events` has no child table, so it uses the single-table
+drop/copy/rename pattern of 0021. `notifications` is referenced by `notification_attempts` with
+`ON DELETE RESTRICT`; SQLite enforces RESTRICT immediately and `PRAGMA defer_foreign_keys` cannot
+defer it, so a parent-only drop fails on any database with a delivery attempt. The migration
+rebuilds the pair in one transaction: create the new parent and the new child pointing at it, copy
+both, drop the old child, drop the old parent, rename the parent (which rewrites the new child's
+foreign key to `notifications`), rename the child, then recreate the four queue indexes and the two
+append-only attempt triggers. Migration 0005 is not edited. The upgrade test seeds a delivered
+notification and its attempt at version 0025 and asserts the attempt count is unchanged and the
+rebuilt foreign key still targets `notifications`.
 
 ### Runner behaviour
 

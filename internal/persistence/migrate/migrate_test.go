@@ -10,9 +10,9 @@ import (
 
 // TestLoadAllAllowsInterleavedFeatureDirectories proves a feature directory may own a
 // non-contiguous slice of the global sequence while another directory fills the gap. The
-// packages directory owns 0021 and 0024, maintenance owns 0022-0023 and watchtower owns 0025;
-// validating after each individual root would reject that history even though the final merged
-// set is contiguous.
+// packages directory owns 0021 and 0024, maintenance owns 0022-0023, healthchecks owns 0025 and
+// watchtower owns 0026; validating after each individual root would reject that history even
+// though the final merged set is contiguous.
 func TestLoadAllAllowsInterleavedFeatureDirectories(t *testing.T) {
 	t.Parallel()
 

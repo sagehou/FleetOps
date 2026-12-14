@@ -34,7 +34,8 @@
 //	migrations/maintenance/ 0022_notification_retention.sql        (Issue #28)
 //	migrations/maintenance/ 0023_retention_indexes.sql             (Issue #28)
 //	migrations/packages/  0024_package_upgrade_lock.sql           (Issue #26)
-//	migrations/watchtower/ 0025_watchtower_observation.sql         (Issue #23)
+//	migrations/healthchecks/ 0025_healthchecks.sql                 (Issue #27)
+//	migrations/watchtower/ 0026_watchtower_observation.sql         (Issue #23)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -51,7 +52,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/watchtower/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -77,6 +78,7 @@ var migrationRoots = []string{
 	"migrations/adaptive",
 	"migrations/packages",
 	"migrations/maintenance",
+	"migrations/healthchecks",
 	"migrations/watchtower",
 }
 
