@@ -714,6 +714,20 @@ func TestUnknownReconciliationRefusesARunningTaskSnapshot(t *testing.T) {
 	if !hasReconciliationReason(t, h, task.ID, "evidence_snapshot_status_mismatch") {
 		t.Fatal("the frozen-status refusal was not audited")
 	}
+	// The automatic pass applies the same rule: it reads the newest snapshot, finds a running
+	// task record and records an inadmissible check instead of claiming it confirms anything.
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+		t.Fatalf("automatic check: %v", err)
+	}
+	records, err := h.store.Tasks().ListReconciliations(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("list reconciliations: %v", err)
+	}
+	last := records[len(records)-1]
+	if last.Kind != "automatic" || last.EvidenceSnapshotID != runningSnapshot.ID ||
+		last.Reason != "evidence_snapshot_status_mismatch" {
+		t.Fatalf("automatic record = %+v, want the running snapshot marked inadmissible", last)
+	}
 
 	fresh := collectEvidence(t, h, service, task)
 	if _, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
