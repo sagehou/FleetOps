@@ -121,6 +121,7 @@ internal/persistence/sqlitestore/migrations/
   watchtower/    0026_watchtower_observation.sql
   dryrun/        0027_dryrun_impact_provenance.sql
   evidence/      0028_evidence_snapshot.sql
+  redaction/     0029_evidence_redaction.sql
   stepup/        0030_task_reconciliation.sql
 ```
 
@@ -162,15 +163,16 @@ internal/persistence/sqlitestore/migrations/
 | 0025 | #27 Healthchecks.io bindings and the durable check-in queue | shipped |
 | 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
 | 0027 | #42 immutable plan columns, impact provenance and target-version supersession | shipped |
-| 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | #44 |
-| 0029 | #45 redaction (reserved; lands first) | #45 |
+| 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | shipped |
+| 0029 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | #45 |
 | 0030 | #43 append-only task reconciliation ledger (decision, evidence snapshot, attempt, operator, step-up, corrections) | this PR |
 | 0031+ | next feature Issue | append in a new directory |
 
 Versions claimed by in-flight branches are **not** reserved at the loader level: a build that skips a
 number fails to load, because a history with a hole would apply later DDL on top of a schema no
 migration ever described. A branch that lands last therefore renumbers, as 0022 -> 0024 did for the
-package upgrade lock, 0027 -> 0028 and 0029 -> 0030 did here.
+package upgrade lock, 0027 -> 0028 and 0029 -> 0030 did here. #45 took 0029, the next free number
+when #44 landed at 0028.
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,

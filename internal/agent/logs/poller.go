@@ -12,6 +12,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/redaction"
 	"github.com/sagehou/FleetOps/internal/redactlog"
 )
 
@@ -79,6 +80,10 @@ type Poller struct {
 	interval time.Duration
 	sem      chan struct{}
 	scrubber *redactlog.Scrubber
+	// collector runs the collection-stage redaction catalogue (#45) before upload. It applies the
+	// same versioned rule set the Control Plane's export pass applies, so stage one and stage two
+	// cannot drift into two different policies.
+	collector *redaction.Collector
 
 	mu      sync.Mutex
 	started bool
@@ -108,14 +113,15 @@ func NewPoller(config PollerConfig) (*Poller, error) {
 		config.MaxLines = func() int { return domain.MaxLogLines }
 	}
 	return &Poller{
-		client:   config.Client,
-		source:   config.Source,
-		maxLines: config.MaxLines,
-		enabled:  config.Enabled,
-		logger:   config.Logger,
-		interval: config.Interval,
-		sem:      make(chan struct{}, concurrency),
-		scrubber: redactlog.New(),
+		client:    config.Client,
+		source:    config.Source,
+		maxLines:  config.MaxLines,
+		enabled:   config.Enabled,
+		logger:    config.Logger,
+		interval:  config.Interval,
+		sem:       make(chan struct{}, concurrency),
+		scrubber:  redactlog.New(),
+		collector: redaction.NewCollector(contract.RedactionProfileStandard, nil),
 	}, nil
 }
 
@@ -284,6 +290,11 @@ func (p *Poller) execute(parent context.Context, request *generated.AgentLogRequ
 	readErr := p.source.Read(readCtx, readRequest, func(line adapters.LogReadLine) error {
 		message, lineTruncated := redactlog.Truncate(line.Message, domain.MaxLogLineBytes)
 		cleaned, redacted := p.scrubber.Scrub(message)
+		// Stage one of the two-stage redaction (#45): the same versioned catalogue the Control
+		// Plane runs again before packaging. A line the shared log scrubber missed on one pass can
+		// still be caught here, and the export pass always runs regardless of what this reports.
+		cleaned, collectorRedacted := p.collector.Scrub(cleaned)
+		redacted = redacted || collectorRedacted
 		if len(cleaned) > domain.MaxLogLineBytes {
 			cleaned, _ = redactlog.Truncate(cleaned, domain.MaxLogLineBytes)
 			lineTruncated = true

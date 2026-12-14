@@ -149,6 +149,10 @@ type Repositories interface {
 	// Evidence is the frozen-snapshot surface owned by Issue #44. It is create-and-read only:
 	// a frozen snapshot has no update or delete path, and the schema refuses one directly.
 	Evidence() EvidenceRepository
+	// EvidenceRedaction is the additive surface owned by Issue #45: two-stage redaction runs,
+	// attachment decisions and quarantine. It is create-and-read only as well; a false-positive
+	// release is an appended row, never an edit.
+	EvidenceRedaction() EvidenceRedactionRepository
 	// Maintenance is the bounded retention surface owned by Issue #28. It is separate from
 	// every aggregate repository because retention is the only path allowed to bulk-delete
 	// another module's history, and a single reviewable interface is easier to audit than a
