@@ -184,11 +184,11 @@ func New(config Config) (*Engine, error) {
 	secrets := []string{password}
 	if backend.Kind() == BackendS3 {
 		_, credentials, credentialsErr := resolveSecretFile(
-			config.S3.CredentialsFile, "s3 credentials file", maxCredentialsFileBytes, false)
+			config.Backend.S3.CredentialsFile, "s3 credentials file", maxCredentialsFileBytes, false)
 		if credentialsErr != nil {
 			return nil, credentialsErr
 		}
-		credentialSecrets, parseErr := parseCredentials(credentials)
+		credentialSecrets, parseErr := parseCredentials([]byte(credentials))
 		if parseErr != nil {
 			return nil, configError("s3 credentials file: %v", parseErr)
 		}
