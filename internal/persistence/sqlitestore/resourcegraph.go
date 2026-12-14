@@ -38,7 +38,6 @@ const relationshipColumnsAliased = `
        r.confidence, r.observed_at, r.last_seen_at, r.confirmed_at, r.confirmed_by,
        r.revision, r.miss_count, r.updated_at`
 
-
 // GetRelationship returns one edge or ErrNotFound.
 func (g *resourceGraphRepo) GetRelationship(ctx context.Context,
 	key domain.RelationshipKey) (domain.Relationship, error) {
@@ -1316,7 +1315,8 @@ func writeGraphResourceIDList(query *strings.Builder, args *[]any, ids []domain.
 
 // appendRelationshipScope adds the fail-closed endpoint-scope predicate.
 func appendRelationshipScope(query *strings.Builder, args *[]any, scoped, unrestricted bool,
-	nodeIDs []domain.NodeID, groupIDs []domain.NodeGroupID) {	if !scoped || unrestricted {
+	nodeIDs []domain.NodeID, groupIDs []domain.NodeGroupID) {
+	if !scoped || unrestricted {
 		return
 	}
 	if len(nodeIDs) == 0 && len(groupIDs) == 0 {
