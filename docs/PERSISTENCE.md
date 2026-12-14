@@ -116,6 +116,8 @@ internal/persistence/sqlitestore/migrations/
   packages/      0021_package_update_state.sql
   maintenance/   0022_notification_retention.sql
   maintenance/   0023_retention_indexes.sql
+  packages/      0024_package_upgrade_lock.sql
+  watchtower/    0025_watchtower_observation.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -150,9 +152,11 @@ internal/persistence/sqlitestore/migrations/
 | 0019 | #22 configuration-drift projection | shipped |
 | 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
 | 0021 | #24 package-update current-state projection and additive event type | shipped |
-| 0022 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
-| 0023 | #28 indexes for the bounded retention queries | this PR |
-| 0024+ | next feature Issue | append in a new directory |
+| 0022 | #28 explainable notification-delivery retention segment and trigger exception | shipped |
+| 0023 | #28 indexes for the bounded retention queries | shipped |
+| 0024 | #26 one live package upgrade per node, released on a terminal task state | shipped |
+| 0025 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
+| 0026+ | next feature Issue | append in a new directory |
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,

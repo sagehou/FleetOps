@@ -401,6 +401,29 @@ type DiscoveryService interface {
 	ListCollectors(ctx context.Context, actor Actor, node domain.NodeID) ([]domain.CollectorStatus, error)
 }
 
+// WatchtowerService owns the Watchtower observation read surface (#23).
+//
+// The Agent observes its own Watchtower instance and reports structured events; ingestion
+// projects the current availability, the instance inventory and the update correlations. This
+// service reads that projection under the caller's node scope. It has no method that pulls an
+// image, restarts a container or changes a Watchtower setting: observation is the whole surface.
+type WatchtowerService interface {
+	// GetStatus returns one node's current Watchtower availability. A node that has not
+	// reported returns not_found, which is different from a reported `not_installed`.
+	GetStatus(ctx context.Context, actor Actor, nodeID domain.NodeID) (domain.WatchtowerStatus, error)
+	// ListInstances returns the current Watchtower instance inventory of one node.
+	ListInstances(ctx context.Context, actor Actor, nodeID domain.NodeID) ([]domain.WatchtowerInstance, error)
+	// ListUpdates returns one page of correlated container updates.
+	ListUpdates(ctx context.Context, actor Actor, filter WatchtowerFilter, page PageRequest) (ListResult[domain.WatchtowerUpdate], error)
+}
+
+// WatchtowerFilter is the declared Watchtower update list filter.
+type WatchtowerFilter struct {
+	NodeID              *domain.NodeID
+	Outcome             string
+	ContainerResourceID string
+}
+
 // DriftService owns the configuration-drift read surface (#22).
 //
 // The Agent detects drift and reports it as an event; this service reads the Control Plane's
@@ -972,6 +995,7 @@ type Services struct {
 	Telemetry      TelemetryService
 	Discovery      DiscoveryService
 	Drift          DriftService
+	Watchtower     WatchtowerService
 	Logs           LogService
 	Heartbeat      HeartbeatService
 	Notify         NotificationService

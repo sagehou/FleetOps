@@ -163,6 +163,11 @@ func (s *Store) Packages() persistence.PackageRepository {
 	return &packageRepo{r: &repos{store: s}}
 }
 
+// Watchtower returns the current Watchtower observation projection repository (#23).
+func (s *Store) Watchtower() persistence.WatchtowerRepository {
+	return &watchtowerRepo{r: &repos{store: s}}
+}
+
 // Profiles returns the profile preference repository.
 func (s *Store) Profiles() persistence.ProfileRepository { return &profileRepo{r: &repos{store: s}} }
 
@@ -618,6 +623,9 @@ func (r *repos) Maintenance() persistence.MaintenanceRepository {
 }
 func (r *repos) Plans() persistence.PlanRepository       { return &planRepo{r: r} }
 func (r *repos) Packages() persistence.PackageRepository { return &packageRepo{r: r} }
+func (r *repos) Watchtower() persistence.WatchtowerRepository {
+	return &watchtowerRepo{r: r}
+}
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {

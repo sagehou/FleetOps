@@ -216,6 +216,12 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/discovery/{project}", s.authenticated(s.handleGetDiscoveryDecision))
 		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/discovery/{project}/transitions", s.mutating(s.handleTransitionDiscovery))
 	}
+	if s.cfg.Services.Watchtower != nil {
+		// Provisional read route: the frozen contract does not publish one yet, and the service
+		// is the complete implementation. See controlplane/watchtower.
+		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/watchtower",
+			s.authenticated(s.handleNodeWatchtower))
+	}
 	if s.cfg.Agents != nil && s.cfg.AgentAuth != nil && s.cfg.Telemetry != nil &&
 		s.cfg.Heartbeat != nil && s.cfg.AgentConfig != nil {
 		s.mux.HandleFunc("POST /api/v1/agent/heartbeat", s.agentAudited(s.handleAgentHeartbeat))

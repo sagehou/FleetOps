@@ -17,6 +17,7 @@ three unavailable states mean.
 | Published port mappings | `inspect`, `/containers/json` | Rendered `host:container/proto`, sorted, unpublished ports omitted |
 | Resource limits | `inspect` | Memory, NanoCPUs, CPU shares and PID limit; limits, not usage |
 | Compose project, service, working directory, config files | Container labels | References only; the files are never opened |
+| Watchtower scope/instance labels | Container labels | Only the `com.centurylinklabs.watchtower` namespace is copied, for #23's instance detection; every other label stays unread |
 | Mount metadata | `inspect` | Type, volume name, destination and read-only flag |
 
 Resource usage (CPU, memory, I/O) is not part of discovery. It is a metric sample owned by #10,

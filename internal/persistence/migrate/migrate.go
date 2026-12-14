@@ -168,12 +168,20 @@ func LoadAll(fsys fs.FS, roots ...string) (*Set, error) {
 			combined = set
 			continue
 		}
-		if err := combined.Merge(set); err != nil {
+		// Merge without validating after every root. A feature directory legitimately owns a
+		// slice of the global sequence, and two directories can interleave: for example
+		// packages owns 0021 and 0024 while maintenance owns 0022-0023. An intermediate merge
+		// therefore has a temporary gap that another root fills; the final merged history is
+		// validated once below, where a real gap or duplicate is still a hard failure.
+		if err := combined.merge(set); err != nil {
 			return nil, err
 		}
 	}
 	if combined == nil {
 		return nil, fmt.Errorf("%w: no migration roots given", ErrInvalidMigration)
+	}
+	if err := combined.Validate(); err != nil {
+		return nil, err
 	}
 	return combined, nil
 }
@@ -198,9 +206,20 @@ func normalizeSQL(body string) string {
 	return trimmed + "\n"
 }
 
-// Merge appends the migrations of another set. It is how a feature package contributes its own
-// directory without editing the base list.
+// Merge appends the migrations of another set and validates the merged history.
+//
+// A caller that merges several feature directories in sequence must use the LoadAll entry point
+// (or merge and validate once at the end): an intermediate directory can legitimately own a
+// non-contiguous slice while another directory fills the gap.
 func (s *Set) Merge(other *Set) error {
+	if err := s.merge(other); err != nil {
+		return err
+	}
+	return s.Validate()
+}
+
+// merge appends another set without validating contiguity.
+func (s *Set) merge(other *Set) error {
 	if other == nil {
 		return nil
 	}
@@ -216,7 +235,7 @@ func (s *Set) Merge(other *Set) error {
 	}
 	s.migrations = sortedMigrations(merged)
 	s.byVersion = merged
-	return s.Validate()
+	return nil
 }
 
 // Validate reports whether the merged set is a usable history: versions start at 1 and are

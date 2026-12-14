@@ -86,11 +86,13 @@ never enough, and shutdown never deletes unacknowledged rows.
 ## Scheduler
 
 The loops are scheduled independently: `heartbeat`, `collection`, `upload`,
-`inventory`, `systemd`, `packages`, `event`, `task_poll`, `health`, plus `config` and `identity`
-when their transports exist. There is no shared ticker; a slow collection cycle cannot delay a
-heartbeat. The `systemd` loop (#18) is a registered-scope snapshot on its own cadence; see
-[SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md). The `packages` loop (#24) is a read-only cache
-simulation on a six-hour local cadence; see [PACKAGE-UPDATES.md](PACKAGE-UPDATES.md).
+`inventory`, `systemd`, `packages`, `watchtower`, `event`, `task_poll`, `health`, plus `config`
+and `identity` when their transports exist. There is no shared ticker; a slow collection cycle
+cannot delay a heartbeat. The `systemd` loop (#18) is a registered-scope snapshot on its own
+cadence; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md). The `packages` loop (#24) is a
+read-only cache simulation on a six-hour local cadence; see
+[PACKAGE-UPDATES.md](PACKAGE-UPDATES.md). The `watchtower` loop (#23) reads a bounded instance log
+tail on a five-minute cadence and never touches a container; see [WATCHTOWER.md](WATCHTOWER.md).
 
 - The cadence is read from the accepted revision before every tick, so a new revision
   changes the next wait without a restart.

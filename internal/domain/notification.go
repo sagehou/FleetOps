@@ -463,6 +463,16 @@ func DefaultNotificationRoutes() []NotificationRoute {
 		{EventType: contract.EventTypeConfigDriftDetected, Kind: NotificationKindAlert, AlertType: contract.EventTypeConfigDriftDetected, MinSeverity: contract.SeverityWarning},
 		{EventType: contract.EventTypeConfigDriftCleared, Kind: NotificationKindRecovery, AlertType: contract.EventTypeConfigDriftDetected, MinSeverity: contract.SeverityInfo},
 
+		// Watchtower observation (#23). A successful update is evidence, not an incident, so it
+		// is not routed: only a failed update, a stopped instance and an instance that stopped
+		// scanning are alerts, and each has its own recovery.
+		{EventType: contract.EventTypeWatchtowerUpdateFailed, Kind: NotificationKindAlert, AlertType: contract.EventTypeWatchtowerUpdateFailed, MinSeverity: contract.SeverityError},
+		{EventType: contract.EventTypeWatchtowerUpdateRecovered, Kind: NotificationKindRecovery, AlertType: contract.EventTypeWatchtowerUpdateFailed, MinSeverity: contract.SeverityInfo},
+		{EventType: contract.EventTypeWatchtowerInactive, Kind: NotificationKindAlert, AlertType: contract.EventTypeWatchtowerInactive, MinSeverity: contract.SeverityWarning},
+		{EventType: contract.EventTypeWatchtowerActivityResumed, Kind: NotificationKindRecovery, AlertType: contract.EventTypeWatchtowerInactive, MinSeverity: contract.SeverityInfo},
+		{EventType: contract.EventTypeWatchtowerInstanceExited, Kind: NotificationKindAlert, AlertType: contract.EventTypeWatchtowerInstanceExited, MinSeverity: contract.SeverityError},
+		{EventType: contract.EventTypeWatchtowerInstanceRecovered, Kind: NotificationKindRecovery, AlertType: contract.EventTypeWatchtowerInstanceExited, MinSeverity: contract.SeverityInfo},
+
 		// Task and approval outcomes.
 		{EventType: contract.EventTypeTaskFailed, Kind: NotificationKindAlert, AlertType: contract.EventTypeTaskFailed, MinSeverity: contract.SeverityError},
 		{EventType: contract.EventTypeTaskUnknown, Kind: NotificationKindAlert, AlertType: contract.EventTypeTaskUnknown, MinSeverity: contract.SeverityError},

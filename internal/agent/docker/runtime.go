@@ -261,6 +261,7 @@ func (r *Runtime) containerState(ctx context.Context, summary containerSummary) 
 		ComposeService:     detail.Config.Labels[LabelComposeService],
 		ComposeWorkingDir:  detail.Config.Labels[LabelComposeProjectWorkingDir],
 		ComposeConfigFiles: splitConfigFiles(detail.Config.Labels[LabelComposeConfigFiles]),
+		Labels:             watchtowerLabels(chooseLabels(detail.Config.Labels, summary.Labels)),
 		Ports:              portMappings(detail.NetworkSettings.Ports, summary.Ports),
 		Limits: adapters.ResourceLimits{
 			MemoryBytes: detail.HostConfig.Memory,

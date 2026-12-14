@@ -18,7 +18,7 @@ Delivered:
   exact-version operands, and the installed-version read-back.
 - `internal/controlplane/tasks/package_plan.go` — the submission preflight that makes a package
   plan executable only against a live node with current inventory.
-- `internal/persistence/sqlitestore/migrations/packages/0022_package_upgrade_lock.sql` — the
+- `internal/persistence/sqlitestore/migrations/packages/0024_package_upgrade_lock.sql` — the
   per-node upgrade lock and its release triggers.
 
 Deliberately **not** delivered:
@@ -100,7 +100,7 @@ A component the process cannot observe is `unknown`, never `ok`. The overall sta
 ## One live upgrade per node
 
 Two executions of one plan are already impossible: one plan binds one task and the Agent's attempt
-ledger refuses a replay. Migration 0022 closes the remaining gap — two *different* approved plans
+ledger refuses a replay. Migration 0024 closes the remaining gap — two *different* approved plans
 for the same node — as a storage fact rather than a service check:
 
 - `package_upgrade_locks` is keyed by `node_id`. Submission inserts the row in the same transaction

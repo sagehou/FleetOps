@@ -25,6 +25,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
+	agentwatchtower "github.com/sagehou/FleetOps/internal/agent/watchtower"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -598,6 +599,10 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 	if err != nil {
 		return nil, fmt.Errorf("open drift baseline store: %w", err)
 	}
+	watchtowerObserverSettings, err := buildWatchtowerSettings(options, db)
+	if err != nil {
+		return nil, err
+	}
 	var driftFiles *files.Collector
 	if len(options.DriftFiles) > 0 {
 		driftFiles, err = files.New(files.Config{
@@ -627,6 +632,7 @@ func newTelemetryManager(ctx context.Context, options Options, db *state.DB,
 		Docker:           dockerDiscoveryFor(options.Host.Docker),
 		Systemd:          systemdCollector(options, identity.NodeID),
 		Packages:         packageCollector(options),
+		Watchtower:       watchtowerObserverSettings,
 		Projects:         projectStates,
 		ProjectDecisions: projectStates,
 		Drift: &telemetry.DriftSettings{
@@ -718,6 +724,32 @@ func packageCollector(options Options) *collector.PackageCollector {
 		return nil
 	}
 	return built
+}
+
+// watchtowerSettings builds the read-only Watchtower observer (#23).
+//
+// A missing Docker adapter or log source leaves observation unconfigured: the collector entry is
+// then omitted, which claims nothing about the host. A configured observer reports "Docker is
+// absent" and "no Watchtower runs here" as distinct states. The local store keeps the before
+// digest and the alert deduplication across a restart.
+func buildWatchtowerSettings(options Options, db *state.DB) (*telemetry.WatchtowerSettings, error) {
+	if options.Host.Docker == nil || options.Host.LogSource == nil {
+		return nil, nil
+	}
+	observer, err := agentwatchtower.New(agentwatchtower.Config{
+		Docker: options.Host.Docker,
+		Logs:   options.Host.LogSource,
+		Now:    options.Now,
+	})
+	if err != nil {
+		options.Logger.Warn("watchtower observation disabled", slog.String("error", err.Error()))
+		return nil, nil
+	}
+	store, err := state.NewWatchtowerStore(db)
+	if err != nil {
+		return nil, fmt.Errorf("open watchtower state store: %w", err)
+	}
+	return &telemetry.WatchtowerSettings{Observer: observer, Store: store}, nil
 }
 
 // clockFunc adapts a Now function into the scheduler's Clock.
