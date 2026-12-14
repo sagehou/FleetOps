@@ -56,6 +56,18 @@ func newPlanRouteServer(t *testing.T) (*httptest.Server, app.AuthContext) {
 		t.Fatalf("migrate: %v", err)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
+	// The submission precheck resolves every plan target. Seed the route's node as an enrolled,
+	// active node so the test exercises the real path instead of a missing-target refusal.
+	node, err := domain.NewNode(routeNodeID, "plan-route-node", now)
+	if err != nil {
+		t.Fatalf("build node: %v", err)
+	}
+	if err := node.ApplyTrigger("enrollment_completed", now); err != nil {
+		t.Fatalf("activate node: %v", err)
+	}
+	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
 	engine, err := tasks.New(tasks.Config{
 		Store: store, AuditTx: mustAudit(t, store), Tx: store, ReadTx: store, Clock: routeClock{now: now},
 	})

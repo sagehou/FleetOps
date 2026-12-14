@@ -84,12 +84,14 @@ func (h *harness) insertPackagePlan(t *testing.T, planID string) {
 	})
 	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	fingerprint, targetKey, provenance := planFixture(t, corepackages.TaskTypePackageUpgrade, targets, stepsJSON)
 	if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
-		 created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, ?, 'high', 'approved', ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
-		planID, corepackages.TaskTypePackageUpgrade, testFingerprint, targets, stepsJSON,
-		testUserID, instant, expires); err != nil {
+		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
+		 impact_provenance)
+		VALUES (?, ?, 'high', 'approved', ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
+		planID, corepackages.TaskTypePackageUpgrade, fingerprint, targets, stepsJSON,
+		testUserID, instant, expires, targetKey, provenance); err != nil {
 		t.Fatalf("insert package plan %s: %v", planID, err)
 	}
 }
@@ -132,7 +134,7 @@ func TestPackageUpgradeSubmissionRequiresALiveNode(t *testing.T) {
 	h.insertPackagePlan(t, packagePlanID)
 
 	// No heartbeat at all.
-	_, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
+	_, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, h.planFingerprint(t, packagePlanID), "")
 	if !isPreconditionFailure(err) {
 		t.Fatalf("submit without a heartbeat = %v, want a precondition failure", err)
 	}
@@ -142,14 +144,14 @@ func TestPackageUpgradeSubmissionRequiresALiveNode(t *testing.T) {
 
 	// A heartbeat older than the documented window.
 	h.recordHeartbeat(t, testNow.Add(-tasks.MaxPackageUpgradeHeartbeatAge-time.Minute))
-	_, err = h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
+	_, err = h.engine.SubmitTask(context.Background(), operator(), packagePlanID, h.planFingerprint(t, packagePlanID), "")
 	if !isPreconditionFailure(err) {
 		t.Fatalf("submit with a stale heartbeat = %v, want a precondition failure", err)
 	}
 
 	// A recent heartbeat is accepted.
 	h.recordHeartbeat(t, testNow.Add(-time.Minute))
-	result, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
+	result, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, h.planFingerprint(t, packagePlanID), "")
 	if err != nil {
 		t.Fatalf("submit with a live node: %v", err)
 	}
@@ -168,7 +170,7 @@ func TestPackageUpgradeSubmissionRefusesAVanishedTarget(t *testing.T) {
 	// The package resource is deliberately not seeded.
 	h.insertPackagePlan(t, packagePlanID)
 
-	_, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
+	_, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, h.planFingerprint(t, packagePlanID), "")
 	if !isPreconditionFailure(err) {
 		t.Fatalf("submit with a vanished target = %v, want a precondition failure", err)
 	}
@@ -188,12 +190,12 @@ func TestPackageUpgradeSubmissionRefusesASecondLiveUpgrade(t *testing.T) {
 	h.insertPackagePlan(t, packagePlanID)
 	h.insertPackagePlan(t, packagePlanTwoID)
 
-	first, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
+	first, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, h.planFingerprint(t, packagePlanID), "")
 	if err != nil {
 		t.Fatalf("submit the first upgrade: %v", err)
 	}
 
-	_, err = h.engine.SubmitTask(context.Background(), operator(), packagePlanTwoID, testFingerprint, "")
+	_, err = h.engine.SubmitTask(context.Background(), operator(), packagePlanTwoID, h.planFingerprint(t, packagePlanTwoID), "")
 	if !isPreconditionFailure(err) {
 		t.Fatalf("submit a second live upgrade = %v, want a precondition failure", err)
 	}
@@ -228,7 +230,7 @@ INSERT INTO resources (
 		t.Fatalf("insert container resource: %v", err)
 	}
 
-	_, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
+	_, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, h.planFingerprint(t, packagePlanID), "")
 	if !isPreconditionFailure(err) {
 		t.Fatalf("submit with a non-package target = %v, want a precondition failure", err)
 	}
@@ -268,7 +270,7 @@ func TestPackageUpgradeFuseStopsAfterAFailedNodeUpgrade(t *testing.T) {
 	h.insertPackagePlan(t, packagePlanID)
 	h.insertPackagePlan(t, packagePlanTwoID)
 
-	first, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
+	first, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, h.planFingerprint(t, packagePlanID), "")
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -279,7 +281,7 @@ func TestPackageUpgradeFuseStopsAfterAFailedNodeUpgrade(t *testing.T) {
 		t.Fatalf("mark the task unknown: %v", err)
 	}
 
-	_, err = h.engine.SubmitTask(context.Background(), operator(), packagePlanTwoID, testFingerprint, "")
+	_, err = h.engine.SubmitTask(context.Background(), operator(), packagePlanTwoID, h.planFingerprint(t, packagePlanTwoID), "")
 	if !isPreconditionFailure(err) {
 		t.Fatalf("submit after an unknown outcome = %v, want a precondition failure", err)
 	}

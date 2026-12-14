@@ -84,9 +84,12 @@ func TestPlanContentIsImmutable(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	insert := `INSERT INTO plans
-		(id, task_type, risk, status, fingerprint, targets, steps, impact, created_by_kind, created_by_id, created_at, expires_at)
+		(id, task_type, risk, status, fingerprint, targets, steps, impact, impact_provenance,
+		 created_by_kind, created_by_id, created_at, expires_at)
 		VALUES ('21212121-2121-2121-2121-212121212121', 'package.upgrade', 'high', 'proposed',
-			'sha256:abc', '[]', '[]', '{}', 'user', '22222222-2222-2222-2222-222222222222', ?, ?)`
+			'sha256:abc', '[]', '[]', '{}',
+			'{"source":"empty","graph_version":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}',
+			'user', '22222222-2222-2222-2222-222222222222', ?, ?)`
 	instant := "2026-01-01T00:00:00.000000000Z"
 	if _, err := store.Database().Writer().ExecContext(ctx, insert, instant, instant); err != nil {
 		t.Fatalf("insert plan: %v", err)
@@ -101,6 +104,14 @@ func TestPlanContentIsImmutable(t *testing.T) {
 	if _, err := store.Database().Writer().ExecContext(ctx,
 		"UPDATE plans SET risk = 'low' WHERE id = '21212121-2121-2121-2121-212121212121'"); err == nil {
 		t.Fatal("a plan's risk was downgraded; the immutability trigger is missing")
+	}
+	if _, err := store.Database().Writer().ExecContext(ctx,
+		"UPDATE plans SET impact = '{\"depth_limit_reached\":true}' WHERE id = '21212121-2121-2121-2121-212121212121'"); err == nil {
+		t.Fatal("a plan's impact snapshot was rewritten; the immutability trigger is missing")
+	}
+	if _, err := store.Database().Writer().ExecContext(ctx,
+		"UPDATE plans SET impact_provenance = '{\"source\":\"graph\"}' WHERE id = '21212121-2121-2121-2121-212121212121'"); err == nil {
+		t.Fatal("a plan's impact provenance was rewritten; the provenance trigger is missing")
 	}
 
 	// The lifecycle may still move, and the execution binding may still be written once.

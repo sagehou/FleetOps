@@ -349,6 +349,34 @@ func PlanFingerprint(plan *Plan) (string, error) {
 	return sha256Digest([]byte(b.String())), nil
 }
 
+// PlanTargetsDigest returns the canonical content digest of a plan's target set.
+//
+// It is the supersession key: two plans with the same task type and the same set of target
+// scopes are versions of one intent even when their steps or parameters differ. The scope order
+// and duplicate entries do not matter, exactly as they do not matter to the plan fingerprint.
+func PlanTargetsDigest(targets []ResourceScope) string {
+	var b strings.Builder
+	b.WriteString("[")
+	scopes := canonicalScopes(targets)
+	first := true
+	for index, scope := range scopes {
+		if index > 0 && scope == scopes[index-1] {
+			continue
+		}
+		if !first {
+			b.WriteString(",")
+		}
+		first = false
+		b.WriteString(`{"scope_type":`)
+		writeJSONString(&b, string(scope.Type))
+		b.WriteString(`,"scope_id":`)
+		writeJSONString(&b, scope.ID)
+		b.WriteString("}")
+	}
+	b.WriteString("]")
+	return sha256Digest([]byte(b.String()))
+}
+
 // HashParameters returns the canonical parameter hash stored on a plan step.
 //
 // Raw values are never persisted: only this digest travels with the plan, so a secret can bind
