@@ -60,6 +60,9 @@ type Config struct {
 	// MaxSnapshotsPerTask bounds how many snapshots one task may accumulate. Zero uses the
 	// documented default.
 	MaxSnapshotsPerTask int
+	// Redaction configures the Issue #45 export-preparation half. A zero value means ClamAV is not
+	// enabled, which the report states explicitly rather than silently skipping.
+	Redaction RedactionConfig
 }
 
 // DefaultMaxSnapshotsPerTask bounds repeated collection for one task.
@@ -77,9 +80,13 @@ type Service struct {
 	newID      func() (string, error)
 	logger     *slog.Logger
 	maxPerTask int
+	redaction  RedactionConfig
 }
 
-var _ app.EvidenceSnapshotService = (*Service)(nil)
+var (
+	_ app.EvidenceSnapshotService  = (*Service)(nil)
+	_ app.EvidenceRedactionService = (*Service)(nil)
+)
 
 // New validates the configuration.
 func New(config Config) (*Service, error) {
@@ -102,6 +109,14 @@ func New(config Config) (*Service, error) {
 	if maxPerTask <= 0 {
 		maxPerTask = DefaultMaxSnapshotsPerTask
 	}
+	// Archive bounds are normalized once here and validated against the ceiling. A service built
+	// with an out-of-range bound fails at startup rather than discovering it while walking an
+	// attachment, where the only safe answer would be to leave the file Unscanned.
+	archiveLimits := config.Redaction.ArchiveLimits.Normalize()
+	if err := archiveLimits.Validate(); err != nil {
+		return nil, fmt.Errorf("evidence: invalid archive limits: %w", err)
+	}
+	config.Redaction.ArchiveLimits = archiveLimits
 	return &Service{
 		store:      config.Store,
 		audit:      config.Audit,
@@ -110,6 +125,7 @@ func New(config Config) (*Service, error) {
 		newID:      config.NewID,
 		logger:     config.Logger,
 		maxPerTask: maxPerTask,
+		redaction:  config.Redaction,
 	}, nil
 }
 

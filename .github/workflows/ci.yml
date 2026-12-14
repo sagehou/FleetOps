@@ -3587,6 +3587,177 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Two-stage redaction, attachment validation, ClamAV and quarantine (Issue #45).
+  # ---------------------------------------------------------------------------
+  redaction:
+    name: redaction
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/redaction
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "clamav=not-installed (adapter is exercised against an in-process clamd double)"
+          } | tee dist/redaction/build-metadata.txt
+
+      - name: Two-stage redaction, attachment, scanner and quarantine tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make redaction-verify 2>&1 | tee dist/redaction/verify.log
+
+      - name: Redaction coverage summary
+        if: always()
+        run: |
+          if [ -s dist/redaction/coverage.out ]; then
+            {
+              echo '### Redaction coverage'
+              echo '```text'
+              go tool cover -func=dist/redaction/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # Issue #45's checklist is only meaningful if a named test proves each item. This fails when
+        # a test is renamed or removed, so the checklist cannot go stale after the PR is merged.
+        run: |
+          set -euo pipefail
+          required=(
+            TestRedactionRequiresBothPasses
+            TestRedactionPreviewCarriesNoPlaintext
+            TestRedactionRejectsAMixedRuleSetVersion
+            TestRedactionCategoriesAreProfileDependent
+            TestAttachmentInfectedIsAlwaysQuarantined
+            TestAttachmentSizeComesFromTheBytes
+            TestScanOutcomesAreExplicitStates
+            TestUnscannedPolicyFollowsTheFormat
+            TestUnavailableScannerRefusesTheExport
+            TestAttachmentPathRefusesTraversalAndSpecialShapes
+            TestRedactionRunRefusesAnUnquarantinedInfectedAttachment
+            TestRedactionRunDigestIsOrderIndependent
+            TestQuarantineReleaseRequiresEveryCondition
+            TestArchiveScanStatsRejectAnUndeclaredLimit
+            TestRedactionAlwaysRunsBothPasses
+            TestRedactionExportPassCatchesWhatCollectionMissed
+            TestRedactionRuleSetVersionChangeIsDetected
+            TestRedactionProfilesHideDifferentCategories
+            TestRedactionKeepsReadableMetadata
+            TestRedactionRulesCoverKnownCredentialShapes
+            TestRedactionErasesATruncatedPrivateKey
+            TestRedactionPassRejectsAnotherProfile
+            TestAttachmentAllowlistAcceptsDeclaredTypes
+            TestAttachmentUnknownTypeIsRefusedByDefault
+            TestAttachmentBudgetIsEnforcedBeforeScanning
+            TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk
+            TestArchiveInspectionIsBounded
+            TestArchiveInspectionDetectsNestedDepthLimit
+            TestArchiveInspectionRecursesIntoGzip
+            TestArchiveInspectionExpandedBoundStopsABomb
+            TestArchiveInspectionMarksEncryptedMembers
+            TestArchiveInspectionGzipAndTar
+            TestArchiveLimitsRejectUnsafeConfiguration
+            TestArchiveDetectionMatchesDeclaredType
+            TestDisabledScannerReportsExplicitly
+            TestScannerUnavailableRefusesExport
+            TestScannerFailureAndTimeoutAreNotClean
+            TestScannerInfectedIsQuarantined
+            TestClamAVAdapterSpeaksTheInstreamFrame
+            TestClamAVAdapterRefusesAHitWithoutASignatureVersion
+            TestClamAVAdapterRefreshVersionDetectsAnUpdatedDatabase
+            TestClamAVScanRecordsTheSignatureDate
+            TestClamAVTimeoutIsReportedAsTimeout
+            TestScanStatusOfDistinguishesTimeout
+            TestClamAVAdapterReportsProtocolFailure
+            TestClamAVAdapterUnreachableIsUnavailable
+            TestClamAVAdapterRequiresAnExplicitRemoteAddress
+            TestClamAVSignatureStaleness
+            TestCollectorRunsTheCollectionStage
+            TestTruncatedPrivateKeyIsErasedFromDeliveredLogs
+            TestEvidenceRedactionRunsBothStagesAndAudits
+            TestEvidenceRedactionReturnsTheDerivedCopy
+            TestEvidenceRedactionRefusesAMisreportedAttachmentSize
+            TestEvidenceRedactionTreatsATimeoutAsAnExcludedFile
+            TestEvidenceRedactionConfirmsAnEncryptedArchiveWithoutAScanner
+            TestEvidenceServiceRefusesOutOfRangeArchiveLimits
+            TestEvidenceRedactionPreviewShowsCountsNotPlaintext
+            TestEvidenceRedactionScannerUnavailableRefusesExport
+            TestEvidenceRedactionQuarantinesAnInfectedAttachment
+            TestEvidenceRedactionExcludesUnscannedFromTheOrdinaryZip
+            TestEvidenceRedactionMarksAnEncryptedArchiveUnscanned
+            TestEvidenceRedactionRefusesANonWhitelistedAttachment
+            TestEvidenceRedactionRefusesASuppliedRuleSetMismatch
+            TestEvidenceRedactionReadIsForbiddenAndAudited
+            TestEvidenceQuarantineReportIsOwnerOnlyAndScoped
+            TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes
+            TestEvidenceQuarantineReleaseSeesAnUpdatedSignatureDatabase
+            TestEvidenceQuarantineRefusesAHitWithoutADatabaseVersion
+            TestEvidenceRedactionRecordsTheSignatureDatabaseAge
+            TestEvidenceQuarantineReleaseRequiresAScanner
+            TestEvidenceRedactionRunIsWriteOnce
+            TestRedactionMigrationIsAdditiveAndContiguous
+            TestRedactionStoreRejectsAnUnstorableRun
+            TestRedactionRunSurvivesRestartWithItsDigest
+            TestRedactionRunIsWriteOnce
+            TestRedactionRunStoresEveryScanField
+            TestRedactionRunReadRefusesTamperedRows
+            TestQuarantineListIsScopeFilteredAndAllOrNothing
+            TestQuarantineReleaseIsAppendedAndConditioned
+            TestRedactionMigrationIsRegisteredInTheStore
+            TestBuildArchiveLimitsUsesTheDefaults
+            TestBuildArchiveLimitsAcceptsAnAdjustedConfiguration
+            TestBuildArchiveLimitsRefusesABoundAboveTheCeiling
+            TestEraseTruncatedPrivateKey
+            TestEraseTruncatedPrivateKeyLeavesCertificatesAlone
+            TestScrubErasesATruncatedPrivateKey
+          )
+          log=dist/redaction/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name} " "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^redaction: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/redaction/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the redaction acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran (gate verified ${count})"
+
+      - name: Upload redaction reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: redaction-reports
+          path: dist/redaction/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+
+  # ---------------------------------------------------------------------------
   # Web: ESLint, Prettier, typecheck, unit tests and production build.
   # ---------------------------------------------------------------------------
   web:
@@ -4221,6 +4392,119 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Step-up, Owner override and Unknown reconciliation (Issue #43): a deploy/admin
+  # plan may only start while the approving MFA is inside the step-up window, the
+  # one-time Owner override clears exactly the uncertain relationship block a
+  # Critical plan froze, and an unknown outcome is reconciled only from a frozen
+  # evidence package with an operator decision that never turns "cannot confirm"
+  # into "failed". Every test uses a temporary SQLite directory, the real audit
+  # chain and the real #44 evidence service; no MFA device, host access or VPS is
+  # involved. A skipped named test is treated as missing.
+  # ---------------------------------------------------------------------------
+  stepup:
+    name: stepup
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/stepup
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/stepup/build-metadata.txt
+
+      - name: Step-up, Owner override and Unknown reconciliation tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make stepup-verify 2>&1 | tee dist/stepup/verify.log
+
+      - name: Step-up coverage summary
+        if: always()
+        run: |
+          if [ -s dist/stepup/coverage.out ]; then
+            {
+              echo '### Step-up/override/reconciliation coverage'
+              echo '```text'
+              go tool cover -func=dist/stepup/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # `stepup-verify` greps each acceptance name and prints the count it verified.
+        # This step re-reads that number so a shortened list is visible and a renamed
+        # test fails here instead of quietly shrinking the gate.
+        run: |
+          set -euo pipefail
+          required=(
+            TestStepUpIsRequiredBeforeHighRiskExecution
+            TestStepUpIsBoundToThePlanFingerprint
+            TestStepUpRelationshipIDIsDeterministic
+            TestStepUpReconciliationRoleBoundary
+            TestStepUpMigrationIsAdditiveAndContiguous
+            TestEmergencyOverrideIsRequiredForBlockedCriticalPlan
+            TestEmergencyOverrideExpiresWithTheApproval
+            TestEmergencyOverrideRejectsANonBlockedPlan
+            TestEmergencyOverrideRefusalsAreAudited
+            TestUnknownReconciliationConfirmsApplied
+            TestUnknownReconciliationConfirmsNotApplied
+            TestUnknownReconciliationPartiallyAppliedAndCancelled
+            TestUnknownReconciliationKeepsUnknownWhenUnresolved
+            TestUnknownReconciliationRequiresRoleEvidenceAndStepUp
+            TestUnknownReconciliationRequiresTheSnapshotAttempt
+            TestUnknownReconciliationRefusesARunningTaskSnapshot
+            TestUnknownReconciliationCorrectionIsAppended
+            TestAutomaticUnknownCheckIsBoundedAndReadOnly
+            TestAutomaticUnknownCheckReadsTheFrozenEvidence
+            TestReconciliationRefusalIsForbiddenAndAudited
+            TestStepUpRefusalIsForbiddenAndAudited
+            TestStepUpAndReconciliationAuditIsComplete
+          )
+          log=dist/stepup/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^stepup: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p'             dist/stepup/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the step-up acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "stepup: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 22
+
+      - name: Upload step-up reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stepup-reports
+          path: dist/stepup/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Aggregate gate. This is the check branch protection must require.
   # ---------------------------------------------------------------------------
   ci-required:
@@ -4246,6 +4530,7 @@ jobs:
       - resourcegraph
       - impact
       - dryrun
+      - stepup
       - drift
       - packages
       - watchtower
@@ -4254,6 +4539,7 @@ jobs:
       - notifications
       - healthchecks
       - evidence
+      - redaction
       - helper
       - bootstrap
       - identity
@@ -4291,6 +4577,7 @@ jobs:
         resourcegraph=${{ needs.resourcegraph.result }}
         impact=${{ needs.impact.result }}
         dryrun=${{ needs.dryrun.result }}
+        stepup=${{ needs.stepup.result }}
         drift=${{ needs.drift.result }}
         packages=${{ needs.packages.result }}
         watchtower=${{ needs.watchtower.result }}
@@ -4299,6 +4586,7 @@ jobs:
         notifications=${{ needs.notifications.result }}
         healthchecks=${{ needs.healthchecks.result }}
         evidence=${{ needs.evidence.result }}
+        redaction=${{ needs.redaction.result }}
         helper=${{ needs.helper.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}

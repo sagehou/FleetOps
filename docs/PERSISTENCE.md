@@ -122,6 +122,8 @@ internal/persistence/sqlitestore/migrations/
   dryrun/        0027_dryrun_impact_provenance.sql
   evidence/      0028_evidence_snapshot.sql
   systemdadmin/  0029_systemd_admin.sql
+  stepup/        0030_task_reconciliation.sql
+  redaction/     0031_evidence_redaction.sql
   disasterrecovery/ 0032_disaster_recovery.sql
 ```
 
@@ -164,15 +166,15 @@ internal/persistence/sqlitestore/migrations/
 | 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
 | 0027 | #42 immutable plan columns, impact provenance and target-version supersession | shipped |
 | 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | shipped |
-| 0029 | #54 systemd unit management decisions and immutable drop-in revisions | this PR |
+| 0029 | #54 systemd unit management decisions and immutable drop-in revisions | shipped |
+| 0030 | #43 append-only task reconciliation ledger (decision, evidence snapshot, attempt, operator, step-up, corrections) | shipped |
+| 0031 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | shipped |
 | 0032 | #51 disaster-recovery batches, members, drills and workflow checkpoints | this PR |
 | 0033+ | next feature Issue | append in a new directory |
 
-Issue #51's migration is 0032 because #43 and #45 own 0030 and 0031 on their in-flight branches;
-the merge owner renumbers a collision before landing, and the loader requires the global sequence to
-be contiguous from 1. Issue #51 therefore ships two comment-only `0030`/`0031` gap-filler files in
-its own directory. They create no object and change no schema; the merge owner replaces or
-renumbers them, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+Issue #51 appended 0032 after #43 and #45 were merged, so the global sequence is contiguous from 1
+to 0032 with no gap-filler files. A build that skipped a number would fail to load, so the branch
+that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
 
 Issue #50 (the Restic off-host adapter) adds no migration: it stores no repository, plan or
 snapshot table. The verified restic snapshot ID and checksum live in the mode-`0600` maintenance
@@ -181,7 +183,9 @@ status document next to the #28 restore point. See [BACKUP.md](BACKUP.md).
 Versions claimed by in-flight branches are **not** reserved at the loader level: a build that skips a
 number fails to load, because a history with a hole would apply later DDL on top of a schema no
 migration ever described. A branch that lands last therefore renumbers, as 0022 -> 0024 did for the
-package upgrade lock and 0027 -> 0028 did here.
+package upgrade lock and 0027 -> 0028 did here. #54 then took 0029 and #43 (stacked on #45) took
+0030, so #45 moved from 0029 to 0031; the ordering was reserved before either branch landed, and
+`migrations.go` records it.
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,

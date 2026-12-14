@@ -136,11 +136,17 @@ func (s *Sweeper) RunOnce(ctx context.Context) {
 	leases, leaseErr := s.engine.ExpireLeases(ctx, now)
 	due, ttlErr := s.engine.ExpireDueTasks(ctx, now)
 	plans, planErr := s.engine.ExpireDuePlans(ctx, now)
-	if len(leases) > 0 || len(due) > 0 || plans > 0 {
+	// The unknown-outcome check is bounded and read-only by construction: it re-reads stored
+	// evidence, appends at most MaxAutomaticUnknownChecks ledger rows per task and never moves a
+	// task out of `unknown`. It runs here so an operator does not have to remember it, and because
+	// the same cadence that closes leases is the honest one for "look once more".
+	unknownChecks, unknownErr := s.engine.SweepUnknownOutcomes(ctx, now)
+	if len(leases) > 0 || len(due) > 0 || plans > 0 || unknownChecks > 0 {
 		s.logger.Info("sweep applied expiries",
 			slog.Int("leases", len(leases)),
 			slog.Int("ttl", len(due)),
-			slog.Int("plans", plans))
+			slog.Int("plans", plans),
+			slog.Int("unknown_checks", unknownChecks))
 	}
 	if ctx.Err() != nil {
 		return
@@ -159,6 +165,11 @@ func (s *Sweeper) RunOnce(ctx context.Context) {
 		s.logger.Warn("plan and approval expiry sweep reported failures",
 			slog.Int("expired", plans),
 			slog.String("error", planErr.Error()))
+	}
+	if unknownErr != nil {
+		s.logger.Warn("unknown-outcome check reported failures",
+			slog.Int("checked", unknownChecks),
+			slog.String("error", unknownErr.Error()))
 	}
 }
 

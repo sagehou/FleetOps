@@ -73,3 +73,23 @@ func TestTruncateKeepsUTF8(t *testing.T) {
 		t.Errorf("truncation produced a replacement rune: %q", got)
 	}
 }
+
+// TestScrubErasesATruncatedPrivateKey proves the log scrubber removes a key paste without a footer.
+func TestScrubErasesATruncatedPrivateKey(t *testing.T) {
+	t.Parallel()
+	body := "MIIEow" + "IBAAKCAQEA" + "truncatedkeymaterial0123456789"
+	input := "starting deploy " + "-----BEGIN " + "OPENSSH PRIVATE KEY-----" + "\n" + body + "\nrest of line"
+	got, redacted := New().Scrub(input)
+	if !redacted {
+		t.Fatal("the truncated key was not reported as redacted")
+	}
+	if strings.Contains(got, body) || strings.Contains(got, "OPENSSH PRIVATE KEY") {
+		t.Fatalf("truncated key survived: %q", got)
+	}
+	if !strings.Contains(got, redact.Placeholder) {
+		t.Fatalf("no placeholder in %q", got)
+	}
+	if !strings.Contains(got, "starting deploy") {
+		t.Fatalf("text before the block was destroyed: %q", got)
+	}
+}

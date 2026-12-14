@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -411,6 +411,71 @@ dryrun-verify: dryrun-test dryrun-test-repeat dryrun-coverage ## Run the Dry Run
 		count=$$((count + 1)); \
 	done; \
 	echo "dryrun: $$count named acceptance tests ran and passed"
+
+## --- step-up, override and Unknown reconciliation (Issue #43) ----------------
+#
+# The step-up gate, the one-time Owner override and the Unknown reconciliation ledger. The tests use
+# the real Task Engine, the real audit chain, the real SQLite schema and the real #44 evidence
+# service; only the clock and the MFA factor are fixtures, because a service never sees the secret.
+#
+# The named list is asserted exactly like every other feature gate: a renamed or removed acceptance
+# test fails `stepup-verify` instead of quietly shrinking the evidence.
+
+STEPUP_DIR ?= $(DIST_DIR)/stepup
+STEPUP_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
+STEPUP_TEST_RUN ?= TestStepUp|TestEmergencyOverride|TestUnknownReconciliation|TestAutomaticUnknownCheck|TestReconciliation
+
+.PHONY: stepup-test
+stepup-test: ## Run the step-up, override and Unknown reconciliation tests
+	mkdir -p $(STEPUP_DIR)
+	$(GO) test -race -count=1 -v -timeout 20m -covermode=atomic \
+		-coverprofile=$(STEPUP_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/tasks/...,./internal/domain/...,./internal/persistence/sqlitestore/...,./internal/controlplane/httpapi/... \
+		-run '$(STEPUP_TEST_RUN)' $(STEPUP_PACKAGES) 2>&1 | tee $(STEPUP_DIR)/test.log
+
+.PHONY: stepup-test-repeat
+stepup-test-repeat: ## Re-run the reconciliation and override tests with the race detector
+	mkdir -p $(STEPUP_DIR)
+	$(GO) test -race -v -count=3 -timeout 20m \
+		-run '$(STEPUP_TEST_RUN)' $(STEPUP_PACKAGES) 2>&1 | tee $(STEPUP_DIR)/repeat.log
+
+.PHONY: stepup-coverage
+stepup-coverage: ## Report step-up/override/reconciliation coverage from the last run
+	@if [ -s $(STEPUP_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(STEPUP_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make stepup-test first"; exit 1; \
+	fi
+
+.PHONY: stepup-verify
+stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up gate and assert named evidence
+	@count=0; for test in \
+		TestStepUpIsRequiredBeforeHighRiskExecution \
+		TestStepUpIsBoundToThePlanFingerprint \
+		TestStepUpRelationshipIDIsDeterministic \
+		TestStepUpReconciliationRoleBoundary \
+		TestStepUpMigrationIsAdditiveAndContiguous \
+		TestEmergencyOverrideIsRequiredForBlockedCriticalPlan \
+		TestEmergencyOverrideExpiresWithTheApproval \
+		TestEmergencyOverrideRejectsANonBlockedPlan \
+		TestEmergencyOverrideRefusalsAreAudited \
+		TestUnknownReconciliationConfirmsApplied \
+		TestUnknownReconciliationConfirmsNotApplied \
+		TestUnknownReconciliationPartiallyAppliedAndCancelled \
+		TestUnknownReconciliationKeepsUnknownWhenUnresolved \
+		TestUnknownReconciliationRequiresRoleEvidenceAndStepUp \
+		TestUnknownReconciliationRequiresTheSnapshotAttempt \
+		TestUnknownReconciliationRefusesARunningTaskSnapshot \
+		TestUnknownReconciliationCorrectionIsAppended \
+		TestAutomaticUnknownCheckIsBoundedAndReadOnly \
+		TestAutomaticUnknownCheckReadsTheFrozenEvidence \
+		TestReconciliationRefusalIsForbiddenAndAudited \
+		TestStepUpRefusalIsForbiddenAndAudited \
+		TestStepUpAndReconciliationAuditIsComplete; do \
+		grep -q -- "--- PASS: $$test" $(STEPUP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "stepup: $$count named acceptance tests ran and passed"
 
 ## --- controlled operations (Issue #21) -------------------------------------
 #
@@ -1056,6 +1121,144 @@ evidence-coverage: ## Report evidence coverage from the last run
 
 .PHONY: evidence-verify
 evidence-verify: evidence-test evidence-test-repeat evidence-coverage ## Run the evidence snapshot gate
+
+## --- Two-stage redaction, attachment validation, ClamAV and quarantine (Issue #45) -----
+#
+# The redaction gate covers the shared rule catalogue and its version, the two mandatory passes
+# (collection and export) and the rule-set mismatch refusal, the attachment allowlist with
+# magic-byte detection and the path/symlink/device refusals, the bounded recursive archive walk,
+# the explicit scan states (clean, infected, failed, timeout, unavailable, disabled, unscanned),
+# the ClamAV adapter against an in-process clamd double, the quarantine record and its
+# false-positive release, migration 0031, and the Control Plane service's authorization negatives.
+#
+# No real ClamAV daemon, network access or privileged runner is involved: adapter tests use an
+# in-memory net.Conn double, and the storage and service tests use temporary SQLite directories.
+
+REDACTION_DIR ?= $(DIST_DIR)/redaction
+REDACTION_PACKAGES := ./internal/domain/... ./internal/redaction/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/... ./internal/agent/logs/... ./internal/controlplane/logs/... ./internal/harness/redact/... ./internal/redactlog/... ./cmd/fleetops-controlplane
+REDACTION_TEST_RUN ?= TestRedaction|TestEvidenceRedaction|TestEvidenceQuarantine|TestEvidenceService|TestQuarantine|TestAttachment|TestArchive|TestDisabledScanner|TestScanner|TestScanOutcomes|TestScanStatusOf|TestClamAV|TestCollector|TestUnscannedPolicy|TestUnavailableScanner|TestBuildArchiveLimits|TestTruncatedPrivateKey|TestEraseTruncatedPrivateKey|TestScrubErasesATruncatedPrivateKey
+# The repeat run targets the concurrency- and digest-sensitive cases only: the full set above is
+# the gate, while a three-times repeat of every setup-heavy case would spend the job's budget for no
+# extra evidence.
+REDACTION_REPEAT_RUN ?= TestRedactionRunDigest|TestRedactionRunIsWriteOnce|TestRedactionRunSurvives|TestQuarantineRelease|TestEvidenceRedactionRunsBothStages|TestEvidenceQuarantineRelease|TestClamAVAdapterSpeaksTheInstreamFrame|TestRedactionAlwaysRunsBothPasses|TestRedactionExportPassCatchesWhatCollectionMissed
+
+.PHONY: redaction-test
+redaction-test: ## Run two-stage redaction, attachment, scanner and quarantine tests
+	mkdir -p $(REDACTION_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(REDACTION_DIR)/coverage.out \
+		-run '$(REDACTION_TEST_RUN)' \
+		$(REDACTION_PACKAGES) 2>&1 | tee $(REDACTION_DIR)/test.log
+
+.PHONY: redaction-test-repeat
+redaction-test-repeat: ## Re-run the two-pass, digest and decision tests to catch flakiness
+	mkdir -p $(REDACTION_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(REDACTION_REPEAT_RUN)' \
+		$(REDACTION_PACKAGES) 2>&1 | tee $(REDACTION_DIR)/repeat.log
+
+.PHONY: redaction-coverage
+redaction-coverage: ## Report redaction coverage from the last run
+	@if [ -s $(REDACTION_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(REDACTION_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make redaction-test first"; exit 1; \
+	fi
+
+.PHONY: redaction-verify
+redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run the redaction gate and assert named evidence
+	@count=0; for test in \
+		TestRedactionRequiresBothPasses \
+		TestRedactionPreviewCarriesNoPlaintext \
+		TestRedactionRejectsAMixedRuleSetVersion \
+		TestRedactionCategoriesAreProfileDependent \
+		TestAttachmentInfectedIsAlwaysQuarantined \
+		TestAttachmentSizeComesFromTheBytes \
+		TestScanOutcomesAreExplicitStates \
+		TestUnscannedPolicyFollowsTheFormat \
+		TestUnavailableScannerRefusesTheExport \
+		TestAttachmentPathRefusesTraversalAndSpecialShapes \
+		TestRedactionRunRefusesAnUnquarantinedInfectedAttachment \
+		TestRedactionRunDigestIsOrderIndependent \
+		TestQuarantineReleaseRequiresEveryCondition \
+		TestArchiveScanStatsRejectAnUndeclaredLimit \
+		TestRedactionAlwaysRunsBothPasses \
+		TestRedactionExportPassCatchesWhatCollectionMissed \
+		TestRedactionRuleSetVersionChangeIsDetected \
+		TestRedactionProfilesHideDifferentCategories \
+		TestRedactionKeepsReadableMetadata \
+		TestRedactionRulesCoverKnownCredentialShapes \
+		TestRedactionErasesATruncatedPrivateKey \
+		TestRedactionPassRejectsAnotherProfile \
+		TestAttachmentAllowlistAcceptsDeclaredTypes \
+		TestAttachmentUnknownTypeIsRefusedByDefault \
+		TestAttachmentBudgetIsEnforcedBeforeScanning \
+		TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk \
+		TestArchiveInspectionIsBounded \
+		TestArchiveInspectionDetectsNestedDepthLimit \
+		TestArchiveInspectionRecursesIntoGzip \
+		TestArchiveInspectionExpandedBoundStopsABomb \
+		TestArchiveInspectionMarksEncryptedMembers \
+		TestArchiveInspectionGzipAndTar \
+		TestArchiveLimitsRejectUnsafeConfiguration \
+		TestArchiveDetectionMatchesDeclaredType \
+		TestDisabledScannerReportsExplicitly \
+		TestScannerUnavailableRefusesExport \
+		TestScannerFailureAndTimeoutAreNotClean \
+		TestScannerInfectedIsQuarantined \
+		TestClamAVAdapterSpeaksTheInstreamFrame \
+		TestClamAVAdapterRefusesAHitWithoutASignatureVersion \
+		TestClamAVAdapterRefreshVersionDetectsAnUpdatedDatabase \
+		TestClamAVScanRecordsTheSignatureDate \
+		TestClamAVTimeoutIsReportedAsTimeout \
+		TestScanStatusOfDistinguishesTimeout \
+		TestClamAVAdapterReportsProtocolFailure \
+		TestClamAVAdapterUnreachableIsUnavailable \
+		TestClamAVAdapterRequiresAnExplicitRemoteAddress \
+		TestClamAVSignatureStaleness \
+		TestCollectorRunsTheCollectionStage \
+		TestTruncatedPrivateKeyIsErasedFromDeliveredLogs \
+		TestEvidenceRedactionRunsBothStagesAndAudits \
+		TestEvidenceRedactionPreviewShowsCountsNotPlaintext \
+		TestEvidenceRedactionReturnsTheDerivedCopy \
+		TestEvidenceRedactionRefusesAMisreportedAttachmentSize \
+		TestEvidenceRedactionTreatsATimeoutAsAnExcludedFile \
+		TestEvidenceRedactionConfirmsAnEncryptedArchiveWithoutAScanner \
+		TestEvidenceServiceRefusesOutOfRangeArchiveLimits \
+		TestEvidenceRedactionScannerUnavailableRefusesExport \
+		TestEvidenceRedactionQuarantinesAnInfectedAttachment \
+		TestEvidenceRedactionExcludesUnscannedFromTheOrdinaryZip \
+		TestEvidenceRedactionMarksAnEncryptedArchiveUnscanned \
+		TestEvidenceRedactionRefusesANonWhitelistedAttachment \
+		TestEvidenceRedactionRefusesASuppliedRuleSetMismatch \
+		TestEvidenceRedactionReadIsForbiddenAndAudited \
+		TestEvidenceQuarantineReportIsOwnerOnlyAndScoped \
+		TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes \
+		TestEvidenceQuarantineReleaseSeesAnUpdatedSignatureDatabase \
+		TestEvidenceQuarantineRefusesAHitWithoutADatabaseVersion \
+		TestEvidenceQuarantineReleaseRequiresAScanner \
+		TestEvidenceRedactionRecordsTheSignatureDatabaseAge \
+		TestEvidenceRedactionRunIsWriteOnce \
+		TestRedactionMigrationIsAdditiveAndContiguous \
+		TestRedactionStoreRejectsAnUnstorableRun \
+		TestRedactionRunSurvivesRestartWithItsDigest \
+		TestRedactionRunIsWriteOnce \
+		TestRedactionRunStoresEveryScanField \
+		TestRedactionRunReadRefusesTamperedRows \
+		TestQuarantineListIsScopeFilteredAndAllOrNothing \
+		TestQuarantineReleaseIsAppendedAndConditioned \
+		TestRedactionMigrationIsRegisteredInTheStore \
+		TestBuildArchiveLimitsUsesTheDefaults \
+		TestBuildArchiveLimitsAcceptsAnAdjustedConfiguration \
+		TestBuildArchiveLimitsRefusesABoundAboveTheCeiling \
+		TestEraseTruncatedPrivateKey \
+		TestEraseTruncatedPrivateKeyLeavesCertificatesAlone \
+		TestScrubErasesATruncatedPrivateKey; do \
+		grep -q -- "--- PASS: $$test" $(REDACTION_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "redaction: $$count named acceptance tests ran and passed"
 
 ## --- Package update detection and planning (Issue #24) --------------------
 #
