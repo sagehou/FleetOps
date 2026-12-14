@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -55,10 +56,15 @@ const (
 )
 
 // Step parameter names. They are stable machine identifiers, never localized.
+//
+// The set is deliberately derivable from a fresh Agent observation plus the plan's package
+// targets: the task carries only the parameter hash, so an executor that could not recompute
+// every value could not prove the approved binding. `security_only` is therefore a request
+// intent (it selects the target list) rather than a step parameter; the target list is the
+// durable statement of what was selected.
 const (
 	ParameterBatchDigest     = "batch_digest"
 	ParameterPackageCount    = "package_count"
-	ParameterSecurityOnly    = "security_only"
 	ParameterSecurityCount   = "security_count"
 	ParameterKernelCount     = "kernel_updates"
 	ParameterDriverCount     = "driver_updates"
@@ -67,6 +73,21 @@ const (
 	ParameterDistributionID  = "distribution_id"
 	ParameterDistributionVer = "distribution_version"
 )
+
+// Step parameter bound. The exact declared set is closed: an unknown name is refused rather than
+// ignored, because the approval fingerprint covers the parameter hash and a hidden value would
+// authorize content no executor can reproduce.
+var packageUpgradeParameterNames = []string{
+	ParameterBatchDigest,
+	ParameterPackageCount,
+	ParameterSecurityCount,
+	ParameterKernelCount,
+	ParameterDriverCount,
+	ParameterRebootRequired,
+	ParameterManager,
+	ParameterDistributionID,
+	ParameterDistributionVer,
+}
 
 // Step and batch identifiers.
 const (
@@ -87,6 +108,10 @@ var (
 	ErrTooManyUpdates = errors.New("too many package updates for one plan")
 	// ErrUnknownPackage reports a requested package that the snapshot does not contain.
 	ErrUnknownPackage = errors.New("a requested package is not in the current update snapshot")
+	// ErrUnknownTarget reports a plan target the Agent cannot map onto its current observation.
+	ErrUnknownTarget = errors.New("a plan target is not in the current update snapshot")
+	// ErrParameterBinding reports a step parameter set that is not the declared package set.
+	ErrParameterBinding = errors.New("the package upgrade parameter binding is invalid")
 )
 
 // Payload is the versioned event payload for `package.updates_detected`.
@@ -131,6 +156,47 @@ type Disk struct {
 	Path       string `json:"path,omitempty"`
 	FreeBytes  uint64 `json:"free_bytes"`
 	TotalBytes uint64 `json:"total_bytes"`
+}
+
+// UpgradeTarget is one exact package version an approved plan authorizes.
+//
+// The values come from the same observation that produced the plan. The Agent passes them to the
+// host adapter, which builds the package manager's fixed argv from them; no caller-supplied
+// command or free-form argument reaches the host.
+type UpgradeTarget struct {
+	Name             string
+	Architecture     string
+	CurrentVersion   string
+	CandidateVersion string
+}
+
+// PackageRef identifies one installed package for a read-back check.
+type PackageRef struct {
+	Name         string
+	Architecture string
+}
+
+// UpgradeTargets converts a canonical update list into exact upgrade targets.
+func UpgradeTargets(updates []domain.PackageUpdate) []UpgradeTarget {
+	targets := make([]UpgradeTarget, 0, len(updates))
+	for _, update := range updates {
+		targets = append(targets, UpgradeTarget{
+			Name:             update.Name,
+			Architecture:     update.Architecture,
+			CurrentVersion:   update.CurrentVersion,
+			CandidateVersion: update.CandidateVersion,
+		})
+	}
+	return targets
+}
+
+// PackageRefs returns the installed-package references for a set of upgrade targets.
+func PackageRefs(targets []UpgradeTarget) []PackageRef {
+	refs := make([]PackageRef, 0, len(targets))
+	for _, target := range targets {
+		refs = append(refs, PackageRef{Name: target.Name, Architecture: target.Architecture})
+	}
+	return refs
 }
 
 // ParsePayload validates and converts one event payload.
@@ -458,7 +524,21 @@ func BuildUpgradePlan(nodeID domain.NodeID, state domain.PackageUpdateState, opt
 			Path:       []domain.ResourceID{},
 		})
 	}
-	rebootRequired := state.RequiresReboot()
+	summary := UpgradeSummary{
+		Manager:             state.Manager,
+		DistributionID:      state.Distribution.ID,
+		DistributionVersion: state.Distribution.Version,
+		UpdateCount:         len(selected),
+		SecurityCount:       countSecurity(selected),
+		KernelCount:         countKind(selected, domain.PackageUpdateKindKernel),
+		DriverCount:         countKind(selected, domain.PackageUpdateKindDriver),
+		RebootRequired:      selectedRequiresReboot(state, selected),
+		DiskKnown:           state.Disk.Known,
+		DiskFreeBytes:       state.Disk.FreeBytes,
+		DiskTotalBytes:      state.Disk.TotalBytes,
+		Truncated:           state.Truncated,
+	}
+	rebootRequired := summary.RebootRequired
 	if rebootRequired {
 		// A reboot-relevant update changes the host itself, not only a package row. Recording
 		// the node in the frozen impact snapshot is the mapping Issue #25's existing risk rules
@@ -474,41 +554,16 @@ func BuildUpgradePlan(nodeID domain.NodeID, state domain.PackageUpdateState, opt
 		return impacted[i].ResourceID < impacted[j].ResourceID
 	})
 
-	digest, err := BatchDigest(selected)
+	parameters, err := StepParameters(state, selected)
 	if err != nil {
 		return UpgradePlan{}, err
-	}
-	summary := UpgradeSummary{
-		Manager:             state.Manager,
-		DistributionID:      state.Distribution.ID,
-		DistributionVersion: state.Distribution.Version,
-		UpdateCount:         len(selected),
-		SecurityCount:       state.SecurityCount(),
-		KernelCount:         state.KernelCount(),
-		DriverCount:         state.DriverCount(),
-		RebootRequired:      rebootRequired,
-		DiskKnown:           state.Disk.Known,
-		DiskFreeBytes:       state.Disk.FreeBytes,
-		DiskTotalBytes:      state.Disk.TotalBytes,
-		Truncated:           state.Truncated,
 	}
 	step := PlanStep{
 		StepID:        StepIDPackageBatch,
 		Operation:     OperationPackageUpgrade,
 		DependsOn:     []string{},
 		FailurePolicy: contract.TaskStepFailurePolicyStopDependents,
-		Parameters: map[string]any{
-			ParameterBatchDigest:     digest,
-			ParameterPackageCount:    len(selected),
-			ParameterSecurityOnly:    options.SecurityOnly,
-			ParameterSecurityCount:   summary.SecurityCount,
-			ParameterKernelCount:     summary.KernelCount,
-			ParameterDriverCount:     summary.DriverCount,
-			ParameterRebootRequired:  rebootRequired,
-			ParameterManager:         state.Manager,
-			ParameterDistributionID:  state.Distribution.ID,
-			ParameterDistributionVer: state.Distribution.Version,
-		},
+		Parameters:    parameters,
 	}
 	return UpgradePlan{
 		TaskType: TaskTypePackageUpgrade,
@@ -522,6 +577,326 @@ func BuildUpgradePlan(nodeID domain.NodeID, state domain.PackageUpdateState, opt
 		},
 		Summary: summary,
 	}, nil
+}
+
+// StepParameters builds the exact, derivable parameter set an approved package step binds.
+//
+// The Control Plane hashes raw values away; the Agent receives only the hash. Every value this
+// function returns can therefore be recomputed from a fresh observation of the host and the
+// plan's package targets. A candidate-version, repository, security-classification or package-kind
+// change changes the batch digest, and a changed reboot signal changes the reboot flag; either
+// makes the recomputed hash differ from the approval.
+func StepParameters(state domain.PackageUpdateState, selected []domain.PackageUpdate) (map[string]any, error) {
+	if err := state.Validate(); err != nil {
+		return nil, err
+	}
+	normalized, err := domain.NormalizePackageUpdates(selected)
+	if err != nil {
+		return nil, err
+	}
+	if len(normalized) == 0 {
+		return nil, ErrNoUpdates
+	}
+	if len(normalized) > domain.MaxPackagePlanTargets {
+		return nil, fmt.Errorf("%w: %d selected, limit is %d",
+			ErrTooManyUpdates, len(normalized), domain.MaxPackagePlanTargets)
+	}
+	digest, err := BatchDigest(normalized)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		ParameterBatchDigest:     digest,
+		ParameterPackageCount:    len(normalized),
+		ParameterSecurityCount:   countSecurity(normalized),
+		ParameterKernelCount:     countKind(normalized, domain.PackageUpdateKindKernel),
+		ParameterDriverCount:     countKind(normalized, domain.PackageUpdateKindDriver),
+		ParameterRebootRequired:  selectedRequiresReboot(state, normalized),
+		ParameterManager:         state.Manager,
+		ParameterDistributionID:  state.Distribution.ID,
+		ParameterDistributionVer: state.Distribution.Version,
+	}, nil
+}
+
+// ValidateStepParameters checks the closed package-step parameter set and every value.
+//
+// The plan service calls it before the values are hashed and approved; the Agent calls the same
+// rule after recomputing the set. One implementation keeps "the approved plan and the executed
+// parameters agree" from depending on two slightly different readers.
+func ValidateStepParameters(parameters map[string]any) error {
+	if len(parameters) != len(packageUpgradeParameterNames) {
+		return fmt.Errorf("%w: expected %d parameters, got %d",
+			ErrParameterBinding, len(packageUpgradeParameterNames), len(parameters))
+	}
+	for _, name := range packageUpgradeParameterNames {
+		if _, present := parameters[name]; !present {
+			return fmt.Errorf("%w: missing parameter %q", ErrParameterBinding, name)
+		}
+	}
+	for name := range parameters {
+		known := false
+		for _, declared := range packageUpgradeParameterNames {
+			if name == declared {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return fmt.Errorf("%w: undeclared parameter %q", ErrParameterBinding, name)
+		}
+	}
+	digest, err := parameterString(parameters, ParameterBatchDigest)
+	if err != nil {
+		return err
+	}
+	if err := validateBatchDigest(digest); err != nil {
+		return err
+	}
+	packageCount, err := parameterCount(parameters, ParameterPackageCount, 1, domain.MaxPackagePlanTargets)
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{ParameterSecurityCount, ParameterKernelCount, ParameterDriverCount} {
+		if _, err := parameterCount(parameters, name, 0, packageCount); err != nil {
+			return err
+		}
+	}
+	if _, ok := parameters[ParameterRebootRequired].(bool); !ok {
+		return fmt.Errorf("%w: %s must be a boolean", ErrParameterBinding, ParameterRebootRequired)
+	}
+	manager, err := parameterString(parameters, ParameterManager)
+	if err != nil {
+		return err
+	}
+	if manager != "apt" && manager != "dnf" {
+		return fmt.Errorf("%w: %s must be apt or dnf", ErrParameterBinding, ParameterManager)
+	}
+	for _, name := range []string{ParameterDistributionID, ParameterDistributionVer} {
+		value, err := parameterString(parameters, name)
+		if err != nil {
+			return err
+		}
+		if len(value) > 64 {
+			return fmt.Errorf("%w: %s exceeds 64 characters", ErrParameterBinding, name)
+		}
+		for _, char := range value {
+			if char < 0x20 || char == 0x7f {
+				return fmt.Errorf("%w: %s contains a control character", ErrParameterBinding, name)
+			}
+		}
+	}
+	if distribution, _ := parameters[ParameterDistributionID].(string); strings.TrimSpace(distribution) == "" {
+		return fmt.Errorf("%w: %s is required", ErrParameterBinding, ParameterDistributionID)
+	}
+	return nil
+}
+
+// PackageTargetCount returns the declared package count after validating the parameter set.
+func PackageTargetCount(parameters map[string]any) (int, error) {
+	if err := ValidateStepParameters(parameters); err != nil {
+		return 0, err
+	}
+	return parameterCount(parameters, ParameterPackageCount, 1, domain.MaxPackagePlanTargets)
+}
+
+// ValidateUpgradeTargets checks the target shape a package plan must have.
+//
+// One node plus exactly the package targets the parameter set declares. A plan with an extra
+// target would authorize a package the count and digest do not bind; a missing target would leave
+// a selected package unaddressable.
+func ValidateUpgradeTargets(targets []domain.ResourceScope, parameters map[string]any) error {
+	packageCount, err := PackageTargetCount(parameters)
+	if err != nil {
+		return err
+	}
+	nodeTargets := 0
+	resourceIDs := make([]domain.ResourceID, 0, len(targets))
+	seen := make(map[domain.ResourceID]struct{}, len(targets))
+	for _, target := range targets {
+		switch target.Type {
+		case contract.ScopeTypeNode:
+			nodeTargets++
+			if strings.TrimSpace(target.ID) == "" {
+				return errors.New("a package plan node target must have an id")
+			}
+		case contract.ScopeTypeResource:
+			if strings.TrimSpace(target.ID) == "" {
+				return errors.New("a package plan package target must have an id")
+			}
+			if _, duplicate := seen[target.ID]; duplicate {
+				return fmt.Errorf("a package plan repeats target %s", target.ID)
+			}
+			seen[target.ID] = struct{}{}
+			resourceIDs = append(resourceIDs, target.ID)
+		case contract.ScopeTypeNodeGroup, contract.ScopeTypeInstance:
+			return errors.New("a package plan must name one concrete node, not a group or instance scope")
+		default:
+			return fmt.Errorf("a package plan contains an undeclared target scope %q", target.Type)
+		}
+	}
+	if nodeTargets != 1 {
+		return errors.New("a package plan must name exactly one node target")
+	}
+	if len(resourceIDs) != packageCount {
+		return fmt.Errorf("a package plan declares %d packages but names %d package targets",
+			packageCount, len(resourceIDs))
+	}
+	return nil
+}
+
+// ResolveTargetsByID maps the plan's stable package resource IDs onto the Agent's current
+// observation and returns the exact updates the approval covers.
+//
+// The mapping is by derived identity, never by position or display name, so a reordered plan or a
+// package whose display name changed cannot redirect the upgrade. Every target must resolve; an
+// unobserved target is a refusal rather than a partial batch.
+func ResolveTargetsByID(nodeID domain.NodeID, updates []domain.PackageUpdate, targetIDs []domain.ResourceID) ([]domain.PackageUpdate, error) {
+	if strings.TrimSpace(nodeID) == "" {
+		return nil, errors.New("a node id is required")
+	}
+	if len(targetIDs) == 0 {
+		return nil, errors.New("at least one package target is required")
+	}
+	normalized, err := domain.NormalizePackageUpdates(updates)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[domain.ResourceID]domain.PackageUpdate, len(normalized))
+	for _, update := range normalized {
+		id := PackageResourceID(nodeID, update.Name, update.Architecture)
+		if _, duplicate := byID[id]; duplicate {
+			return nil, fmt.Errorf("%w: package identity %s is not unique", ErrUnknownTarget, id)
+		}
+		byID[id] = update
+	}
+	seen := make(map[domain.ResourceID]struct{}, len(targetIDs))
+	selected := make([]domain.PackageUpdate, 0, len(targetIDs))
+	for _, targetID := range targetIDs {
+		if _, duplicate := seen[targetID]; duplicate {
+			return nil, fmt.Errorf("%w: target %s is repeated", ErrUnknownTarget, targetID)
+		}
+		seen[targetID] = struct{}{}
+		update, found := byID[targetID]
+		if !found {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownTarget, targetID)
+		}
+		selected = append(selected, update)
+	}
+	sort.Slice(selected, func(i, j int) bool { return selected[i].Key() < selected[j].Key() })
+	return selected, nil
+}
+
+// RegisterTaskSchema declares the package step's required parameter names to the Task Engine.
+//
+// The values are validated by ValidateStepParameters in the plan service and recomputed by the
+// Agent; this registration makes the claim refuse a task that lost the hash's declared shape.
+func RegisterTaskSchema() {
+	domain.RegisterStepOperationSchema(domain.StepOperationSchema{
+		Operation:          OperationPackageUpgrade,
+		RequiredParameters: []string{ParameterBatchDigest, ParameterPackageCount},
+		MaxParameters:      len(packageUpgradeParameterNames),
+	})
+}
+
+// countSecurity counts security-classified updates.
+func countSecurity(updates []domain.PackageUpdate) int {
+	count := 0
+	for _, update := range updates {
+		if update.Security {
+			count++
+		}
+	}
+	return count
+}
+
+// countKind counts one bounded package kind.
+func countKind(updates []domain.PackageUpdate, kind domain.PackageUpdateKind) int {
+	count := 0
+	for _, update := range updates {
+		if update.Kind == kind {
+			count++
+		}
+	}
+	return count
+}
+
+// selectedRequiresReboot reports the reboot signal for the selected batch.
+//
+// The host's own marker is authoritative. A kernel, driver or firmware update inside the approved
+// batch is reboot-relevant even when the distribution does not create a marker file yet; an
+// unrelated update outside the batch does not change what this plan selected.
+func selectedRequiresReboot(state domain.PackageUpdateState, selected []domain.PackageUpdate) bool {
+	if state.RebootRequired {
+		return true
+	}
+	return countKind(selected, domain.PackageUpdateKindKernel) > 0 ||
+		countKind(selected, domain.PackageUpdateKindDriver) > 0 ||
+		countKind(selected, domain.PackageUpdateKindFirmware) > 0
+}
+
+// parameterString reads a required string parameter without accepting a silently coerced value.
+func parameterString(parameters map[string]any, name string) (string, error) {
+	value, ok := parameters[name].(string)
+	if !ok {
+		return "", fmt.Errorf("%w: %s must be a string", ErrParameterBinding, name)
+	}
+	return value, nil
+}
+
+// parameterCount reads a bounded integral parameter.
+//
+// The REST layer decodes JSON numbers as float64 while an in-process caller may supply int; both
+// must produce the same binding, so the reader accepts any integral representation and refuses a
+// fraction, NaN or a value outside the declared range.
+func parameterCount(parameters map[string]any, name string, min, max int) (int, error) {
+	raw, present := parameters[name]
+	if !present {
+		return 0, fmt.Errorf("%w: missing parameter %q", ErrParameterBinding, name)
+	}
+	value := 0
+	switch typed := raw.(type) {
+	case int:
+		value = typed
+	case int32:
+		value = int(typed)
+	case int64:
+		if typed < math.MinInt32 || typed > math.MaxInt32 {
+			return 0, fmt.Errorf("%w: %s is out of range", ErrParameterBinding, name)
+		}
+		value = int(typed)
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) || typed != math.Trunc(typed) {
+			return 0, fmt.Errorf("%w: %s must be an integer", ErrParameterBinding, name)
+		}
+		if typed < math.MinInt32 || typed > math.MaxInt32 {
+			return 0, fmt.Errorf("%w: %s is out of range", ErrParameterBinding, name)
+		}
+		value = int(typed)
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("%w: %s must be an integer", ErrParameterBinding, name)
+		}
+		value = int(parsed)
+	default:
+		return 0, fmt.Errorf("%w: %s must be an integer", ErrParameterBinding, name)
+	}
+	if value < min || value > max {
+		return 0, fmt.Errorf("%w: %s must be between %d and %d", ErrParameterBinding, name, min, max)
+	}
+	return value, nil
+}
+
+// validateBatchDigest checks the canonical `sha256:<64 lowercase hex>` shape.
+func validateBatchDigest(digest string) error {
+	const prefix = "sha256:"
+	if !strings.HasPrefix(digest, prefix) || len(digest) != len(prefix)+64 {
+		return fmt.Errorf("%w: %s is not a sha256 digest", ErrParameterBinding, ParameterBatchDigest)
+	}
+	if _, err := hex.DecodeString(digest[len(prefix):]); err != nil {
+		return fmt.Errorf("%w: %s is not lowercase hexadecimal", ErrParameterBinding, ParameterBatchDigest)
+	}
+	return nil
 }
 
 // selectUpdates applies the request filters and returns a deterministic list.

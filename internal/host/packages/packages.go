@@ -90,6 +90,12 @@ const (
 	FailureExit FailureKind = "exit"
 	// FailureOutputTooLarge means the command produced more output than the adapter allows.
 	FailureOutputTooLarge FailureKind = "output_too_large"
+	// FailureDiskFull means the package manager reported that its filesystem is full.
+	FailureDiskFull FailureKind = "disk_full"
+	// FailureNeedsRepair means the package database requires an explicit human repair.
+	FailureNeedsRepair FailureKind = "needs_repair"
+	// FailureNetwork means a repository could not be reached.
+	FailureNetwork FailureKind = "network_unavailable"
 )
 
 // RunError is the classified failure a Runner returns.
@@ -138,9 +144,12 @@ type Config struct {
 	Timeout time.Duration
 	// MaxOutputBytes bounds one command's stdout. Zero uses DefaultMaxOutputBytes.
 	MaxOutputBytes int
+	// Upgrades enables the fixed apt-get/dnf upgrade and installed-version reads. Detection
+	// stays available when false; an upgrade call is refused before any host access.
+	Upgrades bool
 }
 
-// Adapter observes available package upgrades.
+// Adapter observes available package upgrades and, when enabled, applies an approved batch.
 type Adapter struct {
 	runner         Runner
 	osReleasePath  string
@@ -150,6 +159,7 @@ type Adapter struct {
 	limit          int
 	timeout        time.Duration
 	maxOutputBytes int
+	upgrades       bool
 }
 
 var _ adapters.PackageManager = (*Adapter)(nil)
@@ -211,6 +221,7 @@ func New(config Config) (*Adapter, error) {
 		limit:          limit,
 		timeout:        timeout,
 		maxOutputBytes: maxOutput,
+		upgrades:       config.Upgrades,
 	}, nil
 }
 
@@ -283,6 +294,22 @@ func (a *Adapter) DetectUpdates(ctx context.Context, limit int) (adapters.Packag
 		MetadataCacheOnly:    true,
 		Truncated:            truncated,
 	}, nil
+}
+
+// HostState reports the reboot signal and disk evidence after an execution.
+//
+// It is a read-only probe and never fails the caller: an unreadable filesystem is reported as
+// unknown capacity, which the executor records rather than guessing.
+func (a *Adapter) HostState(ctx context.Context) adapters.PackageHostState {
+	if ctx != nil && ctx.Err() != nil {
+		return adapters.PackageHostState{Disk: adapters.PackageDisk{Known: false, Path: a.diskPath}}
+	}
+	rebootRequired := a.readRebootRequired()
+	return adapters.PackageHostState{
+		RebootRequired: rebootRequired,
+		RebootSource:   a.rebootSource(rebootRequired),
+		Disk:           a.readDisk(),
+	}
 }
 
 // detectManager chooses the fixed binary for the distribution.
@@ -504,6 +531,12 @@ func (a *Adapter) classify(ctx context.Context, err error) error {
 			return fmt.Errorf("%w: %w", adapters.ErrPackageMetadataUnavailable, err)
 		case FailureOutputTooLarge:
 			return fmt.Errorf("%w: %w", adapters.ErrPackageOutputTooLarge, err)
+		case FailureDiskFull:
+			return fmt.Errorf("%w: %w", adapters.ErrPackageDiskInsufficient, err)
+		case FailureNeedsRepair:
+			return fmt.Errorf("%w: %w", adapters.ErrPackageManagerNeedsRepair, err)
+		case FailureNetwork:
+			return fmt.Errorf("%w: %w", adapters.ErrPackageNetworkUnavailable, err)
 		case FailureExit:
 			return fmt.Errorf("%w: %w", adapters.ErrQueryFailed, err)
 		}

@@ -112,6 +112,16 @@ func run(args []string, stdout io.Writer) error {
 	driftMaxBytes := fs.Int("drift-max-diff-bytes", drift.MaxDiffBytes,
 		"maximum encoded content bytes in one configuration diff")
 	packageLimit := fs.Int("package-limit", 500, "maximum package updates one detection cycle may return")
+	packageUpgrades := fs.Bool("package-upgrades", false,
+		"enable the fixed apt-get/dnf upgrade executor for approved package plans; detection stays read-only")
+	packageUpgradeBatch := fs.Int("package-upgrade-batch", 10,
+		"maximum packages one upgrade command may carry (1-50)")
+	packageUpgradeTimeout := fs.Duration("package-upgrade-timeout", 10*time.Minute,
+		"maximum duration of one package upgrade command")
+	packageUpgradeHealthTimeout := fs.Duration("package-upgrade-health-timeout", 30*time.Second,
+		"maximum duration of one post-upgrade health probe")
+	packageUpgradeMinFreeMB := fs.Int64("package-upgrade-min-free-mb", 512,
+		"minimum free space in MiB required before a package upgrade starts")
 	logRoot := fs.String("log-root", "/var/log",
 		"root directory for registered log files; registrations are relative to it and "+
 			"absolute paths, traversal and symlinks are refused")
@@ -151,6 +161,20 @@ func run(args []string, stdout io.Writer) error {
 	if *driftMaxBytes < 1 {
 		return fmt.Errorf("drift max diff bytes must be at least 1, got %d", *driftMaxBytes)
 	}
+	if *packageUpgrades {
+		if *packageUpgradeBatch < 1 || *packageUpgradeBatch > 50 {
+			return fmt.Errorf("package upgrade batch must be between 1 and 50, got %d", *packageUpgradeBatch)
+		}
+		if *packageUpgradeTimeout < time.Second || *packageUpgradeTimeout > 30*time.Minute {
+			return fmt.Errorf("package upgrade timeout must be between 1s and 30m, got %s", *packageUpgradeTimeout)
+		}
+		if *packageUpgradeHealthTimeout < time.Second || *packageUpgradeHealthTimeout > 5*time.Minute {
+			return fmt.Errorf("package upgrade health timeout must be between 1s and 5m, got %s", *packageUpgradeHealthTimeout)
+		}
+		if *packageUpgradeMinFreeMB < 0 || *packageUpgradeMinFreeMB > 10240 {
+			return fmt.Errorf("package upgrade minimum free space must be between 0 and 10240 MiB, got %d", *packageUpgradeMinFreeMB)
+		}
+	}
 
 	if *showVersion {
 		if *versionFormat == i18n.FormatHuman {
@@ -181,6 +205,7 @@ func run(args []string, stdout io.Writer) error {
 	hosting := hostOptions{
 		DockerOperations:  *dockerOperations,
 		SystemdOperations: *systemdOperations,
+		PackageUpgrades:   *packageUpgrades,
 		LogRoot:           *logRoot,
 	}
 	host, err := systemHost(scope, hosting)
@@ -192,24 +217,29 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	runtime, err := agent.New(ctx, agent.Options{
-		DataDir:                   *dataDir,
-		Logger:                    logger,
-		Host:                      host,
-		SystemdScope:              scope,
-		DriftFiles:                driftRegistrations,
-		DriftWindow:               *driftWindow,
-		DriftThreshold:            *driftThreshold,
-		DriftMaxDiffLines:         *driftMaxLines,
-		DriftMaxDiffBytes:         *driftMaxBytes,
-		PackageLimit:              *packageLimit,
-		ServerURL:                 *server,
-		AllowInsecureHTTP:         *allowInsecureHTTP,
-		TLSMode:                   *tlsMode,
-		DockerLifecycle:           dockerLifecycle,
-		SystemdLifecycle:          systemdLifecycle,
-		DeniedOperationUnits:      splitPatterns(*deniedUnits),
-		DeniedOperationContainers: splitPatterns(*deniedContainers),
-		OperationStepTimeout:      *operationStepTimeout,
+		DataDir:                        *dataDir,
+		Logger:                         logger,
+		Host:                           host,
+		SystemdScope:                   scope,
+		DriftFiles:                     driftRegistrations,
+		DriftWindow:                    *driftWindow,
+		DriftThreshold:                 *driftThreshold,
+		DriftMaxDiffLines:              *driftMaxLines,
+		DriftMaxDiffBytes:              *driftMaxBytes,
+		PackageLimit:                   *packageLimit,
+		PackageUpgrades:                *packageUpgrades,
+		PackageUpgradeBatchSize:        *packageUpgradeBatch,
+		PackageUpgradeStepTimeout:      *packageUpgradeTimeout,
+		PackageUpgradeHealthTimeout:    *packageUpgradeHealthTimeout,
+		PackageUpgradeMinDiskFreeBytes: uint64(*packageUpgradeMinFreeMB) << 20,
+		ServerURL:                      *server,
+		AllowInsecureHTTP:              *allowInsecureHTTP,
+		TLSMode:                        *tlsMode,
+		DockerLifecycle:                dockerLifecycle,
+		SystemdLifecycle:               systemdLifecycle,
+		DeniedOperationUnits:           splitPatterns(*deniedUnits),
+		DeniedOperationContainers:      splitPatterns(*deniedContainers),
+		OperationStepTimeout:           *operationStepTimeout,
 	})
 	if err != nil {
 		return err
@@ -313,8 +343,9 @@ func systemHost(scope adapters.UnitScope, options hostOptions) (adapters.Host, e
 	// manager: "apt/dnf is absent" is a state the Agent must report, not a reason to omit the
 	// adapter. The runner executes only the adapter's fixed argv with an absolute binary path.
 	packagesAdapter, err := packageadapter.New(packageadapter.Config{
-		Runner: execrun.NewPackageRunner(),
-		Limit:  options.PackageLimit,
+		Runner:   execrun.NewPackageRunner(),
+		Limit:    options.PackageLimit,
+		Upgrades: options.PackageUpgrades,
 	})
 	if err != nil {
 		return adapters.Host{}, fmt.Errorf("build package adapter: %w", err)
@@ -359,6 +390,8 @@ type hostOptions struct {
 	LogRoot string
 	// PackageLimit caps one package-update detection cycle.
 	PackageLimit int
+	// PackageUpgrades enables the fixed upgrade adapter on the shared package adapter.
+	PackageUpgrades bool
 }
 
 // lifecycleAdapters builds the mutating adapters only when the operator enabled them.

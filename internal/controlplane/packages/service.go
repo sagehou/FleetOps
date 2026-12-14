@@ -81,6 +81,9 @@ func New(config Config) (*Service, error) {
 	if config.Logger == nil {
 		config.Logger = slog.New(slog.DiscardHandler)
 	}
+	// The task claim validates declared parameter names; register the package step's closed set
+	// before any plan created by this service can be submitted.
+	corepackages.RegisterTaskSchema()
 	return &Service{
 		store:          config.Store,
 		plans:          config.Plans,
