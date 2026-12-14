@@ -832,7 +832,7 @@ func resolveSecretFile(raw, label string, maxBytes int64, trimNewlines bool) (st
 }
 
 func parseCredentials(data []byte) ([]string, error) {
-	scanner := bufio.NewScanner(bytes.NewReader([]byte(data)))
+	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 64*1024), maxCredentialsFileBytes)
 	secrets := make([]string, 0, 3)
 	haveAccessKey := false
