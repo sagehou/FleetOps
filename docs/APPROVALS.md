@@ -254,6 +254,12 @@ executable. `GrantEmergencyOverride` (service-only; the frozen contract publishe
 - the override inherits the approval's expiry and is consumed by the single plan-to-task binding,
   audited as `plan.override_consumed`. There is no second override: a granted one refuses another.
 
+Every rejected attempt is audited as a denied `plan.override_refused` with a stable reason code,
+including the gates that run before the plan is loaded: `permission_not_granted`,
+`role_not_owner`, `human_principal_required`, `step_up_required`, `plan_not_found`,
+`scope_not_granted`, `approval_window_closed` and `override_scope_mismatch`. A privileged exception
+to a Critical safety gate has to leave the same evidence when it is refused as when it is granted.
+
 ## Verification
 
 `make approval-verify` runs the risk matrix, fingerprint stability, idempotency, fresh-MFA,

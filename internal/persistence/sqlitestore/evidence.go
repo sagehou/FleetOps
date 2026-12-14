@@ -883,6 +883,7 @@ func evidenceReferenceDocument(item domain.EvidenceItem) map[string]any {
 			"task_id":          item.Task.TaskID,
 			"task_type":        item.Task.TaskType,
 			"status":           string(item.Task.Status),
+			"attempt":          item.Task.Attempt,
 			"plan_id":          optionalString(item.Task.PlanID),
 			"plan_fingerprint": item.Task.PlanFingerprint,
 			"created_at":       formatTime(item.Task.CreatedAt),
@@ -962,6 +963,7 @@ func decodeEvidenceReference(raw string) (evidenceReference, error) {
 			TaskID:          stringField(document, "task_id"),
 			TaskType:        stringField(document, "task_type"),
 			Status:          domain.TaskStatus(stringField(document, "status")),
+			Attempt:         intField(document, "attempt"),
 			PlanFingerprint: stringField(document, "plan_fingerprint"),
 		}
 		if planID := stringField(document, "plan_id"); planID != "" {

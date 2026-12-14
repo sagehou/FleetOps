@@ -2,6 +2,7 @@ package tasks_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,10 @@ func collectEvidence(t *testing.T, h *harness, service *evidence.Service, task d
 	snapshot, err := service.Collect(context.Background(), steppedUpOperator(h.clock.Now()), app.EvidenceCollectRequest{
 		TaskID: task.ID,
 		Scope:  task.Targets,
+		// A reconciliation may only cite evidence frozen no later than the task's last recorded
+		// state. The collector accepts a past cutoff, so the helper pins it there instead of
+		// pretending a later package documents the same run.
+		CutoffAt: reconciliationCutoff(task),
 	})
 	if err != nil {
 		t.Fatalf("collect evidence for %s: %v", task.ID, err)
@@ -509,6 +514,7 @@ func TestAutomaticUnknownCheckIsBoundedAndReadOnly(t *testing.T) {
 	h := newHarness(t)
 	h.insertApprovedPlanWithApproval(t, testPlanID, contract.RiskLevelHigh)
 	task := h.submitUnknown(t, testPlanID)
+	snapshot := collectEvidence(t, h, newEvidenceService(t, h), task)
 
 	for attempt := 0; attempt < domain.MaxAutomaticUnknownChecks+2; attempt++ {
 		if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
@@ -531,8 +537,13 @@ func TestAutomaticUnknownCheckIsBoundedAndReadOnly(t *testing.T) {
 	}
 	for _, record := range records {
 		if record.Kind != "automatic" || record.Decision != domain.ReconciliationUnresolved ||
-			record.ToStatus != contract.TaskStatusUnknown {
+			record.ToStatus != contract.TaskStatusUnknown || record.Correction {
 			t.Fatalf("record = %+v, want an unresolved automatic check", record)
+		}
+		// The automatic pass really read the frozen package: the ledger and the audit event
+		// both name the snapshot, its cutoff and the attempt it documents.
+		if record.EvidenceSnapshotID != snapshot.ID || record.Attempt != 1 {
+			t.Fatalf("automatic record = %+v, want snapshot %s attempt 1", record, snapshot.ID)
 		}
 	}
 	events := 0
@@ -542,10 +553,264 @@ func TestAutomaticUnknownCheckIsBoundedAndReadOnly(t *testing.T) {
 			if event.Outcome != contract.AuditOutcomeUnknown {
 				t.Fatalf("check event outcome = %q, want unknown", event.Outcome)
 			}
+			if event.Detail["evidence_snapshot_id"] != snapshot.ID ||
+				event.Detail["evidence_state"] != "intact" ||
+				fmt.Sprint(event.Detail["evidence_attempt"]) != "1" ||
+				event.Detail["evidence_cutoff"] != formatAuditInstant(snapshot.CutoffAt) {
+				t.Fatalf("check event detail = %v, want the frozen evidence it read", event.Detail)
+			}
 		}
 	}
 	if events != domain.MaxAutomaticUnknownChecks {
 		t.Fatalf("audited automatic checks = %d, want %d", events, domain.MaxAutomaticUnknownChecks)
+	}
+}
+
+// TestAutomaticUnknownCheckReadsTheFrozenEvidence proves the check distinguishes "no package yet"
+// from "a package exists": the first pass records the absence, the second reads the frozen digest
+// and still keeps the task unknown.
+func TestAutomaticUnknownCheckReadsTheFrozenEvidence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertApprovedPlanWithApproval(t, testPlanID, contract.RiskLevelHigh)
+	task := h.submitUnknown(t, testPlanID)
+
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+		t.Fatalf("first automatic check: %v", err)
+	}
+	records, err := h.store.Tasks().ListReconciliations(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("list reconciliations: %v", err)
+	}
+	if len(records) != 1 || records[0].EvidenceSnapshotID != "" ||
+		records[0].Reason != "automatic_evidence_missing" {
+		t.Fatalf("records = %+v, want one explicit missing-evidence check", records)
+	}
+
+	snapshot := collectEvidence(t, h, newEvidenceService(t, h), task)
+	if _, err := h.engine.SweepUnknownOutcomes(ctx, h.clock.Now()); err != nil {
+		t.Fatalf("second automatic check: %v", err)
+	}
+	records, err = h.store.Tasks().ListReconciliations(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("list reconciliations: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("records = %d, want 2", len(records))
+	}
+	second := records[1]
+	if second.EvidenceSnapshotID != snapshot.ID || second.Attempt != 1 ||
+		second.Reason != "automatic_evidence_inconclusive" {
+		t.Fatalf("second record = %+v, want the snapshot it re-read", second)
+	}
+	event := lastAuditEventWithAction(h.auditEvents(t, task.ID), domain.AuditActionTaskUnknownChecked)
+	if event == nil || event.Detail["evidence_snapshot_id"] != snapshot.ID ||
+		fmt.Sprint(event.Detail["evidence_item_count"]) == "0" {
+		t.Fatalf("audit event = %+v, want the frozen evidence identity and item count", event)
+	}
+	stored, err := h.engine.GetTask(ctx, operator(), task.ID)
+	if err != nil {
+		t.Fatalf("read task: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusUnknown {
+		t.Fatalf("status = %q, the automatic check must keep the task unknown", stored.Status())
+	}
+}
+
+// TestUnknownReconciliationRequiresTheSnapshotAttempt refuses evidence frozen before the attempt
+// that produced the unknown outcome.
+func TestUnknownReconciliationRequiresTheSnapshotAttempt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertApprovedPlanWithApproval(t, testPlanID, contract.RiskLevelHigh)
+	service := newEvidenceService(t, h)
+
+	submitted, err := h.engine.SubmitTask(ctx, planCreator(), testPlanID,
+		h.planFingerprint(t, testPlanID), "attempt-scope")
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	// The run has not been claimed yet, so this package documents attempt 0.
+	beforeClaim := collectEvidence(t, h, service, submitted.Value)
+
+	task := h.submitUnknown(t, testPlanID)
+	_, err = h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeSucceeded,
+			Evidence: beforeClaim.ID,
+			Note:     "read the wrong attempt",
+		})
+	if !isAuthCode(err, app.AuthCodeValidationFailed) {
+		t.Fatalf("reconcile with a pre-claim snapshot = %v, want validation_failed", err)
+	}
+	if !hasReconciliationReason(t, h, task.ID, "evidence_snapshot_attempt_mismatch") {
+		t.Fatal("the attempt mismatch was not audited")
+	}
+
+	current := collectEvidence(t, h, service, task)
+	reconciled, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeSucceeded,
+			Evidence: current.ID,
+			Note:     "the claimed attempt's package confirms the side effect",
+		})
+	if err != nil {
+		t.Fatalf("reconcile with the attempt's own snapshot: %v", err)
+	}
+	if reconciled.Status() != contract.TaskStatusSucceeded {
+		t.Fatalf("status = %q, want succeeded", reconciled.Status())
+	}
+}
+
+// TestUnknownReconciliationRefusesARunningTaskSnapshot proves a package frozen while the task was
+// still running cannot be used to confirm the unknown outcome: it describes a different moment,
+// not the unresolved run.
+func TestUnknownReconciliationRefusesARunningTaskSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertApprovedPlanWithApproval(t, testPlanID, contract.RiskLevelHigh)
+	service := newEvidenceService(t, h)
+
+	submitted, err := h.engine.SubmitTask(ctx, planCreator(), testPlanID,
+		h.planFingerprint(t, testPlanID), "running-snapshot")
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
+		TaskID: submitted.Value.ID, AgentID: testAgentID, Attempt: 1, Progress: 50,
+	}); err != nil {
+		t.Fatalf("report progress: %v", err)
+	}
+	runningSnapshot := collectEvidence(t, h, service, submitted.Value)
+	if runningSnapshot.ID == "" {
+		t.Fatal("the running-task snapshot was not collected")
+	}
+	h.clock.Advance(2 * time.Minute)
+	if _, err := h.engine.ExpireLeases(ctx, h.clock.Now()); err != nil {
+		t.Fatalf("expire leases: %v", err)
+	}
+	task, err := h.engine.GetTask(ctx, operator(), submitted.Value.ID)
+	if err != nil {
+		t.Fatalf("read unknown task: %v", err)
+	}
+	if task.Status() != contract.TaskStatusUnknown {
+		t.Fatalf("status = %q, want unknown", task.Status())
+	}
+
+	if _, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeSucceeded,
+			Evidence: runningSnapshot.ID,
+			Note:     "the running snapshot says the step looked fine",
+		}); !isAuthCode(err, app.AuthCodeValidationFailed) {
+		t.Fatalf("reconcile with a running snapshot = %v, want validation_failed", err)
+	}
+	if !hasReconciliationReason(t, h, task.ID, "evidence_snapshot_status_mismatch") {
+		t.Fatal("the frozen-status refusal was not audited")
+	}
+
+	fresh := collectEvidence(t, h, service, task)
+	if _, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeSucceeded,
+			Evidence: fresh.ID,
+			Note:     "the unknown-state package confirms the side effect",
+		}); err != nil {
+		t.Fatalf("reconcile with the unknown-state snapshot: %v", err)
+	}
+}
+
+// TestUnknownReconciliationCorrectionIsAppended proves a decision taken after the task finished
+// is appended as a correction: the original ledger row is untouched, the task row stays frozen,
+// and a snapshot from after the run's end is refused.
+func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t)
+	h.insertApprovedPlanWithApproval(t, testPlanID, contract.RiskLevelHigh)
+	task := h.submitUnknown(t, testPlanID)
+	service := newEvidenceService(t, h)
+	originalSnapshot := collectEvidence(t, h, service, task)
+
+	original, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeSucceeded,
+			Evidence: originalSnapshot.ID,
+			Note:     "the read-back showed the unit active",
+		})
+	if err != nil {
+		t.Fatalf("first decision: %v", err)
+	}
+	if original.Status() != contract.TaskStatusSucceeded || original.FinishedAt == nil {
+		t.Fatalf("first decision status = %q finished=%v, want a frozen success", original.Status(), original.FinishedAt)
+	}
+	originalRecord := mustOnlyManualRecord(t, h, task.ID)
+
+	// A package collected after the task finished is a later window: it cannot correct the run.
+	// The collector accepts the default (current) cutoff here on purpose - that is exactly the
+	// post-finish package the correction must refuse.
+	h.clock.Advance(time.Minute)
+	lateSnapshot, err := service.Collect(ctx, steppedUpOperator(h.clock.Now()), app.EvidenceCollectRequest{
+		TaskID: task.ID,
+		Scope:  task.Targets,
+	})
+	if err != nil {
+		t.Fatalf("collect the post-finish snapshot: %v", err)
+	}
+	_, err = h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeFailed,
+			Evidence: lateSnapshot.ID,
+			Note:     "late evidence must not rewrite the run",
+		})
+	if !isAuthCode(err, app.AuthCodeValidationFailed) {
+		t.Fatalf("correction with a post-finish snapshot = %v, want validation_failed", err)
+	}
+	if !hasReconciliationReason(t, h, task.ID, "evidence_snapshot_cutoff_after_task_end") {
+		t.Fatal("the cutoff refusal was not audited")
+	}
+
+	corrected, err := h.engine.ReconcileUnknown(ctx, steppedUpOwner(h.clock.Now()), task.ID,
+		app.ReconciliationResolution{
+			Outcome:  domain.TaskOutcomeFailed,
+			Evidence: originalSnapshot.ID,
+			Note:     "a later review of the same package showed the unit never restarted",
+		})
+	if err != nil {
+		t.Fatalf("append correction: %v", err)
+	}
+	if corrected.Status() != contract.TaskStatusSucceeded {
+		t.Fatalf("a correction must not rewrite the frozen task state, got %q", corrected.Status())
+	}
+	records, err := h.store.Tasks().ListReconciliations(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("list reconciliations: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("records = %d, want the original plus one correction", len(records))
+	}
+	if records[0] != originalRecord {
+		t.Fatalf("the original row changed: %+v -> %+v", originalRecord, records[0])
+	}
+	correction := records[1]
+	if !correction.Correction || correction.Supersedes != originalRecord.ID ||
+		correction.Decision != domain.ReconciliationConfirmedNotApplied ||
+		correction.FromStatus != contract.TaskStatusSucceeded ||
+		correction.ToStatus != contract.TaskStatusSucceeded ||
+		correction.Attempt != originalRecord.Attempt {
+		t.Fatalf("correction = %+v, want an appended correction of %s", correction, originalRecord.ID)
+	}
+	event := lastAuditEventWithAction(h.auditEvents(t, task.ID), domain.AuditActionTaskReconciled)
+	if event == nil || event.Detail["correction"] != true ||
+		event.Detail["supersedes"] != originalRecord.ID ||
+		event.Detail["applied_to_task"] != false {
+		t.Fatalf("correction audit = %+v, want the superseded row and the frozen state", event)
 	}
 }
 
@@ -611,4 +876,59 @@ func TestStepUpAndReconciliationAuditIsComplete(t *testing.T) {
 	if !strings.Contains(reconciled.Detail["step_up_method"].(string), string(contract.StepUpMethodTOTP)) {
 		t.Fatalf("event step-up method = %v, want totp", reconciled.Detail["step_up_method"])
 	}
+}
+
+// reconciliationCutoff is the last recorded state instant a snapshot may cover.
+func reconciliationCutoff(task domain.Task) time.Time {
+	if task.FinishedAt != nil {
+		return *task.FinishedAt
+	}
+	return task.UpdatedAt
+}
+
+// formatAuditInstant matches the audit detail's machine rendering of an instant.
+func formatAuditInstant(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) }
+
+// lastAuditEventWithAction returns the newest event with one action.
+func lastAuditEventWithAction(events []domain.AuditEvent, action string) *domain.AuditEvent {
+	var found *domain.AuditEvent
+	for index := range events {
+		if events[index].Action == action {
+			found = &events[index]
+		}
+	}
+	return found
+}
+
+// hasReconciliationReason reports whether the task has a denied reconciliation event with the
+// stable reason code.
+func hasReconciliationReason(t *testing.T, h *harness, taskID domain.TaskID, reason string) bool {
+	t.Helper()
+	for _, event := range h.auditEvents(t, taskID) {
+		if event.Action == domain.AuditActionTaskReconciled &&
+			event.Outcome == contract.AuditOutcomeDenied &&
+			event.Detail["reason_code"] == reason {
+			return true
+		}
+	}
+	return false
+}
+
+// mustOnlyManualRecord returns the single confirmed manual decision of a task.
+func mustOnlyManualRecord(t *testing.T, h *harness, taskID domain.TaskID) persistence.TaskReconciliation {
+	t.Helper()
+	records, err := h.store.Tasks().ListReconciliations(context.Background(), taskID)
+	if err != nil {
+		t.Fatalf("list reconciliations: %v", err)
+	}
+	var found []persistence.TaskReconciliation
+	for _, record := range records {
+		if record.Kind == "manual" && !record.Correction {
+			found = append(found, record)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("manual records = %d, want exactly one confirmed decision", len(found))
+	}
+	return found[0]
 }

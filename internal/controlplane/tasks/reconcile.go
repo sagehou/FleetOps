@@ -29,6 +29,11 @@ import (
 // re-execution requires a new plan and approval.
 
 // ReconcileUnknown resolves one unknown outcome from evidence.
+//
+// A first decision is only possible while the task is `unknown`. After a confirmed decision the
+// task row is terminal and immutable, so a later "actually, it was the other way" is appended as a
+// correction: a new ledger row that names the row it supersedes, never an UPDATE and never a
+// second state transition. The correction is audited and leaves the frozen task state alone.
 func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID domain.TaskID,
 	resolution app.ReconciliationResolution) (domain.Task, error) {
 	if err := requireOperate(actor); err != nil {
@@ -82,10 +87,28 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 		return domain.Task{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"only an Admin may reconcile Low/Medium/High outcomes and only an Owner may reconcile a Critical one")
 	}
-	if task.Status() != contract.TaskStatusUnknown {
-		s.recordReconciliationRefusal(ctx, actor, task, "task_not_unknown")
-		return domain.Task{}, app.NewAuthError(app.AuthCodeStateTransitionRejected,
-			"only a task in the unknown state can be reconciled")
+
+	records, err := s.store.Tasks().ListReconciliations(ctx, task.ID)
+	if err != nil {
+		return domain.Task{}, mapStoreError(err)
+	}
+	attempt := 0
+	latest, attemptErr := s.store.Tasks().LatestAttempt(ctx, task.ID)
+	switch {
+	case attemptErr == nil:
+		attempt = latest.Attempt
+	case !errors.Is(attemptErr, persistence.ErrNotFound):
+		return domain.Task{}, mapStoreError(attemptErr)
+	}
+	correction, previous, expectedAttempt, modeErr := reconciliationMode(task, records, attempt)
+	if modeErr != nil {
+		s.recordReconciliationRefusal(ctx, actor, task, "task_not_reconcilable")
+		return domain.Task{}, modeErr
+	}
+	if correction && decision == domain.ReconciliationUnresolved {
+		s.recordReconciliationRefusal(ctx, actor, task, "correction_requires_confirmed_decision")
+		return domain.Task{}, validationError("outcome",
+			"a correction must state a confirmed outcome; an unresolved result adds nothing to a decided task")
 	}
 
 	// The evidence package is not a free-form note: it must be the frozen #44 snapshot of this
@@ -100,16 +123,9 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 	case err != nil:
 		return domain.Task{}, mapStoreError(err)
 	}
-	if snapshot.TaskID != task.ID {
-		s.recordReconciliationRefusal(ctx, actor, task, "evidence_snapshot_task_mismatch")
-		return domain.Task{}, validationError("evidence",
-			"the cited evidence snapshot documents a different task")
-	}
-	if task.PlanFingerprint != "" && snapshot.PlanFingerprint != "" &&
-		snapshot.PlanFingerprint != task.PlanFingerprint {
-		s.recordReconciliationRefusal(ctx, actor, task, "evidence_snapshot_fingerprint_mismatch")
-		return domain.Task{}, validationError("evidence",
-			"the cited evidence snapshot documents a different plan fingerprint")
+	if refusal := snapshotAdmissibility(snapshot, task, expectedAttempt); refusal != "" {
+		s.recordReconciliationRefusal(ctx, actor, task, refusal)
+		return domain.Task{}, validationError("evidence", refusalDescription(refusal))
 	}
 
 	var stored domain.Task
@@ -118,8 +134,34 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 		if err != nil {
 			return err
 		}
-		if current.Status() != contract.TaskStatusUnknown {
+		previousStatus := current.Status()
+		if correction {
+			if !current.IsTerminal() || current.Status() != task.Status() {
+				return persistence.ErrConflict
+			}
+		} else if current.Status() != contract.TaskStatusUnknown {
 			return persistence.ErrConflict
+		}
+		// The attempt cannot change between the check and the append: an unknown task is not
+		// claimable, and a terminal one cannot start a new attempt. Re-read it so a row changed
+		// beneath the decision is a conflict rather than evidence about the wrong run.
+		latest, err := repos.Tasks().LatestAttempt(ctx, current.ID)
+		if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+			return err
+		}
+		if (err == nil && latest.Attempt != expectedAttempt) ||
+			(err != nil && expectedAttempt != 0) {
+			return persistence.ErrConflict
+		}
+		if correction {
+			currentManual, err := lastManualReconciliation(ctx, repos, current.ID)
+			if err != nil {
+				return err
+			}
+			if currentManual == nil || currentManual.ID != previous.ID ||
+				currentManual.Sequence != previous.Sequence {
+				return persistence.ErrConflict
+			}
 		}
 		sequence, err := repos.Tasks().NextReconciliationSequence(ctx, current.ID)
 		if err != nil {
@@ -131,14 +173,23 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 		}
 		stepUpMethod := actor.StepUpMethod
 		stepUpAt := actor.StepUpAt
+		fromStatus := contract.TaskStatusUnknown
+		toStatus := targetStatus
+		supersedes := ""
+		if correction {
+			fromStatus = previousStatus
+			toStatus = previousStatus
+			supersedes = previous.ID
+		}
 		record := persistence.TaskReconciliation{
 			ID:                 reconciliationID,
 			TaskID:             current.ID,
 			Sequence:           sequence,
 			Kind:               "manual",
 			Decision:           decision,
-			FromStatus:         contract.TaskStatusUnknown,
-			ToStatus:           targetStatus,
+			FromStatus:         fromStatus,
+			ToStatus:           toStatus,
+			Attempt:            expectedAttempt,
 			EvidenceSnapshotID: evidenceID,
 			Reason:             reason,
 			ActorKind:          actor.Principal.Kind,
@@ -146,13 +197,14 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 			ActorRole:          actor.Role,
 			StepUpMethod:       &stepUpMethod,
 			StepUpAt:           &stepUpAt,
+			Correction:         correction,
+			Supersedes:         supersedes,
 			CreatedAt:          now,
 		}
 		if err := repos.Tasks().CreateReconciliation(ctx, record); err != nil {
 			return err
 		}
-		if trigger != "" {
-			previous := current.Status()
+		if !correction {
 			if err := current.ApplyTrigger(trigger, now); err != nil {
 				return fmt.Errorf("apply reconciliation: %w", err)
 			}
@@ -166,7 +218,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 			} else {
 				current.Result = &domain.TaskResult{Outcome: resolution.Outcome}
 			}
-			if err := repos.Tasks().SetTaskState(ctx, current, previous); err != nil {
+			if err := repos.Tasks().SetTaskState(ctx, current, previousStatus); err != nil {
 				return err
 			}
 		}
@@ -178,20 +230,26 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 			"reconciliation_id":    reconciliationID,
 			"reconciliation_kind":  "manual",
 			"decision":             string(decision),
-			"from":                 string(contract.TaskStatusUnknown),
-			"to":                   string(targetStatus),
+			"from":                 string(fromStatus),
+			"to":                   string(toStatus),
+			"attempt":              expectedAttempt,
+			"correction":           correction,
+			"applied_to_task":      !correction,
 			"evidence_snapshot_id": evidenceID,
+			"evidence_cutoff":      formatTimestamp(snapshot.CutoffAt),
 			"step_up_method":       string(actor.StepUpMethod),
 			"step_up_at":           formatTimestamp(actor.StepUpAt),
 			"reason_length":        len(reason),
 			"sequence":             sequence,
 			"needs_manual":         false,
 		}
-		if trigger != "" {
+		if correction {
+			detail["supersedes"] = supersedes
+		} else {
 			detail["trigger"] = trigger
-		}
-		if current.UnknownReason != "" {
-			detail["unknown_reason"] = current.UnknownReason
+			if current.UnknownReason != "" {
+				detail["unknown_reason"] = current.UnknownReason
+			}
 		}
 		if err := s.recordAuditOutcome(ctx, repos, actor, domain.AuditActionTaskReconciled,
 			outcome, current, nil, detail); err != nil {
@@ -203,11 +261,167 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 	switch {
 	case errors.Is(err, persistence.ErrConflict):
 		return domain.Task{}, app.NewAuthError(app.AuthCodeStateTransitionRejected,
-			"the task left the unknown state while the resolution was being recorded")
+			"the task left the state the decision observed while it was being recorded")
 	case err != nil:
 		return domain.Task{}, mapStoreError(err)
 	}
 	return stored, nil
+}
+
+// reconciliationMode decides whether a call resolves an unknown task or appends a correction to an
+// already decided one, and which attempt the evidence must document.
+func reconciliationMode(task domain.Task, records []persistence.TaskReconciliation,
+	latestAttempt int) (bool, persistence.TaskReconciliation, int, error) {
+	previous := lastManualRecord(records)
+	switch {
+	case task.Status() == contract.TaskStatusUnknown:
+		if latestAttempt <= 0 {
+			return false, persistence.TaskReconciliation{}, 0, app.NewAuthError(
+				app.AuthCodePreconditionFailed,
+				"the task carries no attempt ledger entry; its evidence cannot be scoped to a run")
+		}
+		return false, persistence.TaskReconciliation{}, latestAttempt, nil
+	case task.IsTerminal():
+		if previous == nil || previous.Decision == domain.ReconciliationUnresolved {
+			return false, persistence.TaskReconciliation{}, 0, app.NewAuthError(
+				app.AuthCodeStateTransitionRejected,
+				"the task is already decided; only a confirmed decision can be corrected")
+		}
+		if latestAttempt != previous.Attempt {
+			return false, persistence.TaskReconciliation{}, 0, app.NewAuthError(
+				app.AuthCodePreconditionFailed,
+				"the task attempt changed after the decision being corrected")
+		}
+		return true, *previous, previous.Attempt, nil
+	default:
+		return false, persistence.TaskReconciliation{}, 0, app.NewAuthError(
+			app.AuthCodeStateTransitionRejected,
+			"only a task in the unknown state (or a decided task being corrected) can be reconciled")
+	}
+}
+
+// lastManualRecord returns the newest confirmed manual reconciliation.
+func lastManualRecord(records []persistence.TaskReconciliation) *persistence.TaskReconciliation {
+	for index := len(records) - 1; index >= 0; index-- {
+		record := records[index]
+		if record.Kind == "manual" && record.Decision != domain.ReconciliationUnresolved {
+			return &record
+		}
+	}
+	return nil
+}
+
+func lastManualReconciliation(ctx context.Context, repos persistence.Repositories,
+	taskID domain.TaskID) (*persistence.TaskReconciliation, error) {
+	records, err := repos.Tasks().ListReconciliations(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return lastManualRecord(records), nil
+}
+
+// snapshotAdmissibility returns the stable refusal code for a snapshot that cannot support this
+// decision, or "" when it is admissible.
+func snapshotAdmissibility(snapshot domain.EvidenceSnapshot, task domain.Task,
+	expectedAttempt int) string {
+	if snapshot.TaskID != task.ID {
+		return "evidence_snapshot_task_mismatch"
+	}
+	if snapshot.PlanFingerprint != task.PlanFingerprint {
+		return "evidence_snapshot_fingerprint_mismatch"
+	}
+	if !snapshotScopeMatchesTask(snapshot.Scope, task.Targets) {
+		return "evidence_snapshot_scope_mismatch"
+	}
+	frozenAttempt, ok := snapshotTaskAttempt(snapshot)
+	if !ok || frozenAttempt != expectedAttempt {
+		return "evidence_snapshot_attempt_mismatch"
+	}
+	// For a terminal task, a cutoff past the finish instant belongs to a later window. It can
+	// never be evidence of what that finished run did, so a correction may not cite it.
+	if task.FinishedAt != nil && snapshot.CutoffAt.After(*task.FinishedAt) {
+		return "evidence_snapshot_cutoff_after_task_end"
+	}
+	// A frozen snapshot describes the state at its cutoff. Only an `unknown` task record can
+	// document the run being reconciled: a package collected while the task was still running (or
+	// after it finished) describes a different moment, so it cannot be cited as the basis of a
+	// confirmed outcome.
+	frozenStatus, ok := snapshotTaskStatus(snapshot)
+	if !ok || frozenStatus != contract.TaskStatusUnknown {
+		return "evidence_snapshot_status_mismatch"
+	}
+	return ""
+}
+
+func refusalDescription(code string) string {
+	switch code {
+	case "evidence_snapshot_task_mismatch":
+		return "the cited evidence snapshot documents a different task"
+	case "evidence_snapshot_fingerprint_mismatch":
+		return "the cited evidence snapshot documents a different plan fingerprint"
+	case "evidence_snapshot_scope_mismatch":
+		return "the cited evidence snapshot does not cover exactly the task's targets"
+	case "evidence_snapshot_attempt_mismatch":
+		return "the cited evidence snapshot documents a different task attempt"
+	case "evidence_snapshot_status_mismatch":
+		return "the cited evidence snapshot froze a task state other than unknown; it is not evidence of the unresolved run"
+	case "evidence_snapshot_cutoff_after_task_end":
+		return "the cited evidence snapshot was collected after the task finished; it is not evidence of that run"
+	default:
+		return "the cited evidence snapshot is not admissible for this decision"
+	}
+}
+
+func snapshotTaskAttempt(snapshot domain.EvidenceSnapshot) (int, bool) {
+	item := snapshotTaskItem(snapshot)
+	if item == nil {
+		return 0, false
+	}
+	return item.Task.Attempt, true
+}
+
+func snapshotTaskStatus(snapshot domain.EvidenceSnapshot) (domain.TaskStatus, bool) {
+	item := snapshotTaskItem(snapshot)
+	if item == nil {
+		return "", false
+	}
+	return item.Task.Status, true
+}
+
+func snapshotTaskItem(snapshot domain.EvidenceSnapshot) *domain.EvidenceItem {
+	for index := range snapshot.Items {
+		item := snapshot.Items[index]
+		if item.Kind == domain.EvidenceKindTaskRecord && item.Task != nil {
+			return &item
+		}
+	}
+	return nil
+}
+
+// snapshotScopeMatchesTask requires the snapshot's node coverage to be exactly the task's node
+// targets, mirroring the evidence service's all-or-nothing scope rule.
+func snapshotScopeMatchesTask(scope []domain.ResourceScope, targets []domain.ResourceScope) bool {
+	want := make(map[domain.NodeID]struct{}, len(targets))
+	for _, target := range targets {
+		if target.Type == contract.ScopeTypeNode && target.ID != "" {
+			want[target.ID] = struct{}{}
+		}
+	}
+	got := make(map[domain.NodeID]struct{}, len(scope))
+	for _, entry := range scope {
+		if entry.Type == contract.ScopeTypeNode && entry.ID != "" {
+			got[entry.ID] = struct{}{}
+		}
+	}
+	if len(want) != len(got) {
+		return false
+	}
+	for id := range want {
+		if _, ok := got[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // SweepUnknownOutcomes performs the bounded automatic read-only check of unknown outcomes.
@@ -240,6 +454,13 @@ func (s *Service) SweepUnknownOutcomes(ctx context.Context, now domain.Timestamp
 
 // recordAutomaticUnknownCheck appends one bounded automatic check for a task, if the budget is
 // open.
+//
+// The check is read-only in the sense that matters: it re-reads the newest frozen evidence
+// snapshot (through the same digest and scope rules the evidence service applies) and never
+// changes the task. Whatever it finds — nothing, an unreadable row, a snapshot from another
+// attempt, or an intact package that is still inconclusive — is recorded as an explicit
+// `unresolved` result. A human still has to decide; the automatic pass cannot turn "I cannot
+// confirm" into "failed".
 func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain.TaskID, now domain.Timestamp) (bool, error) {
 	recorded := false
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
@@ -257,6 +478,48 @@ func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain
 		if checks >= domain.MaxAutomaticUnknownChecks {
 			return nil
 		}
+		attempt := 0
+		latest, attemptErr := repos.Tasks().LatestAttempt(ctx, current.ID)
+		if attemptErr == nil {
+			attempt = latest.Attempt
+		} else if !errors.Is(attemptErr, persistence.ErrNotFound) {
+			return attemptErr
+		}
+
+		// The newest frozen snapshot is the only evidence an automatic pass may consult. A
+		// snapshot is all-or-nothing: its digest, its exact scope, its plan fingerprint and its
+		// task attempt all have to agree, or it is not evidence of this unknown run.
+		evidenceState := "missing"
+		evidenceReason := ""
+		evidenceSnapshotID := ""
+		var evidenceCutoff, evidenceCollectedAt domain.Timestamp
+		evidenceItems := 0
+		evidenceTaskStatus := ""
+		evidenceAttempt := 0
+		snapshot, snapshotErr := repos.Evidence().GetSnapshotForTask(ctx, current.ID)
+		switch {
+		case errors.Is(snapshotErr, persistence.ErrNotFound):
+			evidenceReason = "automatic_evidence_missing"
+		case snapshotErr != nil:
+			evidenceState = "unreadable"
+			evidenceReason = "automatic_evidence_unreadable"
+		default:
+			evidenceState = "intact"
+			evidenceSnapshotID = snapshot.ID
+			evidenceCutoff = snapshot.CutoffAt
+			evidenceCollectedAt = snapshot.CollectedAt
+			evidenceItems = len(snapshot.Items)
+			if item := snapshotTaskItem(snapshot); item != nil {
+				evidenceTaskStatus = string(item.Task.Status)
+				evidenceAttempt = item.Task.Attempt
+			}
+			if refusal := snapshotAdmissibility(snapshot, current, attempt); refusal != "" {
+				evidenceState = "inadmissible"
+				evidenceReason = refusal
+			} else {
+				evidenceReason = "automatic_evidence_inconclusive"
+			}
+		}
 		sequence, err := repos.Tasks().NextReconciliationSequence(ctx, current.ID)
 		if err != nil {
 			return err
@@ -266,32 +529,52 @@ func (s *Service) recordAutomaticUnknownCheck(ctx context.Context, taskID domain
 			return fmt.Errorf("generate reconciliation check id: %w", err)
 		}
 		record := persistence.TaskReconciliation{
-			ID:         checkID,
-			TaskID:     current.ID,
-			Sequence:   sequence,
-			Kind:       "automatic",
-			Decision:   domain.ReconciliationUnresolved,
-			FromStatus: contract.TaskStatusUnknown,
-			ToStatus:   contract.TaskStatusUnknown,
-			Reason:     "automatic_readonly_inconclusive",
-			ActorKind:  contract.PrincipalKindService,
-			ActorID:    "task_engine",
-			CreatedAt:  now,
+			ID:                 checkID,
+			TaskID:             current.ID,
+			Sequence:           sequence,
+			Kind:               "automatic",
+			Decision:           domain.ReconciliationUnresolved,
+			FromStatus:         contract.TaskStatusUnknown,
+			ToStatus:           contract.TaskStatusUnknown,
+			Attempt:            attempt,
+			EvidenceSnapshotID: evidenceSnapshotID,
+			Reason:             evidenceReason,
+			ActorKind:          contract.PrincipalKindService,
+			ActorID:            "task_engine",
+			CreatedAt:          now,
 		}
 		if err := repos.Tasks().CreateReconciliation(ctx, record); err != nil {
 			return err
 		}
 		recorded = true
+		detail := map[string]any{
+			"reconciliation_id":    checkID,
+			"reconciliation_kind":  "automatic",
+			"decision":             string(domain.ReconciliationUnresolved),
+			"check_index":          checks + 1,
+			"max_checks":           domain.MaxAutomaticUnknownChecks,
+			"attempt":              attempt,
+			"evidence_state":       evidenceState,
+			"evidence_snapshot_id": evidenceSnapshotID,
+			"evidence_item_count":  evidenceItems,
+			"evidence_attempt":     evidenceAttempt,
+			"needs_manual":         true,
+			"unknown_reason":       current.UnknownReason,
+		}
+		if evidenceReason != "" {
+			detail["evidence_reason"] = evidenceReason
+		}
+		if !evidenceCutoff.IsZero() {
+			detail["evidence_cutoff"] = formatTimestamp(evidenceCutoff)
+		}
+		if !evidenceCollectedAt.IsZero() {
+			detail["evidence_collected_at"] = formatTimestamp(evidenceCollectedAt)
+		}
+		if evidenceTaskStatus != "" {
+			detail["evidence_task_status"] = evidenceTaskStatus
+		}
 		return s.recordAuditOutcome(ctx, repos, systemActor(), domain.AuditActionTaskUnknownChecked,
-			contract.AuditOutcomeUnknown, current, nil, map[string]any{
-				"reconciliation_id":   checkID,
-				"reconciliation_kind": "automatic",
-				"decision":            string(domain.ReconciliationUnresolved),
-				"check_index":         checks + 1,
-				"max_checks":          domain.MaxAutomaticUnknownChecks,
-				"needs_manual":        true,
-				"unknown_reason":      current.UnknownReason,
-			})
+			contract.AuditOutcomeUnknown, current, nil, detail)
 	})
 	return recorded, err
 }

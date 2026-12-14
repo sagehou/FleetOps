@@ -29,7 +29,7 @@ Two consequences follow, and both are structural rather than conventional:
 | Field | Meaning |
 |---|---|
 | `id` | Immutable snapshot identity. Never reused. |
-| `task_id`, `plan_id`, `plan_fingerprint` | The work the evidence documents. |
+| `task_id`, `plan_id`, `plan_fingerprint` | The work the evidence documents. The task-record item also freezes the execution attempt, so an unknown outcome can be resolved only against the run it belongs to (#43). |
 | `scope` | The resource scopes the snapshot claims to cover. |
 | `cutoff_at` | The evidence cutoff. An item collected after it can never join. |
 | `collected_at` | The Control Plane instant the snapshot was frozen. This is not a source time. |

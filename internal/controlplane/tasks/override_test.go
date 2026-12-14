@@ -207,3 +207,63 @@ func TestEmergencyOverrideRejectsANonBlockedPlan(t *testing.T) {
 		t.Fatalf("submit an unblocked critical plan: %v", err)
 	}
 }
+
+// TestEmergencyOverrideRefusalsAreAudited proves every gate of the privileged override leaves a
+// denied record, including the ones that fail before the plan is loaded.
+func TestEmergencyOverrideRefusalsAreAudited(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newDryRunHarness(t)
+	plan := blockedCriticalPlan(t, h, "refusals")
+	if _, err := h.engine.DecideApproval(ctx, planApprover(testNow), plan.ID, domain.DecisionRequest{
+		Approve: true, ExpectedFingerprint: plan.Fingerprint,
+	}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	blockedIDs := domain.BlockingRelationshipIDs(plan.Impact)
+	request := domain.EmergencyOverride{
+		PlanID: plan.ID, PlanFingerprint: plan.Fingerprint,
+		Reason: "owner reviewed the unverified edge", ClearedRelationshipIDs: blockedIDs,
+	}
+
+	if _, err := h.engine.GrantEmergencyOverride(ctx, steppedUpAdmin(testNow), plan.ID, request); !isAuthCode(err, app.AuthCodePermissionDenied) {
+		t.Fatalf("admin override = %v, want permission_denied", err)
+	}
+	if !hasOverrideReason(t, h, plan.ID, "role_not_owner") {
+		t.Fatal("the non-Owner refusal was not audited")
+	}
+	if _, err := h.engine.GrantEmergencyOverride(ctx, steppedUpOperator(testNow), plan.ID, request); !isAuthCode(err, app.AuthCodePermissionDenied) {
+		t.Fatalf("operator override = %v, want permission_denied", err)
+	}
+	if !hasOverrideReason(t, h, plan.ID, "permission_not_granted") {
+		t.Fatal("the missing-permission refusal was not audited")
+	}
+	stale := steppedUpOwner(testNow.Add(-time.Hour))
+	if _, err := h.engine.GrantEmergencyOverride(ctx, stale, plan.ID, request); !isAuthCode(err, app.AuthCodeStepUpRequired) {
+		t.Fatalf("override with an old factor = %v, want step_up_required", err)
+	}
+	if !hasOverrideReason(t, h, plan.ID, "step_up_required") {
+		t.Fatal("the step-up refusal was not audited")
+	}
+
+	h.clock.Advance(16 * time.Minute)
+	if _, err := h.engine.GrantEmergencyOverride(ctx, steppedUpOwner(h.clock.Now()), plan.ID, request); !isAuthCode(err, app.AuthCodeApprovalExpired) {
+		t.Fatalf("override after expiry = %v, want approval_expired", err)
+	}
+	if !hasOverrideReason(t, h, plan.ID, "approval_window_closed") {
+		t.Fatal("the expiry refusal was not audited")
+	}
+}
+
+// hasOverrideReason reports whether the plan has a denied override event with the stable reason.
+func hasOverrideReason(t *testing.T, h *harness, planID domain.PlanID, reason string) bool {
+	t.Helper()
+	for _, event := range auditEventsForPlan(t, h, planID) {
+		if event.Action == domain.AuditActionPlanOverrideRefused &&
+			event.Outcome == contract.AuditOutcomeDenied &&
+			event.Detail["reason_code"] == reason {
+			return true
+		}
+	}
+	return false
+}

@@ -79,13 +79,15 @@ func (t *taskRepo) CreateReconciliation(ctx context.Context, record persistence.
 	}
 	return t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO task_reconciliations
-			(id, task_id, sequence, kind, decision, from_status, to_status, evidence_snapshot_id,
-			 reason, actor_kind, actor_id, actor_role, step_up_method, step_up_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, task_id, sequence, kind, decision, from_status, to_status, attempt,
+			 evidence_snapshot_id, reason, actor_kind, actor_id, actor_role, step_up_method,
+			 step_up_at, correction, supersedes, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			record.ID, record.TaskID, record.Sequence, record.Kind, string(record.Decision),
-			string(record.FromStatus), string(record.ToStatus), record.EvidenceSnapshotID,
-			record.Reason, string(record.ActorKind), record.ActorID, string(record.ActorRole),
-			stepUpMethod, stepUpAt, formatTime(record.CreatedAt))
+			string(record.FromStatus), string(record.ToStatus), record.Attempt,
+			record.EvidenceSnapshotID, record.Reason, string(record.ActorKind), record.ActorID,
+			string(record.ActorRole), stepUpMethod, stepUpAt, boolToInt(record.Correction),
+			record.Supersedes, formatTime(record.CreatedAt))
 		return err
 	})
 }
@@ -104,8 +106,9 @@ func (t *taskRepo) CountReconciliations(ctx context.Context, taskID domain.TaskI
 // ListReconciliations returns one task's records in decision order.
 func (t *taskRepo) ListReconciliations(ctx context.Context, taskID domain.TaskID) ([]persistence.TaskReconciliation, error) {
 	rows, err := t.r.read().QueryContext(ctx, `SELECT
-			id, task_id, sequence, kind, decision, from_status, to_status, evidence_snapshot_id,
-			reason, actor_kind, actor_id, actor_role, step_up_method, step_up_at, created_at
+			id, task_id, sequence, kind, decision, from_status, to_status, attempt,
+			evidence_snapshot_id, reason, actor_kind, actor_id, actor_role, step_up_method,
+			step_up_at, correction, supersedes, created_at
 		  FROM task_reconciliations
 		 WHERE task_id = ?
 		 ORDER BY sequence`, taskID)
@@ -124,13 +127,16 @@ func (t *taskRepo) ListReconciliations(ctx context.Context, taskID domain.TaskID
 			actorRole    string
 			stepUpMethod sql.NullString
 			stepUpAt     sql.NullString
+			correction   int
 			createdAt    string
 		)
 		if err := rows.Scan(&record.ID, &record.TaskID, &record.Sequence, &record.Kind, &decision,
-			&fromStatus, &toStatus, &record.EvidenceSnapshotID, &record.Reason, &actorKind,
-			&record.ActorID, &actorRole, &stepUpMethod, &stepUpAt, &createdAt); err != nil {
+			&fromStatus, &toStatus, &record.Attempt, &record.EvidenceSnapshotID, &record.Reason,
+			&actorKind, &record.ActorID, &actorRole, &stepUpMethod, &stepUpAt, &correction,
+			&record.Supersedes, &createdAt); err != nil {
 			return nil, mapError(err)
 		}
+		record.Correction = correction == 1
 		record.Decision = domain.ReconciliationDecision(decision)
 		record.FromStatus = domain.TaskStatus(fromStatus)
 		record.ToStatus = domain.TaskStatus(toStatus)

@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/sagehou/FleetOps/internal/app"
@@ -25,36 +26,44 @@ import (
 // the contract owner publishes the route. Inventing a path here would fork a contract.
 
 // GrantEmergencyOverride applies the one-time Owner override to a Critical plan.
+//
+// Every refusal path writes a denied `plan.override_refused` record, including the ones that
+// happen before the plan is loaded. An override is a privileged exception to a Critical safety
+// gate; a rejected attempt has to be as visible as a granted one.
 func (s *Service) GrantEmergencyOverride(ctx context.Context, actor app.Actor, planID domain.PlanID,
 	override domain.EmergencyOverride) (domain.Approval, error) {
-	if !actor.Can(domain.PermissionPlansApprove) {
-		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the account cannot grant an emergency override")
-	}
-	if actor.Role != domain.RoleOwner {
-		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"only an Owner may grant an emergency override")
-	}
-	if !actor.Principal.IsHuman() {
-		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"only a human Owner principal may grant an emergency override")
-	}
-	now := s.Now()
-	if err := requireFreshStepUp(actor, now); err != nil {
-		return domain.Approval{}, err
-	}
 	planID = strings.TrimSpace(planID)
 	if planID == "" {
 		return domain.Approval{}, validationError("plan_id", "a plan id is required")
 	}
+	// The plan may not be loaded yet; the refusal record still names the requested identity.
+	minimalPlan := domain.Plan{ID: planID}
+	refuseBeforeLoad := func(reason, code string, detail map[string]any) (domain.Approval, error) {
+		return domain.Approval{}, s.refuseOverride(ctx, actor, minimalPlan, reason, code, detail)
+	}
+	if !actor.Can(domain.PermissionPlansApprove) {
+		return refuseBeforeLoad("permission_not_granted", app.AuthCodePermissionDenied, nil)
+	}
+	if actor.Role != domain.RoleOwner {
+		return refuseBeforeLoad("role_not_owner", app.AuthCodePermissionDenied, nil)
+	}
+	if !actor.Principal.IsHuman() {
+		return refuseBeforeLoad("human_principal_required", app.AuthCodePermissionDenied, nil)
+	}
+	now := s.Now()
+	if err := requireFreshStepUp(actor, now); err != nil {
+		return refuseBeforeLoad("step_up_required", app.AuthCodeStepUpRequired, nil)
+	}
 
 	storedPlan, err := s.store.Plans().GetPlan(ctx, planID)
 	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return refuseBeforeLoad("plan_not_found", app.AuthCodeNotFound, nil)
+		}
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
 	if !s.actorHasScopesFor(ctx, actor, storedPlan.Targets) {
-		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the plan targets a resource outside the caller's scope")
+		return refuseBeforeLoad("scope_not_granted", app.AuthCodePermissionDenied, nil)
 	}
 	plan, err := planFromStorage(storedPlan)
 	if err != nil {

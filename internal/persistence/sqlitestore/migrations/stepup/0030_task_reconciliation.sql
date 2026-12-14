@@ -1,4 +1,4 @@
--- 0029_task_reconciliation.sql
+-- 0030_task_reconciliation.sql
 --
 -- Issue #43: the manual and automatic reconciliation ledger of an `unknown` task outcome.
 --
@@ -38,12 +38,25 @@ CREATE TABLE task_reconciliations (
 	decision            TEXT NOT NULL
 		CHECK (decision IN ('confirmed_applied', 'confirmed_not_applied',
 			'partially_applied', 'cancelled', 'unresolved')),
-	from_status         TEXT NOT NULL CHECK (from_status = 'unknown'),
+	-- from_status is the state the decision observed. A first decision observes `unknown`; a
+	-- correction observes the terminal state the original decision produced. The application
+	-- validates the pair against the current task, so storage does not pin it to `unknown` and
+	-- block the append-only correction the Issue requires.
+	from_status         TEXT NOT NULL
+		CHECK (from_status IN ('unknown', 'succeeded', 'failed', 'partially_succeeded',
+			'cancelled', 'expired')),
 	to_status           TEXT NOT NULL
 		CHECK (to_status IN ('unknown', 'succeeded', 'failed', 'partially_succeeded', 'cancelled')),
+	-- The task attempt the decision is about. An unknown outcome belongs to one attempt; a
+	-- correction must still name that same attempt, never a later one.
+	attempt             INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
 	-- A manual decision must cite a frozen evidence snapshot (#44) of this task. An automatic
-	-- check cites none: it re-reads stored evidence and never claims a human inspected a package.
+	-- check cites the newest snapshot it re-read, or nothing when none exists yet.
 	evidence_snapshot_id TEXT NOT NULL DEFAULT '',
+	-- A correction is appended after a confirmed decision. It never overwrites the original row:
+	-- supersedes is that row's id, and the task state stays the frozen terminal one.
+	correction          INTEGER NOT NULL DEFAULT 0 CHECK (correction IN (0, 1)),
+	supersedes          TEXT NOT NULL DEFAULT '',
 	-- reason is the stable machine code of an automatic check or the operator's bounded note.
 	reason              TEXT NOT NULL,
 	actor_kind          TEXT NOT NULL CHECK (actor_kind IN ('user', 'agent', 'service')),
@@ -64,11 +77,15 @@ CREATE TABLE task_reconciliations (
 	CHECK (step_up_at IS NULL OR (length(step_up_at) >= 20 AND substr(step_up_at, -1) = 'Z')),
 	-- Manual re-verifies MFA every time; automatic has no principal step-up.
 	CHECK ((kind = 'manual') = (step_up_method IS NOT NULL AND step_up_at IS NOT NULL)),
-	-- A manual decision must say what it saw; an automatic check must not pretend to.
-	CHECK ((kind = 'manual') = (evidence_snapshot_id <> '')),
+	-- A manual decision must say what it saw; an automatic check may cite what it re-read.
+	CHECK (kind <> 'manual' OR evidence_snapshot_id <> ''),
 	-- Unresolved is the only decision that keeps the task unknown, and it is the only decision
 	-- that may not change the state. The reverse also holds: a confirmed decision must transition.
-	CHECK ((decision = 'unresolved') = (to_status = 'unknown'))
+	CHECK ((decision = 'unresolved') = (to_status = 'unknown')),
+	-- A correction observes the terminal state it is correcting and keeps it: the task row is
+	-- immutable after the first decision, so the ledger is where the new conclusion lives.
+	CHECK (correction = 0 OR (from_status <> 'unknown' AND to_status = from_status AND supersedes <> '')),
+	CHECK (length(supersedes) <= 36)
 ) STRICT;
 
 CREATE INDEX task_reconciliations_task_idx ON task_reconciliations (task_id, sequence);

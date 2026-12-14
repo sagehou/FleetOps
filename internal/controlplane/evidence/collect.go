@@ -31,7 +31,7 @@ func (s *Service) collectCore(ctx context.Context, task domain.Task, scope []dom
 	items := make([]domain.EvidenceItem, 0, 8)
 	missing := make([]domain.EvidenceMissingEvidence, 0, 2)
 
-	taskItem, err := s.taskItem(task, cutoff)
+	taskItem, err := s.taskItem(ctx, task, cutoff)
 	if err != nil {
 		return nil, nil, domain.AuditChainPosition{}, "", err
 	}
@@ -117,10 +117,22 @@ func checkScope(task domain.Task, scope []domain.ResourceScope) error {
 }
 
 // taskItem builds the task-record evidence.
-func (s *Service) taskItem(task domain.Task, cutoff domain.Timestamp) (domain.EvidenceItem, error) {
+func (s *Service) taskItem(ctx context.Context, task domain.Task,
+	cutoff domain.Timestamp) (domain.EvidenceItem, error) {
 	itemID, err := s.newID()
 	if err != nil {
 		return domain.EvidenceItem{}, fmt.Errorf("generate evidence item id: %w", err)
+	}
+	// The attempt ledger is the durable provenance of "which run this row describes". An unknown
+	// outcome is scoped to one attempt, so reconciliation (#43) needs the attempt frozen in the
+	// evidence instead of guessing it from the current row.
+	attempt := 0
+	latest, attemptErr := s.store.Tasks().LatestAttempt(ctx, task.ID)
+	switch {
+	case attemptErr == nil:
+		attempt = latest.Attempt
+	case !errors.Is(attemptErr, persistence.ErrNotFound):
+		return domain.EvidenceItem{}, fmt.Errorf("read evidence task attempt: %w", attemptErr)
 	}
 	collectedAt := task.CreatedAt
 	if task.FinishedAt != nil {
@@ -146,6 +158,7 @@ func (s *Service) taskItem(task domain.Task, cutoff domain.Timestamp) (domain.Ev
 			TaskID:          task.ID,
 			TaskType:        task.Type,
 			Status:          task.Status(),
+			Attempt:         attempt,
 			PlanID:          task.PlanID,
 			PlanFingerprint: task.PlanFingerprint,
 			CreatedAt:       task.CreatedAt,

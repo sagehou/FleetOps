@@ -208,9 +208,17 @@ of it, and it is a decision, never an inferred retry:
 - **Role boundary.** Admin may reconcile Low/Medium/High; only an Owner may reconcile Critical. An
   Operator, a custom role and an Agent principal are refused (403). Re-verifying MFA is mandatory
   on every decision, with the same server-side step-up window as an approval.
-- **Evidence.** The resolution must cite a frozen #44 evidence snapshot of *this* task (and of its
-  plan fingerprint when the snapshot names one). The repository re-verifies the snapshot digest
-  before returning it, so a tampered package cannot be used as proof.
+- **Evidence.** The resolution must cite a frozen #44 evidence snapshot of *this* task. Four facts
+  are re-derived, not merely present: the repository re-verifies the snapshot digest; the snapshot
+  must cover exactly the task's node targets (the same all-or-nothing scope rule the evidence
+  service applies); its `plan_fingerprint` must equal the task's; and the attempt frozen in the
+  task-record item must equal the attempt being resolved. An unknown outcome belongs to one
+  attempt, so a package frozen before that attempt (or for a different one) is refused with
+  `evidence_snapshot_attempt_mismatch` and audited. The frozen task record must itself be in the
+  `unknown` state: a package collected while the task was still running describes a different
+  moment, not the unresolved run (`evidence_snapshot_status_mismatch`). For a terminal task the
+  snapshot's `cutoff_at` must also not reach past the finish instant, because evidence from a
+  later window cannot say what that finished run did (`evidence_snapshot_cutoff_after_task_end`).
 - **Decisions and edges.** `confirmed_applied -> reconciled_present -> succeeded`,
   `confirmed_not_applied -> reconciled_absent -> failed`,
   `partially_applied -> reconciled_partial -> partially_succeeded`,
@@ -222,15 +230,25 @@ of it, and it is a decision, never an inferred retry:
 - **One execution.** A resolved task stays bound to its plan. Re-submitting that plan returns the
   original (now terminal) task; running the work again requires a new plan and approval, because the
   contract declares no `unknown -> approved` retry edge.
-- **Bounded automatic check.** The sweeper re-reads *stored* evidence for an unknown task at most
-  `MaxAutomaticUnknownChecks` (3) times, appends an `unresolved` ledger row and an
-  `task.unknown_checked` audit event per attempt, then stops and waits for a human. It never changes
-  the state. The Control Plane has no host read-back channel after an Agent vanished, and inventing
-  one here would be the failure mode this state exists to prevent.
-- **Durable ledger.** `task_reconciliations` (migration 0029) is append-only: decision, from/to
-  status, the evidence snapshot id, the operator and role, the step-up evidence and the instant.
-  A correction is a new row, never an UPDATE. The same facts go into the audit chain as
-  `task.reconciled` (or a denied record for a refused attempt).
+- **Bounded automatic check.** The sweeper re-reads the newest frozen snapshot of an unknown task
+  at most `MaxAutomaticUnknownChecks` (3) times. It reads through the same digest and exact-scope
+  rules, checks the frozen attempt and plan fingerprint, and records what it found as an
+  `unresolved` row: `automatic_evidence_missing` (no package yet), `automatic_evidence_unreadable`,
+  `automatic_evidence_inadmissible` (digest/scope/attempt/fingerprint disagreement) or
+  `automatic_evidence_inconclusive` (an intact package that still cannot confirm the outcome). The
+  ledger and the `task.unknown_checked` audit event name the snapshot id, cutoff, item count and
+  frozen attempt. The check never changes the task state. The Control Plane has no host read-back
+  channel after an Agent vanished, and inventing one here would be the failure mode this state
+  exists to prevent.
+- **Durable ledger and corrections.** `task_reconciliations` (migration 0030) is append-only:
+  decision, from/to status, attempt, the evidence snapshot id, the operator and role, the
+  step-up evidence and the instant. After a confirmed decision the task row is terminal and
+  immutable; a later conclusion is appended as a **correction** that names the row it supersedes
+  (`correction = 1`, `supersedes = <old id>`) and observes the frozen terminal state. The original
+  row is never updated, the task state is never rewritten, and the correction is audited with
+  `correction: true`/`applied_to_task: false` so a reader can see which conclusion actually took
+  effect. The same facts go into the audit chain as `task.reconciled` (or a denied record for a
+  refused attempt).
 
 ## Execution precheck
 

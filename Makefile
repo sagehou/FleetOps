@@ -458,12 +458,17 @@ stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up
 		TestEmergencyOverrideIsRequiredForBlockedCriticalPlan \
 		TestEmergencyOverrideExpiresWithTheApproval \
 		TestEmergencyOverrideRejectsANonBlockedPlan \
+		TestEmergencyOverrideRefusalsAreAudited \
 		TestUnknownReconciliationConfirmsApplied \
 		TestUnknownReconciliationConfirmsNotApplied \
 		TestUnknownReconciliationPartiallyAppliedAndCancelled \
 		TestUnknownReconciliationKeepsUnknownWhenUnresolved \
 		TestUnknownReconciliationRequiresRoleEvidenceAndStepUp \
+		TestUnknownReconciliationRequiresTheSnapshotAttempt \
+		TestUnknownReconciliationRefusesARunningTaskSnapshot \
+		TestUnknownReconciliationCorrectionIsAppended \
 		TestAutomaticUnknownCheckIsBoundedAndReadOnly \
+		TestAutomaticUnknownCheckReadsTheFrozenEvidence \
 		TestReconciliationRefusalIsForbiddenAndAudited \
 		TestStepUpRefusalIsForbiddenAndAudited \
 		TestStepUpAndReconciliationAuditIsComplete; do \

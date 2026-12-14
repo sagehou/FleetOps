@@ -280,6 +280,8 @@ type TaskReconciliation struct {
 	Decision           domain.ReconciliationDecision
 	FromStatus         domain.TaskStatus
 	ToStatus           domain.TaskStatus
+	// Attempt is the task attempt the decision is about.
+	Attempt            int
 	EvidenceSnapshotID string
 	Reason             string
 	ActorKind          domain.PrincipalKind
@@ -287,7 +289,12 @@ type TaskReconciliation struct {
 	ActorRole          domain.Role
 	StepUpMethod       *domain.StepUpMethod
 	StepUpAt           *domain.Timestamp
-	CreatedAt          domain.Timestamp
+	// Correction marks a decision appended after the task already reached its terminal state.
+	// It never rewrites the original row and never changes the task row.
+	Correction bool
+	// Supersedes is the id of the reconciliation row this correction corrects.
+	Supersedes string
+	CreatedAt  domain.Timestamp
 }
 
 // TaskAttempt is one stored claim record.

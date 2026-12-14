@@ -3855,12 +3855,17 @@ jobs:
             TestEmergencyOverrideIsRequiredForBlockedCriticalPlan
             TestEmergencyOverrideExpiresWithTheApproval
             TestEmergencyOverrideRejectsANonBlockedPlan
+            TestEmergencyOverrideRefusalsAreAudited
             TestUnknownReconciliationConfirmsApplied
             TestUnknownReconciliationConfirmsNotApplied
             TestUnknownReconciliationPartiallyAppliedAndCancelled
             TestUnknownReconciliationKeepsUnknownWhenUnresolved
             TestUnknownReconciliationRequiresRoleEvidenceAndStepUp
+            TestUnknownReconciliationRequiresTheSnapshotAttempt
+            TestUnknownReconciliationRefusesARunningTaskSnapshot
+            TestUnknownReconciliationCorrectionIsAppended
             TestAutomaticUnknownCheckIsBoundedAndReadOnly
+            TestAutomaticUnknownCheckReadsTheFrozenEvidence
             TestReconciliationRefusalIsForbiddenAndAudited
             TestStepUpRefusalIsForbiddenAndAudited
             TestStepUpAndReconciliationAuditIsComplete
@@ -3882,7 +3887,7 @@ jobs:
             exit 1
           fi
           echo "stepup: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 17
+          test "${count}" -ge 22
 
       - name: Upload step-up reports
         if: always()
