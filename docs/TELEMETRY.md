@@ -19,7 +19,8 @@ Delivered:
   upload backoff, normal-window aggregation, the rolling median + MAD detector, the
   administrator reset token and policy-derived expiry/joint judgment.
 - `internal/controlplane/telemetry` (Issue #32) — the baseline-reset entry and the
-  per-category retention sweep, alongside the aggregate ingestion store.
+  aggregate ingestion store. Per-category retention moved to
+  `internal/controlplane/maintenance` in Issue #28; the liveness sweeper no longer deletes data.
 - `internal/controlplane/telemetry` — application-service ingestion for heartbeats, metric
   batches, events, aggregates and inventory, plus the missing-heartbeat sweep and the
   `Sweeper` that runs it on a fixed cadence.
@@ -199,21 +200,15 @@ for the future read/analysis route; this Issue does not invent that API.
 
 ## Per-category retention
 
-The Control Plane applies retention independently per data category; a zero duration keeps
-that category forever. The categories and their age columns are:
+Retention is owned by Issue #28's maintenance scheduler, not by the liveness sweep. The
+telemetry service records samples, aggregates, heartbeat-ledger rows and events; it does not decide
+how long they live. The categories and flags are listed in [MAINTENANCE.md](MAINTENANCE.md).
 
-| Category | Table | Age column | CLI flag |
-|---|---|---|---|
-| Raw metric samples | `metric_samples` | `sampled_at` | `--retention-raw-samples` |
-| Aggregated rollups | `metric_aggregates` | `window_end` | `--retention-aggregates` |
-| Events | `events` | `occurred_at` | `--retention-events` |
-| Task results | `tasks` result columns | `finished_at` | `--retention-task-results` |
-
-Task-result retention clears `result_outcome`, step lists, exit summary and log reference on
-finished tasks; the task row itself is audit evidence and is never deleted. The liveness
-sweeper runs the retention pass on its tick, and a failure is logged and retried next tick
-without stopping liveness. `TestRetentionCategoriesExpireIndependently` proves that one
-category expiring does not remove another category's newer rows.
+The liveness sweeper only evaluates connectivity. Retention uses bounded batches, a separate
+cutoff per category and a passive WAL checkpoint after the run, so a catch-up sweep cannot hold the
+writer for the whole history. `TestRetentionCategoriesExpireIndependently` in
+`internal/controlplane/maintenance` proves that one category expiring does not remove another
+category's newer rows.
 
 ## Idempotency
 

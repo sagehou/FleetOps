@@ -2,7 +2,6 @@ package telemetry_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -672,114 +671,5 @@ func TestBaselineResetRequestIsScopedAndDelivered(t *testing.T) {
 	}
 	if _, err := f.service.BaselineResetToken(ctx, admin); !errors.Is(err, controltelemetry.ErrForbidden) {
 		t.Fatalf("human token read returned %v, want ErrForbidden", err)
-	}
-}
-
-// TestRetentionCategoriesExpireIndependently proves raw samples, aggregates, events and task
-// results have separate retention cutoffs on the Control Plane.
-func TestRetentionCategoriesExpireIndependently(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	f := newFixture(t, nil, func(config *controltelemetry.Config) {
-		config.Retention = controltelemetry.RetentionPolicy{
-			RawSamples:  time.Hour,
-			Aggregates:  3 * time.Hour,
-			Events:      time.Hour,
-			TaskResults: 4 * time.Hour,
-		}
-	})
-	now := instant()
-	old := now.Add(-2 * time.Hour)
-	older := now.Add(-4 * time.Hour)
-	recent := now.Add(-30 * time.Minute)
-
-	rawBatch := domain.MetricBatch{
-		BatchID: "retention-raw", NodeID: f.nodeID, AgentID: f.agentID,
-		Tier:    contract.UploadTierNormal,
-		Samples: []domain.MetricSample{metricSample("retention-raw-old", old)},
-	}
-	if _, err := f.store.Telemetry().ApplyMetricBatch(ctx, rawBatch, old); err != nil {
-		t.Fatalf("apply raw batch: %v", err)
-	}
-	minimum, maximum, average, last := 1.0, 1.0, 1.0, 1.0
-	aggregateBatch := domain.MetricBatch{
-		BatchID: "retention-agg", NodeID: f.nodeID, AgentID: f.agentID,
-		Tier:    contract.UploadTierNormal,
-		Samples: []domain.MetricSample{metricSample("retention-agg-sample", recent)},
-		Aggregates: []domain.MetricAggregate{{
-			SeriesKey: "system.cpu.usage_percent", Kind: contract.MetricKindGauge,
-			Unit: contract.MetricUnitPercent, WindowStart: older, WindowEnd: older,
-			SampleCount: 1, Min: &minimum, Max: &maximum, Avg: &average, Last: &last,
-		}},
-	}
-	if _, err := f.store.Telemetry().ApplyMetricBatch(ctx, aggregateBatch, older); err != nil {
-		t.Fatalf("apply aggregate batch: %v", err)
-	}
-	if err := f.store.Telemetry().RequestBaselineReset(ctx, f.nodeID, "retention-token", now, "test"); err != nil {
-		t.Fatalf("record reset token: %v", err)
-	}
-	if _, err := f.store.Telemetry().RecordEvent(ctx, domain.Event{
-		ID: "retention-event-old", Type: contract.EventTypeNodeRecovered, Severity: contract.SeverityInfo,
-		OccurredAt: old, Source: "test", Payload: map[string]any{},
-	}, old); err != nil {
-		t.Fatalf("record old event: %v", err)
-	}
-	if _, err := f.store.Telemetry().RecordEvent(ctx, domain.Event{
-		ID: "retention-event-new", Type: contract.EventTypeNodeRecovered, Severity: contract.SeverityInfo,
-		OccurredAt: recent, Source: "test", Payload: map[string]any{},
-	}, recent); err != nil {
-		t.Fatalf("record new event: %v", err)
-	}
-	taskIDs := []string{
-		"a1111111-1111-1111-1111-111111111111",
-		"b1111111-1111-1111-1111-111111111111",
-	}
-	for index, finished := range []time.Time{now.Add(-5 * time.Hour), now.Add(-3 * time.Hour)} {
-		if _, err := f.store.Database().Writer().ExecContext(ctx, `
-INSERT INTO tasks (id, type, risk, status, plan_fingerprint, created_by_kind, created_by_id,
-                   created_at, updated_at, finished_at, result_outcome, result_exit_summary)
-VALUES (?, 'test', 'low', 'succeeded', '', 'user', ?, ?, ?, ?, 'succeeded', '{}')`,
-			taskIDs[index], f.userID,
-			finished.UTC().Format(time.RFC3339Nano),
-			finished.UTC().Format(time.RFC3339Nano),
-			finished.UTC().Format(time.RFC3339Nano)); err != nil {
-			t.Fatalf("insert task %d: %v", index, err)
-		}
-	}
-
-	result, err := f.service.SweepRetention(ctx, now)
-	if err != nil {
-		t.Fatalf("sweep retention: %v", err)
-	}
-	if result.RawSamples != 1 || result.Aggregates != 1 || result.Events != 1 || result.TaskResults != 1 {
-		t.Fatalf("retention result = %+v, want one row per category", result)
-	}
-
-	var rawSamples, aggregates, events int
-	for query, destination := range map[string]*int{
-		`SELECT COUNT(*) FROM metric_samples`:    &rawSamples,
-		`SELECT COUNT(*) FROM metric_aggregates`: &aggregates,
-		`SELECT COUNT(*) FROM events`:            &events,
-	} {
-		if err := f.store.Database().Reader().QueryRowContext(ctx, query).Scan(destination); err != nil {
-			t.Fatalf("count %s: %v", query, err)
-		}
-	}
-	if rawSamples != 1 || aggregates != 0 || events != 1 {
-		t.Fatalf("remaining raw/aggregate/event rows = %d/%d/%d, want 1/0/1",
-			rawSamples, aggregates, events)
-	}
-	var oldOutcome, newOutcome sql.NullString
-	if err := f.store.Database().Reader().QueryRowContext(ctx,
-		`SELECT result_outcome FROM tasks WHERE id = 'a1111111-1111-1111-1111-111111111111'`).Scan(&oldOutcome); err != nil {
-		t.Fatalf("read old task result: %v", err)
-	}
-	if err := f.store.Database().Reader().QueryRowContext(ctx,
-		`SELECT result_outcome FROM tasks WHERE id = 'b1111111-1111-1111-1111-111111111111'`).Scan(&newOutcome); err != nil {
-		t.Fatalf("read new task result: %v", err)
-	}
-	if oldOutcome.Valid || !newOutcome.Valid || newOutcome.String != "succeeded" {
-		t.Fatalf("task outcomes after retention = old %+v new %+v", oldOutcome, newOutcome)
 	}
 }

@@ -521,6 +521,59 @@ func TestAuditRetentionDeletesOnlyWholeCheckpointedSegments(t *testing.T) {
 	}
 }
 
+// TestAuditRetentionBackgroundIsBounded proves the maintenance scheduler can stop at a complete
+// checkpointed segment boundary instead of deleting an unbounded prefix in one write transaction.
+func TestAuditRetentionBackgroundIsBounded(t *testing.T) {
+	ctx := context.Background()
+	store := openAuditStore(t)
+	clock := &fixedClock{now: time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)}
+	retention := domain.AuditRetentionPolicy{
+		Categories: []domain.AuditRetentionCategory{{
+			Name:           "auth",
+			ActionPrefixes: []string{"auth."},
+			Retain:         time.Hour,
+		}},
+		Default: time.Hour,
+	}
+	service := newAuditService(t, store, clock, auditcore.NoopAnchor{}, retention)
+	recordEvent(t, service, clock, "auth.login.succeeded", nil)
+	recordEvent(t, service, clock, "auth.login.failed", nil)
+	firstCheckpoint, err := service.CreateCheckpoint(ctx, adminActor(t))
+	if err != nil {
+		t.Fatalf("first checkpoint: %v", err)
+	}
+	clock.Advance(2 * time.Hour)
+	recordEvent(t, service, clock, "task.started", nil)
+	recordEvent(t, service, clock, "policy.updated", nil)
+	secondCheckpoint, err := service.CreateCheckpoint(ctx, adminActor(t))
+	if err != nil {
+		t.Fatalf("second checkpoint: %v", err)
+	}
+
+	first, err := service.SweepRetentionBackground(ctx, clock.Now(), 1)
+	if err != nil {
+		t.Fatalf("first bounded sweep: %v", err)
+	}
+	if first.DeletedEvents != 2 || first.DeletedThroughSequence != firstCheckpoint.Sequence {
+		t.Fatalf("first bounded result = %+v", first)
+	}
+	clock.Advance(2 * time.Hour)
+	second, err := service.SweepRetentionBackground(ctx, clock.Now(), 1)
+	if err != nil {
+		t.Fatalf("second bounded sweep: %v", err)
+	}
+	if second.DeletedEvents != 2 || second.DeletedThroughSequence != secondCheckpoint.Sequence {
+		t.Fatalf("second bounded result = %+v", second)
+	}
+	remaining, err := store.Audit().AuditRecords(ctx, 1, 100)
+	if err != nil {
+		t.Fatalf("read retained records: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("retained records = %+v, want none", remaining)
+	}
+}
+
 type failingAnchor struct{}
 
 func (failingAnchor) Name() string { return "failing" }

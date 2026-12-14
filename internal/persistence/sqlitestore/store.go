@@ -217,6 +217,11 @@ func (s *Store) Notifications() persistence.NotificationRepository {
 	return &notificationRepo{r: &repos{store: s}}
 }
 
+// Maintenance returns the bounded retention surface owned by Issue #28.
+func (s *Store) Maintenance() persistence.MaintenanceRepository {
+	return &maintenanceRepo{r: &repos{store: s}}
+}
+
 // WriteTx runs fn inside one write transaction.
 func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error {
 	if s == nil || s.db == nil {
@@ -351,7 +356,7 @@ func (s *Store) Backup(ctx context.Context, request persistence.BackupRequest) (
 		SkipVerification: request.SkipVerification,
 	})
 	if err != nil {
-		return persistence.BackupResult{}, fmt.Errorf("%w: %w", persistence.ErrBackupFailed, err)
+		return persistence.BackupResult{}, fmt.Errorf("%w: %w", persistence.ErrBackupFailed, mapError(err))
 	}
 	return persistence.BackupResult{
 		Path:          result.Path,
@@ -382,11 +387,17 @@ func (s *Store) VerifyRestore(ctx context.Context, request persistence.RestoreRe
 	}
 	verification, err := sqlitebackup.Verify(ctx, request.BackupPath, workspace, request.ApplyMigrations, s.migrations)
 	if err != nil {
-		return persistence.RestoreResult{}, fmt.Errorf("%w: %w", persistence.ErrRestoreVerificationFailed, err)
+		if errors.Is(err, sqlitebackup.ErrWorkspaceNotOwned) {
+			return persistence.RestoreResult{}, fmt.Errorf("%w: %w: %w",
+				persistence.ErrRestoreVerificationFailed,
+				persistence.ErrRestoreWorkspaceNotOwned,
+				mapError(err))
+		}
+		return persistence.RestoreResult{}, fmt.Errorf("%w: %w", persistence.ErrRestoreVerificationFailed, mapError(err))
 	}
 	digest, err := sqlitebackup.Digest(request.BackupPath)
 	if err != nil {
-		return persistence.RestoreResult{}, fmt.Errorf("%w: %w", persistence.ErrRestoreVerificationFailed, err)
+		return persistence.RestoreResult{}, fmt.Errorf("%w: %w", persistence.ErrRestoreVerificationFailed, mapError(err))
 	}
 	info, statErr := os.Stat(request.BackupPath)
 	var size int64
@@ -422,6 +433,82 @@ func (s *Store) Checkpoint(ctx context.Context, mode persistence.CheckpointMode)
 		Busy:              result.Busy,
 		LogFrames:         result.LogFrames,
 		CheckpointedFrame: result.CheckpointedFrame,
+	}, nil
+}
+
+// Size reports the database footprint and SQLite page counters.
+func (s *Store) Size(ctx context.Context) (persistence.DatabaseSize, error) {
+	if s == nil || s.db == nil {
+		return persistence.DatabaseSize{}, persistence.ErrClosed
+	}
+	var size persistence.DatabaseSize
+	info, err := os.Stat(s.db.Path())
+	if err != nil {
+		return persistence.DatabaseSize{}, fmt.Errorf("stat database: %w", err)
+	}
+	size.SizeBytes = info.Size()
+	for _, sidecar := range []struct {
+		suffix      string
+		destination *int64
+	}{
+		{"-wal", &size.WALSizeBytes},
+		{"-shm", &size.SHMSizeBytes},
+	} {
+		if info, err := os.Stat(s.db.Path() + sidecar.suffix); err == nil {
+			*sidecar.destination = info.Size()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return persistence.DatabaseSize{}, fmt.Errorf("stat database %s: %w", sidecar.suffix, err)
+		}
+	}
+	row := s.db.Reader().QueryRowContext(ctx, "PRAGMA page_count")
+	if err := row.Scan(&size.PageCount); err != nil {
+		return persistence.DatabaseSize{}, mapError(fmt.Errorf("read page_count: %w", err))
+	}
+	if err := s.db.Reader().QueryRowContext(ctx, "PRAGMA page_size").Scan(&size.PageSize); err != nil {
+		return persistence.DatabaseSize{}, mapError(fmt.Errorf("read page_size: %w", err))
+	}
+	if err := s.db.Reader().QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&size.FreePages); err != nil {
+		return persistence.DatabaseSize{}, mapError(fmt.Errorf("read freelist_count: %w", err))
+	}
+	return size, nil
+}
+
+// IntegrityCheck runs SQLite's integrity and foreign-key checks.
+func (s *Store) IntegrityCheck(ctx context.Context) (persistence.IntegrityResult, error) {
+	if s == nil || s.db == nil {
+		return persistence.IntegrityResult{}, persistence.ErrClosed
+	}
+	started := time.Now()
+	if err := s.db.IntegrityCheck(ctx); err != nil {
+		return persistence.IntegrityResult{DurationMS: time.Since(started).Milliseconds()}, mapError(err)
+	}
+	if err := s.db.CheckForeignKeys(ctx); err != nil {
+		return persistence.IntegrityResult{DurationMS: time.Since(started).Milliseconds()}, mapError(err)
+	}
+	return persistence.IntegrityResult{OK: true, DurationMS: time.Since(started).Milliseconds()}, nil
+}
+
+// Vacuum rewrites the database to reclaim free pages.
+func (s *Store) Vacuum(ctx context.Context) (persistence.VacuumResult, error) {
+	if s == nil || s.db == nil {
+		return persistence.VacuumResult{}, persistence.ErrClosed
+	}
+	before, err := s.Size(ctx)
+	if err != nil {
+		return persistence.VacuumResult{}, err
+	}
+	started := time.Now()
+	if err := s.db.Vacuum(ctx); err != nil {
+		return persistence.VacuumResult{BeforeBytes: before.SizeBytes}, mapError(err)
+	}
+	after, err := s.Size(ctx)
+	if err != nil {
+		return persistence.VacuumResult{BeforeBytes: before.SizeBytes}, err
+	}
+	return persistence.VacuumResult{
+		BeforeBytes: before.SizeBytes,
+		AfterBytes:  after.SizeBytes,
+		DurationMS:  time.Since(started).Milliseconds(),
 	}, nil
 }
 
@@ -526,6 +613,9 @@ func (r *repos) Tasks() persistence.TaskRepository { return &taskRepo{r: r} }
 func (r *repos) ResourceGraph() persistence.ResourceGraphRepository {
 	return &resourceGraphRepo{r: r}
 }
+func (r *repos) Maintenance() persistence.MaintenanceRepository {
+	return &maintenanceRepo{r: r}
+}
 func (r *repos) Plans() persistence.PlanRepository       { return &planRepo{r: r} }
 func (r *repos) Packages() persistence.PackageRepository { return &packageRepo{r: r} }
 
@@ -587,7 +677,7 @@ func mapError(err error) error {
 		return fmt.Errorf("%w: %w", persistence.ErrBusy, err)
 	case errors.Is(err, sqliteconn.ErrDiskFull):
 		return fmt.Errorf("%w: %w", persistence.ErrDiskFull, err)
-	case errors.Is(err, sqliteconn.ErrCorrupt):
+	case errors.Is(err, sqliteconn.ErrCorrupt), errors.Is(err, sqliteconn.ErrIntegrity):
 		return fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
 	case errors.Is(err, sqliteconn.ErrConstraint):
 		return fmt.Errorf("%w: %w", persistence.ErrConflict, err)

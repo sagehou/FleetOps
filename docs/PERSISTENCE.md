@@ -114,6 +114,8 @@ internal/persistence/sqlitestore/migrations/
   drift/         0019_config_drift.sql
   adaptive/      0020_metric_aggregates.sql
   packages/      0021_package_update_state.sql
+  maintenance/   0022_notification_retention.sql
+  maintenance/   0023_retention_indexes.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -148,7 +150,15 @@ internal/persistence/sqlitestore/migrations/
 | 0019 | #22 configuration-drift projection | shipped |
 | 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
 | 0021 | #24 package-update current-state projection and additive event type | shipped |
-| 0022+ | next feature Issue | append in a new directory |
+| 0022 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
+| 0023 | #28 indexes for the bounded retention queries | this PR |
+| 0024+ | next feature Issue | append in a new directory |
+
+`0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
+queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,
+`event_batches.received_at`, `tasks.finished_at` (partial) and a partial
+`notifications.updated_at` index for terminal deliveries. The existing composite indexes lead with
+a node/agent/series column and cannot serve a global oldest-first batch.
 
 ### Runner behaviour
 
@@ -199,6 +209,7 @@ the sort would return the first page forever.
 | Audit is append-only | `BEFORE UPDATE` is refused; `BEFORE DELETE` is refused unless a matching `audit_retention_segments` row covers the sequence. The trigger itself checks only that sequence range. |
 | Audit events carry chain linkage | `hash` and `prev_hash` are `NOT NULL` with a 64-hex `CHECK`; `audit_chain_state` serializes the next sequence and head |
 | Signed audit checkpoints are immutable | `BEFORE UPDATE`/`BEFORE DELETE` triggers on `audit_checkpoints` raise `ABORT` |
+| Notification attempts are append-only | `BEFORE UPDATE` is refused; `BEFORE DELETE` is refused unless a `notification_retention_segments` row explains the removal |
 | Retention cannot leave an unexplained gap | the trigger guards the sequence range; the audit verifier additionally requires the segment to match its signed checkpoint id/hash and rejects overlap with retained rows |
 | Agent audit records its owning user | `CHECK (actor_kind <> 'agent' OR owning_user_id <> '')` |
 | A granted capability keeps its scope and constraints | `agent_capabilities.scopes` / `.constraints` are JSON columns written and read back unchanged; scope types are CHECKed against the contract |
@@ -234,6 +245,7 @@ Issue adds only its repository:
 | `log_sources` (migration 0016) | #19 |
 | `mcp_credentials`, `mcp_credential_secrets` (migration 0017) | #37 |
 | `package_update_state` (migration 0021) | #24 |
+| `notification_retention_segments` and the explained-delete trigger (migration 0022) | #28 |
 
 `users` and `profile_preferences` are owned by #4 because the Profile preference persistence is an
 acceptance criterion of this Issue. `users` holds only the account directory row: id, login name,
@@ -245,7 +257,12 @@ statement cannot name one.
 ### Online backup
 
 `Store.Backup` produces a snapshot with `VACUUM INTO`, which SQLite documents as a consistent
-snapshot of a live database:
+snapshot of a live database. **This is the `VACUUM INTO` form of an online snapshot, not the
+`sqlite3_backup_*` C API.** It is the single snapshot primitive Issue #4 established and tested;
+using one form avoids two codepaths with different failure modes. The consistency argument is the
+same one SQLite documents: `VACUUM INTO` evaluates against its own read transaction and writes a
+self-contained file, so a concurrent writer's newer commit is simply not included and no torn page
+reaches the snapshot.
 
 - It runs outside a transaction (`SQLite` rejects `VACUUM INTO` inside one) and takes its own read
   transaction, so concurrent writers continue and their newer commits are simply not included.
@@ -277,6 +294,10 @@ operation in the package, so it is guarded by an allowlist rather than a recursi
 
 `ApplyMigrations` proves forward compatibility: an older snapshot is migrated to the current schema
 before checking, which is the property a restore point needs to stay useful after an upgrade.
+
+The scheduled backup, its retention and the isolated restore proof are documented in
+[MAINTENANCE.md](MAINTENANCE.md). The primitive here remains the storage contract; #28 owns the
+policy and the schedule.
 
 ## Failure behaviour
 
@@ -323,5 +344,6 @@ need no privilege.
   file. A clean stop is therefore distinguishable from a crash.
 - The Docker volume holding the database must be a local persistent volume. The filesystem guard
   enforces this at startup.
-- Retention, cleanup and the backup schedule belong to Issue #28; this Issue provides the primitive
-  and the verification, not the policy.
+- Retention, cleanup and the backup schedule belong to Issue #28; see
+  [MAINTENANCE.md](MAINTENANCE.md). This Issue provides the primitive and the verification, not the
+  policy.
