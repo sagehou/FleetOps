@@ -591,7 +591,10 @@ func (s *Store) logf(format string, args ...any) {
 // without each repository opening a nested transaction.
 type repos struct {
 	store *Store
-	tx    *sql.Tx
+	// tx is the transaction this view is bound to. It is the shared statement surface rather
+	// than *sql.Tx so an internal projection can build a transaction-bound repository view from
+	// the dbTX handle it receives without an unsafe type assertion.
+	tx dbTX
 }
 
 var _ persistence.Repositories = (*repos)(nil)
