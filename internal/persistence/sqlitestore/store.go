@@ -96,7 +96,10 @@ func New(ctx context.Context, config Config) (*Store, error) {
 		MountInfoPath:          config.MountInfoPath,
 	})
 	if err != nil {
-		return nil, err
+		// sqliteconn.Open can fail while reading a pragma from an unreadable page before it
+		// classifies the driver error. Classify and map here so an operator-facing integrity
+		// command sees the stable corrupt/closed/busy vocabulary instead of a raw driver code.
+		return nil, mapError(sqliteconn.Classify(err))
 	}
 	clock := config.Clock
 	if clock == nil {

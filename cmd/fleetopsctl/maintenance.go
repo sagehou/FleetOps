@@ -85,6 +85,11 @@ func runMaintenance(args []string, dataDir string, stdout, stderr io.Writer) err
 	case "integrity-check":
 		store, err := openLocalStore(ctx, paths)
 		if err != nil {
+			// A database corrupt enough to fail the open still gets the machine-readable
+			// outcome: silence would make a script treat a corrupt file as an empty success.
+			if encodeErr := writeMaintenanceJSON(stdout, maintenance.IntegrityCheckFailure(err)); encodeErr != nil {
+				return encodeErr
+			}
 			return err
 		}
 		outcome, integrityErr := maintenance.IntegrityCheckNow(ctx, store)
