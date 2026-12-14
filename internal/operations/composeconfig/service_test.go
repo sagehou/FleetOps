@@ -40,7 +40,7 @@ func (f *fakeRepository) seed(snapshot agentcompose.Snapshot) {
 
 func (f *fakeRepository) GetComposeSnapshot(_ context.Context, nodeID domain.NodeID,
 	project, digest string) (agentcompose.Snapshot, error) {
-	snapshot, found := f.snapshots[string(nodeID)+"\x00"+project+"\x00"+digest]
+	snapshot, found := f.snapshots[nodeID+"\x00"+project+"\x00"+digest]
 	if !found {
 		return agentcompose.Snapshot{}, persistence.ErrNotFound
 	}
@@ -105,7 +105,8 @@ func (f *fakeDenials) RecordDenial(_ context.Context, _ app.Actor, _ []domain.Re
 	return nil
 }
 
-func buildSnapshot(t *testing.T, nodeID domain.NodeID, project, image string, complete bool) agentcompose.Snapshot {
+func buildSnapshot(t *testing.T, nodeID domain.NodeID, image string, complete bool) agentcompose.Snapshot {
+	const project = "shop"
 	t.Helper()
 	content := []byte("services:\n  web:\n    image: " + image + "\n")
 	sum := sha256.Sum256(content)
@@ -152,7 +153,7 @@ func ownerActor(nodeID domain.NodeID, withStepUp bool) app.Actor {
 		Permissions: []domain.Permission{
 			domain.PermissionResourcesRead, domain.PermissionPlansCreate, domain.PermissionPlansApprove,
 		},
-		Scopes:    []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: string(nodeID)}},
+		Scopes:    []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
 		Transport: domain.TransportREST,
 	}
 	if withStepUp {
@@ -182,7 +183,7 @@ func (f clockFunc) Now() domain.Timestamp { return f() }
 
 func TestComposeServiceReadsUnderTheCallersScope(t *testing.T) {
 	repo := newFakeRepository()
-	snapshot := buildSnapshot(t, testNode, "shop", "nginx:1.27", true)
+	snapshot := buildSnapshot(t, testNode, "nginx:1.27", true)
 	repo.seed(snapshot)
 	audit := &fakeAudit{}
 	service := newService(t, repo, audit, &fakeDenials{})
@@ -207,7 +208,7 @@ func TestComposeServiceReadsUnderTheCallersScope(t *testing.T) {
 
 func TestComposeServiceDeniesOutOfScopeWithAuthzDenied(t *testing.T) {
 	repo := newFakeRepository()
-	snapshot := buildSnapshot(t, testNode, "shop", "nginx:1.27", true)
+	snapshot := buildSnapshot(t, testNode, "nginx:1.27", true)
 	repo.seed(snapshot)
 	audit := &fakeAudit{}
 	denials := &fakeDenials{}
@@ -228,7 +229,7 @@ func TestComposeServiceDeniesOutOfScopeWithAuthzDenied(t *testing.T) {
 
 func TestComposeServiceRequiresPlanPermission(t *testing.T) {
 	repo := newFakeRepository()
-	snapshot := buildSnapshot(t, testNode, "shop", "nginx:1.27", true)
+	snapshot := buildSnapshot(t, testNode, "nginx:1.27", true)
 	repo.seed(snapshot)
 	audit := &fakeAudit{}
 	denials := &fakeDenials{}
@@ -239,7 +240,7 @@ func TestComposeServiceRequiresPlanPermission(t *testing.T) {
 			DisplayName: "viewer",
 		},
 		Permissions: []domain.Permission{domain.PermissionResourcesRead},
-		Scopes:      []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: string(testNode)}},
+		Scopes:      []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNode}},
 	}
 	if _, err := service.PlanRestore(context.Background(), viewer, testNode, "shop", snapshot.Digest); err == nil {
 		t.Fatalf("a viewer created a restore plan")
@@ -251,7 +252,7 @@ func TestComposeServiceRequiresPlanPermission(t *testing.T) {
 
 func TestComposeServiceAuditsPlanAndApproval(t *testing.T) {
 	repo := newFakeRepository()
-	snapshot := buildSnapshot(t, testNode, "shop", "nginx:1.27", true)
+	snapshot := buildSnapshot(t, testNode, "nginx:1.27", true)
 	repo.seed(snapshot)
 	audit := &fakeAudit{}
 	service := newService(t, repo, audit, &fakeDenials{})
@@ -285,7 +286,7 @@ func TestComposeServiceAuditsPlanAndApproval(t *testing.T) {
 
 func TestComposeServiceApprovalNeedsFreshStepUp(t *testing.T) {
 	repo := newFakeRepository()
-	snapshot := buildSnapshot(t, testNode, "shop", "nginx:1.27", true)
+	snapshot := buildSnapshot(t, testNode, "nginx:1.27", true)
 	repo.seed(snapshot)
 	audit := &fakeAudit{}
 	denials := &fakeDenials{}
@@ -313,7 +314,7 @@ func TestComposeServiceApprovalNeedsFreshStepUp(t *testing.T) {
 
 func TestComposeServiceRefusesAnIncompleteSnapshot(t *testing.T) {
 	repo := newFakeRepository()
-	snapshot := buildSnapshot(t, testNode, "shop", "nginx:1.27", false)
+	snapshot := buildSnapshot(t, testNode, "nginx:1.27", false)
 	repo.seed(snapshot)
 	audit := &fakeAudit{}
 	service := newService(t, repo, audit, &fakeDenials{})
@@ -332,8 +333,8 @@ func TestComposeServiceRefusesAnIncompleteSnapshot(t *testing.T) {
 
 func TestComposeServiceDiffIsReproducible(t *testing.T) {
 	repo := newFakeRepository()
-	from := buildSnapshot(t, testNode, "shop", "nginx:1.27", true)
-	to := buildSnapshot(t, testNode, "shop", "nginx:1.28", true)
+	from := buildSnapshot(t, testNode, "nginx:1.27", true)
+	to := buildSnapshot(t, testNode, "nginx:1.28", true)
 	repo.seed(from)
 	repo.seed(to)
 	service := newService(t, repo, &fakeAudit{}, &fakeDenials{})
@@ -361,7 +362,7 @@ func TestComposeServiceDiffIsReproducible(t *testing.T) {
 
 func TestComposeServiceApprovalRefusesAChangedPlan(t *testing.T) {
 	repo := newFakeRepository()
-	snapshot := buildSnapshot(t, testNode, "shop", "nginx:1.27", true)
+	snapshot := buildSnapshot(t, testNode, "nginx:1.27", true)
 	repo.seed(snapshot)
 	service := newService(t, repo, &fakeAudit{}, &fakeDenials{})
 	actor := ownerActor(testNode, true)

@@ -368,14 +368,14 @@ func (s *Service) authorizeNode(ctx context.Context, actor app.Actor, nodeID dom
 		return nil
 	}
 	for _, scope := range actor.Scopes {
-		if scope.Type == contract.ScopeTypeNode && scope.ID == string(nodeID) {
+		if scope.Type == contract.ScopeTypeNode && scope.ID == nodeID {
 			return nil
 		}
 	}
 	if s.config.NodeGroup != nil {
 		if group := s.config.NodeGroup(ctx, nodeID); group != nil {
 			for _, scope := range actor.Scopes {
-				if scope.Type == contract.ScopeTypeNodeGroup && scope.ID == string(*group) {
+				if scope.Type == contract.ScopeTypeNodeGroup && scope.ID == *group {
 					return nil
 				}
 			}
@@ -433,7 +433,7 @@ func (s *Service) recordEvent(ctx context.Context, actor app.Actor, action strin
 			PrincipalKind: actor.Principal.Kind,
 			OwningUserID:  actor.OwningUserID,
 		},
-		Target:      []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: string(nodeID)}},
+		Target:      []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
 		Transport:   transport,
 		Sensitivity: contract.SensitivityInternal,
 		Redaction: domain.RedactionRecord{

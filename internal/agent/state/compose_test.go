@@ -178,7 +178,7 @@ func TestComposeStoreRefusesATamperedSnapshot(t *testing.T) {
 	var raw string
 	if err := db.SQL().QueryRowContext(ctx, `
 SELECT snapshot_json FROM agent_compose_snapshot WHERE node_id = ? AND project = ? AND digest = ?`,
-		string(nodeID), "shop", snapshot.Digest).Scan(&raw); err != nil {
+		nodeID, "shop", snapshot.Digest).Scan(&raw); err != nil {
 		t.Fatalf("read stored snapshot: %v", err)
 	}
 	var tampered composeconfig.Snapshot
@@ -192,7 +192,7 @@ SELECT snapshot_json FROM agent_compose_snapshot WHERE node_id = ? AND project =
 	}
 	if _, err := db.SQL().ExecContext(ctx, `
 UPDATE agent_compose_snapshot SET snapshot_json = ? WHERE node_id = ? AND project = ? AND digest = ?`,
-		string(encoded), string(nodeID), "shop", snapshot.Digest); err != nil {
+		string(encoded), nodeID, "shop", snapshot.Digest); err != nil {
 		t.Fatalf("tamper snapshot: %v", err)
 	}
 	if _, err := store.GetSnapshot(ctx, nodeID, "shop", snapshot.Digest); err == nil {
