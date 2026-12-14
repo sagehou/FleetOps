@@ -462,6 +462,9 @@ VALUES (?, ?, ?, 0, ?)`,
 				if err := applyPackageUpdateProjection(ctx, tx, event, receivedAt); err != nil {
 					return err
 				}
+				if err := applyWatchtowerProjection(ctx, t.r, tx, event, receivedAt); err != nil {
+					return err
+				}
 				inserted++
 			}
 		}

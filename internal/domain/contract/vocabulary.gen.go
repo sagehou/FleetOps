@@ -366,37 +366,45 @@ type EventType string
 //
 // These constants are wire and persisted values: never rename or translate them.
 const (
-	EventTypeNodeEnrolled           EventType = "node.enrolled"
-	EventTypeNodeRetired            EventType = "node.retired"
-	EventTypeNodeDisabled           EventType = "node.disabled"
-	EventTypeNodeEnabled            EventType = "node.enabled"
-	EventTypeNodeUnreachable        EventType = "node.unreachable"
-	EventTypeNodeRecovered          EventType = "node.recovered"
-	EventTypeAgentRotationDue       EventType = "agent.rotation_due"
-	EventTypeAgentSuspended         EventType = "agent.suspended"
-	EventTypeAgentRevoked           EventType = "agent.revoked"
-	EventTypeMetricAnomalyDetected  EventType = "metric.anomaly.detected"
-	EventTypeMetricAnomalyRecovered EventType = "metric.anomaly.recovered"
-	EventTypeTaskCreated            EventType = "task.created"
-	EventTypeTaskAwaitingApproval   EventType = "task.awaiting_approval"
-	EventTypeTaskApproved           EventType = "task.approved"
-	EventTypeTaskClaimed            EventType = "task.claimed"
-	EventTypeTaskCancelled          EventType = "task.cancelled"
-	EventTypeTaskUnknown            EventType = "task.unknown"
-	EventTypeTaskSucceeded          EventType = "task.succeeded"
-	EventTypeTaskFailed             EventType = "task.failed"
-	EventTypeApprovalGranted        EventType = "approval.granted"
-	EventTypeApprovalRejected       EventType = "approval.rejected"
-	EventTypeApprovalExpired        EventType = "approval.expired"
-	EventTypePolicyRevisionChanged  EventType = "policy.revision_changed"
-	EventTypeConfigDriftDetected    EventType = "config.drift_detected"
-	EventTypeConfigDriftCleared     EventType = "config.drift_cleared"
-	EventTypePackageUpdatesDetected EventType = "package.updates_detected"
-	EventTypeExportRequested        EventType = "export.requested"
-	EventTypeExportCompleted        EventType = "export.completed"
-	EventTypeExportFailed           EventType = "export.failed"
-	EventTypeBackupCompleted        EventType = "backup.completed"
-	EventTypeBackupFailed           EventType = "backup.failed"
+	EventTypeNodeEnrolled                EventType = "node.enrolled"
+	EventTypeNodeRetired                 EventType = "node.retired"
+	EventTypeNodeDisabled                EventType = "node.disabled"
+	EventTypeNodeEnabled                 EventType = "node.enabled"
+	EventTypeNodeUnreachable             EventType = "node.unreachable"
+	EventTypeNodeRecovered               EventType = "node.recovered"
+	EventTypeAgentRotationDue            EventType = "agent.rotation_due"
+	EventTypeAgentSuspended              EventType = "agent.suspended"
+	EventTypeAgentRevoked                EventType = "agent.revoked"
+	EventTypeMetricAnomalyDetected       EventType = "metric.anomaly.detected"
+	EventTypeMetricAnomalyRecovered      EventType = "metric.anomaly.recovered"
+	EventTypeTaskCreated                 EventType = "task.created"
+	EventTypeTaskAwaitingApproval        EventType = "task.awaiting_approval"
+	EventTypeTaskApproved                EventType = "task.approved"
+	EventTypeTaskClaimed                 EventType = "task.claimed"
+	EventTypeTaskCancelled               EventType = "task.cancelled"
+	EventTypeTaskUnknown                 EventType = "task.unknown"
+	EventTypeTaskSucceeded               EventType = "task.succeeded"
+	EventTypeTaskFailed                  EventType = "task.failed"
+	EventTypeApprovalGranted             EventType = "approval.granted"
+	EventTypeApprovalRejected            EventType = "approval.rejected"
+	EventTypeApprovalExpired             EventType = "approval.expired"
+	EventTypePolicyRevisionChanged       EventType = "policy.revision_changed"
+	EventTypeConfigDriftDetected         EventType = "config.drift_detected"
+	EventTypeConfigDriftCleared          EventType = "config.drift_cleared"
+	EventTypePackageUpdatesDetected      EventType = "package.updates_detected"
+	EventTypeWatchtowerObserved          EventType = "watchtower.observed"
+	EventTypeWatchtowerUpdateDetected    EventType = "watchtower.update_detected"
+	EventTypeWatchtowerUpdateFailed      EventType = "watchtower.update_failed"
+	EventTypeWatchtowerUpdateRecovered   EventType = "watchtower.update_recovered"
+	EventTypeWatchtowerInactive          EventType = "watchtower.inactive"
+	EventTypeWatchtowerActivityResumed   EventType = "watchtower.activity_resumed"
+	EventTypeWatchtowerInstanceExited    EventType = "watchtower.instance_exited"
+	EventTypeWatchtowerInstanceRecovered EventType = "watchtower.instance_recovered"
+	EventTypeExportRequested             EventType = "export.requested"
+	EventTypeExportCompleted             EventType = "export.completed"
+	EventTypeExportFailed                EventType = "export.failed"
+	EventTypeBackupCompleted             EventType = "backup.completed"
+	EventTypeBackupFailed                EventType = "backup.failed"
 )
 
 // EventTypeValues lists every legal EventType value once.
@@ -427,6 +435,14 @@ var EventTypeValues = []EventType{
 	"config.drift_detected",
 	"config.drift_cleared",
 	"package.updates_detected",
+	"watchtower.observed",
+	"watchtower.update_detected",
+	"watchtower.update_failed",
+	"watchtower.update_recovered",
+	"watchtower.inactive",
+	"watchtower.activity_resumed",
+	"watchtower.instance_exited",
+	"watchtower.instance_recovered",
 	"export.requested",
 	"export.completed",
 	"export.failed",

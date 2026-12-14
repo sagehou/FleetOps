@@ -96,7 +96,10 @@ func New(ctx context.Context, config Config) (*Store, error) {
 		MountInfoPath:          config.MountInfoPath,
 	})
 	if err != nil {
-		return nil, err
+		// sqliteconn.Open can fail while reading a pragma from an unreadable page before it
+		// classifies the driver error. Classify and map here so an operator-facing integrity
+		// command sees the stable corrupt/closed/busy vocabulary instead of a raw driver code.
+		return nil, mapError(sqliteconn.Classify(err))
 	}
 	clock := config.Clock
 	if clock == nil {
@@ -161,6 +164,11 @@ func (s *Store) Plans() persistence.PlanRepository { return &planRepo{r: &repos{
 // Packages returns the package-update projection repository.
 func (s *Store) Packages() persistence.PackageRepository {
 	return &packageRepo{r: &repos{store: s}}
+}
+
+// Watchtower returns the current Watchtower observation projection repository (#23).
+func (s *Store) Watchtower() persistence.WatchtowerRepository {
+	return &watchtowerRepo{r: &repos{store: s}}
 }
 
 // Profiles returns the profile preference repository.
@@ -591,7 +599,10 @@ func (s *Store) logf(format string, args ...any) {
 // without each repository opening a nested transaction.
 type repos struct {
 	store *Store
-	tx    *sql.Tx
+	// tx is the transaction this view is bound to. It is the shared statement surface rather
+	// than *sql.Tx so an internal projection can build a transaction-bound repository view from
+	// the dbTX handle it receives without an unsafe type assertion.
+	tx dbTX
 }
 
 var _ persistence.Repositories = (*repos)(nil)
@@ -626,6 +637,9 @@ func (r *repos) Maintenance() persistence.MaintenanceRepository {
 }
 func (r *repos) Plans() persistence.PlanRepository       { return &planRepo{r: r} }
 func (r *repos) Packages() persistence.PackageRepository { return &packageRepo{r: r} }
+func (r *repos) Watchtower() persistence.WatchtowerRepository {
+	return &watchtowerRepo{r: r}
+}
 
 // dbTX is the statement surface shared by *sql.DB and *sql.Tx.
 type dbTX interface {

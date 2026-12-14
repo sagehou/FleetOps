@@ -114,6 +114,14 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			RunOnStart: true,
 		},
 		{
+			// Watchtower observation reads the instance's bounded log tail and never touches a
+			// container. It runs at start so a freshly enrolled node shows its Watchtower state
+			// without waiting one cadence.
+			Name:       config.LoopWatchtower,
+			Job:        runtime.watchtowerJob(),
+			RunOnStart: true,
+		},
+		{
 			Name: config.LoopEvent,
 			Job:  runtime.eventJob(),
 		},
@@ -328,6 +336,25 @@ func (r *Runtime) packagesJob() scheduler.Job {
 		}
 		r.reportPackagesCapability()
 		return nil
+	}
+}
+
+// watchtowerJob observes an existing Watchtower instance without taking over its work.
+//
+// No Docker, no Watchtower, a permission refusal, an unreadable log and an unsupported version
+// are host conditions reported through the collector state, not loop failures.
+func (r *Runtime) watchtowerJob() scheduler.Job {
+	return func(ctx context.Context) error {
+		if r.telemetryManager == nil {
+			r.logger.Debug("watchtower observation skipped: telemetry is disabled")
+			return nil
+		}
+		err := r.telemetryManager.CollectWatchtower(ctx)
+		if errors.Is(err, telemetry.ErrWatchtowerUnavailable) {
+			r.logger.Debug("watchtower observation skipped: no observer configured")
+			return nil
+		}
+		return err
 	}
 }
 

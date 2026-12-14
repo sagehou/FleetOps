@@ -51,6 +51,17 @@ type IntegrityOutcome struct {
 	ErrorCode  string `json:"error_code,omitempty"`
 }
 
+// IntegrityCheckFailure builds the stable failed document for a database that could not be
+// opened before the check could run. An operator script still receives JSON with the mapped
+// error code instead of an empty standard output.
+func IntegrityCheckFailure(err error) IntegrityOutcome {
+	return IntegrityOutcome{
+		Operation: "integrity-check",
+		Status:    RunFailed,
+		ErrorCode: errorCode(err),
+	}
+}
+
 // IntegrityCheckNow runs SQLite's integrity and foreign-key checks.
 func IntegrityCheckNow(ctx context.Context, store persistence.Store) (IntegrityOutcome, error) {
 	outcome := IntegrityOutcome{Operation: "integrity-check", Status: RunSucceeded}
