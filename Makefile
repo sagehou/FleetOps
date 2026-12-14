@@ -1155,6 +1155,43 @@ notifications-coverage: ## Report notification coverage from the last run
 .PHONY: notifications-verify
 notifications-verify: notifications-test notifications-coverage ## Run the notification gate
 
+## --- healthchecks (Issue #27) ----------------------------------------------
+#
+# The gate proves the external edge: the API key is read from a Secret file and never stored or
+# logged, create/bind/pause never rewrite an existing check by default, disabled nodes pause
+# managed checks and unbind linked ones, task transitions enqueue the right check-in, delivery is
+# bounded and deduplicated, an outage never changes a task, and the failure threshold is
+# observable. Everything runs on loopback with httptest; no real Healthchecks account is needed.
+
+HEALTHCHECK_DIR ?= $(DIST_DIR)/healthchecks
+HEALTHCHECK_PACKAGES := ./internal/controlplane/healthchecks/...
+
+.PHONY: healthchecks-test
+healthchecks-test: ## Run Healthchecks binding, ping, retry, isolation and secret-hygiene tests
+	mkdir -p $(HEALTHCHECK_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(HEALTHCHECK_DIR)/coverage.out \
+		$(HEALTHCHECK_PACKAGES) 2>&1 | tee $(HEALTHCHECK_DIR)/test.log
+
+.PHONY: healthchecks-test-repeat
+healthchecks-test-repeat: ## Re-run the deduplication, retry and transition-timing tests
+	mkdir -p $(HEALTHCHECK_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestHealthcheck' \
+		$(HEALTHCHECK_PACKAGES) 2>&1 | tee $(HEALTHCHECK_DIR)/repeat.log
+
+.PHONY: healthchecks-coverage
+healthchecks-coverage: ## Report Healthchecks coverage from the last run
+	@if [ -s $(HEALTHCHECK_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(HEALTHCHECK_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make healthchecks-test first"; exit 1; \
+	fi
+
+.PHONY: healthchecks-verify
+healthchecks-verify: healthchecks-test healthchecks-coverage ## Run the Healthchecks gate
+
 .PHONY: go-mcp-conformance
 go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests
 	# Named separately so the PR for #14 can link a step that states exactly what it proves.

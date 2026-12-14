@@ -32,6 +32,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/credentials"
 	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
 	controldrift "github.com/sagehou/FleetOps/internal/controlplane/drift"
+	"github.com/sagehou/FleetOps/internal/controlplane/healthchecks"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
 	"github.com/sagehou/FleetOps/internal/controlplane/maintenance"
@@ -105,6 +106,11 @@ func run(args []string, stdout io.Writer) error {
 	gotifyTokenFile := fs.String("gotify-token-file", "", "file holding the Gotify application token (mode 0600)")
 	allowInsecureGotify := fs.Bool("allow-insecure-gotify", false, "allow a loopback plain-HTTP Gotify URL (integration harness only)")
 	notificationInterval := fs.Duration("notification-interval", 30*time.Second, "cadence of the notification delivery pass")
+	healthchecksURL := fs.String("healthchecks-url", "", "optional Healthchecks.io base URL for task check-ins")
+	healthchecksTokenFile := fs.String("healthchecks-token-file", "", "file holding the Healthchecks project API key (mode 0600)")
+	allowInsecureHealthchecks := fs.Bool("allow-insecure-healthchecks", false, "allow a loopback plain-HTTP Healthchecks URL (integration harness only)")
+	healthchecksInterval := fs.Duration("healthchecks-interval", 30*time.Second, "cadence of the Healthchecks reconciliation and delivery pass")
+	healthchecksFailureThreshold := fs.Int("healthchecks-failure-threshold", 0, "consecutive terminal check-in failures before an alert (0 uses the service default)")
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
@@ -232,6 +238,15 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *notificationInterval <= 0 {
 		return fmt.Errorf("notification interval must be positive, got %s", *notificationInterval)
+	}
+	if *healthchecksInterval <= 0 {
+		return fmt.Errorf("healthchecks interval must be positive, got %s", *healthchecksInterval)
+	}
+	if *healthchecksFailureThreshold < 0 {
+		return fmt.Errorf("healthchecks failure threshold must not be negative, got %d", *healthchecksFailureThreshold)
+	}
+	if *healthchecksURL != "" && *healthchecksTokenFile == "" {
+		return errors.New("healthchecks token file is required when Healthchecks is configured")
 	}
 	if *verifyAudit && *auditCheckpointNow {
 		return errors.New("--verify-audit and --audit-checkpoint-now are mutually exclusive")
@@ -533,6 +548,43 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build resource graph service: %w", err)
 	}
 
+	// Healthchecks is constructed before the Task Engine because the engine calls its observer
+	// after every committed transition. The observer only enqueues a local row; the delivery pass
+	// below owns every external call, so an outage cannot fail or delay a task.
+	var (
+		healthcheckService *healthchecks.Service
+		transitionObserver domain.TaskTransitionObserver
+	)
+	if *healthchecksURL != "" {
+		healthcheckClient, clientErr := healthchecks.NewClient(healthchecks.ClientConfig{
+			BaseURL:           *healthchecksURL,
+			TokenFile:         *healthchecksTokenFile,
+			AllowInsecureHTTP: *allowInsecureHealthchecks,
+		})
+		if clientErr != nil {
+			return fmt.Errorf("build Healthchecks adapter: %w", clientErr)
+		}
+		healthcheckQueue := domain.DefaultHealthcheckQueuePolicy()
+		if *healthchecksFailureThreshold > 0 {
+			healthcheckQueue.FailureThreshold = *healthchecksFailureThreshold
+		}
+		healthcheckService, err = healthchecks.New(healthchecks.Config{
+			Store:  store,
+			API:    healthcheckClient,
+			Audit:  auditService,
+			Queue:  healthcheckQueue,
+			Logger: logger,
+		})
+		if err != nil {
+			return fmt.Errorf("build healthcheck service: %w", err)
+		}
+		transitionObserver = healthcheckService
+		go runHealthcheckLoop(ctx, healthcheckService, *healthchecksInterval, logger)
+		logger.Info("healthcheck task binding enabled", slog.Duration("interval", *healthchecksInterval))
+	} else {
+		logger.Info("healthcheck task binding disabled: no Healthchecks URL configured")
+	}
+
 	// The Task Engine is constructed after the audit service: every state change it accepts is
 	// chained in the same transaction, so a task change that cannot be audited does not commit.
 	// The event broker feeds the MCP subscription channel; it is best-effort and never blocks a
@@ -549,6 +601,7 @@ func run(args []string, stdout io.Writer) error {
 		Impact:        resourceGraphService,
 		Logger:        logger,
 		Events:        taskEvents,
+		Transitions:   transitionObserver,
 	})
 	if err != nil {
 		return fmt.Errorf("build task engine: %w", err)
@@ -746,6 +799,9 @@ func run(args []string, stdout io.Writer) error {
 	if notificationService != nil {
 		applicationServices.Notify = notificationService
 	}
+	if healthcheckService != nil {
+		applicationServices.Healthchecks = healthcheckService
+	}
 	apiHandler, err := httpapi.New(service, service, service, httpapi.Config{
 		Services:      applicationServices,
 		PublicOrigin:  *publicOrigin,
@@ -880,6 +936,39 @@ func runNotificationLoop(ctx context.Context, service *notify.Service, interval 
 					slog.Int("queued", result.Queued),
 					slog.Int("delivered", result.Delivered),
 					slog.Int("pruned_seen", result.PrunedSeen))
+			}
+		}
+	}
+}
+
+// runHealthcheckLoop reconciles disabled nodes and delivers due check-ins until the process stops.
+//
+// A check-in failure is recorded on the ping row and the binding by the service and is
+// deliberately not fatal: an external outage must not stop the Control Plane from accepting work.
+func runHealthcheckLoop(ctx context.Context, service *healthchecks.Service, interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			result, err := service.Process(ctx, now.UTC())
+			if err != nil {
+				logger.Warn("healthcheck pass failed", slog.String("error", err.Error()))
+				continue
+			}
+			if result.BindingsChecked > 0 || result.PendingExpired > 0 || result.Delivered > 0 ||
+				result.Failed > 0 || result.Paused > 0 || result.Unbound > 0 {
+				logger.Info("healthcheck pass",
+					slog.Int("bindings_checked", result.BindingsChecked),
+					slog.Int("paused", result.Paused),
+					slog.Int("unbound", result.Unbound),
+					slog.Int("pending_expired", result.PendingExpired),
+					slog.Int("delivered", result.Delivered),
+					slog.Int("retried", result.Retried),
+					slog.Int("failed", result.Failed),
+					slog.Int("alerts", result.Alerts))
 			}
 		}
 	}

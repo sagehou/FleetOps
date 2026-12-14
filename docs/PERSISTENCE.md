@@ -117,6 +117,7 @@ internal/persistence/sqlitestore/migrations/
   maintenance/   0022_notification_retention.sql
   maintenance/   0023_retention_indexes.sql
   packages/      0024_package_upgrade_lock.sql
+  healthchecks/  0025_healthchecks.sql
   dryrun/        0027_dryrun_impact_provenance.sql
 ```
 
@@ -155,9 +156,10 @@ internal/persistence/sqlitestore/migrations/
 | 0022 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
 | 0023 | #28 indexes for the bounded retention queries | shipped |
 | 0024 | #26 exclusive package-upgrade lock (renumbered from 0022 after a merge-order collision) | shipped |
-| 0025 | #27 healthchecks | in review |
-| 0026 | #42 write-once impact provenance for reproducible Dry Run plans | this PR |
-| 0027+ | next feature Issue | append in a new directory |
+| 0025 | #27 Healthchecks.io bindings and the durable check-in queue | shipped |
+| 0026 | #23 watchtower observation and update-event correlation | reserved by #23 |
+| 0027 | #42 write-once impact provenance for reproducible Dry Run plans | this PR |
+| 0028+ | next feature Issue | append in a new directory |
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,

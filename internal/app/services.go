@@ -533,6 +533,23 @@ type NotificationService interface {
 	DeliveryAttempts(ctx context.Context, actor Actor, notificationID string) ([]domain.NotificationAttempt, error)
 }
 
+// HealthcheckService owns Healthchecks.io bindings and task check-ins (Issue #27).
+//
+// Process is a system action: it reconciles disabled nodes and delivers due check-ins. A task
+// transition only enqueues a local row, so an external outage cannot fail or delay the Task
+// Engine. The query and mutation methods are deny-by-default until a future contract adds a route;
+// the service never widens the caller's node scope on its own.
+type HealthcheckService interface {
+	CreateCheck(ctx context.Context, actor Actor, input domain.HealthcheckCreateInput) (domain.HealthcheckBinding, error)
+	BindCheck(ctx context.Context, actor Actor, input domain.HealthcheckBindInput) (domain.HealthcheckBinding, error)
+	Pause(ctx context.Context, actor Actor, bindingID string) (domain.HealthcheckBinding, error)
+	Unbind(ctx context.Context, actor Actor, bindingID string) (domain.HealthcheckBinding, error)
+	ListBindings(ctx context.Context, actor Actor, nodeID *domain.NodeID) ([]domain.HealthcheckBinding, error)
+	ListPings(ctx context.Context, actor Actor, bindingID string, limit int) ([]domain.HealthcheckPing, error)
+	Status(ctx context.Context, actor Actor) (domain.HealthcheckStatus, error)
+	Process(ctx context.Context, now domain.Timestamp) (domain.HealthcheckProcessResult, error)
+}
+
 // PolicyService owns collection policy and its revision history.
 type PolicyService interface {
 	ListCollectionPolicies(ctx context.Context, actor Actor, scope FilterScope, page PageRequest) (ListResult[domain.CollectionPolicy], error)
@@ -976,6 +993,7 @@ type Services struct {
 	Logs           LogService
 	Heartbeat      HeartbeatService
 	Notify         NotificationService
+	Healthchecks   HealthcheckService
 	Policies       PolicyService
 	AgentConfig    AgentConfigService
 	Tasks          TaskService
