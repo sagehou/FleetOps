@@ -43,7 +43,7 @@ func webContainer(id, digest, health string) adapters.ContainerState {
 		Name:           "web",
 		Image:          "nginx:1.27",
 		ImageDigest:    digest,
-		Status:         status,
+		Status:         "running",
 		Health:         health,
 		ComposeProject: "shop",
 		ComposeService: "web",
