@@ -857,8 +857,12 @@ type PlanStepInput struct {
 }
 
 // ReconciliationResolution is an evidence-backed resolution of an unknown outcome.
+//
+// The four confirmed outcomes map onto the contract's four declared `unknown` edges;
+// `unknown` maps to the explicit `unresolved` decision, which records that a human looked and
+// could not confirm and keeps the task `unknown`. `Evidence` is a frozen #44 snapshot of the task
+// and `Note` is the operator's reason; both are required.
 type ReconciliationResolution struct {
-	// Outcome must be one of the declared task outcomes; unknown is not a valid resolution.
 	Outcome  domain.TaskOutcome
 	Evidence string
 	Note     string
@@ -960,6 +964,91 @@ type EvidenceSnapshotFilter struct {
 	TaskID *domain.TaskID
 	From   *domain.Timestamp
 	To     *domain.Timestamp
+}
+
+// EvidenceRedactionService owns two-stage redaction, attachment decisions and quarantine
+// (Issue #45).
+//
+// It is separate from EvidenceSnapshotService because it answers a different question. That
+// interface freezes what the evidence is; this one decides how it may be delivered: which redaction
+// profile ran, which attachments may enter a package, which were quarantined, and why.
+//
+// The frozen contract publishes no redaction route yet (#3 owns that surface), so no adapter mounts
+// this interface. The business half is complete and tested here, following the #18/#22/#44
+// precedent.
+type EvidenceRedactionService interface {
+	// PrepareRedaction runs both passes over a frozen snapshot's evidence and records the run. It
+	// always runs the export pass; a supplied collection pass is checked as an attestation, never
+	// trusted for its counts.
+	PrepareRedaction(ctx context.Context, actor Actor,
+		request EvidenceRedactionRequest) (domain.EvidenceRedactionRun, error)
+	// GetRedactionRun returns one stored run after authorizing its snapshot.
+	GetRedactionRun(ctx context.Context, actor Actor, id string) (domain.EvidenceRedactionRun, error)
+	// PreviewRedaction returns the metadata-only Web preview of one run: profile, rule set version,
+	// category counts, scan failures and per-file statuses. It never carries content.
+	PreviewRedaction(ctx context.Context, actor Actor, id string) (domain.RedactionPreview, error)
+	// ListQuarantine returns one scope-filtered page of active quarantine entries. Owner/Admin only.
+	ListQuarantine(ctx context.Context, actor Actor, filter QuarantineFilter,
+		page PageRequest) (ListResult[domain.QuarantineEntry], error)
+	// ReleaseQuarantine clears a false positive. Owner only, with fresh MFA, a reason and a clean
+	// rescan against an updated signature database.
+	ReleaseQuarantine(ctx context.Context, actor Actor,
+		request QuarantineReleaseRequest) (domain.QuarantineRelease, error)
+}
+
+// EvidenceRedactionRequest is one export-preparation request.
+type EvidenceRedactionRequest struct {
+	// SnapshotID is the frozen evidence the run packages.
+	SnapshotID domain.EvidenceSnapshotID
+	// Format is the delivery format the decisions are derived for. The ordinary ZIP excludes
+	// unscanned files; the AES-256 ZIP admits them only with AllowUnscanned.
+	Format domain.ExportFormat
+	// Profile is the redaction profile both passes must use.
+	Profile domain.RedactionProfile
+	// AllowUnscanned is the explicit confirmation that lets unscanned attachments into the AES-256
+	// ZIP. It never admits a quarantined one.
+	AllowUnscanned bool
+	// CollectionPass is the stage-one attestation the caller recorded while collecting. It must be
+	// structurally valid and carry the current rule set version and the requested profile; the
+	// service re-runs the collection rules on the copy it receives rather than trusting its counts,
+	// then always runs the export pass.
+	CollectionPass domain.RedactionPass
+	// Documents are the evidence documents to redact. The original stays with its owner; only the
+	// derived copy travels onward.
+	Documents []domain.EvidenceDocument
+	// Attachments are the attachment candidates. Every one is re-validated and re-detected.
+	Attachments []EvidenceAttachmentInput
+}
+
+// EvidenceAttachmentInput is one attachment candidate from an adapter.
+//
+// Content is the bytes the adapter read. Path is the package-relative path, never a host path, so
+// an absolute path or a traversal segment is refused before anything is scanned.
+type EvidenceAttachmentInput struct {
+	ID           string
+	Path         string
+	DeclaredType string
+	SizeBytes    int64
+	Content      []byte
+	// Kind is the filesystem entry kind when the candidate came from disk. Empty means regular.
+	Kind string
+}
+
+// QuarantineFilter narrows a quarantine report.
+type QuarantineFilter struct {
+	RunID           *string
+	SnapshotID      *domain.EvidenceSnapshotID
+	ActiveAt        *domain.Timestamp
+	IncludeReleased bool
+}
+
+// QuarantineReleaseRequest is one false-positive release.
+type QuarantineReleaseRequest struct {
+	RunID                  string
+	AttachmentID           string
+	Reason                 string
+	RescanStatus           domain.ScanStatus
+	RescanSignatureVersion string
 }
 
 // ExportFilter is the declared export list filter. Legal hold filtering is explicit rather than
@@ -1071,6 +1160,9 @@ type Services struct {
 	// EvidenceSnapshots is the frozen-snapshot surface owned by Issue #44. It is separate from
 	// Evidence for the same reason the two interfaces are separate.
 	EvidenceSnapshots EvidenceSnapshotService
+	// EvidenceRedaction is the two-stage redaction, attachment and quarantine surface owned by
+	// Issue #45. It consumes EvidenceSnapshots' frozen evidence.
+	EvidenceRedaction EvidenceRedactionService
 	ResourceGraph     ResourceGraphService
 	MCP               McpService
 	Health            HealthService

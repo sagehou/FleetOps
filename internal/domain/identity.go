@@ -171,4 +171,17 @@ const (
 	AuditActionApprovalExpired      = "approval.expired"
 	AuditActionApprovalRevoked      = "approval.revoked"
 	AuditActionApprovalFailed       = "approval.failed"
+
+	// Issue #43: execution step-up, the one-time Owner override and Unknown reconciliation.
+	//
+	// `approval.step_up` records a fresh MFA presentation bound to an already granted approval:
+	// it renews the execution window without rewriting the decision. The override actions are
+	// separate because granting and consuming are different moments (grant is a plan-time
+	// decision, consumption is the task binding it actually authorized).
+	AuditActionApprovalStepUp      = "approval.step_up"
+	AuditActionPlanOverrideGranted = "plan.override_granted"
+	AuditActionPlanOverrideRefused = "plan.override_refused"
+	AuditActionPlanOverrideUsed    = "plan.override_consumed"
+	AuditActionTaskReconciled      = "task.reconciled"
+	AuditActionTaskUnknownChecked  = "task.unknown_checked"
 )

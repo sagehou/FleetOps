@@ -30,8 +30,6 @@ Deliberately **not** delivered:
 | Concern | Owner |
 |---|---|
 | Resource Graph traversal and a populated impact snapshot | #40/#41/#42 |
-| MFA step-up policy beyond the existing approval window | #43 |
-| Unknown-outcome reconciliation workflow and evidence package | #43 |
 | Restricted privileged helper, caller signatures and typed IPC | #52 |
 | Full systemd management: enable/disable, drop-ins, protected workflows | #54 |
 | Compose file editing, image updates, Watchtower replacement | out of scope for the release |
@@ -256,8 +254,10 @@ credential.
 
 - **Impact snapshot.** The plan is explicit that the snapshot is empty. #42 must populate it and
   #40/#41 must supply graph traversal; the fingerprint already includes the empty value.
-- **Unknown reconciliation.** The executor reports `unknown`, but only #43 may resolve it with
-  evidence. A blind retry remains impossible by design.
+- **Unknown reconciliation.** The executor reports `unknown`; the Control Plane resolves it only
+  through the #43 evidence-backed decision (see
+  [TASK-ENGINE.md](TASK-ENGINE.md#unknown-outcome-reconciliation)). A blind retry remains impossible
+  by design, and the automatic check never turns an unanswered result into a failure.
 - **Privileged helper.** #52 owns the typed helper, caller identity and signature checks. Until
   then the Agent's process privilege is the real boundary, and the docs say so rather than
   implying a stronger one.

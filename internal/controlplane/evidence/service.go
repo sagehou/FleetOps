@@ -60,6 +60,9 @@ type Config struct {
 	// MaxSnapshotsPerTask bounds how many snapshots one task may accumulate. Zero uses the
 	// documented default.
 	MaxSnapshotsPerTask int
+	// Redaction configures the Issue #45 export-preparation half. A zero value means ClamAV is not
+	// enabled, which the report states explicitly rather than silently skipping.
+	Redaction RedactionConfig
 }
 
 // DefaultMaxSnapshotsPerTask bounds repeated collection for one task.
@@ -77,9 +80,13 @@ type Service struct {
 	newID      func() (string, error)
 	logger     *slog.Logger
 	maxPerTask int
+	redaction  RedactionConfig
 }
 
-var _ app.EvidenceSnapshotService = (*Service)(nil)
+var (
+	_ app.EvidenceSnapshotService  = (*Service)(nil)
+	_ app.EvidenceRedactionService = (*Service)(nil)
+)
 
 // New validates the configuration.
 func New(config Config) (*Service, error) {
@@ -110,6 +117,7 @@ func New(config Config) (*Service, error) {
 		newID:      config.NewID,
 		logger:     config.Logger,
 		maxPerTask: maxPerTask,
+		redaction:  config.Redaction,
 	}, nil
 }
 

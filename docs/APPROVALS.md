@@ -223,13 +223,51 @@ The frozen paths are mounted in `internal/controlplane/httpapi/plan_handlers.go`
 `POST /api/v1/tasks` remains the only execution-binding route and requires an approved, unexpired,
 unbound plan plus the matching fingerprint.
 
+## Execution step-up
+
+An approval decision records the MFA method and instant it was taken with, bound to the plan
+fingerprint. For a high or critical plan (the deploy and admin classes) that evidence has a second
+job: the submission precheck refuses to bind the task once the presentation is older than
+`domain.StepUpWindow` (5 minutes), with `403 step_up_required` and a denied
+`plan.execution_refused` reason `step_up_expired` (or `step_up_missing` for a row without evidence).
+The approval window (30m high, 15m critical) is deliberately longer: "approved" answers *whether*
+the work may run, and the step-up answers *whether the person is still present*.
+
+Renewal is the same frozen route: `POST /api/v1/plans/{planId}/approval` with `approve` and a fresh
+session factor. It does not rewrite the decision or extend the window; it records a new
+`approval.step_up` event and restarts the short execution window. A new plan gets a new approval, so
+an older step-up can never move to it. Supersession or expiry invalidates the plan (and with it the
+step-up), and renewal on such a plan is refused with the same `plan_not_executable` reason.
+
+## Emergency override
+
+A Critical plan whose frozen impact snapshot still contains Unverified or Stale relationships is not
+executable. `GrantEmergencyOverride` (service-only; the frozen contract publishes no route) lets an
+**Owner** clear exactly that block once:
+
+- the caller is a human Owner with `plans.approve`, scope over every target and fresh MFA;
+- the plan is Critical, approved, unbound, unexpired and not superseded;
+- the requested `plan_id`/`plan_fingerprint` match the row (a client-supplied binding is never
+  widened), the reason is 8..1024 characters, and the cleared list is exactly the plan's uncertain
+  relationship set - not a subset (an uncertain edge would remain) and not a superset (the override
+  would cover edges the Owner never reviewed);
+- the override inherits the approval's expiry and is consumed by the single plan-to-task binding,
+  audited as `plan.override_consumed`. There is no second override: a granted one refuses another.
+
+Every rejected attempt is audited as a denied `plan.override_refused` with a stable reason code,
+including the gates that run before the plan is loaded: `permission_not_granted`,
+`role_not_owner`, `human_principal_required`, `step_up_required`, `plan_not_found`,
+`scope_not_granted`, `approval_window_closed` and `override_scope_mismatch`. A privileged exception
+to a Critical safety gate has to leave the same evidence when it is refused as when it is granted.
+
 ## Verification
 
 `make approval-verify` runs the risk matrix, fingerprint stability, idempotency, fresh-MFA,
 self-approval, scope, parameter-change, rejection, expiry, revocation and audit tests against the
 real SQLite store and the real audit chain. CI runs it as the `approval` job and asserts the named
-list, so a renamed or removed acceptance test fails the gate instead of shrinking it. See
-`docs/CI-REQUIRED-CHECKS.md`.
+list, so a renamed or removed acceptance test fails the gate instead of shrinking it. The
+`stepup` job asserts the execution step-up, the one-time override and the reconciliation gates
+(`make stepup-verify`). See `docs/CI-REQUIRED-CHECKS.md`.
 
 ## Limits and remaining work
 
@@ -242,9 +280,14 @@ list, so a renamed or removed acceptance test fails the gate instead of shrinkin
   node and checks the caller's node/group scope before accepting it (#21). A resource-scoped
   *grant* still does not widen to a node in this release, so an operator with only a resource grant
   cannot authorize the target. The Resource Graph scope semantics remain #40/#41.
-- **Task-first `awaiting_approval`.** A task-first request path belongs to #43. The approval service
-  already advances a task in that state if one exists, but the plan-first route never creates one.
-- **Emergency override and Unknown reconciliation.** Still #43; the declared service methods refuse
-  with `dependency_unavailable`.
+- **Task-first `awaiting_approval`.** Not delivered: the frozen contract has no task-first request
+  path, so the plan-first route creates the task only after the decision. The approval service still
+  advances a task in that state if one exists, and the state and its edges remain declared.
+- **Execution step-up.** For a high or critical plan the approval's MFA evidence must still be
+  inside `StepUpWindow` when the task binds. Posting the approval decision again with a fresh factor
+  renews it and records `approval.step_up`; the plan fingerprint, approval window and decision are
+  unchanged. This is the #43 "re-verify before execution" rule (see "Execution step-up" above).
+- **Emergency override and Unknown reconciliation.** Implemented by #43; see
+  [TASK-ENGINE.md](TASK-ENGINE.md#unknown-outcome-reconciliation) and "Emergency override" above.
 - **Step-up factor evidence.** The session stores the MFA instant, not the factor. The request's
   declared method is recorded; the freshness check is the security boundary.
