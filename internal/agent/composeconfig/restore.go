@@ -308,9 +308,9 @@ func (r *Restoration) Execute(ctx context.Context, plan RestorePlan, approval Ap
 	if err != nil {
 		if errors.Is(err, ErrUncertain) || errors.Is(err, context.DeadlineExceeded) ||
 			errors.Is(err, context.Canceled) {
-			return RestoreResult{}, fmt.Errorf("%w: %v", ErrUncertain, err)
+			return RestoreResult{}, fmt.Errorf("%w: %w", ErrUncertain, err)
 		}
-		return RestoreResult{}, fmt.Errorf("%w: %v", ErrNotApplied, err)
+		return RestoreResult{}, fmt.Errorf("%w: %w", ErrNotApplied, err)
 	}
 	if !result.Applied {
 		return RestoreResult{}, fmt.Errorf("%w: the adapter did not report an applied change", ErrNotApplied)
@@ -330,12 +330,12 @@ func (r *Restoration) Execute(ctx context.Context, plan RestorePlan, approval Ap
 func (r *Restoration) rollback(ctx context.Context, request RestoreRequest, cause error) (RestoreResult, error) {
 	rollbacker, ok := r.config.Restorer.(Rollbacker)
 	if !ok {
-		return RestoreResult{}, fmt.Errorf("%w: %v", ErrHealthFailed, cause)
+		return RestoreResult{}, fmt.Errorf("%w: %w", ErrHealthFailed, cause)
 	}
 	if err := rollbacker.Rollback(ctx, request); err != nil {
-		return RestoreResult{}, fmt.Errorf("%w: health probe failed and rollback failed: %v", ErrUncertain, err)
+		return RestoreResult{}, fmt.Errorf("%w: health probe failed and rollback failed: %w", ErrUncertain, err)
 	}
-	return RestoreResult{}, fmt.Errorf("%w: health probe failed and the previous files were restored: %v", ErrRolledBack, cause)
+	return RestoreResult{}, fmt.Errorf("%w: health probe failed and the previous files were restored: %w", ErrRolledBack, cause)
 }
 
 // loadSnapshot reads and verifies one snapshot.
@@ -345,13 +345,10 @@ func (r *Restoration) loadSnapshot(ctx context.Context, nodeID domain.NodeID, pr
 	}
 	snapshot, err := r.config.Store.GetSnapshot(ctx, nodeID, project, digest)
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("%w: read the snapshot: %v", ErrInvalid, err)
+		return Snapshot{}, fmt.Errorf("%w: read the snapshot: %w", ErrInvalid, err)
 	}
 	if snapshot.Digest != digest {
 		return Snapshot{}, fmt.Errorf("%w: the stored snapshot digest does not match the requested one", ErrInvalid)
-	}
-	if err := Verify(snapshot); err != nil {
-		return Snapshot{}, err
 	}
 	return snapshot, nil
 }
@@ -363,7 +360,7 @@ func (r *Restoration) containers(ctx context.Context, snapshot Snapshot) ([]stri
 	}
 	live, err := r.config.Containers(ctx)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: list containers: %v", ErrInvalid, err)
+		return nil, "", fmt.Errorf("%w: list containers: %w", ErrInvalid, err)
 	}
 	names := make([]string, 0)
 	for _, container := range live {

@@ -40,10 +40,10 @@ WHERE node_id = ? AND project = ? AND digest = ?`,
 	}
 	var snapshot agentcompose.Snapshot
 	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
-		return agentcompose.Snapshot{}, fmt.Errorf("%w: decode Compose snapshot: %v", persistence.ErrInvalidRecord, err)
+		return agentcompose.Snapshot{}, fmt.Errorf("%w: decode Compose snapshot: %w", persistence.ErrInvalidRecord, err)
 	}
 	if err := agentcompose.Verify(snapshot); err != nil {
-		return agentcompose.Snapshot{}, fmt.Errorf("%w: stored Compose snapshot: %v", persistence.ErrInvalidRecord, err)
+		return agentcompose.Snapshot{}, fmt.Errorf("%w: stored Compose snapshot: %w", persistence.ErrInvalidRecord, err)
 	}
 	return snapshot, nil
 }
@@ -85,7 +85,7 @@ func (c *composeRepo) ListComposeSnapshots(ctx context.Context,
 		}
 		var snapshot agentcompose.Snapshot
 		if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
-			return nil, fmt.Errorf("%w: decode listed Compose snapshot: %v", persistence.ErrInvalidRecord, err)
+			return nil, fmt.Errorf("%w: decode listed Compose snapshot: %w", persistence.ErrInvalidRecord, err)
 		}
 		items = append(items, snapshot.Meta())
 	}
@@ -133,7 +133,7 @@ func (c *composeRepo) GetComposeRestorePlan(ctx context.Context, planID string) 
 	}
 	var plan agentcompose.RestorePlan
 	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
-		return agentcompose.RestorePlan{}, fmt.Errorf("%w: decode Compose restore plan: %v", persistence.ErrInvalidRecord, err)
+		return agentcompose.RestorePlan{}, fmt.Errorf("%w: decode Compose restore plan: %w", persistence.ErrInvalidRecord, err)
 	}
 	if plan.PlanID != planID || plan.Fingerprint != plan.PlanID || !plan.DryRun {
 		return agentcompose.RestorePlan{}, persistence.ErrInvalidRecord

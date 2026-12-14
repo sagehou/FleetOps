@@ -448,7 +448,7 @@ func ParseSnapshot(raw []byte) (Snapshot, error) {
 	}
 	var snapshot Snapshot
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
-		return Snapshot{}, fmt.Errorf("%w: decode snapshot: %v", ErrInvalid, err)
+		return Snapshot{}, fmt.Errorf("%w: decode snapshot: %w", ErrInvalid, err)
 	}
 	if err := Verify(snapshot); err != nil {
 		return Snapshot{}, err
@@ -631,7 +631,7 @@ func Restorable(snapshot Snapshot) error {
 // present, and the Agent rechecks the bodies before it asks the helper to apply anything.
 func RestorableMetadata(snapshot Snapshot) error {
 	if err := Verify(snapshot); err != nil {
-		return fmt.Errorf("%w: %v", ErrNotRestorable, err)
+		return fmt.Errorf("%w: %w", ErrNotRestorable, err)
 	}
 	if !snapshot.Complete {
 		return fmt.Errorf("%w: the snapshot is incomplete", ErrNotRestorable)

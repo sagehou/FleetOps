@@ -232,6 +232,7 @@ func (c *Collector) collectProject(ctx context.Context, project string,
 	snapshot.Secrets = sortedUnique(merged.secrets)
 	snapshot.Networks = sortedUnique(merged.networks)
 	snapshot.Volumes = sortedUnique(merged.volumes)
+	snapshot.Services = merged.services()
 	overlayContainers(&snapshot, containers)
 	for _, container := range containers {
 		name := strings.TrimPrefix(strings.TrimSpace(container.Name), "/")
@@ -244,7 +245,6 @@ func (c *Collector) collectProject(ctx context.Context, project string,
 			snapshot.Complete = false
 		}
 	}
-	snapshot.Services = merged.services()
 	if len(snapshot.Services) == 0 {
 		// A project with containers but no readable service definition is an unreadable project,
 		// not a project with no services.
@@ -270,7 +270,7 @@ type readResult struct {
 func (c *Collector) readFile(root, relative, absolute string) (readResult, error) {
 	info, err := os.Lstat(absolute)
 	if err != nil {
-		return readResult{source: SourceFile{Path: relative}}, fmt.Errorf("%w: inspect the Compose file: %v", ErrDenied, err)
+		return readResult{source: SourceFile{Path: relative}}, fmt.Errorf("%w: inspect the Compose file: %w", ErrDenied, err)
 	}
 	sensitivePath := files.IsSensitivePath(absolute)
 	if sensitivePath {

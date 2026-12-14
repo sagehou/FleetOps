@@ -44,12 +44,12 @@ func ValidateWorkingDir(dir string) (string, error) {
 	cleaned := filepath.Clean(trimmed)
 	resolved, err := filepath.EvalSymlinks(cleaned)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve the project working directory: %v", ErrDenied, err)
+		return "", fmt.Errorf("%w: resolve the project working directory: %w", ErrDenied, err)
 	}
 	cleaned = resolved
 	info, err := os.Lstat(cleaned)
 	if err != nil {
-		return "", fmt.Errorf("%w: inspect the resolved project directory: %v", ErrDenied, err)
+		return "", fmt.Errorf("%w: inspect the resolved project directory: %w", ErrDenied, err)
 	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("%w: the project working directory is not a directory", ErrDenied)
@@ -114,7 +114,7 @@ func ValidateConfigRef(root, file string) (string, string, error) {
 	absolute := filepath.Join(root, relative)
 	info, err := os.Lstat(absolute)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: inspect the Compose file: %v", ErrDenied, err)
+		return "", "", fmt.Errorf("%w: inspect the Compose file: %w", ErrDenied, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		return "", "", fmt.Errorf("%w: a symbolic link is refused", ErrDenied)
@@ -196,7 +196,7 @@ func ValidateRestorePath(root, relative string) (string, error) {
 			break
 		}
 		if err != nil {
-			return "", fmt.Errorf("%w: inspect a restore path component: %v", ErrDenied, err)
+			return "", fmt.Errorf("%w: inspect a restore path component: %w", ErrDenied, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return "", fmt.Errorf("%w: a restore path resolves through a symbolic link", ErrDenied)
@@ -233,19 +233,19 @@ func ReadConfigFile(root, file string, maxBytes int64) (fileRead, error) {
 	}
 	info, err := os.Lstat(absolute)
 	if err != nil {
-		return fileRead{}, fmt.Errorf("%w: inspect the Compose file: %v", ErrDenied, err)
+		return fileRead{}, fmt.Errorf("%w: inspect the Compose file: %w", ErrDenied, err)
 	}
 	if info.Size() > maxBytes {
 		return fileRead{Size: info.Size(), Truncated: true}, nil
 	}
 	handle, err := os.OpenFile(absolute, os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return fileRead{}, fmt.Errorf("%w: open the Compose file: %v", ErrDenied, err)
+		return fileRead{}, fmt.Errorf("%w: open the Compose file: %w", ErrDenied, err)
 	}
 	defer func() { _ = handle.Close() }()
 	opened, err := handle.Stat()
 	if err != nil {
-		return fileRead{}, fmt.Errorf("%w: stat the open Compose file: %v", ErrDenied, err)
+		return fileRead{}, fmt.Errorf("%w: stat the open Compose file: %w", ErrDenied, err)
 	}
 	if !os.SameFile(info, opened) {
 		return fileRead{}, fmt.Errorf("%w: the Compose file changed identity while being read", ErrDenied)
@@ -256,7 +256,7 @@ func ReadConfigFile(root, file string, maxBytes int64) (fileRead, error) {
 	bounded := io.LimitReader(handle, maxBytes+1)
 	content, err := io.ReadAll(bounded)
 	if err != nil {
-		return fileRead{}, fmt.Errorf("%w: read the Compose file: %v", ErrDenied, err)
+		return fileRead{}, fmt.Errorf("%w: read the Compose file: %w", ErrDenied, err)
 	}
 	if int64(len(content)) > maxBytes {
 		return fileRead{Size: opened.Size(), Truncated: true}, nil
