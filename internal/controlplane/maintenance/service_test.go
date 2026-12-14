@@ -79,11 +79,6 @@ func newFixtureWithSettings(t *testing.T, policy maintenance.RetentionPolicy, se
 	return f
 }
 
-func openStore(t *testing.T, dir string) *sqlitestore.Store {
-	t.Helper()
-	return openStoreWithSettings(t, dir, sqliteconn.Settings{})
-}
-
 func openStoreWithSettings(t *testing.T, dir string, settings sqliteconn.Settings) *sqlitestore.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -181,7 +176,7 @@ func (f *fixture) seedMetric(ctx context.Context, id string, at time.Time, withA
 	f.t.Helper()
 	minimum, maximum, average, last := 1.0, 2.0, 1.5, 2.0
 	batch := domain.MetricBatch{
-		BatchID: domain.BatchID("batch-" + id),
+		BatchID: "batch-" + id,
 		NodeID:  testNodeID,
 		AgentID: testAgentID,
 		Tier:    contract.UploadTierNormal,
@@ -218,7 +213,7 @@ func (f *fixture) seedEvent(ctx context.Context, id string, at time.Time) {
 	f.t.Helper()
 	nodeID := testNodeID
 	if _, err := f.store.Telemetry().RecordEvent(ctx, domain.Event{
-		ID:         domain.EventID(id),
+		ID:         id,
 		Type:       contract.EventTypeNodeRecovered,
 		Severity:   contract.SeverityInfo,
 		NodeID:     &nodeID,
@@ -788,7 +783,7 @@ func (f *fixture) seedOldSamples(ctx context.Context, prefix string, count int) 
 		})
 	}
 	batch := domain.MetricBatch{
-		BatchID: domain.BatchID("wal-" + prefix),
+		BatchID: "wal-" + prefix,
 		NodeID:  testNodeID,
 		AgentID: testAgentID,
 		Tier:    contract.UploadTierNormal,

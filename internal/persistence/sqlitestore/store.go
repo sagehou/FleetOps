@@ -436,11 +436,11 @@ func (s *Store) Size(ctx context.Context) (persistence.DatabaseSize, error) {
 		return persistence.DatabaseSize{}, persistence.ErrClosed
 	}
 	var size persistence.DatabaseSize
-	if info, err := os.Stat(s.db.Path()); err != nil {
+	info, err := os.Stat(s.db.Path())
+	if err != nil {
 		return persistence.DatabaseSize{}, fmt.Errorf("stat database: %w", err)
-	} else {
-		size.SizeBytes = info.Size()
 	}
+	size.SizeBytes = info.Size()
 	for _, sidecar := range []struct {
 		suffix      string
 		destination *int64
