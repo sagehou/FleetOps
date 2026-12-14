@@ -304,7 +304,7 @@ func TestDryRunExecutionRefusesTargetDrift(t *testing.T) {
 	if err := node.ApplyTrigger("retired", h.clock.Now()); err != nil {
 		t.Fatalf("retire node: %v", err)
 	}
-	if err := h.store.Nodes().UpdateNodeStatus(ctx, *node); err != nil {
+	if err := h.store.Nodes().UpdateNodeStatus(ctx, node); err != nil {
 		t.Fatalf("store retired node: %v", err)
 	}
 
@@ -349,7 +349,7 @@ func TestDryRunExecutionChecksAreAudited(t *testing.T) {
 	if err := node.ApplyTrigger("retired", h.clock.Now()); err != nil {
 		t.Fatalf("retire node: %v", err)
 	}
-	if err := h.store.Nodes().UpdateNodeStatus(context.Background(), *node); err != nil {
+	if err := h.store.Nodes().UpdateNodeStatus(context.Background(), node); err != nil {
 		t.Fatalf("store retired node: %v", err)
 	}
 	if _, err := h.engine.SubmitTask(context.Background(), planCreator(), refused.ID, refused.Fingerprint, "dryrun-audit-refused"); !isAuthCode(err, app.AuthCodePreconditionFailed) {
