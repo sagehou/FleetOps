@@ -1374,6 +1374,78 @@ drift-verify: drift-test drift-readback-test drift-coverage ## Run the Issue #22
 
 
 
+## --- Compose configuration snapshots (Issue #55) ---------------------------
+
+COMPOSE_DIR ?= $(DIST_DIR)/compose
+COMPOSE_PACKAGES := ./internal/agent/composeconfig/... ./internal/operations/composeconfig/... ./internal/agent/state/... ./internal/persistence/sqlitestore
+COMPOSE_RUN := 'Compose|Snapshot|Diff|Restore|Restoration|Sensitive|Path|Parser|Protected|PrivateKey'
+COMPOSE_REPEAT_RUN := 'TestSnapshotDigestIsReproducible|TestDiffIsReproducibleAndRedacted|TestDiffIgnoresCaptureTime|TestRestoreUsesTheTypedAdapterAndRequiresApproval|TestComposeStoreIsIdempotentAndNewestFirst|TestComposeServiceDiffIsReproducible'
+
+.PHONY: compose-test
+compose-test: ## Run Compose snapshot, diff, restore, secret-boundary and path tests
+	mkdir -p $(COMPOSE_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(COMPOSE_DIR)/coverage.out \
+		-run $(COMPOSE_RUN) \
+		$(COMPOSE_PACKAGES) 2>&1 | tee $(COMPOSE_DIR)/test.log
+
+.PHONY: compose-test-repeat
+compose-test-repeat: ## Re-run the reproducibility and restore-binding tests
+	mkdir -p $(COMPOSE_DIR)
+	$(GO) test -race -count=3 -v -timeout 15m \
+		-run $(COMPOSE_REPEAT_RUN) \
+		$(COMPOSE_PACKAGES) 2>&1 | tee $(COMPOSE_DIR)/repeat.log
+
+.PHONY: compose-coverage
+compose-coverage: ## Report Compose configuration coverage from the last run
+	@if [ -s $(COMPOSE_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(COMPOSE_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make compose-test first"; exit 1; \
+	fi
+
+.PHONY: compose-verify
+compose-verify: compose-test compose-test-repeat compose-coverage ## Run the Issue #55 gate
+	@count=0; for test in \
+		TestSnapshotCapturesControlledFieldsAndFingerprint \
+		TestSnapshotDigestIsReproducible \
+		TestSensitiveValuesAndFilesNeverReachASnapshot \
+		TestPrivateKeyFileIsMetadataOnly \
+		TestSnapshotJSONHasNoFileBody \
+		TestParserDistinguishesDeclaredFromCollected \
+		TestDiffClassifiesAddedRemovedAndModified \
+		TestDiffIsReproducibleAndRedacted \
+		TestDiffIgnoresCaptureTime \
+		TestRestoreUsesTheTypedAdapterAndRequiresApproval \
+		TestRestoreFailureDoesNotApplyHalf \
+		TestRestoreHealthFailureRollsBack \
+		TestRestoreRefusesProtectedAndSensitiveSnapshots \
+		TestRestoreRefusesAProtectedLiveContainer \
+		TestRestoreRefusesAnUnadoptedProject \
+		TestRestorePlanRejectsAChangedBody \
+		TestPathEscapeAndSymlinkAreRefused \
+		TestRestorationRejectsAnEscapingSnapshot \
+		TestComposeStorePersistsAndReadsBackSnapshot \
+		TestComposeStoreIsIdempotentAndNewestFirst \
+		TestComposeStoreHistoryIsBounded \
+		TestComposeStoreRefusesATamperedSnapshot \
+		TestComposeStoreRejectsAnInvalidSnapshot \
+		TestComposeServiceReadsUnderTheCallersScope \
+		TestComposeServiceDeniesOutOfScopeWithAuthzDenied \
+		TestComposeServiceRequiresPlanPermission \
+		TestComposeServiceAuditsPlanAndApproval \
+		TestComposeServiceApprovalNeedsFreshStepUp \
+		TestComposeServiceRefusesAnIncompleteSnapshot \
+		TestComposeServiceDiffIsReproducible \
+		TestComposeServiceApprovalRefusesAChangedPlan \
+		TestComposeRepositoryReadsSnapshotsUnderScopeAndStoresPlans; do \
+		grep -qh -- "--- PASS: $$test" $(COMPOSE_DIR)/*.log || \
+			{ echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "compose: $$count named acceptance tests ran and passed"
+
 ## --- collection policy (Issue #11) ---------------------------------------
 #
 # The policy gate exercises runtime behaviour, not just types: three-tier resolution with

@@ -2686,6 +2686,138 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Compose configuration (Issue #55): controlled snapshots, reproducible redacted
+  # diffs, the typed #52 restore boundary and the local secret boundary. All runs
+  # use fixture Compose trees and fakes; no real Docker daemon or privileged
+  # runner is needed.
+  # ---------------------------------------------------------------------------
+  compose:
+    name: compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/compose
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/compose/build-metadata.txt
+
+      - name: Compose snapshot, diff, restore, secret-boundary and path tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make compose-test
+
+      - name: Repeat the reproducibility and restore-binding tests with the race detector
+        # A single green pass is not evidence that a digest is stable or that an
+        # approval cannot bind a changed snapshot.
+        shell: bash
+        run: |
+          set -o pipefail
+          make compose-test-repeat
+
+      - name: Compose configuration coverage summary
+        if: always()
+        run: |
+          if [ -s dist/compose/coverage.out ]; then
+            {
+              echo '### Compose configuration coverage'
+              echo '```text'
+              go tool cover -func=dist/compose/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # A skipped test proves nothing about the behaviour it names, so a SKIP is a hard
+        # failure alongside a missing PASS.
+        run: |
+          set -euo pipefail
+          required=(
+            TestSnapshotCapturesControlledFieldsAndFingerprint
+            TestSnapshotDigestIsReproducible
+            TestSensitiveValuesAndFilesNeverReachASnapshot
+            TestPrivateKeyFileIsMetadataOnly
+            TestSnapshotJSONHasNoFileBody
+            TestParserDistinguishesDeclaredFromCollected
+            TestDiffClassifiesAddedRemovedAndModified
+            TestDiffIsReproducibleAndRedacted
+            TestDiffIgnoresCaptureTime
+            TestRestoreUsesTheTypedAdapterAndRequiresApproval
+            TestRestoreFailureDoesNotApplyHalf
+            TestRestoreHealthFailureRollsBack
+            TestRestoreRefusesProtectedAndSensitiveSnapshots
+            TestRestoreRefusesAProtectedLiveContainer
+            TestRestoreRefusesAnUnadoptedProject
+            TestRestorePlanRejectsAChangedBody
+            TestPathEscapeAndSymlinkAreRefused
+            TestRestorationRejectsAnEscapingSnapshot
+            TestComposeStorePersistsAndReadsBackSnapshot
+            TestComposeStoreIsIdempotentAndNewestFirst
+            TestComposeStoreHistoryIsBounded
+            TestComposeStoreRefusesATamperedSnapshot
+            TestComposeStoreRejectsAnInvalidSnapshot
+            TestComposeServiceReadsUnderTheCallersScope
+            TestComposeServiceDeniesOutOfScopeWithAuthzDenied
+            TestComposeServiceRequiresPlanPermission
+            TestComposeServiceAuditsPlanAndApproval
+            TestComposeServiceApprovalNeedsFreshStepUp
+            TestComposeServiceRefusesAnIncompleteSnapshot
+            TestComposeServiceDiffIsReproducible
+            TestComposeServiceApprovalRefusesAChangedPlan
+            TestComposeRepositoryReadsSnapshotsUnderScopeAndStoresPlans
+          )
+          failing=0
+          skipped=()
+          missing=()
+          for name in "${required[@]}"; do
+            if grep -qh -- "--- SKIP: ${name}" dist/compose/*.log; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -qh -- "--- PASS: ${name}" dist/compose/*.log; then
+              missing+=("${name}")
+              failing=1
+            fi
+          done
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          if [ "$failing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests passed"
+
+      - name: Upload Compose configuration reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compose-reports
+          path: dist/compose/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Collection policy (Issue #11): three-tier resolution, immutable revisions,
   # idempotency, Agent configuration ETag/conditional GET and durable dynamic
   # apply. SQLite uses t.TempDir(), the transport httptest, and the Agent is a
@@ -4070,6 +4202,7 @@ jobs:
       - dryrun
       - stepup
       - drift
+      - compose
       - packages
       - watchtower
       - logs
@@ -4113,6 +4246,7 @@ jobs:
         dryrun=${{ needs.dryrun.result }}
         stepup=${{ needs.stepup.result }}
         drift=${{ needs.drift.result }}
+        compose=${{ needs.compose.result }}
         packages=${{ needs.packages.result }}
         watchtower=${{ needs.watchtower.result }}
         logs=${{ needs.logs.result }}

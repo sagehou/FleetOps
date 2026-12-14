@@ -31,7 +31,7 @@ Deliberately **not** delivered:
 |---|---|
 | The published REST/MCP contract shape for drift records | #3/#40 (a provisional read route is mounted by the production Control Plane; its shape is not a frozen contract) |
 | Approving or rejecting a drift as an operator action | #25/#42/#43 (the engine exposes `Confirm` for a future approval adapter; no protocol surface invents one) |
-| Reading Compose or systemd files from disk | #17/#18 deliberately collect references and controlled properties only; a Compose service fingerprint is built from the containers that belong to it |
+| Reading Compose or systemd files from disk | #17/#18 deliberately collect references and controlled properties only; a Compose service fingerprint is built from the containers that belong to it. Issue #55 adds a separate controlled Compose-file reader under an adopted project root; it never opens `.env`, secret files or mount contents, and it does not change this projection |
 | Collection policy cadence for the drift loop | #3 (the contract has no per-collector cadence; the loop uses a documented local default, like #18's systemd cadence) |
 | Resource Graph relationships for a drifted resource | #40/#41 (`config_drift.resource_id` is stored when discovery supplied one) |
 

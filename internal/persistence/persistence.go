@@ -158,6 +158,9 @@ type Repositories interface {
 	// another module's history, and a single reviewable interface is easier to audit than a
 	// delete method on each feature repository.
 	Maintenance() MaintenanceRepository
+	// ComposeConfig is the additive surface owned by Issue #55: safe Compose snapshots and
+	// immutable dry-run restore plans. It has no file-body column.
+	ComposeConfig() ComposeConfigRepository
 }
 
 // AuditEventFilter is a declared audit list filter.
