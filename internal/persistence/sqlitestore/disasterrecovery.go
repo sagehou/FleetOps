@@ -127,6 +127,35 @@ UPDATE disaster_recovery_batches
 	return nil
 }
 
+// MarkBatchUnavailable downgrades a batch that claimed available after a later member read failed.
+func (d *disasterRecoveryRepo) MarkBatchUnavailable(ctx context.Context, batchID, errorCode, detail string,
+	finishedAt domain.Timestamp) error {
+	if strings.TrimSpace(batchID) == "" || strings.TrimSpace(errorCode) == "" {
+		return fmt.Errorf("%w: a batch id and error code are required", persistence.ErrInvalidRecord)
+	}
+	if finishedAt.IsZero() {
+		return fmt.Errorf("%w: a finish instant is required", persistence.ErrInvalidRecord)
+	}
+	var affected int64
+	if err := d.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx, `
+UPDATE disaster_recovery_batches
+   SET status = 'unavailable', error_code = ?, detail = ?, finished_at = ?
+ WHERE id = ? AND status = 'available'`, errorCode, detail, formatTime(finishedAt), batchID)
+		if err != nil {
+			return err
+		}
+		affected, err = result.RowsAffected()
+		return err
+	}); err != nil {
+		return fmt.Errorf("mark disaster-recovery batch unavailable: %w", mapError(err))
+	}
+	if affected == 0 {
+		return persistence.ErrNotFound
+	}
+	return nil
+}
+
 // GetBatch returns one batch with its members.
 func (d *disasterRecoveryRepo) GetBatch(ctx context.Context, batchID string) (domain.DRBatch, error) {
 	if strings.TrimSpace(batchID) == "" {

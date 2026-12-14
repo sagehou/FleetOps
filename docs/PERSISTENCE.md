@@ -122,6 +122,7 @@ internal/persistence/sqlitestore/migrations/
   dryrun/        0027_dryrun_impact_provenance.sql
   evidence/      0028_evidence_snapshot.sql
   systemdadmin/  0029_systemd_admin.sql
+  disasterrecovery/ 0032_disaster_recovery.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -164,7 +165,14 @@ internal/persistence/sqlitestore/migrations/
 | 0027 | #42 immutable plan columns, impact provenance and target-version supersession | shipped |
 | 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | shipped |
 | 0029 | #54 systemd unit management decisions and immutable drop-in revisions | this PR |
-| 0030+ | next feature Issue | append in a new directory |
+| 0032 | #51 disaster-recovery batches, members, drills and workflow checkpoints | this PR |
+| 0033+ | next feature Issue | append in a new directory |
+
+Issue #51's migration is 0032 because #43 and #45 own 0030 and 0031 on their in-flight branches;
+the merge owner renumbers a collision before landing, and the loader requires the global sequence to
+be contiguous from 1. Issue #51 therefore ships two comment-only `0030`/`0031` gap-filler files in
+its own directory. They create no object and change no schema; the merge owner replaces or
+renumbers them, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
 
 Issue #50 (the Restic off-host adapter) adds no migration: it stores no repository, plan or
 snapshot table. The verified restic snapshot ID and checksum live in the mode-`0600` maintenance

@@ -29,6 +29,11 @@ type DisasterRecoveryRepository interface {
 	FinishBatch(ctx context.Context, batchID, status, errorCode, detail string,
 		finishedAt domain.Timestamp, schemaVersion int64, nodeShards int, totalSizeBytes int64) error
 
+	// MarkBatchUnavailable downgrades a batch that claimed available after a later member read
+	// failed. It is the durable "a missing half is unavailable" rule, not a delete.
+	MarkBatchUnavailable(ctx context.Context, batchID, errorCode, detail string,
+		finishedAt domain.Timestamp) error
+
 	// GetBatch returns one batch with its members, or ErrNotFound.
 	GetBatch(ctx context.Context, batchID string) (domain.DRBatch, error)
 

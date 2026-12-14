@@ -217,6 +217,11 @@ func (s *Service) RunWorkflow(ctx context.Context, ops WorkflowOps) (domain.DRWo
 
 	backupEvidence, backupErr := ops.Backup(ctx, batch)
 	if backupErr != nil {
+		if CodeOf(backupErr) == domain.DRCodeInternal {
+			// The backup step is specifically the off-host copy; an unclassified engine failure is
+			// reported as an engine problem rather than as an internal error.
+			backupErr = newError(domain.DRCodeBackupEngineUnavailable, DetailOf(backupErr), backupErr)
+		}
 		_ = recordStep(domain.DRStepBackup, statusFor(ctx, backupErr), nil, backupErr, s.now())
 		run, finishErr := finish(domain.DRWorkflowFailed, CodeOf(backupErr), DetailOf(backupErr), domain.DRStepBackup)
 		if cleanupErr := s.cleanupResume(ctx, ops, run.FreezeToken, domain.DRStepBackup, run); finishErr != nil {

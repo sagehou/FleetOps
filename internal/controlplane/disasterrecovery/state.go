@@ -241,13 +241,14 @@ func (d StateDocument) Verify() error {
 			return fmt.Errorf("state shard %q checksum %q does not match the content", shard.NodeID, shard.Checksum)
 		}
 	}
+	claimed := d.ContentDigest
 	d.ContentDigest = ""
 	expected, err := documentDigest(d)
 	if err != nil {
 		return err
 	}
-	if d.ContentDigest != expected {
-		return fmt.Errorf("state document content digest %q does not match the shards", d.ContentDigest)
+	if claimed != expected {
+		return fmt.Errorf("state document content digest %q does not match the shards", claimed)
 	}
 	return nil
 }

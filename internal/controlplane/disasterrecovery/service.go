@@ -196,6 +196,15 @@ func (s *Service) now() time.Time {
 	return s.clock.Now().UTC()
 }
 
+// Directory is the batch root.
+func (s *Service) Directory() string { return s.directory }
+
+// DrillRoot is the private parent for shadow restore targets.
+func (s *Service) DrillRoot() string { return s.drillRoot }
+
+// Retain is the configured batch retention.
+func (s *Service) Retain() int { return s.retain }
+
 // Status is the operator-readable disaster-recovery view.
 type Status struct {
 	Directory      string                `json:"directory"`
@@ -422,9 +431,8 @@ func (s *Service) Batch(ctx context.Context, batchID string) (domain.DRBatch, er
 		assessed.Detail = boundedDetail(DetailOf(assessErr))
 		finished := s.now()
 		assessed.FinishedAt = &finished
-		if finishErr := s.repo.FinishBatch(ctx, assessed.ID, assessed.Status, assessed.ErrorCode,
-			assessed.Detail, finished, assessed.SchemaVersion, assessed.NodeShards,
-			assessed.TotalSizeBytes); finishErr != nil {
+		if finishErr := s.repo.MarkBatchUnavailable(ctx, assessed.ID, assessed.ErrorCode,
+			assessed.Detail, finished); finishErr != nil {
 			return assessed, errors.Join(assessErr, newErrorf(domain.DRCodeInternal, "record unavailable batch: %v", finishErr))
 		}
 	}
@@ -527,7 +535,7 @@ func (s *Service) RestoreShadow(ctx context.Context, batchID string) (domain.DRD
 func (s *Service) RestoreShadowAt(ctx context.Context, batchID, target string) (domain.DRDrill, error) {
 	s.drillMu.Lock()
 	defer s.drillMu.Unlock()
-	if err := s.ensureDrillTarget(target); err != nil {
+	if err := s.ensureDrillTarget(target, true); err != nil {
 		return domain.DRDrill{}, err
 	}
 	return s.restoreShadow(ctx, batchID, target)
@@ -544,7 +552,7 @@ func (s *Service) createShadowTarget() (string, error) {
 		return "", newErrorf(domain.DRCodeRestoreTargetUnavailable,
 			"protect shadow target %s: %v", target, err)
 	}
-	if err := s.ensureDrillTarget(target); err != nil {
+	if err := s.ensureDrillTarget(target, true); err != nil {
 		_ = os.RemoveAll(target)
 		return "", err
 	}
@@ -557,7 +565,11 @@ func (s *Service) restoreShadow(ctx context.Context, batchID, target string) (do
 		return domain.DRDrill{}, err
 	}
 	if batch.Status != domain.DRBatchAvailable {
-		return domain.DRDrill{}, newErrorf(domain.DRCodeBatchUnavailable,
+		code := batch.ErrorCode
+		if code == "" {
+			code = domain.DRCodeBatchUnavailable
+		}
+		return domain.DRDrill{}, newErrorf(code,
 			"batch %s is %s: %s", batch.ID, batch.Status, batch.Detail)
 	}
 	database, _ := batch.Member(domain.DRMemberDatabase)
@@ -639,7 +651,7 @@ func (s *Service) verifyShadow(ctx context.Context, drill domain.DRDrill) (domai
 		return drill, newErrorf(domain.DRCodeInternal, "drill %s is %s and cannot be verified",
 			drill.ID, drill.Status)
 	}
-	if err := s.ensureDrillTarget(drill.ShadowRoot); err != nil {
+	if err := s.ensureDrillTarget(drill.ShadowRoot, false); err != nil {
 		return s.failDrill(ctx, drill, domain.DRCodeRestoreTargetUnavailable, err)
 	}
 	batch, err := s.Batch(ctx, drill.BatchID)
@@ -801,7 +813,7 @@ func (s *Service) safeRemoveBatchDir(batchID string) error {
 
 // ensureDrillTarget validates that target is an empty, non-symlink directory inside the configured
 // drill root and outside every protected production path.
-func (s *Service) ensureDrillTarget(target string) error {
+func (s *Service) ensureDrillTarget(target string, requireEmpty bool) error {
 	absolute, err := cleanAbsolute(target)
 	if err != nil {
 		return newErrorf(domain.DRCodeRestoreTargetUnavailable, "shadow target: %v", err)
@@ -827,13 +839,15 @@ func (s *Service) ensureDrillTarget(target string) error {
 		if !info.IsDir() {
 			return newErrorf(domain.DRCodeRestoreTargetUnavailable, "shadow target %s is not a directory", absolute)
 		}
-		entries, readErr := os.ReadDir(absolute)
-		if readErr != nil {
-			return newErrorf(domain.DRCodeRestoreTargetUnavailable, "read shadow target %s: %v", absolute, readErr)
-		}
-		if len(entries) > 0 {
-			return newErrorf(domain.DRCodeRestoreTargetUnavailable,
-				"shadow target %s already contains entries; a drill never overwrites", absolute)
+		if requireEmpty {
+			entries, readErr := os.ReadDir(absolute)
+			if readErr != nil {
+				return newErrorf(domain.DRCodeRestoreTargetUnavailable, "read shadow target %s: %v", absolute, readErr)
+			}
+			if len(entries) > 0 {
+				return newErrorf(domain.DRCodeRestoreTargetUnavailable,
+					"shadow target %s already contains entries; a drill never overwrites", absolute)
+			}
 		}
 	case errors.Is(err, os.ErrNotExist):
 		if err := os.MkdirAll(absolute, 0o700); err != nil {

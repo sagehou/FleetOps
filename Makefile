@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -693,6 +693,46 @@ restic-coverage: ## Report restic coverage from the last run
 
 .PHONY: restic-verify
 restic-verify: restic-test restic-test-repeat restic-coverage ## Run the restic adapter gate
+
+## --- disaster-recovery drills (Issue #51) ------------------------------
+#
+# The disaster-recovery gate is runtime behaviour: a batch is only available when both its verified
+# SQLite snapshot and its application-state document are present and checksum-verified, a shadow
+# drill restores and verifies both into a temporary target without touching production, and the
+# checkpointed workflow stops on the first failure while preserving the evidence of every completed
+# step. Every test uses temporary local SQLite directories; no VPS, real credential, physical
+# device, Restic binary or manual deployment is involved.
+
+DRILLS_DIR ?= $(DIST_DIR)/drills
+DRILLS_PACKAGES := ./internal/controlplane/disasterrecovery/... ./cmd/fleetopsctl/...
+DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery
+
+.PHONY: drills-test
+drills-test: ## Run batch availability, shadow drill, workflow and retention tests
+	mkdir -p $(DRILLS_DIR)
+	# -v is required: the CI step after this one asserts every named acceptance test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(DRILLS_DIR)/coverage.out \
+		-run '$(DRILLS_TEST_PATTERN)' \
+		$(DRILLS_PACKAGES) 2>&1 | tee $(DRILLS_DIR)/test.log
+
+.PHONY: drills-test-repeat
+drills-test-repeat: ## Re-run the failure-semantics and retention tests
+	mkdir -p $(DRILLS_DIR)
+	$(GO) test -race -v -count=5 -timeout 20m \
+		-run 'TestBatchMissingMemberIsUnavailable|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestPruneKeepsLastN' \
+		$(DRILLS_PACKAGES) 2>&1 | tee $(DRILLS_DIR)/repeat.log
+
+.PHONY: drills-coverage
+drills-coverage: ## Report disaster-recovery coverage from the last run
+	@if [ -s $(DRILLS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(DRILLS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make drills-test first"; exit 1; \
+	fi
+
+.PHONY: drills-verify
+drills-verify: drills-test drills-test-repeat drills-coverage ## Run the disaster-recovery gate
 
 ## --- telemetry (Issue #10) ------------------------------------------------
 #
