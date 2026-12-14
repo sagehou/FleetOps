@@ -2,7 +2,9 @@ package helper_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -90,6 +92,24 @@ func (h *fakeHost) Execute(ctx context.Context, operation protocol.Operation, id
 	err := h.executeErr
 	h.mu.Unlock()
 	return err
+}
+
+// ApplyDropin implements helper.DropinHost.
+func (h *fakeHost) ApplyDropin(_ context.Context, unit string, spec protocol.Dropin) (protocol.DropinResult, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, domain.OperationSystemdDropinApply+":"+unit+":"+spec.Name)
+	if h.executeErr != nil {
+		return protocol.DropinResult{Name: spec.Name, BeforeSHA256: spec.Before, AfterSHA256: spec.Revision}, h.executeErr
+	}
+	return protocol.DropinResult{
+		Name:           spec.Name,
+		Path:           unit + ".d/" + spec.Name,
+		BeforeSHA256:   spec.Before,
+		AfterSHA256:    spec.Revision,
+		Backup:         spec.Before != "" && spec.Before != "absent",
+		DaemonReloaded: true,
+	}, nil
 }
 
 // Kinds implements helper.Host.
@@ -249,9 +269,13 @@ func planProjection(t *testing.T, operation, resourceID, stepHash string) (proto
 		}
 		stepHash = hash
 	}
+	risk := "medium"
+	if operation == domain.OperationSystemdDropinApply {
+		risk = "high"
+	}
 	plan := protocol.Plan{
 		TaskType: operation,
-		Risk:     "medium",
+		Risk:     risk,
 		Targets: []protocol.PlanScope{
 			{Type: "node", ID: "node-1"},
 			{Type: "resource", ID: resourceID},
@@ -422,7 +446,7 @@ func TestHelperExecutesEachCataloguedVerbThroughTheTypedAdapter(t *testing.T) {
 // TestHelperRejectsAnOperationOutsideTheCatalogue refuses a name the helper does not serve.
 func TestHelperRejectsAnOperationOutsideTheCatalogue(t *testing.T) {
 	f := newFixture(t, nil)
-	for _, operation := range []string{"systemd.unit.enable", "docker.container.remove", "package.upgrade", "exec"} {
+	for _, operation := range []string{"systemd.unit.reload", "docker.container.remove", "package.upgrade", "exec"} {
 		request := f.request(t, func(r *protocol.Request) { r.Operation = operation })
 		response := f.send(t, request)
 		if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonOperationNotAllowed {
@@ -911,7 +935,7 @@ func TestHelperAuditsEveryAttempt(t *testing.T) {
 	if err := f.client.RestartUnit(unitContext(t, domain.OperationSystemdRestart), adapters.UnitRef{Name: "nginx.service"}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	denied := f.request(t, func(r *protocol.Request) { r.Operation = "systemd.unit.enable" })
+	denied := f.request(t, func(r *protocol.Request) { r.Operation = "systemd.unit.reload" })
 	if response := f.send(t, denied); response.Status != protocol.StatusDenied {
 		t.Fatalf("denied: status = %q", response.Status)
 	}
@@ -1101,5 +1125,69 @@ func TestHelperRefusesAnUnsafeConfiguration(t *testing.T) {
 				t.Fatal("the unsafe configuration was accepted")
 			}
 		})
+	}
+}
+
+// dropinBinding builds the approved binding and envelope for one drop-in apply.
+func dropinBinding(t *testing.T, name, content string) (adapters.OperationBinding, adapters.DropinSpec) {
+	t.Helper()
+	resourceID := resourceid.Unit("node-1", "nginx.service")
+	sum := sha256.Sum256([]byte(content))
+	revision := "sha256:" + hex.EncodeToString(sum[:])
+	envelope := &protocol.Dropin{Name: name, Content: content, Revision: revision, Before: "absent"}
+	hash, err := protocol.ParametersHashFor(domain.OperationSystemdDropinApply, resourceID, envelope)
+	if err != nil {
+		t.Fatalf("hash drop-in parameters: %v", err)
+	}
+	plan, fingerprint := planProjection(t, domain.OperationSystemdDropinApply, resourceID, hash)
+	binding := adapters.OperationBinding{
+		TaskID: "task-1", StepID: "target-1", PlanFingerprint: fingerprint,
+		ResourceID: resourceID, Plan: planBinding(plan),
+		Dropin: &adapters.DropinSpec{Name: name, Content: []byte(content), Revision: revision, Before: "absent"},
+	}
+	return binding, *binding.Dropin
+}
+
+// TestHelperAppliesAnApprovedDropinThroughTheFixedSurface proves the drop-in content reaches the
+// typed host adapter, the response carries both hashes, and the journal records them without the
+// content.
+func TestHelperAppliesAnApprovedDropinThroughTheFixedSurface(t *testing.T) {
+	f := newFixture(t, nil)
+	binding, spec := dropinBinding(t, "10-fleetops.conf", "[Service]\nRestart=always\n")
+	result, err := f.client.ApplyDropin(adapters.WithOperationBinding(context.Background(), binding),
+		adapters.UnitRef{Name: "nginx.service"}, spec)
+	if err != nil {
+		t.Fatalf("apply drop-in: %v", err)
+	}
+	if result.AfterSHA256 != spec.Revision || !result.DaemonReloaded {
+		t.Fatalf("result = %+v", result)
+	}
+	calls := f.host.Calls()
+	if len(calls) != 1 || calls[0] != domain.OperationSystemdDropinApply+":nginx.service:10-fleetops.conf" {
+		t.Fatalf("host calls = %v", calls)
+	}
+	records := f.audit.Records()
+	if len(records) < 2 {
+		t.Fatalf("audit records = %d, want accepted and result", len(records))
+	}
+	last := records[len(records)-1]
+	if last.DropinName != "10-fleetops.conf" || last.AfterSHA256 != spec.Revision || last.BeforeSHA256 != "absent" {
+		t.Fatalf("audit record = %+v", last)
+	}
+}
+
+// TestHelperClientRefusesAPathShapedDropinName proves the client repeats the name rule before a
+// request is built, so a path never reaches the privileged process.
+func TestHelperClientRefusesAPathShapedDropinName(t *testing.T) {
+	f := newFixture(t, nil)
+	binding, spec := dropinBinding(t, "10-fleetops.conf", "[Service]\nRestart=always\n")
+	spec.Name = "../evil.conf"
+	_, err := f.client.ApplyDropin(adapters.WithOperationBinding(context.Background(), binding),
+		adapters.UnitRef{Name: "nginx.service"}, spec)
+	if err == nil {
+		t.Fatal("a path-shaped name was accepted")
+	}
+	if len(f.host.Calls()) != 0 {
+		t.Fatalf("a refused name reached the host: %v", f.host.Calls())
 	}
 }

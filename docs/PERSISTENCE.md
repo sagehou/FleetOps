@@ -121,6 +121,7 @@ internal/persistence/sqlitestore/migrations/
   watchtower/    0026_watchtower_observation.sql
   dryrun/        0027_dryrun_impact_provenance.sql
   evidence/      0028_evidence_snapshot.sql
+  systemdadmin/  0029_systemd_admin.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -161,8 +162,9 @@ internal/persistence/sqlitestore/migrations/
 | 0025 | #27 Healthchecks.io bindings and the durable check-in queue | shipped |
 | 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
 | 0027 | #42 immutable plan columns, impact provenance and target-version supersession | shipped |
-| 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | this PR |
-| 0029+ | next feature Issue | append in a new directory |
+| 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | shipped |
+| 0029 | #54 systemd unit management decisions and immutable drop-in revisions | this PR |
+| 0030+ | next feature Issue | append in a new directory |
 
 Versions claimed by in-flight branches are **not** reserved at the loader level: a build that skips a
 number fails to load, because a history with a hole would apply later DDL on top of a schema no

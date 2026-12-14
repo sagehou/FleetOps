@@ -18,6 +18,7 @@ package client
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -79,6 +80,7 @@ type Client struct {
 var (
 	_ adapters.ContainerLifecycle = (*Client)(nil)
 	_ adapters.UnitLifecycle      = (*Client)(nil)
+	_ adapters.UnitDropin         = (*Client)(nil)
 )
 
 // New validates the configuration.
@@ -113,7 +115,7 @@ func New(config Config) (*Client, error) {
 // The Agent uses it at start-up so a missing helper, a wrong pinned key or a protocol
 // version mismatch is reported then, not on the first approved task.
 func (c *Client) Describe(ctx context.Context) (protocol.Response, error) {
-	request, err := c.buildRequest(adapters.OperationBinding{}, protocol.DescribeOperation, protocol.Target{})
+	request, err := c.buildRequest(adapters.OperationBinding{}, protocol.DescribeOperation, protocol.Target{}, nil)
 	if err != nil {
 		return protocol.Response{}, err
 	}
@@ -150,6 +152,96 @@ func (c *Client) RestartUnit(ctx context.Context, ref adapters.UnitRef) error {
 	return c.unitCall(ctx, domain.OperationSystemdRestart, ref)
 }
 
+// EnableUnit enables one registered systemd unit through the helper.
+func (c *Client) EnableUnit(ctx context.Context, ref adapters.UnitRef) error {
+	return c.unitCall(ctx, domain.OperationSystemdEnable, ref)
+}
+
+// DisableUnit disables one registered systemd unit through the helper.
+func (c *Client) DisableUnit(ctx context.Context, ref adapters.UnitRef) error {
+	return c.unitCall(ctx, domain.OperationSystemdDisable, ref)
+}
+
+// MaskUnit masks one registered systemd unit through the helper.
+func (c *Client) MaskUnit(ctx context.Context, ref adapters.UnitRef) error {
+	return c.unitCall(ctx, domain.OperationSystemdMask, ref)
+}
+
+// UnmaskUnit unmasks one registered systemd unit through the helper.
+func (c *Client) UnmaskUnit(ctx context.Context, ref adapters.UnitRef) error {
+	return c.unitCall(ctx, domain.OperationSystemdUnmask, ref)
+}
+
+// DaemonReload reloads the manager configuration through the helper.
+func (c *Client) DaemonReload(ctx context.Context, ref adapters.UnitRef) error {
+	return c.unitCall(ctx, domain.OperationSystemdDaemonReload, ref)
+}
+
+// ApplyDropin installs one approved drop-in through the helper.
+func (c *Client) ApplyDropin(ctx context.Context, ref adapters.UnitRef, spec adapters.DropinSpec) (adapters.DropinResult, error) {
+	binding, err := c.boundBinding(ctx)
+	if err != nil {
+		return adapters.DropinResult{}, err
+	}
+	name := strings.TrimSpace(ref.Name)
+	target := protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: name, ResourceID: binding.ResourceID}
+	if derived := resourceid.Unit(c.config.NodeID, name); derived != binding.ResourceID {
+		return adapters.DropinResult{}, fmt.Errorf("%w: the approved identity does not describe unit %q", adapters.ErrDenied, name)
+	}
+	if err := domain.ValidateDropinName(spec.Name); err != nil {
+		return adapters.DropinResult{}, fmt.Errorf("%w: %w", adapters.ErrDenied, err)
+	}
+	digest := dropinDigest(spec.Content)
+	if digest != spec.Revision {
+		return adapters.DropinResult{}, fmt.Errorf("%w: the drop-in content does not match the approved revision", adapters.ErrDenied)
+	}
+	envelope := &protocol.Dropin{
+		Name:     spec.Name,
+		Content:  string(spec.Content),
+		Revision: spec.Revision,
+		Before:   spec.Before,
+	}
+	request, err := c.buildRequest(binding, domain.OperationSystemdDropinApply, target, envelope)
+	if err != nil {
+		return adapters.DropinResult{}, err
+	}
+	response, err := c.roundTrip(ctx, request)
+	if response.Dropin != nil {
+		result := adapters.DropinResult{
+			Name:           response.Dropin.Name,
+			Path:           response.Dropin.Path,
+			BeforeSHA256:   response.Dropin.BeforeSHA256,
+			AfterSHA256:    response.Dropin.AfterSHA256,
+			Backup:         response.Dropin.Backup,
+			DaemonReloaded: response.Dropin.DaemonReloaded,
+		}
+		if err != nil {
+			// A rolled-back apply still reports both hashes. Returning them beside the error lets
+			// the task result and audit explain what was restored instead of only that it failed.
+			return result, err
+		}
+		return result, nil
+	}
+	if err != nil {
+		return adapters.DropinResult{}, err
+	}
+	return adapters.DropinResult{}, fmt.Errorf("%w: the helper returned no drop-in result", adapters.ErrOperationUncertain)
+}
+
+// ReadDropin is not exposed by the helper protocol: the Agent's own read-only adapter performs
+// the post-apply read-back. The method keeps the typed interface complete and fails closed if a
+// caller reaches it in a helper-only deployment.
+func (c *Client) ReadDropin(context.Context, adapters.UnitRef, string) (adapters.DropinState, error) {
+	return adapters.DropinState{}, fmt.Errorf("%w: drop-in read-back is not a privileged helper operation",
+		adapters.ErrCapabilityUnavailable)
+}
+
+// dropinDigest renders the canonical content digest.
+func dropinDigest(content []byte) string {
+	sum := sha256.Sum256(content)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 // containerCall builds, signs and sends one container lifecycle request.
 func (c *Client) containerCall(ctx context.Context, operation string, ref adapters.ContainerRef) error {
 	binding, err := c.boundBinding(ctx)
@@ -165,7 +257,7 @@ func (c *Client) containerCall(ctx context.Context, operation string, ref adapte
 		return fmt.Errorf("%w: a %s target is the approved identity, but the container derives %s",
 			adapters.ErrDenied, binding.ResourceID, derived)
 	}
-	request, err := c.buildRequest(binding, operation, target)
+	request, err := c.buildRequest(binding, operation, target, nil)
 	if err != nil {
 		return err
 	}
@@ -184,7 +276,7 @@ func (c *Client) unitCall(ctx context.Context, operation string, ref adapters.Un
 	if derived := resourceid.Unit(c.config.NodeID, name); derived != binding.ResourceID {
 		return fmt.Errorf("%w: the approved identity does not describe unit %q", adapters.ErrDenied, name)
 	}
-	request, err := c.buildRequest(binding, operation, target)
+	request, err := c.buildRequest(binding, operation, target, nil)
 	if err != nil {
 		return err
 	}
@@ -203,7 +295,7 @@ func (c *Client) boundBinding(ctx context.Context) (adapters.OperationBinding, e
 }
 
 // buildRequest assembles and signs one protocol request.
-func (c *Client) buildRequest(binding adapters.OperationBinding, operation string, target protocol.Target) (protocol.Request, error) {
+func (c *Client) buildRequest(binding adapters.OperationBinding, operation string, target protocol.Target, dropin *protocol.Dropin) (protocol.Request, error) {
 	key, err := c.config.Keys()
 	if err != nil {
 		return protocol.Request{}, fmt.Errorf("%w: %w: load the agent identity key: %w",
@@ -227,6 +319,7 @@ func (c *Client) buildRequest(binding adapters.OperationBinding, operation strin
 		StepID:          binding.StepID,
 		Operation:       operation,
 		Target:          target,
+		Dropin:          dropin,
 		Plan:            planDocument(binding.Plan),
 		PlanFingerprint: binding.PlanFingerprint,
 		IssuedAt:        now.Format(time.RFC3339Nano),
@@ -236,7 +329,7 @@ func (c *Client) buildRequest(binding adapters.OperationBinding, operation strin
 		KeyFingerprint:  key.Fingerprint,
 	}
 	if operation != protocol.DescribeOperation {
-		parametersHash, hashErr := protocol.ParametersHash(target.ResourceID)
+		parametersHash, hashErr := protocol.ParametersHashFor(operation, target.ResourceID, dropin)
 		if hashErr != nil {
 			return protocol.Request{}, fmt.Errorf("helper client: hash the approved parameters: %w", hashErr)
 		}

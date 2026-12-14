@@ -77,6 +77,16 @@ type Host interface {
 	Kinds() []protocol.TargetKind
 }
 
+// DropinHost is the optional host surface for the protected drop-in operation.
+//
+// It is separate from Host so an existing helper host that only implements the lifecycle verbs
+// keeps compiling and advertising exactly what it serves. A helper that advertises the drop-in
+// operation must implement it; the execute path refuses the operation rather than silently naming
+// a capability it cannot honour.
+type DropinHost interface {
+	ApplyDropin(ctx context.Context, unit string, spec protocol.Dropin) (protocol.DropinResult, error)
+}
+
 // TrustedKey is one pinned Agent identity key.
 //
 // The helper never trusts a key carried by a request: the fingerprint must match a configured
@@ -259,7 +269,18 @@ func (s *Server) Capabilities() []protocol.Capability {
 			delete(enabled, kind)
 		}
 	}
-	return protocol.CapabilitiesFor(enabled)
+	capabilities := protocol.CapabilitiesFor(enabled)
+	_, hasDropin := s.config.Host.(DropinHost)
+	if !hasDropin {
+		filtered := capabilities[:0]
+		for _, capability := range capabilities {
+			if capability.Operation != domain.OperationSystemdDropinApply {
+				filtered = append(filtered, capability)
+			}
+		}
+		capabilities = filtered
+	}
+	return capabilities
 }
 
 // Listen binds the Unix socket.
@@ -582,8 +603,39 @@ func (s *Server) process(parent context.Context, request protocol.Request, recor
 			ReasonCode: protocol.ReasonAuditUnavailable, Detail: "the helper could not record the operation"}
 	}
 
+	if request.Dropin != nil {
+		record.DropinName = request.Dropin.Name
+		record.BeforeSHA256 = request.Dropin.Before
+		record.AfterSHA256 = request.Dropin.Revision
+	}
 	started := s.now()
 	executeCtx, cancelExecute := context.WithTimeout(parent, s.config.OperationTimeout)
+	var result protocol.DropinResult
+	if request.Operation == domain.OperationSystemdDropinApply {
+		host, ok := s.config.Host.(DropinHost)
+		if !ok {
+			cancelExecute()
+			record.Outcome = protocol.StatusFailed
+			record.ReasonCode = protocol.ReasonCapabilityUnavailable
+			record.Detail = protocol.BoundedDetail("this helper has no drop-in host adapter")
+			return protocol.Response{Version: protocol.Version, Status: protocol.StatusFailed,
+				ReasonCode: protocol.ReasonCapabilityUnavailable, Detail: "this helper has no drop-in host adapter"}
+		}
+		result, err = host.ApplyDropin(executeCtx, request.Target.ID, *request.Dropin)
+		cancelExecute()
+		record.DurationMillis = s.now().Sub(started).Milliseconds()
+		record.BeforeSHA256 = result.BeforeSHA256
+		record.AfterSHA256 = result.AfterSHA256
+		record.DropinPath = result.Path
+		if err != nil {
+			response := s.hostFailure(record, err, "the host rejected the drop-in")
+			response.Dropin = &result
+			return response
+		}
+		record.Outcome = protocol.StatusOK
+		return protocol.Response{Version: protocol.Version, Status: protocol.StatusOK,
+			Dropin: &result}
+	}
 	err = s.config.Host.Execute(executeCtx, operation, request.Target.ID)
 	cancelExecute()
 	record.DurationMillis = s.now().Sub(started).Milliseconds()

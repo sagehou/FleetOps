@@ -107,3 +107,58 @@ func TestLifecycleClassifiesRunnerFailures(t *testing.T) {
 		})
 	}
 }
+
+// TestLifecycleAdministrativeVerbsUseFixedArgv pins the #54 vocabulary: each verb is one fixed
+// argv, and daemon-reload carries no unit operand at all.
+func TestLifecycleAdministrativeVerbsUseFixedArgv(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		want []string
+	}{
+		{"enable", []string{"enable", "--no-ask-password", "--", "nginx.service"}},
+		{"disable", []string{"disable", "--no-ask-password", "--", "nginx.service"}},
+		{"mask", []string{"mask", "--no-ask-password", "--", "nginx.service"}},
+		{"unmask", []string{"unmask", "--no-ask-password", "--", "nginx.service"}},
+		{"daemon-reload", []string{"daemon-reload"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			runner := &recordingRunner{}
+			lifecycle := newLifecycle(t, runner, "nginx.*")
+			var err error
+			switch testCase.name {
+			case "enable":
+				err = lifecycle.EnableUnit(context.Background(), adapters.UnitRef{Name: "nginx.service"})
+			case "disable":
+				err = lifecycle.DisableUnit(context.Background(), adapters.UnitRef{Name: "nginx.service"})
+			case "mask":
+				err = lifecycle.MaskUnit(context.Background(), adapters.UnitRef{Name: "nginx.service"})
+			case "unmask":
+				err = lifecycle.UnmaskUnit(context.Background(), adapters.UnitRef{Name: "nginx.service"})
+			default:
+				err = lifecycle.DaemonReload(context.Background(), adapters.UnitRef{Name: "nginx.service"})
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", testCase.name, err)
+			}
+			if len(runner.calls) != 1 || !reflect.DeepEqual(runner.calls[0], testCase.want) {
+				t.Fatalf("calls = %v, want %v", runner.calls, testCase.want)
+			}
+		})
+	}
+}
+
+// TestLifecycleDaemonReloadRefusesAnUnregisteredUnit keeps daemon-reload from becoming an
+// unscoped manager-wide entry point.
+func TestLifecycleDaemonReloadRefusesAnUnregisteredUnit(t *testing.T) {
+	t.Parallel()
+	runner := &recordingRunner{}
+	lifecycle := newLifecycle(t, runner, "nginx.*")
+	if err := lifecycle.DaemonReload(context.Background(), adapters.UnitRef{Name: "ssh.service"}); !errors.Is(err, adapters.ErrDenied) {
+		t.Fatalf("err = %v, want ErrDenied", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("an unregistered unit reached the runner: %v", runner.calls)
+	}
+}

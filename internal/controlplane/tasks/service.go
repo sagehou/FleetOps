@@ -528,7 +528,7 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	if idErr != nil {
 		return app.IdempotentResult[domain.Task]{}, fmt.Errorf("generate task id: %w", idErr)
 	}
-	task, buildErr := s.buildTask(taskID, plan, actor, now, idempotencyKey)
+	task, buildErr := s.buildTask(ctx, taskID, plan, actor, now, idempotencyKey)
 	if buildErr != nil {
 		return app.IdempotentResult[domain.Task]{}, buildErr
 	}
@@ -604,7 +604,7 @@ func executable(plan persistence.StoredPlan, now domain.Timestamp) error {
 //
 // The plan is the only source of targets, steps and risk. A caller-supplied value is never merged
 // in: doing so would let an adapter widen a target set that was approved for something else.
-func (s *Service) buildTask(id string, plan persistence.StoredPlan, actor app.Actor, now domain.Timestamp, idempotencyKey string) (*domain.Task, error) {
+func (s *Service) buildTask(ctx context.Context, id string, plan persistence.StoredPlan, actor app.Actor, now domain.Timestamp, idempotencyKey string) (*domain.Task, error) {
 	task, err := domain.NewTask(id, plan.TaskType, plan.Risk, actor.Principal, now)
 	if err != nil {
 		return nil, err
@@ -635,6 +635,27 @@ func (s *Service) buildTask(id string, plan persistence.StoredPlan, actor app.Ac
 		hydrated.ParametersHash = step.ParametersHash
 		hydrated.Parameters = append([]string(nil), step.Parameters...)
 		steps = append(steps, *hydrated)
+	}
+	if plan.TaskType == domain.OperationSystemdDropinApply {
+		if len(steps) != 1 {
+			return nil, validationError("steps", "a drop-in plan must contain exactly one step")
+		}
+		revision, revisionErr := s.store.SystemdAdmin().DropinRevisionForPlan(ctx, plan.ID)
+		if revisionErr != nil {
+			return nil, mapStoreError(revisionErr)
+		}
+		if revision.ContentDigest == "" || revision.Content == "" {
+			return nil, errors.New("the drop-in revision is incomplete")
+		}
+		dropin := map[string]any{
+			"name":     revision.DropinName,
+			"content":  revision.Content,
+			"revision": revision.ContentDigest,
+		}
+		if revision.BeforeDigest != "" {
+			dropin["before"] = revision.BeforeDigest
+		}
+		steps[0].Checkpoint = map[string]any{"systemd_dropin": dropin}
 	}
 	task.Steps = steps
 	if err := task.ValidateIntegrity(); err != nil {
@@ -1363,6 +1384,11 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 			&trigger, detail); err != nil {
 			return err
 		}
+		if task.Type == domain.OperationSystemdDropinApply {
+			if err := s.recordDropinOutcome(ctx, repos, actor, task, trigger); err != nil {
+				return err
+			}
+		}
 		completed, err := repos.Tasks().GetTask(ctx, task.ID)
 		if err != nil {
 			return err
@@ -1379,6 +1405,103 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 	s.publish(stored)
 	s.observe(ctx, stored)
 	return stored, nil
+}
+
+// recordDropinOutcome closes the drop-in revision row and appends the dedicated audit event.
+//
+// It runs in the same transaction as the task transition, so a task cannot be marked succeeded
+// while its revision still says `planned`, and an audit record cannot describe a different
+// before/after pair than the one the Agent reported.
+func (s *Service) recordDropinOutcome(ctx context.Context, repos persistence.Repositories,
+	actor app.Actor, task domain.Task, trigger string) error {
+	if task.PlanID == nil {
+		return errors.New("a drop-in task must carry its plan id")
+	}
+	revision, err := repos.SystemdAdmin().DropinRevisionForPlan(ctx, *task.PlanID)
+	if err != nil {
+		return mapStoreError(err)
+	}
+	reason, taskOutcome := "", ""
+	if task.Result != nil {
+		taskOutcome = string(task.Result.Outcome)
+		if value, ok := task.Result.ExitSummary["reason_code"].(string); ok {
+			reason = value
+		}
+	}
+	status := "failed"
+	action := domain.AuditActionSystemdDropinFailed
+	outcome := contract.AuditOutcomeFailure
+	switch {
+	case task.Status() == contract.TaskStatusSucceeded:
+		status = "applied"
+		action = domain.AuditActionSystemdDropinApplied
+		outcome = contract.AuditOutcomeSuccess
+	case reason == "dropin_rolled_back":
+		status = "rolled_back"
+		action = domain.AuditActionSystemdDropinRolledBack
+	case task.Status() == contract.TaskStatusUnknown:
+		outcome = contract.AuditOutcomeUnknown
+	}
+	if err := repos.SystemdAdmin().SetDropinRevisionResult(ctx, revision.ID, task.ID, status, s.Now()); err != nil {
+		return mapStoreError(err)
+	}
+	before := revision.BeforeDigest
+	after := revision.ContentDigest
+	path := revision.UnitName + ".d/" + revision.DropinName
+	if len(task.Steps) > 0 && task.Steps[0].ResultSummary != nil {
+		summary := task.Steps[0].ResultSummary
+		if value, ok := summary["before_sha256"].(string); ok && value != "" {
+			before = value
+		}
+		if value, ok := summary["after_sha256"].(string); ok && value != "" {
+			after = value
+		}
+		if value, ok := summary["dropin_path"].(string); ok && value != "" {
+			path = value
+		}
+	}
+	eventID, err := s.newID()
+	if err != nil {
+		return fmt.Errorf("generate drop-in audit id: %w", err)
+	}
+	now := s.Now()
+	auditActor := domain.AuditActor{
+		Principal: actor.Principal, PrincipalKind: actor.Principal.Kind,
+		OwningUserID: actor.OwningUserID,
+	}
+	if actor.Principal.Kind == contract.PrincipalKindAgent {
+		agentID := actor.Principal.ID
+		auditActor.AgentID = &agentID
+	}
+	taskID := task.ID
+	planID := *task.PlanID
+	event := domain.AuditEvent{
+		ID: eventID, OccurredAt: now, RecordedAt: now,
+		Action: action, Outcome: outcome, Actor: auditActor,
+		Target: append([]domain.ResourceScope(nil), task.Targets...),
+		TaskID: &taskID, PlanID: &planID, RequestID: actor.RequestID,
+		Transport: transportOrInternal(actor.Transport), Sensitivity: contract.SensitivitySensitive,
+		Redaction: domain.RedactionRecord{
+			Profile:      contract.RedactionProfileStandard,
+			RulesApplied: []contract.RedactionRule{}, RedactedFields: []string{}, RedactedFieldCount: 0,
+		},
+		Detail: map[string]any{
+			"task_id":       task.ID,
+			"plan_id":       planID,
+			"revision_id":   revision.ID,
+			"unit":          revision.UnitName,
+			"dropin_name":   revision.DropinName,
+			"dropin_path":   path,
+			"before_sha256": before,
+			"after_sha256":  after,
+			"status":        status,
+			"reason_code":   reason,
+			"task_outcome":  taskOutcome,
+			"trigger":       trigger,
+		},
+	}
+	_, err = s.auditTx.RecordTx(ctx, repos, event)
+	return err
 }
 
 // stepIDsByStatus returns the succeeded and failed step identifiers of a stored task.

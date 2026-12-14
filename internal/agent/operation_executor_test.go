@@ -2,6 +2,8 @@ package agent_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 	"time"
 
@@ -364,5 +366,111 @@ func TestExecutorRefusesAStepWithAMismatchedParameterHash(t *testing.T) {
 	}
 	if steps[0].Status != generated.StepStatusBlocked {
 		t.Fatalf("step = %s, want blocked", steps[0].Status)
+	}
+}
+
+// dropinTask builds the generated task shape the Control Plane produces for the protected
+// drop-in workflow. The checkpoint is the only content transport; the parameter hash binds it.
+func dropinTask(t *testing.T, content string) generated.Task {
+	t.Helper()
+	nodeID := domain.NodeID(executorNodeID)
+	resourceID := resourceid.Unit(nodeID, "nginx.service")
+	digest := sha256TaskText(content)
+	name := "10-fleetops.conf"
+	hash, err := domain.HashParameters(map[string]any{
+		domain.OperationParameterResourceID:     resourceID,
+		domain.OperationParameterDropinName:     name,
+		domain.OperationParameterDropinRevision: digest,
+		domain.OperationParameterDropinBefore:   "unknown",
+	})
+	if err != nil {
+		t.Fatalf("hash drop-in parameters: %v", err)
+	}
+	fingerprint := "sha256:test-plan"
+	return generated.Task{
+		ID:              generated.TaskID("88888888-8888-4888-8888-888888888888"),
+		Type:            domain.OperationSystemdDropinApply,
+		Risk:            generated.RiskLevelHigh,
+		PlanFingerprint: &fingerprint,
+		Targets: []generated.ResourceScope{
+			{ScopeType: generated.ScopeTypeNode, ScopeID: scope(executorNodeID)},
+			{ScopeType: generated.ScopeTypeResource, ScopeID: scope(resourceID)},
+		},
+		Steps: []generated.TaskStep{{
+			StepID: "target-1", Operation: domain.OperationSystemdDropinApply,
+			ParametersHash: &hash, FailurePolicy: generated.TaskStepFailurePolicyStopDependents,
+			Status: generated.StepStatusPending,
+			Checkpoint: map[string]any{"systemd_dropin": map[string]any{
+				"name": name, "content": content, "revision": digest, "before": "unknown",
+			}},
+		}},
+	}
+}
+
+func sha256TaskText(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// TestExecutorAppliesAnApprovedDropin proves the Agent resolves the approved content from the
+// checkpoint, recomputes the binding and calls the typed drop-in adapter.
+func TestExecutorAppliesAnApprovedDropin(t *testing.T) {
+	t.Parallel()
+	systemd := &adapters.FakeSystemd{Units: []adapters.UnitState{{
+		Name: "nginx.service", Kind: "service", ActiveState: "active", UnitFileState: "enabled",
+	}}}
+	executor, err := agent.NewOperationExecutor(agent.OperationExecutorOptions{
+		NodeID:           executorNodeID,
+		Systemd:          systemd,
+		SystemdLifecycle: systemd,
+		SystemdDropin:    systemd,
+		SystemdScope:     adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 16},
+		StepTimeout:      5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("build executor: %v", err)
+	}
+	task := dropinTask(t, "[Service]\nRestart=always\n")
+	result, steps := executor.Execute(context.Background(), task, nil)
+	if result.Outcome != string(domain.TaskOutcomeSucceeded) {
+		t.Fatalf("outcome = %s (%+v)", result.Outcome, result.ExitSummary)
+	}
+	if len(systemd.DropinCalls) != 1 || systemd.DropinCalls[0] != "apply:nginx.service:10-fleetops.conf" {
+		t.Fatalf("drop-in calls = %v", systemd.DropinCalls)
+	}
+	if steps[0].ResultSummary["after_sha256"] == "" {
+		t.Fatalf("step summary = %+v", steps[0].ResultSummary)
+	}
+}
+
+// TestExecutorRefusesTamperedDropinContent proves the checkpoint is bound by the approved hash:
+// changing the body without re-planning is a blocked task.
+func TestExecutorRefusesTamperedDropinContent(t *testing.T) {
+	t.Parallel()
+	systemd := &adapters.FakeSystemd{Units: []adapters.UnitState{{
+		Name: "nginx.service", Kind: "service", ActiveState: "active",
+	}}}
+	executor, err := agent.NewOperationExecutor(agent.OperationExecutorOptions{
+		NodeID:           executorNodeID,
+		Systemd:          systemd,
+		SystemdLifecycle: systemd,
+		SystemdDropin:    systemd,
+		SystemdScope:     adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 16},
+	})
+	if err != nil {
+		t.Fatalf("build executor: %v", err)
+	}
+	task := dropinTask(t, "[Service]\nRestart=always\n")
+	entry := task.Steps[0].Checkpoint["systemd_dropin"].(map[string]any)
+	entry["content"] = "[Service]\nRestart=no\n"
+	result, _ := executor.Execute(context.Background(), task, nil)
+	if result.Outcome != string(domain.TaskOutcomeFailed) {
+		t.Fatalf("outcome = %s, want failed", result.Outcome)
+	}
+	if result.ExitSummary["reason_code"] != "dropin_revision_mismatch" {
+		t.Fatalf("reason = %v, want dropin_revision_mismatch", result.ExitSummary["reason_code"])
+	}
+	if len(systemd.DropinCalls) != 0 {
+		t.Fatalf("a tampered body reached the adapter: %v", systemd.DropinCalls)
 	}
 }

@@ -19,6 +19,12 @@ performs a closed set of typed lifecycle operations on behalf of one pinned Agen
 | `systemd.unit.start` | `systemd_unit` | `systemctl start --no-ask-password -- <unit>` |
 | `systemd.unit.stop` | `systemd_unit` | `systemctl stop --no-ask-password -- <unit>` |
 | `systemd.unit.restart` | `systemd_unit` | `systemctl restart --no-ask-password -- <unit>` |
+| `systemd.unit.enable` | `systemd_unit` | `systemctl enable --no-ask-password -- <unit>` |
+| `systemd.unit.disable` | `systemd_unit` | `systemctl disable --no-ask-password -- <unit>` |
+| `systemd.unit.mask` | `systemd_unit` | `systemctl mask --no-ask-password -- <unit>` |
+| `systemd.unit.unmask` | `systemd_unit` | `systemctl unmask --no-ask-password -- <unit>` |
+| `systemd.daemon.reload` | `systemd_unit` | `systemctl daemon-reload` (the unit is a validated plan target, not an operand) |
+| `systemd.unit.dropin.apply` | `systemd_unit` | the fixed transactional drop-in writer; no path and no command in the request |
 
 The helper executes through the same fixed adapters Issue #21 introduced — `internal/agent/docker`
 issues one pinned Engine endpoint per verb and `internal/host/systemd` runs one fixed argv inside a
@@ -26,7 +32,7 @@ registered scope — so there are not two mutation implementations to drift apar
 *who* runs them.
 
 The Agent stays unprivileged. Starting the helper does not widen the Agent: it grants the helper
-the ability to perform these six operations for the one Agent identity the operator pinned.
+the ability to perform these catalogued operations for the one Agent identity the operator pinned.
 
 ## What it is not
 
@@ -67,9 +73,11 @@ Two independent gates protect every call:
    verify here, and vice versa.
 
 The request is one length-prefixed JSON frame (64 KiB request bound, 8 KiB response bound); one
-request per connection. The protocol version is 3: version 2 added the signed plan projection the
-helper re-binds, and version 3 added the frozen impact digest and the plan binding digest it is
-bound through.
+request per connection. The protocol version is 4: version 2 added the signed plan projection the
+helper re-binds, version 3 added the frozen impact digest and the plan binding digest it is bound
+through, and version 4 added the administrative verbs and the bounded drop-in envelope (file name,
+content, revision, expected before digest). The envelope has no path field; the helper derives
+`<root>/<unit>.d/<name>` and refuses a symlink or traversal.
 
 ## What every request must prove
 
@@ -167,6 +175,7 @@ The built-in floor from `internal/domain` always applies and cannot be removed:
 | Bound | Default | Why |
 |---|---|---|
 | Operation timeout | 2m, ceiling 10m | A hung Engine or `systemctl` must not pin a worker forever. A timeout is reported as **uncertain**, because the side effect may have landed. |
+| Drop-in content | 16 KiB, UTF-8, no NUL | The exact approved body is hashed before the write; `systemd-analyze verify` runs on staged bytes in a 0700 temporary directory. |
 | Concurrency | 4 | A caller that arrives at the bound is refused (`helper_busy`) rather than queued behind an unbounded wait. |
 | Detail | 512 bytes, single line | Host output is untrusted external data; it never becomes a multi-line log injection or an unbounded journal record. |
 | Request frame | 64 KiB | A peer cannot make the helper allocate without bound. |

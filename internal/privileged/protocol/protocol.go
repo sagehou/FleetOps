@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -36,8 +37,9 @@ const (
 	// Version is the protocol version this build speaks. A mismatch is refused, never
 	// interpreted: an upgraded helper and an old Agent must fail closed. Version 2 added the
 	// signed plan projection the helper re-binds instead of trusting a format; version 3 added the
-	// frozen impact digest and the plan binding digest it is bound through.
-	Version = 3
+	// frozen impact digest and the plan binding digest it is bound through; version 4 added the
+	// administrative systemd verbs and the bounded drop-in content envelope.
+	Version = 4
 	// SigningContext is the ML-DSA domain-separation context for a helper request.
 	SigningContext = "fleetops-privileged-helper-v1"
 	// MaxRequestBytes bounds one request frame, header included.
@@ -119,6 +121,12 @@ var helperOperations = []Operation{
 	{Name: domain.OperationSystemdStart, Verb: "start", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
 	{Name: domain.OperationSystemdStop, Verb: "stop", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
 	{Name: domain.OperationSystemdRestart, Verb: "restart", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdEnable, Verb: "enable", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdDisable, Verb: "disable", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdMask, Verb: "mask", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdUnmask, Verb: "unmask", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdDaemonReload, Verb: "daemon-reload", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdDropinApply, Verb: "dropin-apply", Kind: TargetKindSystemdUnit, Parameters: dropinBindingParameters()},
 }
 
 // resourceBindingParameters is the one-parameter schema every catalogued lifecycle step declares.
@@ -130,6 +138,16 @@ func resourceBindingParameters() []domain.OperationParameterSchema {
 		MinLength: 1,
 		MaxLength: 128,
 	}}
+}
+
+// dropinBindingParameters mirrors the domain catalogue's closed drop-in schema.
+func dropinBindingParameters() []domain.OperationParameterSchema {
+	return []domain.OperationParameterSchema{
+		{Name: domain.OperationParameterResourceID, Kind: domain.OperationParameterKindResourceID, Required: true, MinLength: 1, MaxLength: 128},
+		{Name: domain.OperationParameterDropinName, Kind: domain.OperationParameterKindDropinName, Required: true, MinLength: 1, MaxLength: domain.MaxDropinNameLength},
+		{Name: domain.OperationParameterDropinRevision, Kind: domain.OperationParameterKindSHA256, Required: true, MinLength: 71, MaxLength: 71},
+		{Name: domain.OperationParameterDropinBefore, Kind: domain.OperationParameterKindSHA256, Required: true, MinLength: 6, MaxLength: 71},
+	}
 }
 
 // Operations returns the catalogue in declaration order.
@@ -193,6 +211,10 @@ type Request struct {
 	Operation string `json:"operation"`
 	// Target is the concrete object and the approved stable identity it must correspond to.
 	Target Target `json:"target"`
+	// Dropin is the exact approved content envelope for the drop-in operation. It is absent for
+	// every other operation; a request that carries one where the catalogue does not declare it is
+	// refused rather than ignored.
+	Dropin *Dropin `json:"dropin,omitempty"`
 	// Plan is the approved plan projection the helper re-binds. It carries everything a task can
 	// reconstruct — the PlanFingerprint pre-image except the impact snapshot body, which travels as
 	// its content digest — and the helper derives the rest (parameter names, reversibility,
@@ -231,27 +253,54 @@ type Target struct {
 	ResourceID string `json:"resource_id"`
 }
 
+// Dropin is the exact approved drop-in content one request carries.
+//
+// It is bounded, validated and hashed before the helper writes anything. The request has no path
+// field: the helper derives `<unit>.d/<name>` below its root and rejects a symlink or traversal. The
+// content is data for systemd-analyze, never a command.
+type Dropin struct {
+	// Name is a validated file name, never a path.
+	Name string `json:"name"`
+	// Content is the exact UTF-8 body, at most domain.MaxDropinContentBytes.
+	Content string `json:"content"`
+	// Revision is the approved `sha256:<64 hex>` digest of Content.
+	Revision string `json:"revision"`
+	// Before is the expected prior digest, or "absent". Empty accepts the current state.
+	Before string `json:"before,omitempty"`
+}
+
+// DropinResult is the bounded outcome of one apply. It carries hashes, never content.
+type DropinResult struct {
+	Name           string `json:"name"`
+	Path           string `json:"path"`
+	BeforeSHA256   string `json:"before_sha256"`
+	AfterSHA256    string `json:"after_sha256"`
+	Backup         bool   `json:"backup"`
+	DaemonReloaded bool   `json:"daemon_reloaded"`
+}
+
 // canonicalRequest is the byte-stable projection covered by the signature.
 //
 // Field order is fixed by the struct declaration and every value is a string or an integer,
 // so encoding/json cannot introduce map ordering or float formatting differences.
 type canonicalRequest struct {
-	Version         int    `json:"version"`
-	RequestID       string `json:"request_id"`
-	AgentID         string `json:"agent_id"`
-	NodeID          string `json:"node_id"`
-	TaskID          string `json:"task_id"`
-	StepID          string `json:"step_id"`
-	Operation       string `json:"operation"`
-	Target          Target `json:"target"`
-	Plan            Plan   `json:"plan"`
-	ParametersHash  string `json:"parameters_hash"`
-	PlanFingerprint string `json:"plan_fingerprint"`
-	IssuedAt        string `json:"issued_at"`
-	NotBefore       string `json:"not_before"`
-	ExpiresAt       string `json:"expires_at"`
-	Nonce           string `json:"nonce"`
-	KeyFingerprint  string `json:"key_fingerprint"`
+	Version         int     `json:"version"`
+	RequestID       string  `json:"request_id"`
+	AgentID         string  `json:"agent_id"`
+	NodeID          string  `json:"node_id"`
+	TaskID          string  `json:"task_id"`
+	StepID          string  `json:"step_id"`
+	Operation       string  `json:"operation"`
+	Target          Target  `json:"target"`
+	Dropin          *Dropin `json:"dropin,omitempty"`
+	Plan            Plan    `json:"plan"`
+	ParametersHash  string  `json:"parameters_hash"`
+	PlanFingerprint string  `json:"plan_fingerprint"`
+	IssuedAt        string  `json:"issued_at"`
+	NotBefore       string  `json:"not_before"`
+	ExpiresAt       string  `json:"expires_at"`
+	Nonce           string  `json:"nonce"`
+	KeyFingerprint  string  `json:"key_fingerprint"`
 }
 
 // Canonical returns the deterministic bytes covered by the signature.
@@ -265,6 +314,7 @@ func (r Request) Canonical() ([]byte, error) {
 		StepID:          r.StepID,
 		Operation:       r.Operation,
 		Target:          r.Target,
+		Dropin:          r.Dropin,
 		Plan:            r.Plan,
 		ParametersHash:  r.ParametersHash,
 		PlanFingerprint: r.PlanFingerprint,
@@ -287,6 +337,30 @@ func (r Request) Canonical() ([]byte, error) {
 // whose digest covers anything else does not match this value.
 func ParametersHash(resourceID string) (string, error) {
 	return domain.HashParameters(map[string]any{domain.OperationParameterResourceID: resourceID})
+}
+
+// ParametersHashFor returns the declared parameter digest for one operation.
+//
+// A drop-in step additionally binds its file name and exact content digest. The helper derives
+// the values from the signed envelope, so a request whose digest covers a different name or
+// revision is refused before any host access.
+func ParametersHashFor(operation string, resourceID string, dropin *Dropin) (string, error) {
+	parameters := map[string]any{domain.OperationParameterResourceID: resourceID}
+	if operation == domain.OperationSystemdDropinApply {
+		if dropin == nil {
+			return "", fmt.Errorf("%w: the drop-in envelope is required", ErrParameterMismatch)
+		}
+		parameters[domain.OperationParameterDropinName] = dropin.Name
+		parameters[domain.OperationParameterDropinRevision] = dropin.Revision
+		before := strings.TrimSpace(dropin.Before)
+		if before == "" {
+			return "", fmt.Errorf("%w: the drop-in before digest is required", ErrParameterMismatch)
+		}
+		parameters[domain.OperationParameterDropinBefore] = before
+	} else if dropin != nil {
+		return "", fmt.Errorf("%w: operation %s carries no drop-in envelope", ErrParameterMismatch, operation)
+	}
+	return domain.HashParameters(parameters)
 }
 
 // Validate checks the request shape, the declared parameter binding and the validity window.
@@ -325,7 +399,8 @@ func (r Request) Validate(now time.Time) error {
 	if err := validateOptionalIdentifier("step_id", r.StepID); err != nil {
 		return err
 	}
-	if _, ok := OperationFor(r.Operation); !ok {
+	operation, ok := OperationFor(r.Operation)
+	if !ok {
 		return fmt.Errorf("%w: %q", ErrOperationNotAllowed, r.Operation)
 	}
 	if !fingerprintPattern.MatchString(r.PlanFingerprint) {
@@ -334,13 +409,19 @@ func (r Request) Validate(now time.Time) error {
 	if r.Target.Kind != TargetKindContainer && r.Target.Kind != TargetKindSystemdUnit {
 		return fmt.Errorf("%w: %q", ErrTargetInvalid, r.Target.Kind)
 	}
+	if r.Target.Kind != operation.Kind {
+		return fmt.Errorf("%w: %s targets %s, not %s", ErrTargetInvalid, operation.Name, operation.Kind, r.Target.Kind)
+	}
 	if err := validateTarget(r.Target); err != nil {
+		return err
+	}
+	if err := validateDropin(r.Operation, r.Dropin); err != nil {
 		return err
 	}
 	if err := validatePlanShape(r); err != nil {
 		return err
 	}
-	expected, err := ParametersHash(r.Target.ResourceID)
+	expected, err := ParametersHashFor(r.Operation, r.Target.ResourceID, r.Dropin)
 	if err != nil {
 		return err
 	}
@@ -397,8 +478,51 @@ func (r Request) validateDescribeShape() error {
 	if r.Target.Kind != "" || r.Target.ID != "" || r.Target.ResourceID != "" {
 		return fmt.Errorf("%w: %s carries no target", ErrTargetInvalid, DescribeOperation)
 	}
-	if r.ParametersHash != "" || r.PlanFingerprint != "" || !r.Plan.Empty() {
+	if r.ParametersHash != "" || r.PlanFingerprint != "" || !r.Plan.Empty() || r.Dropin != nil {
 		return fmt.Errorf("%w: %s carries no plan binding", ErrParameterMismatch, DescribeOperation)
+	}
+	return nil
+}
+
+// validateDropin enforces the closed drop-in envelope: the operation declares it, the name is a
+// file name rather than a path, the body is bounded UTF-8 without NUL, and the signed revision is
+// exactly the digest of the signed content. The helper repeats the path and protected-unit checks
+// against its own root and policy.
+func validateDropin(operation string, dropin *Dropin) error {
+	if operation != domain.OperationSystemdDropinApply {
+		if dropin != nil {
+			return fmt.Errorf("%w: %s carries no drop-in envelope", ErrParameterMismatch, operation)
+		}
+		return nil
+	}
+	if dropin == nil {
+		return fmt.Errorf("%w: %s requires a drop-in envelope", ErrParameterMismatch, operation)
+	}
+	if err := domain.ValidateDropinName(dropin.Name); err != nil {
+		return fmt.Errorf("%w: %w", ErrTargetInvalid, err)
+	}
+	if len(dropin.Content) == 0 || len(dropin.Content) > domain.MaxDropinContentBytes {
+		return fmt.Errorf("%w: drop-in content must be between 1 and %d bytes",
+			ErrTargetInvalid, domain.MaxDropinContentBytes)
+	}
+	if !utf8.ValidString(dropin.Content) {
+		return fmt.Errorf("%w: drop-in content must be valid UTF-8", ErrTargetInvalid)
+	}
+	if strings.ContainsRune(dropin.Content, 0) {
+		return fmt.Errorf("%w: drop-in content must not contain NUL", ErrTargetInvalid)
+	}
+	if err := domain.ValidateSHA256Digest(dropin.Revision); err != nil {
+		return fmt.Errorf("%w: drop-in revision: %w", ErrTargetInvalid, err)
+	}
+	sum := sha256.Sum256([]byte(dropin.Content))
+	if got := "sha256:" + hex.EncodeToString(sum[:]); got != dropin.Revision {
+		return fmt.Errorf("%w: drop-in content digest is %s, the request approved %s",
+			ErrParameterMismatch, got, dropin.Revision)
+	}
+	if before := strings.TrimSpace(dropin.Before); before != "" && before != "absent" && before != "unknown" {
+		if err := domain.ValidateSHA256Digest(before); err != nil {
+			return fmt.Errorf("%w: drop-in before digest: %w", ErrTargetInvalid, err)
+		}
 	}
 	return nil
 }
@@ -785,6 +909,8 @@ type Response struct {
 	ProtocolVersion int `json:"protocol_version,omitempty"`
 	// HelperVersion is the helper build identifier, set by the describe handshake.
 	HelperVersion string `json:"helper_version,omitempty"`
+	// Dropin is the bounded apply result for the drop-in operation.
+	Dropin *DropinResult `json:"dropin,omitempty"`
 }
 
 // Reason codes reported by a helper. They are stable machine values.

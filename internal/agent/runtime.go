@@ -122,6 +122,9 @@ type Options struct {
 	// SystemdLifecycle is the fixed systemd mutation adapter. When it and Host.Systemd are set,
 	// the runtime builds the controlled-operation executor.
 	SystemdLifecycle adapters.UnitLifecycle
+	// SystemdDropin is the protected drop-in adapter. It is required for the drop-in operation;
+	// an Agent without it does not advertise the full systemd management capability.
+	SystemdDropin adapters.UnitDropin
 	// DeniedOperationContainers and DeniedOperationUnits extend the default protected-target
 	// lists for lifecycle operations. The defaults cannot be removed.
 	DeniedOperationContainers []string
@@ -206,7 +209,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		// adapters is exactly the silent downgrade the mode exists to prevent. The rule lives in
 		// the constructor so every embedding caller gets it, not only the CLI.
 		if options.PrivilegedHelper.Mode == PrivilegedHelperModeRequired &&
-			(options.DockerLifecycle != nil || options.SystemdLifecycle != nil) {
+			(options.DockerLifecycle != nil || options.SystemdLifecycle != nil || options.SystemdDropin != nil) {
 			return nil, errors.New(
 				"the restricted privileged helper is required, but the agent was configured with its own " +
 					"lifecycle adapters; remove them or use preferred mode")
