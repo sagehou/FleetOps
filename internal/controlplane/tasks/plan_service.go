@@ -73,6 +73,12 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 	if err := s.validateControlledPlanInputs(taskType, targets, input.Steps, input.Parameters); err != nil {
 		return app.IdempotentResult[domain.Plan]{}, err
 	}
+	if err := validatePackagePlanInput(taskType, targets, input.Steps, input.Parameters); err != nil {
+		return app.IdempotentResult[domain.Plan]{}, err
+	}
+	if err := s.validatePackagePlanResources(ctx, taskType, targets); err != nil {
+		return app.IdempotentResult[domain.Plan]{}, err
+	}
 	steps, operations, err := buildPlanSteps(input.Steps, input.Parameters)
 	if err != nil {
 		return app.IdempotentResult[domain.Plan]{}, err
@@ -187,6 +193,9 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 			"impact_blocked_count":       len(plan.Impact.BlockedRelationships),
 			"impact_depth_limit_reached": plan.Impact.DepthLimitReached,
 			"impact_seed_count":          len(plan.ImpactProvenance.Seeds),
+		}
+		if packageDetail := packagePlanAuditDetail(input); packageDetail != nil {
+			detail["package_upgrade"] = packageDetail
 		}
 		if approval != nil {
 			detail["approval_id"] = approval.ID

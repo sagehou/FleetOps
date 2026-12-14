@@ -243,6 +243,34 @@ func parseRPMInstalled(output []byte) map[string]string {
 	return installed
 }
 
+// parseDPKGInstalled parses `dpkg-query --show --showformat ...` output into installed versions.
+//
+// The fixed format is name, version and architecture separated by tabs. dpkg reports a multiarch
+// package with an architecture-qualified name only when the output format asks for
+// `${binary:Package}`; the adapter asks for `${Package}` and keeps the explicit architecture
+// field, so a name is never split on a colon that could be part of a package name.
+func parseDPKGInstalled(output []byte) map[string]string {
+	installed := make(map[string]string, 512)
+	for _, raw := range strings.Split(string(output), "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			continue
+		}
+		name := strings.TrimSpace(fields[0])
+		version := strings.TrimSpace(fields[1])
+		architecture := strings.TrimSpace(fields[2])
+		if name == "" || version == "" || len(name) > 200 || len(version) > 256 || len(architecture) > 64 {
+			continue
+		}
+		installed[name+"\x00"+architecture] = version
+	}
+	return installed
+}
+
 // fillInstalledVersions fills the current version for dnf rows.
 //
 // A candidate without an installed version is a malformed combined answer: the plan must bind the

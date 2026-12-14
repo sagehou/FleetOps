@@ -57,6 +57,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/idgen"
+	corepackages "github.com/sagehou/FleetOps/internal/packages"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
@@ -479,6 +480,9 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	if err := executable(plan, now); err != nil {
 		return app.IdempotentResult[domain.Task]{}, err
 	}
+	if err := s.validatePackageUpgradeSubmission(ctx, plan, now); err != nil {
+		return app.IdempotentResult[domain.Task]{}, err
+	}
 	if idempotencyKey != "" {
 		existing, keyErr := s.store.Tasks().FindTaskByIdempotencyKey(ctx, actor.Principal.Kind, actor.Principal.ID, idempotencyKey)
 		switch {
@@ -515,6 +519,15 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		if createErr := repos.Tasks().CreateTask(ctx, *task); createErr != nil {
 			return createErr
+		}
+		if plan.TaskType == corepackages.TaskTypePackageUpgrade {
+			nodeID, _, nodeErr := packagePlanTargets(plan.Targets)
+			if nodeErr != nil {
+				return nodeErr
+			}
+			if lockErr := repos.Tasks().AcquirePackageUpgradeLock(ctx, nodeID, planID, task.ID, now); lockErr != nil {
+				return lockErr
+			}
 		}
 		return s.recordAudit(ctx, repos, actor, domain.AuditActionTaskCreated, *task, nil, map[string]any{
 			"plan_id":              planID,
@@ -1172,6 +1185,14 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 			stored = task
 			return nil
 		}
+		// The package result rules only understand a package task. A controlled-operation task
+		// reports its own `operation` name, so applying the package validator to every task
+		// rejects a legitimate restart result.
+		if task.Type == corepackages.TaskTypePackageUpgrade {
+			if err := validatePackageUpgradeResult(task, report.Result); err != nil {
+				return err
+			}
+		}
 		if task.Status() == contract.TaskStatusUnknown {
 			return app.NewAuthError(app.AuthCodeTaskUnknownOutcome,
 				"the task outcome is unknown; reconcile it instead of reporting another result")
@@ -1262,19 +1283,23 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 			return err
 		}
 		completedIDs, failedIDs := stepIDsByStatus(task.Steps)
+		detail := map[string]any{
+			"from":            string(previous),
+			"to":              string(task.Status()),
+			"attempt":         report.Attempt,
+			"outcome":         string(report.Result.Outcome),
+			"finished_at":     formatTimestamp(finished),
+			"completed":       len(completedIDs),
+			"failed_steps":    len(failedIDs),
+			"completed_steps": completedIDs,
+			"failed_step_ids": failedIDs,
+			"step_count":      len(task.Steps),
+		}
+		if packageDetail := packageAuditSummary(task.Result); packageDetail != nil {
+			detail["package_upgrade"] = packageDetail
+		}
 		if err := s.recordAudit(ctx, repos, actor, domain.AuditActionTaskTransitioned, task,
-			&trigger, map[string]any{
-				"from":            string(previous),
-				"to":              string(task.Status()),
-				"attempt":         report.Attempt,
-				"outcome":         string(report.Result.Outcome),
-				"finished_at":     formatTimestamp(finished),
-				"completed":       len(completedIDs),
-				"failed_steps":    len(failedIDs),
-				"completed_steps": completedIDs,
-				"failed_step_ids": failedIDs,
-				"step_count":      len(task.Steps),
-			}); err != nil {
+			&trigger, detail); err != nil {
 			return err
 		}
 		completed, err := repos.Tasks().GetTask(ctx, task.ID)
@@ -1961,6 +1986,9 @@ func mapStoreError(err error) error {
 			"the database is busy; retry the request after the writer releases the lock")
 	case errors.Is(err, persistence.ErrTaskNotClaimable):
 		return app.NewAuthError(app.AuthCodePreconditionFailed, "no task is claimable")
+	case errors.Is(err, persistence.ErrPackageUpgradeInProgress):
+		return app.NewAuthError(app.AuthCodePreconditionFailed,
+			"another package upgrade is already active on this node")
 	default:
 		var claimErr *domain.ClaimError
 		if errors.As(err, &claimErr) {

@@ -116,6 +116,7 @@ internal/persistence/sqlitestore/migrations/
   packages/      0021_package_update_state.sql
   maintenance/   0022_notification_retention.sql
   maintenance/   0023_retention_indexes.sql
+  packages/      0024_package_upgrade_lock.sql
   dryrun/        0026_dryrun_impact_provenance.sql
 ```
 
@@ -153,6 +154,7 @@ internal/persistence/sqlitestore/migrations/
 | 0021 | #24 package-update current-state projection and additive event type | shipped |
 | 0022 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
 | 0023 | #28 indexes for the bounded retention queries | shipped |
+| 0024 | #26 exclusive package-upgrade lock (renumbered from 0022 after a merge-order collision) | shipped |
 | 0025 | #27 healthchecks | in review |
 | 0026 | #42 write-once impact provenance for reproducible Dry Run plans | this PR |
 | 0027+ | next feature Issue | append in a new directory |

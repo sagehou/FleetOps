@@ -127,6 +127,20 @@ type Options struct {
 	DeniedOperationUnits      []string
 	// OperationStepTimeout bounds one lifecycle host call. Zero uses the executor default.
 	OperationStepTimeout time.Duration
+	// PackageUpgrades enables the fixed apt/dnf upgrade executor. Detection is independent and
+	// stays read-only; this flag is the process's authorization to apply an approved batch.
+	PackageUpgrades bool
+	// PackageUpgradeBatchSize bounds one package-manager invocation. Zero uses 10.
+	PackageUpgradeBatchSize int
+	// PackageUpgradeStepTimeout bounds one upgrade command. Zero uses 10m.
+	PackageUpgradeStepTimeout time.Duration
+	// PackageUpgradeHealthTimeout bounds one post-upgrade probe. Zero uses 30s.
+	PackageUpgradeHealthTimeout time.Duration
+	// PackageUpgradeMinDiskFreeBytes is the preflight free-space floor. Zero uses 512 MiB.
+	PackageUpgradeMinDiskFreeBytes uint64
+	// PackageUpgradeNetworkProbe checks the Control Plane path for the post-upgrade health
+	// report. Nil builds a TCP probe from ServerURL when one is known.
+	PackageUpgradeNetworkProbe func(context.Context) error
 	// TaskPollWaitSeconds is the long-poll hint sent with each claim (0..60). Zero uses 25, the
 	// contract default.
 	TaskPollWaitSeconds int64
@@ -282,7 +296,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		}
 	}
 
-	taskLoop, err := buildTaskLoop(ctx, options, db, active)
+	taskLoop, err := buildTaskLoop(ctx, options, db, active, tracker)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -514,6 +528,9 @@ func withStoredTransport(ctx context.Context, options Options, db *state.DB) (Op
 		}
 		return options, nil
 	}
+	// Keep the resolved origin on the returned options. The post-upgrade health probe uses it
+	// as a read-only reachability check; it is not a second signed transport.
+	options.ServerURL = server
 	keyStore := identity.NewFileStore(options.DataDir)
 	if _, err := keyStore.Load(); err != nil {
 		return options, fmt.Errorf("load agent identity key for transport: %w", err)
