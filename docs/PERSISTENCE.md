@@ -120,6 +120,7 @@ internal/persistence/sqlitestore/migrations/
   healthchecks/  0025_healthchecks.sql
   watchtower/    0026_watchtower_observation.sql
   dryrun/        0027_dryrun_impact_provenance.sql
+  evidence/      0028_evidence_snapshot.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -159,8 +160,14 @@ internal/persistence/sqlitestore/migrations/
 | 0024 | #26 exclusive package-upgrade lock (renumbered from 0022 after a merge-order collision) | shipped |
 | 0025 | #27 Healthchecks.io bindings and the durable check-in queue | shipped |
 | 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
-| 0027 | #42 immutable plan columns, impact provenance and target-version supersession | this PR |
-| 0028+ | next feature Issue | append in a new directory |
+| 0027 | #42 immutable plan columns, impact provenance and target-version supersession | shipped |
+| 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | this PR |
+| 0029+ | next feature Issue | append in a new directory |
+
+Versions claimed by in-flight branches are **not** reserved at the loader level: a build that skips a
+number fails to load, because a history with a hole would apply later DDL on top of a schema no
+migration ever described. A branch that lands last therefore renumbers, as 0022 -> 0024 did for the
+package upgrade lock and 0027 -> 0028 did here.
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,
