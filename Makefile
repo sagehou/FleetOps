@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify evidence-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify evidence-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -592,6 +592,44 @@ maintenance-coverage: ## Report maintenance coverage from the last run
 
 .PHONY: maintenance-verify
 maintenance-verify: maintenance-test maintenance-test-repeat maintenance-coverage ## Run the maintenance gate
+
+## --- restic off-host backup (Issue #50) -----------------------------------
+#
+# The restic adapter is tested with a fake executor and real SQLite snapshots: the exact argv,
+# the child environment, the passphrase redaction, backend validation, stable failure codes, the
+# idempotent retry, and the backup -> restore -> verify closure. No restic binary, network,
+# repository, SSH host or S3 service is needed; the restore target is a temporary directory.
+
+RESTIC_DIR ?= $(DIST_DIR)/restic
+RESTIC_PACKAGES := ./internal/backup/... ./internal/controlplane/maintenance/... ./cmd/fleetops-controlplane/...
+RESTIC_TEST_PATTERN := TestRestic|TestBackend|TestFixedArgv|TestPasswordFile|TestMaintenanceRestic|TestRunRejectsRestic|TestDocumentedFlags
+
+.PHONY: restic-test
+restic-test: ## Run the fixed-argv, secret-hygiene, backend and restore-drill tests
+	mkdir -p $(RESTIC_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(RESTIC_DIR)/coverage.out \
+		-run '$(RESTIC_TEST_PATTERN)' \
+		$(RESTIC_PACKAGES) 2>&1 | tee $(RESTIC_DIR)/test.log
+
+.PHONY: restic-test-repeat
+restic-test-repeat: ## Re-run the idempotency, classification and status-failure tests
+	mkdir -p $(RESTIC_DIR)
+	$(GO) test -race -v -count=5 -timeout 20m \
+		-run 'TestResticBackupIsIdempotentForSameSnapshot|TestResticErrorClassification|TestMaintenanceResticFailureCodes' \
+		$(RESTIC_PACKAGES) 2>&1 | tee $(RESTIC_DIR)/repeat.log
+
+.PHONY: restic-coverage
+restic-coverage: ## Report restic coverage from the last run
+	@if [ -s $(RESTIC_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(RESTIC_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make restic-test first"; exit 1; \
+	fi
+
+.PHONY: restic-verify
+restic-verify: restic-test restic-test-repeat restic-coverage ## Run the restic adapter gate
 
 ## --- telemetry (Issue #10) ------------------------------------------------
 #

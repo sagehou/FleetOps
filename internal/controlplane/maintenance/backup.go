@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/backup/restic"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
@@ -96,6 +97,37 @@ func (s *Service) RunBackup(ctx context.Context) (BackupRun, error) {
 			removeSnapshot(result.Path)
 		}
 		return s.failBackup(run, result.Path, started, err)
+	}
+
+	if s.restic != nil {
+		resticStarted := s.now()
+		resticResult, resticErr := s.restic.BackupAndVerify(ctx, result.Path)
+		resticRun := resticRunFrom(resticResult)
+		resticRun.DurationMS = s.now().Sub(resticStarted).Milliseconds()
+		if resticErr == nil && (!resticResult.Verified || !resticResult.RestoreVerified) {
+			resticErr = &restic.Error{
+				Op:     "verify",
+				Code:   restic.CodeVerificationFailed,
+				Detail: "off-host copy was not uploaded and restored with verification",
+			}
+		}
+		if resticErr != nil {
+			resticRun.Status = RunFailed
+			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				resticRun.Status = RunInterrupted
+			}
+			resticRun.ErrorCode = string(restic.CodeOf(resticErr))
+			if resticRun.ErrorCode == "" {
+				resticRun.ErrorCode = string(restic.CodeCommandFailed)
+			}
+			resticRun.Detail = restic.DetailOf(resticErr)
+			run.Restic = &resticRun
+			return s.failResticBackup(run, result.Path, started, resticErr)
+		}
+		if resticResult.Reused {
+			resticRun.Detail = "reused the existing snapshot with the same content digest"
+		}
+		run.Restic = &resticRun
 	}
 
 	run.Status = RunSucceeded
@@ -211,6 +243,44 @@ func (s *Service) failBackup(run BackupRun, path string, started time.Time, caus
 	})
 	if stateErr != nil {
 		return run, errors.Join(cause, fmt.Errorf("record failed backup: %w", stateErr))
+	}
+	return run, cause
+}
+
+// failResticBackup records a failed off-host copy without discarding the local restore point.
+//
+// The local snapshot passed its own verification and is kept for diagnosis and for a later retry;
+// only the run status and the nested restic report are failed. Older restore points and the last
+// successful record are untouched.
+func (s *Service) failResticBackup(run BackupRun, path string, started time.Time, cause error) (BackupRun, error) {
+	run.FinishedAt = formatInstant(s.now())
+	run.DurationMS = s.now().Sub(started).Milliseconds()
+	if path != "" {
+		run.Path = path
+	}
+	run.ErrorCode = string(restic.CodeOf(cause))
+	if run.ErrorCode == "" {
+		run.ErrorCode = string(restic.CodeCommandFailed)
+	}
+	run.Detail = "restic: " + restic.DetailOf(cause)
+	switch {
+	case errors.Is(cause, context.Canceled), errors.Is(cause, context.DeadlineExceeded):
+		run.Status = RunInterrupted
+	default:
+		run.Status = RunFailed
+	}
+	if run.Restic != nil {
+		run.Restic.Status = run.Status
+		run.Restic.ErrorCode = run.ErrorCode
+		run.Restic.Detail = restic.DetailOf(cause)
+	}
+	stateErr := s.mutateState(func(state *State) {
+		// The failed attempt must not replace the directory and retain count of the last good
+		// restore point: the status reader still needs to find those files.
+		state.Backup.LastRun = run
+	})
+	if stateErr != nil {
+		return run, errors.Join(cause, fmt.Errorf("record failed restic backup: %w", stateErr))
 	}
 	return run, cause
 }
