@@ -3,6 +3,8 @@ package domain
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // Resource Graph dependency traversal and impact analysis (Issue #41).
@@ -23,6 +25,17 @@ import (
 // Keeping the rule typed is what stops a generic "follow every arrow" traversal from claiming a
 // node is affected when one of its containers is restarted, or missing that a container is
 // affected when the node it runs on changes.
+
+// Impact confidence values, aliased for callers that only reason about impact.
+//
+// They are the generated contract values, not a second vocabulary: an alias keeps
+// `domain.ImpactConfidenceActive` readable at a call site while the generated schema stays the only
+// definition, exactly as the relationship visibility values do in resource_graph.go.
+const (
+	ImpactConfidenceActive     = contract.ImpactConfidenceActive
+	ImpactConfidenceUnverified = contract.ImpactConfidenceUnverified
+	ImpactConfidenceStale      = contract.ImpactConfidenceStale
+)
 
 // ImpactDirection is the direction of a dependency traversal.
 type ImpactDirection string

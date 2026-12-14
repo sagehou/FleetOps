@@ -17,9 +17,11 @@ import (
 
 // Server is the MCP core for revision 2026-07-28.
 //
-// It holds no per-caller state, no session and no cache: every Handle call re-authenticates
-// through the actor the transport supplied, re-authorizes through the Authorizer and the
-// application service, and reads current data. That is what makes "revocation takes effect
+// It holds no per-caller state and no session: every Handle call re-authenticates through the
+// actor the transport supplied, re-authorizes through the Authorizer and the application
+// service, and reads current data. The bounded resource cache added by Issue #35 is keyed by
+// the caller's grants fingerprint and re-authorized on every hit, so a permission reduction
+// misses the cache on the next request. That is what makes "revocation takes effect
 // immediately" a structural property instead of a promise.
 type Server struct {
 	services   app.Services
@@ -30,6 +32,7 @@ type Server struct {
 	now        func() time.Time
 	stateKey   [32]byte
 	info       ServerInfo
+	cache      *resourceCache
 }
 
 // ServerInfo is the server identity advertised by discovery.
@@ -100,6 +103,7 @@ func NewServer(cfg Config) (*Server, error) {
 		now:        now,
 		stateKey:   stateKey,
 		info:       info,
+		cache:      newResourceCache(now),
 	}, nil
 }
 
@@ -217,9 +221,15 @@ func (s *Server) dispatch(ctx context.Context, actor app.Actor, method generated
 	case MethodResourcesList:
 		return s.listResources(ctx, actor, request.Params)
 	case MethodResourcesRead:
-		return s.readResource(ctx, actor, name)
+		return s.readResource(ctx, actor, name, request.Params)
 	case MethodResourcesTemplates:
 		return s.listResourceTemplates(ctx, actor, request.Params)
+	case MethodPromptsList:
+		return s.listPrompts(ctx, actor, request.Params)
+	case MethodPromptsGet:
+		return s.getPrompt(ctx, actor, name, request.Params)
+	case MethodCompletionComplete:
+		return s.complete(ctx, actor, request.Params)
 	case MethodSubscriptionsListen:
 		return s.listen(ctx, actor, request)
 	case MethodTasksGet:
@@ -245,9 +255,11 @@ func RateClassFor(method generated.MCPMethod, rawName string) RateClass {
 
 // rateClassFor selects the quota class before the body is parsed.
 //
-// `tasks/cancel` and the fallback cancel tool spend write quota; every other method on this
-// surface is read. #37 owns the actual limits; this decision only ensures a write cannot hide
-// in the read budget once the policy exists.
+// The class is derived from the published tool declaration, not from a hardcoded tool name:
+// every descriptor must declare whether it mutates system state, and a tool that does spends
+// write quota. An unknown tool, an undeclared declaration or a name this layer cannot decode is
+// charged as a write, so a new mutation cannot hide in the read budget. #37 owns the actual
+// limits; this decision only classifies the request.
 func rateClassFor(method generated.MCPMethod, rawName string) RateClass {
 	if method == MethodTasksCancel {
 		return RateClassWrite
@@ -256,14 +268,18 @@ func rateClassFor(method generated.MCPMethod, rawName string) RateClass {
 		return RateClassRead
 	}
 	// The routing header may use the `=?base64?...?=` sentinel. Classify the decoded tool
-	// name, not the raw header, or an encoded cancel tool would spend the read budget.
-	// A name this layer cannot decode is charged as a write: the request is malformed, and
-	// charging it conservatively cannot let a mutation hide in the read quota.
+	// name, not the raw header, or an encoded write tool would spend the read budget.
 	name, err := decodeHeaderValue(rawName)
 	if err != nil || name == "" {
 		return RateClassWrite
 	}
-	if name == ToolCancelTask {
+	descriptor, ok := lookupTool(name)
+	if !ok || descriptor.Mutating == nil {
+		// Unknown and undeclared tools are charged conservatively. The catalogue conformance
+		// test fails an undeclared entry before it can reach production.
+		return RateClassWrite
+	}
+	if *descriptor.Mutating {
 		return RateClassWrite
 	}
 	return RateClassRead
@@ -318,9 +334,11 @@ func (s *Server) discover(request envelope) (any, *protocolFailure) {
 
 	revisions := []contract.MCPProtocolRevision{Revision20260728}
 	capabilities := discoverCapabilities{
-		Tools:     capabilityEntry{ListChanged: false},
-		Resources: resourceCapability{Subscribe: false, ListChanged: false},
-		Mrtr:      true,
+		Tools:       capabilityEntry{ListChanged: false},
+		Resources:   resourceCapability{Subscribe: false, ListChanged: false},
+		Prompts:     capabilityEntry{ListChanged: false},
+		Completions: completionCapability{},
+		Mrtr:        true,
 	}
 	if s.tasksAvailable() {
 		// Advertise both the 2026-07-28 extension map (what a wire client reads) and the
@@ -438,17 +456,22 @@ type discoverResult struct {
 
 // discoverCapabilities advertises only what this surface implements.
 //
-// Everything unimplemented is absent rather than advertised-then-refused: no prompts or
-// completion (#35), no logging, sampling or roots (removed in 2026-07-28). The Tasks
-// extension is advertised only when the Task Engine port is wired, and it carries both the
-// wire `extensions` map and the FleetOps contract shape.
+// Everything unimplemented is absent rather than advertised-then-refused: no logging, sampling
+// or roots (removed in 2026-07-28). The Tasks extension is advertised only when the Task Engine
+// port is wired, and it carries both the wire `extensions` map and the FleetOps contract shape.
 type discoverCapabilities struct {
 	Tools          capabilityEntry                     `json:"tools"`
 	Resources      resourceCapability                  `json:"resources"`
+	Prompts        capabilityEntry                     `json:"prompts"`
+	Completions    completionCapability                `json:"completions"`
 	Mrtr           bool                                `json:"mrtr"`
 	Extensions     map[string]any                      `json:"extensions,omitempty"`
 	TasksExtension *generated.MCPTasksExtensionSupport `json:"tasks_extension,omitempty"`
 }
+
+// completionCapability advertises dynamic argument and resource-reference completion. The
+// object is empty because 2026-07-28 defines no completion sub-flags; presence is the claim.
+type completionCapability struct{}
 
 // capabilityEntry is a minimal capability advertisement.
 type capabilityEntry struct {

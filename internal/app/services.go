@@ -981,10 +981,10 @@ type Services struct {
 	Plans          PlanService
 	Packages       PackageService
 	Operations     OperationService
-	Graph          ResourceGraphService
 	Audit          AuditService
 	AuditIntegrity AuditIntegrityService
 	Evidence       EvidenceService
+	ResourceGraph  ResourceGraphService
 	MCP            McpService
 	Health         HealthService
 	Roles          RoleService

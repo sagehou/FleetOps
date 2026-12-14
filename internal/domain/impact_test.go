@@ -12,8 +12,8 @@ import (
 func TestImpactRulesMapDirectionsAndConfidence(t *testing.T) {
 	t.Parallel()
 
-	if domain.NormalizeImpactDepth(0) != domain.DefaultImpactDepth {
-		t.Errorf("depth default = %d, want %d", domain.NormalizeImpactDepth(0), domain.DefaultImpactDepth)
+	if depth, err := domain.NormalizeImpactDepth(0); err != nil || depth != domain.DefaultImpactDepth {
+		t.Errorf("depth default = %d, %v; want %d", depth, err, domain.DefaultImpactDepth)
 	}
 	if _, err := domain.NormalizeImpactDepth(domain.MaxImpactDepth + 1); err == nil {
 		t.Fatal("a depth above the hard maximum was accepted")

@@ -520,6 +520,15 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build configuration drift service: %w", err)
 	}
+	resourceGraphService, err := resourcegraph.New(resourcegraph.Config{
+		Store:   store,
+		Audit:   auditService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build resource graph service: %w", err)
+	}
 	packageService, err := controppackages.New(controppackages.Config{
 		Store:   store,
 		Plans:   taskService,
@@ -530,15 +539,6 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build package update service: %w", err)
 	}
 	logger.Info("package update service enabled")
-	graphService, err := resourcegraph.New(resourcegraph.Config{
-		Store:   store,
-		Audit:   auditService,
-		Denials: service,
-		Logger:  logger,
-	})
-	if err != nil {
-		return fmt.Errorf("build resource graph service: %w", err)
-	}
 	logService, err := controllogs.New(controllogs.Config{
 		Store:  store,
 		Audit:  auditService,
@@ -600,6 +600,12 @@ func run(args []string, stdout io.Writer) error {
 	mcpHandler, err := mcpapi.New(mcpapi.Config{
 		Nodes:          nodeService,
 		Tasks:          taskService,
+		Telemetry:      heartbeats,
+		ResourceGraph:  resourceGraphService,
+		Policies:       policyService,
+		Drift:          driftService,
+		Logs:           logService,
+		Plans:          taskService,
 		TaskEvents:     taskEvents,
 		Operations:     operationsService,
 		Sessions:       service,
@@ -658,20 +664,20 @@ func run(args []string, stdout io.Writer) error {
 	}
 
 	applicationServices := app.Services{
-		Nodes:       nodeService,
-		Agents:      agentService,
-		Telemetry:   heartbeats,
-		Discovery:   discoveryService,
-		Drift:       driftService,
-		Packages:    packageService,
-		Logs:        logService,
-		Heartbeat:   heartbeats,
-		Policies:    policyService,
-		AgentConfig: policyService,
-		Tasks:       taskService,
-		Plans:       taskService,
-		Graph:       graphService,
-		Audit:       auditService,
+		Nodes:         nodeService,
+		Agents:        agentService,
+		Telemetry:     heartbeats,
+		Discovery:     discoveryService,
+		Drift:         driftService,
+		Packages:      packageService,
+		Logs:          logService,
+		Heartbeat:     heartbeats,
+		Policies:      policyService,
+		AgentConfig:   policyService,
+		Tasks:         taskService,
+		Plans:         taskService,
+		ResourceGraph: resourceGraphService,
+		Audit:         auditService,
 	}
 	if applicationServices.Packages == nil {
 		return errors.New("package update service is not wired into the application services")

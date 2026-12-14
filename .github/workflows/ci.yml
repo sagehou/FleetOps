@@ -721,6 +721,74 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # MCP surface (Issue #35): tools, resources, resource templates, prompts and
+  # dynamic completion. The evidence is surface behaviour: enforced JSON schemas,
+  # authorization-negative calls with an audit record, every template resolving
+  # through the scope chain, cache/prefer-live/require-live bounds and coalescing,
+  # deterministic escaped prompts, scope-filtered completion, read/write quota
+  # classification and the 2025-11-25 translation.
+  # ---------------------------------------------------------------------------
+  mcpsurface:
+    name: mcpsurface
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: MCP tools, resources, prompts and completion tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p dist/mcpsurface
+          make mcpsurface-verify 2>&1 | tee dist/mcpsurface/verify.log
+
+      - name: Assert every named acceptance test ran
+        # The Makefile asserts each name; this step re-reads the count so a shortened
+        # list is visible in the job log and cannot quietly shrink the gate.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^mcpsurface: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/mcpsurface/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "mcpsurface: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 13
+
+      - name: MCP surface coverage summary
+        if: always()
+        run: |
+          if [ -s dist/mcpsurface/coverage.out ]; then
+            {
+              echo '### MCP surface coverage'
+              echo '```text'
+              go tool cover -func=dist/mcpsurface/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload MCP surface reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcpsurface-reports
+          path: dist/mcpsurface/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Approval (Issue #25): risk grading, immutable plan fingerprints, fresh-MFA
   # decisions, self-approval authority, fingerprint binding, expiry, rejection,
   # revocation and the audit trail.
@@ -3061,6 +3129,7 @@ jobs:
       - identity
       - tasks
       - mcptasks
+      - mcpsurface
       - approval
       - ops
       - web
@@ -3096,6 +3165,7 @@ jobs:
         identity=${{ needs.identity.result }}
         tasks=${{ needs.tasks.result }}
         mcptasks=${{ needs.mcptasks.result }}
+        mcpsurface=${{ needs.mcpsurface.result }}
         approval=${{ needs.approval.result }}
         ops=${{ needs.ops.result }}
         web=${{ needs.web.result }}
