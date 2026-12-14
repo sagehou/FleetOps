@@ -273,13 +273,13 @@ type TaskRepository interface {
 // decision; this row keeps the evidence reference queryable next to the task without duplicating
 // the audit payload.
 type TaskReconciliation struct {
-	ID                 string
-	TaskID             domain.TaskID
-	Sequence           int64
-	Kind               string
-	Decision           domain.ReconciliationDecision
-	FromStatus         domain.TaskStatus
-	ToStatus           domain.TaskStatus
+	ID         string
+	TaskID     domain.TaskID
+	Sequence   int64
+	Kind       string
+	Decision   domain.ReconciliationDecision
+	FromStatus domain.TaskStatus
+	ToStatus   domain.TaskStatus
 	// Attempt is the task attempt the decision is about.
 	Attempt            int
 	EvidenceSnapshotID string
