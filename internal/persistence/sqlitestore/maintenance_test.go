@@ -3,6 +3,8 @@ package sqlitestore_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -193,5 +195,41 @@ func TestDeferredEvidenceRetentionIsRefused(t *testing.T) {
 		if _, err := store.Maintenance().DeleteRetentionBatch(ctx, category, now.Add(-time.Hour), now, 10); !errors.Is(err, persistence.ErrInvalidRecord) {
 			t.Errorf("deferred category %s returned %v, want ErrInvalidRecord", category, err)
 		}
+	}
+}
+
+// TestVerifyRestoreRefusesForeignWorkspace proves the restore primitive distinguishes a bad
+// workspace from a bad snapshot: it refuses to clear a foreign file and leaves the snapshot in
+// place for a later verification.
+func TestVerifyRestoreRefusesForeignWorkspace(t *testing.T) {
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	backupPath := filepath.Join(t.TempDir(), "snapshot.sqlite")
+	if _, err := store.Backup(ctx, persistence.BackupRequest{Destination: backupPath}); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	foreign := filepath.Join(workspace, "foreign.txt")
+	if err := os.WriteFile(foreign, []byte("foreign"), 0o600); err != nil {
+		t.Fatalf("write foreign file: %v", err)
+	}
+	_, err := store.VerifyRestore(ctx, persistence.RestoreRequest{BackupPath: backupPath, Workspace: workspace})
+	if !errors.Is(err, persistence.ErrRestoreVerificationFailed) {
+		t.Fatalf("verify returned %v, want ErrRestoreVerificationFailed", err)
+	}
+	if !errors.Is(err, persistence.ErrRestoreWorkspaceNotOwned) {
+		t.Fatalf("verify returned %v, want ErrRestoreWorkspaceNotOwned", err)
+	}
+	if _, statErr := os.Stat(foreign); statErr != nil {
+		t.Fatalf("foreign file was removed: %v", statErr)
+	}
+	if _, statErr := os.Stat(backupPath); statErr != nil {
+		t.Fatalf("snapshot was removed: %v", statErr)
 	}
 }

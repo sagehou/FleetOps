@@ -387,6 +387,12 @@ func (s *Store) VerifyRestore(ctx context.Context, request persistence.RestoreRe
 	}
 	verification, err := sqlitebackup.Verify(ctx, request.BackupPath, workspace, request.ApplyMigrations, s.migrations)
 	if err != nil {
+		if errors.Is(err, sqlitebackup.ErrWorkspaceNotOwned) {
+			return persistence.RestoreResult{}, fmt.Errorf("%w: %w: %w",
+				persistence.ErrRestoreVerificationFailed,
+				persistence.ErrRestoreWorkspaceNotOwned,
+				mapError(err))
+		}
 		return persistence.RestoreResult{}, fmt.Errorf("%w: %w", persistence.ErrRestoreVerificationFailed, mapError(err))
 	}
 	digest, err := sqlitebackup.Digest(request.BackupPath)

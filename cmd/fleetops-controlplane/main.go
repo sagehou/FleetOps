@@ -294,7 +294,7 @@ func run(args []string, stdout io.Writer) error {
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
 		Path:             filepath.Join(*dataDir, "fleetops.db"),
 		BackupDirectory:  filepath.Join(*dataDir, "backups"),
-		RestoreWorkspace: filepath.Join(*dataDir, "restore"),
+		RestoreWorkspace: filepath.Join(*dataDir, "restore", "store"),
 	})
 	if err != nil {
 		return fmt.Errorf("open control plane database: %w", err)
@@ -472,7 +472,7 @@ func run(args []string, stdout io.Writer) error {
 		Store:                   store,
 		Audit:                   auditMaintenance,
 		BackupDirectory:         filepath.Join(*dataDir, "backups"),
-		RestoreWorkspace:        filepath.Join(*dataDir, "restore"),
+		RestoreWorkspace:        filepath.Join(*dataDir, "restore", "backup"),
 		StatePath:               filepath.Join(*dataDir, "maintenance", "status.json"),
 		Policy:                  retentionPolicy,
 		RetentionInterval:       *retentionInterval,

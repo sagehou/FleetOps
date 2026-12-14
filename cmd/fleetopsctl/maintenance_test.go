@@ -278,6 +278,38 @@ func TestCLIMaintenanceDoesNotAppendAudit(t *testing.T) {
 	}
 }
 
+// TestCLIMaintenanceVerifyThenBackup is the path the workspace collision broke: verify a
+// snapshot first, then produce the next backup. The two operations must use independent
+// subdirectories so neither sees the other's restore as a foreign file.
+func TestCLIMaintenanceVerifyThenBackup(t *testing.T) {
+	dir := prepareCLIDatabase(t)
+	var out, errOut bytes.Buffer
+	if err := run([]string{"--data-dir", dir, "maintenance", "backup"}, os.Stdin, &out, &errOut); err != nil {
+		t.Fatalf("first backup: %v (%s)", err, errOut.String())
+	}
+	var first maintenance.BackupRun
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &first); err != nil {
+		t.Fatalf("first backup output is not JSON: %v", err)
+	}
+	out.Reset()
+	errOut.Reset()
+	if err := run([]string{"--data-dir", dir, "maintenance", "verify-restore", "--backup", first.Path}, os.Stdin, &out, &errOut); err != nil {
+		t.Fatalf("verify-restore before backup: %v (%s)", err, errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if err := run([]string{"--data-dir", dir, "maintenance", "backup"}, os.Stdin, &out, &errOut); err != nil {
+		t.Fatalf("backup after verify-restore: %v (%s)", err, errOut.String())
+	}
+	var second maintenance.BackupRun
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &second); err != nil {
+		t.Fatalf("second backup output is not JSON: %v", err)
+	}
+	if second.Status != maintenance.RunSucceeded || !second.RestoreVerified {
+		t.Fatalf("second backup = %+v", second)
+	}
+}
+
 func TestCLIMaintenanceStatusRejectsMissingDatabase(t *testing.T) {
 	var out, errOut bytes.Buffer
 	err := run([]string{"--data-dir", t.TempDir(), "maintenance", "status"}, os.Stdin, &out, &errOut)

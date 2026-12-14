@@ -114,7 +114,7 @@ func runMaintenance(args []string, dataDir string, stdout, stderr io.Writer) err
 		service, err := maintenance.New(maintenance.Config{
 			Store:                   store,
 			BackupDirectory:         paths.backups,
-			RestoreWorkspace:        paths.restore,
+			RestoreWorkspace:        paths.backupRestore,
 			StatePath:               paths.state,
 			Policy:                  maintenance.RetentionPolicy{},
 			BackupRetain:            *retain,
@@ -141,7 +141,7 @@ func runMaintenance(args []string, dataDir string, stdout, stderr io.Writer) err
 		}
 		result, restoreErr := store.VerifyRestore(ctx, persistence.RestoreRequest{
 			BackupPath:      *backupPath,
-			Workspace:       filepath.Join(paths.restore, "verify"),
+			Workspace:       paths.verify,
 			ApplyMigrations: true,
 		})
 		closeErr := store.Close()
@@ -173,10 +173,13 @@ func runMaintenance(args []string, dataDir string, stdout, stderr io.Writer) err
 
 // localPaths are the derived files for one data directory.
 type localPaths struct {
-	database string
-	backups  string
-	restore  string
-	state    string
+	database      string
+	backups       string
+	restore       string
+	verify        string
+	backupRestore string
+	storeRestore  string
+	state         string
 }
 
 // localMaintenancePaths derives paths from the same layout fleetops-controlplane uses.
@@ -185,11 +188,15 @@ func localMaintenancePaths(dataDir string) (localPaths, error) {
 	if err != nil {
 		return localPaths{}, fmt.Errorf("resolve data directory: %w", err)
 	}
+	restore := filepath.Join(absolute, "restore")
 	return localPaths{
-		database: filepath.Join(absolute, "fleetops.db"),
-		backups:  filepath.Join(absolute, "backups"),
-		restore:  filepath.Join(absolute, "restore"),
-		state:    filepath.Join(absolute, "maintenance", "status.json"),
+		database:      filepath.Join(absolute, "fleetops.db"),
+		backups:       filepath.Join(absolute, "backups"),
+		restore:       restore,
+		verify:        filepath.Join(restore, "verify"),
+		backupRestore: filepath.Join(restore, "backup"),
+		storeRestore:  filepath.Join(restore, "store"),
+		state:         filepath.Join(absolute, "maintenance", "status.json"),
 	}, nil
 }
 
@@ -201,7 +208,7 @@ func openLocalStore(ctx context.Context, paths localPaths) (*sqlitestore.Store, 
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
 		Path:             paths.database,
 		BackupDirectory:  paths.backups,
-		RestoreWorkspace: paths.restore,
+		RestoreWorkspace: paths.storeRestore,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open control plane database: %w", err)

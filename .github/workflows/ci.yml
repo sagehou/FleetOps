@@ -1148,17 +1148,21 @@ jobs:
             TestRetentionIndexesExist
             TestStaleRunningRunMovesToPrevious
             TestAuditRetentionIsPartOfTheRun
+            TestBackupAfterVerifyRestore
+            TestBackupKeepsSnapshotWhenWorkspaceNotOwned
             TestBackupProducesVerifiedRestorePointAndRetainsLastN
             TestBackupFailureKeepsPreviousRestorePoint
             TestInspectReportsEmptyState
             TestRetentionBatchValidatesItsArguments
             TestNotificationRetentionSegmentExplainsDeletion
             TestSizeIntegrityAndVacuum
+            TestVerifyRestoreRefusesForeignWorkspace
             TestDeferredEvidenceRetentionIsRefused
             TestDeferredEvidenceWindowsAppearInStatus
             TestDeferredEvidenceCategoriesAreConfiguredButNotCleaned
             TestCLIMaintenanceIntegrityCheckDetectsCorruption
             TestCLIMaintenanceVerifyRestoreDetectsCorruption
+            TestCLIMaintenanceVerifyThenBackup
             TestCLIMaintenanceRunsWithoutServerConfiguration
             TestCLIMaintenanceDoesNotAppendAudit
             TestCLIMaintenanceStatus

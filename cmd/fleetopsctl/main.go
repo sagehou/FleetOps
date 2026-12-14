@@ -309,7 +309,7 @@ func openService(ctx context.Context, dataDir string) (*sqlitestore.Store, *auth
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
 		Path:             filepath.Join(dataDir, "fleetops.db"),
 		BackupDirectory:  filepath.Join(dataDir, "backups"),
-		RestoreWorkspace: filepath.Join(dataDir, "restore"),
+		RestoreWorkspace: filepath.Join(dataDir, "restore", "store"),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("open control plane database: %w", err)

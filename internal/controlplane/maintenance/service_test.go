@@ -2,6 +2,7 @@ package maintenance_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -134,7 +135,7 @@ func newService(t *testing.T, store *sqlitestore.Store, clock domain.Clock, stat
 		Store:            store,
 		Audit:            audit,
 		BackupDirectory:  filepath.Join(filepath.Dir(filepath.Dir(state)), "backups"),
-		RestoreWorkspace: filepath.Join(filepath.Dir(filepath.Dir(state)), "restore"),
+		RestoreWorkspace: filepath.Join(filepath.Dir(filepath.Dir(state)), "restore", "backup"),
 		StatePath:        state,
 		Policy:           policy,
 		BackupRetain:     2,
@@ -879,5 +880,78 @@ func TestDeferredEvidenceWindowsAppearInStatus(t *testing.T) {
 	}
 	if len(status.Retention.Deferred) != 3 {
 		t.Fatalf("inspect deferred = %+v", status.Retention.Deferred)
+	}
+}
+
+// TestBackupAfterVerifyRestore proves the CLI verify workspace and the scheduler backup workspace
+// are independent: verifying a snapshot first must not make the next backup fail on foreign files.
+func TestBackupAfterVerifyRestore(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, maintenance.RetentionPolicy{})
+	first, err := f.service.RunBackup(ctx)
+	if err != nil {
+		t.Fatalf("first backup: %v", err)
+	}
+	verifyWorkspace := filepath.Join(f.dir, "restore", "verify")
+	if _, err := f.store.VerifyRestore(ctx, persistence.RestoreRequest{
+		BackupPath:      first.Path,
+		Workspace:       verifyWorkspace,
+		ApplyMigrations: true,
+	}); err != nil {
+		t.Fatalf("verify-restore before backup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(verifyWorkspace, "restored.sqlite")); err != nil {
+		t.Fatalf("verify workspace did not contain its restore: %v", err)
+	}
+	second, err := f.service.RunBackup(ctx)
+	if err != nil {
+		t.Fatalf("backup after verify-restore: %v", err)
+	}
+	if second.Status != maintenance.RunSucceeded || !second.RestoreVerified {
+		t.Fatalf("second backup = %+v", second)
+	}
+}
+
+// TestBackupKeepsSnapshotWhenWorkspaceNotOwned proves a foreign entry in the backup workspace
+// refuses the cleanup but does not delete the snapshot that was just produced.
+func TestBackupKeepsSnapshotWhenWorkspaceNotOwned(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, maintenance.RetentionPolicy{})
+	workspace := filepath.Join(f.dir, "restore", "backup")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	foreign := filepath.Join(workspace, "not-ours.txt")
+	if err := os.WriteFile(foreign, []byte("foreign"), 0o600); err != nil {
+		t.Fatalf("write foreign file: %v", err)
+	}
+	run, err := f.service.RunBackup(ctx)
+	if err == nil {
+		t.Fatal("backup accepted a workspace containing a foreign file")
+	}
+	if !errors.Is(err, persistence.ErrRestoreWorkspaceNotOwned) {
+		t.Fatalf("backup error = %v, want ErrRestoreWorkspaceNotOwned", err)
+	}
+	if run.Path == "" {
+		t.Fatalf("failed run has no snapshot path: %+v", run)
+	}
+	if _, statErr := os.Stat(run.Path); statErr != nil {
+		t.Fatalf("new snapshot was deleted after a workspace ownership refusal: %v", statErr)
+	}
+	if _, statErr := os.Stat(foreign); statErr != nil {
+		t.Fatalf("foreign file was removed by the refused cleanup: %v", statErr)
+	}
+	state, err := maintenance.LoadState(f.state)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if state.Backup.LastRun.Status != maintenance.RunFailed || state.Backup.LastRun.ErrorCode != "workspace_not_owned" {
+		t.Fatalf("recorded run = %+v", state.Backup.LastRun)
+	}
+	if err := os.Remove(foreign); err != nil {
+		t.Fatalf("remove foreign file: %v", err)
+	}
+	if _, err := f.service.RunBackup(ctx); err != nil {
+		t.Fatalf("backup after cleaning the workspace: %v", err)
 	}
 }

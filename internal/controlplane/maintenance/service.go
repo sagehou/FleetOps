@@ -585,6 +585,8 @@ func errorCode(err error) string {
 		return "closed"
 	case errors.Is(err, persistence.ErrBackupFailed):
 		return "backup_failed"
+	case errors.Is(err, persistence.ErrRestoreWorkspaceNotOwned):
+		return "workspace_not_owned"
 	case errors.Is(err, persistence.ErrRestoreVerificationFailed):
 		return "restore_verification_failed"
 	default:

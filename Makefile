@@ -503,7 +503,7 @@ persistence-verify: persistence-test persistence-coverage ## Run the persistence
 
 MAINTENANCE_DIR ?= $(DIST_DIR)/maintenance
 MAINTENANCE_PACKAGES := ./internal/controlplane/maintenance/... ./internal/persistence/sqlitestore/... ./cmd/fleetopsctl/...
-MAINTENANCE_TEST_PATTERN := TestRetention|TestDeferred|TestStaleRunning|TestBackupProducesVerifiedRestorePoint|TestBackupFailureKeepsPreviousRestorePoint|TestInspectReportsEmptyState|TestAuditRetentionIsPartOfTheRun|TestCLIMaintenance|TestLocalCommand|TestNotificationRetentionSegment|TestSizeIntegrityAndVacuum
+MAINTENANCE_TEST_PATTERN := TestRetention|TestDeferred|TestStaleRunning|TestBackupAfterVerifyRestore|TestBackupKeepsSnapshotWhenWorkspaceNotOwned|TestBackupProducesVerifiedRestorePoint|TestBackupFailureKeepsPreviousRestorePoint|TestInspectReportsEmptyState|TestAuditRetentionIsPartOfTheRun|TestCLIMaintenance|TestLocalCommand|TestNotificationRetentionSegment|TestSizeIntegrityAndVacuum|TestVerifyRestoreRefusesForeignWorkspace
 
 .PHONY: maintenance-test
 maintenance-test: ## Run retention, protection, resume, backup/restore and CLI maintenance tests

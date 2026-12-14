@@ -82,13 +82,19 @@ func (s *Service) RunBackup(ctx context.Context) (BackupRun, error) {
 	run.Verified = result.Verified
 
 	if err := s.verifySnapshot(ctx, &run, result.SchemaVersion); err != nil {
-		if ctx.Err() == nil {
+		switch {
+		case ctx.Err() != nil:
+			// A cancelled verification is not a corrupt snapshot: keep the file for an operator
+			// to verify later and record the attempt as interrupted.
+		case errors.Is(err, persistence.ErrRestoreWorkspaceNotOwned):
+			// The snapshot passed its own verification. The restore workspace held foreign
+			// entries, so the check refused to clear it; keep the new snapshot for a later
+			// verification instead of deleting a valid restore point.
+		default:
 			// A snapshot that cannot be restored must not sit in the backup directory looking
 			// like a restore point. The previous good snapshots are untouched.
 			removeSnapshot(result.Path)
 		}
-		// A cancelled verification is not a corrupt snapshot: keep the file for an operator to
-		// verify later and record the attempt as interrupted.
 		return s.failBackup(run, result.Path, started, err)
 	}
 

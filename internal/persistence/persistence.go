@@ -74,6 +74,9 @@ var (
 	ErrBackupFailed = errors.New("backup failed")
 	// ErrRestoreVerificationFailed reports a backup that did not restore to a consistent database.
 	ErrRestoreVerificationFailed = errors.New("restore verification failed")
+	// ErrRestoreWorkspaceNotOwned reports a restore workspace containing entries this tool did not
+	// create. The verification refuses to clear it; the snapshot itself is not necessarily bad.
+	ErrRestoreWorkspaceNotOwned = errors.New("restore workspace is not owned by this tool")
 	// ErrEmptyPage reports a list request whose cursor cannot be read.
 	ErrEmptyPage = errors.New("pagination cursor is invalid")
 )

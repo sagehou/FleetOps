@@ -183,8 +183,8 @@ codepaths. Issue #28 adds the schedule and restore proof around it:
 1. Write `backups/fleetops-backup-<UTC timestamp>.sqlite`.
 2. Verify the snapshot's schema version equals the live `schema_migrations` ledger and is not newer
    than this build.
-3. Unless `--backup-verify-restore=false`, restore it into the isolated `restore/` workspace with
-   migrations enabled and require:
+3. Unless `--backup-verify-restore=false`, restore it into the isolated `restore/backup/` workspace
+   with migrations enabled and require:
    - the restored ledger is at least the snapshot ledger and no newer than this build; a
      forward migration of an older snapshot is reported;
    - the restored schema has tables, indexes and foreign keys;
@@ -194,11 +194,18 @@ codepaths. Issue #28 adds the schedule and restore proof around it:
    pre-migration snapshot or an operator's copy is never pruned.
 5. Report the digest, size, schema version, restore result and prune count in the status document.
 
-A failed attempt records `failed` and the previous restore points remain. A snapshot that passed
-its own integrity check but failed the isolated restore is removed, because a file that cannot be
-restored is not a restore point; a verification interrupted by shutdown is kept and recorded as
-`interrupted` so an operator can verify it later. A prune failure is reported as a warning: the
-new snapshot is still valid.
+The scheduler's verification workspace is `restore/backup/`; `fleetopsctl maintenance
+verify-restore` uses `restore/verify/`. The two directories are independent, so verifying a
+snapshot first cannot make the next backup fail because the other operation left a
+`restored.sqlite` behind. Each cleanup only sees the `restored.sqlite*` files in its own workspace.
+
+A snapshot that passed its own integrity check but failed the isolated restore is removed, because
+a file that cannot be restored is not a restore point. Two exceptions keep the new snapshot: a
+verification interrupted by shutdown, and a workspace containing entries this tool did not create
+(`workspace_not_owned`). In the latter case the cleanup refuses to clear the foreign file, the
+run records `failed` with `workspace_not_owned`, and the verified-by-integrity snapshot remains
+for a later verification; a prune of older restore points is not performed for that failed run.
+A prune failure is reported as a warning: the new snapshot is still valid.
 
 The backup directory is a local directory under the data directory. FleetOps does not become a
 backup engine: shipping these snapshots off-host remains the responsibility of the existing
@@ -270,6 +277,7 @@ the isolated workspace and prints the row counts.
 | Corruption detected by `integrity_check` | `fleetopsctl maintenance integrity-check` exits non-zero with `corrupt`; live data is not modified |
 | Backup verification failure | new snapshot removed, older restore points untouched, run `failed` |
 | Snapshot corruption during restore proof | restore verification fails, the bad snapshot is removed, older restore points remain |
+| Foreign file in the restore workspace | cleanup refuses with `workspace_not_owned`; the new snapshot is kept, the foreign file is untouched, older restore points remain |
 | Prune failure | backup remains successful, warning recorded in `detail` |
 | WAL checkpoint failure | cleanup result is kept, run `failed` with the checkpoint error recorded |
 
@@ -280,7 +288,9 @@ batch-resume, WAL-bound, corruption, status, backup/restore and CLI tests with t
 The corruption cases inject garbage into the middle of a real snapshot and a real database, the
 WAL case disables auto-checkpointing so the explicit maintenance checkpoint is observable, and the
 local-operations case proves the commands work without API configuration and do not append audit
-records.
+records. A dedicated case runs `verify-restore` immediately before `backup`, and another leaves a
+foreign file in the backup workspace to prove the cleanup refuses without deleting the new
+snapshot.
 The job asserts the named acceptance tests by name, fails on any `--- SKIP:` anywhere in its log,
 and treats a skipped test as missing. Everything runs on temporary local directories with the real
 SQLite driver and the real verification path; no VPS, real credential, physical device or manual
