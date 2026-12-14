@@ -1367,7 +1367,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cce831c3f91a6644d5 # v7.1.0
+        uses: actions/setup-go@v7.1.0 # v7.1.0
         with:
           go-version-file: go.mod
           check-latest: false
