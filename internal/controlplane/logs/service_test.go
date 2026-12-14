@@ -383,6 +383,54 @@ func TestStreamLeaseIsRenewedByAnEmptyChunk(t *testing.T) {
 	}
 }
 
+// TestTruncatedPrivateKeyIsErasedFromDeliveredLogs proves the log path erases a key paste that has
+// no footer. The shared scrubber's pattern catalogue can only match a complete BEGIN/END pair, so
+// this is the shape that used to survive: a header and its body with the paste cut off, which the
+// Agent-side and Control Plane log scrubbing both go through.
+func TestTruncatedPrivateKeyIsErasedFromDeliveredLogs(t *testing.T) {
+	t.Parallel()
+	service, nodeID, human, agent, _ := newTestService(t, nil)
+	// The body is assembled at runtime: a committed private-key shape is exactly what secret
+	// scanning exists to catch, and the test must not have to silence that check.
+	keyBody := "MIIEow" + "IBAAKCAQEA" + "truncatedkeymaterial0123456789"
+	line := "deploy: pasting key -> " + "-----BEGIN " + "OPENSSH PRIVATE KEY-----\n" +
+		keyBody + "\n" + "and the operator never pasted the END line"
+
+	resultCh, errCh := startQuery(t, service, human, nodeID, app.LogQueryInput{
+		Source: contract.LogSourceKindDocker,
+		Target: "deploy",
+		Lines:  5,
+	})
+	request := waitForRequest(t, service)
+	if _, err := service.SubmitLogChunk(context.Background(), agent, request.ID, app.LogChunkInput{
+		Sequence: 1,
+		Lines: []domain.LogLine{
+			{Stream: contract.LogStreamNameStdout, Message: line},
+		},
+		Done: true,
+	}); err != nil {
+		t.Fatalf("submit chunk: %v", err)
+	}
+	result := awaitResult(t, resultCh, errCh)
+	if len(result.Lines) != 1 {
+		t.Fatalf("lines = %d, want 1", len(result.Lines))
+	}
+	delivered := result.Lines[0].Message
+	if contains(delivered, keyBody) {
+		t.Fatalf("truncated key material survived to the API response: %q", delivered)
+	}
+	if contains(delivered, "OPENSSH PRIVATE KEY") {
+		t.Fatalf("the private-key header survived: %q", delivered)
+	}
+	if !contains(delivered, redactlogPlaceholder) {
+		t.Fatalf("no redaction placeholder in %q", delivered)
+	}
+	// Ordinary text before the block is preserved, so redaction cannot be confused with data loss.
+	if !contains(delivered, "deploy: pasting key ->") {
+		t.Fatalf("the text before the key block was destroyed: %q", delivered)
+	}
+}
+
 // redactlogPlaceholder is the shared redaction marker.
 const redactlogPlaceholder = "[REDACTED]"
 

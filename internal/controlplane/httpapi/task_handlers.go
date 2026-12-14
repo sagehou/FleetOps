@@ -265,6 +265,22 @@ func apiTask(task domain.Task) generated.Task {
 		fingerprint := task.PlanFingerprint
 		out.PlanFingerprint = &fingerprint
 	}
+	if task.PlanBindingDigest != "" {
+		binding := task.PlanBindingDigest
+		out.PlanBindingDigest = &binding
+	}
+	if task.ImpactDigest != "" {
+		digest := task.ImpactDigest
+		out.ImpactDigest = &digest
+	}
+	if task.ImpactGraphVersion != "" {
+		version := task.ImpactGraphVersion
+		out.ImpactGraphVersion = &version
+	}
+	if task.ImpactCapturedAt != nil {
+		captured := *task.ImpactCapturedAt
+		out.ImpactCapturedAt = &captured
+	}
 	if task.ApprovalID != nil {
 		approvalID := generated.ApprovalID(*task.ApprovalID)
 		out.ApprovalID = &approvalID

@@ -1,4 +1,4 @@
--- 0031_compose_config.sql
+-- 0032_compose_config.sql
 --
 -- Issue #55 snapshots the controlled configuration of an adopted Compose project and plans a
 -- controlled restore. The node-local Compose files remain the runtime authority; the Control

@@ -2,9 +2,9 @@ package redaction
 
 import (
 	"sort"
-	"strings"
 
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/harness/redact"
 	"github.com/sagehou/FleetOps/internal/redactlog"
 )
 
@@ -105,45 +105,11 @@ func RunPass(text string, profile domain.RedactionProfile, stage domain.Redactio
 
 // scrubPrivateKeyBlock replaces an entire PEM private key block with the placeholder.
 //
-// A header without a matching footer is still replaced: a truncated paste of a key is as sensitive
-// as a complete one.
+// It delegates to the shared scrubber so the log path and the evidence catalogue erase exactly the
+// same shape, including a truncated paste with no footer. The count is derived from whether the
+// text changed in one block-erasing step: the helper returns only the text.
 func scrubPrivateKeyBlock(input string) (string, int) {
-	const header = "-----BEGIN"
-	result := input
-	count := 0
-	for {
-		start := strings.Index(result, header)
-		if start < 0 {
-			break
-		}
-		lineEnd := strings.IndexByte(result[start:], '\n')
-		if lineEnd < 0 {
-			lineEnd = len(result) - start
-		}
-		headerLine := result[start : start+lineEnd]
-		if !strings.Contains(headerLine, "PRIVATE KEY") {
-			break
-		}
-		rest := result[start+lineEnd:]
-		endMarker := "PRIVATE KEY-----"
-		var endRel int
-		if endIndex := strings.Index(rest, endMarker); endIndex >= 0 {
-			// The marker is on the END line; consume through its newline when present.
-			endAbs := endIndex + len(endMarker)
-			if nl := strings.IndexByte(rest[endAbs:], '\n'); nl >= 0 {
-				endRel = endAbs + nl + 1
-			} else {
-				endRel = len(rest)
-			}
-		} else {
-			// Truncated block: redact from the header to the end of the line only, so the rest of
-			// an ordinary document is not swallowed.
-			endRel = lineEnd
-		}
-		result = result[:start] + placeholder + rest[endRel:]
-		count++
-	}
-	return result, count
+	return redact.ErasePrivateKeys(input)
 }
 
 // scrubConnectionString replaces the password in a URL-style connection string.

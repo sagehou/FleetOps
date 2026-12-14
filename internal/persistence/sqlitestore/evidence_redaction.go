@@ -15,7 +15,7 @@ import (
 // redactionRepo implements the two-stage redaction and quarantine storage owned by Issue #45.
 //
 // The repository only creates and reads runs, decisions and quarantine records. Write-once is
-// enforced twice: there is no update or delete method on this type, and migration 0029 installs
+// enforced twice: there is no update or delete method on this type, and migration 0031 installs
 // BEFORE UPDATE/DELETE triggers so a direct statement fails too. A read re-verifies the stored run
 // against its frozen digest before it hands the run to a service.
 type redactionRepo struct {

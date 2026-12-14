@@ -30,6 +30,13 @@ import (
 // ErrScanFailed reports a scanner that ran and could not complete a scan.
 var ErrScanFailed = errors.New("scan failed")
 
+// ErrScanTimeout reports a scan that exceeded its bounded deadline.
+//
+// It is distinct from ErrScanFailed and from domain.ErrScanUnavailable on purpose: a timeout is a
+// bounded, expected outcome that excludes the file, while an unreachable scanner blocks the export
+// altogether. Collapsing the two would turn a slow scan into a dependency outage.
+var ErrScanTimeout = errors.New("scan timed out")
+
 // ScanRequest is what a scanner is asked to inspect.
 type ScanRequest struct {
 	// Path is the attachment's package-relative path. It is untrusted display data only.
@@ -48,6 +55,17 @@ type Scanner interface {
 	// Scan inspects one attachment. It must return a ScanOutcome with a declared status; an
 	// error return is treated as an unavailable or failed scan depending on its kind.
 	Scan(ctx context.Context, request ScanRequest) (domain.ScanOutcome, error)
+}
+
+// VersionRefresher is implemented by a scanner whose signature database version can be so stale in a
+// local cache that a caller must ask it to re-read the daemon.
+//
+// The false-positive release is exactly that caller: it compares the rescan's signature version
+// against the one that produced the detection, so a cached old value would make an operator's
+// database update invisible and every release would be refused as "signatures not updated".
+type VersionRefresher interface {
+	// RefreshVersion discards any cached version and returns the version now in effect.
+	RefreshVersion(ctx context.Context) string
 }
 
 // DisabledScanner is the default scanner when none is configured.
@@ -103,14 +121,27 @@ func ScanAttachment(ctx context.Context, scanner Scanner, attachment ValidatedAt
 		Content:      attachment.Content,
 	})
 	if err != nil {
-		if errors.Is(err, ErrScanFailed) {
+		// The error's classification decides the status, and the scanner's own report is kept when
+		// it already named a declared state. A timeout stays a timeout: an engine that was reachable
+		// but slow must not be reported as an outage, or the export would be refused for a reason
+		// that is not true. Only an unclassified error, an explicit unavailable report or an
+		// unreachable dependency maps to `unavailable`.
+		switch {
+		case errors.Is(err, ErrScanTimeout), outcome.Status == domain.ScanStatusTimeout:
+			outcome = domain.ScanOutcome{
+				Status:    domain.ScanStatusTimeout,
+				Engine:    scannerName(scanner),
+				Detail:    "the scan exceeded its deadline",
+				ScannedAt: at.UTC(),
+			}
+		case errors.Is(err, ErrScanFailed), outcome.Status == domain.ScanStatusFailed:
 			outcome = domain.ScanOutcome{
 				Status:    domain.ScanStatusFailed,
 				Engine:    scannerName(scanner),
 				Detail:    "the scanner could not complete the scan",
 				ScannedAt: at.UTC(),
 			}
-		} else {
+		default:
 			outcome = domain.ScanOutcome{
 				Status:    domain.ScanStatusUnavailable,
 				Engine:    scannerName(scanner),
@@ -172,11 +203,13 @@ func scannerName(scanner Scanner) string {
 
 // ScanStatusOf reduces a scanner error to its stable status.
 //
-// An error is never treated as clean: it maps to unavailable unless it carries ErrScanFailed.
+// An error is never treated as clean: it maps to timeout, failed or unavailable by its kind.
 func ScanStatusOf(err error) domain.ScanStatus {
 	switch {
 	case err == nil:
 		return domain.ScanStatusClean
+	case errors.Is(err, ErrScanTimeout):
+		return domain.ScanStatusTimeout
 	case errors.Is(err, ErrScanFailed):
 		return domain.ScanStatusFailed
 	default:

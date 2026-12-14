@@ -120,8 +120,10 @@ type AttachmentInput struct {
 	ID           string
 	Path         string
 	DeclaredType string
-	SizeBytes    int64
-	Content      []byte
+	// SizeBytes is the adapter's declaration. It is not trusted: validation measures Content, refuses
+	// a disagreement and fills this in from the bytes when it was omitted.
+	SizeBytes int64
+	Content   []byte
 	// Kind is the filesystem entry kind when the candidate came from disk. An empty value is
 	// treated as a regular file for an in-memory upload.
 	Kind AttachmentKind
@@ -160,6 +162,8 @@ const (
 	AttachmentReasonBudgetExceeded    = "budget_exceeded"
 	AttachmentReasonNotRegular        = "not_regular"
 	AttachmentReasonUnrecognized      = "unrecognized_type"
+	AttachmentReasonSizeMismatch      = "size_mismatch"
+	AttachmentReasonContentRequired   = "content_required"
 )
 
 // ValidateAttachment checks one attachment candidate against all four rules.
@@ -179,20 +183,30 @@ func ValidateAttachment(input AttachmentInput) (ValidatedAttachment, error) {
 	default:
 		return ValidatedAttachment{}, refusal(AttachmentReasonNotRegular, errors.New("only a regular file may be an attachment"))
 	}
-	if len(input.Content) > 0 && input.SizeBytes == 0 {
-		input.SizeBytes = int64(len(input.Content))
+	// The size is always taken from the bytes, never from the declaration. A declared size is an
+	// assertion by an untrusted adapter, and trusting it here would let a caller under-report its own
+	// attachments and slip past the per-file and per-package budget below.
+	if input.Content == nil {
+		// A metadata-only candidate cannot be validated: there are no bytes to detect, digest or
+		// scan, so accepting it would mean trusting the declared type and size by themselves.
+		return ValidatedAttachment{}, refusal(AttachmentReasonContentRequired,
+			errors.New("attachment content is required"))
 	}
-	if input.SizeBytes < 0 {
-		return ValidatedAttachment{}, refusal(AttachmentReasonTooLarge, errors.New("attachment size must not be negative"))
+	actualSize := int64(len(input.Content))
+	if actualSize == 0 {
+		return ValidatedAttachment{}, refusal(AttachmentReasonContentRequired,
+			fmt.Errorf("attachment %q is empty", input.Path))
 	}
-	if input.SizeBytes > MaxAttachmentBytes {
+	if input.SizeBytes != 0 && input.SizeBytes != actualSize {
+		return ValidatedAttachment{}, refusal(AttachmentReasonSizeMismatch,
+			fmt.Errorf("attachment %q declares %d bytes but carries %d",
+				input.Path, input.SizeBytes, actualSize))
+	}
+	input.SizeBytes = actualSize
+	if actualSize > MaxAttachmentBytes {
 		return ValidatedAttachment{}, refusal(AttachmentReasonTooLarge,
-			fmt.Errorf("attachment %q is %d bytes, above the %d byte per-file limit",
-				input.Path, input.SizeBytes, MaxAttachmentBytes))
-	}
-	if int64(len(input.Content)) > MaxAttachmentBytes {
-		return ValidatedAttachment{}, refusal(AttachmentReasonTooLarge,
-			fmt.Errorf("attachment %q content exceeds the %d byte per-file limit", input.Path, MaxAttachmentBytes))
+			fmt.Errorf("attachment %q content is %d bytes, above the %d byte per-file limit",
+				input.Path, actualSize, MaxAttachmentBytes))
 	}
 
 	declared := strings.TrimSpace(input.DeclaredType)
@@ -211,34 +225,28 @@ func ValidateAttachment(input AttachmentInput) (ValidatedAttachment, error) {
 			fmt.Errorf("attachment %q extension %q does not match declared type %q",
 				input.Path, extension, declared))
 	}
-	// Content is checked when it was supplied. A metadata-only candidate (for example a record
-	// loaded from storage) carries no bytes; its stored detected type is re-validated by scanning
-	// the file on disk before it enters a package.
-	detected := declared
-	if input.Content != nil {
-		detected = detectAttachmentType(input.Content)
-		if detected == "" {
-			// Content that matches no signature is refused either way. It is described as a type
-			// mismatch when the declared type claims to be text but the bytes are binary, because
-			// that is the shape an operator can act on: a renamed executable, not a new format.
-			if isTextType(declared) && !isTextContent(input.Content) {
-				return ValidatedAttachment{}, refusal(AttachmentReasonTypeMismatch,
-					fmt.Errorf("attachment %q is declared %q but its bytes are binary", input.Path, declared))
-			}
-			return ValidatedAttachment{}, refusal(AttachmentReasonUnrecognized,
-				fmt.Errorf("attachment %q content does not match any allowed type", input.Path))
-		}
-		if !typeIsCompatible(declared, detected) {
+	detected := detectAttachmentType(input.Content)
+	if detected == "" {
+		// Content that matches no signature is refused either way. It is described as a type
+		// mismatch when the declared type claims to be text but the bytes are binary, because
+		// that is the shape an operator can act on: a renamed executable, not a new format.
+		if isTextType(declared) && !isTextContent(input.Content) {
 			return ValidatedAttachment{}, refusal(AttachmentReasonTypeMismatch,
-				fmt.Errorf("attachment %q is declared %q but its bytes are %q",
-					input.Path, declared, detected))
+				fmt.Errorf("attachment %q is declared %q but its bytes are binary", input.Path, declared))
 		}
-		if detected != declared {
-			// The bytes are text but the declared type names the finer text family member; the
-			// extension check above already tied the declaration to one extension, so the detected
-			// value is reported as the declared one to avoid a second, conflicting label.
-			detected = declared
-		}
+		return ValidatedAttachment{}, refusal(AttachmentReasonUnrecognized,
+			fmt.Errorf("attachment %q content does not match any allowed type", input.Path))
+	}
+	if !typeIsCompatible(declared, detected) {
+		return ValidatedAttachment{}, refusal(AttachmentReasonTypeMismatch,
+			fmt.Errorf("attachment %q is declared %q but its bytes are %q",
+				input.Path, declared, detected))
+	}
+	if detected != declared {
+		// The bytes are text but the declared type names the finer text family member; the
+		// extension check above already tied the declaration to one extension, so the detected
+		// value is reported as the declared one to avoid a second, conflicting label.
+		detected = declared
 	}
 	return ValidatedAttachment{
 		ID:            input.ID,
@@ -384,17 +392,9 @@ func InspectAttachmentFile(root, relative, declaredType, id string) (ValidatedAt
 	if err := ensureInside(root, full); err != nil {
 		return ValidatedAttachment{}, refusal(AttachmentReasonPathInvalid, err)
 	}
-	info, err := os.Lstat(full)
+	full, info, err := inspectPathSegments(root, relative)
 	if err != nil {
-		return ValidatedAttachment{}, refusal(AttachmentReasonNotRegular, err)
-	}
-	switch {
-	case info.Mode()&os.ModeSymlink != 0:
-		return ValidatedAttachment{}, refusal(AttachmentReasonNotRegular, errors.New("a symbolic link is refused"))
-	case info.Mode()&os.ModeDevice != 0, info.Mode()&os.ModeNamedPipe != 0, info.Mode()&os.ModeSocket != 0:
-		return ValidatedAttachment{}, refusal(AttachmentReasonNotRegular, errors.New("a device or special file is refused"))
-	case !info.Mode().IsRegular():
-		return ValidatedAttachment{}, refusal(AttachmentReasonNotRegular, errors.New("only a regular file may be an attachment"))
+		return ValidatedAttachment{}, err
 	}
 	file, err := os.OpenFile(full, os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {
@@ -444,10 +444,63 @@ func ensureInside(root, full string) error {
 	return nil
 }
 
+// inspectPathSegments walks every component below root with Lstat and returns the final file.
+//
+// Checking only the final component is not enough: a symlinked parent directory is followed by
+// every later syscall, so `notes` pointing at `/etc` would make `notes/shadow.txt` open a file
+// outside the attachment root even though the last component is not a link. The walk mirrors the
+// #19 log-file rule: an intermediate component must be a real directory, and the final component
+// must be a regular file that is not a link and not a device, pipe or socket.
+func inspectPathSegments(root, relative string) (string, os.FileInfo, error) {
+	full := filepath.Join(root, filepath.FromSlash(relative))
+	segments := strings.Split(relative, "/")
+	current := root
+	var final os.FileInfo
+	for index, segment := range segments {
+		current = filepath.Join(current, segment)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return "", nil, refusal(AttachmentReasonNotRegular, err)
+		}
+		last := index == len(segments)-1
+		if info.Mode()&os.ModeSymlink != 0 {
+			if last {
+				return "", nil, refusal(AttachmentReasonNotRegular, errors.New("a symbolic link is refused"))
+			}
+			return "", nil, refusal(AttachmentReasonPathInvalid,
+				errors.New("an attachment path component is a symbolic link"))
+		}
+		if !last {
+			if !info.IsDir() {
+				return "", nil, refusal(AttachmentReasonPathInvalid,
+					errors.New("an attachment path component is not a directory"))
+			}
+			continue
+		}
+		switch {
+		case info.Mode()&os.ModeDevice != 0, info.Mode()&os.ModeNamedPipe != 0,
+			info.Mode()&os.ModeSocket != 0:
+			return "", nil, refusal(AttachmentReasonNotRegular,
+				errors.New("a device or special file is refused"))
+		case !info.Mode().IsRegular():
+			return "", nil, refusal(AttachmentReasonNotRegular,
+				errors.New("only a regular file may be an attachment"))
+		}
+		final = info
+	}
+	return full, final, nil
+}
+
 // refusal wraps a stable reason and its cause.
 func refusal(reason string, cause error) error {
 	return &AttachmentError{Reason: reason, Err: fmt.Errorf("%w: %w", domain.ErrRedactionInvalid, cause)}
 }
+
+// DigestBytes renders the SHA-256 of a payload as lowercase hex.
+//
+// It is exported so a caller presenting quarantined bytes for a rescan can be held to the digest the
+// quarantine recorded, without duplicating the hashing convention.
+func DigestBytes(payload []byte) string { return digestBytes(payload) }
 
 // RefusalReason reports the stable reason of an attachment refusal, if the error is one.
 func RefusalReason(err error) string {

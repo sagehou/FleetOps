@@ -122,12 +122,18 @@ type Options struct {
 	// SystemdLifecycle is the fixed systemd mutation adapter. When it and Host.Systemd are set,
 	// the runtime builds the controlled-operation executor.
 	SystemdLifecycle adapters.UnitLifecycle
+	// SystemdDropin is the protected drop-in adapter. It is required for the drop-in operation;
+	// an Agent without it does not advertise the full systemd management capability.
+	SystemdDropin adapters.UnitDropin
 	// DeniedOperationContainers and DeniedOperationUnits extend the default protected-target
 	// lists for lifecycle operations. The defaults cannot be removed.
 	DeniedOperationContainers []string
 	DeniedOperationUnits      []string
 	// OperationStepTimeout bounds one lifecycle host call. Zero uses the executor default.
 	OperationStepTimeout time.Duration
+	// PrivilegedHelper delegates lifecycle mutations to the restricted privileged helper
+	// (#52). Nil keeps every mutation in this process, which is the pre-#52 behaviour.
+	PrivilegedHelper *PrivilegedHelperOptions
 	// PackageUpgrades enables the fixed apt/dnf upgrade executor. Detection is independent and
 	// stays read-only; this flag is the process's authorization to apply an approved batch.
 	PackageUpgrades bool
@@ -168,6 +174,7 @@ type Runtime struct {
 	timeout          time.Duration
 	now              func() time.Time
 	taskLoop         *TaskLoop
+	helperStatus     HelperStatus
 
 	shutdownOnce sync.Once
 	shutdownErr  error
@@ -192,6 +199,21 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	}
 	if options.ShutdownTimeout <= 0 {
 		options.ShutdownTimeout = DefaultShutdownTimeout
+	}
+	if options.PrivilegedHelper != nil {
+		if err := options.PrivilegedHelper.Validate(); err != nil {
+			return nil, err
+		}
+		// Required mode means the Agent has no privileged path of its own. Building its own
+		// lifecycle adapters as well is a contradiction, and resolving it in favour of the local
+		// adapters is exactly the silent downgrade the mode exists to prevent. The rule lives in
+		// the constructor so every embedding caller gets it, not only the CLI.
+		if options.PrivilegedHelper.Mode == PrivilegedHelperModeRequired &&
+			(options.DockerLifecycle != nil || options.SystemdLifecycle != nil || options.SystemdDropin != nil) {
+			return nil, errors.New(
+				"the restricted privileged helper is required, but the agent was configured with its own " +
+					"lifecycle adapters; remove them or use preferred mode")
+		}
 	}
 	if options.Rotation != nil {
 		if options.Rotation.Interval <= 0 {
@@ -297,7 +319,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		}
 	}
 
-	taskLoop, err := buildTaskLoop(ctx, options, db, active, tracker)
+	taskLoop, helperStatus, err := buildTaskLoop(ctx, options, db, active, tracker)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -318,6 +340,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		timeout:          options.ShutdownTimeout,
 		now:              options.Now,
 		taskLoop:         taskLoop,
+		helperStatus:     helperStatus,
 	}
 
 	runner, err := scheduler.NewRunner(scheduler.Options{
@@ -342,6 +365,16 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	}
 
 	return runtime, nil
+}
+
+// PrivilegedHelperStatus reports the restricted-helper decision taken at start-up (#52).
+//
+// It is the readable record behind the start-up log line: whether a helper was configured, which
+// mode applied, whether the signed handshake succeeded, what it advertised, and whether the Agent
+// fell back to its own adapters. Nothing here changes after construction: the decision is taken
+// once, so a task never switches privilege source between two steps.
+func (r *Runtime) PrivilegedHelperStatus() HelperStatus {
+	return r.helperStatus
 }
 
 // Run starts the loops and blocks until ctx is cancelled, then shuts down in order.

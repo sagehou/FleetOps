@@ -161,7 +161,7 @@ The Agent keeps at most `DefaultMaxComposeSnapshots` (100) snapshots per project
 immutable; the only write is an idempotent insert of the same digest, and the only delete is the
 history bound. The history is read back newest first by `ComposeStore.ListSnapshots`.
 
-Control Plane (`controlplane.sqlite`, migration `0031`):
+Control Plane (`controlplane.sqlite`, migration `0032`):
 
 | Table | Purpose |
 |---|---|

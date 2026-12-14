@@ -59,41 +59,41 @@ func (s *Service) redactionPipeline() (*redaction.Pipeline, error) {
 //     collection pass already removed something;
 //  6. freezes the run record, stores it with its quarantine entries, and audits the outcome.
 func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
-	request app.EvidenceRedactionRequest) (domain.EvidenceRedactionRun, error) {
+	request app.EvidenceRedactionRequest) (app.EvidenceRedactionResult, error) {
 	if err := s.requireCollect(actor); err != nil {
 		s.recordDenial(ctx, actor, "permission_not_granted")
-		return domain.EvidenceRedactionRun{}, err
+		return app.EvidenceRedactionResult{}, err
 	}
 	if request.SnapshotID == "" {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a snapshot id is required")
 	}
 	if !domain.IsKnownRedactionProfile(request.Profile) {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a declared redaction profile is required")
 	}
 	if !isKnownExportFormat(request.Format) {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a declared export format is required")
 	}
 	if request.CollectionPass.Stage != domain.RedactionStageCollection {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the collection-stage redaction pass is required")
 	}
 	snapshot, err := s.store.Evidence().GetSnapshot(ctx, request.SnapshotID)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeNotFound,
+			return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeNotFound,
 				"the evidence snapshot was not found")
 		}
 		if errors.Is(err, persistence.ErrCorrupt) {
-			return domain.EvidenceRedactionRun{}, s.integrityError(err)
+			return app.EvidenceRedactionResult{}, s.integrityError(err)
 		}
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("read evidence snapshot: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("read evidence snapshot: %w", err)
 	}
 	if !s.snapshotVisible(ctx, actor, snapshot) {
 		s.recordDenial(ctx, actor, "scope_not_granted")
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodePermissionDenied,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the evidence snapshot is outside the caller's resource scope")
 	}
 
@@ -101,12 +101,12 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 	// profile. A pass tagged with another profile or another rule set version is refused rather
 	// than re-labelled, so a record cannot claim a rule set that did not run.
 	if request.CollectionPass.Profile != request.Profile {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the collection-stage profile does not match the requested profile")
 	}
 	pipeline, err := s.redactionPipeline()
 	if err != nil {
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("build redaction pipeline: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("build redaction pipeline: %w", err)
 	}
 	// The caller's collection pass is the collector's attestation: it proves stage one ran at
 	// collection time. It is checked for its stage, version, profile and shape, and then the service
@@ -115,18 +115,18 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 	// then always runs over that result.
 	if err := request.CollectionPass.Validate(); err != nil {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "collection_stage_invalid")
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the collection-stage redaction pass is invalid")
 	}
 	if request.CollectionPass.RuleSetVersion != pipeline.RuleSetVersion() {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "rule_set_mismatch")
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the collection-stage rule set does not match this build")
 	}
 	collectionResult, err := pipeline.CollectionStage(request.Profile, request.Documents)
 	if err != nil {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "collection_stage_invalid")
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the evidence documents cannot be collected for redaction")
 	}
 
@@ -136,22 +136,22 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 		// so an operator can see "not packaged because the scanner was down" rather than an empty
 		// package that looks complete.
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, stableRedactionReason(scanErr))
-		return domain.EvidenceRedactionRun{}, scanErr
+		return app.EvidenceRedactionResult{}, scanErr
 	}
 
 	exportResult, err := pipeline.ExportStage(request.Profile, collectionResult)
 	if err != nil {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "export_stage_invalid")
 		if errors.Is(err, domain.ErrRedactionRuleSetMismatch) || errors.Is(err, domain.ErrRedactionInvalid) {
-			return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+			return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 				"the export-stage redaction pass failed")
 		}
-		return domain.EvidenceRedactionRun{}, err
+		return app.EvidenceRedactionResult{}, err
 	}
 
 	runID, err := s.newID()
 	if err != nil {
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("generate redaction run id: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("generate redaction run id: %w", err)
 	}
 	var agentID *domain.AgentIdentityID
 	if actor.Principal.IsAgent() {
@@ -173,17 +173,17 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 	if err != nil {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "run_invalid")
 		if errors.Is(err, domain.ErrRedactionInvalid) || errors.Is(err, domain.ErrRedactionRuleSetMismatch) {
-			return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+			return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 				"the redaction run is invalid")
 		}
-		return domain.EvidenceRedactionRun{}, err
+		return app.EvidenceRedactionResult{}, err
 	}
 	if err := s.store.EvidenceRedaction().CreateRun(ctx, *run); err != nil {
 		if errors.Is(err, persistence.ErrConflict) {
-			return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeConflict,
+			return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeConflict,
 				"the redaction run already exists")
 		}
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("store evidence redaction run: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("store evidence redaction run: %w", err)
 	}
 	if err := s.recordEvent(ctx, actor, domain.AuditActionEvidenceRedactionCompleted,
 		contract.AuditOutcomeSuccess, snapshot.Scope, map[string]any{
@@ -201,7 +201,7 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 			"allow_unscanned":   run.AllowUnscanned,
 			"content_digest":    run.ContentDigest,
 		}); err != nil {
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("audit evidence redaction: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("audit evidence redaction: %w", err)
 	}
 	for _, entry := range run.Quarantine {
 		// A quarantine is audited individually so an operator can find the attachment by id or
@@ -219,7 +219,7 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 				"detected_type":  entry.DetectedType,
 				"expires_at":     entry.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			}); err != nil {
-			return domain.EvidenceRedactionRun{}, fmt.Errorf("audit quarantined attachment: %w", err)
+			return app.EvidenceRedactionResult{}, fmt.Errorf("audit quarantined attachment: %w", err)
 		}
 	}
 	for _, attachment := range run.Attachments {
@@ -235,10 +235,13 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 				"scan_status":   string(attachment.Scan.Status),
 				"reason":        "unscanned_excluded_from_ordinary_zip",
 			}); err != nil {
-			return domain.EvidenceRedactionRun{}, fmt.Errorf("audit excluded attachment: %w", err)
+			return app.EvidenceRedactionResult{}, fmt.Errorf("audit excluded attachment: %w", err)
 		}
 	}
-	return *run, nil
+	// The derived copy leaves this service explicitly. A caller that drops it does so visibly, and
+	// the digest on each stored document still proves what was redacted even if packaging never
+	// happens.
+	return app.EvidenceRedactionResult{Run: *run, DerivedDocuments: exportResult.DerivedDocuments()}, nil
 }
 
 // GetRedactionRun returns one stored run after authorizing its snapshot.
@@ -420,10 +423,22 @@ func (s *Service) ReleaseQuarantine(ctx context.Context, actor app.Actor,
 		return domain.QuarantineRelease{}, app.NewAuthError(app.AuthCodeNotFound,
 			"the attachment is not quarantined in that run")
 	}
-	// A release needs an updated signature database. Rescanning with the same one that produced
-	// the detection is not new evidence and is refused before the rescan is even considered.
-	if request.RescanSignatureVersion == "" ||
-		request.RescanSignatureVersion == entry.OriginalSignatureVersion {
+	// The rescan is performed here, not described by the caller: a request that could name its own
+	// outcome would release malware by asserting `clean`. The scanner must be configured, the
+	// presented bytes must be the quarantined ones, and the result must actually be clean.
+	stored := storageAttachmentFor(run, request.AttachmentID)
+	if stored == nil {
+		return domain.QuarantineRelease{}, app.NewAuthError(app.AuthCodeInternal,
+			"the quarantined attachment record is incomplete")
+	}
+	rescan, rescanErr := s.rescanQuarantined(ctx, *stored, request.Content, now)
+	if rescanErr != nil {
+		s.recordRedactionRejection(ctx, actor, run.SnapshotID, stableRedactionReason(rescanErr))
+		return domain.QuarantineRelease{}, rescanErr
+	}
+	// A release needs an updated signature database. Rescanning with the same one that produced the
+	// detection is not new evidence, even when the rescan came back clean.
+	if rescan.SignatureVersion == entry.OriginalSignatureVersion {
 		s.recordRedactionRejection(ctx, actor, run.SnapshotID, "signature_not_updated")
 		return domain.QuarantineRelease{}, app.NewAuthError(app.AuthCodePreconditionFailed,
 			"the rescan must use an updated signature database")
@@ -440,9 +455,9 @@ func (s *Service) ReleaseQuarantine(ctx context.Context, actor app.Actor,
 		ReleasedBy:             actor.Principal,
 		Reason:                 request.Reason,
 		MFAVerified:            true,
-		RescanStatus:           request.RescanStatus,
-		RescanSignatureVersion: request.RescanSignatureVersion,
-		RescanAt:               now,
+		RescanStatus:           rescan.Status,
+		RescanSignatureVersion: rescan.SignatureVersion,
+		RescanAt:               rescan.ScannedAt,
 	}
 	if err := release.Validate(); err != nil {
 		return domain.QuarantineRelease{}, app.NewAuthError(app.AuthCodeValidationFailed,
@@ -466,6 +481,7 @@ func (s *Service) ReleaseQuarantine(ctx context.Context, actor app.Actor,
 			"attachment_id":              release.AttachmentID,
 			"content_digest":             entry.ContentDigest,
 			"reason":                     release.Reason,
+			"rescan_status":              string(release.RescanStatus),
 			"rescan_signature_version":   release.RescanSignatureVersion,
 			"original_signature_version": entry.OriginalSignatureVersion,
 			"mfa_verified":               true,
@@ -473,6 +489,70 @@ func (s *Service) ReleaseQuarantine(ctx context.Context, actor app.Actor,
 		return domain.QuarantineRelease{}, fmt.Errorf("audit quarantine release: %w", err)
 	}
 	return release, nil
+}
+
+// storageAttachmentFor returns the run's decision row for one attachment id.
+func storageAttachmentFor(run domain.EvidenceRedactionRun, attachmentID string) *domain.AttachmentScan {
+	for index := range run.Attachments {
+		if run.Attachments[index].ID == attachmentID {
+			return &run.Attachments[index]
+		}
+	}
+	return nil
+}
+
+// rescanQuarantined re-scans the bytes presented for a release.
+//
+// The content is accepted only when it is the quarantined payload: same length and same SHA-256 as
+// the quarantine record. That check happens before the scanner is called, so a caller cannot
+// substitute a clean file for the quarantined one. A missing scanner is refused rather than treated
+// as a pass — without a scan there is no new evidence, and a release would rest on the caller's
+// word alone.
+func (s *Service) rescanQuarantined(ctx context.Context, stored domain.AttachmentScan,
+	content []byte, now domain.Timestamp) (domain.ScanOutcome, error) {
+	scanner := s.redaction.Scanner
+	if scanner == nil {
+		return domain.ScanOutcome{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
+			"a configured scanner is required to release a quarantined attachment")
+	}
+	if len(content) == 0 {
+		return domain.ScanOutcome{}, app.NewAuthError(app.AuthCodeValidationFailed,
+			"the quarantined content is required for a rescan")
+	}
+	if int64(len(content)) != stored.SizeBytes ||
+		redaction.DigestBytes(content) != stored.ContentDigest {
+		return domain.ScanOutcome{}, app.NewAuthError(app.AuthCodePreconditionFailed,
+			"the presented content does not match the quarantined digest")
+	}
+	attachment := redaction.ValidatedAttachment{
+		ID:            stored.ID,
+		Path:          stored.Path,
+		DeclaredType:  stored.DeclaredType,
+		DetectedType:  stored.DetectedType,
+		SizeBytes:     stored.SizeBytes,
+		ContentDigest: stored.ContentDigest,
+		Content:       content,
+	}
+	// A release is the one scan whose purpose is to learn the *current* signature database, so the
+	// adapter is asked to re-read it before scanning. Without this, a cached version would make a
+	// database the operator has already reloaded look unchanged and refuse a valid release.
+	if refresher, ok := scanner.(redaction.VersionRefresher); ok {
+		refresher.RefreshVersion(ctx)
+	}
+	scan, err := redaction.ScanAttachment(ctx, scanner, attachment,
+		contract.ExportFormatAES256Zip, false, now)
+	if err != nil {
+		if errors.Is(err, domain.ErrScanUnavailable) {
+			return domain.ScanOutcome{}, app.NewAuthError(app.AuthCodeDependencyUnavailable,
+				"the malware scanner is unavailable; the release is refused")
+		}
+		return domain.ScanOutcome{}, err
+	}
+	if scan.Scan.Status != domain.ScanStatusClean || scan.Scan.SignatureVersion == "" {
+		return domain.ScanOutcome{}, app.NewAuthError(app.AuthCodePreconditionFailed,
+			"the rescan did not come back clean against an updated signature database")
+	}
+	return scan.Scan, nil
 }
 
 // validateAndScanAttachments validates every attachment and runs the configured scanner.
@@ -537,12 +617,11 @@ func (s *Service) validateAndScanAttachments(ctx context.Context,
 			}
 			return nil, err
 		}
-		applyArchiveReport(&scan, archive)
-		if scan.Scan.Status == domain.ScanStatusClean && archive != nil && archive.note != "" {
-			// The scanner found nothing in the archive as a blob, but the archive was not fully
-			// inspected. Calling that clean would be a false clean; it is Unscanned instead.
-			scan.Scan.Status = domain.ScanStatusUnscanned
-			scan.Scan.Detail = "the archive was not fully inspected: " + archive.note
+		if applyArchiveReport(&scan, archive) {
+			// The archive was not fully inspected, so the per-file decision is re-derived from the
+			// corrected status. This runs for every non-clean, non-infected status as well: with the
+			// scanner disabled an encrypted archive is still the baseline's confirmed exception, and
+			// with a scanner that hit a bound the file is still only admissible as unscanned.
 			decision, decisionErr := scan.Decision(request.Format, request.AllowUnscanned)
 			if decisionErr != nil {
 				return nil, app.NewAuthError(app.AuthCodeDependencyUnavailable, decisionErr.Error())
@@ -588,14 +667,31 @@ func (s *Service) inspectArchive(attachment redaction.ValidatedAttachment) *arch
 	return view
 }
 
-// applyArchiveReport attaches the archive walk report to a scan.
-func applyArchiveReport(scan *domain.AttachmentScan, archive *archiveInspection) {
-	if archive == nil || archive.stats == nil {
-		return
+// applyArchiveReport attaches the archive walk report to a scan and reports whether the status
+// changed.
+//
+// An archive that was not fully inspected is never described as clean. A completed scan, a disabled
+// scanner and an already-unscanned file are all upgraded to `unscanned` with the reason, because
+// each of them would otherwise claim more than was actually inspected. An infected report is left
+// alone: a signature match is never downgraded, and a failed or timed-out engine keeps its own
+// status so the two failure kinds stay distinguishable.
+func applyArchiveReport(scan *domain.AttachmentScan, archive *archiveInspection) bool {
+	if archive == nil {
+		return false
 	}
-	scan.Scan.Archive = archive.stats
-	if archive.note != "" {
-		scan.Scan.Detail = archive.note
+	if archive.stats != nil {
+		scan.Scan.Archive = archive.stats
+	}
+	if archive.note == "" {
+		return false
+	}
+	switch scan.Scan.Status {
+	case domain.ScanStatusClean, domain.ScanStatusDisabled, domain.ScanStatusUnscanned:
+		scan.Scan.Status = domain.ScanStatusUnscanned
+		scan.Scan.Detail = "the archive was not fully inspected: " + archive.note
+		return true
+	default:
+		return false
 	}
 }
 
@@ -645,6 +741,8 @@ func stableRedactionReason(err error) string {
 			return "attachment_budget_exceeded"
 		case app.AuthCodeValidationFailed:
 			return "attachment_invalid"
+		case app.AuthCodePreconditionFailed:
+			return "precondition_failed"
 		}
 	}
 	if errors.Is(err, domain.ErrScanUnavailable) {

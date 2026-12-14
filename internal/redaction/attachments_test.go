@@ -209,12 +209,26 @@ func TestAttachmentUnknownTypeIsRefusedByDefault(t *testing.T) {
 			reason: redaction.AttachmentReasonNotRegular,
 		},
 		{
-			name: "over the per-file bound",
+			name: "no content at all",
 			input: redaction.AttachmentInput{
-				ID: "a", Path: "notes/big.txt", DeclaredType: "text/plain",
-				SizeBytes: redaction.MaxAttachmentBytes + 1,
+				ID: "a", Path: "notes/readme.txt", DeclaredType: "text/plain",
 			},
-			reason: redaction.AttachmentReasonTooLarge,
+			reason: redaction.AttachmentReasonContentRequired,
+		},
+		{
+			name: "empty content",
+			input: redaction.AttachmentInput{
+				ID: "a", Path: "notes/readme.txt", DeclaredType: "text/plain", Content: []byte{},
+			},
+			reason: redaction.AttachmentReasonContentRequired,
+		},
+		{
+			name: "declared small, actually large",
+			input: redaction.AttachmentInput{
+				ID: "a", Path: "notes/readme.txt", DeclaredType: "text/plain",
+				SizeBytes: 4, Content: []byte(strings.Repeat("a", 4096)),
+			},
+			reason: redaction.AttachmentReasonSizeMismatch,
 		},
 	}
 	for _, testCase := range cases {
@@ -231,6 +245,52 @@ func TestAttachmentUnknownTypeIsRefusedByDefault(t *testing.T) {
 				t.Fatalf("error %v does not wrap ErrRedactionInvalid", err)
 			}
 		})
+	}
+}
+
+// TestAttachmentSizeComesFromTheBytes proves the size is measured, never trusted.
+func TestAttachmentSizeComesFromTheBytes(t *testing.T) {
+	t.Parallel()
+	content := []byte("measured content\n")
+
+	// A zero declaration is not a claim: the validator fills in the real length.
+	filled, err := redaction.ValidateAttachment(redaction.AttachmentInput{
+		ID: "a", Path: "notes/readme.txt", DeclaredType: "text/plain", Content: content,
+	})
+	if err != nil {
+		t.Fatalf("zero declaration refused: %v", err)
+	}
+	if filled.SizeBytes != int64(len(content)) {
+		t.Fatalf("size = %d, want the actual %d", filled.SizeBytes, len(content))
+	}
+
+	// An accurate declaration is accepted and equals the measured length.
+	accurate, err := redaction.ValidateAttachment(redaction.AttachmentInput{
+		ID: "a", Path: "notes/readme.txt", DeclaredType: "text/plain",
+		SizeBytes: int64(len(content)), Content: content,
+	})
+	if err != nil {
+		t.Fatalf("accurate declaration refused: %v", err)
+	}
+	if accurate.SizeBytes != int64(len(content)) {
+		t.Fatalf("size = %d, want %d", accurate.SizeBytes, len(content))
+	}
+
+	// Under-reporting is the bypass this rule exists for: a caller could otherwise declare one byte
+	// per file and slip a whole package past the budget.
+	if _, err := redaction.ValidateAttachment(redaction.AttachmentInput{
+		ID: "a", Path: "notes/readme.txt", DeclaredType: "text/plain",
+		SizeBytes: 1, Content: content,
+	}); redaction.RefusalReason(err) != redaction.AttachmentReasonSizeMismatch {
+		t.Fatalf("under-report refusal reason = %q, want %q (error %v)",
+			redaction.RefusalReason(err), redaction.AttachmentReasonSizeMismatch, err)
+	}
+	if _, err := redaction.ValidateAttachment(redaction.AttachmentInput{
+		ID: "a", Path: "notes/readme.txt", DeclaredType: "text/plain",
+		SizeBytes: int64(len(content)) + 1, Content: content,
+	}); redaction.RefusalReason(err) != redaction.AttachmentReasonSizeMismatch {
+		t.Fatalf("over-report refusal reason = %q, want %q (error %v)",
+			redaction.RefusalReason(err), redaction.AttachmentReasonSizeMismatch, err)
 	}
 }
 
@@ -285,6 +345,38 @@ func TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk(t *testing.T) {
 		t.Fatalf("device refusal reason = %q, want %q (error %v)",
 			redaction.RefusalReason(err), redaction.AttachmentReasonNotRegular, err)
 	}
+
+	// A symlinked parent directory escapes the root even when the final component is a real file,
+	// because every later syscall follows the link. The walk must refuse the component, not just the
+	// final entry.
+	outsideDir := filepath.Join(filepath.Dir(root), "outside-"+filepath.Base(root))
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatalf("mkdir outside: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(outsideDir) })
+	if err := os.WriteFile(filepath.Join(outsideDir, "readme.txt"), []byte("outside\n"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(root, "linked")); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+	if _, err := redaction.InspectAttachmentFile(root, "linked/readme.txt", "text/plain", "att-parent"); redaction.RefusalReason(err) != redaction.AttachmentReasonPathInvalid {
+		t.Fatalf("parent-symlink refusal reason = %q, want %q (error %v)",
+			redaction.RefusalReason(err), redaction.AttachmentReasonPathInvalid, err)
+	}
+
+	// A sparse file above the per-file bound is refused from its stat size, without reading it.
+	huge := filepath.Join(root, "notes", "huge.txt")
+	if err := os.WriteFile(huge, nil, 0o600); err != nil {
+		t.Fatalf("create huge: %v", err)
+	}
+	if err := os.Truncate(huge, redaction.MaxAttachmentBytes+1); err != nil {
+		t.Fatalf("truncate huge: %v", err)
+	}
+	if _, err := redaction.InspectAttachmentFile(root, "notes/huge.txt", "text/plain", "att-huge"); redaction.RefusalReason(err) != redaction.AttachmentReasonTooLarge {
+		t.Fatalf("oversized refusal reason = %q, want %q (error %v)",
+			redaction.RefusalReason(err), redaction.AttachmentReasonTooLarge, err)
+	}
 }
 
 // TestArchiveInspectionIsBounded proves the recursive walk stops at its bounds and reports which
@@ -312,6 +404,39 @@ func TestArchiveInspectionIsBounded(t *testing.T) {
 	}
 	if bounded.Complete || bounded.Stats.LimitHit != "files" {
 		t.Fatalf("bounded walk = %+v, want incomplete with files limit", bounded)
+	}
+}
+
+// TestArchiveInspectionRecursesIntoGzip proves a gzip member inside a gzip is walked, not treated
+// as opaque payload.
+func TestArchiveInspectionRecursesIntoGzip(t *testing.T) {
+	t.Parallel()
+	inner := gzipOf(t, []byte("inner payload"))
+	outer := gzipOf(t, inner)
+	inspection, err := redaction.InspectArchive(outer, "application/gzip", redaction.ArchiveLimits{})
+	if err != nil {
+		t.Fatalf("inspect nested gzip: %v", err)
+	}
+	if !inspection.Complete {
+		t.Fatalf("nested gzip walk incomplete: %+v", inspection)
+	}
+	if inspection.Stats.Depth < 2 {
+		t.Fatalf("walk depth = %d, want at least 2", inspection.Stats.Depth)
+	}
+	if inspection.Stats.Files < 2 {
+		t.Fatalf("walked files = %d, want at least 2", inspection.Stats.Files)
+	}
+
+	// The recursion is bounded like every other archive: a third layer over a depth of two stops.
+	triple := gzipOf(t, outer)
+	bounded, err := redaction.InspectArchive(triple, "application/gzip", redaction.ArchiveLimits{
+		Depth: 2, ExpandedBytes: 1 << 20, Files: 100, Time: time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("inspect bounded nested gzip: %v", err)
+	}
+	if bounded.Complete || bounded.Stats.LimitHit != "depth" {
+		t.Fatalf("bounded nested gzip walk = %+v, want depth limit", bounded)
 	}
 }
 

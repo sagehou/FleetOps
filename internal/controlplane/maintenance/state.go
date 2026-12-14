@@ -11,7 +11,10 @@ import (
 
 // stateFileVersion is the schema of the maintenance status document. A newer version is refused
 // instead of being silently rewritten: an operator downgrade must not lose a restore record.
-const stateFileVersion = 1
+//
+// Version 2 adds the nested backup.restic report (Issue #50). Version 1 documents remain readable;
+// saving writes the current version.
+const stateFileVersion = 2
 
 // Run statuses. They are stable machine values, not localized display text.
 const (
@@ -100,25 +103,49 @@ type RetentionReport struct {
 	Deferred map[string]DeferredRetention `json:"deferred,omitempty"`
 }
 
+// ResticRun describes the off-host copy of one #28 snapshot.
+//
+// It is nested under the backup attempt because the restic unit is the verified SQLite snapshot,
+// not the live database. A failed off-host copy therefore leaves the local restore point visible
+// and records a distinct stable code instead of pretending the whole backup never happened.
+type ResticRun struct {
+	Status          string `json:"status"`
+	Backend         string `json:"backend,omitempty"`
+	Repository      string `json:"repository,omitempty"`
+	SnapshotID      string `json:"snapshot_id,omitempty"`
+	SHA256          string `json:"sha256,omitempty"`
+	RestoredSHA256  string `json:"restored_sha256,omitempty"`
+	SizeBytes       int64  `json:"size_bytes,omitempty"`
+	Reused          bool   `json:"reused,omitempty"`
+	Verified        bool   `json:"verified"`
+	RestoreVerified bool   `json:"restore_verified"`
+	SchemaVersion   int64  `json:"schema_version,omitempty"`
+	RestoreTables   int    `json:"restore_tables,omitempty"`
+	DurationMS      int64  `json:"duration_ms"`
+	ErrorCode       string `json:"error_code,omitempty"`
+	Detail          string `json:"detail,omitempty"`
+}
+
 // BackupRun describes one backup attempt and, when it succeeded, the verified restore point.
 type BackupRun struct {
-	ID                   string `json:"id"`
-	Status               string `json:"status"`
-	CreatedAt            string `json:"created_at"`
-	FinishedAt           string `json:"finished_at,omitempty"`
-	DurationMS           int64  `json:"duration_ms"`
-	Path                 string `json:"path,omitempty"`
-	SHA256               string `json:"sha256,omitempty"`
-	SizeBytes            int64  `json:"size_bytes,omitempty"`
-	SchemaVersion        int64  `json:"schema_version,omitempty"`
-	Verified             bool   `json:"verified"`
-	RestoreVerified      bool   `json:"restore_verified"`
-	RestoreSchemaVersion int64  `json:"restore_schema_version,omitempty"`
-	RestoreTables        int    `json:"restore_tables,omitempty"`
-	RestoreDurationMS    int64  `json:"restore_duration_ms,omitempty"`
-	Pruned               int    `json:"pruned,omitempty"`
-	ErrorCode            string `json:"error_code,omitempty"`
-	Detail               string `json:"detail,omitempty"`
+	ID                   string     `json:"id"`
+	Status               string     `json:"status"`
+	CreatedAt            string     `json:"created_at"`
+	FinishedAt           string     `json:"finished_at,omitempty"`
+	DurationMS           int64      `json:"duration_ms"`
+	Path                 string     `json:"path,omitempty"`
+	SHA256               string     `json:"sha256,omitempty"`
+	SizeBytes            int64      `json:"size_bytes,omitempty"`
+	SchemaVersion        int64      `json:"schema_version,omitempty"`
+	Verified             bool       `json:"verified"`
+	RestoreVerified      bool       `json:"restore_verified"`
+	RestoreSchemaVersion int64      `json:"restore_schema_version,omitempty"`
+	RestoreTables        int        `json:"restore_tables,omitempty"`
+	RestoreDurationMS    int64      `json:"restore_duration_ms,omitempty"`
+	Pruned               int        `json:"pruned,omitempty"`
+	ErrorCode            string     `json:"error_code,omitempty"`
+	Detail               string     `json:"detail,omitempty"`
+	Restic               *ResticRun `json:"restic,omitempty"`
 }
 
 // BackupReport is the durable backup history and the latest attempt.

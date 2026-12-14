@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,18 +24,76 @@ import (
 // Issue #45 two-stage redaction, attachment decisions and quarantine, against the real store and
 // the real audit chain.
 
-// scriptedScanner is a scanner double that returns one canned outcome for every attachment.
+// scriptedScanner is a scanner double with a scripted outcome queue.
+//
+// Each call consumes one outcome and the last one repeats, so a test can scan infected during the
+// preparation and clean with an updated signature database during the release rescan. The queue is
+// guarded because the scanner is a shared service dependency.
 type scriptedScanner struct {
-	outcome domain.ScanOutcome
-	err     error
-	calls   int
+	mu       sync.Mutex
+	outcomes []domain.ScanOutcome
+	err      error
+	calls    int
+	last     redaction.ScanRequest
 }
 
 func (s *scriptedScanner) Name() string { return "fake-clamav" }
 
-func (s *scriptedScanner) Scan(_ context.Context, _ redaction.ScanRequest) (domain.ScanOutcome, error) {
+func (s *scriptedScanner) Scan(_ context.Context, request redaction.ScanRequest) (domain.ScanOutcome, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.calls++
-	return s.outcome, s.err
+	s.last = request
+	if s.err != nil {
+		return domain.ScanOutcome{}, s.err
+	}
+	if len(s.outcomes) == 0 {
+		return domain.ScanOutcome{}, errors.New("the fake scanner has no outcome left")
+	}
+	outcome := s.outcomes[0]
+	if len(s.outcomes) > 1 {
+		s.outcomes = s.outcomes[1:]
+	}
+	return outcome, s.err
+}
+
+// script replaces the outcome queue; the last outcome repeats.
+func (s *scriptedScanner) script(outcomes ...domain.ScanOutcome) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.outcomes = outcomes
+}
+
+// callCount reports how many scans ran.
+func (s *scriptedScanner) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// lastRequest returns what the last scan was asked to inspect.
+func (s *scriptedScanner) lastRequest() redaction.ScanRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last
+}
+
+// cleanWithVersion is a clean report from a named signature database.
+func cleanWithVersion(signatureVersion string) domain.ScanOutcome {
+	report := cleanReport()
+	report.SignatureVersion = signatureVersion
+	return report
+}
+
+// prepare runs PrepareRedaction and fails the test on error, returning the run and derived copy.
+func prepare(t *testing.T, h *redactionHarness, actor app.Actor,
+	request app.EvidenceRedactionRequest) (domain.EvidenceRedactionRun, app.EvidenceRedactionResult) {
+	t.Helper()
+	result, err := h.service.PrepareRedaction(h.ctx, actor, request)
+	if err != nil {
+		t.Fatalf("PrepareRedaction: %v", err)
+	}
+	return result.Run, result
 }
 
 // cleanReport is a clean scan report from the fake engine.
@@ -171,11 +230,8 @@ func TestEvidenceRedactionRunsBothStagesAndAudits(t *testing.T) {
 	snapshot := h.collectSnapshot(t)
 	before := h.countAuditEvents(t, domain.AuditActionEvidenceRedactionCompleted)
 
-	run, err := h.service.PrepareRedaction(h.ctx, ownerActor(t),
+	run, _ := prepare(t, h, ownerActor(t),
 		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/readme.txt", "ordinary text\n")))
-	if err != nil {
-		t.Fatalf("PrepareRedaction: %v", err)
-	}
 	if len(run.Redaction.Passes) != 2 {
 		t.Fatalf("run passes = %d, want 2", len(run.Redaction.Passes))
 	}
@@ -216,13 +272,10 @@ func TestEvidenceRedactionRunsBothStagesAndAudits(t *testing.T) {
 
 // TestEvidenceRedactionPreviewShowsCountsNotPlaintext proves the preview is metadata only.
 func TestEvidenceRedactionPreviewShowsCountsNotPlaintext(t *testing.T) {
-	h := newRedactionHarness(t, &scriptedScanner{outcome: infectedReport()})
+	h := newRedactionHarness(t, &scriptedScanner{outcomes: []domain.ScanOutcome{infectedReport()}})
 	snapshot := h.collectSnapshot(t)
-	run, err := h.service.PrepareRedaction(h.ctx, ownerActor(t),
+	run, _ := prepare(t, h, ownerActor(t),
 		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/eicar.txt", "malware fixture\n")))
-	if err != nil {
-		t.Fatalf("PrepareRedaction: %v", err)
-	}
 	preview, err := h.service.PreviewRedaction(h.ctx, ownerActor(t), run.ID)
 	if err != nil {
 		t.Fatalf("PreviewRedaction: %v", err)
@@ -261,10 +314,34 @@ func encryptedZip(t *testing.T) []byte {
 	return buffer.Bytes()
 }
 
+// TestEvidenceRedactionConfirmsAnEncryptedArchiveWithoutAScanner proves the Q294 exception does not
+// depend on a scanner being configured: with an explicit confirmation the archive travels as
+// unscanned even when scanning is disabled.
+func TestEvidenceRedactionConfirmsAnEncryptedArchiveWithoutAScanner(t *testing.T) {
+	h := newRedactionHarness(t, nil)
+	snapshot := h.collectSnapshot(t)
+	archive := encryptedZip(t)
+	input := app.EvidenceAttachmentInput{
+		ID: "att-archive", Path: "archives/bundle.zip", DeclaredType: "application/zip",
+		SizeBytes: int64(len(archive)), Content: archive,
+	}
+	request := prepareRequest(t, snapshot, input)
+	request.AllowUnscanned = true
+	run, _ := prepare(t, h, ownerActor(t), request)
+	if run.Attachments[0].Scan.Status != domain.ScanStatusUnscanned {
+		t.Fatalf("scan status = %q, want unscanned for a confirmed encrypted archive",
+			run.Attachments[0].Scan.Status)
+	}
+	if run.Attachments[0].Status != contract.ManifestEntryStatusUnscanned {
+		t.Fatalf("decision = %q, want unscanned in the ordinary ZIP with confirmation",
+			run.Attachments[0].Status)
+	}
+}
+
 // TestEvidenceRedactionMarksAnEncryptedArchiveUnscanned proves a passphrase-protected archive is
 // never reported as clean and follows the format's unscanned policy.
 func TestEvidenceRedactionMarksAnEncryptedArchiveUnscanned(t *testing.T) {
-	h := newRedactionHarness(t, &scriptedScanner{outcome: cleanReport()})
+	h := newRedactionHarness(t, &scriptedScanner{outcomes: []domain.ScanOutcome{cleanReport()}})
 	snapshot := h.collectSnapshot(t)
 	archive := encryptedZip(t)
 	input := app.EvidenceAttachmentInput{
@@ -275,10 +352,7 @@ func TestEvidenceRedactionMarksAnEncryptedArchiveUnscanned(t *testing.T) {
 	// The ordinary ZIP excludes it without a confirmation, even though the scanner called the blob
 	// clean.
 	ordinary := prepareRequest(t, snapshot, input)
-	ordinaryRun, err := h.service.PrepareRedaction(h.ctx, ownerActor(t), ordinary)
-	if err != nil {
-		t.Fatalf("ordinary prepare: %v", err)
-	}
+	ordinaryRun, _ := prepare(t, h, ownerActor(t), ordinary)
 	if ordinaryRun.Attachments[0].Scan.Status != domain.ScanStatusUnscanned {
 		t.Fatalf("scan status = %q, want unscanned for an encrypted archive",
 			ordinaryRun.Attachments[0].Scan.Status)
@@ -291,10 +365,7 @@ func TestEvidenceRedactionMarksAnEncryptedArchiveUnscanned(t *testing.T) {
 	// ordinary ZIP and is still recorded as unscanned, never as clean.
 	confirmed := prepareRequest(t, snapshot, input)
 	confirmed.AllowUnscanned = true
-	confirmedRun, err := h.service.PrepareRedaction(h.ctx, ownerActor(t), confirmed)
-	if err != nil {
-		t.Fatalf("confirmed ordinary prepare: %v", err)
-	}
+	confirmedRun, _ := prepare(t, h, ownerActor(t), confirmed)
 	if confirmedRun.Attachments[0].Status != contract.ManifestEntryStatusUnscanned {
 		t.Fatalf("confirmed ordinary status = %q, want unscanned", confirmedRun.Attachments[0].Status)
 	}
@@ -303,15 +374,97 @@ func TestEvidenceRedactionMarksAnEncryptedArchiveUnscanned(t *testing.T) {
 	aes := prepareRequest(t, snapshot, input)
 	aes.Format = contract.ExportFormatAES256Zip
 	aes.AllowUnscanned = true
-	aesRun, err := h.service.PrepareRedaction(h.ctx, ownerActor(t), aes)
-	if err != nil {
-		t.Fatalf("AES prepare: %v", err)
-	}
+	aesRun, _ := prepare(t, h, ownerActor(t), aes)
 	if aesRun.Attachments[0].Status != contract.ManifestEntryStatusUnscanned {
 		t.Fatalf("AES status = %q, want unscanned", aesRun.Attachments[0].Status)
 	}
 	if aesRun.Attachments[0].Scan.Archive == nil {
 		t.Fatal("the archive walk report was not recorded")
+	}
+}
+
+// TestEvidenceServiceRefusesOutOfRangeArchiveLimits proves an over-ceiling bound fails at startup
+// rather than being silently clamped into service.
+func TestEvidenceServiceRefusesOutOfRangeArchiveLimits(t *testing.T) {
+	h := newRedactionHarness(t, nil)
+	_, err := evidence.New(evidence.Config{
+		Store: h.store, Audit: h.audit, Clock: h.clock,
+		Denials: &evidenceDenials{store: h.store, clock: h.clock},
+		Redaction: evidence.RedactionConfig{
+			ArchiveLimits: redaction.ArchiveLimits{Depth: 100},
+		},
+	})
+	if err == nil {
+		t.Fatal("an over-ceiling archive depth was accepted")
+	}
+}
+
+// TestEvidenceRedactionReturnsTheDerivedCopy proves the redacted copy is handed to packaging rather
+// than dropped after the audit record is written.
+func TestEvidenceRedactionReturnsTheDerivedCopy(t *testing.T) {
+	h := newRedactionHarness(t, nil)
+	snapshot := h.collectSnapshot(t)
+	run, result := prepare(t, h, ownerActor(t),
+		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/readme.txt", "ordinary text\n")))
+	if len(result.DerivedDocuments) != len(run.Documents) {
+		t.Fatalf("derived documents = %d, run documents = %d",
+			len(result.DerivedDocuments), len(run.Documents))
+	}
+	// Each returned document is the redacted copy: no credential survives, the metadata is intact and
+	// its digest is the one the run recorded.
+	for index, document := range result.DerivedDocuments {
+		if document.Name != run.Documents[index].Name {
+			t.Fatalf("document %d = %q, run says %q",
+				index, document.Name, run.Documents[index].Name)
+		}
+		if strings.Contains(string(document.Content), "fake-bearer") {
+			t.Fatalf("the derived copy still carries a credential: %q", document.Content)
+		}
+		if document.Metadata.Name == "" || document.Metadata.SizeBytes == 0 {
+			t.Fatalf("the derived copy lost its metadata: %+v", document.Metadata)
+		}
+		if got := redaction.DigestBytes(document.Content); got != run.Documents[index].OutputDigest {
+			t.Fatalf("derived digest = %s, run records %s", got, run.Documents[index].OutputDigest)
+		}
+	}
+}
+
+// TestEvidenceRedactionRefusesAMisreportedAttachmentSize proves the budget uses the bytes, not the
+// declaration: an adapter that under-reports its own payload cannot slip past the ceiling.
+func TestEvidenceRedactionRefusesAMisreportedAttachmentSize(t *testing.T) {
+	scanner := &scriptedScanner{outcomes: []domain.ScanOutcome{cleanReport()}}
+	h := newRedactionHarness(t, scanner)
+	snapshot := h.collectSnapshot(t)
+	_, err := h.service.PrepareRedaction(h.ctx, ownerActor(t), prepareRequest(t, snapshot,
+		app.EvidenceAttachmentInput{
+			ID: "att-1", Path: "notes/readme.txt", DeclaredType: "text/plain",
+			SizeBytes: 4, Content: []byte(strings.Repeat("a", 4096)),
+		}))
+	authErr, ok := app.AsAuthError(err)
+	if !ok || authErr.Code != app.AuthCodeValidationFailed {
+		t.Fatalf("error = %v, want validation_failed", err)
+	}
+	if got := scanner.callCount(); got != 0 {
+		t.Fatalf("scanner calls = %d, want a refused attachment never to be scanned", got)
+	}
+}
+
+// TestEvidenceRedactionTreatsATimeoutAsAnExcludedFile proves a slow scanner does not look like an
+// outage: the run completes and the file is excluded instead of refusing the whole export.
+func TestEvidenceRedactionTreatsATimeoutAsAnExcludedFile(t *testing.T) {
+	timeout := cleanReport()
+	timeout.Status = domain.ScanStatusTimeout
+	timeout.SignatureVersion = ""
+	timeout.Detail = "the scan exceeded its deadline"
+	h := newRedactionHarness(t, &scriptedScanner{outcomes: []domain.ScanOutcome{timeout}})
+	snapshot := h.collectSnapshot(t)
+	run, _ := prepare(t, h, ownerActor(t),
+		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/readme.txt", "text\n")))
+	if run.Attachments[0].Scan.Status != domain.ScanStatusTimeout {
+		t.Fatalf("scan status = %q, want timeout", run.Attachments[0].Scan.Status)
+	}
+	if run.Attachments[0].Status != contract.ManifestEntryStatusExcluded {
+		t.Fatalf("decision = %q, want excluded", run.Attachments[0].Status)
 	}
 }
 
@@ -354,16 +507,13 @@ func TestEvidenceRedactionScannerUnavailableRefusesExport(t *testing.T) {
 // TestEvidenceRedactionQuarantinesAnInfectedAttachment proves the hit is withheld, recorded and
 // never packaged, while the rest of the evidence still proceeds.
 func TestEvidenceRedactionQuarantinesAnInfectedAttachment(t *testing.T) {
-	h := newRedactionHarness(t, &scriptedScanner{outcome: infectedReport()})
+	h := newRedactionHarness(t, &scriptedScanner{outcomes: []domain.ScanOutcome{infectedReport()}})
 	snapshot := h.collectSnapshot(t)
 	beforeQuarantine := h.countAuditEvents(t, domain.AuditActionEvidenceAttachmentQuarantined)
 
-	run, err := h.service.PrepareRedaction(h.ctx, ownerActor(t), prepareRequest(t, snapshot,
+	run, _ := prepare(t, h, ownerActor(t), prepareRequest(t, snapshot,
 		textAttachmentInput("att-1", "notes/eicar.txt", "malware fixture\n"),
 		textAttachmentInput("att-2", "notes/readme.txt", "ordinary\n")))
-	if err != nil {
-		t.Fatalf("PrepareRedaction: %v", err)
-	}
 	if run.QuarantinedCount() != 2 {
 		t.Fatalf("quarantined = %d, want both scanned attachments", run.QuarantinedCount())
 	}
@@ -402,11 +552,8 @@ func TestEvidenceRedactionExcludesUnscannedFromTheOrdinaryZip(t *testing.T) {
 	h := newRedactionHarness(t, nil)
 	snapshot := h.collectSnapshot(t)
 
-	ordinary, err := h.service.PrepareRedaction(h.ctx, ownerActor(t),
+	ordinary, _ := prepare(t, h, ownerActor(t),
 		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/readme.txt", "text\n")))
-	if err != nil {
-		t.Fatalf("ordinary prepare: %v", err)
-	}
 	if ordinary.Attachments[0].Status != contract.ManifestEntryStatusExcluded {
 		t.Fatalf("ordinary attachment = %q, want excluded", ordinary.Attachments[0].Status)
 	}
@@ -414,10 +561,7 @@ func TestEvidenceRedactionExcludesUnscannedFromTheOrdinaryZip(t *testing.T) {
 	aesRequest := prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/readme.txt", "text\n"))
 	aesRequest.Format = contract.ExportFormatAES256Zip
 	aesRequest.AllowUnscanned = true
-	aesRun, err := h.service.PrepareRedaction(h.ctx, ownerActor(t), aesRequest)
-	if err != nil {
-		t.Fatalf("AES prepare: %v", err)
-	}
+	aesRun, _ := prepare(t, h, ownerActor(t), aesRequest)
 	if aesRun.Attachments[0].Status != contract.ManifestEntryStatusUnscanned {
 		t.Fatalf("AES attachment = %q, want unscanned", aesRun.Attachments[0].Status)
 	}
@@ -480,13 +624,10 @@ func TestEvidenceRedactionRefusesASuppliedRuleSetMismatch(t *testing.T) {
 func TestEvidenceRedactionReadIsForbiddenAndAudited(t *testing.T) {
 	h := newRedactionHarness(t, nil)
 	snapshot := h.collectSnapshot(t)
-	run, err := h.service.PrepareRedaction(h.ctx, ownerActor(t),
+	run, _ := prepare(t, h, ownerActor(t),
 		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/readme.txt", "text\n")))
-	if err != nil {
-		t.Fatalf("PrepareRedaction: %v", err)
-	}
 	before := h.countAuditEvents(t, domain.AuditActionAuthorizationDenied)
-	_, err = h.service.GetRedactionRun(h.ctx, viewerActor(t, evidenceOtherID), run.ID)
+	_, err := h.service.GetRedactionRun(h.ctx, viewerActor(t, evidenceOtherID), run.ID)
 	assertForbidden(t, err)
 	if after := h.countAuditEvents(t, domain.AuditActionAuthorizationDenied); after != before+1 {
 		t.Fatalf("denial audits = %d, want %d", after, before+1)
@@ -512,13 +653,10 @@ func TestEvidenceRedactionReadIsForbiddenAndAudited(t *testing.T) {
 // TestEvidenceQuarantineReportIsOwnerOnlyAndScoped proves the report is metadata-only, Owner/Admin
 // only, and scope-filtered.
 func TestEvidenceQuarantineReportIsOwnerOnlyAndScoped(t *testing.T) {
-	h := newRedactionHarness(t, &scriptedScanner{outcome: infectedReport()})
+	h := newRedactionHarness(t, &scriptedScanner{outcomes: []domain.ScanOutcome{infectedReport()}})
 	snapshot := h.collectSnapshot(t)
-	run, err := h.service.PrepareRedaction(h.ctx, ownerActor(t),
+	run, _ := prepare(t, h, ownerActor(t),
 		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/eicar.txt", "malware fixture\n")))
-	if err != nil {
-		t.Fatalf("PrepareRedaction: %v", err)
-	}
 	before := h.countAuditEvents(t, domain.AuditActionEvidenceQuarantineRead)
 	result, err := h.service.ListQuarantine(h.ctx, ownerRoleActor(t), app.QuarantineFilter{}, app.PageRequest{})
 	if err != nil {
@@ -560,46 +698,63 @@ func TestEvidenceQuarantineReportIsOwnerOnlyAndScoped(t *testing.T) {
 	}
 }
 
-// TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature proves the false-positive path.
-func TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature(t *testing.T) {
-	h := newRedactionHarness(t, &scriptedScanner{outcome: infectedReport()})
+// TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes proves the release is decided by a real
+// scan of the quarantined bytes, not by a status the caller asserts.
+func TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes(t *testing.T) {
+	quarantined := []byte("malware fixture\n")
+	scanner := &scriptedScanner{outcomes: []domain.ScanOutcome{infectedReport()}}
+	h := newRedactionHarness(t, scanner)
 	snapshot := h.collectSnapshot(t)
-	run, err := h.service.PrepareRedaction(h.ctx, ownerActor(t),
-		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/eicar.txt", "malware fixture\n")))
-	if err != nil {
-		t.Fatalf("PrepareRedaction: %v", err)
-	}
+	run, _ := prepare(t, h, ownerActor(t),
+		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/eicar.txt", string(quarantined))))
 	attachmentID := run.Attachments[0].ID
+	if run.QuarantinedCount() != 1 {
+		t.Fatalf("quarantined = %d, want 1", run.QuarantinedCount())
+	}
+	prepareCalls := scanner.callCount()
 
-	// Without fresh MFA the release is refused.
-	staleOwner := ownerRoleActor(t)
-	request := app.QuarantineReleaseRequest{
-		RunID: run.ID, AttachmentID: attachmentID,
-		Reason: "verified false positive", RescanStatus: domain.ScanStatusClean,
-		RescanSignatureVersion: "27001",
-	}
-	_, err = h.service.ReleaseQuarantine(h.ctx, staleOwner, request)
-	if err == nil {
-		t.Fatal("a release without fresh MFA was accepted")
-	}
-	authErr, ok := app.AsAuthError(err)
-	if !ok || authErr.Code != app.AuthCodeStepUpRequired {
-		t.Fatalf("error = %v, want step_up_required", err)
-	}
-
-	// With fresh MFA but the same signature database, the rescan is not new evidence.
 	freshOwner := ownerRoleActor(t)
 	freshOwner.StepUpMethod = contract.StepUpMethodWebauthn
 	freshOwner.StepUpAt = evidenceNow.Add(-time.Minute)
-	request.RescanSignatureVersion = run.Quarantine[0].OriginalSignatureVersion
-	_, err = h.service.ReleaseQuarantine(h.ctx, freshOwner, request)
-	if err == nil {
-		t.Fatal("a release against an unchanged signature database was accepted")
+	request := app.QuarantineReleaseRequest{
+		RunID: run.ID, AttachmentID: attachmentID,
+		Reason:  "verified false positive against an updated signature database",
+		Content: quarantined,
 	}
 
-	// With fresh MFA, a reason, a clean rescan and an updated database, the release is appended.
+	// Without fresh MFA the release is refused before anything is scanned.
+	assertReleaseError(t, releaseErr(h.service.ReleaseQuarantine(h.ctx, ownerRoleActor(t), request)),
+		app.AuthCodeStepUpRequired)
+	if got := scanner.callCount(); got != prepareCalls {
+		t.Fatalf("scanner calls = %d, want no rescan before authorization (%d)", got, prepareCalls)
+	}
+
+	// A substituted payload is refused on the stored digest, and is never handed to the scanner.
+	substituted := request
+	substituted.Content = []byte("benign substitute\n")
+	assertReleaseError(t, releaseErr(h.service.ReleaseQuarantine(h.ctx, freshOwner, substituted)),
+		app.AuthCodePreconditionFailed)
+	if got := scanner.callCount(); got != prepareCalls {
+		t.Fatalf("scanner calls = %d, want the substituted payload not to be scanned", got)
+	}
+	if _, err := h.store.EvidenceRedaction().ListQuarantineReleases(h.ctx, run.ID, attachmentID); err != nil {
+		t.Fatalf("ListQuarantineReleases: %v", err)
+	}
+
+	// A clean rescan against the same signature database is not new evidence.
+	scanner.script(cleanWithVersion(run.Quarantine[0].OriginalSignatureVersion))
+	assertReleaseError(t, releaseErr(h.service.ReleaseQuarantine(h.ctx, freshOwner, request)),
+		app.AuthCodePreconditionFailed)
+
+	// A rescan that still detects malware is refused: the service reads the scanner's answer, not
+	// the caller's claim.
+	scanner.script(infectedReport())
+	assertReleaseError(t, releaseErr(h.service.ReleaseQuarantine(h.ctx, freshOwner, request)),
+		app.AuthCodePreconditionFailed)
+
+	// A clean rescan against an updated database releases the attachment.
+	scanner.script(cleanWithVersion("27001"))
 	before := h.countAuditEvents(t, domain.AuditActionEvidenceQuarantineReleased)
-	request.RescanSignatureVersion = "27001"
 	release, err := h.service.ReleaseQuarantine(h.ctx, freshOwner, request)
 	if err != nil {
 		t.Fatalf("ReleaseQuarantine: %v", err)
@@ -607,9 +762,20 @@ func TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature(t *testing.T)
 	if release.ID == "" || !release.MFAVerified || release.RescanStatus != domain.ScanStatusClean {
 		t.Fatalf("release = %+v", release)
 	}
+	if release.RescanSignatureVersion != "27001" {
+		t.Fatalf("release signature version = %q, want the scanner's answer", release.RescanSignatureVersion)
+	}
+	if release.RescanAt.IsZero() {
+		t.Fatal("the release has no rescan instant")
+	}
+	// The scanner was actually given the quarantined bytes for the release scan.
+	if last := scanner.lastRequest(); !bytes.Equal(last.Content, quarantined) {
+		t.Fatalf("the rescan saw %d bytes, want the %d quarantined bytes", len(last.Content), len(quarantined))
+	}
 	if after := h.countAuditEvents(t, domain.AuditActionEvidenceQuarantineReleased); after != before+1 {
 		t.Fatalf("release audits = %d, want %d", after, before+1)
 	}
+
 	// The release is appended: the detection is still stored and the report can show both.
 	releases, err := h.store.EvidenceRedaction().ListQuarantineReleases(h.ctx, run.ID, attachmentID)
 	if err != nil {
@@ -643,15 +809,61 @@ func TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature(t *testing.T)
 	}
 }
 
+// TestEvidenceQuarantineReleaseRequiresAScanner proves a service without a configured scanner
+// cannot release anything: without a scan there is no new evidence.
+func TestEvidenceQuarantineReleaseRequiresAScanner(t *testing.T) {
+	quarantined := []byte("malware fixture\n")
+	h := newRedactionHarness(t, &scriptedScanner{outcomes: []domain.ScanOutcome{infectedReport()}})
+	snapshot := h.collectSnapshot(t)
+	run, _ := prepare(t, h, ownerActor(t),
+		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/eicar.txt", string(quarantined))))
+
+	// The same store, served by a build with no scanner configured.
+	disabled, err := evidence.New(evidence.Config{
+		Store: h.store, Audit: h.audit, Clock: h.clock,
+		Denials:   &evidenceDenials{store: h.store, clock: h.clock},
+		Redaction: evidence.RedactionConfig{},
+	})
+	if err != nil {
+		t.Fatalf("build disabled service: %v", err)
+	}
+	freshOwner := ownerRoleActor(t)
+	freshOwner.StepUpMethod = contract.StepUpMethodWebauthn
+	freshOwner.StepUpAt = evidenceNow.Add(-time.Minute)
+	assertReleaseError(t, releaseErr(disabled.ReleaseQuarantine(h.ctx, freshOwner, app.QuarantineReleaseRequest{
+		RunID: run.ID, AttachmentID: run.Attachments[0].ID,
+		Reason: "verified false positive", Content: quarantined,
+	})), app.AuthCodeDependencyUnavailable)
+	releases, err := h.store.EvidenceRedaction().ListQuarantineReleases(h.ctx, run.ID, run.Attachments[0].ID)
+	if err != nil {
+		t.Fatalf("ListQuarantineReleases: %v", err)
+	}
+	if len(releases) != 0 {
+		t.Fatalf("a release was stored without a rescan: %+v", releases)
+	}
+}
+
+// releaseErr drops the empty release value so a refusal can be asserted inline.
+func releaseErr(_ domain.QuarantineRelease, err error) error { return err }
+
+// assertReleaseError requires a release refusal with one stable code.
+func assertReleaseError(t *testing.T, err error, code string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("the release was accepted, want %s", code)
+	}
+	authErr, ok := app.AsAuthError(err)
+	if !ok || authErr.Code != code {
+		t.Fatalf("release error = %v, want %s", err, code)
+	}
+}
+
 // TestEvidenceRedactionRunIsWriteOnce proves the schema refuses a rewrite of a recorded decision.
 func TestEvidenceRedactionRunIsWriteOnce(t *testing.T) {
-	h := newRedactionHarness(t, &scriptedScanner{outcome: infectedReport()})
+	h := newRedactionHarness(t, &scriptedScanner{outcomes: []domain.ScanOutcome{infectedReport()}})
 	snapshot := h.collectSnapshot(t)
-	run, err := h.service.PrepareRedaction(h.ctx, ownerActor(t),
+	run, _ := prepare(t, h, ownerActor(t),
 		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/eicar.txt", "malware fixture\n")))
-	if err != nil {
-		t.Fatalf("PrepareRedaction: %v", err)
-	}
 	for _, statement := range []string{
 		`UPDATE evidence_redaction_runs SET profile = 'strict' WHERE id = '` + run.ID + `'`,
 		`UPDATE evidence_redaction_attachments SET status = 'included' WHERE run_id = '` + run.ID + `'`,
@@ -672,19 +884,19 @@ func TestRedactionMigrationIsAdditiveAndContiguous(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
-	migration, ok := set.Lookup(29)
+	migration, ok := set.Lookup(31)
 	if !ok {
-		t.Fatal("migration 0029 is missing")
+		t.Fatal("migration 0031 is missing")
 	}
 	if migration.Name != "evidence_redaction" {
-		t.Fatalf("0029 name = %q, want evidence_redaction", migration.Name)
+		t.Fatalf("0031 name = %q, want evidence_redaction", migration.Name)
 	}
 	if !strings.Contains(migration.Source, "migrations/redaction/") {
-		t.Fatalf("0029 source = %q, want the redaction directory", migration.Source)
+		t.Fatalf("0031 source = %q, want the redaction directory", migration.Source)
 	}
 	for _, forbidden := range []string{"ALTER TABLE", "DROP TABLE", "DROP INDEX", "DROP TRIGGER"} {
 		if strings.Contains(migration.Statements, forbidden) {
-			t.Errorf("0029 contains %q; a feature migration is additive only", forbidden)
+			t.Errorf("0031 contains %q; a feature migration is additive only", forbidden)
 		}
 	}
 	for _, table := range []string{
@@ -693,7 +905,7 @@ func TestRedactionMigrationIsAdditiveAndContiguous(t *testing.T) {
 		"CREATE TABLE evidence_quarantine_releases",
 	} {
 		if !strings.Contains(migration.Statements, table) {
-			t.Errorf("0029 does not create %q", table)
+			t.Errorf("0031 does not create %q", table)
 		}
 	}
 	for _, trigger := range []string{
@@ -701,7 +913,7 @@ func TestRedactionMigrationIsAdditiveAndContiguous(t *testing.T) {
 		"evidence_quarantine_immutable", "evidence_quarantine_releases_immutable",
 	} {
 		if !strings.Contains(migration.Statements, trigger) {
-			t.Errorf("0029 does not create the %q trigger", trigger)
+			t.Errorf("0031 does not create the %q trigger", trigger)
 		}
 	}
 	if latest := set.Latest(); latest < 29 {
@@ -713,11 +925,8 @@ func TestRedactionMigrationIsAdditiveAndContiguous(t *testing.T) {
 func TestRedactionStoreRejectsAnUnstorableRun(t *testing.T) {
 	h := newRedactionHarness(t, nil)
 	snapshot := h.collectSnapshot(t)
-	run, err := h.service.PrepareRedaction(h.ctx, ownerActor(t),
+	run, _ := prepare(t, h, ownerActor(t),
 		prepareRequest(t, snapshot, textAttachmentInput("att-1", "notes/readme.txt", "text\n")))
-	if err != nil {
-		t.Fatalf("PrepareRedaction: %v", err)
-	}
 	// A duplicate id is a conflict, not a second row.
 	if err := h.store.EvidenceRedaction().CreateRun(h.ctx, run); !errors.Is(err, persistence.ErrConflict) {
 		t.Fatalf("duplicate run error = %v, want ErrConflict", err)

@@ -305,11 +305,22 @@ func (s *TaskStep) ApplyTrigger(trigger string, now Timestamp) error {
 // Agent result cannot overwrite a terminal outcome, and an uncertain outcome becomes
 // `unknown` instead of being reported as a failure.
 type Task struct {
-	ID                    TaskID
-	Type                  string
-	Risk                  RiskLevel
-	PlanID                *PlanID
-	PlanFingerprint       string
+	ID              TaskID
+	Type            string
+	Risk            RiskLevel
+	PlanID          *PlanID
+	PlanFingerprint string
+	// PlanBindingDigest is PlanBindingDigest(plan): the frozen plan content with the impact
+	// snapshot represented by its digest. A privileged executor (#52) recomputes it to prove the
+	// content it runs is the content the Control Plane froze, without receiving the snapshot.
+	PlanBindingDigest string
+	// ImpactDigest is ImpactSnapshotDigest of the frozen snapshot, published beside the binding so
+	// the executor can bind the analysis the approval covered.
+	ImpactDigest string
+	// ImpactGraphVersion is the provenance graph version the snapshot was captured at (context).
+	ImpactGraphVersion string
+	// ImpactCapturedAt is when the snapshot was frozen (context).
+	ImpactCapturedAt      *Timestamp
 	ApprovalID            *ApprovalID
 	IdempotencyKey        string
 	CreatedBy             Principal

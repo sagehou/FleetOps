@@ -2776,6 +2776,23 @@ export interface Task {
    * Fingerprint binding targets, steps, parameters and impact snapshot.
    */
   plan_fingerprint?: string | undefined;
+  /**
+   * Digest of the same plan content with the impact snapshot represented by its digest. A
+   * privileged executor recomputes it to prove the content it runs is the content this task
+   * binds, without receiving the snapshot itself.
+   */
+  plan_binding_digest?: string | undefined;
+  /**
+   * Content digest of the frozen impact snapshot the plan was approved with. Part of the
+   * plan binding digest; published so the executor can bind the analysis without its body.
+   */
+  impact_digest?: string | undefined;
+  /**
+   * Resource Graph content digest the snapshot was captured at. Context for the audit record,
+   * not part of the plan digests.
+   */
+  impact_graph_version?: string | undefined;
+  impact_captured_at?: Timestamp | undefined;
   approval_id?: ApprovalId | undefined;
   /**
    * Caller-supplied key that made task creation replay-safe.

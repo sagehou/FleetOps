@@ -96,6 +96,16 @@ var (
 	// ErrOperationUncertain reports a failure after the request may have reached the host, for
 	// example a timeout or a lost connection. The caller must report `unknown`, never retry.
 	ErrOperationUncertain = errors.New("the operation outcome is uncertain")
+	// ErrDropinConflict reports that the current drop-in differs from the content the approval
+	// expected. Nothing is written.
+	ErrDropinConflict = errors.New("the systemd drop-in changed since it was approved")
+	// ErrDropinVerification reports that systemd-analyze refused the staged content. Nothing is
+	// written to the live path.
+	ErrDropinVerification = errors.New("the systemd drop-in failed verification")
+	// ErrDropinRolledBack reports a failed apply whose previous version was restored.
+	ErrDropinRolledBack = errors.New("the systemd drop-in failed and was rolled back")
+	// ErrDropinUncertain reports a failed apply whose final state could not be proven.
+	ErrDropinUncertain = errors.New("the systemd drop-in state is uncertain")
 )
 
 // Provenance records where a piece of collected data came from.
@@ -156,12 +166,68 @@ type ContainerLifecycle interface {
 
 // UnitLifecycle changes one registered systemd unit's state through fixed argv.
 //
-// The adapter validates the unit against its registered scope before invoking systemctl. There is
-// no enable, disable, mask or arbitrary `systemctl` verb: those remain #54's work.
+// The adapter validates the unit against its registered scope before invoking systemctl. The
+// vocabulary is closed: start, stop, restart and the administrative enable/disable/mask/unmask
+// verbs plus a daemon-reload. There is no arbitrary `systemctl` verb, property or argument list.
 type UnitLifecycle interface {
 	StartUnit(ctx context.Context, ref UnitRef) error
 	StopUnit(ctx context.Context, ref UnitRef) error
 	RestartUnit(ctx context.Context, ref UnitRef) error
+	EnableUnit(ctx context.Context, ref UnitRef) error
+	DisableUnit(ctx context.Context, ref UnitRef) error
+	MaskUnit(ctx context.Context, ref UnitRef) error
+	UnmaskUnit(ctx context.Context, ref UnitRef) error
+	DaemonReload(ctx context.Context, ref UnitRef) error
+}
+
+// DropinSpec is one exact drop-in file an approved plan may install.
+//
+// It carries a validated file name, the content bytes and the digest the approval bound. There is
+// no path: the host adapter derives `<unit>.d/<name>` inside its configured root and refuses a
+// symlink or traversal before writing. The content is data, never executed.
+type DropinSpec struct {
+	Name string
+	// Content is the exact file body. The host/helper bounds it and hashes it before writing.
+	Content []byte
+	// Revision is the approved `sha256:<64 hex>` digest of Content.
+	Revision string
+	// Before is the expected prior digest, or "absent" when the file did not exist. Empty
+	// accepts whatever is currently there and records it; a non-empty value is a conflict check.
+	Before string
+}
+
+// DropinResult reports what the host observed around one apply.
+type DropinResult struct {
+	Name string
+	// Path is the unit-relative path, for example `nginx.service.d/10-fleetops.conf`. It is never
+	// an absolute host path.
+	Path string
+	// BeforeSHA256 is the digest of the content that was replaced, or "absent".
+	BeforeSHA256 string
+	// AfterSHA256 is the digest of the installed content.
+	AfterSHA256 string
+	// Backup reports whether the previous content was preserved as `.bak`.
+	Backup bool
+	// DaemonReloaded reports whether daemon-reload succeeded after the atomic replace.
+	DaemonReloaded bool
+}
+
+// DropinState is the read-back of one managed drop-in.
+type DropinState struct {
+	Name          string
+	Path          string
+	Content       []byte
+	ContentSHA256 string
+}
+
+// UnitDropin applies and reads one protected drop-in file.
+//
+// Apply is transactional: it verifies the content before the final rename, keeps the previous
+// version as `.bak`, runs daemon-reload and probes the unit afterwards. A failure after the first
+// write restores the previous version. Read is bounded and redacted by its caller before display.
+type UnitDropin interface {
+	ApplyDropin(ctx context.Context, ref UnitRef, spec DropinSpec) (DropinResult, error)
+	ReadDropin(ctx context.Context, ref UnitRef, name string) (DropinState, error)
 }
 
 // OSInfo is the operating-system identity of the node.

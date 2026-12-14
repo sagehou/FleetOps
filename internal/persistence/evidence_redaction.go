@@ -11,7 +11,7 @@ import (
 //
 // The repository is deliberately narrow: it creates once and reads. There is no update, no delete
 // and no "release" method, because a recorded decision is frozen and a false-positive release is an
-// appended record rather than an edit. Migration 0029 enforces the same rule with triggers, so a
+// appended record rather than an edit. Migration 0031 enforces the same rule with triggers, so a
 // direct UPDATE or DELETE is refused by the database as well.
 //
 // A run and everything it decided are written in one transaction. A partially stored run would be

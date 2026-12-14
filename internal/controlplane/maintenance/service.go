@@ -42,6 +42,9 @@ type Config struct {
 	Store persistence.Store
 	// Audit is optional. When set, the audit-chain sweep runs as part of the retention run.
 	Audit AuditRetention
+	// Restic is optional. When set, every successful local snapshot is also copied off-host and
+	// restored into an isolated workspace before the attempt is recorded as successful.
+	Restic ResticEngine
 	// BackupDirectory is where scheduled snapshots are written. It is required when
 	// BackupInterval is positive.
 	BackupDirectory string
@@ -75,6 +78,7 @@ type Config struct {
 type Service struct {
 	store       persistence.Store
 	audit       AuditRetention
+	restic      ResticEngine
 	backupDir   string
 	restoreDir  string
 	statePath   string
@@ -185,6 +189,7 @@ func New(config Config) (*Service, error) {
 	return &Service{
 		store:       config.Store,
 		audit:       config.Audit,
+		restic:      config.Restic,
 		backupDir:   backupDir,
 		restoreDir:  restoreDir,
 		statePath:   statePath,

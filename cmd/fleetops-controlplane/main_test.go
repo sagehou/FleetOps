@@ -208,3 +208,42 @@ func TestRunRejectsSubSecondObservationRetention(t *testing.T) {
 		t.Errorf("error = %q, want it to mention observation retention", err)
 	}
 }
+
+func TestRunRejectsResticInitWithoutBackend(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	err := run([]string{"-restic-init"}, &out)
+	if err == nil {
+		t.Fatal("expected an error when --restic-init has no backend")
+	}
+	if !strings.Contains(err.Error(), "--restic-backend is required") {
+		t.Errorf("error = %q, want it to require a restic backend", err)
+	}
+}
+
+func TestRunRejectsResticOptionsWithoutBackend(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	err := run([]string{"-restic-local-path", "/var/lib/fleetops/restic"}, &out)
+	if err == nil {
+		t.Fatal("expected an error when a restic option has no backend")
+	}
+	if !strings.Contains(err.Error(), "--restic-backend is required") {
+		t.Errorf("error = %q, want it to require a restic backend", err)
+	}
+}
+
+func TestRunRejectsResticInitAndCheckTogether(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	err := run([]string{"-restic-backend", "local", "-restic-init", "-restic-check"}, &out)
+	if err == nil {
+		t.Fatal("expected an error when both restic one-shot commands are set")
+	}
+	if !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Errorf("error = %q, want it to mention mutual exclusion", err)
+	}
+}

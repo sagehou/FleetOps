@@ -15,6 +15,8 @@ type scannerConfig struct {
 	AllowRemote bool
 	Timeout     time.Duration
 	StaleAfter  time.Duration
+	// VersionCacheTTL bounds how long a VERSION reply is reused; zero uses the adapter default.
+	VersionCacheTTL time.Duration
 }
 
 // buildScanner returns the configured scanner, or nil when scanning is disabled.
@@ -38,6 +40,7 @@ func buildScanner(config scannerConfig) (redaction.Scanner, error) {
 		AllowRemote:         config.AllowRemote,
 		Timeout:             config.Timeout,
 		SignatureStaleAfter: config.StaleAfter,
+		VersionCacheTTL:     config.VersionCacheTTL,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("clamav: %w", err)

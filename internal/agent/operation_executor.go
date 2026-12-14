@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -46,6 +48,8 @@ type OperationExecutorOptions struct {
 	Systemd adapters.SystemdUnits
 	// SystemdLifecycle mutates one registered unit. Required for systemd operations.
 	SystemdLifecycle adapters.UnitLifecycle
+	// SystemdDropin applies and reads one protected drop-in. Required for the drop-in operation.
+	SystemdDropin adapters.UnitDropin
 	// SystemdScope is the registered unit scope used for observation.
 	SystemdScope adapters.UnitScope
 	// DeniedContainers and DeniedUnits extend the default protected-target lists.
@@ -86,6 +90,9 @@ func NewOperationExecutor(options OperationExecutorOptions) (TaskExecutor, error
 	}
 	if options.SystemdLifecycle != nil && options.Systemd == nil {
 		return nil, errors.New("operation executor: systemd lifecycle requires the read-only systemd adapter")
+	}
+	if options.SystemdDropin != nil && options.Systemd == nil {
+		return nil, errors.New("operation executor: systemd drop-in requires the read-only systemd adapter")
 	}
 	if options.SystemdLifecycle != nil && len(options.SystemdScope.Patterns) == 0 {
 		return nil, errors.New("operation executor: systemd lifecycle requires a registered unit scope")
@@ -137,23 +144,54 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 		return e.blockedResult(task, steps, "plan_fingerprint_missing",
 			"the task has no approved plan fingerprint")
 	}
-	// The only controlled parameter is the resource binding. Its value is the target at the same
-	// position, so the Agent can recompute the hash locally and compare it with the approved hash.
-	// A mismatch means the task content and the approval binding disagree; nothing may run.
+	// The approved parameter hash binds the target and, for the drop-in workflow, the exact file
+	// name and content digest. The Agent recomputes the hash locally; a mismatch means the task
+	// content and the approval binding disagree, so nothing may run.
+	dropinSpecs := make(map[string]adapters.DropinSpec, len(steps))
 	for index, step := range steps {
 		if step.ParametersHash == nil || strings.TrimSpace(*step.ParametersHash) == "" {
 			return e.blockedResult(task, steps, "parameter_binding_mismatch",
 				"a step has no approved parameter hash")
 		}
-		expected, hashErr := domain.HashParameters(map[string]any{
-			domain.OperationParameterResourceID: targets[index].ID,
-		})
+		parameters := map[string]any{domain.OperationParameterResourceID: targets[index].ID}
+		if operation.Name == domain.OperationSystemdDropinApply {
+			// The content lives on the durable task step, not on the progress copy. Reading the
+			// original keeps the checkpoint body out of the result projection while still binding
+			// it to the approved parameter hash.
+			source := step
+			if index < len(task.Steps) {
+				source = task.Steps[index]
+			}
+			spec, specErr := dropinSpecFromStep(source)
+			if specErr != nil {
+				return e.blockedResult(task, steps, "dropin_spec_invalid", specErr.Error())
+			}
+			spec.Revision = strings.TrimSpace(spec.Revision)
+			digest := sha256Digest(spec.Content)
+			if spec.Revision != digest {
+				return e.blockedResult(task, steps, "dropin_revision_mismatch",
+					"the drop-in checkpoint content does not match its approved revision")
+			}
+			parameters[domain.OperationParameterDropinName] = spec.Name
+			parameters[domain.OperationParameterDropinRevision] = spec.Revision
+			if strings.TrimSpace(spec.Before) != "" {
+				parameters[domain.OperationParameterDropinBefore] = spec.Before
+			}
+			dropinSpecs[step.StepID] = spec
+		}
+		expected, hashErr := domain.HashParameters(parameters)
 		if hashErr != nil || *step.ParametersHash != expected {
 			return e.blockedResult(task, steps, "parameter_binding_mismatch",
 				"a step parameter hash does not match its approved target binding")
 		}
 	}
 
+	planBinding, err := planBindingFor(task)
+	if err != nil {
+		e.options.Logger.Warn("operation task plan projection invalid", "task_id", task.ID, "error", err.Error())
+		return e.blockedResult(task, steps, "plan_projection_invalid",
+			"the task plan is not a self-consistent approved plan projection")
+	}
 	resolved, err := e.resolveTargets(ctx, operation, targets)
 	if err != nil {
 		e.options.Logger.Warn("operation target resolution failed", "task_id", task.ID, "error", err.Error())
@@ -245,12 +283,26 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 			return result, steps
 		}
 
-		actionErr := e.runStep(ctx, operation.Name, targetResolution)
+		spec, hasDropin := dropinSpecs[step.StepID]
+		var dropin *adapters.DropinSpec
+		if hasDropin {
+			dropin = &spec
+			targetResolution.Dropin = dropin
+		}
+		actionErr := e.runStep(ctx, adapters.OperationBinding{
+			TaskID:          string(task.ID),
+			StepID:          step.StepID,
+			PlanFingerprint: stringValue(task.PlanFingerprint),
+			ResourceID:      targetResolution.ResourceID,
+			Plan:            planBinding,
+			Dropin:          dropin,
+		}, operation.Name, targetResolution)
 		finished := e.options.Now().UTC()
 		step.FinishedAt = &finished
 		if actionErr != nil {
 			e.options.Logger.Warn("operation step failed", "task_id", task.ID, "step_id", step.StepID, "error", actionErr.Error())
 			if errors.Is(actionErr, adapters.ErrOperationUncertain) ||
+				errors.Is(actionErr, adapters.ErrDropinUncertain) ||
 				errors.Is(actionErr, context.DeadlineExceeded) ||
 				errors.Is(actionErr, context.Canceled) {
 				// A cancellation that arrived while the host call was in flight is not a clean
@@ -330,6 +382,62 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 	return result, steps
 }
 
+// planBindingFor projects the task into the plan content a privileged adapter re-fingerprints.
+//
+// The projection carries exactly what a task can reconstruct: the plan type, its risk, the target
+// scopes and each step's identity, dependencies, failure policy and parameter hash. The helper
+// derives the rest (parameter names, reversibility, approval requirement, impact snapshot) with
+// the same domain functions the plan service used, so a task that lost or changed any of these
+// values fingerprints differently and is refused.
+func planBindingFor(task generated.Task) (adapters.PlanBinding, error) {
+	if len(task.Targets) == 0 {
+		return adapters.PlanBinding{}, errors.New("the task has no plan targets")
+	}
+	if len(task.Steps) == 0 {
+		return adapters.PlanBinding{}, errors.New("the task has no plan steps")
+	}
+	// The plan digests travel with the claim. They are copied, not enforced, here: an in-process
+	// adapter ignores them, and a privileged one refuses an incomplete binding (Complete), so a
+	// deployment without a helper keeps working while the privilege boundary still fails closed.
+	binding := adapters.PlanBinding{
+		TaskType: task.Type,
+		Risk:     string(task.Risk),
+		Targets:  make([]adapters.PlanScope, 0, len(task.Targets)),
+		Steps:    make([]adapters.PlanStepBinding, 0, len(task.Steps)),
+	}
+	if task.PlanBindingDigest != nil {
+		binding.BindingDigest = *task.PlanBindingDigest
+	}
+	if task.ImpactDigest != nil {
+		binding.ImpactDigest = *task.ImpactDigest
+	}
+	if task.ImpactGraphVersion != nil {
+		binding.ImpactGraphVersion = *task.ImpactGraphVersion
+	}
+	if task.ImpactCapturedAt != nil {
+		binding.ImpactCapturedAt = task.ImpactCapturedAt.UTC().Format(time.RFC3339Nano)
+	}
+	for _, target := range task.Targets {
+		binding.Targets = append(binding.Targets, adapters.PlanScope{
+			Type: string(target.ScopeType),
+			ID:   stringValue(target.ScopeID),
+		})
+	}
+	for _, step := range task.Steps {
+		if step.ParametersHash == nil || strings.TrimSpace(*step.ParametersHash) == "" {
+			return adapters.PlanBinding{}, fmt.Errorf("plan step %q has no approved parameter hash", step.StepID)
+		}
+		binding.Steps = append(binding.Steps, adapters.PlanStepBinding{
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      append([]string(nil), step.DependsOn...),
+			FailurePolicy:  string(step.FailurePolicy),
+			ParametersHash: *step.ParametersHash,
+		})
+	}
+	return binding, nil
+}
+
 // planTargets extracts the single node target and the ordered resource targets.
 func (e *operationExecutor) planTargets(task generated.Task) (domain.NodeID, []domain.ResourceScope, error) {
 	var nodeID domain.NodeID
@@ -367,6 +475,12 @@ type targetResolution struct {
 	Containers []adapters.ContainerState
 	// Unit is the live unit for a systemd operation.
 	Unit *adapters.UnitState
+	// Dropin is the approved content for a drop-in step. It is attached immediately before the
+	// step runs and used by the read-back verification.
+	Dropin *adapters.DropinSpec
+	// DropinApplied is the host's bounded result for the apply. It supplies the before/after
+	// hashes the task result and audit record carry.
+	DropinApplied *adapters.DropinResult
 }
 
 // resolveTargets maps every approved Resource ID onto the Agent's current observation.
@@ -433,9 +547,14 @@ func (e *operationExecutor) resolveTargets(ctx context.Context, operation domain
 }
 
 // runStep invokes the fixed adapter method for one resolved target.
-func (e *operationExecutor) runStep(ctx context.Context, operation string, target *targetResolution) error {
+//
+// The approved plan binding travels with the call so a privileged adapter can prove which task
+// and plan asked for the mutation. The in-process adapters ignore it; a helper-backed adapter
+// refuses a call without it.
+func (e *operationExecutor) runStep(ctx context.Context, binding adapters.OperationBinding, operation string, target *targetResolution) error {
 	stepCtx, cancel := context.WithTimeout(ctx, e.options.StepTimeout)
 	defer cancel()
+	stepCtx = adapters.WithOperationBinding(stepCtx, binding)
 	switch operation {
 	case domain.OperationDockerStart, domain.OperationDockerStop, domain.OperationDockerRestart:
 		if e.options.DockerLifecycle == nil {
@@ -480,21 +599,50 @@ func (e *operationExecutor) runStep(ctx context.Context, operation string, targe
 			}
 		}
 		return nil
-	case domain.OperationSystemdStart, domain.OperationSystemdStop, domain.OperationSystemdRestart:
+	case domain.OperationSystemdStart, domain.OperationSystemdStop, domain.OperationSystemdRestart,
+		domain.OperationSystemdEnable, domain.OperationSystemdDisable, domain.OperationSystemdMask,
+		domain.OperationSystemdUnmask, domain.OperationSystemdDaemonReload:
 		if e.options.SystemdLifecycle == nil {
 			return fmt.Errorf("%w: systemd lifecycle is not configured", adapters.ErrCapabilityUnavailable)
 		}
 		if target.Unit == nil {
 			return adapters.ErrTargetNotFound
 		}
+		ref := adapters.UnitRef{Name: target.Unit.Name}
 		switch operation {
 		case domain.OperationSystemdStart:
-			return e.options.SystemdLifecycle.StartUnit(stepCtx, adapters.UnitRef{Name: target.Unit.Name})
+			return e.options.SystemdLifecycle.StartUnit(stepCtx, ref)
 		case domain.OperationSystemdStop:
-			return e.options.SystemdLifecycle.StopUnit(stepCtx, adapters.UnitRef{Name: target.Unit.Name})
+			return e.options.SystemdLifecycle.StopUnit(stepCtx, ref)
+		case domain.OperationSystemdRestart:
+			return e.options.SystemdLifecycle.RestartUnit(stepCtx, ref)
+		case domain.OperationSystemdEnable:
+			return e.options.SystemdLifecycle.EnableUnit(stepCtx, ref)
+		case domain.OperationSystemdDisable:
+			return e.options.SystemdLifecycle.DisableUnit(stepCtx, ref)
+		case domain.OperationSystemdMask:
+			return e.options.SystemdLifecycle.MaskUnit(stepCtx, ref)
+		case domain.OperationSystemdUnmask:
+			return e.options.SystemdLifecycle.UnmaskUnit(stepCtx, ref)
 		default:
-			return e.options.SystemdLifecycle.RestartUnit(stepCtx, adapters.UnitRef{Name: target.Unit.Name})
+			return e.options.SystemdLifecycle.DaemonReload(stepCtx, ref)
 		}
+	case domain.OperationSystemdDropinApply:
+		if e.options.SystemdDropin == nil {
+			return fmt.Errorf("%w: systemd drop-in is not configured", adapters.ErrCapabilityUnavailable)
+		}
+		if target.Unit == nil {
+			return adapters.ErrTargetNotFound
+		}
+		spec, ok := binding.Dropin, binding.Dropin != nil
+		if !ok {
+			return fmt.Errorf("%w: the approved drop-in content is missing", adapters.ErrDenied)
+		}
+		result, err := e.options.SystemdDropin.ApplyDropin(stepCtx, adapters.UnitRef{Name: target.Unit.Name}, *spec)
+		if result.Name != "" {
+			target.DropinApplied = &result
+		}
+		return err
 	default:
 		return fmt.Errorf("%w: %s", adapters.ErrDenied, operation)
 	}
@@ -558,7 +706,9 @@ func (e *operationExecutor) verifyTarget(ctx context.Context, operation string, 
 			return summary, fmt.Errorf("%w: one or more service containers do not match %q", errStateMismatch, want)
 		}
 		return summary, nil
-	case domain.OperationSystemdStart, domain.OperationSystemdStop, domain.OperationSystemdRestart:
+	case domain.OperationSystemdStart, domain.OperationSystemdStop, domain.OperationSystemdRestart,
+		domain.OperationSystemdEnable, domain.OperationSystemdDisable, domain.OperationSystemdMask,
+		domain.OperationSystemdUnmask, domain.OperationSystemdDaemonReload:
 		units, err := e.options.Systemd.ListUnits(ctx, e.options.SystemdScope)
 		if err != nil {
 			return nil, err
@@ -573,19 +723,105 @@ func (e *operationExecutor) verifyTarget(ctx context.Context, operation string, 
 		if state == nil {
 			return nil, errors.New("the unit disappeared after the operation")
 		}
-		expected := "active"
-		if operation == domain.OperationSystemdStop {
-			expected = "inactive"
-		}
 		summary := map[string]any{
-			"expected_state": expected,
-			"observed_state": state.ActiveState,
-			"target":         state.Name,
+			"observed_state":   state.ActiveState,
+			"observed_enabled": state.UnitFileState,
+			"target":           state.Name,
 		}
-		if !unitStateMatches(state.ActiveState, expected) {
-			return summary, fmt.Errorf("%w: unit state is %q, expected %q", errStateMismatch, state.ActiveState, expected)
+		switch operation {
+		case domain.OperationSystemdStart, domain.OperationSystemdRestart:
+			summary["expected_state"] = "active"
+			if !unitStateMatches(state.ActiveState, "active") {
+				return summary, fmt.Errorf("%w: unit state is %q, expected %q", errStateMismatch, state.ActiveState, "active")
+			}
+		case domain.OperationSystemdStop:
+			summary["expected_state"] = "inactive"
+			if !unitStateMatches(state.ActiveState, "inactive") {
+				return summary, fmt.Errorf("%w: unit state is %q, expected %q", errStateMismatch, state.ActiveState, "inactive")
+			}
+		case domain.OperationSystemdEnable:
+			summary["expected_state"] = "enabled"
+			if !unitFileStateMatches(state.UnitFileState, "enabled") {
+				return summary, fmt.Errorf("%w: unit file state is %q, expected enabled", errStateMismatch, state.UnitFileState)
+			}
+		case domain.OperationSystemdDisable:
+			summary["expected_state"] = "disabled"
+			if !unitFileStateMatches(state.UnitFileState, "disabled") {
+				return summary, fmt.Errorf("%w: unit file state is %q, expected disabled", errStateMismatch, state.UnitFileState)
+			}
+		case domain.OperationSystemdMask:
+			summary["expected_state"] = "masked"
+			if !unitFileStateMatches(state.UnitFileState, "masked") && state.LoadState != "masked" {
+				return summary, fmt.Errorf("%w: unit file state is %q, expected masked", errStateMismatch, state.UnitFileState)
+			}
+		case domain.OperationSystemdUnmask:
+			summary["expected_state"] = "not_masked"
+			if state.UnitFileState == "masked" || state.LoadState == "masked" {
+				return summary, fmt.Errorf("%w: the unit is still masked", errStateMismatch)
+			}
+		default:
+			// daemon-reload changes manager state, not this unit's declared state. A unit that is
+			// failed at read-back is still a definite failure; otherwise the observed state is the
+			// evidence the reload did not break it.
+			summary["expected_state"] = "not_failed"
+			if state.ActiveState == "failed" {
+				return summary, fmt.Errorf("%w: the unit is failed after daemon-reload", errStateMismatch)
+			}
 		}
 		return summary, nil
+	case domain.OperationSystemdDropinApply:
+		if e.options.SystemdDropin == nil {
+			return nil, fmt.Errorf("%w: systemd drop-in is not configured", adapters.ErrCapabilityUnavailable)
+		}
+		if target.Unit == nil {
+			return nil, adapters.ErrTargetNotFound
+		}
+		if target.Dropin == nil {
+			return nil, errors.New("the drop-in step has no approved content")
+		}
+		var actual, before, path string
+		if target.DropinApplied != nil {
+			// The host's apply already read the installed file back and returned the digest it
+			// observed; using that result keeps the helper path typed without inventing a second
+			// privileged read operation.
+			actual = target.DropinApplied.AfterSHA256
+			before = target.DropinApplied.BeforeSHA256
+			path = target.DropinApplied.Path
+		} else {
+			readBack, err := e.options.SystemdDropin.ReadDropin(ctx, adapters.UnitRef{Name: target.Unit.Name}, target.Dropin.Name)
+			if err != nil {
+				return nil, fmt.Errorf("read back the applied drop-in: %w", err)
+			}
+			actual = sha256Digest(readBack.Content)
+			before = target.Dropin.Before
+			path = readBack.Path
+		}
+		summary := map[string]any{
+			"target":        target.Unit.Name,
+			"dropin_name":   target.Dropin.Name,
+			"dropin_path":   path,
+			"before_sha256": before,
+			"after_sha256":  actual,
+		}
+		if actual != target.Dropin.Revision {
+			return summary, fmt.Errorf("%w: the installed drop-in digest is %s, expected %s",
+				errStateMismatch, actual, target.Dropin.Revision)
+		}
+		units, err := e.options.Systemd.ListUnits(ctx, e.options.SystemdScope)
+		if err != nil {
+			return nil, err
+		}
+		for index := range units {
+			if units[index].Name != target.Unit.Name {
+				continue
+			}
+			summary["observed_state"] = units[index].ActiveState
+			if units[index].ActiveState == "failed" {
+				return summary, fmt.Errorf("%w: the unit is failed after the drop-in", errStateMismatch)
+			}
+			return summary, nil
+		}
+		return nil, errors.New("the unit disappeared after the drop-in")
 	default:
 		return nil, fmt.Errorf("%w: %s", adapters.ErrDenied, operation)
 	}
@@ -727,6 +963,71 @@ func reportProgress(progress ProgressReporter, processed, total int, current gen
 }
 
 // operationFailureReason maps an adapter failure onto a stable machine reason.
+// dropinSpecFromStep reads the exact approved content from the task's opaque checkpoint.
+//
+// The content is bound by the approved parameter hash, so the checkpoint is a transport, not an
+// authority: a changed body no longer hashes to the revision the plan approved.
+func dropinSpecFromStep(step generated.TaskStep) (adapters.DropinSpec, error) {
+	value, ok := step.Checkpoint["systemd_dropin"]
+	if !ok {
+		return adapters.DropinSpec{}, errors.New("the step checkpoint carries no systemd_dropin entry")
+	}
+	entry, ok := value.(map[string]any)
+	if !ok {
+		return adapters.DropinSpec{}, errors.New("the systemd_dropin checkpoint is not an object")
+	}
+	name, _ := entry["name"].(string)
+	content, _ := entry["content"].(string)
+	revision, _ := entry["revision"].(string)
+	before, _ := entry["before"].(string)
+	if err := domain.ValidateDropinName(name); err != nil {
+		return adapters.DropinSpec{}, err
+	}
+	if err := domain.ValidateSHA256Digest(revision); err != nil {
+		return adapters.DropinSpec{}, fmt.Errorf("drop-in revision: %w", err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return adapters.DropinSpec{}, errors.New("the drop-in content is empty")
+	}
+	if len(content) > domain.MaxDropinContentBytes {
+		return adapters.DropinSpec{}, fmt.Errorf("the drop-in content exceeds %d bytes", domain.MaxDropinContentBytes)
+	}
+	if before != "" && before != "absent" && before != "unknown" {
+		if err := domain.ValidateSHA256Digest(before); err != nil {
+			return adapters.DropinSpec{}, fmt.Errorf("drop-in before digest: %w", err)
+		}
+	}
+	return adapters.DropinSpec{
+		Name:     name,
+		Content:  []byte(content),
+		Revision: revision,
+		Before:   before,
+	}, nil
+}
+
+// sha256Digest renders the canonical digest form the plan also uses.
+func sha256Digest(content []byte) string {
+	sum := sha256.Sum256(content)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// unitFileStateMatches reports the expected enablement state. systemd distinguishes enabled,
+// enabled-runtime, linked, linked-runtime, static and masked; only the two enabled spellings
+// satisfy "enabled", and only the literal disabled state satisfies "disabled".
+func unitFileStateMatches(actual, expected string) bool {
+	state := strings.ToLower(strings.TrimSpace(actual))
+	switch expected {
+	case "enabled":
+		return state == "enabled" || state == "enabled-runtime"
+	case "disabled":
+		return state == "disabled"
+	case "masked":
+		return state == "masked"
+	default:
+		return false
+	}
+}
+
 func operationFailureReason(err error) string {
 	switch {
 	case errors.Is(err, adapters.ErrTargetNotFound):
@@ -739,8 +1040,14 @@ func operationFailureReason(err error) string {
 		return "capability_unavailable"
 	case errors.Is(err, adapters.ErrCapabilityRestricted):
 		return "capability_restricted"
-	case errors.Is(err, adapters.ErrOperationUncertain):
+	case errors.Is(err, adapters.ErrOperationUncertain), errors.Is(err, adapters.ErrDropinUncertain):
 		return "outcome_uncertain"
+	case errors.Is(err, adapters.ErrDropinConflict):
+		return "dropin_conflict"
+	case errors.Is(err, adapters.ErrDropinVerification):
+		return "dropin_verification_failed"
+	case errors.Is(err, adapters.ErrDropinRolledBack):
+		return "dropin_rolled_back"
 	case errors.Is(err, adapters.ErrOperationRejected):
 		return "operation_rejected"
 	default:

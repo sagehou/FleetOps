@@ -98,8 +98,9 @@ func TestObservationInterfacesAreReadOnly(t *testing.T) {
 	}
 }
 
-// TestLifecycleInterfacesAreFixedAndTyped pins the mutation surface: exactly start, stop and
-// restart, one typed target, and no raw string that could carry a command or an Engine path.
+// TestLifecycleInterfacesAreFixedAndTyped pins the mutation surface: the declared start/stop/
+// restart and administrative systemd verbs, one typed target, and no raw string that could carry
+// a command or an Engine path.
 func TestLifecycleInterfacesAreFixedAndTyped(t *testing.T) {
 	t.Parallel()
 
@@ -115,8 +116,11 @@ func TestLifecycleInterfacesAreFixedAndTyped(t *testing.T) {
 		},
 		{
 			interfaceType: reflect.TypeOf((*adapters.UnitLifecycle)(nil)).Elem(),
-			names:         []string{"RestartUnit", "StartUnit", "StopUnit"},
-			reference:     reflect.TypeOf(adapters.UnitRef{}),
+			names: []string{
+				"DaemonReload", "DisableUnit", "EnableUnit", "MaskUnit",
+				"RestartUnit", "StartUnit", "StopUnit", "UnmaskUnit",
+			},
+			reference: reflect.TypeOf(adapters.UnitRef{}),
 		},
 	}
 	for _, testCase := range cases {

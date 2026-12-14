@@ -28,7 +28,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 GO_PACKAGES := ./...
-GO_BINARIES := fleetops-controlplane fleetops-agent fleetopsctl
+GO_BINARIES := fleetops-controlplane fleetops-agent fleetopsctl fleetops-helper
 TARGET_OS := linux
 TARGET_ARCHES := amd64 arm64
 
@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, redaction, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -575,6 +575,69 @@ ops-verify: ops-test ops-coverage ## Run the controlled-operation gate and asser
 	echo "ops: $$count named acceptance tests ran and passed"
 
 
+
+## --- systemd administration (Issue #54) -------------------------------------
+#
+# The protected drop-in workflow and the administrative verbs are runtime security behaviour:
+# content is bound by a digest, the path is derived and checked for symlink escapes, verification
+# failure must leave no file, and a failed daemon-reload/health probe must restore the previous
+# version. Every test uses a temporary directory, a fake systemctl/systemd-analyze runner and an
+# in-process SQLite store, so the job needs no live service manager, root or VPS.
+
+SYSTEMDADMIN_DIR ?= $(DIST_DIR)/systemdadmin
+SYSTEMDADMIN_PACKAGES := ./internal/domain/... ./internal/resourceid/... ./internal/controlplane/operations/... ./internal/controlplane/tasks/... ./internal/operations/systemd/... ./internal/agent/... ./internal/host/systemd/... ./internal/privileged/protocol/... ./internal/privileged/client/... ./internal/privileged/helper/... ./internal/privileged/node/... ./internal/persistence/sqlitestore/...
+SYSTEMDADMIN_TEST_RUN ?= TestAdministrativeSystemd|TestDropin|TestAdoption|TestIgnored|TestPermissionDenial|TestHelperApplies|TestHelperClientRefuses|TestHelperDropin|TestLifecycleAdministrative|TestLifecycleDaemonReload|TestExecutorApplies|TestExecutorRefusesTampered|TestExecutorDropin|TestAnalyzeVerifier|TestSystemdAdminMigration
+
+.PHONY: systemdadmin-test
+systemdadmin-test: ## Run the protected systemd administration tests
+	mkdir -p $(SYSTEMDADMIN_DIR)
+	$(GO) test -race -count=1 -v -timeout 25m -covermode=atomic \
+		-coverprofile=$(SYSTEMDADMIN_DIR)/coverage.out \
+		-run '$(SYSTEMDADMIN_TEST_RUN)' $(SYSTEMDADMIN_PACKAGES) 2>&1 | tee $(SYSTEMDADMIN_DIR)/test.log
+
+.PHONY: systemdadmin-coverage
+systemdadmin-coverage: ## Report systemd administration coverage from the last run
+	@if [ -s $(SYSTEMDADMIN_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(SYSTEMDADMIN_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make systemdadmin-test first"; exit 1; \
+	fi
+
+.PHONY: systemdadmin-verify
+systemdadmin-verify: systemdadmin-test systemdadmin-coverage ## Run the systemd administration gate and assert named evidence
+	@count=0; for test in \
+		TestAdministrativeSystemdVerbRequiresAdoption \
+		TestAdministrativeSystemdVerbReachesTheAgentExecutor \
+		TestDropinPlanningRequiresAdoption \
+		TestAdoptionRecordsTheDecisionAndAudit \
+		TestIgnoredAndProtectedUnitsCannotBePlanned \
+		TestDropinPlanBindsTheExactContentToTheTask \
+		TestDropinExecutionClosesTheRevisionAndAuditsTheHashes \
+		TestDropinReadbackRedactsEnvironment \
+		TestPermissionDenialIsAudited \
+		TestDropinApplyWritesAtomicallyAndKeepsABackup \
+		TestDropinVerificationFailureLeavesNoFile \
+		TestDropinDaemonReloadFailureRestoresThePreviousVersion \
+		TestDropinRefusesPathAndScopeEscapes \
+		TestDropinRefusesProtectedUnits \
+		TestDropinReadBackReturnsTheExactBody \
+		TestAnalyzeVerifierUsesAFixedArgv \
+		TestLifecycleAdministrativeVerbsUseFixedArgv \
+		TestLifecycleDaemonReloadRefusesAnUnregisteredUnit \
+		TestHelperAppliesAnApprovedDropinThroughTheFixedSurface \
+		TestHelperClientRefusesAPathShapedDropinName \
+		TestHelperDropinRollbackAndUncertainKeepTheAgentVocabulary \
+		TestDropinEnvelopeIsClosedAndPathFree \
+		TestExecutorAppliesAnApprovedDropin \
+		TestExecutorRefusesTamperedDropinContent \
+		TestExecutorDropinRollbackAndUncertainKeepTheTaskOutcome \
+		TestSystemdAdminMigrationIsAdditiveAndContiguous; do \
+		grep -q -- "--- PASS: $$test" $(SYSTEMDADMIN_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "systemdadmin: $$count named acceptance tests ran and passed"
+
+
 ## --- persistence (Issue #4) ------------------------------------------------
 #
 # Persistence has its own verifiable gate because its acceptance criteria are runtime properties,
@@ -657,6 +720,44 @@ maintenance-coverage: ## Report maintenance coverage from the last run
 
 .PHONY: maintenance-verify
 maintenance-verify: maintenance-test maintenance-test-repeat maintenance-coverage ## Run the maintenance gate
+
+## --- restic off-host backup (Issue #50) -----------------------------------
+#
+# The restic adapter is tested with a fake executor and real SQLite snapshots: the exact argv,
+# the child environment, the passphrase redaction, backend validation, stable failure codes, the
+# idempotent retry, and the backup -> restore -> verify closure. No restic binary, network,
+# repository, SSH host or S3 service is needed; the restore target is a temporary directory.
+
+RESTIC_DIR ?= $(DIST_DIR)/restic
+RESTIC_PACKAGES := ./internal/backup/... ./internal/controlplane/maintenance/... ./cmd/fleetops-controlplane/...
+RESTIC_TEST_PATTERN := TestRestic|TestBackend|TestFixedArgv|TestPasswordFile|TestMaintenanceRestic|TestRunRejectsRestic|TestDocumentedFlags
+
+.PHONY: restic-test
+restic-test: ## Run the fixed-argv, secret-hygiene, backend and restore-drill tests
+	mkdir -p $(RESTIC_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(RESTIC_DIR)/coverage.out \
+		-run '$(RESTIC_TEST_PATTERN)' \
+		$(RESTIC_PACKAGES) 2>&1 | tee $(RESTIC_DIR)/test.log
+
+.PHONY: restic-test-repeat
+restic-test-repeat: ## Re-run the idempotency, classification and status-failure tests
+	mkdir -p $(RESTIC_DIR)
+	$(GO) test -race -v -count=5 -timeout 20m \
+		-run 'TestResticBackupIsIdempotentForSameSnapshot|TestResticErrorClassification|TestMaintenanceResticFailureCodes' \
+		$(RESTIC_PACKAGES) 2>&1 | tee $(RESTIC_DIR)/repeat.log
+
+.PHONY: restic-coverage
+restic-coverage: ## Report restic coverage from the last run
+	@if [ -s $(RESTIC_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(RESTIC_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make restic-test first"; exit 1; \
+	fi
+
+.PHONY: restic-verify
+restic-verify: restic-test restic-test-repeat restic-coverage ## Run the restic adapter gate
 
 ## --- telemetry (Issue #10) ------------------------------------------------
 #
@@ -988,14 +1089,14 @@ evidence-verify: evidence-test evidence-test-repeat evidence-coverage ## Run the
 # magic-byte detection and the path/symlink/device refusals, the bounded recursive archive walk,
 # the explicit scan states (clean, infected, failed, timeout, unavailable, disabled, unscanned),
 # the ClamAV adapter against an in-process clamd double, the quarantine record and its
-# false-positive release, migration 0029, and the Control Plane service's authorization negatives.
+# false-positive release, migration 0031, and the Control Plane service's authorization negatives.
 #
 # No real ClamAV daemon, network access or privileged runner is involved: adapter tests use an
 # in-memory net.Conn double, and the storage and service tests use temporary SQLite directories.
 
 REDACTION_DIR ?= $(DIST_DIR)/redaction
-REDACTION_PACKAGES := ./internal/domain/... ./internal/redaction/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/... ./internal/agent/logs/... ./cmd/fleetops-controlplane
-REDACTION_TEST_RUN ?= TestRedaction|TestEvidenceRedaction|TestEvidenceQuarantine|TestQuarantine|TestAttachment|TestArchive|TestDisabledScanner|TestScanner|TestScanOutcomes|TestClamAV|TestCollector|TestUnscannedPolicy|TestUnavailableScanner
+REDACTION_PACKAGES := ./internal/domain/... ./internal/redaction/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/... ./internal/agent/logs/... ./internal/controlplane/logs/... ./internal/harness/redact/... ./internal/redactlog/... ./cmd/fleetops-controlplane
+REDACTION_TEST_RUN ?= TestRedaction|TestEvidenceRedaction|TestEvidenceQuarantine|TestEvidenceService|TestQuarantine|TestAttachment|TestArchive|TestDisabledScanner|TestScanner|TestScanOutcomes|TestScanStatusOf|TestClamAV|TestCollector|TestUnscannedPolicy|TestUnavailableScanner|TestBuildArchiveLimits|TestTruncatedPrivateKey|TestEraseTruncatedPrivateKey|TestScrubErasesATruncatedPrivateKey
 # The repeat run targets the concurrency- and digest-sensitive cases only: the full set above is
 # the gate, while a three-times repeat of every setup-heavy case would spend the job's budget for no
 # extra evidence.
@@ -1033,6 +1134,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestRedactionRejectsAMixedRuleSetVersion \
 		TestRedactionCategoriesAreProfileDependent \
 		TestAttachmentInfectedIsAlwaysQuarantined \
+		TestAttachmentSizeComesFromTheBytes \
 		TestScanOutcomesAreExplicitStates \
 		TestUnscannedPolicyFollowsTheFormat \
 		TestUnavailableScannerRefusesTheExport \
@@ -1047,6 +1149,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestRedactionProfilesHideDifferentCategories \
 		TestRedactionKeepsReadableMetadata \
 		TestRedactionRulesCoverKnownCredentialShapes \
+		TestRedactionErasesATruncatedPrivateKey \
 		TestRedactionPassRejectsAnotherProfile \
 		TestAttachmentAllowlistAcceptsDeclaredTypes \
 		TestAttachmentUnknownTypeIsRefusedByDefault \
@@ -1054,6 +1157,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk \
 		TestArchiveInspectionIsBounded \
 		TestArchiveInspectionDetectsNestedDepthLimit \
+		TestArchiveInspectionRecursesIntoGzip \
 		TestArchiveInspectionExpandedBoundStopsABomb \
 		TestArchiveInspectionMarksEncryptedMembers \
 		TestArchiveInspectionGzipAndTar \
@@ -1064,13 +1168,24 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestScannerFailureAndTimeoutAreNotClean \
 		TestScannerInfectedIsQuarantined \
 		TestClamAVAdapterSpeaksTheInstreamFrame \
+		TestClamAVAdapterRefusesAHitWithoutASignatureVersion \
+		TestClamAVAdapterRefreshVersionDetectsAnUpdatedDatabase \
+		TestClamAVScanRecordsTheSignatureDate \
+		TestClamAVTimeoutIsReportedAsTimeout \
+		TestScanStatusOfDistinguishesTimeout \
 		TestClamAVAdapterReportsProtocolFailure \
 		TestClamAVAdapterUnreachableIsUnavailable \
 		TestClamAVAdapterRequiresAnExplicitRemoteAddress \
 		TestClamAVSignatureStaleness \
 		TestCollectorRunsTheCollectionStage \
+		TestTruncatedPrivateKeyIsErasedFromDeliveredLogs \
 		TestEvidenceRedactionRunsBothStagesAndAudits \
 		TestEvidenceRedactionPreviewShowsCountsNotPlaintext \
+		TestEvidenceRedactionReturnsTheDerivedCopy \
+		TestEvidenceRedactionRefusesAMisreportedAttachmentSize \
+		TestEvidenceRedactionTreatsATimeoutAsAnExcludedFile \
+		TestEvidenceRedactionConfirmsAnEncryptedArchiveWithoutAScanner \
+		TestEvidenceServiceRefusesOutOfRangeArchiveLimits \
 		TestEvidenceRedactionScannerUnavailableRefusesExport \
 		TestEvidenceRedactionQuarantinesAnInfectedAttachment \
 		TestEvidenceRedactionExcludesUnscannedFromTheOrdinaryZip \
@@ -1079,7 +1194,11 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestEvidenceRedactionRefusesASuppliedRuleSetMismatch \
 		TestEvidenceRedactionReadIsForbiddenAndAudited \
 		TestEvidenceQuarantineReportIsOwnerOnlyAndScoped \
-		TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature \
+		TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes \
+		TestEvidenceQuarantineReleaseSeesAnUpdatedSignatureDatabase \
+		TestEvidenceQuarantineRefusesAHitWithoutADatabaseVersion \
+		TestEvidenceQuarantineReleaseRequiresAScanner \
+		TestEvidenceRedactionRecordsTheSignatureDatabaseAge \
 		TestEvidenceRedactionRunIsWriteOnce \
 		TestRedactionMigrationIsAdditiveAndContiguous \
 		TestRedactionStoreRejectsAnUnstorableRun \
@@ -1089,7 +1208,13 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestRedactionRunReadRefusesTamperedRows \
 		TestQuarantineListIsScopeFilteredAndAllOrNothing \
 		TestQuarantineReleaseIsAppendedAndConditioned \
-		TestRedactionMigrationIsRegisteredInTheStore; do \
+		TestRedactionMigrationIsRegisteredInTheStore \
+		TestBuildArchiveLimitsUsesTheDefaults \
+		TestBuildArchiveLimitsAcceptsAnAdjustedConfiguration \
+		TestBuildArchiveLimitsRefusesABoundAboveTheCeiling \
+		TestEraseTruncatedPrivateKey \
+		TestEraseTruncatedPrivateKeyLeavesCertificatesAlone \
+		TestScrubErasesATruncatedPrivateKey; do \
 		grep -q -- "--- PASS: $$test" $(REDACTION_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
@@ -1560,6 +1685,111 @@ healthchecks-coverage: ## Report Healthchecks coverage from the last run
 
 .PHONY: healthchecks-verify
 healthchecks-verify: healthchecks-test healthchecks-coverage ## Run the Healthchecks gate
+
+## --- restricted privileged helper (Issue #52) -------------------------------
+#
+# The gate proves the privilege boundary rather than a happy path. The request type cannot
+# express a command, argv, path or environment; an unauthorized peer account and an unpinned
+# key are refused; a target outside the helper's own allowlist or on the built-in denylist is
+# refused before any host call; a replayed nonce, an expired window and a plan or parameter
+# binding mismatch are refused; the helper re-derives the approved Resource identity from the
+# concrete target; a timeout is reported as an uncertain outcome; the audit journal is
+# append-only and bounded; and the Agent requires or falls back by configuration instead of
+# silently gaining privilege.
+#
+# Every test uses a private Unix socket in a temporary directory, a real ML-DSA-65 key and a
+# fake host, so the gate needs no root, no systemctl, no Docker daemon and no privileged
+# runner.
+
+HELPER_DIR ?= $(DIST_DIR)/helper
+HELPER_PACKAGES := ./internal/privileged/... ./internal/agent/adapters ./internal/agent ./cmd/fleetops-helper
+
+.PHONY: helper-test
+helper-test: ## Run the restricted-helper protocol, authorization, policy, client and wiring tests
+	mkdir -p $(HELPER_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -timeout 15m -covermode=atomic \
+		-coverprofile=$(HELPER_DIR)/coverage.out \
+		$(HELPER_PACKAGES) 2>&1 | tee $(HELPER_DIR)/test.log
+
+.PHONY: helper-coverage
+helper-coverage: ## Report restricted-helper coverage from the last run
+	@if [ -s $(HELPER_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(HELPER_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make helper-test first"; exit 1; \
+	fi
+
+.PHONY: helper-verify
+helper-verify: helper-test helper-coverage ## Run the restricted-helper gate and assert named evidence
+	@count=0; for test in \
+		TestHelperCatalogueIsTheSingleObjectSliceOfThePlanCatalogue \
+		TestHelperRequestHasNoCommandSurface \
+		TestHelperRequestValidationRejectsAnUnauthorizedDocument \
+		TestHelperRequestCanonicalBytesCoverEveryField \
+		TestHelperFramingBoundsTheRequestAndResponse \
+		TestHelperDecodeRejectsUnknownFields \
+		TestHelperHandshakeDescribesTheCatalogue \
+		TestHelperExecutesEachCataloguedVerbThroughTheTypedAdapter \
+		TestHelperRejectsAnOperationOutsideTheCatalogue \
+		TestHelperRejectsAnUpgradeOperationOutsideTheCatalogue \
+		TestHelperVerifiesThePlanBinding \
+		TestHelperRejectsAPlanProjectionThatDoesNotDescribeTheRequest \
+		TestHelperPlanFingerprintMatchesThePlanService \
+		TestHelperPlanProjectionRefusesMissingFields \
+		TestHelperReloadsThePinnedKeysWithoutRestart \
+		TestHelperRejectsAnUnknownFieldBeforeItReachesTheCatalogue \
+		TestHelperRejectsAnUnauthorizedCallerAndAuditsIt \
+		TestHelperRejectsABadSignature \
+		TestHelperRejectsAnExpiredAuthorization \
+		TestHelperRejectsAReplayedNonce \
+		TestHelperRejectsAConcurrentNonceReplay \
+		TestHelperRejectsATargetOutsideTheAllowlist \
+		TestHelperRejectsAProtectedTarget \
+		TestHelperDerivesTheResourceIdentityItself \
+		TestHelperRejectsAParameterDigestThatCoversOtherParameters \
+		TestHelperRejectsAMissingPlanFingerprint \
+		TestHelperRejectsAnUnsupportedProtocolVersion \
+		TestHelperReportsATimeoutAsUncertain \
+		TestHelperBoundsAHostFailureDetail \
+		TestHelperAuditsEveryAttempt \
+		TestHelperRefusesToExecuteWhenTheAuditCannotBeWritten \
+		TestHelperBoundsConcurrentOperations \
+		TestHelperCreatesAPrivateSocketAndReplacesAStaleOne \
+		TestHelperRefusesAnUnsafeConfiguration \
+		TestJournalIsAppendOnlyBoundedAndPrivate \
+		TestJournalRefusesAGroupAccessibleFile \
+		TestHelperClientRefusesACallWithoutAnApprovedBinding \
+		TestHelperClientRefusesAMismatchedApprovedIdentity \
+		TestHelperClientReportsAnUnreachableHelper \
+		TestHelperClientReportsADroppedAnswerAsUncertain \
+		TestHelperClientMapsRefusalsOntoAdapterSentinels \
+		TestHelperClientSignsTheBoundRequest \
+		TestHelperClientDescribeCarriesNoPlanBinding \
+		TestHelperClientRejectsAnAnswerForAnotherRequest \
+		TestHelperClientRefusesAMalformedAnswer \
+		TestNodeRunsOneFixedArgvPerUnitVerb \
+		TestNodeRefusesAnUnregisteredUnitBeforeAnyArgv \
+		TestNodeObservesAContainerThroughTheEngine \
+		TestNodeMapsAdapterFailuresOntoTheHelperVocabulary \
+		TestNodeUsesOnlyFixedEngineEndpoints \
+		TestAgentRequiresThePrivilegedHelperWhenConfiguredRequired \
+		TestAgentKeepsItsOwnAdaptersWhenTheHelperIsUnavailableAndPreferred \
+		TestAgentUsesTheHelperAdaptersWhenItAnswers \
+		TestAgentHelperWiringRejectsAnUnknownMode \
+		TestAgentRefusesRequiredModeWithLocalAdapters \
+		TestAgentNewRefusesRequiredModeWithLocalAdapters \
+		TestAgentExposesTheHelperStatus \
+		TestAgentReportsAConfiguredHelperBeforeItIsReady \
+		TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter \
+		TestHelperCommandPrintsBuildInformation \
+		TestHelperCommandRefusesAnUnsafeConfiguration \
+		TestHelperCommandCheckReportsTheServedCatalogue \
+		TestHelperCommandReloadsThePinnedKeyFile; do \
+		grep -q -- "--- PASS: $$test" $(HELPER_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "helper: $$count named acceptance tests ran and passed"
 
 .PHONY: go-mcp-conformance
 go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests

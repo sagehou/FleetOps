@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"os"
 	"sync"
 	"time"
 )
@@ -116,9 +117,15 @@ type FakeSystemd struct {
 	LifecycleErr error
 	// LifecycleCalls records the fixed verb and unit name in call order.
 	LifecycleCalls []string
-	mu             sync.Mutex
-	Scopes         []UnitScope
-	Queries        int
+	// DropinErr is returned by a drop-in apply/read after its state change is recorded.
+	DropinErr error
+	// Dropins is the simulated on-host drop-in content keyed by "<unit>/<name>".
+	Dropins map[string]DropinState
+	// DropinCalls records the fixed verb, unit and name in call order.
+	DropinCalls []string
+	mu          sync.Mutex
+	Scopes      []UnitScope
+	Queries     int
 }
 
 // ListUnits implements SystemdUnits.
@@ -152,6 +159,78 @@ func (f *FakeSystemd) RestartUnit(_ context.Context, ref UnitRef) error {
 	return f.lifecycle("restart", ref.Name, "active")
 }
 
+// EnableUnit implements UnitLifecycle.
+func (f *FakeSystemd) EnableUnit(_ context.Context, ref UnitRef) error {
+	return f.lifecycle("enable", ref.Name, "")
+}
+
+// DisableUnit implements UnitLifecycle.
+func (f *FakeSystemd) DisableUnit(_ context.Context, ref UnitRef) error {
+	return f.lifecycle("disable", ref.Name, "")
+}
+
+// MaskUnit implements UnitLifecycle.
+func (f *FakeSystemd) MaskUnit(_ context.Context, ref UnitRef) error {
+	return f.lifecycle("mask", ref.Name, "")
+}
+
+// UnmaskUnit implements UnitLifecycle.
+func (f *FakeSystemd) UnmaskUnit(_ context.Context, ref UnitRef) error {
+	return f.lifecycle("unmask", ref.Name, "")
+}
+
+// DaemonReload implements UnitLifecycle.
+func (f *FakeSystemd) DaemonReload(_ context.Context, ref UnitRef) error {
+	return f.lifecycle("daemon-reload", ref.Name, "")
+}
+
+// ApplyDropin implements UnitDropin.
+func (f *FakeSystemd) ApplyDropin(_ context.Context, ref UnitRef, spec DropinSpec) (DropinResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.DropinCalls = append(f.DropinCalls, "apply:"+ref.Name+":"+spec.Name)
+	if f.DropinErr != nil {
+		return DropinResult{}, f.DropinErr
+	}
+	key := ref.Name + "/" + spec.Name
+	before := "absent"
+	if existing, ok := f.Dropins[key]; ok {
+		before = existing.ContentSHA256
+	}
+	if f.Dropins == nil {
+		f.Dropins = make(map[string]DropinState)
+	}
+	f.Dropins[key] = DropinState{
+		Name:          spec.Name,
+		Path:          ref.Name + ".d/" + spec.Name,
+		Content:       append([]byte(nil), spec.Content...),
+		ContentSHA256: spec.Revision,
+	}
+	return DropinResult{
+		Name:           spec.Name,
+		Path:           ref.Name + ".d/" + spec.Name,
+		BeforeSHA256:   before,
+		AfterSHA256:    spec.Revision,
+		Backup:         before != "absent",
+		DaemonReloaded: true,
+	}, nil
+}
+
+// ReadDropin implements UnitDropin.
+func (f *FakeSystemd) ReadDropin(_ context.Context, ref UnitRef, name string) (DropinState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.DropinCalls = append(f.DropinCalls, "read:"+ref.Name+":"+name)
+	if f.DropinErr != nil {
+		return DropinState{}, f.DropinErr
+	}
+	state, ok := f.Dropins[ref.Name+"/"+name]
+	if !ok {
+		return DropinState{}, os.ErrNotExist
+	}
+	return state, nil
+}
+
 // lifecycle records one call and applies its simulated state change.
 func (f *FakeSystemd) lifecycle(verb, name, state string) error {
 	f.mu.Lock()
@@ -159,11 +238,23 @@ func (f *FakeSystemd) lifecycle(verb, name, state string) error {
 	f.LifecycleCalls = append(f.LifecycleCalls, verb+":"+name)
 	for index := range f.Units {
 		if f.Units[index].Name == name {
-			f.Units[index].ActiveState = state
-			if state == "active" {
-				f.Units[index].SubState = "running"
-			} else {
-				f.Units[index].SubState = "dead"
+			if state != "" {
+				f.Units[index].ActiveState = state
+				if state == "active" {
+					f.Units[index].SubState = "running"
+				} else {
+					f.Units[index].SubState = "dead"
+				}
+			}
+			switch verb {
+			case "enable":
+				f.Units[index].UnitFileState = "enabled"
+			case "disable":
+				f.Units[index].UnitFileState = "disabled"
+			case "mask":
+				f.Units[index].UnitFileState = "masked"
+			case "unmask":
+				f.Units[index].UnitFileState = "disabled"
 			}
 		}
 	}
