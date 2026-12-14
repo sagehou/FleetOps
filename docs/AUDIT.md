@@ -130,11 +130,12 @@ keeps data indefinitely.
 
 `fleetops-controlplane` wires the policy through `--audit-retention-default`,
 `--audit-retention-auth`, `--audit-retention-policy`, `--audit-retention-task`,
-`--audit-retention-agent`, `--audit-retention-security` and
-`--audit-retention-sweep-interval`, then runs `RunRetentionLoop`; the sweep interval `0`
-disables background sweeps. The schema's delete trigger enforces only the sequence range, so the
-audit verifier additionally checks the segment against its signed checkpoint id/hash and rejects
-overlap with retained rows.
+`--audit-retention-agent` and `--audit-retention-security`. The Issue #28 maintenance scheduler
+drives the sweep from the same `--retention-interval` as every other category; setting that
+interval to `0` disables scheduled sweeps. `SweepRetentionBackground` applies a soft event bound at
+complete-segment boundaries, so one scheduler tick cannot delete an unbounded prefix. The schema's
+delete trigger enforces only the sequence range, so the audit verifier additionally checks the
+segment against its signed checkpoint id/hash and rejects overlap with retained rows.
 
 A category policy never deletes one row out of the middle of the chain. Retention removes complete
 segments bounded by signed checkpoints:

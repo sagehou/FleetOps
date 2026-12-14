@@ -74,6 +74,9 @@ var (
 	ErrBackupFailed = errors.New("backup failed")
 	// ErrRestoreVerificationFailed reports a backup that did not restore to a consistent database.
 	ErrRestoreVerificationFailed = errors.New("restore verification failed")
+	// ErrRestoreWorkspaceNotOwned reports a restore workspace containing entries this tool did not
+	// create. The verification refuses to clear it; the snapshot itself is not necessarily bad.
+	ErrRestoreWorkspaceNotOwned = errors.New("restore workspace is not owned by this tool")
 	// ErrEmptyPage reports a list request whose cursor cannot be read.
 	ErrEmptyPage = errors.New("pagination cursor is invalid")
 )
@@ -135,6 +138,11 @@ type Repositories interface {
 	// Packages is the additive surface owned by Issue #24: the current package-update
 	// projection the Control Plane builds from the accepted event stream.
 	Packages() PackageRepository
+	// Maintenance is the bounded retention surface owned by Issue #28. It is separate from
+	// every aggregate repository because retention is the only path allowed to bulk-delete
+	// another module's history, and a single reviewable interface is easier to audit than a
+	// delete method on each feature repository.
+	Maintenance() MaintenanceRepository
 }
 
 // AuditEventFilter is a declared audit list filter.
@@ -266,6 +274,18 @@ type Store interface {
 
 	// Checkpoint runs a WAL checkpoint. TRUNCATE is used at shutdown and before an offline copy.
 	Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointResult, error)
+
+	// Size reports the database, WAL and shared-memory footprint plus SQLite's page counters.
+	Size(ctx context.Context) (DatabaseSize, error)
+
+	// IntegrityCheck runs SQLite's integrity_check and foreign_key_check and reports the
+	// duration. It is read-only and safe to run on a live database.
+	IntegrityCheck(ctx context.Context) (IntegrityResult, error)
+
+	// Vacuum rewrites the database to reclaim free pages. It takes the writer for the whole
+	// operation, needs free disk space for a second copy and is operator-triggered rather than
+	// scheduled. Callers must not run it concurrently with a backup of the same file.
+	Vacuum(ctx context.Context) (VacuumResult, error)
 
 	// Health reports storage health without exposing file paths or SQL detail.
 	Health(ctx context.Context) (Health, error)

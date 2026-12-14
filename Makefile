@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify packages-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, package update, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify packages-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, package update, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -492,6 +492,45 @@ persistence-coverage: ## Report persistence package coverage from the last run
 
 .PHONY: persistence-verify
 persistence-verify: persistence-test persistence-coverage ## Run the persistence gate
+
+## --- maintenance, retention and backup (Issue #28) ------------------------
+#
+# The maintenance gate is runtime behaviour: a category cutoff, a protected current-state row, a
+# bounded batch, a resumed sweep, an isolated restore of a snapshot and the local operator
+# commands. Everything runs against temporary local SQLite directories; no VPS, real credential,
+# physical device or manual step is involved. The persistence job still owns the full migration,
+# concurrency and corruption suite; this job runs its own focused evidence set.
+
+MAINTENANCE_DIR ?= $(DIST_DIR)/maintenance
+MAINTENANCE_PACKAGES := ./internal/controlplane/maintenance/... ./internal/persistence/sqlitestore/... ./cmd/fleetopsctl/...
+MAINTENANCE_TEST_PATTERN := TestRetention|TestDeferred|TestStaleRunning|TestBackupAfterVerifyRestore|TestBackupKeepsSnapshotWhenWorkspaceNotOwned|TestBackupProducesVerifiedRestorePoint|TestBackupFailureKeepsPreviousRestorePoint|TestInspectReportsEmptyState|TestAuditRetentionIsPartOfTheRun|TestCLIMaintenance|TestLocalCommand|TestNotificationRetentionSegment|TestSizeIntegrityAndVacuum|TestVerifyRestoreRefusesForeignWorkspace
+
+.PHONY: maintenance-test
+maintenance-test: ## Run retention, protection, resume, backup/restore and CLI maintenance tests
+	mkdir -p $(MAINTENANCE_DIR)
+	# -v is required: the CI step after this one asserts every named acceptance test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(MAINTENANCE_DIR)/coverage.out \
+		-run '$(MAINTENANCE_TEST_PATTERN)' \
+		$(MAINTENANCE_PACKAGES) 2>&1 | tee $(MAINTENANCE_DIR)/test.log
+
+.PHONY: maintenance-test-repeat
+maintenance-test-repeat: ## Re-run the bounded-batch, protection and backup-failure tests
+	mkdir -p $(MAINTENANCE_DIR)
+	$(GO) test -race -v -count=5 -timeout 20m \
+		-run 'TestRetentionBatchLimitAndResume|TestRetentionFailureIsRecordedAndRecovered|TestRetentionCategoriesExpireIndependently|TestBackupFailureKeepsPreviousRestorePoint|TestNotificationRetentionSegmentExplainsDeletion' \
+		$(MAINTENANCE_PACKAGES) 2>&1 | tee $(MAINTENANCE_DIR)/repeat.log
+
+.PHONY: maintenance-coverage
+maintenance-coverage: ## Report maintenance coverage from the last run
+	@if [ -s $(MAINTENANCE_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(MAINTENANCE_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make maintenance-test first"; exit 1; \
+	fi
+
+.PHONY: maintenance-verify
+maintenance-verify: maintenance-test maintenance-test-repeat maintenance-coverage ## Run the maintenance gate
 
 ## --- telemetry (Issue #10) ------------------------------------------------
 #
