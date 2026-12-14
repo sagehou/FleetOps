@@ -83,6 +83,10 @@ type Config struct {
 	// Packages collects available package upgrades. A nil collector disables package detection
 	// and omits the capability instead of reporting an empty update list.
 	Packages *collector.PackageCollector
+	// Watchtower observes an existing Watchtower instance read-only (#23). A nil value omits
+	// the collector entry; a configured observer that finds no Watchtower reports
+	// `not_installed`, which is different from "no updates".
+	Watchtower *WatchtowerSettings
 	// Projects is the discovery lifecycle decision per Compose project, as the Control Plane
 	// last decided it. A nil cache treats every project as `discovered`; it can never make a
 	// project managed on its own.
@@ -156,6 +160,10 @@ type Manager struct {
 	packageState *PackageState
 	// packageLogged deduplicates the availability log.
 	packageLogged string
+	// watchtower is the last read-only Watchtower observation, shared by health and inventory.
+	watchtower *WatchtowerState
+	// watchtowerLogged deduplicates the availability log.
+	watchtowerLogged string
 }
 
 // NewManager validates the configuration and returns a manager.
@@ -723,6 +731,13 @@ func (m *Manager) CollectInventory(ctx context.Context) error {
 	}
 	if len(packageResources) > 0 {
 		report.Resources = append(report.Resources, generatedResources(packageResources)...)
+	}
+
+	// Watchtower observation is a collector entry, not a resource kind. Its failure never makes
+	// the resource snapshot partial: the Docker collector still owns every container and the
+	// Watchtower correlation never deletes one.
+	if status := m.watchtowerCollectorStatus(); status != nil {
+		report.Collectors = append(report.Collectors, *status)
 	}
 
 	payload, err := json.Marshal(report)

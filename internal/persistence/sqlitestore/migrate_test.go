@@ -3,6 +3,7 @@ package sqlitestore_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -157,6 +158,175 @@ func TestMigrateEmptyDatabase(t *testing.T) {
 		if count != 1 {
 			t.Errorf("table %s is missing after migration", table)
 		}
+	}
+}
+
+// TestWatchtowerMigrationPreservesDeliveredNotificationsAndAttempts proves the 0026 upgrade on a
+// database that already delivered a notification.
+//
+// `notifications` is referenced by `notification_attempts` with `ON DELETE RESTRICT`, which SQLite
+// enforces immediately; a parent-only rebuild would fail on any real deployment that has written an
+// attempt. The fixture therefore stops at 0025 (the Healthchecks migration), seeds one delivered
+// queue row and its attempt, then upgrades through 0026. The attempt must survive, and the rebuilt
+// child must still point at the final `notifications` table.
+func TestWatchtowerMigrationPreservesDeliveredNotificationsAndAttempts(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	full, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	preFiles := fstest.MapFS{}
+	for _, migration := range full.Migrations() {
+		if migration.Version > 25 {
+			continue
+		}
+		preFiles[fmt.Sprintf("pre/%04d_pre.sql", migration.Version)] = &fstest.MapFile{
+			Data: []byte(migration.Statements),
+		}
+	}
+	preSet, err := migrate.Load(preFiles, "pre")
+	if err != nil {
+		t.Fatalf("build pre-0026 set: %v", err)
+	}
+
+	directory := t.TempDir()
+	store, err := sqlitestore.New(ctx, sqlitestore.Config{
+		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
+		BackupDirectory:  filepath.Join(directory, "backups"),
+		RestoreWorkspace: filepath.Join(directory, "restore"),
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	if _, err := preSet.Apply(ctx, store.Database().Writer(), migrate.Options{}); err != nil {
+		t.Fatalf("apply pre-0026 set: %v", err)
+	}
+
+	const (
+		nodeID         = domain.NodeID("26262626-2626-4262-8262-262626262626")
+		notificationID = "notification-before-0026"
+		attemptAt      = "2026-01-01T00:00:01.000000000Z"
+		createdAt      = "2026-01-01T00:00:00.000000000Z"
+	)
+	node, err := domain.NewNode(nodeID, "migration-host", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("build node: %v", err)
+	}
+	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+
+	if _, err := store.Database().Writer().ExecContext(ctx, `
+INSERT INTO notifications (
+	id, dedup_key, kind, node_id, resource_id, event_type, severity, event_id, locale, title,
+	message, state, attempts, next_attempt_at, created_at, updated_at, delivered_at,
+	last_error_code, last_error, terminal_reason
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		notificationID, "config.drift_detected|node|resource", "alert", nodeID,
+		"resource-before-0026", "config.drift_detected", "warning", "event-before-0026", "en-US",
+		"Configuration drift detected", "A resource drifted from its desired state.",
+		"delivered", 1, nil, createdAt, createdAt, createdAt, "", "", ""); err != nil {
+		t.Fatalf("seed delivered notification: %v", err)
+	}
+	if _, err := store.Database().Writer().ExecContext(ctx, `
+INSERT INTO notification_attempts (
+	notification_id, attempt, attempted_at, outcome, status_code, error_code, latency_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		notificationID, 1, attemptAt, "delivered", 204, "", 12); err != nil {
+		t.Fatalf("seed notification attempt: %v", err)
+	}
+
+	var before int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		"SELECT count(*) FROM notification_attempts WHERE notification_id = ?", notificationID).Scan(&before); err != nil {
+		t.Fatalf("count attempts before upgrade: %v", err)
+	}
+	if before != 1 {
+		t.Fatalf("attempts before upgrade = %d, want 1", before)
+	}
+
+	result, err := store.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("upgrade through 0026: %v", err)
+	}
+	applied := false
+	for _, version := range result.Applied {
+		if version == 26 {
+			applied = true
+		}
+	}
+	if !applied {
+		t.Fatalf("applied = %v, want 0026", result.Applied)
+	}
+
+	var after int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		"SELECT count(*) FROM notification_attempts WHERE notification_id = ?", notificationID).Scan(&after); err != nil {
+		t.Fatalf("count attempts after upgrade: %v", err)
+	}
+	if after != before {
+		t.Errorf("attempts after upgrade = %d, want %d", after, before)
+	}
+	var title, outcome string
+	if err := store.Database().Reader().QueryRowContext(ctx, `
+SELECT n.title, a.outcome
+FROM notifications n JOIN notification_attempts a ON a.notification_id = n.id
+WHERE n.id = ? AND a.attempt = 1`, notificationID).Scan(&title, &outcome); err != nil {
+		t.Fatalf("read preserved notification and attempt: %v", err)
+	}
+	if title != "Configuration drift detected" || outcome != "delivered" {
+		t.Errorf("preserved pair = (%q, %q), want the delivered fixture", title, outcome)
+	}
+
+	rows, err := store.Database().Reader().QueryContext(ctx, "PRAGMA foreign_key_list(notification_attempts)")
+	if err != nil {
+		t.Fatalf("read notification_attempts foreign keys: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	found := false
+	for rows.Next() {
+		var id, sequence int
+		var table, from, to, onUpdate, onDelete, match string
+		if err := rows.Scan(&id, &sequence, &table, &from, &to, &onUpdate, &onDelete, &match); err != nil {
+			t.Fatalf("scan notification_attempts foreign key: %v", err)
+		}
+		if table == "notifications" && from == "notification_id" {
+			found = true
+			if onDelete != "RESTRICT" || onUpdate != "RESTRICT" {
+				t.Errorf("attempt foreign key actions = (%s, %s), want RESTRICT/RESTRICT", onDelete, onUpdate)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate notification_attempts foreign keys: %v", err)
+	}
+	if !found {
+		t.Fatal("notification_attempts foreign key does not target notifications")
+	}
+
+	// The extended CHECK accepts a watchtower alert type; the historical attempt count is unchanged.
+	if _, err := store.Database().Writer().ExecContext(ctx, `
+INSERT INTO notifications (
+	id, dedup_key, kind, node_id, resource_id, event_type, severity, event_id, locale, title,
+	message, state, attempts, next_attempt_at, created_at, updated_at, delivered_at,
+	last_error_code, last_error, terminal_reason
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"notification-after-0026", "watchtower.update_failed|node|resource", "alert", nodeID,
+		"resource-after-0026", "watchtower.update_failed", "error", "event-after-0026", "en-US",
+		"Watchtower update failed", "The updated container is unhealthy.",
+		"pending", 0, attemptAt, createdAt, createdAt, nil, "", "", ""); err != nil {
+		t.Fatalf("store watchtower notification after upgrade: %v", err)
+	}
+	var attemptsAfterNewType int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		"SELECT count(*) FROM notification_attempts WHERE notification_id = ?", notificationID).Scan(&attemptsAfterNewType); err != nil {
+		t.Fatalf("count attempts after new-type insert: %v", err)
+	}
+	if attemptsAfterNewType != before {
+		t.Errorf("attempts after new-type insert = %d, want %d", attemptsAfterNewType, before)
 	}
 }
 

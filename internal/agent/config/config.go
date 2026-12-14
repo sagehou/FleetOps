@@ -73,6 +73,13 @@ const (
 	// separate setting, so changing this cadence does not silently change how quickly an operator
 	// is told about a sustained change.
 	DefaultDriftInterval = 5 * time.Minute
+	// DefaultWatchtowerInterval is the read-only Watchtower observation cadence (#23).
+	//
+	// Watchtower's own default interval is 24 hours, so a five-minute read is frequent enough to
+	// correlate an update while the operator is looking, and it only reads a bounded log tail
+	// and the container list. The contract has no per-collector cadence field, so this is a
+	// documented local default rather than an invented wire value.
+	DefaultWatchtowerInterval = 5 * time.Minute
 	// DefaultPackagesInterval is the fallback package-update detection cadence.
 	//
 	// Distribution metadata usually changes a few times a day, and detection is a read-only
@@ -526,6 +533,8 @@ func (r Revision) Interval(loop string) time.Duration {
 		return DefaultDriftInterval
 	case LoopPackages:
 		return DefaultPackagesInterval
+	case LoopWatchtower:
+		return DefaultWatchtowerInterval
 	case LoopEvent:
 		return r.EventInterval
 	case LoopTaskPoll:
@@ -699,6 +708,9 @@ const LoopDrift = "drift"
 // LoopPackages is the independent package-update detection loop (#24).
 const LoopPackages = "packages"
 
+// LoopWatchtower is the independent read-only Watchtower observation loop (#23).
+const LoopWatchtower = "watchtower"
+
 // LoopEvent is the independent event delivery loop.
 const LoopEvent = "event"
 
@@ -724,6 +736,7 @@ func AllLoops() []string {
 		LoopSystemd,
 		LoopDrift,
 		LoopPackages,
+		LoopWatchtower,
 		LoopEvent,
 		LoopTaskPoll,
 		LoopHealth,

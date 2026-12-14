@@ -27,6 +27,7 @@ Deliberately **not** delivered:
 | Emitting anomaly events | Delivered by #32 as `metric.anomaly.detected` / `metric.anomaly.recovered`; other threshold events stay with their producers |
 | Emitting threshold events | #11/#32 (they emit declared contract event types) |
 | Emitting configuration-drift events | #22 (see [CONFIGURATION-DRIFT.md](CONFIGURATION-DRIFT.md)) |
+| Emitting Watchtower observation events | #23 (see [WATCHTOWER.md](WATCHTOWER.md)) |
 
 No existing wire type, enum or OpenAPI document is changed. The pipeline consumes the event types
 the frozen contract already declares.
@@ -76,6 +77,12 @@ No competing wire event type is invented.
 | `metric.anomaly.recovered` | `metric.anomaly.detected` | recovery | — |
 | `config.drift_detected` | itself | alert | warning |
 | `config.drift_cleared` | `config.drift_detected` | recovery | — |
+| `watchtower.update_failed` | itself | alert | error |
+| `watchtower.update_recovered` | `watchtower.update_failed` | recovery | — |
+| `watchtower.inactive` | itself | alert | warning |
+| `watchtower.activity_resumed` | `watchtower.inactive` | recovery | — |
+| `watchtower.instance_exited` | itself | alert | error |
+| `watchtower.instance_recovered` | `watchtower.instance_exited` | recovery | — |
 | `task.failed`, `task.unknown` | itself | alert | error |
 | `approval.expired`, `approval.rejected` | itself | alert | warning |
 | `export.failed`, `backup.failed` | itself | alert | error |

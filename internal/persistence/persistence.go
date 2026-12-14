@@ -142,6 +142,10 @@ type Repositories interface {
 	// Packages is the additive surface owned by Issue #24: the current package-update
 	// projection the Control Plane builds from the accepted event stream.
 	Packages() PackageRepository
+	// Watchtower is the additive surface owned by Issue #23: the current Watchtower
+	// availability and instance projection plus the append-only update correlation rows. It
+	// owns no resource kind, so it never participates in resource tombstoning.
+	Watchtower() WatchtowerRepository
 	// Maintenance is the bounded retention surface owned by Issue #28. It is separate from
 	// every aggregate repository because retention is the only path allowed to bulk-delete
 	// another module's history, and a single reviewable interface is easier to audit than a

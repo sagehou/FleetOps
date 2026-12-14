@@ -37,24 +37,30 @@ const (
 	msgSeverityError   messageID = "notify.severity.error"
 	msgSeverityCrit    messageID = "notify.severity.critical"
 
-	msgEventNodeEnrolled     messageID = "notify.event.node_enrolled"
-	msgEventNodeDisabled     messageID = "notify.event.node_disabled"
-	msgEventNodeRetired      messageID = "notify.event.node_retired"
-	msgEventNodeUnreachable  messageID = "notify.event.node_unreachable"
-	msgEventNodeRecovered    messageID = "notify.event.node_recovered"
-	msgEventAgentRevoked     messageID = "notify.event.agent_revoked"
-	msgEventAgentSuspended   messageID = "notify.event.agent_suspended"
-	msgEventAgentRotationDue messageID = "notify.event.agent_rotation_due"
-	msgEventAnomalyDetected  messageID = "notify.event.anomaly_detected"
-	msgEventAnomalyRecovered messageID = "notify.event.anomaly_recovered"
-	msgEventDriftDetected    messageID = "notify.event.drift_detected"
-	msgEventDriftCleared     messageID = "notify.event.drift_cleared"
-	msgEventTaskFailed       messageID = "notify.event.task_failed"
-	msgEventTaskUnknown      messageID = "notify.event.task_unknown"
-	msgEventApprovalExpired  messageID = "notify.event.approval_expired"
-	msgEventApprovalRejected messageID = "notify.event.approval_rejected"
-	msgEventExportFailed     messageID = "notify.event.export_failed"
-	msgEventBackupFailed     messageID = "notify.event.backup_failed"
+	msgEventNodeEnrolled        messageID = "notify.event.node_enrolled"
+	msgEventNodeDisabled        messageID = "notify.event.node_disabled"
+	msgEventNodeRetired         messageID = "notify.event.node_retired"
+	msgEventNodeUnreachable     messageID = "notify.event.node_unreachable"
+	msgEventNodeRecovered       messageID = "notify.event.node_recovered"
+	msgEventAgentRevoked        messageID = "notify.event.agent_revoked"
+	msgEventAgentSuspended      messageID = "notify.event.agent_suspended"
+	msgEventAgentRotationDue    messageID = "notify.event.agent_rotation_due"
+	msgEventAnomalyDetected     messageID = "notify.event.anomaly_detected"
+	msgEventAnomalyRecovered    messageID = "notify.event.anomaly_recovered"
+	msgEventDriftDetected       messageID = "notify.event.drift_detected"
+	msgEventDriftCleared        messageID = "notify.event.drift_cleared"
+	msgEventWatchtowerFailed    messageID = "notify.event.watchtower_update_failed"
+	msgEventWatchtowerRecovered messageID = "notify.event.watchtower_update_recovered"
+	msgEventWatchtowerInactive  messageID = "notify.event.watchtower_inactive"
+	msgEventWatchtowerResumed   messageID = "notify.event.watchtower_activity_resumed"
+	msgEventWatchtowerExited    messageID = "notify.event.watchtower_instance_exited"
+	msgEventWatchtowerStarted   messageID = "notify.event.watchtower_instance_recovered"
+	msgEventTaskFailed          messageID = "notify.event.task_failed"
+	msgEventTaskUnknown         messageID = "notify.event.task_unknown"
+	msgEventApprovalExpired     messageID = "notify.event.approval_expired"
+	msgEventApprovalRejected    messageID = "notify.event.approval_rejected"
+	msgEventExportFailed        messageID = "notify.event.export_failed"
+	msgEventBackupFailed        messageID = "notify.event.backup_failed"
 )
 
 // eventLabelMessages maps each routed contract event type onto its catalog label.
@@ -63,24 +69,30 @@ const (
 // missing translation undetectable by static validation, which is exactly the failure mode Issue
 // #57 forbids.
 var eventLabelMessages = map[contract.EventType]messageID{
-	contract.EventTypeNodeEnrolled:           msgEventNodeEnrolled,
-	contract.EventTypeNodeDisabled:           msgEventNodeDisabled,
-	contract.EventTypeNodeRetired:            msgEventNodeRetired,
-	contract.EventTypeNodeUnreachable:        msgEventNodeUnreachable,
-	contract.EventTypeNodeRecovered:          msgEventNodeRecovered,
-	contract.EventTypeAgentRevoked:           msgEventAgentRevoked,
-	contract.EventTypeAgentSuspended:         msgEventAgentSuspended,
-	contract.EventTypeAgentRotationDue:       msgEventAgentRotationDue,
-	contract.EventTypeMetricAnomalyDetected:  msgEventAnomalyDetected,
-	contract.EventTypeMetricAnomalyRecovered: msgEventAnomalyRecovered,
-	contract.EventTypeConfigDriftDetected:    msgEventDriftDetected,
-	contract.EventTypeConfigDriftCleared:     msgEventDriftCleared,
-	contract.EventTypeTaskFailed:             msgEventTaskFailed,
-	contract.EventTypeTaskUnknown:            msgEventTaskUnknown,
-	contract.EventTypeApprovalExpired:        msgEventApprovalExpired,
-	contract.EventTypeApprovalRejected:       msgEventApprovalRejected,
-	contract.EventTypeExportFailed:           msgEventExportFailed,
-	contract.EventTypeBackupFailed:           msgEventBackupFailed,
+	contract.EventTypeNodeEnrolled:                msgEventNodeEnrolled,
+	contract.EventTypeNodeDisabled:                msgEventNodeDisabled,
+	contract.EventTypeNodeRetired:                 msgEventNodeRetired,
+	contract.EventTypeNodeUnreachable:             msgEventNodeUnreachable,
+	contract.EventTypeNodeRecovered:               msgEventNodeRecovered,
+	contract.EventTypeAgentRevoked:                msgEventAgentRevoked,
+	contract.EventTypeAgentSuspended:              msgEventAgentSuspended,
+	contract.EventTypeAgentRotationDue:            msgEventAgentRotationDue,
+	contract.EventTypeMetricAnomalyDetected:       msgEventAnomalyDetected,
+	contract.EventTypeMetricAnomalyRecovered:      msgEventAnomalyRecovered,
+	contract.EventTypeConfigDriftDetected:         msgEventDriftDetected,
+	contract.EventTypeConfigDriftCleared:          msgEventDriftCleared,
+	contract.EventTypeWatchtowerUpdateFailed:      msgEventWatchtowerFailed,
+	contract.EventTypeWatchtowerUpdateRecovered:   msgEventWatchtowerRecovered,
+	contract.EventTypeWatchtowerInactive:          msgEventWatchtowerInactive,
+	contract.EventTypeWatchtowerActivityResumed:   msgEventWatchtowerResumed,
+	contract.EventTypeWatchtowerInstanceExited:    msgEventWatchtowerExited,
+	contract.EventTypeWatchtowerInstanceRecovered: msgEventWatchtowerStarted,
+	contract.EventTypeTaskFailed:                  msgEventTaskFailed,
+	contract.EventTypeTaskUnknown:                 msgEventTaskUnknown,
+	contract.EventTypeApprovalExpired:             msgEventApprovalExpired,
+	contract.EventTypeApprovalRejected:            msgEventApprovalRejected,
+	contract.EventTypeExportFailed:                msgEventExportFailed,
+	contract.EventTypeBackupFailed:                msgEventBackupFailed,
 }
 
 // severityMessages maps the declared severities onto their catalog labels.
@@ -124,24 +136,30 @@ var catalogs = map[string]*catalog{
 			msgSeverityError:   "Error",
 			msgSeverityCrit:    "Critical",
 
-			msgEventNodeEnrolled:     "Node enrolled",
-			msgEventNodeDisabled:     "Node disabled",
-			msgEventNodeRetired:      "Node retired",
-			msgEventNodeUnreachable:  "Node unreachable",
-			msgEventNodeRecovered:    "Node recovered",
-			msgEventAgentRevoked:     "Agent identity revoked",
-			msgEventAgentSuspended:   "Agent identity suspended",
-			msgEventAgentRotationDue: "Agent key rotation due",
-			msgEventAnomalyDetected:  "Threshold crossed",
-			msgEventAnomalyRecovered: "Threshold recovered",
-			msgEventDriftDetected:    "Configuration drift detected",
-			msgEventDriftCleared:     "Configuration drift cleared",
-			msgEventTaskFailed:       "Task failed",
-			msgEventTaskUnknown:      "Task result unknown",
-			msgEventApprovalExpired:  "Approval expired",
-			msgEventApprovalRejected: "Approval rejected",
-			msgEventExportFailed:     "Evidence export failed",
-			msgEventBackupFailed:     "Backup failed",
+			msgEventNodeEnrolled:        "Node enrolled",
+			msgEventNodeDisabled:        "Node disabled",
+			msgEventNodeRetired:         "Node retired",
+			msgEventNodeUnreachable:     "Node unreachable",
+			msgEventNodeRecovered:       "Node recovered",
+			msgEventAgentRevoked:        "Agent identity revoked",
+			msgEventAgentSuspended:      "Agent identity suspended",
+			msgEventAgentRotationDue:    "Agent key rotation due",
+			msgEventAnomalyDetected:     "Threshold crossed",
+			msgEventAnomalyRecovered:    "Threshold recovered",
+			msgEventDriftDetected:       "Configuration drift detected",
+			msgEventDriftCleared:        "Configuration drift cleared",
+			msgEventWatchtowerFailed:    "Watchtower update failed",
+			msgEventWatchtowerRecovered: "Watchtower update recovered",
+			msgEventWatchtowerInactive:  "Watchtower has not scanned recently",
+			msgEventWatchtowerResumed:   "Watchtower activity resumed",
+			msgEventWatchtowerExited:    "Watchtower container stopped",
+			msgEventWatchtowerStarted:   "Watchtower container recovered",
+			msgEventTaskFailed:          "Task failed",
+			msgEventTaskUnknown:         "Task result unknown",
+			msgEventApprovalExpired:     "Approval expired",
+			msgEventApprovalRejected:    "Approval rejected",
+			msgEventExportFailed:        "Evidence export failed",
+			msgEventBackupFailed:        "Backup failed",
 		},
 	},
 	"zh-CN": {
@@ -157,24 +175,30 @@ var catalogs = map[string]*catalog{
 			msgSeverityError:   "错误",
 			msgSeverityCrit:    "严重",
 
-			msgEventNodeEnrolled:     "节点已纳管",
-			msgEventNodeDisabled:     "节点已停用",
-			msgEventNodeRetired:      "节点已退役",
-			msgEventNodeUnreachable:  "节点离线",
-			msgEventNodeRecovered:    "节点已恢复",
-			msgEventAgentRevoked:     "Agent 身份已撤销",
-			msgEventAgentSuspended:   "Agent 身份已暂停",
-			msgEventAgentRotationDue: "Agent 密钥需要轮换",
-			msgEventAnomalyDetected:  "阈值越界",
-			msgEventAnomalyRecovered: "阈值已恢复",
-			msgEventDriftDetected:    "配置漂移已检测",
-			msgEventDriftCleared:     "配置漂移已清除",
-			msgEventTaskFailed:       "任务失败",
-			msgEventTaskUnknown:      "任务结果未知",
-			msgEventApprovalExpired:  "审批已过期",
-			msgEventApprovalRejected: "审批已拒绝",
-			msgEventExportFailed:     "证据导出失败",
-			msgEventBackupFailed:     "备份失败",
+			msgEventNodeEnrolled:        "节点已纳管",
+			msgEventNodeDisabled:        "节点已停用",
+			msgEventNodeRetired:         "节点已退役",
+			msgEventNodeUnreachable:     "节点离线",
+			msgEventNodeRecovered:       "节点已恢复",
+			msgEventAgentRevoked:        "Agent 身份已撤销",
+			msgEventAgentSuspended:      "Agent 身份已暂停",
+			msgEventAgentRotationDue:    "Agent 密钥需要轮换",
+			msgEventAnomalyDetected:     "阈值越界",
+			msgEventAnomalyRecovered:    "阈值已恢复",
+			msgEventDriftDetected:       "配置漂移已检测",
+			msgEventDriftCleared:        "配置漂移已清除",
+			msgEventWatchtowerFailed:    "Watchtower 更新失败",
+			msgEventWatchtowerRecovered: "Watchtower 更新已恢复",
+			msgEventWatchtowerInactive:  "Watchtower 长时间未扫描",
+			msgEventWatchtowerResumed:   "Watchtower 已恢复活动",
+			msgEventWatchtowerExited:    "Watchtower 容器已停止",
+			msgEventWatchtowerStarted:   "Watchtower 容器已恢复",
+			msgEventTaskFailed:          "任务失败",
+			msgEventTaskUnknown:         "任务结果未知",
+			msgEventApprovalExpired:     "审批已过期",
+			msgEventApprovalRejected:    "审批已拒绝",
+			msgEventExportFailed:        "证据导出失败",
+			msgEventBackupFailed:        "备份失败",
 		},
 	},
 }

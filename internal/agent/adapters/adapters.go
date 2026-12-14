@@ -214,6 +214,14 @@ type ContainerState struct {
 	// Reported as references for an operator to inspect on the host. The adapter never
 	// opens them, so a secrets file referenced from a Compose file is never read.
 	ComposeConfigFiles []string
+	// Labels is the bounded Watchtower label subset.
+	//
+	// It exists so the Watchtower observer (#23) can identify an instance by the labels
+	// Watchtower itself writes, including a scoped instance. The adapter copies only keys with
+	// the `com.centurylinklabs.watchtower` prefix, so an arbitrary container label (which could
+	// contain a secret) has no path into inventory. An empty map means the container carried
+	// none of those labels.
+	Labels map[string]string
 	// Ports lists published port mappings as "host:container/proto" strings.
 	Ports []string
 	// Limits is the configured resource ceiling, never the current usage.
