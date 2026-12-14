@@ -931,6 +931,10 @@ evidence-verify: evidence-test evidence-test-repeat evidence-coverage ## Run the
 REDACTION_DIR ?= $(DIST_DIR)/redaction
 REDACTION_PACKAGES := ./internal/domain/... ./internal/redaction/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/... ./internal/agent/logs/... ./cmd/fleetops-controlplane
 REDACTION_TEST_RUN ?= TestRedaction|TestEvidenceRedaction|TestEvidenceQuarantine|TestQuarantine|TestAttachment|TestArchive|TestDisabledScanner|TestScanner|TestScanOutcomes|TestClamAV|TestCollector|TestUnscannedPolicy|TestUnavailableScanner
+# The repeat run targets the concurrency- and digest-sensitive cases only: the full set above is
+# the gate, while a three-times repeat of every setup-heavy case would spend the job's budget for no
+# extra evidence.
+REDACTION_REPEAT_RUN ?= TestRedactionRunDigest|TestRedactionRunIsWriteOnce|TestRedactionRunSurvives|TestQuarantineRelease|TestEvidenceRedactionRunsBothStages|TestEvidenceQuarantineRelease|TestClamAVAdapterSpeaksTheInstreamFrame|TestRedactionAlwaysRunsBothPasses|TestRedactionExportPassCatchesWhatCollectionMissed
 
 .PHONY: redaction-test
 redaction-test: ## Run two-stage redaction, attachment, scanner and quarantine tests
@@ -944,8 +948,8 @@ redaction-test: ## Run two-stage redaction, attachment, scanner and quarantine t
 .PHONY: redaction-test-repeat
 redaction-test-repeat: ## Re-run the two-pass, digest and decision tests to catch flakiness
 	mkdir -p $(REDACTION_DIR)
-	$(GO) test -race -v -count=3 -timeout 20m \
-		-run '$(REDACTION_TEST_RUN)' \
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(REDACTION_REPEAT_RUN)' \
 		$(REDACTION_PACKAGES) 2>&1 | tee $(REDACTION_DIR)/repeat.log
 
 .PHONY: redaction-coverage
