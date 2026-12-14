@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -216,8 +215,8 @@ func manifestCore(snapshot domain.EvidenceSnapshot) domain.ManifestCoreEvidence 
 		// The frozen item references the audit interval, not a copied event list. The interval is
 		// the stable identity a reader can resolve against the #33 chain after retention.
 		core.AuditEventIDs = append(core.AuditEventIDs,
-			domain.AuditEventID(fmt.Sprintf("audit:%d..%d",
-				snapshot.AuditChain.FirstSequence, snapshot.AuditChain.LastSequence)))
+			fmt.Sprintf("audit:%d..%d",
+				snapshot.AuditChain.FirstSequence, snapshot.AuditChain.LastSequence))
 	}
 	if len(core.AuditEventIDs) == 0 {
 		// Validate refuses an empty list. A snapshot is frozen only with an audit position, so
@@ -274,9 +273,4 @@ func redactedFieldCount(run domain.EvidenceRedactionRun, name string) int {
 		}
 	}
 	return 0
-}
-
-// marshalManifest is the storage form used by the repository tests.
-func marshalManifest(manifest domain.EvidenceManifest) ([]byte, error) {
-	return json.Marshal(manifest)
 }

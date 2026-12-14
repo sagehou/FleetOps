@@ -327,7 +327,7 @@ func scanExport(scanner interface{ Scan(...any) error }) (domain.Export, error) 
 		return domain.Export{}, err
 	}
 	_ = updatedAt
-	export, err := domain.HydrateExport(domain.ExportID(id),
+	export, err := domain.HydrateExport(id,
 		domain.ExportStatus(status), domain.ExportFormat(format))
 	if err != nil {
 		return domain.Export{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
@@ -491,7 +491,7 @@ func (d exportAuthorizationDocument) domain() (domain.ExportAuthorization, error
 	}
 	var owning *domain.UserID
 	if d.OwningUserID != nil && *d.OwningUserID != "" {
-		value := domain.UserID(*d.OwningUserID)
+		value := *d.OwningUserID
 		owning = &value
 	}
 	return domain.ExportAuthorization{
@@ -698,7 +698,7 @@ WHERE id = ? AND status = 'queued'
 			if changed == 0 {
 				continue
 			}
-			export, err := getExportRow(ctx, tx, domain.ExportID(id))
+			export, err := getExportRow(ctx, tx, id)
 			if err != nil {
 				return err
 			}
@@ -1109,7 +1109,7 @@ FROM export_cleanup_queue WHERE 1 = 1`)
 	}
 	if filter.ExportID != nil {
 		query.WriteString(" AND export_id = ?")
-		args = append(args, string(*filter.ExportID))
+		args = append(args, *filter.ExportID)
 	}
 	if page.Cursor != "" {
 		decoded, err := decodeCursor(page.Cursor)
@@ -1247,7 +1247,7 @@ func appendExportFilters(query *strings.Builder, args *[]any, filter persistence
 	}
 	if filter.TaskID != nil {
 		query.WriteString(" AND task_id = ?")
-		*args = append(*args, string(*filter.TaskID))
+		*args = append(*args, *filter.TaskID)
 	}
 	if filter.LegalHold != nil {
 		query.WriteString(" AND hold_active = ?")
@@ -1322,7 +1322,7 @@ func appendExportGrant(query *strings.Builder, args *[]any, filter persistence.E
 				query.WriteString(", ")
 			}
 			query.WriteString("?")
-			*args = append(*args, string(nodeID))
+			*args = append(*args, nodeID)
 		}
 		query.WriteString(")")
 		wrote = true
@@ -1337,7 +1337,7 @@ func appendExportGrant(query *strings.Builder, args *[]any, filter persistence.E
 				query.WriteString(", ")
 			}
 			query.WriteString("?")
-			*args = append(*args, string(groupID))
+			*args = append(*args, groupID)
 		}
 		query.WriteString("))")
 	}

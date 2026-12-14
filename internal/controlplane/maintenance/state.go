@@ -189,8 +189,8 @@ func exportReportPtr(report ExportCleanupReport) *ExportCleanupReport {
 	if report.Status == "" {
 		return nil
 	}
-	copy := report
-	return &copy
+	clone := report
+	return &clone
 }
 
 // LoadState reads the status document, returning an empty state when it does not exist.

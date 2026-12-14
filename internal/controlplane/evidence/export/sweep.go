@@ -92,7 +92,7 @@ func (s *Service) recoverLeases(ctx context.Context, now domain.Timestamp,
 			attempt := current.Attempt
 			cancelled := current.CancelRequestedAt != nil || current.DeletedAt != nil
 			if cancelled {
-				if err := current.Cancel(now, true); err != nil {
+				if err := current.Cancel(now); err != nil {
 					errs = append(errs, err)
 					continue
 				}
@@ -147,6 +147,9 @@ func (s *Service) recoverLeases(ctx context.Context, now domain.Timestamp,
 				continue
 			}
 			report.Interrupted++
+		default:
+			// A terminal row or an undeclared stored state has nothing to recover; the next
+			// sweep re-reads it.
 		}
 	}
 	return errors.Join(errs...)
@@ -263,7 +266,7 @@ func (s *Service) runCleanup(ctx context.Context, job persistence.ExportCleanupJ
 		report.ArtifactsDeleted++
 		return nil
 	}
-	if err := s.storage.DeleteStaging(string(job.ExportID)); err != nil {
+	if err := s.storage.DeleteStaging(job.ExportID); err != nil {
 		return s.cleanupFailure(ctx, job, now, "staging_delete_failed", report)
 	}
 	if current.StagingKey != "" {
@@ -483,7 +486,7 @@ func (s *Service) liveStagingKeys(ctx context.Context) (map[string]struct{}, err
 	}
 	for _, job := range cleanup.Items {
 		if job.Kind == persistence.ExportCleanupStaging {
-			keys[string(job.ExportID)] = struct{}{}
+			keys[job.ExportID] = struct{}{}
 		}
 	}
 	return keys, nil

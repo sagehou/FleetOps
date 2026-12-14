@@ -93,7 +93,7 @@ func (s *Service) Enqueue(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return app.ExportJobResult{}, fmt.Errorf("export: generate id: %w", err)
 	}
-	collectionPass, _, err := s.stage(ctx, request, exportID)
+	collectionPass, _, err := s.stage(request, exportID)
 	if err != nil {
 		return app.ExportJobResult{}, err
 	}
@@ -204,7 +204,7 @@ func replayOrConflict(existing domain.Export, requestHash string) (app.ExportJob
 }
 
 // stage runs the collection pass and writes the derived copy and attachments to private staging.
-func (s *Service) stage(ctx context.Context, request app.ExportRequest,
+func (s *Service) stage(request app.ExportRequest,
 	exportID string) (domain.RedactionPass, int64, error) {
 	pipeline, err := redaction.New(redaction.Config{Clock: s.clock})
 	if err != nil {
@@ -253,9 +253,9 @@ func (s *Service) GetExport(ctx context.Context, actor app.Actor,
 	}
 	export, err := s.store.Exports().GetExport(ctx, id)
 	if err != nil {
-		return domain.Export{}, mapExportStoreError(err, "read export")
+		return domain.Export{}, mapExportStoreError(err)
 	}
-	if _, err := s.authorizeSnapshot(ctx, actor, export); err != nil {
+	if err := s.authorizeSnapshot(ctx, actor, export); err != nil {
 		return domain.Export{}, err
 	}
 	return export, nil
@@ -343,9 +343,9 @@ func (s *Service) CancelExport(ctx context.Context, actor app.Actor, id domain.E
 	}
 	export, err := s.store.Exports().GetExport(ctx, id)
 	if err != nil {
-		return domain.Export{}, mapExportStoreError(err, "read export")
+		return domain.Export{}, mapExportStoreError(err)
 	}
-	if _, err := s.authorizeSnapshot(ctx, actor, export); err != nil {
+	if err := s.authorizeSnapshot(ctx, actor, export); err != nil {
 		return domain.Export{}, err
 	}
 	if !s.canManage(actor, export) {
@@ -370,7 +370,7 @@ func (s *Service) CancelExport(ctx context.Context, actor app.Actor, id domain.E
 	export.RequestCancel(reason, now)
 	switch previous {
 	case contract.ExportStatusQueued:
-		if err := export.Cancel(now, false); err != nil {
+		if err := export.Cancel(now); err != nil {
 			return domain.Export{}, fmt.Errorf("export: cancel queued job: %w", err)
 		}
 		if err := s.persistCancel(ctx, actor, export, previous, expectedAttempt, expectedLease, now); err != nil {
@@ -381,7 +381,7 @@ func (s *Service) CancelExport(ctx context.Context, actor app.Actor, id domain.E
 		// The worker observes cancel_requested_at at its next checkpoint. If no live lease
 		// exists, the sweeper performs the checkpoint itself.
 		if !export.LeaseLive(now) {
-			if err := export.Cancel(now, true); err != nil {
+			if err := export.Cancel(now); err != nil {
 				return domain.Export{}, fmt.Errorf("export: cancel unleased job: %w", err)
 			}
 			if err := s.persistCancel(ctx, actor, export, previous, expectedAttempt, expectedLease, now); err != nil {
@@ -453,9 +453,9 @@ func (s *Service) DeleteExport(ctx context.Context, actor app.Actor, id domain.E
 	}
 	export, err := s.store.Exports().GetExport(ctx, id)
 	if err != nil {
-		return domain.Export{}, mapExportStoreError(err, "read export")
+		return domain.Export{}, mapExportStoreError(err)
 	}
-	if _, err := s.authorizeSnapshot(ctx, actor, export); err != nil {
+	if err := s.authorizeSnapshot(ctx, actor, export); err != nil {
 		return domain.Export{}, err
 	}
 	if !s.canManage(actor, export) {
@@ -481,16 +481,19 @@ func (s *Service) DeleteExport(ctx context.Context, actor app.Actor, id domain.E
 	switch previous {
 	case contract.ExportStatusQueued:
 		export.RequestCancel(reason, now)
-		if err := export.Cancel(now, false); err != nil {
+		if err := export.Cancel(now); err != nil {
 			return domain.Export{}, fmt.Errorf("export: delete queued job: %w", err)
 		}
 	case contract.ExportStatusPreparing, contract.ExportStatusPackaging:
 		export.RequestCancel(reason, now)
 		if !export.LeaseLive(now) {
-			if err := export.Cancel(now, true); err != nil {
+			if err := export.Cancel(now); err != nil {
 				return domain.Export{}, fmt.Errorf("export: delete unleased job: %w", err)
 			}
 		}
+	default:
+		// A sealed or terminal export keeps its lifecycle state; MarkDeleted is the only
+		// change and access is revoked by that field.
 	}
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := repos.Exports().UpdateExport(ctx, export, previous,
@@ -525,9 +528,9 @@ func (s *Service) OpenDownload(ctx context.Context, actor app.Actor, id domain.E
 	}
 	export, err := s.store.Exports().GetExport(ctx, id)
 	if err != nil {
-		return app.ExportDownload{}, mapExportStoreError(err, "read export")
+		return app.ExportDownload{}, mapExportStoreError(err)
 	}
-	if _, err := s.authorizeSnapshot(ctx, actor, export); err != nil {
+	if err := s.authorizeSnapshot(ctx, actor, export); err != nil {
 		return app.ExportDownload{}, err
 	}
 	if actor.Principal.IsAgent() && export.Format == contract.ExportFormatAES256Zip {
@@ -747,21 +750,20 @@ func parseNonNegative(raw string) (int64, error) {
 
 // authorizeSnapshot re-authorizes the frozen snapshot for one export.
 func (s *Service) authorizeSnapshot(ctx context.Context, actor app.Actor,
-	export domain.Export) (domain.EvidenceSnapshot, error) {
+	export domain.Export) error {
 	if export.SnapshotID == nil || *export.SnapshotID == "" {
-		return domain.EvidenceSnapshot{}, app.NewAuthError(app.AuthCodeInternal,
+		return app.NewAuthError(app.AuthCodeInternal,
 			"the export has no frozen snapshot binding")
 	}
 	snapshot, err := s.snapshots.Get(ctx, actor, *export.SnapshotID)
 	if err != nil {
-		return domain.EvidenceSnapshot{}, err
+		return err
 	}
 	if !s.snapshotVisible(ctx, actor, snapshot) {
 		s.recordDenial(ctx, actor, "scope_not_granted")
-		return domain.EvidenceSnapshot{}, permissionDenied(
-			"the evidence snapshot is outside the caller's resource scope")
+		return permissionDenied("the evidence snapshot is outside the caller's resource scope")
 	}
-	return snapshot, nil
+	return nil
 }
 
 // snapshotVisible applies the all-or-nothing node rule.
@@ -1093,7 +1095,7 @@ func utcDayStart(now domain.Timestamp) domain.Timestamp {
 }
 
 // mapExportStoreError maps storage sentinels onto stable API problems.
-func mapExportStoreError(err error, operation string) error {
+func mapExportStoreError(err error) error {
 	switch {
 	case errors.Is(err, persistence.ErrNotFound):
 		return app.NewAuthError(app.AuthCodeNotFound, "the export was not found")
@@ -1102,7 +1104,7 @@ func mapExportStoreError(err error, operation string) error {
 	case errors.Is(err, persistence.ErrInvalidRecord):
 		return app.NewAuthError(app.AuthCodeValidationFailed, "the export is not storable")
 	default:
-		return fmt.Errorf("export: %s: %w", operation, err)
+		return fmt.Errorf("export: read export: %w", err)
 	}
 }
 

@@ -21,9 +21,9 @@ import (
 //	queued     requested | queued
 //	running    preparing | packaging
 //	succeeded  ready | held
-//	failed     failed
-//	cancelled  cancelled
-//	expired    expired
+//	failed     failure outcome
+//	cancelled  cancellation outcome
+//	expired    expiry outcome
 
 // ExportPhase is the operator-facing projection of ExportStatus used by the job API and docs.
 type ExportPhase string
@@ -269,7 +269,7 @@ func (e *Export) RequestCancel(reason string, now Timestamp) {
 }
 
 // Cancel moves a queued or in-flight export to cancelled.
-func (e *Export) Cancel(now Timestamp, atCheckpoint bool) error {
+func (e *Export) Cancel(now Timestamp) error {
 	if e == nil {
 		return errors.New("export is nil")
 	}

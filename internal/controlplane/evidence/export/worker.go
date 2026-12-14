@@ -339,7 +339,7 @@ func (s *Service) cancelCheckpoint(ctx context.Context, export *domain.Export) b
 	}
 	previous := current.Status()
 	leaseOwner := current.LeaseOwner
-	if err := current.Cancel(s.now(), true); err != nil {
+	if err := current.Cancel(s.now()); err != nil {
 		return true
 	}
 	actor := actorFor(*export)
@@ -395,7 +395,7 @@ func (s *Service) failJob(ctx context.Context, export domain.Export, code domain
 	if err := current.Fail(code, detail, now); err != nil {
 		// A queued job has no failure edge; a queued cancellation is the honest outcome.
 		if current.Status() == contract.ExportStatusQueued {
-			if cancelErr := current.Cancel(now, false); cancelErr != nil {
+			if cancelErr := current.Cancel(now); cancelErr != nil {
 				return
 			}
 			cancelled = true

@@ -471,7 +471,7 @@ func readStagedFile(dir, name string, maxBytes int64) ([]byte, error) {
 	path := filepath.Join(dir, name)
 	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrStagingMissing, err)
+		return nil, fmt.Errorf("%w: %w", ErrStagingMissing, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: staged file is not regular", ErrUnsafeStorage)
@@ -589,7 +589,7 @@ func (s *artifactStorage) FreeBytes() (int64, error) {
 	if err := syscall.Statfs(s.root, &stat); err != nil {
 		return 0, fmt.Errorf("export: read free disk space: %w", err)
 	}
-	return int64(stat.Bavail) * int64(stat.Bsize), nil
+	return int64(stat.Bavail) * stat.Bsize, nil
 }
 
 // classifyStorageError maps a filesystem failure to a stable failure code.
