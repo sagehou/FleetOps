@@ -158,6 +158,10 @@ type Repositories interface {
 	// another module's history, and a single reviewable interface is easier to audit than a
 	// delete method on each feature repository.
 	Maintenance() MaintenanceRepository
+	// DisasterRecovery is the additive surface owned by Issue #51: application-consistent batch
+	// members, shadow restore drills and checkpointed recovery workflow runs. It stores metadata
+	// only; the snapshot and state files remain outside the live database.
+	DisasterRecovery() DisasterRecoveryRepository
 	// SystemdAdmin is the additive surface owned by Issue #54: the operator's unit management
 	// decision and the exact content of an approved drop-in revision. It is separate from the
 	// resource inventory because a decision must survive every later observation.

@@ -1350,6 +1350,124 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Disaster-recovery drills (Issue #51): application-consistent batches,
+  # shadow restore drills, the checkpointed recovery workflow, stable failure
+  # codes and retention. Every test uses temporary local SQLite directories and
+  # the real verification path; no VPS, real credential, physical device, Restic
+  # binary or manual deployment is involved.
+  # ---------------------------------------------------------------------------
+  drills:
+    name: drills
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner storage metadata
+        run: |
+          mkdir -p dist/drills
+          {
+            echo "go=$(go version)"
+            echo "sqlite_driver=$(go list -m modernc.org/sqlite)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "filesystem=$(df -T . | tail -n 1)"
+          } | tee dist/drills/build-metadata.txt
+
+      - name: Batch availability, shadow drill and workflow tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make drills-test
+
+      - name: Repeat the failure-semantics and retention tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make drills-test-repeat
+
+      - name: Disaster-recovery coverage summary
+        if: always()
+        run: |
+          if [ -s dist/drills/coverage.out ]; then
+            {
+              echo '### Disaster-recovery coverage'
+              echo '```text'
+              go tool cover -func=dist/drills/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every disaster-recovery acceptance test ran
+        run: |
+          set -euo pipefail
+          required=(
+            TestBatchMissingMemberIsUnavailable
+            TestShadowDrillClosedLoop
+            TestRestoreDoesNotOverwriteProduction
+            TestChecksumFailureHasStableCode
+            TestWorkflowStopsOnStepFailureAndKeepsEvidence
+            TestWorkflowBackupEngineUnavailableIsDistinct
+            TestBatchListIsReadable
+            TestPruneKeepsLastN
+            TestApplicationStateContainsNoCredentialSecrets
+            TestCLIDisasterRecoveryBackupAndDrillClosedLoop
+            TestCLIDisasterRecoveryStatusReadsLatestWorkflow
+            TestMigrationHistoryIsContiguousThrough0033
+          )
+          log=dist/drills/test.log
+          failing=0
+          skipped=()
+          missing=()
+          for name in "${required[@]}"; do
+            if grep -q -- "--- SKIP: ${name}" "$log"; then
+              skipped+=("${name}")
+              failing=1
+              continue
+            fi
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              missing+=("${name}")
+              failing=1
+            fi
+          done
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          skip_lines=$(grep -- '--- SKIP:' "$log" || true)
+          if [ -n "$skip_lines" ]; then
+            echo "::error title=Skipped test in drills evidence::a skipped test cannot count as disaster-recovery evidence"
+            printf '%s\n' "$skip_lines"
+            failing=1
+          fi
+          if [ "$failing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran"
+
+      - name: Upload drills reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drills-reports
+          path: dist/drills/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Telemetry (Issue #10): heartbeat, inventory, metric batching and idempotency.
   #
   # The evidence is runtime behaviour: duplicate delivery, a restart between sampling and
@@ -4510,6 +4628,7 @@ jobs:
       - persistence
       - maintenance
       - restic
+      - drills
       - telemetry
       - docker
       - systemd
@@ -4557,6 +4676,7 @@ jobs:
         persistence=${{ needs.persistence.result }}
         maintenance=${{ needs.maintenance.result }}
         restic=${{ needs.restic.result }}
+        drills=${{ needs.drills.result }}
         telemetry=${{ needs.telemetry.result }}
         docker=${{ needs.docker.result }}
         systemd=${{ needs.systemd.result }}

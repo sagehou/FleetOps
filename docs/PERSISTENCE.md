@@ -125,6 +125,7 @@ internal/persistence/sqlitestore/migrations/
   stepup/        0030_task_reconciliation.sql
   systemdadmin/  0031_systemd_admin.sql
   compose/       0032_compose_config.sql
+  disasterrecovery/ 0033_disaster_recovery.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -182,7 +183,10 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0030 | #43 append-only task reconciliation ledger (decision, evidence snapshot, attempt, operator, step-up, corrections) | shipped |
 | 0031 | #54 systemd unit management decisions and immutable drop-in revisions | shipped |
 | 0032 | #55 safe Compose snapshot projection and immutable dry-run restore plans | this PR |
-| 0033+ | next feature Issue | append in a new directory |
+| 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | this PR |
+| 0034+ | next feature Issue | append in a new directory |
+
+Issue #51 appended 0033 after #55, so the global sequence is contiguous from 1 to 0033.
 
 Issue #50 (the Restic off-host adapter) adds no migration: it stores no repository, plan or
 snapshot table. The verified restic snapshot ID and checksum live in the mode-`0600` maintenance
