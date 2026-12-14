@@ -574,9 +574,10 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build configuration drift service: %w", err)
 	}
 	resourceGraphService, err := resourcegraph.New(resourcegraph.Config{
-		Store:  store,
-		Audit:  auditService,
-		Logger: logger,
+		Store:   store,
+		Audit:   auditService,
+		Denials: service,
+		Logger:  logger,
 	})
 	if err != nil {
 		return fmt.Errorf("build resource graph service: %w", err)

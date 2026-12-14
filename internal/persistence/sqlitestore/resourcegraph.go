@@ -31,6 +31,13 @@ const relationshipColumns = `
        confidence, observed_at, last_seen_at, confirmed_at, confirmed_by,
        revision, miss_count, updated_at`
 
+// relationshipColumnsAliased is the same projection qualified for a query that joins resources.
+// `visibility` exists on both tables, so an unqualified projection would be ambiguous.
+const relationshipColumnsAliased = `
+       r.from_resource_id, r.to_resource_id, r.relationship_type, r.source, r.visibility,
+       r.confidence, r.observed_at, r.last_seen_at, r.confirmed_at, r.confirmed_by,
+       r.revision, r.miss_count, r.updated_at`
+
 // GetRelationship returns one edge or ErrNotFound.
 func (g *resourceGraphRepo) GetRelationship(ctx context.Context,
 	key domain.RelationshipKey) (domain.Relationship, error) {
@@ -1056,6 +1063,254 @@ SELECT r.from_resource_id, r.to_resource_id, r.relationship_type, r.source, r.vi
 	}
 	result.Items = items
 	return result, nil
+}
+
+// IncidentRelationships returns every effective edge with at least one endpoint in the frontier.
+//
+// It is the storage primitive behind Issue #41's bounded traversal. The caller expands one layer
+// at a time and applies the typed direction rule; this method only bounds the layer, orders it
+// deterministically and reports when the bound was hit. It deliberately applies no caller scope:
+// the application service performs the endpoint authorization on the returned rows and is the only
+// intended caller.
+func (g *resourceGraphRepo) IncidentRelationships(ctx context.Context,
+	filter persistence.RelationshipIncidentFilter) (persistence.RelationshipNeighborhood, error) {
+	frontier, err := uniqueGraphResourceIDs(filter.Frontier)
+	if err != nil {
+		return persistence.RelationshipNeighborhood{}, err
+	}
+	if len(frontier) == 0 {
+		return persistence.RelationshipNeighborhood{Items: []domain.Relationship{}}, nil
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > domain.MaxImpactEdges {
+		limit = domain.MaxImpactEdges
+	}
+
+	query := strings.Builder{}
+	query.WriteString(`SELECT` + relationshipColumnsAliased + `
+  FROM resource_relationships r
+  JOIN resources f ON f.id = r.from_resource_id
+  JOIN resources t ON t.id = r.to_resource_id
+ WHERE 1 = 1`)
+	args := make([]any, 0, len(frontier)*2+len(filter.Types)+4)
+	if !filter.IncludeRemoved {
+		// A removed edge and an edge whose endpoint left the active graph are history. They are
+		// excluded before the row can become a traversal candidate, so a tombstone cannot keep an
+		// impact analysis alive through an old edge.
+		query.WriteString(" AND r.visibility <> 'removed' AND f.visibility <> 'removed' AND t.visibility <> 'removed'")
+	}
+	if len(filter.Types) > 0 {
+		query.WriteString(" AND r.relationship_type IN (")
+		for index, kind := range filter.Types {
+			if index > 0 {
+				query.WriteString(", ")
+			}
+			query.WriteString("?")
+			args = append(args, string(kind))
+		}
+		query.WriteString(")")
+	}
+	query.WriteString(" AND (r.from_resource_id IN ")
+	writeGraphResourceIDList(&query, &args, frontier)
+	query.WriteString(" OR r.to_resource_id IN ")
+	writeGraphResourceIDList(&query, &args, frontier)
+	query.WriteString(")")
+	query.WriteString(" ORDER BY r.from_resource_id, r.relationship_type, r.to_resource_id LIMIT ?")
+	args = append(args, limit+1)
+
+	rows, err := g.r.read().QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return persistence.RelationshipNeighborhood{}, fmt.Errorf("list incident relationships: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]domain.Relationship, 0, limit)
+	seen := make(map[domain.RelationshipKey]struct{}, limit)
+	for rows.Next() {
+		relationship, scanErr := scanRelationship(rows)
+		if scanErr != nil {
+			return persistence.RelationshipNeighborhood{}, fmt.Errorf("scan incident relationship: %w", scanErr)
+		}
+		key := relationship.Key()
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+		seen[key] = struct{}{}
+		items = append(items, relationship)
+	}
+	if err := rows.Err(); err != nil {
+		return persistence.RelationshipNeighborhood{}, fmt.Errorf("iterate incident relationships: %w", err)
+	}
+
+	result := persistence.RelationshipNeighborhood{}
+	if len(items) > limit {
+		items = items[:limit]
+		result.Truncated = true
+	}
+	result.Items = items
+	return result, nil
+}
+
+// GraphResources returns the graph-facing projection of the requested identities.
+//
+// Missing identities are omitted rather than fabricated. The caller distinguishes "not observed"
+// from "not authorized" before calling this method, so an omitted row here means corruption or a
+// race, never a permission decision.
+func (g *resourceGraphRepo) GraphResources(ctx context.Context,
+	resourceIDs []domain.ResourceID) ([]persistence.GraphResource, error) {
+	ids, err := uniqueGraphResourceIDs(resourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return []persistence.GraphResource{}, nil
+	}
+	if len(ids) > domain.MaxImpactEdges {
+		return nil, fmt.Errorf("%w: too many resource identities requested", persistence.ErrInvalidRecord)
+	}
+
+	query := strings.Builder{}
+	query.WriteString(`
+SELECT r.id, r.kind, r.node_id, n.node_group_id, r.display_name, r.visibility
+  FROM resources r
+  LEFT JOIN nodes n ON n.id = r.node_id
+ WHERE r.id IN `)
+	args := make([]any, 0, len(ids))
+	writeGraphResourceIDList(&query, &args, ids)
+	query.WriteString(" ORDER BY r.id")
+
+	rows, err := g.r.read().QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return nil, fmt.Errorf("list graph resources: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]persistence.GraphResource, 0, len(ids))
+	for rows.Next() {
+		var (
+			resource   persistence.GraphResource
+			kind       string
+			visibility string
+			nodeID     sql.NullString
+			groupID    sql.NullString
+		)
+		if err := rows.Scan(&resource.ResourceID, &kind, &nodeID, &groupID,
+			&resource.DisplayName, &visibility); err != nil {
+			return nil, fmt.Errorf("scan graph resource: %w", err)
+		}
+		parsedKind, parseErr := contract.ParseResourceKind(kind)
+		if parseErr != nil {
+			return nil, fmt.Errorf("%w: %w", persistence.ErrCorrupt, parseErr)
+		}
+		parsedVisibility, parseErr := contract.ParseResourceVisibility(visibility)
+		if parseErr != nil {
+			return nil, fmt.Errorf("%w: %w", persistence.ErrCorrupt, parseErr)
+		}
+		resource.Kind = parsedKind
+		resource.Visibility = parsedVisibility
+		if nodeID.Valid {
+			value := nodeID.String
+			resource.NodeID = &value
+		}
+		if groupID.Valid {
+			value := groupID.String
+			resource.NodeGroupID = &value
+		}
+		items = append(items, resource)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate graph resources: %w", err)
+	}
+	return items, nil
+}
+
+// ListOpenConflicts returns open candidates for the given source resources.
+//
+// Only the source plus the retained target identify the disputed effective edge. The proposed
+// target is returned to the service so it can match the conflict, but an adapter must never expose
+// it: an out-of-scope candidate would otherwise become visible through an annotation.
+func (g *resourceGraphRepo) ListOpenConflicts(ctx context.Context,
+	fromResourceIDs []domain.ResourceID, limit int) ([]domain.RelationshipConflict, bool, error) {
+	ids, err := uniqueGraphResourceIDs(fromResourceIDs)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(ids) == 0 {
+		return nil, false, nil
+	}
+	if limit <= 0 || limit > domain.MaxImpactNodes {
+		limit = domain.MaxImpactNodes
+	}
+
+	query := strings.Builder{}
+	query.WriteString(`
+SELECT c.id, c.from_resource_id, c.candidate_to_resource_id, c.current_to_resource_id,
+       c.relationship_type, c.candidate_source, c.candidate_visibility,
+       c.candidate_observed_at, c.current_source, c.current_observed_at, c.state,
+       c.detected_at, c.resolved_by, c.resolved_at, c.audit_event_id
+  FROM resource_relationship_conflicts c
+ WHERE c.state = 'open' AND c.from_resource_id IN `)
+	args := make([]any, 0, len(ids)+1)
+	writeGraphResourceIDList(&query, &args, ids)
+	query.WriteString(" ORDER BY c.from_resource_id, c.relationship_type, c.candidate_to_resource_id LIMIT ?")
+	args = append(args, limit+1)
+
+	rows, err := g.r.read().QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("list open relationship conflicts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]domain.RelationshipConflict, 0, limit)
+	for rows.Next() {
+		candidate, scanErr := scanConflict(rows)
+		if scanErr != nil {
+			return nil, false, fmt.Errorf("scan open relationship conflict: %w", scanErr)
+		}
+		items = append(items, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterate open relationship conflicts: %w", err)
+	}
+
+	truncated := false
+	if len(items) > limit {
+		items = items[:limit]
+		truncated = true
+	}
+	return items, truncated, nil
+}
+
+// uniqueGraphResourceIDs trims, validates and de-duplicates a set of stable identities while
+// preserving the input order. The caller sorts when order matters for a result.
+func uniqueGraphResourceIDs(ids []domain.ResourceID) ([]domain.ResourceID, error) {
+	unique := make([]domain.ResourceID, 0, len(ids))
+	seen := make(map[domain.ResourceID]struct{}, len(ids))
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%w: a resource id is required", persistence.ErrInvalidRecord)
+		}
+		if _, duplicate := seen[trimmed]; duplicate {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		unique = append(unique, trimmed)
+	}
+	return unique, nil
+}
+
+// writeGraphResourceIDList writes one parameterised IN list.
+func writeGraphResourceIDList(query *strings.Builder, args *[]any, ids []domain.ResourceID) {
+	query.WriteString("(")
+	for index, id := range ids {
+		if index > 0 {
+			query.WriteString(", ")
+		}
+		query.WriteString("?")
+		*args = append(*args, id)
+	}
+	query.WriteString(")")
 }
 
 // appendRelationshipScope adds the fail-closed endpoint-scope predicate.

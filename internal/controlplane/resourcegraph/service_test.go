@@ -83,9 +83,10 @@ func newGraphFixture(t *testing.T) *graphFixture {
 		t.Fatalf("build audit service: %v", err)
 	}
 	service, err := resourcegraph.New(resourcegraph.Config{
-		Store: store,
-		Audit: audit,
-		Clock: clock,
+		Store:   store,
+		Audit:   audit,
+		Denials: &graphDenials{store: store, clock: clock},
+		Clock:   clock,
 	})
 	if err != nil {
 		t.Fatalf("build graph service: %v", err)
