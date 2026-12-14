@@ -22,14 +22,21 @@ submit (duplicate? -> fingerprint -> approval -> targets -> impact -> bind one t
 
 A material target, parameter, operation, risk or impact change produces a **new plan with a new
 Plan ID and fingerprint**. Content is never edited in place: the base schema's
-`plans_content_immutable` trigger refuses a rewrite, and migration `0027` adds the same write-once
-rule for the impact provenance. A new plan is a new version; the previous approval cannot authorize
-it because the approval stores the old fingerprint.
+`plans_content_immutable` trigger refuses a rewrite, and migration `0027` adds a complete
+immutable-column trigger covering the fingerprint, targets, steps, impact/provenance, target
+version key, creation metadata, approval window and flags. The approval and task bindings and the
+supersession marker are write-once; only `status` remains a lifecycle column.
+
+A new plan with the same `task_type` and target set is a newer version of the same intent. Plan
+creation marks every older **unbound** proposed/approved version `invalidated`, records
+`superseded_by`/`superseded_at`, and audits `plan.superseded`. The old version is refused at
+submission with `plan_not_executable` / `plan_superseded`; the old approval cannot authorize the
+new content because it stores the old fingerprint.
 
 Expiry is a lifecycle boundary. A proposed or approved plan whose window closed is refused at
-submission; the sweeper records the terminal state for plans nobody bound. To prevent an unbound
-plan from executing, revoke its approval (the plan becomes `invalidated`) or let it expire. #42 does
-not silently invalidate sibling plans because two legitimate plans may target the same node.
+submission; the sweeper records the terminal state for plans nobody bound. Plans with different
+task types, different target sets, or already-bound plans are not superseded; revoke their approval
+or let them expire.
 
 ## Frozen impact and its provenance
 
@@ -78,6 +85,8 @@ re-derives:
 
 | Check | Refusal |
 |---|---|
+| the plan carries reproducible impact provenance (a legacy `{}` row does not) | `precondition_failed` / `plan_provenance_missing` |
+| the plan is not superseded by a newer version | `plan_not_executable` / `plan_superseded` |
 | stored plan content hashes to the stored fingerprint | `precondition_failed` / `plan_fingerprint_drift` |
 | the approval row is `granted` for the same plan and fingerprint, and inside its window | `precondition_failed` / `approval_binding_drift` or `approval_expired` |
 | every node/resource/group target still exists and is executable, and a resource still belongs to the declared node | `precondition_failed` / `plan_target_drift` |
@@ -91,14 +100,16 @@ checked before the precheck.
 
 A refusal is a real security event: `plan.execution_refused` is appended with `outcome=denied`, the
 plan id, the fingerprint, the stable `reason_code` and the compared digests. It never contains
-parameter values or resource content.
+parameter values or resource content. A missing provenance is refused explicitly rather than
+treated as "nothing to verify": the legacy row does not have the analysis input needed to reproduce
+its snapshot.
 
 ## One plan, one execution
 
 `tasks.plan_id` is unique and `plans.task_id` is write-once. The task row and the plan binding
-commit in one transaction, and the binding is a compare-and-set on `status = 'approved'` plus the
-expiry window. A plan revoked or expired between the precheck and the write therefore cannot gain a
-task. The task carries the plan fingerprint, and the Agent's local attempt ledger records it too, so
+commit in one transaction, and the binding is a compare-and-set on `status = 'approved'`, an
+unbound plan and the expiry window. A plan revoked, expired or superseded between the precheck and
+the write therefore cannot gain a task. The task carries the plan fingerprint, and the Agent's local attempt ledger records it too, so
 a later delivery of different approved content is refused. Reusing an `Idempotency-Key` for a
 different plan is `idempotency_conflict`, not a second task.
 
@@ -109,9 +120,10 @@ is refused rather than executed against a stale preview.
 ## Verification
 
 `make dryrun-verify` runs the immutability, impact provenance, reproducible fingerprint, single
-binding, expiry, fingerprint drift, target drift, impact drift and audit tests against the real
-SQLite store, the real Resource Graph service and the real audit chain. The `dryrun` GitHub Actions
-job runs the same target with the race detector, repeats the suite and asserts every named test.
+binding, expiry, fingerprint drift, target drift, impact drift, legacy-provenance refusal,
+column-by-column immutability, supersession and audit tests against the real SQLite store, the real
+Resource Graph service and the real audit chain. The `dryrun` GitHub Actions job runs the same
+target with the race detector, repeats the suite and asserts all 12 named tests.
 See `docs/CI-REQUIRED-CHECKS.md`.
 
 ## Limits and remaining work
@@ -121,8 +133,10 @@ See `docs/CI-REQUIRED-CHECKS.md`.
   a silent fallback here.
 - **Planner-owned snapshots are not re-analysed.** The package planner's resource-specific snapshot
   cannot be reconstructed from the graph; its target set and content digest are still checked.
-- **Legacy plans.** A row written before migration `0027` has no provenance. It is accepted on read
-  and keeps the pre-#42 lifecycle checks; new plans always carry a source.
+- **Legacy plans.** A row written before migration `0027` has an empty provenance object. It is
+  accepted on read so the deployment still starts, but it is **refused at execution** with
+  `plan_provenance_missing`; there is no fail-open "skip the precheck" branch. Recreate the plan to
+  obtain provenance.
 - **Graph availability.** A node-only plan seeds the node resource reported by inventory. If the
   node has not been observed yet, #41 refuses the capture rather than inventing an empty impact.
 - **Owner emergency override and Unknown reconciliation.** These are #43. The declared service

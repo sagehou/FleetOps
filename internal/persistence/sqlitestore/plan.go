@@ -30,7 +30,8 @@ var _ persistence.PlanRepository = (*planRepo)(nil)
 const planColumns = `
        id, task_type, risk, status, fingerprint, targets, steps, impact,
        requires_approval, dry_run_only, created_by_kind, created_by_id,
-       created_at, expires_at, approval_id, task_id, idempotency_key, impact_provenance`
+       created_at, expires_at, approval_id, task_id, idempotency_key,
+       target_key, superseded_by, superseded_at, impact_provenance`
 
 // approvalColumns is the stored approval projection. Keep it in step with scanStoredApproval.
 const approvalColumns = `
@@ -88,16 +89,84 @@ func (p *planRepo) CreatePlan(ctx context.Context, plan domain.Plan, idempotency
 		_, err := tx.ExecContext(ctx, `INSERT INTO plans
 			(id, task_type, risk, status, fingerprint, targets, steps, impact,
 			 requires_approval, dry_run_only, created_by_kind, created_by_id,
-			 created_at, expires_at, approval_id, task_id, idempotency_key, impact_provenance)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 created_at, expires_at, approval_id, task_id, idempotency_key,
+			 target_key, superseded_by, superseded_at, impact_provenance)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			plan.ID, plan.TaskType, string(plan.Risk), string(plan.Status()), plan.Fingerprint,
 			targets, steps, impact, requiresApproval, dryRunOnly,
 			string(plan.CreatedBy.Kind), plan.CreatedBy.ID,
 			formatTime(plan.CreatedAt), formatTime(plan.ExpiresAt),
 			nullableStringPtr(plan.ApprovalID), nullableStringPtr(plan.TaskID), idempotencyKey,
+			plan.TargetKey, nullableStringPtr(plan.SupersededBy), formatTimePtr(plan.SupersededAt),
 			provenance)
 		return err
 	})
+}
+
+// SupersedePlans marks every unbound older plan with the same task type and target key as
+// invalidated by newPlanID. This is the `material_change_detected` lifecycle edge: the same
+// intent now has a newer version. The target key is a canonical digest, so scope order and
+// duplicate entries do not affect version identity. The update and the returned id list happen in
+// one transaction with the caller's plan insert.
+func (p *planRepo) SupersedePlans(ctx context.Context, taskType, targetKey string,
+	newPlanID domain.PlanID, now domain.Timestamp) ([]domain.PlanID, error) {
+	if targetKey == "" || newPlanID == "" {
+		return nil, nil
+	}
+	if taskType == "" || now.IsZero() {
+		return nil, fmt.Errorf("%w: supersession needs a task type and an instant",
+			persistence.ErrInvalidRecord)
+	}
+	superseded := make([]domain.PlanID, 0, 4)
+	err := p.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM plans
+			  WHERE task_type = ? AND target_key = ? AND id <> ?
+			    AND task_id IS NULL AND superseded_by IS NULL
+			    AND status IN ('proposed', 'approved')
+			  ORDER BY created_at, id`, taskType, targetKey, newPlanID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id domain.PlanID
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			superseded = append(superseded, id)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return closeErr
+		}
+		if len(superseded) == 0 {
+			return nil
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE plans
+			  SET status = 'invalidated', superseded_by = ?, superseded_at = ?
+			  WHERE task_type = ? AND target_key = ? AND id <> ?
+			    AND task_id IS NULL AND superseded_by IS NULL
+			    AND status IN ('proposed', 'approved')`,
+			newPlanID, formatTime(now), taskType, targetKey, newPlanID)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if int(affected) != len(superseded) {
+			return fmt.Errorf("supersession marked %d plans, selected %d", affected, len(superseded))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return superseded, nil
 }
 
 // GetPlan reads one plan and its content.
@@ -287,15 +356,17 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 	var (
 		id, taskType, risk, status, fingerprint string
 		targetsJSON, stepsJSON, impactJSON      string
-		provenanceJSON                          string
+		provenanceJSON, targetKey               string
 		requiresApproval, dryRunOnly            int
 		createdByKind, createdByID              string
 		createdAt, expiresAt                    string
 		approvalID, taskID, idempotencyKey      sql.NullString
+		supersededBy, supersededAt              sql.NullString
 	)
 	if err := scanner.Scan(&id, &taskType, &risk, &status, &fingerprint, &targetsJSON, &stepsJSON,
 		&impactJSON, &requiresApproval, &dryRunOnly, &createdByKind, &createdByID,
-		&createdAt, &expiresAt, &approvalID, &taskID, &idempotencyKey, &provenanceJSON); err != nil {
+		&createdAt, &expiresAt, &approvalID, &taskID, &idempotencyKey,
+		&targetKey, &supersededBy, &supersededAt, &provenanceJSON); err != nil {
 		return persistence.StoredPlan{}, mapError(err)
 	}
 	if !contract.PlanLifecycleIsKnown(domain.PlanStatus(status)) {
@@ -338,6 +409,7 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 		Risk:             domain.RiskLevel(risk),
 		Status:           domain.PlanStatus(status),
 		Fingerprint:      fingerprint,
+		TargetKey:        targetKey,
 		Targets:          targets,
 		Steps:            steps,
 		RequiresApproval: requiresApproval == 1,
@@ -356,6 +428,17 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 	if taskID.Valid && taskID.String != "" {
 		value := taskID.String
 		plan.TaskID = &value
+	}
+	if supersededBy.Valid && supersededBy.String != "" {
+		value := domain.PlanID(supersededBy.String)
+		plan.SupersededBy = &value
+	}
+	if supersededAt.Valid && supersededAt.String != "" {
+		value, parseErr := parseTime(supersededAt.String)
+		if parseErr != nil {
+			return persistence.StoredPlan{}, parseErr
+		}
+		plan.SupersededAt = &value
 	}
 	return plan, nil
 }

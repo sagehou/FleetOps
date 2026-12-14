@@ -159,7 +159,7 @@ internal/persistence/sqlitestore/migrations/
 | 0024 | #26 exclusive package-upgrade lock (renumbered from 0022 after a merge-order collision) | shipped |
 | 0025 | #27 Healthchecks.io bindings and the durable check-in queue | shipped |
 | 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
-| 0027 | #42 write-once impact provenance for reproducible Dry Run plans | this PR |
+| 0027 | #42 immutable plan columns, impact provenance and target-version supersession | this PR |
 | 0028+ | next feature Issue | append in a new directory |
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
@@ -180,10 +180,14 @@ append-only attempt triggers. Migration 0005 is not edited. The upgrade test see
 notification and its attempt at version 0025 and asserts the attempt count is unchanged and the
 rebuilt foreign key still targets `notifications`.
 
-`0027_dryrun_impact_provenance.sql` adds `plans.impact_provenance`, the analysis input and
-content digest that make a frozen #41 impact snapshot reproducible. It is an additive JSON column
-with a `{}` default, so pre-#42 plans remain readable, and a trigger makes it write-once under the
-same rule as the rest of the plan content. See [DRY-RUN.md](DRY-RUN.md).
+`0027_dryrun_impact_provenance.sql` adds `plans.impact_provenance` (the analysis input and content
+digest that make a frozen #41 impact snapshot reproducible), `plans.target_key` (the canonical
+target-set digest used to version plans) and the write-once `superseded_by`/`superseded_at` marker.
+It also adds a complete immutable-column trigger alongside the 0001 content trigger, covering the
+approval window, flags, idempotency key, creator metadata and target/version columns, plus
+write-once triggers for `approval_id` and the supersession marker. Legacy rows get an empty
+provenance object and are refused at execution rather than given a fail-open path. See
+[DRY-RUN.md](DRY-RUN.md).
 
 ### Runner behaviour
 

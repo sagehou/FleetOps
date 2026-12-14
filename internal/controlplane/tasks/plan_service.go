@@ -115,6 +115,7 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 	}
 	plan.Risk = assessment.Risk
 	plan.Targets = targets
+	plan.TargetKey = domain.PlanTargetsDigest(targets)
 	plan.Steps = steps
 	plan.Impact = impact
 	plan.ImpactProvenance = provenance
@@ -168,9 +169,18 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 		}
 	}
 
+	var supersededIDs []domain.PlanID
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		if createErr := repos.Plans().CreatePlan(ctx, *plan, key); createErr != nil {
 			return createErr
+		}
+		// A newer plan for the same task type and target set is a new version. The previous
+		// unbound plan is invalidated in this transaction, never left executable beside it.
+		var supersedeErr error
+		supersededIDs, supersedeErr = repos.Plans().SupersedePlans(ctx, plan.TaskType,
+			plan.TargetKey, plan.ID, now)
+		if supersedeErr != nil {
+			return supersedeErr
 		}
 		if approval != nil {
 			if createErr := repos.Plans().CreateApproval(ctx, *approval); createErr != nil {
@@ -193,6 +203,8 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 			"impact_blocked_count":       len(plan.Impact.BlockedRelationships),
 			"impact_depth_limit_reached": plan.Impact.DepthLimitReached,
 			"impact_seed_count":          len(plan.ImpactProvenance.Seeds),
+			"target_key":                 plan.TargetKey,
+			"superseded_plan_ids":        planIDStrings(supersededIDs),
 		}
 		if packageDetail := packagePlanAuditDetail(input); packageDetail != nil {
 			detail["package_upgrade"] = packageDetail
@@ -203,6 +215,11 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 		}
 		if auditErr := s.recordPlanAudit(ctx, repos, actor, domain.AuditActionPlanCreated, *plan, plan.ApprovalID, detail); auditErr != nil {
 			return auditErr
+		}
+		for _, supersededID := range supersededIDs {
+			if auditErr := s.recordPlanSuperseded(ctx, repos, actor, supersededID, *plan, now); auditErr != nil {
+				return auditErr
+			}
 		}
 		if approval != nil {
 			return s.recordPlanAudit(ctx, repos, actor, domain.AuditActionApprovalRequested, *plan, &approval.ID, map[string]any{
@@ -739,6 +756,61 @@ func (s *Service) recordPlanAuditOutcome(ctx context.Context, repos persistence.
 	return err
 }
 
+// recordPlanSuperseded appends one plan.superseded event for the older plan version.
+func (s *Service) recordPlanSuperseded(ctx context.Context, repos persistence.Repositories, actor app.Actor,
+	oldPlanID domain.PlanID, newPlan domain.Plan, now domain.Timestamp) error {
+	eventID, err := s.newID()
+	if err != nil {
+		return fmt.Errorf("generate supersession audit id: %w", err)
+	}
+	auditActor := domain.AuditActor{
+		Principal:     actor.Principal,
+		PrincipalKind: actor.Principal.Kind,
+		OwningUserID:  actor.OwningUserID,
+	}
+	if actor.Principal.Kind == contract.PrincipalKindAgent {
+		agentID := actor.Principal.ID
+		auditActor.AgentID = &agentID
+	}
+	old := oldPlanID
+	event := domain.AuditEvent{
+		ID:          eventID,
+		OccurredAt:  now,
+		RecordedAt:  now,
+		Action:      domain.AuditActionPlanSuperseded,
+		Outcome:     contract.AuditOutcomeSuccess,
+		Actor:       auditActor,
+		Target:      append([]domain.ResourceScope(nil), newPlan.Targets...),
+		PlanID:      &old,
+		RequestID:   actor.RequestID,
+		Transport:   transportOrInternal(actor.Transport),
+		Sensitivity: contract.SensitivitySensitive,
+		Redaction: domain.RedactionRecord{
+			Profile:            contract.RedactionProfileStandard,
+			RulesApplied:       []contract.RedactionRule{},
+			RedactedFields:     []string{},
+			RedactedFieldCount: 0,
+		},
+		Detail: map[string]any{
+			"superseded_by":        newPlan.ID,
+			"new_plan_fingerprint": newPlan.Fingerprint,
+			"task_type":            newPlan.TaskType,
+			"target_key":           newPlan.TargetKey,
+		},
+	}
+	_, err = s.auditTx.RecordTx(ctx, repos, event)
+	return err
+}
+
+// planIDStrings renders plan identifiers for an audit detail array.
+func planIDStrings(ids []domain.PlanID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id)
+	}
+	return out
+}
+
 // recordFailedDecision records a refused decision attempt. It is best-effort: the refusal is
 // returned even if the audit write fails, because turning a denial into a 500 would tell the
 // caller less and would not make the attempt safer. The failure is logged instead.
@@ -768,6 +840,9 @@ func planFromStorage(stored persistence.StoredPlan) (domain.Plan, error) {
 	plan.ExpiresAt = stored.ExpiresAt
 	plan.ApprovalID = stored.ApprovalID
 	plan.TaskID = stored.TaskID
+	plan.TargetKey = stored.TargetKey
+	plan.SupersededBy = stored.SupersededBy
+	plan.SupersededAt = stored.SupersededAt
 	plan.Impact = stored.Impact
 	plan.ImpactProvenance = stored.ImpactProvenance
 	steps := make([]domain.PlanStep, 0, len(stored.Steps))

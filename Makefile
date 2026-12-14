@@ -403,7 +403,10 @@ dryrun-verify: dryrun-test dryrun-test-repeat dryrun-coverage ## Run the Dry Run
 		TestDryRunExecutionRefusesFingerprintDrift \
 		TestDryRunExecutionRefusesTargetDrift \
 		TestDryRunExecutionChecksAreAudited \
-		TestDryRunTaskCreationRequiresAnApprovedUnboundPlan; do \
+		TestDryRunTaskCreationRequiresAnApprovedUnboundPlan \
+		TestDryRunExecutionRefusesMissingProvenance \
+		TestDryRunPlanImmutabilityCoversEveryColumn \
+		TestDryRunNewVersionSupersedesOlderPlan; do \
 		grep -q -- "--- PASS: $$test" $(DRYRUN_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \

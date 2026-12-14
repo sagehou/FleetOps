@@ -149,7 +149,9 @@ therefore have the same digest even when they are captured at different instants
 reproducibility property the plan/approval chain depends on.
 
 Issue #42 also re-runs `VerifyImpactComplete` from the recorded analysis input at submission and
-refuses with `impact_snapshot_drift` when the digest changed. See [DRY-RUN.md](DRY-RUN.md).
+refuses with `impact_snapshot_drift` when the digest changed. A plan written before migration
+`0027` has no analysis input; it is refused at execution with `plan_provenance_missing` rather than
+being treated as an empty snapshot. See [DRY-RUN.md](DRY-RUN.md).
 
 ## Authorization and non-disclosure
 

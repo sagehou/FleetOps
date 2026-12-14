@@ -201,9 +201,11 @@ until #43 reconciles it. `unknown` is not a failure and never carries a `finishe
 ## Execution precheck
 
 A duplicate submission is answered first, so a retry returns the original task. A *new* binding first
-re-derives the approved facts: plan content against its fingerprint, the approval row against the
-same plan and fingerprint, every target against current node/resource state, and the frozen impact
-snapshot against its recorded graph version. A graph-derived snapshot is re-analysed with
+rejects a plan without reproducible impact provenance (`plan_provenance_missing`) and a plan
+superseded by a newer version of the same task type/target set (`plan_superseded`), then re-derives
+the approved facts: plan content against its fingerprint, the approval row against the same plan and
+fingerprint, every target against current node/resource state, and the frozen impact snapshot
+against its recorded graph version. A graph-derived snapshot is re-analysed with
 `VerifyImpactComplete`. Drift refuses the submission with `precondition_failed` and records a
 denied `plan.execution_refused` event; an expired approval keeps `approval_expired`. See
 [DRY-RUN.md](DRY-RUN.md) for the reason codes.

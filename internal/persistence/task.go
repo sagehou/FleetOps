@@ -165,11 +165,13 @@ type PlanStepRecord struct {
 // answer "is this plan approved, unexpired and unbound?", so it reads exactly those columns instead
 // of declaring a second plan model.
 type StoredPlan struct {
-	ID               domain.PlanID
-	TaskType         string
-	Risk             domain.RiskLevel
-	Status           domain.PlanStatus
-	Fingerprint      string
+	ID          domain.PlanID
+	TaskType    string
+	Risk        domain.RiskLevel
+	Status      domain.PlanStatus
+	Fingerprint string
+	// TargetKey is the canonical target-set digest used to version plans that share a task type.
+	TargetKey        string
 	Targets          []domain.ResourceScope
 	Steps            []PlanStepRecord
 	RequiresApproval bool
@@ -179,6 +181,8 @@ type StoredPlan struct {
 	ExpiresAt        domain.Timestamp
 	ApprovalID       *domain.ApprovalID
 	TaskID           *domain.TaskID
+	SupersededBy     *domain.PlanID
+	SupersededAt     *domain.Timestamp
 	Impact           domain.ImpactSnapshot
 	// ImpactProvenance records how Impact was produced so execution can recompute and compare it.
 	// It is provenance, excluded from the plan fingerprint.

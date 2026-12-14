@@ -164,6 +164,7 @@ const (
 	AuditActionPlanExpired          = "plan.expired"
 	AuditActionPlanInvalidated      = "plan.invalidated"
 	AuditActionPlanExecutionRefused = "plan.execution_refused"
+	AuditActionPlanSuperseded       = "plan.superseded"
 	AuditActionApprovalRequested    = "approval.requested"
 	AuditActionApprovalGranted      = "approval.granted"
 	AuditActionApprovalRejected     = "approval.rejected"

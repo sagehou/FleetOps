@@ -2,6 +2,7 @@ package tasks_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -206,6 +207,85 @@ func agentActor(agentID string) app.Actor {
 	}
 }
 
+// planFixtureScope mirrors the stored plan-target JSON for the raw-plan fixture.
+type planFixtureScope struct {
+	Type domain.ScopeType `json:"scope_type"`
+	ID   string           `json:"scope_id"`
+}
+
+// planFixtureStep mirrors the stored plan-step JSON for the raw-plan fixture.
+type planFixtureStep struct {
+	StepID         string                       `json:"step_id"`
+	Operation      string                       `json:"operation"`
+	DependsOn      []string                     `json:"depends_on"`
+	FailurePolicy  domain.TaskStepFailurePolicy `json:"failure_policy"`
+	ParametersHash string                       `json:"parameters_hash"`
+	Reversible     bool                         `json:"reversible"`
+	Parameters     []string                     `json:"parameters"`
+}
+
+// executablePlanFixture builds the content and fingerprint a raw executable plan row must carry.
+//
+// The fixture is policy-approved (no approval row) and has an explicit empty impact snapshot with
+// its provenance. A raw row without that provenance is a legacy row and is refused at execution.
+func planFixture(t *testing.T, taskType, targetsJSON, stepsJSON string) (string, string, string) {
+	t.Helper()
+	var rawTargets []planFixtureScope
+	if err := json.Unmarshal([]byte(targetsJSON), &rawTargets); err != nil {
+		t.Fatalf("decode fixture targets: %v", err)
+	}
+	targets := make([]domain.ResourceScope, 0, len(rawTargets))
+	for _, target := range rawTargets {
+		targets = append(targets, domain.ResourceScope{Type: target.Type, ID: target.ID})
+	}
+	var steps []planFixtureStep
+	if err := json.Unmarshal([]byte(stepsJSON), &steps); err != nil {
+		t.Fatalf("decode fixture steps: %v", err)
+	}
+	plan := &domain.Plan{
+		TaskType:         taskType,
+		Risk:             contract.RiskLevelHigh,
+		Targets:          targets,
+		RequiresApproval: false,
+		DryRunOnly:       false,
+		Impact:           domain.ImpactSnapshot{},
+	}
+	for _, step := range steps {
+		plan.Steps = append(plan.Steps, domain.PlanStep{
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      step.DependsOn,
+			FailurePolicy:  step.FailurePolicy,
+			ParametersHash: step.ParametersHash,
+			ParameterNames: step.Parameters,
+			Reversible:     step.Reversible,
+		})
+	}
+	plan.TargetKey = domain.PlanTargetsDigest(targets)
+	fingerprint, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		t.Fatalf("fingerprint fixture plan: %v", err)
+	}
+	provenance := domain.PlanImpactProvenance{
+		Source:       domain.PlanImpactSourceEmpty,
+		GraphVersion: domain.ImpactSnapshotDigest(domain.ImpactSnapshot{}),
+	}
+	encoded, err := json.Marshal(struct {
+		Source       string `json:"source"`
+		GraphVersion string `json:"graph_version"`
+	}{Source: string(provenance.Source), GraphVersion: provenance.GraphVersion})
+	if err != nil {
+		t.Fatalf("encode fixture provenance: %v", err)
+	}
+	return fingerprint, plan.TargetKey, string(encoded)
+}
+
+// executablePlanFixture builds the systemd restart row used by the Task Engine tests.
+func executablePlanFixture(t *testing.T, targetsJSON, stepsJSON string) (string, string, string) {
+	t.Helper()
+	return planFixture(t, "systemd.restart", targetsJSON, stepsJSON)
+}
+
 // insertPlan writes an approved plan row. Plan creation is #25/#42's work, so the test writes the
 // row the Task Engine binds to instead of pretending to plan.
 func (h *harness) insertPlan(t *testing.T, planID string, status string, targets string) {
@@ -216,11 +296,14 @@ func (h *harness) insertPlan(t *testing.T, planID string, status string, targets
 	if targets == "" {
 		targets = `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
 	}
+	fingerprint, targetKey, provenance := executablePlanFixture(t, targets, steps)
 	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
-		 created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, 'systemd.restart', 'high', ?, ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
-		planID, status, testFingerprint, targets, steps, testUserID, instant, expires); err != nil {
+		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
+		 impact_provenance)
+		VALUES (?, 'systemd.restart', 'high', ?, ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
+		planID, status, fingerprint, targets, steps, testUserID, instant, expires, targetKey,
+		provenance); err != nil {
 		t.Fatalf("insert plan %s: %v", planID, err)
 	}
 }
@@ -234,13 +317,26 @@ func (h *harness) insertPlanWithSteps(t *testing.T, planID, steps string) {
 	targets := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
 	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	fingerprint, targetKey, provenance := executablePlanFixture(t, targets, steps)
 	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
-		 created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
-		planID, testFingerprint, targets, steps, testUserID, instant, expires); err != nil {
+		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
+		 impact_provenance)
+		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
+		planID, fingerprint, targets, steps, testUserID, instant, expires, targetKey,
+		provenance); err != nil {
 		t.Fatalf("insert plan %s: %v", planID, err)
 	}
+}
+
+// planFingerprint reads the fingerprint stored for a raw plan fixture.
+func (h *harness) planFingerprint(t *testing.T, planID string) string {
+	t.Helper()
+	stored, err := h.store.Tasks().GetStoredPlan(context.Background(), planID)
+	if err != nil {
+		t.Fatalf("read plan fingerprint: %v", err)
+	}
+	return stored.Fingerprint
 }
 
 // mustSubmit submits a plan and fails the test on error.
@@ -249,7 +345,7 @@ func (h *harness) insertPlanWithSteps(t *testing.T, planID, steps string) {
 // so the task can be created and the refusal has to come from the claim.
 func mustSubmit(t *testing.T, h *harness, planID string) domain.Task {
 	t.Helper()
-	result, err := h.engine.SubmitTask(context.Background(), operator(), planID, testFingerprint, "submit-"+planID)
+	result, err := h.engine.SubmitTask(context.Background(), operator(), planID, h.planFingerprint(t, planID), "submit-"+planID)
 	if err != nil {
 		t.Fatalf("submit task: %v", err)
 	}
@@ -259,7 +355,7 @@ func mustSubmit(t *testing.T, h *harness, planID string) domain.Task {
 // submit creates the task for an approved plan.
 func (h *harness) submit(t *testing.T, planID string) domain.Task {
 	t.Helper()
-	result, err := h.engine.SubmitTask(context.Background(), operator(), planID, testFingerprint, "submit-"+planID)
+	result, err := h.engine.SubmitTask(context.Background(), operator(), planID, h.planFingerprint(t, planID), "submit-"+planID)
 	if err != nil {
 		t.Fatalf("submit task: %v", err)
 	}
@@ -369,7 +465,7 @@ func TestSubmitBindsTheApprovedPlanExactlyOnce(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 
-	first, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, testFingerprint, "submit-key-one")
+	first, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, h.planFingerprint(t, testPlanID), "submit-key-one")
 	if err != nil {
 		t.Fatalf("first submission: %v", err)
 	}
@@ -382,7 +478,7 @@ func TestSubmitBindsTheApprovedPlanExactlyOnce(t *testing.T) {
 	if len(first.Value.Steps) != 1 || first.Value.Steps[0].StepID != "restart" {
 		t.Fatalf("steps = %+v, want the plan's step", first.Value.Steps)
 	}
-	second, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, testFingerprint, "submit-key-two")
+	second, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, h.planFingerprint(t, testPlanID), "submit-key-two")
 	if err != nil {
 		t.Fatalf("duplicate submission: %v", err)
 	}
@@ -398,7 +494,7 @@ func TestSubmitBindsTheApprovedPlanExactlyOnce(t *testing.T) {
 	}
 	// An unapproved plan is refused as not executable.
 	h.insertPlan(t, testSecondPlan, "proposed", "")
-	if _, err := h.engine.SubmitTask(context.Background(), operator(), testSecondPlan, testFingerprint, ""); err == nil {
+	if _, err := h.engine.SubmitTask(context.Background(), operator(), testSecondPlan, h.planFingerprint(t, testSecondPlan), ""); err == nil {
 		t.Fatalf("an unapproved plan must not be executable")
 	}
 
@@ -487,15 +583,18 @@ func TestClaimRefusesATaskWithBrokenStepIntegrity(t *testing.T) {
 	broken := `[{"step_id":"restart","operation":"systemd.restart","depends_on":["ghost"],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	targets := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
+	fingerprint, targetKey, provenance := executablePlanFixture(t, targets, broken)
 	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
-		 created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 1, 'user', ?, ?, ?)`,
-		testPlanID, testFingerprint, `[{"scope_type":"node","scope_id":"`+testNodeID+`"}]`, broken,
-		testUserID, instant, expires); err != nil {
+		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
+		 impact_provenance)
+		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
+		testPlanID, fingerprint, targets, broken, testUserID, instant, expires, targetKey,
+		provenance); err != nil {
 		t.Fatalf("insert broken plan: %v", err)
 	}
-	if _, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, testFingerprint, ""); err == nil {
+	if _, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, h.planFingerprint(t, testPlanID), ""); err == nil {
 		t.Fatalf("a plan with a dangling dependency must not become a task")
 	}
 	// The claim path refuses such a task too, in case a row predates the submission check.
@@ -1300,7 +1399,7 @@ func TestAuditFailureRollsBackTheStateChange(t *testing.T) {
 	h := &harness{store: store, engine: engine, clock: &testClock{now: testNow}}
 	h.insertPlan(t, testPlanID, "approved", "")
 
-	if _, err := engine.SubmitTask(ctx, operator(), testPlanID, testFingerprint, "audit-failure-key"); err == nil {
+	if _, err := engine.SubmitTask(ctx, operator(), testPlanID, h.planFingerprint(t, testPlanID), "audit-failure-key"); err == nil {
 		t.Fatalf("submission must fail when the audit record cannot be written")
 	}
 	result, err := store.Tasks().ListTasks(ctx, persistence.TaskFilter{Scoped: true, Unrestricted: true}, persistence.Page{Limit: 10})

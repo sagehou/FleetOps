@@ -138,7 +138,16 @@ func (s *Service) revalidatePlanForExecution(ctx context.Context, actor app.Acto
 		return mapPlanStoreError(err)
 	}
 	if stored.ImpactProvenance.Source == "" {
-		return nil
+		return s.refusePlanExecution(ctx, actor, plan, "plan_provenance_missing",
+			app.AuthCodePreconditionFailed, map[string]any{
+				"reason": "the plan has no reproducible impact provenance",
+			})
+	}
+	if stored.SupersededBy != nil && *stored.SupersededBy != "" {
+		return s.refusePlanExecution(ctx, actor, plan, "plan_superseded",
+			app.AuthCodePlanNotExecutable, map[string]any{
+				"superseded_by": *stored.SupersededBy,
+			})
 	}
 
 	recomputed, err := domain.PlanFingerprint(&plan)

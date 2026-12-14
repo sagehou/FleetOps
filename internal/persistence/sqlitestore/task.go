@@ -77,7 +77,8 @@ func (t *taskRepo) CreateTask(ctx context.Context, task domain.Task) error {
 		if task.PlanID != nil {
 			result, err := tx.ExecContext(ctx,
 				`UPDATE plans SET task_id = ?
-				  WHERE id = ? AND task_id IS NULL AND status = 'approved' AND expires_at > ?`,
+				  WHERE id = ? AND task_id IS NULL AND status = 'approved'
+				    AND superseded_by IS NULL AND expires_at > ?`,
 				task.ID, *task.PlanID, formatTime(task.CreatedAt))
 			if err != nil {
 				return err
@@ -914,7 +915,7 @@ func (t *taskRepo) GetStoredPlan(ctx context.Context, id domain.PlanID) (persist
 func (t *taskRepo) BindPlanTask(ctx context.Context, planID domain.PlanID, taskID domain.TaskID) error {
 	return t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		result, err := tx.ExecContext(ctx,
-			`UPDATE plans SET task_id = ? WHERE id = ? AND task_id IS NULL`, taskID, planID)
+			`UPDATE plans SET task_id = ? WHERE id = ? AND task_id IS NULL AND superseded_by IS NULL`, taskID, planID)
 		if err != nil {
 			return err
 		}

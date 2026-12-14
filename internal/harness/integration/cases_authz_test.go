@@ -133,6 +133,10 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		c.Fail("build node: %v", err)
 		return
 	}
+	if err := node.ApplyTrigger("enrollment_completed", instant); err != nil {
+		c.Fail("activate node: %v", err)
+		return
+	}
 	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
 		c.Fail("create node: %v", err)
 		return
@@ -153,15 +157,37 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		return
 	}
 	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	targets := `[{"scope_type":"node","scope_id":"` + nodeID + `"}]`
+	planTargets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}}
+	plan := &domain.Plan{
+		TaskType: "systemd.restart",
+		Risk:     contract.RiskLevelHigh,
+		Targets:  planTargets,
+		Steps: []domain.PlanStep{{
+			StepID:         "restart",
+			Operation:      "systemd.restart",
+			DependsOn:      []string{},
+			FailurePolicy:  contract.TaskStepFailurePolicyStopDependents,
+			ParametersHash: "sha256:params",
+		}},
+	}
+	plan.TargetKey = domain.PlanTargetsDigest(planTargets)
+	fingerprint, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		c.Fail("fingerprint plan: %v", err)
+		return
+	}
+	provenance := `{"source":"empty","graph_version":"` + domain.ImpactSnapshotDigest(domain.ImpactSnapshot{}) + `"}`
 	if _, err := store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
-		 created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, 'systemd.restart', 'high', 'approved', 'sha256:revocation',
-		        json_array(json_object('scope_type','node','scope_id',?)), ?, '{}', 1,
-		        'user', ?, ?, ?)`,
-		planID, nodeID, steps, userID,
+		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
+		 impact_provenance)
+		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0,
+		        'user', ?, ?, ?, ?, ?)`,
+		planID, fingerprint, targets, steps, userID,
 		instant.Format("2006-01-02T15:04:05.000000000Z"),
-		instant.Add(2*time.Hour).Format("2006-01-02T15:04:05.000000000Z")); err != nil {
+		instant.Add(2*time.Hour).Format("2006-01-02T15:04:05.000000000Z"),
+		plan.TargetKey, provenance); err != nil {
 		c.Fail("insert plan: %v", err)
 		return
 	}
@@ -191,7 +217,7 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		Transport:      domain.TransportAgent,
 	}
 
-	submitted, err := engine.SubmitTask(ctx, operator, planID, "sha256:revocation", "revocation-case-key")
+	submitted, err := engine.SubmitTask(ctx, operator, planID, "", "revocation-case-key")
 	c.NoError(err, "submit the task")
 	if err != nil {
 		return

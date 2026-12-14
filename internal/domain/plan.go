@@ -180,7 +180,8 @@ const (
 // change changes it, while an unrelated relationship change does not.
 //
 // The zero value is a legacy row written before migration 0027. It is accepted on read so an
-// upgrade does not turn stored plans into corrupt rows, but a new plan always carries a source.
+// upgrade does not turn stored plans into corrupt rows, but execution refuses it: there is no
+// analysis input to reproduce. A new plan always carries a source.
 type PlanImpactProvenance struct {
 	Source       PlanImpactSource
 	Seeds        []ResourceID
@@ -248,6 +249,7 @@ type Plan struct {
 	TaskType         string
 	Risk             RiskLevel
 	Fingerprint      string
+	TargetKey        string
 	Targets          []ResourceScope
 	Steps            []PlanStep
 	Impact           ImpactSnapshot
@@ -259,6 +261,8 @@ type Plan struct {
 	ExpiresAt        Timestamp
 	ApprovalID       *ApprovalID
 	TaskID           *TaskID
+	SupersededBy     *PlanID
+	SupersededAt     *Timestamp
 
 	status PlanStatus
 }
@@ -325,6 +329,9 @@ func (p *Plan) Validate(maxSteps int) error {
 	if p.ImpactProvenance.GraphVersion != "" &&
 		p.ImpactProvenance.GraphVersion != ImpactSnapshotDigest(p.Impact) {
 		return errors.New("plan impact provenance does not match the frozen impact snapshot")
+	}
+	if p.TargetKey != "" && p.TargetKey != PlanTargetsDigest(p.Targets) {
+		return errors.New("plan target key does not match the target set")
 	}
 	if len(p.Targets) == 0 {
 		return errors.New("plan must target at least one resource scope")

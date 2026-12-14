@@ -483,6 +483,16 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	} else if !errors.Is(existingErr, persistence.ErrNotFound) {
 		return app.IdempotentResult[domain.Task]{}, mapStoreError(existingErr)
 	}
+	if plan.SupersededBy != nil && *plan.SupersededBy != "" {
+		domainPlan, hydrateErr := planFromStorage(plan)
+		if hydrateErr != nil {
+			return app.IdempotentResult[domain.Task]{}, mapStoreError(hydrateErr)
+		}
+		return app.IdempotentResult[domain.Task]{}, s.refusePlanExecution(ctx, actor, domainPlan,
+			"plan_superseded", app.AuthCodePlanNotExecutable, map[string]any{
+				"superseded_by": *plan.SupersededBy,
+			})
+	}
 	if err := executable(plan, now); err != nil {
 		return app.IdempotentResult[domain.Task]{}, err
 	}
@@ -573,6 +583,10 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 
 // executable reports whether a plan may be bound to an execution now.
 func executable(plan persistence.StoredPlan, now domain.Timestamp) error {
+	if plan.SupersededBy != nil && *plan.SupersededBy != "" {
+		return app.NewAuthError(app.AuthCodePlanNotExecutable,
+			"the plan was superseded by a newer version")
+	}
 	if plan.DryRunOnly {
 		return app.NewAuthError(app.AuthCodePlanNotExecutable, "a dry-run-only plan cannot be executed")
 	}
