@@ -35,7 +35,7 @@ func newFakeRepository() *fakeRepository {
 }
 
 func (f *fakeRepository) seed(snapshot agentcompose.Snapshot) {
-	f.snapshots[string(snapshot.NodeID)+"\x00"+snapshot.Project+"\x00"+snapshot.Digest] = snapshot
+	f.snapshots[snapshot.NodeID+"\x00"+snapshot.Project+"\x00"+snapshot.Digest] = snapshot
 }
 
 func (f *fakeRepository) GetComposeSnapshot(_ context.Context, nodeID domain.NodeID,

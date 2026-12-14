@@ -96,7 +96,7 @@ func insertComposeSnapshot(t *testing.T, store *sqlitestore.Store, snapshot agen
 	if _, err := store.Database().Writer().ExecContext(context.Background(), `
 INSERT INTO compose_snapshot (node_id, project, digest, captured_at, complete, protected, snapshot_json)
 VALUES (?, ?, ?, ?, ?, 0, ?)`,
-		string(snapshot.NodeID), snapshot.Project, snapshot.Digest,
+		snapshot.NodeID, snapshot.Project, snapshot.Digest,
 		snapshot.CapturedAt.UTC().Format(time.RFC3339Nano), complete, string(safe)); err != nil {
 		t.Fatalf("insert Compose snapshot: %v", err)
 	}

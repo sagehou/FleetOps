@@ -176,7 +176,7 @@ func NewRestoration(config RestorationConfig) (*Restoration, error) {
 // against the recorded project root and refuses a protected project or container before any
 // adapter call. It never changes the host.
 func (r *Restoration) Plan(ctx context.Context, nodeID domain.NodeID, project, digest string) (RestorePlan, error) {
-	if strings.TrimSpace(string(nodeID)) == "" {
+	if strings.TrimSpace(nodeID) == "" {
 		return RestorePlan{}, fmt.Errorf("%w: a node id is required", ErrDenied)
 	}
 	trimmed := strings.TrimSpace(project)

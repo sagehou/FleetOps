@@ -42,14 +42,14 @@ type composeFrame struct {
 	uncollected bool
 }
 
-// ParseCompose reads the controlled subset of a Compose file.
+// parseCompose reads the controlled subset of a Compose file.
 //
 // The parser is intentionally not a general YAML implementation. It reads the keys FleetOps
 // controls (services, image, ports, environment names, limits, mount metadata, working directory,
 // env-file/secret/network/volume names) and records every other declared key as "uncollected"
 // rather than reading its value. That is the boundary: an unknown field is reported as unknown,
 // never guessed at and never treated as empty.
-func ParseCompose(content []byte) (parsedCompose, error) {
+func parseCompose(content []byte) (parsedCompose, error) {
 	if len(content) == 0 {
 		return parsedCompose{}, fmt.Errorf("%w: the Compose file is empty", ErrInvalid)
 	}
@@ -250,8 +250,8 @@ func parseService(name string, lines []composeLine) (*Service, []string) {
 		if key == "" {
 			continue
 		}
-		switch {
-		case parent == "":
+		switch parent {
+		case "":
 			switch key {
 			case "image":
 				service.Image = unquote(value)
@@ -341,7 +341,7 @@ func parseService(name string, lines []composeLine) (*Service, []string) {
 				markDeclared(key, false)
 				stack = append(stack, composeFrame{indent: line.indent, key: key, path: key, uncollected: true})
 			}
-		case parent == "deploy":
+		case "deploy":
 			switch key {
 			case "resources":
 				markDeclared(parent+"."+key, true)
@@ -350,7 +350,7 @@ func parseService(name string, lines []composeLine) (*Service, []string) {
 				markDeclared(parent+"."+key, false)
 				stack = append(stack, composeFrame{indent: line.indent, key: key, path: parent + "." + key, uncollected: true})
 			}
-		case parent == "deploy.resources":
+		case "deploy.resources":
 			if key == "limits" || key == "reservations" {
 				markDeclared(parent+"."+key, true)
 				stack = append(stack, composeFrame{indent: line.indent, key: key, path: parent + "." + key})
@@ -358,7 +358,7 @@ func parseService(name string, lines []composeLine) (*Service, []string) {
 				markDeclared(parent+"."+key, false)
 				stack = append(stack, composeFrame{indent: line.indent, key: key, path: parent + "." + key, uncollected: true})
 			}
-		case parent == "deploy.resources.limits":
+		case "deploy.resources.limits":
 			switch key {
 			case "cpus":
 				service.Limits.CPUs = unquote(value)
@@ -372,7 +372,7 @@ func parseService(name string, lines []composeLine) (*Service, []string) {
 			default:
 				markDeclared(parent+"."+key, false)
 			}
-		case parent == "deploy.resources.reservations":
+		case "deploy.resources.reservations":
 			switch key {
 			case "cpus":
 				service.Limits.CPUs = unquote(value)
@@ -383,33 +383,33 @@ func parseService(name string, lines []composeLine) (*Service, []string) {
 			default:
 				markDeclared(parent+"."+key, false)
 			}
-		case parent == "environment":
+		case "environment":
 			addEnv(key + ":" + value)
-		case parent == "ports":
+		case "ports":
 			if validatePort(key) {
 				service.Ports = append(service.Ports, key)
 			} else {
 				warnings = append(warnings, "port")
 			}
-		case parent == "volumes":
+		case "volumes":
 			if mount, ok := parseMount(key + ":" + value); ok {
 				service.Mounts = append(service.Mounts, mount)
 			} else {
 				warnings = append(warnings, "mount")
 			}
-		case parent == "env_file":
+		case "env_file":
 			if ref, ok := validateReference(key); ok {
 				service.envFiles = append(service.envFiles, ref)
 			} else {
 				warnings = append(warnings, "env_file")
 			}
-		case parent == "secrets":
+		case "secrets":
 			if name, ok := validateKeyName(key); ok {
 				service.secrets = append(service.secrets, name)
 			} else {
 				warnings = append(warnings, "secret")
 			}
-		case parent == "networks":
+		case "networks":
 			if name, ok := validateKeyName(key); ok {
 				service.networks = append(service.networks, name)
 			} else {

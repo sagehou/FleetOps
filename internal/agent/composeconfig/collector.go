@@ -70,7 +70,7 @@ type Collector struct {
 
 // NewCollector validates a collector.
 func NewCollector(config CollectorConfig) (*Collector, error) {
-	if strings.TrimSpace(string(config.NodeID)) == "" {
+	if strings.TrimSpace(config.NodeID) == "" {
 		return nil, errors.New("composeconfig: a node id is required")
 	}
 	if config.Containers == nil {
@@ -282,7 +282,7 @@ func (c *Collector) readFile(root, relative, absolute string) (readResult, error
 			Sensitive: true,
 		}}, nil
 	}
-	read, err := ReadConfigFile(root, absolute, c.config.MaxFileBytes)
+	read, err := readConfigFile(root, absolute, c.config.MaxFileBytes)
 	if err != nil {
 		return readResult{source: SourceFile{Path: relative, Size: info.Size()}}, err
 	}
@@ -295,7 +295,7 @@ func (c *Collector) readFile(root, relative, absolute string) (readResult, error
 		source.Sensitive = true
 		return readResult{source: source}, nil
 	}
-	parsed, err := ParseCompose(read.Content)
+	parsed, err := parseCompose(read.Content)
 	if err != nil {
 		source.Sensitive = true
 		return readResult{source: source}, err

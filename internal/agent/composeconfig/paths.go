@@ -218,12 +218,12 @@ type fileRead struct {
 	Truncated bool
 }
 
-// ReadConfigFile reads one already-validated Compose file.
+// readConfigFile reads one already-validated Compose file.
 //
 // The file is opened with O_NOFOLLOW and the opened file's identity is compared with the earlier
 // Lstat, so a path swapped for a symlink between validation and read is refused. At most
 // maxBytes are read; a larger file is reported as truncated metadata rather than parsed.
-func ReadConfigFile(root, file string, maxBytes int64) (fileRead, error) {
+func readConfigFile(root, file string, maxBytes int64) (fileRead, error) {
 	if maxBytes <= 0 {
 		maxBytes = MaxFileBytes
 	}

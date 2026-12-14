@@ -171,6 +171,7 @@ func (s *Store) Watchtower() persistence.WatchtowerRepository {
 	return &watchtowerRepo{r: &repos{store: s}}
 }
 
+// ComposeConfig returns the safe Compose snapshot and restore-plan repository (#55).
 func (s *Store) ComposeConfig() persistence.ComposeConfigRepository {
 	return &composeRepo{r: &repos{store: s}}
 }

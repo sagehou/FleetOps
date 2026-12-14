@@ -21,7 +21,7 @@ func newMemorySnapshots() *memorySnapshots {
 }
 
 func snapshotKey(nodeID domain.NodeID, project, digest string) string {
-	return string(nodeID) + "\x00" + project + "\x00" + digest
+	return nodeID + "\x00" + project + "\x00" + digest
 }
 
 func (m *memorySnapshots) SaveSnapshot(_ context.Context, snapshot Snapshot) error {
@@ -324,10 +324,10 @@ func TestPathEscapeAndSymlinkAreRefused(t *testing.T) {
 	if _, err := ValidateRestorePath(dir, "../escape.yaml"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("traversal restore path error = %v", err)
 	}
-	real := filepath.Join(dir, "real.yaml")
-	writeFile(t, real, safeComposeYAML)
+	realPath := filepath.Join(dir, "real.yaml")
+	writeFile(t, realPath, safeComposeYAML)
 	link := filepath.Join(dir, "link.yaml")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(realPath, link); err != nil {
 		t.Fatalf("create symlink: %v", err)
 	}
 	if _, _, err := ValidateConfigRef(dir, link); !errors.Is(err, ErrDenied) {

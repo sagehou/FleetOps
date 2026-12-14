@@ -294,7 +294,7 @@ func TestParserDistinguishesDeclaredFromCollected(t *testing.T) {
     build: .
     working_dir: /srv/app
 `)
-	parsed, err := ParseCompose(content)
+	parsed, err := parseCompose(content)
 	if err != nil {
 		t.Fatalf("parse compose: %v", err)
 	}

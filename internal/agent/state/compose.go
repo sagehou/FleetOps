@@ -70,7 +70,7 @@ ON CONFLICT (node_id, project, digest) DO UPDATE SET
     complete = excluded.complete,
     snapshot_json = excluded.snapshot_json,
     content_json = excluded.content_json`,
-		string(snapshot.NodeID), snapshot.Project, snapshot.Digest,
+		snapshot.NodeID, snapshot.Project, snapshot.Digest,
 		FormatTime(snapshot.CapturedAt), complete, string(safe), string(encodedContents)); err != nil {
 		return fmt.Errorf("state: store Compose snapshot %s: %w", snapshot.Digest, err)
 	}
@@ -93,7 +93,7 @@ WHERE node_id = ? AND project = ?
     WHERE node_id = ? AND project = ?
     ORDER BY captured_at DESC, digest DESC
     LIMIT ?
-  )`, string(nodeID), project, string(nodeID), project, s.maxPer); err != nil {
+  )`, nodeID, project, nodeID, project, s.maxPer); err != nil {
 		return fmt.Errorf("state: prune Compose snapshot history: %w", err)
 	}
 	return nil
@@ -109,7 +109,7 @@ func (s *ComposeStore) GetSnapshot(ctx context.Context, nodeID domain.NodeID,
 	err := s.db.SQL().QueryRowContext(ctx, `
 SELECT snapshot_json, content_json FROM agent_compose_snapshot
 WHERE node_id = ? AND project = ? AND digest = ?`,
-		string(nodeID), project, digest).Scan(&safeRaw, &contentsRaw)
+		nodeID, project, digest).Scan(&safeRaw, &contentsRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return composeconfig.Snapshot{}, fmt.Errorf("state: Compose snapshot not found")
 	}
@@ -154,7 +154,7 @@ func (s *ComposeStore) ListSnapshots(ctx context.Context, nodeID domain.NodeID,
 SELECT snapshot_json FROM agent_compose_snapshot
 WHERE node_id = ? AND project = ?
 ORDER BY captured_at DESC, digest DESC
-LIMIT ?`, string(nodeID), project, limit)
+LIMIT ?`, nodeID, project, limit)
 	if err != nil {
 		return nil, fmt.Errorf("state: list Compose snapshots: %w", err)
 	}
@@ -182,7 +182,7 @@ func (s *ComposeStore) ComposeProjectExists(ctx context.Context, nodeID domain.N
 	var found int
 	err := s.db.SQL().QueryRowContext(ctx,
 		`SELECT 1 FROM agent_compose_snapshot WHERE node_id = ? AND project = ? LIMIT 1`,
-		string(nodeID), project).Scan(&found)
+		nodeID, project).Scan(&found)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return false, nil

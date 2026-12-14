@@ -31,7 +31,7 @@ func (c *composeRepo) GetComposeSnapshot(ctx context.Context, nodeID domain.Node
 	err := c.r.read().QueryRowContext(ctx, `
 SELECT snapshot_json FROM compose_snapshot
 WHERE node_id = ? AND project = ? AND digest = ?`,
-		string(nodeID), project, digest).Scan(&raw)
+		nodeID, project, digest).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return agentcompose.Snapshot{}, persistence.ErrNotFound
 	}
@@ -63,7 +63,7 @@ func (c *composeRepo) ListComposeSnapshots(ctx context.Context,
 	args := make([]any, 0, 8)
 	if filter.NodeID != "" {
 		query.WriteString(" AND node_id = ?")
-		args = append(args, string(filter.NodeID))
+		args = append(args, filter.NodeID)
 	}
 	if filter.Project != "" {
 		query.WriteString(" AND project = ?")
@@ -111,7 +111,7 @@ INSERT INTO compose_restore_plan (
     plan_id, node_id, project, snapshot_digest, fingerprint, created_at, plan_json
 ) VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (plan_id) DO NOTHING`,
-			plan.PlanID, string(plan.NodeID), plan.Project, plan.SnapshotDigest, plan.Fingerprint,
+			plan.PlanID, plan.NodeID, plan.Project, plan.SnapshotDigest, plan.Fingerprint,
 			plan.CreatedAt.UTC().Format(time.RFC3339Nano), string(encoded))
 		if execErr != nil {
 			return fmt.Errorf("store Compose restore plan: %w", execErr)
@@ -150,7 +150,7 @@ func appendComposeScope(query *strings.Builder, args *[]any, filter persistence.
 	if len(filter.AllowedNodeIDs) > 0 {
 		clauses = append(clauses, "node_id IN ("+placeholders(len(filter.AllowedNodeIDs))+")")
 		for _, nodeID := range filter.AllowedNodeIDs {
-			*args = append(*args, string(nodeID))
+			*args = append(*args, nodeID)
 		}
 	}
 	if len(filter.AllowedNodeGroupIDs) > 0 {
@@ -158,7 +158,7 @@ func appendComposeScope(query *strings.Builder, args *[]any, filter persistence.
 			"node_id IN (SELECT id FROM nodes WHERE node_group_id IN ("+
 				placeholders(len(filter.AllowedNodeGroupIDs))+"))")
 		for _, groupID := range filter.AllowedNodeGroupIDs {
-			*args = append(*args, string(groupID))
+			*args = append(*args, groupID)
 		}
 	}
 	if len(clauses) == 0 {
