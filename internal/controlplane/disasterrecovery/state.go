@@ -324,9 +324,9 @@ func checkShardRelationships(shard *StateShard) error {
 }
 
 func shardDigest(shard StateShard) (string, error) {
-	copy := shard
-	copy.Checksum = ""
-	encoded, err := canonicalJSON(copy)
+	clone := shard
+	clone.Checksum = ""
+	encoded, err := canonicalJSON(clone)
 	if err != nil {
 		return "", err
 	}

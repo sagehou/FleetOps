@@ -286,7 +286,7 @@ func identityRef(identity domain.AgentIdentity) StateIdentityRef {
 		KeyAlgorithm:         string(identity.KeyAlgorithm),
 		PublicKeyFingerprint: identity.PublicKeyFingerprint,
 		Status:               string(identity.Status()),
-		OwningUserID:         string(identity.OwningUserID),
+		OwningUserID:         identity.OwningUserID,
 		AgentVersion:         identity.AgentVersion,
 		LastSeenAt:           formatInstantPtr(identity.LastSeenAt),
 		RevokedAt:            formatInstantPtr(identity.RevokedAt),

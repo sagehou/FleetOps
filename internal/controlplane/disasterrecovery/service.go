@@ -356,7 +356,7 @@ func (s *Service) takeApplicationState(ctx context.Context, batch domain.DRBatch
 	return batch, nil
 }
 
-func (s *Service) completeBatch(ctx context.Context, batch domain.DRBatch, batchDir, reason string) (domain.DRBatch, error) {
+func (s *Service) completeBatch(ctx context.Context, batch domain.DRBatch, batchDir, _ string) (domain.DRBatch, error) {
 	var total int64
 	for _, member := range batch.Members {
 		total += member.SizeBytes
@@ -466,7 +466,7 @@ func (s *Service) ListBatches(ctx context.Context, limit int) ([]domain.DRBatch,
 }
 
 // assess re-reads both members and the application-state document without changing them.
-func (s *Service) assess(ctx context.Context, batch domain.DRBatch) (domain.DRBatch, error) {
+func (s *Service) assess(_ context.Context, batch domain.DRBatch) (domain.DRBatch, error) {
 	database, ok := batch.Member(domain.DRMemberDatabase)
 	if !ok {
 		return batch, newErrorf(domain.DRCodeBatchUnavailable, "batch %s is missing the database member", batch.ID)
@@ -757,9 +757,9 @@ func (s *Service) Prune(ctx context.Context, retain int) (PruneResult, error) {
 			"retain %d is outside [1, %d]", retain, MaxDRRetain)
 	}
 	var (
-		result  PruneResult
-		page    = persistence.Page{Limit: persistence.MaxPageLimit}
-		errors_ []error
+		result      PruneResult
+		page        = persistence.Page{Limit: persistence.MaxPageLimit}
+		pruneErrors []error
 	)
 	for {
 		batches, err := s.repo.ListBatches(ctx, page)
@@ -777,12 +777,12 @@ func (s *Service) Prune(ctx context.Context, retain int) (PruneResult, error) {
 			}
 			if err := s.safeRemoveBatchDir(batch.ID); err != nil {
 				result.Errors = append(result.Errors, boundedDetail(err.Error()))
-				errors_ = append(errors_, err)
+				pruneErrors = append(pruneErrors, err)
 				continue
 			}
 			if err := s.repo.DeleteBatch(ctx, batch.ID); err != nil {
 				result.Errors = append(result.Errors, boundedDetail(err.Error()))
-				errors_ = append(errors_, err)
+				pruneErrors = append(pruneErrors, err)
 				continue
 			}
 			result.Pruned = append(result.Pruned, batch.ID)
@@ -792,9 +792,9 @@ func (s *Service) Prune(ctx context.Context, retain int) (PruneResult, error) {
 		}
 		page = persistence.Page{Cursor: batches.NextCursor, Limit: persistence.MaxPageLimit}
 	}
-	if len(errors_) > 0 {
+	if len(pruneErrors) > 0 {
 		result.Retained = retain
-		return result, errors.Join(errors_...)
+		return result, errors.Join(pruneErrors...)
 	}
 	result.Retained = retain
 	return result, nil

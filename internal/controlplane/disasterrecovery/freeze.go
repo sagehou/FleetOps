@@ -45,7 +45,7 @@ func NewFileWriteGate(path string) (*FileWriteGate, error) {
 }
 
 // StopWrites creates the freeze marker and returns its token and evidence.
-func (g *FileWriteGate) StopWrites(ctx context.Context) (string, map[string]any, error) {
+func (g *FileWriteGate) StopWrites(_ context.Context) (string, map[string]any, error) {
 	if _, err := os.Stat(g.path); err == nil {
 		return "", nil, newErrorf(domain.DRCodeFreezeFailed, "a write freeze is already active at %s", g.path)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -95,7 +95,7 @@ func (g *FileWriteGate) StopWrites(ctx context.Context) (string, map[string]any,
 
 // ResumeWrites removes the freeze marker. A marker that is already absent is reported as resumed,
 // so an operator who removed it during a hang is not treated as a second failure.
-func (g *FileWriteGate) ResumeWrites(ctx context.Context, token string) (map[string]any, error) {
+func (g *FileWriteGate) ResumeWrites(_ context.Context, token string) (map[string]any, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, newErrorf(domain.DRCodeResumeFailed, "a freeze token is required to resume writes")
 	}

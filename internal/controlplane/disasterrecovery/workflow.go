@@ -39,6 +39,7 @@ func NewDefaultWorkflowOps(service *Service) *DefaultWorkflowOps {
 	return &DefaultWorkflowOps{service: service, quiescer: service.quiescer}
 }
 
+// StopWrites freezes application writes through the configured hook.
 func (o *DefaultWorkflowOps) StopWrites(ctx context.Context) (string, map[string]any, error) {
 	if o.quiescer == nil {
 		return "", nil, newErrorf(domain.DRCodeQuiesceUnavailable,
@@ -47,10 +48,12 @@ func (o *DefaultWorkflowOps) StopWrites(ctx context.Context) (string, map[string
 	return o.quiescer.StopWrites(ctx)
 }
 
+// TakeSnapshot produces one complete application-consistent batch.
 func (o *DefaultWorkflowOps) TakeSnapshot(ctx context.Context) (domain.DRBatch, error) {
 	return o.service.CreateBatch(ctx, "disaster recovery workflow")
 }
 
+// Backup commits the batch and, when a backup engine is configured, copies it off-host.
 func (o *DefaultWorkflowOps) Backup(ctx context.Context, batch domain.DRBatch) (map[string]any, error) {
 	if o.service.offHost == nil {
 		return map[string]any{
@@ -74,10 +77,12 @@ func (o *DefaultWorkflowOps) Backup(ctx context.Context, batch domain.DRBatch) (
 	}, nil
 }
 
+// RestoreTarget restores the batch database into a fresh shadow target.
 func (o *DefaultWorkflowOps) RestoreTarget(ctx context.Context, batch domain.DRBatch) (domain.DRDrill, error) {
 	return o.service.RestoreShadow(ctx, batch.ID)
 }
 
+// Verify checks the application-state half of a running drill and cleans up the shadow target.
 func (o *DefaultWorkflowOps) Verify(ctx context.Context, drill domain.DRDrill) (domain.DRDrill, map[string]any, error) {
 	verified, err := o.service.VerifyShadow(ctx, drill)
 	if err != nil {
@@ -93,6 +98,7 @@ func (o *DefaultWorkflowOps) Verify(ctx context.Context, drill domain.DRDrill) (
 	}, nil
 }
 
+// ResumeWrites removes the write-freeze marker the workflow created.
 func (o *DefaultWorkflowOps) ResumeWrites(ctx context.Context, token string) (map[string]any, error) {
 	if o.quiescer == nil {
 		return nil, newErrorf(domain.DRCodeResumeFailed, "no write-freeze hook is configured")
@@ -143,17 +149,10 @@ func (s *Service) RunWorkflow(ctx context.Context, ops WorkflowOps) (domain.DRWo
 			Evidence:  evidence,
 		}
 		if stepErr != nil {
-			step.Status = status
-			if status == domain.DRStepInterrupted {
-				step.ErrorCode = CodeOf(stepErr)
-			} else {
-				step.ErrorCode = CodeOf(stepErr)
-			}
+			step.ErrorCode = CodeOf(stepErr)
 			step.Detail = boundedDetail(DetailOf(stepErr))
-			step.FinishedAt = nowPtr(s.now())
-		} else {
-			step.FinishedAt = nowPtr(s.now())
 		}
+		step.FinishedAt = nowPtr(s.now())
 		step.DurationMS = step.FinishedAt.Sub(step.StartedAt).Milliseconds()
 		if err := s.repo.AppendWorkflowStep(ctx, run.ID, position, step); err != nil {
 			return newErrorf(domain.DRCodeInternal, "record step %s: %v", name, err)
@@ -308,7 +307,7 @@ func (s *Service) cleanupResume(ctx context.Context, ops WorkflowOps, token, fai
 }
 
 func evidenceText(evidence map[string]any) string {
-	if evidence == nil || len(evidence) == 0 {
+	if len(evidence) == 0 {
 		return "none"
 	}
 	keys := make([]string, 0, len(evidence))
