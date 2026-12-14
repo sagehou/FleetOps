@@ -7,12 +7,12 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
-// TestMigrationHistoryIsContiguousThrough0032 proves the embedded global migration history has no
+// TestMigrationHistoryIsContiguousThrough0033 proves the embedded global migration history has no
 // gap and ends at the #51 disaster-recovery migration.
 //
 // The loader rejects a build whose version sequence is not contiguous from 1, so a renumbered
 // collision or a forgotten gap-filler would fail here instead of at the first database open.
-func TestMigrationHistoryIsContiguousThrough0032(t *testing.T) {
+func TestMigrationHistoryIsContiguousThrough0033(t *testing.T) {
 	set, err := sqlitestore.Migrations()
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
@@ -31,16 +31,16 @@ func TestMigrationHistoryIsContiguousThrough0032(t *testing.T) {
 	if latest := set.Latest(); latest != int64(len(migrations)) {
 		t.Fatalf("Latest() = %d, want %d", latest, len(migrations))
 	}
-	if latest := set.Latest(); latest != 32 {
-		t.Fatalf("latest migration version = %d, want 32", latest)
+	if latest := set.Latest(); latest != 33 {
+		t.Fatalf("latest migration version = %d, want 33", latest)
 	}
 	found := false
 	for _, migration := range migrations {
-		if migration.Version == 32 && strings.Contains(migration.Source, "disasterrecovery") {
+		if migration.Version == 33 && strings.Contains(migration.Source, "disasterrecovery") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("the 0032 disaster-recovery migration is not in the embedded history")
+		t.Fatal("the 0033 disaster-recovery migration is not in the embedded history")
 	}
 }

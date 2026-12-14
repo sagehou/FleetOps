@@ -162,6 +162,9 @@ type Repositories interface {
 	// members, shadow restore drills and checkpointed recovery workflow runs. It stores metadata
 	// only; the snapshot and state files remain outside the live database.
 	DisasterRecovery() DisasterRecoveryRepository
+	// ComposeConfig is the additive surface owned by Issue #55: safe Compose snapshots and
+	// immutable dry-run restore plans. It has no file-body column.
+	ComposeConfig() ComposeConfigRepository
 	// SystemdAdmin is the additive surface owned by Issue #54: the operator's unit management
 	// decision and the exact content of an approved drop-in revision. It is separate from the
 	// resource inventory because a decision must survive every later observation.

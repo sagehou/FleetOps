@@ -255,6 +255,32 @@ CREATE TABLE IF NOT EXISTS agent_watchtower_state (
     CHECK (length(key) BETWEEN 1 AND 512)
 );
 `,
+	// Level 11 (Issue #55): versioned Compose configuration snapshots.
+	//
+	// The node-local Compose files stay the authority. A row is the safe projection of one
+	// capture plus the local file bodies the snapshot may restore. The two are separate columns
+	// so the projection can be read and reported without ever selecting a file body, and the
+	// body is retained only for a non-sensitive file. The table is immutable: SaveSnapshot is
+	// an idempotent insert on the digest, and the only deletion is the history-bound prune.
+	`
+CREATE TABLE IF NOT EXISTS agent_compose_snapshot (
+    node_id       TEXT NOT NULL,
+    project       TEXT NOT NULL,
+    digest        TEXT NOT NULL,
+    captured_at   TEXT NOT NULL,
+    complete      INTEGER NOT NULL CHECK (complete IN (0, 1)),
+    snapshot_json TEXT NOT NULL
+        CHECK (json_valid(snapshot_json) AND json_type(snapshot_json) = 'object'),
+    content_json  TEXT NOT NULL
+        CHECK (json_valid(content_json) AND json_type(content_json) = 'object'),
+    PRIMARY KEY (node_id, project, digest),
+    CHECK (length(project) BETWEEN 1 AND 63),
+    CHECK (length(digest) BETWEEN 8 AND 128)
+);
+
+CREATE INDEX IF NOT EXISTS agent_compose_snapshot_history
+    ON agent_compose_snapshot (node_id, project, captured_at DESC, digest DESC);
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

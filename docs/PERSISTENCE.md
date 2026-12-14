@@ -124,7 +124,8 @@ internal/persistence/sqlitestore/migrations/
   systemdadmin/  0029_systemd_admin.sql
   stepup/        0030_task_reconciliation.sql
   redaction/     0031_evidence_redaction.sql
-  disasterrecovery/ 0032_disaster_recovery.sql
+  compose/       0032_compose_config.sql
+  disasterrecovery/ 0033_disaster_recovery.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -133,6 +134,18 @@ internal/persistence/sqlitestore/migrations/
   file and never reuses a version.
 - `sqlitestore/migrations.go` lists the directories to merge. A feature adds its directory there;
   the loader fails loudly on a duplicate or a gap, so a half-shipped history cannot reach production.
+
+### Compose configuration (Issue #55)
+
+The Control Plane stores only the safe projection of an Agent Compose snapshot. `compose_snapshot`
+has `snapshot_json` and no file-body column: `.env`, Compose secret files, environment values,
+private keys and mount contents cannot reach the Control Plane through this table. `compose_restore_plan`
+is an immutable dry-run plan keyed by its canonical fingerprint; a trigger refuses UPDATE, and an
+approval is an audit event rather than a row update.
+
+The Agent keeps its own history in `agent_compose_snapshot` at migration level 11. The safe
+projection and the local file bodies are separate columns so a history read never selects a body.
+The body is retained only for a non-sensitive file and never leaves the node.
 
 **Issues appending a migration** (current owners):
 
@@ -169,11 +182,12 @@ internal/persistence/sqlitestore/migrations/
 | 0029 | #54 systemd unit management decisions and immutable drop-in revisions | shipped |
 | 0030 | #43 append-only task reconciliation ledger (decision, evidence snapshot, attempt, operator, step-up, corrections) | shipped |
 | 0031 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | shipped |
-| 0032 | #51 disaster-recovery batches, members, drills and workflow checkpoints | this PR |
-| 0033+ | next feature Issue | append in a new directory |
+| 0032 | #55 safe Compose snapshot projection and immutable dry-run restore plans | shipped |
+| 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | this PR |
+| 0034+ | next feature Issue | append in a new directory |
 
-Issue #51 appended 0032 after #43 and #45 were merged, so the global sequence is contiguous from 1
-to 0032 with no gap-filler files. A build that skipped a number would fail to load, so the branch
+Issue #51 appended 0033 after #43, #45 and #55 were merged, so the global sequence is contiguous from
+1 to 0033 with no gap-filler files. A build that skipped a number would fail to load, so the branch
 that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
 
 Issue #50 (the Restic off-host adapter) adds no migration: it stores no repository, plan or
@@ -183,9 +197,9 @@ status document next to the #28 restore point. See [BACKUP.md](BACKUP.md).
 Versions claimed by in-flight branches are **not** reserved at the loader level: a build that skips a
 number fails to load, because a history with a hole would apply later DDL on top of a schema no
 migration ever described. A branch that lands last therefore renumbers, as 0022 -> 0024 did for the
-package upgrade lock and 0027 -> 0028 did here. #54 then took 0029 and #43 (stacked on #45) took
-0030, so #45 moved from 0029 to 0031; the ordering was reserved before either branch landed, and
-`migrations.go` records it.
+package upgrade lock and 0027 -> 0028 did here. #54 took 0029, #43 took 0030 and #45 renumbered to
+0031; the ordering was reserved before those branches landed. #55 landed last and took the next
+free number, 0032. `migrations.go` records it.
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,
