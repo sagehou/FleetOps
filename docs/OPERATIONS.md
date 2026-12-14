@@ -186,8 +186,8 @@ Issue #52 delivered the restricted privileged helper. Operations can execute in 
    `systemctl`.
 2. **Through `fleetops-helper`**, a separate root-owned program that accepts only the six
    single-object operations in the catalogue, proves the caller with `SO_PEERCRED` plus an
-   ML-DSA-65 signature from the pinned Agent key, recomputes the plan fingerprint from the signed
-   plan projection, rejects any target outside its own allowlist or on the built-in denylist, and
+   ML-DSA-65 signature from the pinned Agent key, recomputes the plan binding digest from the signed
+   plan projection and the published impact digest, rejects any target outside its own allowlist or on the built-in denylist, and
    records every attempt in its own append-only journal. See
    [PRIVILEGED-HELPER.md](PRIVILEGED-HELPER.md).
 

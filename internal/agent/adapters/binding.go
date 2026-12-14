@@ -8,11 +8,12 @@ import (
 // PlanBinding is the approved plan content a privileged adapter re-fingerprints.
 //
 // It carries the projection of the approved plan a task can reconstruct: its type, risk, target
-// scopes and step identities. The privileged adapter turns it into the helper's signed plan
-// document, and the helper rebuilds the canonical plan with the same domain functions the plan
-// service uses — deriving the parameter names, each step's reversibility, the approval
-// requirement and the empty impact snapshot — then recomputes the fingerprint. A plan whose
-// content does not fingerprint to the approved value is refused instead of executed.
+// scopes, step identities, and the digests of the frozen impact snapshot the approval covered. The
+// privileged adapter turns it into the helper's signed plan document, and the helper rebuilds the
+// canonical plan with the same domain functions the plan service uses — deriving the parameter
+// names, each step's reversibility and the approval requirement, and substituting the impact digest
+// for the snapshot body — then recomputes the binding digest. A plan whose content does not bind to
+// the published value is refused instead of executed.
 type PlanBinding struct {
 	// TaskType is the plan's task type, which is also the operation every step runs.
 	TaskType string
@@ -22,6 +23,14 @@ type PlanBinding struct {
 	Targets []PlanScope
 	// Steps are the plan's steps in declaration order.
 	Steps []PlanStepBinding
+	// ImpactDigest is the content digest of the frozen impact snapshot the approval covered.
+	ImpactDigest string
+	// ImpactGraphVersion and ImpactCapturedAt are provenance context for the audit record.
+	ImpactGraphVersion string
+	ImpactCapturedAt   string
+	// BindingDigest is the approved plan's domain.PlanBindingDigest: the content above with the
+	// impact digest substituted for the snapshot body. A privileged adapter recomputes it.
+	BindingDigest string
 }
 
 // PlanScope is one approved plan target.
@@ -68,7 +77,8 @@ func (b OperationBinding) Complete() bool {
 		strings.TrimSpace(b.ResourceID) == "" {
 		return false
 	}
-	return b.Plan.TaskType != "" && len(b.Plan.Targets) > 0 && len(b.Plan.Steps) > 0
+	return b.Plan.TaskType != "" && len(b.Plan.Targets) > 0 && len(b.Plan.Steps) > 0 &&
+		b.Plan.ImpactDigest != "" && b.Plan.BindingDigest != ""
 }
 
 // bindingContextKey is an unexported struct type, so no other package can collide with it.

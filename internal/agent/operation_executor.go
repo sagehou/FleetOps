@@ -356,11 +356,26 @@ func planBindingFor(task generated.Task) (adapters.PlanBinding, error) {
 	if len(task.Steps) == 0 {
 		return adapters.PlanBinding{}, errors.New("the task has no plan steps")
 	}
+	// The plan digests travel with the claim. They are copied, not enforced, here: an in-process
+	// adapter ignores them, and a privileged one refuses an incomplete binding (Complete), so a
+	// deployment without a helper keeps working while the privilege boundary still fails closed.
 	binding := adapters.PlanBinding{
 		TaskType: task.Type,
 		Risk:     string(task.Risk),
 		Targets:  make([]adapters.PlanScope, 0, len(task.Targets)),
 		Steps:    make([]adapters.PlanStepBinding, 0, len(task.Steps)),
+	}
+	if task.PlanBindingDigest != nil {
+		binding.BindingDigest = *task.PlanBindingDigest
+	}
+	if task.ImpactDigest != nil {
+		binding.ImpactDigest = *task.ImpactDigest
+	}
+	if task.ImpactGraphVersion != nil {
+		binding.ImpactGraphVersion = *task.ImpactGraphVersion
+	}
+	if task.ImpactCapturedAt != nil {
+		binding.ImpactCapturedAt = task.ImpactCapturedAt.UTC().Format(time.RFC3339Nano)
 	}
 	for _, target := range task.Targets {
 		binding.Targets = append(binding.Targets, adapters.PlanScope{

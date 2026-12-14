@@ -222,20 +222,24 @@ func TestAgentUsesTheHelperAdaptersWhenItAnswers(t *testing.T) {
 			FailurePolicy:  "stop_dependents",
 			ParametersHash: parametersHash,
 		}},
+		ImpactDigest: domain.ImpactSnapshotDigest(domain.ImpactSnapshot{}),
 	}
-	fingerprint, err := plan.Fingerprint()
+	bindingDigest, err := plan.BindingDigest()
 	if err != nil {
-		t.Fatalf("fingerprint the plan: %v", err)
+		t.Fatalf("bind the plan: %v", err)
 	}
+	plan.PlanBindingDigest = bindingDigest
 	ctx := adapters.WithOperationBinding(context.Background(), adapters.OperationBinding{
 		TaskID:          "task-1",
 		StepID:          "target-1",
-		PlanFingerprint: fingerprint,
+		PlanFingerprint: bindingDigest,
 		ResourceID:      resourceID,
 		Plan: adapters.PlanBinding{
-			TaskType: plan.TaskType,
-			Risk:     plan.Risk,
-			Targets:  []adapters.PlanScope{{Type: "node", ID: "node-1"}, {Type: "resource", ID: resourceID}},
+			TaskType:      plan.TaskType,
+			Risk:          plan.Risk,
+			ImpactDigest:  plan.ImpactDigest,
+			BindingDigest: bindingDigest,
+			Targets:       []adapters.PlanScope{{Type: "node", ID: "node-1"}, {Type: "resource", ID: resourceID}},
 			Steps: []adapters.PlanStepBinding{{
 				StepID:         "target-1",
 				Operation:      domain.OperationSystemdRestart,
@@ -287,6 +291,37 @@ func TestAgentExposesTheHelperStatus(t *testing.T) {
 	status := runtime.PrivilegedHelperStatus()
 	if status.Configured || status.Connected || status.Fallback || status.Mode != "" {
 		t.Fatalf("an agent without a helper reports %+v", status)
+	}
+	if status.State != HelperStateNotConfigured || status.Error == "" {
+		t.Fatalf("an agent without a helper must say so, got %+v", status)
+	}
+}
+
+// TestAgentReportsAConfiguredHelperBeforeItIsReady proves "not connected" is never ambiguous.
+//
+// A helper can be configured while the Agent has no task transport or is not enrolled yet. The
+// status must then say that a helper exists and why the handshake has not run, instead of looking
+// identical to an Agent that was never configured with one.
+func TestAgentReportsAConfiguredHelperBeforeItIsReady(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "helper.sock")
+	runtime, err := New(context.Background(), Options{
+		DataDir: t.TempDir(),
+		Logger:  slog.New(slog.DiscardHandler),
+		PrivilegedHelper: &PrivilegedHelperOptions{
+			SocketPath: socket,
+			Mode:       PrivilegedHelperModeRequired,
+		},
+	})
+	if err != nil {
+		t.Fatalf("build the runtime: %v", err)
+	}
+	t.Cleanup(func() { _ = runtime.Shutdown(context.Background()) })
+	status := runtime.PrivilegedHelperStatus()
+	if !status.Configured || status.Connected || status.State != HelperStateNotReady {
+		t.Fatalf("status = %+v", status)
+	}
+	if status.Socket != socket || status.Mode != PrivilegedHelperModeRequired || status.Error == "" {
+		t.Fatalf("status = %+v", status)
 	}
 }
 

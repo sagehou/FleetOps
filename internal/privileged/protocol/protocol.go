@@ -35,8 +35,9 @@ import (
 const (
 	// Version is the protocol version this build speaks. A mismatch is refused, never
 	// interpreted: an upgraded helper and an old Agent must fail closed. Version 2 added the
-	// signed plan projection the helper re-fingerprints instead of trusting a format.
-	Version = 2
+	// signed plan projection the helper re-binds instead of trusting a format; version 3 added the
+	// frozen impact digest and the plan binding digest it is bound through.
+	Version = 3
 	// SigningContext is the ML-DSA domain-separation context for a helper request.
 	SigningContext = "fleetops-privileged-helper-v1"
 	// MaxRequestBytes bounds one request frame, header included.
@@ -192,10 +193,10 @@ type Request struct {
 	Operation string `json:"operation"`
 	// Target is the concrete object and the approved stable identity it must correspond to.
 	Target Target `json:"target"`
-	// Plan is the approved plan projection the helper re-fingerprints. It carries everything
-	// the Control Plane's fingerprint covers that a task can reconstruct, and the helper
-	// derives the rest (parameter names, reversibility, approval requirement, empty impact
-	// snapshot) with the same domain functions the plan service uses.
+	// Plan is the approved plan projection the helper re-binds. It carries everything a task can
+	// reconstruct — the PlanFingerprint pre-image except the impact snapshot body, which travels as
+	// its content digest — and the helper derives the rest (parameter names, reversibility,
+	// approval requirement) with the same domain functions the plan service uses.
 	Plan Plan `json:"plan"`
 	// ParametersHash is the approved step parameter digest. The helper recomputes it from the
 	// declared parameter schema and refuses a value that covers anything else.
@@ -418,6 +419,10 @@ func validatePlanShape(r Request) error {
 		return fmt.Errorf("%w: the plan task type %q does not describe %q",
 			ErrPlanContentMismatch, r.Plan.TaskType, r.Operation)
 	}
+	if r.Plan.ImpactDigest == "" || r.Plan.PlanBindingDigest == "" {
+		return fmt.Errorf("%w: the plan carries no impact digest or no binding digest",
+			ErrPlanContentMismatch)
+	}
 	stepFound := false
 	for _, step := range r.Plan.Steps {
 		if step.StepID != r.StepID {
@@ -454,24 +459,25 @@ func validatePlanShape(r Request) error {
 	return nil
 }
 
-// VerifyPlanFingerprint recomputes the approved fingerprint from the declared plan content.
+// VerifyPlanBinding recomputes the approved plan binding from the declared plan content.
 //
-// This is what makes the fingerprint a proof rather than a format: the helper rebuilds the same
-// domain.Plan the plan service fingerprinted — deriving the step parameter names, each step's
-// reversibility, the approval requirement and the explicit empty impact snapshot — and compares
-// the result with the signed fingerprint. A disagreement is a refusal, and the caller learns a
-// stable reason code instead of executing against a plan nobody approved.
-func (r Request) VerifyPlanFingerprint() error {
+// This is what makes the binding a proof rather than a format: the helper rebuilds the same
+// canonical plan the Control Plane froze — deriving the step parameter names, each step's
+// reversibility and the approval requirement from the content, and substituting the published
+// impact digest for the snapshot body it does not hold — and compares the result with the signed
+// binding digest. A disagreement is a refusal, and the caller learns a stable reason code instead
+// of executing against a plan nobody approved.
+func (r Request) VerifyPlanBinding() error {
 	if r.Operation == DescribeOperation {
 		return nil
 	}
-	canonical, err := r.Plan.Fingerprint()
+	canonical, err := r.Plan.BindingDigest()
 	if err != nil {
 		return err
 	}
-	if canonical != r.PlanFingerprint {
-		return fmt.Errorf("%w: declared plan content fingerprints to %s, the request approved %s",
-			ErrPlanFingerprintMismatch, canonical, r.PlanFingerprint)
+	if canonical != r.Plan.PlanBindingDigest {
+		return fmt.Errorf("%w: the plan content binds to %s, the task published %s",
+			ErrPlanFingerprintMismatch, canonical, r.Plan.PlanBindingDigest)
 	}
 	return nil
 }
@@ -487,6 +493,16 @@ type Plan struct {
 	Risk     string      `json:"risk"`
 	Targets  []PlanScope `json:"targets"`
 	Steps    []PlanStep  `json:"steps"`
+	// ImpactDigest is the content digest of the frozen impact snapshot the approval covered. The
+	// snapshot body never travels: the digest is what binds the analysis (Issue #52).
+	ImpactDigest string `json:"impact_digest"`
+	// ImpactGraphVersion and ImpactCapturedAt are provenance context for the audit record. They are
+	// signed with everything else but are not part of any plan digest.
+	ImpactGraphVersion string `json:"impact_graph_version"`
+	ImpactCapturedAt   string `json:"impact_captured_at"`
+	// PlanBindingDigest is domain.PlanBindingDigest of the approved plan: the content above with the
+	// impact snapshot represented by ImpactDigest. The helper recomputes it.
+	PlanBindingDigest string `json:"plan_binding_digest"`
 }
 
 // PlanScope is one plan target.
@@ -506,10 +522,11 @@ type PlanStep struct {
 
 // Empty reports whether the projection carries nothing.
 func (p Plan) Empty() bool {
-	return p.TaskType == "" && p.Risk == "" && len(p.Targets) == 0 && len(p.Steps) == 0
+	return p.TaskType == "" && p.Risk == "" && len(p.Targets) == 0 && len(p.Steps) == 0 &&
+		p.ImpactDigest == "" && p.PlanBindingDigest == ""
 }
 
-// Fingerprint rebuilds the canonical plan and returns its fingerprint.
+// BindingDigest rebuilds the canonical plan and returns its binding digest.
 //
 // The derivation mirrors the plan service exactly: the target scopes are the declared ones, each
 // step's declared parameter names come from the operation catalogue, its reversibility comes from
@@ -517,7 +534,7 @@ func (p Plan) Empty() bool {
 // the impact snapshot is the explicit empty one lifecycle plans are created with. A lifecycle plan
 // that gained a real impact snapshot is therefore not silently accepted: the recomputation
 // disagrees and the operation is refused until the snapshot travels with the request.
-func (p Plan) Fingerprint() (string, error) {
+func (p Plan) BindingDigest() (string, error) {
 	if p.TaskType == "" {
 		return "", fmt.Errorf("%w: the plan has no task type", ErrPlanContentMismatch)
 	}
@@ -532,6 +549,9 @@ func (p Plan) Fingerprint() (string, error) {
 	// content the Control Plane never fingerprinted.
 	if p.Risk == "" {
 		return "", fmt.Errorf("%w: the plan carries no risk classification", ErrPlanContentMismatch)
+	}
+	if p.ImpactDigest == "" {
+		return "", fmt.Errorf("%w: the plan carries no impact digest", ErrPlanContentMismatch)
 	}
 	targets := make([]domain.ResourceScope, 0, len(p.Targets))
 	for _, scope := range p.Targets {
@@ -575,33 +595,53 @@ func (p Plan) Fingerprint() (string, error) {
 		})
 		operations = append(operations, step.Operation)
 	}
-	impact := domain.ImpactSnapshot{
+	// The risk is checked against the floor the operations and targets alone justify: a frozen
+	// impact snapshot can only raise it (a partial analysis or a large direct set), never lower it,
+	// so a claim below the floor is a refusal while a raise is accepted as part of the binding.
+	if _, err := contract.ParseRiskLevel(p.Risk); err != nil {
+		return "", fmt.Errorf("%w: the plan claims an undeclared risk %q", ErrPlanContentMismatch, p.Risk)
+	}
+	floor, err := domain.AssessRisk(operations, targets, domain.ImpactSnapshot{
 		DirectlyChanged:      []domain.ImpactedResource{},
 		IndirectlyAffected:   []domain.ImpactedResource{},
 		BlockedRelationships: []domain.ResourceRelationship{},
-	}
-	assessment, err := domain.AssessRisk(operations, targets, impact)
+	})
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrPlanContentMismatch, err)
 	}
-	if p.Risk != string(assessment.Risk) {
-		return "", fmt.Errorf("%w: the plan claims risk %q but its content classifies as %q",
-			ErrPlanContentMismatch, p.Risk, assessment.Risk)
+	if riskRank(contract.RiskLevel(p.Risk)) < riskRank(floor.Risk) {
+		return "", fmt.Errorf("%w: the plan claims risk %q but its content justifies at least %q",
+			ErrPlanContentMismatch, p.Risk, floor.Risk)
 	}
 	plan := &domain.Plan{
 		TaskType:         p.TaskType,
-		Risk:             assessment.Risk,
-		RequiresApproval: assessment.RequiresApproval,
+		Risk:             contract.RiskLevel(p.Risk),
+		RequiresApproval: contract.RiskLevel(p.Risk) != contract.RiskLevelLow,
 		DryRunOnly:       false,
 		Targets:          targets,
 		Steps:            steps,
-		Impact:           impact,
 	}
-	fingerprint, err := domain.PlanFingerprint(plan)
+	binding, err := domain.PlanBindingDigestFor(plan, p.ImpactDigest)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrPlanContentMismatch, err)
 	}
-	return fingerprint, nil
+	return binding, nil
+}
+
+// riskRank orders the declared risk levels so a claim can be compared with its floor.
+func riskRank(level contract.RiskLevel) int {
+	switch level {
+	case contract.RiskLevelLow:
+		return 0
+	case contract.RiskLevelMedium:
+		return 1
+	case contract.RiskLevelHigh:
+		return 2
+	case contract.RiskLevelCritical:
+		return 3
+	default:
+		return -1
+	}
 }
 
 // validateTarget validates the concrete identifier and the approved identity shape.

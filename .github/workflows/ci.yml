@@ -3077,7 +3077,7 @@ jobs:
             exit 1
           fi
           echo "helper: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 62
+          test "${count}" -ge 63
 
       - name: Assert the helper core has no execution surface
         # The named protocol test proves the request type cannot carry a command. This

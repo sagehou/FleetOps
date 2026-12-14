@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -68,6 +69,11 @@ func planDocumentFor(task generated.Task) protocol.Plan {
 			ParametersHash: optionalString(step.ParametersHash),
 		})
 	}
+	document.ImpactDigest = optionalString(task.ImpactDigest)
+	document.ImpactGraphVersion = optionalString(task.ImpactGraphVersion)
+	if task.ImpactCapturedAt != nil {
+		document.ImpactCapturedAt = task.ImpactCapturedAt.UTC().Format(time.RFC3339Nano)
+	}
 	return document
 }
 
@@ -80,8 +86,8 @@ func optionalString(value *string) string {
 }
 
 // TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter proves the executor tells the
-// adapter which approved task step it performs, and that the plan projection it forwards
-// fingerprints back to the approved value the helper will recompute.
+// adapter which approved task step it performs, and that the plan projection it forwards binds to
+// the digest the task published — the value the helper recomputes before it executes.
 func TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter(t *testing.T) {
 	t.Parallel()
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{
@@ -90,10 +96,17 @@ func TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter(t *testing.T) {
 	recorder := &bindingRecorder{}
 	executor := newExecutor(t, docker, nil, recorder, nil)
 	task := containerTask(t, domain.OperationDockerRestart, "container-web-1")
-	// The fixture task is given the fingerprint of its own plan projection, so the value the
-	// executor forwards is one the helper can actually recompute.
-	fingerprint := planFingerprint(t, task)
-	task.PlanFingerprint = &fingerprint
+	// The fixture task is given the binding of its own plan projection and a frozen-snapshot
+	// digest, so the values the executor forwards are the ones a helper can recompute.
+	impactDigest := domain.ImpactSnapshotDigest(domain.ImpactSnapshot{})
+	task.ImpactDigest = &impactDigest
+	document := planDocumentFor(task)
+	binding, err := document.BindingDigest()
+	if err != nil {
+		t.Fatalf("bind the task plan: %v", err)
+	}
+	task.PlanBindingDigest = &binding
+	task.PlanFingerprint = &binding
 
 	result, _ := executor.Execute(context.Background(), task, nil)
 	if result.Outcome != string(domain.TaskOutcomeSucceeded) {
@@ -108,9 +121,6 @@ func TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter(t *testing.T) {
 	if recorder.binding.TaskID != string(task.ID) {
 		t.Fatalf("task id = %q, want %q", recorder.binding.TaskID, task.ID)
 	}
-	if recorder.binding.PlanFingerprint != fingerprint {
-		t.Fatalf("plan fingerprint = %q, want %q", recorder.binding.PlanFingerprint, fingerprint)
-	}
 	wantResource := resourceid.Container(executorNodeID, "container-web-1")
 	if recorder.binding.ResourceID != wantResource {
 		t.Fatalf("resource id = %q, want %q", recorder.binding.ResourceID, wantResource)
@@ -119,21 +129,18 @@ func TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter(t *testing.T) {
 	if plan.TaskType != domain.OperationDockerRestart || len(plan.Targets) != 2 || len(plan.Steps) == 0 {
 		t.Fatalf("plan projection = %+v", plan)
 	}
+	if plan.ImpactDigest != impactDigest || plan.BindingDigest != binding {
+		t.Fatalf("plan digests = %q/%q", plan.ImpactDigest, plan.BindingDigest)
+	}
 	if plan.Steps[0].ParametersHash != optionalString(task.Steps[0].ParametersHash) {
 		t.Fatalf("plan step hash = %q", plan.Steps[0].ParametersHash)
 	}
-	if recomputed := planFingerprint(t, task); recomputed != recorder.binding.PlanFingerprint {
-		t.Fatalf("the projection fingerprints to %s, the executor forwarded %s",
-			recomputed, recorder.binding.PlanFingerprint)
-	}
-}
-
-// planFingerprint computes the fingerprint of one task's plan projection.
-func planFingerprint(t *testing.T, task generated.Task) string {
-	t.Helper()
-	fingerprint, err := planDocumentFor(task).Fingerprint()
+	recomputed, err := planDocumentFor(task).BindingDigest()
 	if err != nil {
-		t.Fatalf("fingerprint the plan projection: %v", err)
+		t.Fatalf("recompute the binding: %v", err)
 	}
-	return fingerprint
+	if recomputed != recorder.binding.Plan.BindingDigest {
+		t.Fatalf("the projection binds to %s, the executor forwarded %s",
+			recomputed, recorder.binding.Plan.BindingDigest)
+	}
 }

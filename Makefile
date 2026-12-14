@@ -1357,7 +1357,7 @@ helper-verify: helper-test helper-coverage ## Run the restricted-helper gate and
 		TestHelperExecutesEachCataloguedVerbThroughTheTypedAdapter \
 		TestHelperRejectsAnOperationOutsideTheCatalogue \
 		TestHelperRejectsAnUpgradeOperationOutsideTheCatalogue \
-		TestHelperVerifiesThePlanFingerprint \
+		TestHelperVerifiesThePlanBinding \
 		TestHelperRejectsAPlanProjectionThatDoesNotDescribeTheRequest \
 		TestHelperPlanFingerprintMatchesThePlanService \
 		TestHelperPlanProjectionRefusesMissingFields \
@@ -1404,6 +1404,7 @@ helper-verify: helper-test helper-coverage ## Run the restricted-helper gate and
 		TestAgentRefusesRequiredModeWithLocalAdapters \
 		TestAgentNewRefusesRequiredModeWithLocalAdapters \
 		TestAgentExposesTheHelperStatus \
+		TestAgentReportsAConfiguredHelperBeforeItIsReady \
 		TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter \
 		TestHelperCommandPrintsBuildInformation \
 		TestHelperCommandRefusesAnUnsafeConfiguration \

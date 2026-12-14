@@ -31,9 +31,11 @@ the ability to perform these six operations for the one Agent identity the opera
 ## What it is not
 
 - It is **not** an approval authority. It has no plan store and no Control Plane connection, so it
-  cannot verify that a plan was approved. It proves *who* asked, *what exactly* was asked and that
-  the target is allowed, and it records the plan fingerprint it was told. The approval itself is
-  enforced by the Control Plane (#25/#43) and by the Agent's own preflight (#21).
+  cannot verify that a plan was approved. It proves *who* asked, *what exactly* was asked, that the
+  target is allowed, and that the plan content it executes is the content the task published: it
+  recomputes the plan binding digest from the signed projection and refuses a mismatch. The
+  approval itself is enforced by the Control Plane (#25/#43), which also re-verifies the approved
+  plan fingerprint and the impact analysis before it creates the task (#42).
 - It is **not** a general command runner. The request type has no field for a command, an argv
   slice, a path or an environment variable, and the decoder rejects unknown fields. A request that
   tries to carry one is a decode failure, not a policy decision.
@@ -65,8 +67,9 @@ Two independent gates protect every call:
    verify here, and vice versa.
 
 The request is one length-prefixed JSON frame (64 KiB request bound, 8 KiB response bound); one
-request per connection. The protocol version is 2: version 2 added the signed plan projection the
-helper re-fingerprints.
+request per connection. The protocol version is 3: version 2 added the signed plan projection the
+helper re-binds, and version 3 added the frozen impact digest and the plan binding digest it is
+bound through.
 
 ## What every request must prove
 
@@ -88,7 +91,9 @@ The helper refuses, with a stable machine reason code, a request whose:
 - **parameter digest** does not cover exactly the declared parameter schema
   (`parameter_mismatch`);
 - **plan fingerprint** is missing or not a canonical `sha256:` digest
-  (`plan_fingerprint_invalid`), or does not match the plan content the request carries
+  (`plan_fingerprint_invalid`);
+- **plan binding** does not cover the plan content the request carries, or the projection is
+  missing a field the digest covers — including the impact digest
   (`plan_fingerprint_mismatch`, `plan_content_mismatch`).
 
 The resource-identity check is the one that closes the "approved identity, different object" gap:
@@ -101,49 +106,43 @@ For containers the helper also resolves the container id to the name the Engine 
 applies the denylist to that name. A caller cannot protect-then-swap by claiming a different
 display name.
 
-### The plan fingerprint is recomputed, not recorded
+### The plan binding is recomputed, not recorded
 
-A request carries a signed plan projection — the plan type, its risk, the target scopes and each
-step's identity, dependencies, failure policy and parameter hash — and the helper rebuilds the
-canonical plan with the same domain functions the plan service uses:
+The approved fingerprint hashes the impact snapshot body, so nothing that does not hold the body
+can recompute it — and the snapshot stays on the Control Plane. What travels instead is its
+`domain.ImpactSnapshotDigest` plus `domain.PlanBindingDigest`: the same canonical plan document with
+the snapshot represented by that digest. The claim publishes both beside the plan fingerprint, and
+the helper recomputes the binding from the signed projection:
 
 - the parameter names come from the operation catalogue, not from the caller;
 - each step's reversibility comes from the shared operation classifier;
-- the approval requirement and the risk come from the same risk assessment, over the explicit
-  empty impact snapshot lifecycle plans are created with;
-- the plan type, targets and steps come from the projection.
+- the approval requirement follows the declared risk, so it cannot be claimed independently;
+- the risk must be at least the floor the operations and targets justify — a frozen analysis can
+  only raise it (a partial snapshot or a large direct set), never lower it;
+- the plan type, targets and steps come from the projection, and the impact digest is the one the
+  task published.
 
-Every field the fingerprint covers must be present; a missing risk, target scope, step identity,
-parameter hash or failure policy is a refusal, never a default filled in by the helper. A claimed
-risk that disagrees with the content's own classification is also refused, not overwritten.
+Every field the digest covers must be present; a missing risk, target scope, step identity,
+parameter hash, failure policy, impact digest or binding digest is a refusal, never a default
+filled in by the helper. `domain.PlanBindingDigestFor` then recomputes the digest, and a
+disagreement is a refusal with `plan_fingerprint_mismatch` (the content cannot describe the
+request: `plan_content_mismatch`). `TestHelperPlanFingerprintMatchesThePlanService` pins the
+derivation against the real domain function, so a drift between the two is a red test rather than a
+silently refused operation.
 
-`domain.PlanFingerprint` then recomputes the digest, and a disagreement is a refusal with
-`plan_fingerprint_mismatch` (the content cannot describe the request: `plan_content_mismatch`).
-`TestHelperPlanFingerprintMatchesThePlanService` pins this derivation against the real plan
-service function, so a drift between the two is a red test rather than a silently refused
-operation.
+### What the binding proves, and what it does not
 
-What the recomputation proves is that the content the Agent claims is the content the approved
-fingerprint covers. It does not prove the Control Plane approved it: the approval and the
-fingerprint's authority stay with the Control Plane (#25) and the Agent's preflight (#21).
+The helper proves that **the content it is about to execute is the content the task bound**: the
+targets, steps, parameter hashes, risk and impact digest are the ones the Control Plane published,
+and none of them can be swapped without changing the recomputed digest. It does not prove that the
+plan was approved, and it does not by itself prove the snapshot is fresh: the Control Plane
+re-verifies the approved fingerprint, the approval binding, the target resolution and the impact
+analysis at submission (`revalidatePlanForExecution`, #42), which is the only place the snapshot is
+available. The two halves are complementary — the Control Plane owns approval and freshness, the
+helper owns "this is that plan, executed against this target by this Agent".
 
-### The frozen impact snapshot is not yet on the wire
-
-#42 freezes a Resource Graph impact snapshot into every plan whose target set has a graph seed, and
-that snapshot is part of the fingerprint. The task a claim delivers still carries only the plan's
-type, risk, target scopes and step identities, so the Agent cannot reconstruct the snapshot and the
-helper cannot re-fingerprint such a plan: it refuses with `plan_fingerprint_mismatch` rather than
-accepting content it cannot prove.
-
-The shipped Control Plane wires the #41 analyzer, so **this is a real limit, not a corner case**:
-helper mode currently serves plans whose impact snapshot is empty (no analyzer, an embedder, or a
-target set with no graph seed). Before it can serve graph-frozen plans, the frozen plan binding has
-to travel to the Agent — a task-payload field populated by the task engine (#20) from the plan
-(#42), owned by the shared contract (#3). Until then the refusal is deliberate: silently skipping
-the impact would turn the proof back into a format check.
-
-The `parameter_names`/`reversible`/`requires_approval` derivation and the empty impact snapshot are
-what make the recomputation exact for the six catalogued operations.
+Because the helper has no Resource Graph it can never re-derive the impact itself; the impact digest
+is what ties the execution to the analysis the approval covered.
 
 ## Target policy
 
@@ -181,7 +180,8 @@ journal:
 
 ```
 occurred_at, audit_id, phase, outcome, reason_code, detail,
-request_id, task_id, step_id, plan_fingerprint, parameters_hash,
+request_id, task_id, step_id, plan_fingerprint, plan_binding_digest,
+impact_digest, impact_graph_version, parameters_hash,
 peer_uid, peer_gid, peer_pid, agent_id, node_id, key_fingerprint,
 operation, target_kind, target_id, target_name, resource_id,
 nonce_sha256, request_sha256, duration_ms, helper_version
@@ -196,7 +196,8 @@ Two orderings are deliberate:
    `audit.jsonl.1` rather than rewritten.
 
 The authoritative audit chain remains the Control Plane's (#33). The task transition is recorded
-there, and the helper journal joins on `task_id`, `request_id` and `plan_fingerprint`.
+there, and the helper journal joins on `task_id`, `request_id`, `plan_fingerprint` and
+`plan_binding_digest`.
 
 ## Relationship to the Agent
 
@@ -294,7 +295,7 @@ journalled.
 ## Verification
 
 `make helper-verify` runs the protocol, plan-fingerprint, authorization, key-reload, policy,
-client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 62
+client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 63
 named acceptance tests ran. CI runs it as the
 `helper` job, re-checks the verified count, and separately greps the shipped helper packages for an
 execution surface. Every test uses a private Unix socket in a temporary directory, a real

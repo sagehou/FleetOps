@@ -257,10 +257,14 @@ func (c *Client) buildRequest(binding adapters.OperationBinding, operation strin
 // planDocument converts the approved plan projection into the signed helper document.
 func planDocument(binding adapters.PlanBinding) protocol.Plan {
 	document := protocol.Plan{
-		TaskType: binding.TaskType,
-		Risk:     binding.Risk,
-		Targets:  make([]protocol.PlanScope, 0, len(binding.Targets)),
-		Steps:    make([]protocol.PlanStep, 0, len(binding.Steps)),
+		TaskType:           binding.TaskType,
+		Risk:               binding.Risk,
+		Targets:            make([]protocol.PlanScope, 0, len(binding.Targets)),
+		Steps:              make([]protocol.PlanStep, 0, len(binding.Steps)),
+		ImpactDigest:       binding.ImpactDigest,
+		ImpactGraphVersion: binding.ImpactGraphVersion,
+		ImpactCapturedAt:   binding.ImpactCapturedAt,
+		PlanBindingDigest:  binding.BindingDigest,
 	}
 	for _, target := range binding.Targets {
 		document.Targets = append(document.Targets, protocol.PlanScope{Type: target.Type, ID: target.ID})

@@ -18,6 +18,10 @@ import (
 // testResourceID is a stable Resource identity shaped exactly like the collector's.
 const testResourceID = "11111111-1111-5111-8111-111111111111"
 
+// testImpactDigest is the content digest of the empty impact snapshot a lifecycle plan is frozen
+// with when no analyzer is wired.
+var testImpactDigest = domain.ImpactSnapshotDigest(domain.ImpactSnapshot{})
+
 // validRequest builds one well-formed catalogue request.
 func validRequest(t *testing.T) protocol.Request {
 	t.Helper()
@@ -64,12 +68,16 @@ func testPlan(t *testing.T, operation, parametersHash string) (protocol.Plan, st
 			FailurePolicy:  "stop_dependents",
 			ParametersHash: parametersHash,
 		}},
+		ImpactDigest:       testImpactDigest,
+		ImpactGraphVersion: "sha256:" + strings.Repeat("e", 64),
+		ImpactCapturedAt:   time.Now().UTC().Format(time.RFC3339Nano),
 	}
-	fingerprint, err := plan.Fingerprint()
+	binding, err := plan.BindingDigest()
 	if err != nil {
-		t.Fatalf("fingerprint the plan projection: %v", err)
+		t.Fatalf("bind the plan projection: %v", err)
 	}
-	return plan, fingerprint
+	plan.PlanBindingDigest = binding
+	return plan, binding
 }
 
 // TestHelperCatalogueIsTheSingleObjectSliceOfThePlanCatalogue pins the helper's closure.
@@ -305,9 +313,9 @@ func TestHelperPlanFingerprintMatchesThePlanService(t *testing.T) {
 		}},
 		Impact: impact,
 	}
-	want, err := domain.PlanFingerprint(plan)
+	want, err := domain.PlanBindingDigest(plan)
 	if err != nil {
-		t.Fatalf("fingerprint the reference plan: %v", err)
+		t.Fatalf("bind the reference plan: %v", err)
 	}
 	got, err := (protocol.Plan{
 		TaskType: domain.OperationSystemdRestart,
@@ -322,12 +330,22 @@ func TestHelperPlanFingerprintMatchesThePlanService(t *testing.T) {
 			FailurePolicy:  string(contract.TaskStepFailurePolicyStopDependents),
 			ParametersHash: hash,
 		}},
-	}).Fingerprint()
+		ImpactDigest: domain.ImpactSnapshotDigest(impact),
+	}).BindingDigest()
 	if err != nil {
 		t.Fatalf("recompute: %v", err)
 	}
 	if got != want {
-		t.Fatalf("recomputed %s, the plan service computes %s", got, want)
+		t.Fatalf("recomputed %s, the plan service binds %s", got, want)
+	}
+	// The approved fingerprint and the published binding cover the same plan through different
+	// pre-images: the snapshot body for the approval, its digest for the executor.
+	fingerprint, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		t.Fatalf("fingerprint the reference plan: %v", err)
+	}
+	if fingerprint == want {
+		t.Fatal("the binding digest equals the plan fingerprint; the snapshot body is not covered")
 	}
 	if assessment.RequiresApproval != true || assessment.Risk != contract.RiskLevelMedium {
 		t.Fatalf("the reference assessment is %+v; the test fixture assumes the medium floor",
@@ -347,6 +365,7 @@ func TestHelperPlanProjectionRefusesMissingFields(t *testing.T) {
 	}
 	cases := map[string]func(*protocol.Plan){
 		"no risk":                func(p *protocol.Plan) { p.Risk = "" },
+		"no impact digest":       func(p *protocol.Plan) { p.ImpactDigest = "" },
 		"empty target scope":     func(p *protocol.Plan) { p.Targets[1].ID = "" },
 		"empty step id":          func(p *protocol.Plan) { p.Steps[0].StepID = "" },
 		"empty parameter hash":   func(p *protocol.Plan) { p.Steps[0].ParametersHash = "" },
@@ -361,8 +380,8 @@ func TestHelperPlanProjectionRefusesMissingFields(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			plan, _ := testPlan(t, domain.OperationSystemdRestart, hash)
 			mutate(&plan)
-			if _, err := plan.Fingerprint(); err == nil {
-				t.Fatal("a plan with a missing field was fingerprinted")
+			if _, err := plan.BindingDigest(); err == nil {
+				t.Fatal("a plan with a missing field was bound")
 			}
 		})
 	}
@@ -370,9 +389,17 @@ func TestHelperPlanProjectionRefusesMissingFields(t *testing.T) {
 	// The claim must also disagree with the risk the content classifies as. A missing risk is
 	// refused above; a wrong one is refused here rather than silently overwritten.
 	plan, _ := testPlan(t, domain.OperationSystemdRestart, hash)
-	plan.Risk = string(contract.RiskLevelCritical)
-	if _, err := plan.Fingerprint(); err == nil {
-		t.Fatal("a plan claiming a risk its content does not classify as was accepted")
+	plan.Risk = string(contract.RiskLevelLow)
+	if _, err := plan.BindingDigest(); err == nil {
+		t.Fatal("a plan claiming a risk below what its content justifies was accepted")
+	}
+
+	// The binding digest the task published is required by the request shape, so a plan document
+	// without it never reaches the recomputation.
+	request := validRequest(t)
+	request.Plan.PlanBindingDigest = ""
+	if err := request.Validate(time.Now().UTC()); err == nil {
+		t.Fatal("a request without a plan binding digest was accepted")
 	}
 }
 

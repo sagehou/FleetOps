@@ -181,10 +181,14 @@ func newFixture(t *testing.T, mutate func(*helper.Config)) *fixture {
 // planBinding converts a protocol plan projection into the adapter-side binding.
 func planBinding(plan protocol.Plan) adapters.PlanBinding {
 	binding := adapters.PlanBinding{
-		TaskType: plan.TaskType,
-		Risk:     plan.Risk,
-		Targets:  make([]adapters.PlanScope, 0, len(plan.Targets)),
-		Steps:    make([]adapters.PlanStepBinding, 0, len(plan.Steps)),
+		TaskType:           plan.TaskType,
+		Risk:               plan.Risk,
+		Targets:            make([]adapters.PlanScope, 0, len(plan.Targets)),
+		Steps:              make([]adapters.PlanStepBinding, 0, len(plan.Steps)),
+		ImpactDigest:       plan.ImpactDigest,
+		ImpactGraphVersion: plan.ImpactGraphVersion,
+		ImpactCapturedAt:   plan.ImpactCapturedAt,
+		BindingDigest:      plan.PlanBindingDigest,
 	}
 	for _, target := range plan.Targets {
 		binding.Targets = append(binding.Targets, adapters.PlanScope{Type: target.Type, ID: target.ID})
@@ -258,12 +262,21 @@ func planProjection(t *testing.T, operation, resourceID, stepHash string) (proto
 			FailurePolicy:  "stop_dependents",
 			ParametersHash: stepHash,
 		}},
+		ImpactDigest:       emptyImpactDigest(),
+		ImpactGraphVersion: "sha256:" + strings.Repeat("e", 64),
+		ImpactCapturedAt:   time.Now().UTC().Format(time.RFC3339Nano),
 	}
-	fingerprint, err := plan.Fingerprint()
+	binding, err := plan.BindingDigest()
 	if err != nil {
-		t.Fatalf("fingerprint the plan projection: %v", err)
+		t.Fatalf("bind the plan projection: %v", err)
 	}
-	return plan, fingerprint
+	plan.PlanBindingDigest = binding
+	return plan, binding
+}
+
+// emptyImpactDigest is the frozen snapshot digest of a plan created without a graph analyzer.
+func emptyImpactDigest() string {
+	return domain.ImpactSnapshotDigest(domain.ImpactSnapshot{})
 }
 
 // request builds and signs one raw protocol request.
@@ -465,15 +478,16 @@ func TestHelperRejectsAnUnknownFieldBeforeItReachesTheCatalogue(t *testing.T) {
 	}
 }
 
-// TestHelperVerifiesThePlanFingerprint proves the approved fingerprint is a proof, not a format.
+// TestHelperVerifiesThePlanBinding proves the approved binding is a proof, not a format.
 //
-// The helper rebuilds the canonical plan from the signed projection and recomputes the
-// fingerprint with the same domain algorithm the plan service used. A mismatch is a refusal with
-// a stable reason, recorded in the journal.
-func TestHelperVerifiesThePlanFingerprint(t *testing.T) {
+// The helper rebuilds the canonical plan from the signed projection and recomputes the binding
+// digest with the same domain algorithm the Control Plane used, substituting the published impact
+// digest for the snapshot body it never receives. A mismatch is a refusal with a stable reason,
+// recorded in the journal.
+func TestHelperVerifiesThePlanBinding(t *testing.T) {
 	f := newFixture(t, nil)
 	other := "sha256:" + strings.Repeat("b", 64)
-	request := f.request(t, func(r *protocol.Request) { r.PlanFingerprint = other })
+	request := f.request(t, func(r *protocol.Request) { r.Plan.PlanBindingDigest = other })
 	response := f.send(t, request)
 	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonPlanFingerprintMismatch {
 		t.Fatalf("status = %q reason = %q", response.Status, response.ReasonCode)

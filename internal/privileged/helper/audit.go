@@ -36,11 +36,14 @@ type AuditRecord struct {
 	ReasonCode string `json:"reason_code,omitempty"`
 	Detail     string `json:"detail,omitempty"`
 	// RequestID is the caller's correlation id; TaskID and StepID identify the approved work.
-	RequestID       string `json:"request_id,omitempty"`
-	TaskID          string `json:"task_id,omitempty"`
-	StepID          string `json:"step_id,omitempty"`
-	PlanFingerprint string `json:"plan_fingerprint,omitempty"`
-	ParametersHash  string `json:"parameters_hash,omitempty"`
+	RequestID          string `json:"request_id,omitempty"`
+	TaskID             string `json:"task_id,omitempty"`
+	StepID             string `json:"step_id,omitempty"`
+	PlanFingerprint    string `json:"plan_fingerprint,omitempty"`
+	PlanBindingDigest  string `json:"plan_binding_digest,omitempty"`
+	ImpactDigest       string `json:"impact_digest,omitempty"`
+	ImpactGraphVersion string `json:"impact_graph_version,omitempty"`
+	ParametersHash     string `json:"parameters_hash,omitempty"`
 	// Caller identity: the kernel-attested peer plus the signed Agent identity.
 	PeerUID   uint32 `json:"peer_uid"`
 	PeerGID   uint32 `json:"peer_gid"`

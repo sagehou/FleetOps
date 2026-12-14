@@ -557,6 +557,67 @@ func TestClaimValidatesNodeCapabilityAndTTL(t *testing.T) {
 	}
 }
 
+// TestClaimPublishesTheFrozenPlanBinding proves a claim carries what a privileged executor needs.
+//
+// The helper recomputes the plan binding digest from the signed projection and refuses a mismatch,
+// so the claim is the one place the Control Plane has to publish it: the plan binding digest, the
+// impact digest the binding covers, and the provenance context. A claim without them could only be
+// executed by an Agent that trusts the caller, which is what the binding exists to prevent.
+func TestClaimPublishesTheFrozenPlanBinding(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testSecondPlan, "approved", "")
+	task := h.submit(t, testSecondPlan)
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if claim.Task == nil || claim.Task.ID != task.ID {
+		t.Fatalf("claim returned %v, want task %s", claim.Task, task.ID)
+	}
+	stored, err := h.store.Plans().GetPlan(context.Background(), domain.PlanID(testSecondPlan))
+	if err != nil {
+		t.Fatalf("read the plan: %v", err)
+	}
+	steps := make([]domain.PlanStep, 0, len(stored.Steps))
+	for _, step := range stored.Steps {
+		steps = append(steps, domain.PlanStep{
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      step.DependsOn,
+			FailurePolicy:  step.FailurePolicy,
+			ParametersHash: step.ParametersHash,
+			ParameterNames: step.Parameters,
+			Reversible:     step.Reversible,
+		})
+	}
+	plan := domain.Plan{
+		TaskType:         stored.TaskType,
+		Risk:             stored.Risk,
+		RequiresApproval: stored.RequiresApproval,
+		DryRunOnly:       stored.DryRunOnly,
+		Targets:          stored.Targets,
+		Steps:            steps,
+		Impact:           stored.Impact,
+	}
+	wantBinding, err := domain.PlanBindingDigest(&plan)
+	if err != nil {
+		t.Fatalf("derive the binding: %v", err)
+	}
+	if claim.Task.PlanBindingDigest != wantBinding {
+		t.Fatalf("binding = %q, want %q", claim.Task.PlanBindingDigest, wantBinding)
+	}
+	if wantDigest := domain.ImpactSnapshotDigest(stored.Impact); claim.Task.ImpactDigest != wantDigest {
+		t.Fatalf("impact digest = %q, want %q", claim.Task.ImpactDigest, wantDigest)
+	}
+	if claim.Task.ImpactGraphVersion != stored.ImpactProvenance.GraphVersion {
+		t.Fatalf("graph version = %q, want %q", claim.Task.ImpactGraphVersion, stored.ImpactProvenance.GraphVersion)
+	}
+	if claim.Task.ImpactCapturedAt == nil || !claim.Task.ImpactCapturedAt.Equal(stored.Impact.CapturedAt) {
+		t.Fatalf("captured at = %v, want %v", claim.Task.ImpactCapturedAt, stored.Impact.CapturedAt)
+	}
+}
+
 // TestClaimRefusesAnUnauthorizedAgentIdentity proves a signed Agent cannot claim for another one.
 func TestClaimRefusesAnUnauthorizedAgentIdentity(t *testing.T) {
 	t.Parallel()

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/identity"
 	helperclient "github.com/sagehou/FleetOps/internal/privileged/client"
 	"github.com/sagehou/FleetOps/internal/privileged/protocol"
@@ -107,10 +108,14 @@ func cannedServer(t *testing.T, handler func(protocol.Request) (protocol.Respons
 // planBinding converts a protocol plan into the adapter-side projection.
 func planBinding(plan protocol.Plan) adapters.PlanBinding {
 	binding := adapters.PlanBinding{
-		TaskType: plan.TaskType,
-		Risk:     plan.Risk,
-		Targets:  make([]adapters.PlanScope, 0, len(plan.Targets)),
-		Steps:    make([]adapters.PlanStepBinding, 0, len(plan.Steps)),
+		TaskType:           plan.TaskType,
+		Risk:               plan.Risk,
+		Targets:            make([]adapters.PlanScope, 0, len(plan.Targets)),
+		Steps:              make([]adapters.PlanStepBinding, 0, len(plan.Steps)),
+		ImpactDigest:       plan.ImpactDigest,
+		ImpactGraphVersion: plan.ImpactGraphVersion,
+		ImpactCapturedAt:   plan.ImpactCapturedAt,
+		BindingDigest:      plan.PlanBindingDigest,
 	}
 	for _, target := range plan.Targets {
 		binding.Targets = append(binding.Targets, adapters.PlanScope{Type: target.Type, ID: target.ID})
@@ -149,15 +154,19 @@ func approvalFor(operation, kind, id string) adapters.OperationBinding {
 			FailurePolicy:  "stop_dependents",
 			ParametersHash: hash,
 		}},
+		ImpactDigest:       domain.ImpactSnapshotDigest(domain.ImpactSnapshot{}),
+		ImpactGraphVersion: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+		ImpactCapturedAt:   "2026-01-01T00:00:00Z",
 	}
-	fingerprint, err := plan.Fingerprint()
+	binding, err := plan.BindingDigest()
 	if err != nil {
 		panic(err)
 	}
+	plan.PlanBindingDigest = binding
 	return adapters.OperationBinding{
 		TaskID:          "task-1",
 		StepID:          "target-1",
-		PlanFingerprint: fingerprint,
+		PlanFingerprint: binding,
 		ResourceID:      resourceID,
 		Plan:            planBinding(plan),
 	}
@@ -302,7 +311,7 @@ func TestHelperClientSignsTheBoundRequest(t *testing.T) {
 	if captured.Plan.TaskType != "docker.container.restart" || len(captured.Plan.Steps) == 0 {
 		t.Fatalf("the request carries no plan projection: %+v", captured.Plan)
 	}
-	if recomputed, err := captured.Plan.Fingerprint(); err != nil || recomputed != captured.PlanFingerprint {
+	if recomputed, err := captured.Plan.BindingDigest(); err != nil || recomputed != captured.Plan.PlanBindingDigest {
 		t.Fatalf("the plan projection does not fingerprint: %v (%s)", err, recomputed)
 	}
 	if captured.Target.ID != "app-1" || captured.Target.ResourceID != resourceid.Container("node-1", "app-1") {

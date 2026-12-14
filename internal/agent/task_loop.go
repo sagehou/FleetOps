@@ -511,15 +511,15 @@ func (l *TaskLoop) runExecutor(ctx context.Context, task generated.Task, progres
 func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, HelperStatus, error) {
 	if options.TaskClient == nil {
 		options.Logger.Debug("task polling disabled: no control-plane task transport configured")
-		return nil, HelperStatus{}, nil
+		return nil, helperStatusNotReady(options, "task polling is disabled: no control-plane task transport is configured"), nil
 	}
 	identity, err := state.NewIdentityStore(db).Load(ctx)
 	if err != nil {
 		if errors.Is(err, state.ErrNoIdentity) {
 			options.Logger.Debug("task polling disabled: the Agent is not enrolled")
-			return nil, HelperStatus{}, nil
+			return nil, helperStatusNotReady(options, "the Agent is not enrolled, so no helper handshake has run"), nil
 		}
-		return nil, HelperStatus{}, fmt.Errorf("read Agent identity for task polling: %w", err)
+		return nil, helperStatusNotReady(options, "the Agent identity could not be read"), fmt.Errorf("read Agent identity for task polling: %w", err)
 	}
 	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
 		active.EnabledCapabilities...)
@@ -614,6 +614,27 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		return nil, helperStatus, fmt.Errorf("build task loop: %w", err)
 	}
 	return loop, helperStatus, nil
+}
+
+// helperStatusNotReady is the decision for an Agent that never reached the helper handshake.
+//
+// The status still says whether a helper is configured and why it was not contacted, so a reader
+// never has to guess whether "not connected" means "no helper" or "the Agent is not ready yet".
+func helperStatusNotReady(options Options, reason string) HelperStatus {
+	if options.PrivilegedHelper == nil {
+		return HelperStatus{State: HelperStateNotConfigured, Error: "no restricted privileged helper is configured"}
+	}
+	mode := options.PrivilegedHelper.Mode
+	if mode == "" {
+		mode = PrivilegedHelperModeRequired
+	}
+	return HelperStatus{
+		Configured: true,
+		State:      HelperStateNotReady,
+		Mode:       mode,
+		Socket:     options.PrivilegedHelper.SocketPath,
+		Error:      reason,
+	}
 }
 
 // locallyAvailableCapabilities removes operation capabilities this Agent cannot execute.

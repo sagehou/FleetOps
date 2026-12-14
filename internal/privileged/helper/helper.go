@@ -478,7 +478,7 @@ func (s *Server) process(parent context.Context, request protocol.Request, recor
 		return protocol.Response{Version: protocol.Version, Status: protocol.StatusDenied,
 			ReasonCode: protocol.ReasonSignatureInvalid, Detail: "the request signature is not valid"}
 	}
-	if err := request.VerifyPlanFingerprint(); err != nil {
+	if err := request.VerifyPlanBinding(); err != nil {
 		record.Outcome = protocol.StatusDenied
 		record.ReasonCode = protocol.ReasonFor(err)
 		record.Detail = protocol.BoundedDetail(err.Error())
@@ -753,6 +753,9 @@ func fillRecord(record *AuditRecord, request protocol.Request, auditID string) {
 	record.TaskID = request.TaskID
 	record.StepID = request.StepID
 	record.PlanFingerprint = request.PlanFingerprint
+	record.PlanBindingDigest = request.Plan.PlanBindingDigest
+	record.ImpactDigest = request.Plan.ImpactDigest
+	record.ImpactGraphVersion = request.Plan.ImpactGraphVersion
 	record.ParametersHash = request.ParametersHash
 	record.AgentID = request.AgentID
 	record.NodeID = request.NodeID

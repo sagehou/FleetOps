@@ -43,6 +43,9 @@ const (
 type HelperStatus struct {
 	// Configured reports whether the Agent was started with a helper socket.
 	Configured bool `json:"configured"`
+	// State is the machine-readable decision: not_configured, not_ready, connected, fallback or
+	// refused. It is always set, so "nothing to report" is never mistaken for "no helper".
+	State string `json:"state"`
 	// Mode is "required" or "preferred", or empty when no helper is configured.
 	Mode string `json:"mode,omitempty"`
 	// Socket is the configured helper socket path.
@@ -55,9 +58,24 @@ type HelperStatus struct {
 	// Fallback reports that the Agent kept its own lifecycle adapters. It is only ever true in
 	// preferred mode: required mode refuses to start without the helper.
 	Fallback bool `json:"fallback"`
-	// Error carries the start-up refusal or fallback reason, empty on success.
+	// Error carries the reason the state is not connected, empty on success.
 	Error string `json:"error,omitempty"`
 }
+
+// Helper states reported by HelperStatus.
+const (
+	// HelperStateNotConfigured means the Agent runs without a helper at all.
+	HelperStateNotConfigured = "not_configured"
+	// HelperStateNotReady means a helper is configured but the Agent never reached the handshake:
+	// it has no task transport, or it is not enrolled yet.
+	HelperStateNotReady = "not_ready"
+	// HelperStateConnected means the signed handshake succeeded and the helper is in use.
+	HelperStateConnected = "connected"
+	// HelperStateFallback means preferred mode kept the Agent's own adapters.
+	HelperStateFallback = "fallback"
+	// HelperStateRefused means a required helper refused to start.
+	HelperStateRefused = "refused"
+)
 
 // PrivilegedHelperOptions selects the restricted privileged helper.
 type PrivilegedHelperOptions struct {
@@ -94,18 +112,22 @@ func (o *PrivilegedHelperOptions) Validate() error {
 // stopped helper is reported here instead of on the first approved task.
 func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled state.AgentIdentity) (adapters.ContainerLifecycle, adapters.UnitLifecycle, HelperStatus, error) {
 	if options.PrivilegedHelper == nil {
-		return options.DockerLifecycle, options.SystemdLifecycle, HelperStatus{}, nil
+		return options.DockerLifecycle, options.SystemdLifecycle, HelperStatus{
+			State: HelperStateNotConfigured,
+			Error: "no restricted privileged helper is configured",
+		}, nil
 	}
 	config := options.PrivilegedHelper
 	mode := config.Mode
 	if mode == "" {
 		mode = PrivilegedHelperModeRequired
 	}
-	status := HelperStatus{Configured: true, Mode: mode, Socket: config.SocketPath}
+	status := HelperStatus{Configured: true, Mode: mode, Socket: config.SocketPath, State: HelperStateNotReady}
 	// The rule lives here, not in the CLI: an embedding caller that asks for a required helper and
 	// also hands the Agent its own lifecycle adapters would otherwise execute locally, which is
 	// exactly the silent downgrade "required" forbids.
 	if mode == PrivilegedHelperModeRequired && (options.DockerLifecycle != nil || options.SystemdLifecycle != nil) {
+		status.State = HelperStateRefused
 		status.Error = "required mode forbids local lifecycle adapters"
 		return nil, nil, status, errors.New(
 			"the restricted privileged helper is required, but the agent was configured with its own " +
@@ -121,6 +143,7 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 		Logger:     options.Logger,
 	})
 	if err != nil {
+		status.State = HelperStateRefused
 		status.Error = err.Error()
 		return nil, nil, status, fmt.Errorf("build the restricted privileged helper client: %w", err)
 	}
@@ -130,6 +153,7 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 	if handshakeErr != nil {
 		status.Error = handshakeErr.Error()
 		if mode == PrivilegedHelperModeRequired {
+			status.State = HelperStateRefused
 			return nil, nil, status, fmt.Errorf(
 				"the restricted privileged helper is required but unavailable at %s: %w",
 				config.SocketPath, handshakeErr)
@@ -138,9 +162,12 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 			slog.String("socket", config.SocketPath),
 			slog.String("error", handshakeErr.Error()))
 		status.Fallback = true
+		status.State = HelperStateFallback
 		return options.DockerLifecycle, options.SystemdLifecycle, status, nil
 	}
 	status.Connected = true
+	status.State = HelperStateConnected
+	status.Error = ""
 	status.HelperVersion = handshake.HelperVersion
 	served := make(map[string]bool, len(handshake.Capabilities))
 	for _, capability := range handshake.Capabilities {
