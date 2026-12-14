@@ -154,8 +154,8 @@ internal/persistence/sqlitestore/migrations/
 | 0021 | #24 package-update current-state projection and additive event type | shipped |
 | 0022 | #28 explainable notification-delivery retention segment and trigger exception | shipped |
 | 0023 | #28 indexes for the bounded retention queries | shipped |
-| 0024 | #26 one live package upgrade per node, released on a terminal task state | shipped |
-| 0025 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
+| 0024 | #26 exclusive package-upgrade lock (renumbered from 0022 after a merge-order collision) | shipped |
+| 0025 | #23 current Watchtower availability/instance projection and append-only update correlations | this PR |
 | 0026+ | next feature Issue | append in a new directory |
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
