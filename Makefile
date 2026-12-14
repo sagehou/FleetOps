@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, package update, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, package update, logs, notification, watchtower, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -350,6 +350,67 @@ approval-verify: approval-test approval-coverage ## Run the approval gate and as
 	done; \
 	echo "approval: $$count named acceptance tests ran and passed"
 
+
+
+## --- Dry Run plan, frozen impact and execution binding (Issue #42) ----------
+#
+# This gate covers the properties that make an approval safe to execute: plan content is
+# immutable and a material change becomes a new plan, the #41 impact snapshot is frozen with a
+# reproducible graph version, one plan binds exactly one task, duplicate submission returns the
+# original task, an expired plan is refused, and submission re-derives the fingerprint, approval,
+# targets and impact snapshot. Every test uses temporary SQLite directories, the real Resource
+# Graph service, the real Task Engine and the real audit chain; no VPS or privileged runner is
+# involved.
+#
+# The named list below is asserted exactly as the other gates do: a renamed or removed test fails
+# `dryrun-verify` instead of quietly shrinking the evidence.
+
+DRYRUN_DIR ?= $(DIST_DIR)/dryrun
+DRYRUN_PACKAGES := ./internal/controlplane/tasks/... ./internal/persistence/sqlitestore/... ./internal/domain/...
+DRYRUN_TEST_RUN ?= TestDryRun
+
+.PHONY: dryrun-test
+dryrun-test: ## Run the immutable-plan, impact-provenance and execution-precheck tests
+	mkdir -p $(DRYRUN_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(DRYRUN_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/tasks/...,./internal/domain/...,./internal/persistence/sqlitestore/... \
+		-run '$(DRYRUN_TEST_RUN)' $(DRYRUN_PACKAGES) 2>&1 | tee $(DRYRUN_DIR)/test.log
+
+.PHONY: dryrun-test-repeat
+dryrun-test-repeat: ## Re-run the precheck and idempotency-sensitive tests with the race detector
+	mkdir -p $(DRYRUN_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(DRYRUN_TEST_RUN)' $(DRYRUN_PACKAGES) 2>&1 | tee $(DRYRUN_DIR)/repeat.log
+
+.PHONY: dryrun-coverage
+dryrun-coverage: ## Report Dry Run coverage from the last run
+	@if [ -s $(DRYRUN_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(DRYRUN_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make dryrun-test first"; exit 1; \
+	fi
+
+.PHONY: dryrun-verify
+dryrun-verify: dryrun-test dryrun-test-repeat dryrun-coverage ## Run the Dry Run gate and assert named evidence
+	@count=0; for test in \
+		TestDryRunPlanIsImmutableAndVersioned \
+		TestDryRunImpactSnapshotIsCapturedAndReproducible \
+		TestDryRunExecutionBindsOnePlanOnce \
+		TestDryRunExpiredPlanIsRefused \
+		TestDryRunExecutionRefusesImpactDrift \
+		TestDryRunExecutionRefusesFingerprintDrift \
+		TestDryRunExecutionRefusesTargetDrift \
+		TestDryRunExecutionChecksAreAudited \
+		TestDryRunTaskCreationRequiresAnApprovedUnboundPlan \
+		TestDryRunExecutionRefusesMissingProvenance \
+		TestDryRunPlanImmutabilityCoversEveryColumn \
+		TestDryRunNewVersionSupersedesOlderPlan; do \
+		grep -q -- "--- PASS: $$test" $(DRYRUN_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "dryrun: $$count named acceptance tests ran and passed"
 
 ## --- controlled operations (Issue #21) -------------------------------------
 #

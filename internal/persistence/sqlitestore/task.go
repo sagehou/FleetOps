@@ -70,12 +70,26 @@ func (t *taskRepo) CreateTask(ctx context.Context, task domain.Task) error {
 			return err
 		}
 		// The plan's execution binding is write-once at the schema level. Setting it here keeps
-		// the task row and the plan row in one transaction.
+		// the task row and the plan row in one transaction. The status predicate makes the
+		// execution precheck atomic with the binding: a plan revoked, expired or otherwise moved
+		// after the service read it cannot gain a task here. A zero-row update is a conflict and
+		// rolls the task insert back with the transaction.
 		if task.PlanID != nil {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE plans SET task_id = ? WHERE id = ? AND task_id IS NULL`,
-				task.ID, *task.PlanID); err != nil {
+			result, err := tx.ExecContext(ctx,
+				`UPDATE plans SET task_id = ?
+				  WHERE id = ? AND task_id IS NULL AND status = 'approved'
+				    AND superseded_by IS NULL AND expires_at > ?`,
+				task.ID, *task.PlanID, formatTime(task.CreatedAt))
+			if err != nil {
 				return err
+			}
+			affected, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if affected != 1 {
+				return fmt.Errorf("%w: plan %s is not approved, unexpired and unbound",
+					persistence.ErrConflict, *task.PlanID)
 			}
 		}
 		if task.ExpiresAt == nil {
@@ -889,76 +903,19 @@ func (t *taskRepo) LatestAttempt(ctx context.Context, taskID domain.TaskID) (per
 
 // GetStoredPlan reads the plan projection the execution binds to.
 //
-// Only the columns the Task Engine needs are read. A plan's content is immutable (a trigger in
-// 0001 enforces it), so this is a plain read with no locking concern.
+// The plan's content is immutable (the triggers enforce it), so this is a plain read with no
+// locking concern. The projection includes the frozen impact snapshot and its provenance because
+// submission recomputes the plan fingerprint and re-runs the recorded impact analysis.
 func (t *taskRepo) GetStoredPlan(ctx context.Context, id domain.PlanID) (persistence.StoredPlan, error) {
-	var (
-		planID, taskType, risk, status, fingerprint string
-		targetsJSON, stepsJSON                      string
-		requiresApproval, dryRunOnly                int
-		createdByKind, createdByID                  string
-		createdAt, expiresAt                        string
-		approvalID, taskID                          sql.NullString
-	)
-	err := t.r.read().QueryRowContext(ctx, `SELECT id, task_type, risk, status, fingerprint,
-			targets, steps, requires_approval, dry_run_only, created_by_kind, created_by_id,
-			created_at, expires_at, approval_id, task_id
-		  FROM plans WHERE id = ?`, id).Scan(
-		&planID, &taskType, &risk, &status, &fingerprint, &targetsJSON, &stepsJSON,
-		&requiresApproval, &dryRunOnly, &createdByKind, &createdByID, &createdAt, &expiresAt,
-		&approvalID, &taskID)
-	if err != nil {
-		return persistence.StoredPlan{}, mapError(err)
-	}
-	if !contract.PlanLifecycleIsKnown(domain.PlanStatus(status)) {
-		return persistence.StoredPlan{}, fmt.Errorf("%w: undeclared plan status %q", persistence.ErrCorrupt, status)
-	}
-	targets, err := decodeScopes(targetsJSON)
-	if err != nil {
-		return persistence.StoredPlan{}, err
-	}
-	steps, err := decodePlanSteps(stepsJSON)
-	if err != nil {
-		return persistence.StoredPlan{}, err
-	}
-	created, err := parseTime(createdAt)
-	if err != nil {
-		return persistence.StoredPlan{}, err
-	}
-	expires, err := parseTime(expiresAt)
-	if err != nil {
-		return persistence.StoredPlan{}, err
-	}
-	plan := persistence.StoredPlan{
-		ID:               planID,
-		TaskType:         taskType,
-		Risk:             domain.RiskLevel(risk),
-		Status:           domain.PlanStatus(status),
-		Fingerprint:      fingerprint,
-		Targets:          targets,
-		Steps:            steps,
-		RequiresApproval: requiresApproval == 1,
-		DryRunOnly:       dryRunOnly == 1,
-		CreatedBy:        domain.Principal{Kind: domain.PrincipalKind(createdByKind), ID: createdByID},
-		CreatedAt:        created,
-		ExpiresAt:        expires,
-	}
-	if approvalID.Valid && approvalID.String != "" {
-		value := approvalID.String
-		plan.ApprovalID = &value
-	}
-	if taskID.Valid && taskID.String != "" {
-		value := taskID.String
-		plan.TaskID = &value
-	}
-	return plan, nil
+	row := t.r.read().QueryRowContext(ctx, `SELECT `+planColumns+` FROM plans WHERE id = ?`, id)
+	return scanStoredPlan(row)
 }
 
 // BindPlanTask sets plans.task_id once.
 func (t *taskRepo) BindPlanTask(ctx context.Context, planID domain.PlanID, taskID domain.TaskID) error {
 	return t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		result, err := tx.ExecContext(ctx,
-			`UPDATE plans SET task_id = ? WHERE id = ? AND task_id IS NULL`, taskID, planID)
+			`UPDATE plans SET task_id = ? WHERE id = ? AND task_id IS NULL AND superseded_by IS NULL`, taskID, planID)
 		if err != nil {
 			return err
 		}

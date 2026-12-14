@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
@@ -152,6 +153,93 @@ func (s ImpactSnapshot) BlockingRelationships() []ResourceRelationship {
 	return out
 }
 
+// PlanImpactSource records how a plan's frozen impact snapshot was produced.
+//
+// It is provenance, not plan content: it is stored beside the snapshot but excluded from the
+// fingerprint. Execution uses it to decide whether the snapshot can be recomputed from the
+// Resource Graph (graph), must be trusted as a planner-supplied value (caller), or is explicitly
+// empty because the target set has no graph seed (empty).
+type PlanImpactSource string
+
+// Declared impact provenance sources.
+const (
+	// PlanImpactSourceGraph means the plan service computed the snapshot through Issue #41.
+	PlanImpactSourceGraph PlanImpactSource = "graph"
+	// PlanImpactSourceCaller means a planner that owns a domain-specific snapshot supplied it.
+	PlanImpactSourceCaller PlanImpactSource = "caller"
+	// PlanImpactSourceEmpty means the target set has no Resource Graph seed, or no analyzer was
+	// wired. It is an explicit empty snapshot, never a guessed one.
+	PlanImpactSourceEmpty PlanImpactSource = "empty"
+)
+
+// PlanImpactProvenance makes a frozen impact snapshot reproducible.
+//
+// Seeds, depth and relationship types are the exact analysis input, so an execution precondition
+// can run the same analysis and compare its content digest. GraphVersion is the content digest of
+// the frozen snapshot (CapturedAt is excluded), which is the plan's graph version: a material graph
+// change changes it, while an unrelated relationship change does not.
+//
+// The zero value is a legacy row written before migration 0027. It is accepted on read so an
+// upgrade does not turn stored plans into corrupt rows, but execution refuses it: there is no
+// analysis input to reproduce. A new plan always carries a source.
+type PlanImpactProvenance struct {
+	Source       PlanImpactSource
+	Seeds        []ResourceID
+	Depth        int
+	Types        []RelationshipType
+	GraphVersion string
+}
+
+// Validate checks that provenance can be used to reproduce or verify its snapshot.
+func (p PlanImpactProvenance) Validate() error {
+	switch p.Source {
+	case "":
+		// A legacy row has no provenance at all. Any other field would make it an
+		// unrecognized half-written value rather than an upgrade-compatible one.
+		if len(p.Seeds) != 0 || p.Depth != 0 || len(p.Types) != 0 || p.GraphVersion != "" {
+			return errors.New("impact provenance has no source but carries analysis fields")
+		}
+		return nil
+	case PlanImpactSourceGraph:
+		if len(p.Seeds) == 0 {
+			return errors.New("graph impact provenance requires at least one seed")
+		}
+		if p.Depth < 1 || p.Depth > MaxImpactDepth {
+			return fmt.Errorf("graph impact provenance depth %d is outside 1..%d", p.Depth, MaxImpactDepth)
+		}
+	case PlanImpactSourceCaller, PlanImpactSourceEmpty:
+		if len(p.Seeds) != 0 || p.Depth != 0 || len(p.Types) != 0 {
+			return fmt.Errorf("impact provenance source %q must not carry graph analysis fields", p.Source)
+		}
+	default:
+		return fmt.Errorf("undeclared impact provenance source %q", p.Source)
+	}
+	if len(p.GraphVersion) != len("sha256:")+64 || !strings.HasPrefix(p.GraphVersion, "sha256:") {
+		return errors.New("impact provenance graph_version must be a sha256 content digest")
+	}
+	seenSeeds := make(map[ResourceID]struct{}, len(p.Seeds))
+	for _, seed := range p.Seeds {
+		if strings.TrimSpace(seed) == "" {
+			return errors.New("impact provenance contains an empty seed")
+		}
+		if _, duplicate := seenSeeds[seed]; duplicate {
+			return fmt.Errorf("impact provenance contains duplicate seed %q", seed)
+		}
+		seenSeeds[seed] = struct{}{}
+	}
+	seenTypes := make(map[RelationshipType]struct{}, len(p.Types))
+	for _, kind := range p.Types {
+		if _, err := contract.ParseRelationshipType(string(kind)); err != nil {
+			return err
+		}
+		if _, duplicate := seenTypes[kind]; duplicate {
+			return fmt.Errorf("impact provenance contains duplicate relationship type %q", kind)
+		}
+		seenTypes[kind] = struct{}{}
+	}
+	return nil
+}
+
 // Plan is an immutable Dry Run plan bound to one execution.
 //
 // The lifecycle field is private: a plan is created `proposed` and can only move through
@@ -161,9 +249,11 @@ type Plan struct {
 	TaskType         string
 	Risk             RiskLevel
 	Fingerprint      string
+	TargetKey        string
 	Targets          []ResourceScope
 	Steps            []PlanStep
 	Impact           ImpactSnapshot
+	ImpactProvenance PlanImpactProvenance
 	RequiresApproval bool
 	DryRunOnly       bool
 	CreatedBy        Principal
@@ -171,6 +261,8 @@ type Plan struct {
 	ExpiresAt        Timestamp
 	ApprovalID       *ApprovalID
 	TaskID           *TaskID
+	SupersededBy     *PlanID
+	SupersededAt     *Timestamp
 
 	status PlanStatus
 }
@@ -230,6 +322,16 @@ func (p *Plan) ApplyTrigger(trigger string, _ Timestamp) error {
 func (p *Plan) Validate(maxSteps int) error {
 	if p == nil {
 		return errors.New("plan is nil")
+	}
+	if err := p.ImpactProvenance.Validate(); err != nil {
+		return err
+	}
+	if p.ImpactProvenance.GraphVersion != "" &&
+		p.ImpactProvenance.GraphVersion != ImpactSnapshotDigest(p.Impact) {
+		return errors.New("plan impact provenance does not match the frozen impact snapshot")
+	}
+	if p.TargetKey != "" && p.TargetKey != PlanTargetsDigest(p.Targets) {
+		return errors.New("plan target key does not match the target set")
 	}
 	if len(p.Targets) == 0 {
 		return errors.New("plan must target at least one resource scope")

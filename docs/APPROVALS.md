@@ -95,6 +95,31 @@ names travel with the plan.
 The domain package is not allowed to import `encoding/json` (see `internal/domain/layering_test.go`),
 and a local encoder makes "same content, same fingerprint" independent of a library's map ordering.
 
+## Execution precheck
+
+Submission is the last point at which the Control Plane can refuse work. Before binding an
+approved plan to its one task, `SubmitTask` re-derives the material facts:
+
+1. the plan carries reproducible impact provenance; a legacy empty row is refused with
+   `plan_provenance_missing`;
+2. the plan was not superseded by a newer version of the same task type and target set
+   (`plan_superseded`);
+3. the stored content still hashes to the stored fingerprint;
+4. the approval row is still `granted`, bound to the same plan and fingerprint, and inside its
+   window;
+5. every target still exists, a node target is still executable, and a resource target still
+   belongs to the declared node;
+6. the frozen impact snapshot still matches its recorded graph version, and a graph-derived
+   snapshot re-runs the same #41 analysis and produces the same content digest.
+
+A duplicate submission is answered before these checks, so a retry of an already bound plan returns
+the original task. A drift refusal uses `precondition_failed` with a stable reason code in the
+`plan.execution_refused` audit event: `plan_provenance_missing`, `plan_superseded`,
+`plan_fingerprint_drift`, `approval_binding_drift`, `plan_target_drift`,
+`impact_snapshot_drift` or `plan_record_integrity`. An expired approval uses the existing
+`approval_expired` code. A graph whose affected scope cannot be fully authorized or
+traversed keeps the redacted authorization error from #41 instead of being reported as drift.
+
 ## Approval decisions
 
 A decision requires all of the following; any refusal is a stable problem code:
@@ -159,24 +184,33 @@ transaction as the state change. A database write that cannot be audited does no
 | `approval.expired` | the window closed (decision attempt or sweep) |
 | `approval.revoked` | a granted approval was withdrawn |
 | `plan.expired` | a plan window closed |
-| `plan.invalidated` | a plan was invalidated by revocation |
+| `plan.invalidated` | a plan was invalidated by revocation or a material change |
+| `plan.superseded` | a newer version with the same task type and target set invalidated an unbound plan |
+| `plan.execution_refused` | submission refused because provenance was missing, the plan was superseded, or the fingerprint, approval, target or impact snapshot drifted (`denied`) |
 | `approval.failed` | a decision was refused for a fingerprint mismatch or a terminal/undecidable state (`denied`) |
 
-The detail carries identifiers, risk, fingerprint, operation class, risk reasons, decision,
-`self_approved`, `step_up_method` and the bounded decision/revocation reason — never parameter
-values or plan content.
+The detail carries identifiers, risk, fingerprint, target key, superseded plan ids, operation
+class, risk reasons, decision, `self_approved`, `step_up_method` and the bounded
+decision/revocation reason — never parameter values or plan content.
 
 ## Persistence
 
-Migration `0015_plan_approval_workflow.sql` adds only:
+Migration `0015_plan_approval_workflow.sql` adds:
 
 - `plans.idempotency_key` and its per-creator partial unique index;
 - a partial unique index allowing at most one `pending` approval per plan;
 - the expiry indexes for approvals and plans.
 
-The `plans` and `approvals` tables themselves are the base schema. Plan content columns are
-immutable; `status`, `approval_id` and `task_id` are the only mutable fields, and every write is a
-compare-and-set on the state the caller observed.
+Migration `0027_dryrun_impact_provenance.sql` adds `plans.impact_provenance`: the exact analysis
+input (seeds, depth, relationship types) and the snapshot's content digest, which makes the frozen
+impact reproducible at submission. It also adds `plans.target_key` and the write-once
+`superseded_by`/`superseded_at` marker used to version plans with the same task type and targets.
+A complete immutable-column trigger covers the approval window, flags, idempotency key, creator
+metadata and target/version columns; `approval_id`, `task_id` and the supersession marker are
+write-once. Only the lifecycle `status` remains mutable.
+
+The `plans` and `approvals` tables themselves are the base schema. Every write is a compare-and-set
+on the state the caller observed.
 
 ## REST surface
 
@@ -200,10 +234,10 @@ list, so a renamed or removed acceptance test fails the gate instead of shrinkin
 ## Limits and remaining work
 
 - **Impact content.** Resource Graph traversal is implemented by #41
-  ([IMPACT-ANALYSIS.md](IMPACT-ANALYSIS.md)): `AnalyzeImpact` returns a frozen snapshot that is
-  assignable to `PlanInput.Impact`, and the snapshot is part of the fingerprint. The REST plan-create
-  route still creates the explicit empty snapshot when the caller supplies none; wiring traversal
-  into that route is #42.
+  ([IMPACT-ANALYSIS.md](IMPACT-ANALYSIS.md)) and wired into plan creation and the execution
+  precheck by #42 ([DRY-RUN.md](DRY-RUN.md)). A planner-owned snapshot (the package planner in
+  #24) is content-bound as supplied; a graph-derived snapshot records its analysis input and is
+  re-run at submission.
 - **Resource-scope targets.** A plan may name a `resource` target; the service resolves it to its
   node and checks the caller's node/group scope before accepting it (#21). A resource-scoped
   *grant* still does not widen to a node in this release, so an operator with only a resource grant
