@@ -282,13 +282,21 @@ journalled.
   record, not an omission. Routing package upgrades through the helper needs the plan snapshot to
   reach the Agent first (#42's execution binding) and is a #26/#52 follow-up.
 - **Uncertain outcomes** are reported, never resolved: reconciliation stays #43's work.
-- **The plan fingerprint is recomputed from the signed projection, not re-approved.** The helper
-  has no Control Plane connection by design; it proves the content matches the fingerprint, while
-  the Control Plane (#25) and the Agent preflight (#21) remain the approval authorities.
-- **A plan with a populated impact snapshot is refused.** #42 is introducing impact snapshots into
-  plans; the projection a task can reconstruct carries the empty one, so a plan whose snapshot is
-  not empty cannot be re-fingerprinted yet. It must travel with the request before such a plan can
-  be routed through the helper.
+- **The plan binding digest is recomputed from the signed projection, not re-approved.** The helper
+  has no Control Plane connection by design; it rebuilds the canonical plan and recomputes
+  `PlanBindingDigest`, not `PlanFingerprint`. Both digests share one canonical writer: the
+  fingerprint hashes the impact snapshot body, while the binding digest hashes the published
+  `impact_digest` in its place, so they cannot drift in field order or encoding. The helper proves
+  the content matches the binding, while the Control Plane (#25) and the Agent preflight (#21)
+  remain the approval authorities.
+- **A plan with a frozen impact snapshot is bound by its digest.** The projection carries the
+  `impact_digest` the Control Plane published, so the helper can substitute it into the rebuild and
+  compare the result with `PlanBindingDigest`; a plan with a populated snapshot is therefore
+  bindable rather than refused. A missing `impact_digest`, or a digest that does not match, is
+  refused. The claimed risk is checked against the floor the plan content alone justifies — a frozen
+  analysis can only raise it, never lower it — so a raise is accepted as part of the binding.
+  Freshness and the execution-time approval revalidation stay with the Control Plane (#42), not the
+  helper.
 - **The helper does not observe for the Agent.** Read-only container/unit observation is still the
   Agent's own adapter; in helper mode the Agent needs read access, not mutation access.
 

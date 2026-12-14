@@ -530,10 +530,11 @@ func (p Plan) Empty() bool {
 //
 // The derivation mirrors the plan service exactly: the target scopes are the declared ones, each
 // step's declared parameter names come from the operation catalogue, its reversibility comes from
-// the shared classifier, the approval requirement is derived from the same risk assessment, and
-// the impact snapshot is the explicit empty one lifecycle plans are created with. A lifecycle plan
-// that gained a real impact snapshot is therefore not silently accepted: the recomputation
-// disagrees and the operation is refused until the snapshot travels with the request.
+// the shared classifier, the approval requirement is derived from the checked risk, and the impact
+// snapshot is represented by the published impact digest the projection carries. The risk is
+// checked against the floor the content alone justifies: a frozen analysis can only raise it,
+// never lower it, so a raise is accepted as part of the binding while a claim below the floor is
+// refused.
 func (p Plan) BindingDigest() (string, error) {
 	if p.TaskType == "" {
 		return "", fmt.Errorf("%w: the plan has no task type", ErrPlanContentMismatch)
