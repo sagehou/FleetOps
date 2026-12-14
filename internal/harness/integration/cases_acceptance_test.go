@@ -1122,10 +1122,28 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	}
 	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "MCP tools/list"), "MCP tools/list")
 	toolItems, _ := toolsResult["tools"].([]any)
-	if len(toolItems) != 9 {
-		fail("MCP tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(toolItems))
+	if len(toolItems) < 9 {
+		fail("MCP tools/list returned %d tools, want at least the three reads, two task fallbacks and four operation tools", len(toolItems))
 	}
-	mcpSection.step("tools/list", "three read tools, two task fallbacks and four controlled-operation tools were advertised", toolsStart)
+	for _, required := range []string{
+		"fleetops_list_nodes", "fleetops_get_node_status", "fleetops_get_node_metrics",
+		"fleetops_get_task", "fleetops_cancel_task",
+		"fleetops_plan_action", "fleetops_restart_service", "fleetops_restart_container",
+		"fleetops_execute_approved_action", "fleetops_list_resources", "fleetops_get_plan",
+	} {
+		found := false
+		for _, entry := range toolItems {
+			tool, _ := entry.(map[string]any)
+			if tool["name"] == required {
+				found = true
+				break
+			}
+		}
+		if !found {
+			fail("MCP tools/list did not advertise %s", required)
+		}
+	}
+	mcpSection.step("tools/list", "the reads, task fallbacks, operation tools and Issue #35 discovery tools were advertised", toolsStart)
 
 	nodeCallStart := time.Now()
 	nodeCall := ownerMCP.do(ctx, http.MethodPost, "/mcp",

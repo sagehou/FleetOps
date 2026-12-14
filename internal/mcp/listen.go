@@ -44,7 +44,7 @@ const (
 	// NotificationToolsListChanged reports the visible tool list changed.
 	NotificationToolsListChanged = "notifications/tools/list_changed"
 	// NotificationPromptsListChanged is accepted for completeness but never acknowledged:
-	// this build has no prompts capability.
+	// the built-in prompt catalogue is static, so no prompt change is ever produced.
 	NotificationPromptsListChanged = "notifications/prompts/list_changed"
 )
 

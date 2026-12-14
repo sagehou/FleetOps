@@ -64,7 +64,7 @@ func TestSubscriptionsListenBuildsAcknowledgedStream(t *testing.T) {
 		t.Error("resourcesListChanged was not acknowledged")
 	}
 	if stream.Filters.PromptsListChanged {
-		t.Error("promptsListChanged was acknowledged although this build has no prompts")
+		t.Error("promptsListChanged was acknowledged although the prompt catalogue is static")
 	}
 	wantSubscriptions := []string{"fleetops://nodes", "fleetops://nodes/node-1"}
 	if len(stream.Filters.ResourceSubscriptions) != len(wantSubscriptions) {

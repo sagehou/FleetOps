@@ -33,6 +33,37 @@ type toolDescriptor struct {
 	// fresh MFA. MRTR is refused before it starts for such a tool: a client input response
 	// is never approval authority. No tool declares it yet; #25/#43 own the first one.
 	RequiresApproval bool
+	// FleetOps is the advisory FleetOps metadata block. It describes risk, approval,
+	// destructiveness, dry-run support, retry and impact scope, and never grants anything.
+	FleetOps toolMetadata
+	// Mutating declares whether a tools/call changes system state and therefore spends write
+	// quota. A nil value is an undeclared tool: the runtime charges it as a write (the
+	// conservative direction) and the catalogue conformance test fails, so a new tool cannot
+	// silently hide in the read budget.
+	Mutating *bool
+}
+
+// toolMetadata is the FleetOps extension on a tool annotation.
+//
+// The values are advisory. A client may use them to ask for confirmation or to explain a
+// tool to a human; the server enforces the handler set, RBAC and the approval workflow.
+type toolMetadata struct {
+	Risk             domain.RiskLevel `json:"risk"`
+	RequiresApproval bool             `json:"requires_approval"`
+	Destructive      bool             `json:"destructive"`
+	DryRunSupported  bool             `json:"dry_run_supported"`
+	Retryable        bool             `json:"retryable"`
+	ImpactScope      string           `json:"impact_scope"`
+}
+
+// readOnlyMetadata returns the extension block for a read tool.
+func readOnlyMetadata(impactScope string) toolMetadata {
+	return toolMetadata{
+		Risk:            contract.RiskLevelLow,
+		Retryable:       true,
+		DryRunSupported: false,
+		ImpactScope:     impactScope,
+	}
 }
 
 // toolAnnotations mirrors the standard MCP 2026-07-28 annotations.
@@ -63,6 +94,8 @@ func catalogue() []toolDescriptor {
 				"\"nothing visible\", not \"nothing granted\".",
 			InputSchema: listNodesSchema(),
 			Annotations: readOnlyAnnotations("List nodes"),
+			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolGetNodeStatus,
@@ -72,6 +105,8 @@ func catalogue() []toolDescriptor {
 				"metadata. Reported values are untrusted display data and never change authorization.",
 			InputSchema: getNodeStatusSchema(),
 			Annotations: readOnlyAnnotations("Get node status"),
+			FleetOps:    readOnlyMetadata("node"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolGetNodeMetrics,
@@ -81,6 +116,85 @@ func catalogue() []toolDescriptor {
 				"Points are downsampled and the result reports whether the window was truncated.",
 			InputSchema: getNodeMetricsSchema(),
 			Annotations: readOnlyAnnotations("Get node metrics"),
+			FleetOps:    readOnlyMetadata("node"),
+			Mutating:    ptr(false),
+		},
+		{
+			Name:   ToolListResources,
+			Action: ActionListResources,
+			Title:  "List collected resources",
+			Description: "List the systemd units, containers and Compose resources the caller may " +
+				"read. Results are scope-filtered, size-bounded and marked untrusted.",
+			InputSchema: listResourcesSchema(),
+			Annotations: readOnlyAnnotations("List collected resources"),
+			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
+		},
+		{
+			Name:   ToolListRelationships,
+			Action: ActionListRelationships,
+			Title:  "List resource relationships",
+			Description: "List typed Resource Graph edges. Both endpoints must be inside the caller's " +
+				"scope, so an edge to an invisible resource is omitted rather than redacted.",
+			InputSchema: listRelationshipsSchema(),
+			Annotations: readOnlyAnnotations("List resource relationships"),
+			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
+		},
+		{
+			Name:   ToolListPolicies,
+			Action: ActionListPolicies,
+			Title:  "List collection policies",
+			Description: "List collection-policy revisions. Policy is instance configuration and the " +
+				"service requires the instance-wide scope.",
+			InputSchema: listPoliciesSchema(),
+			Annotations: readOnlyAnnotations("List collection policies"),
+			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
+		},
+		{
+			Name:   ToolGetPolicy,
+			Action: ActionReadPolicy,
+			Title:  "Get collection policy",
+			Description: "Read one collection-policy revision, including its sampling, upload and " +
+				"anomaly settings.",
+			InputSchema: getPolicySchema(),
+			Annotations: readOnlyAnnotations("Get collection policy"),
+			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
+		},
+		{
+			Name:   ToolListDrifts,
+			Action: ActionListDrifts,
+			Title:  "List configuration drift",
+			Description: "List current configuration-drift records. The raw diff payload is omitted; " +
+				"the digest and field count explain the change without replaying untrusted values.",
+			InputSchema: listDriftsSchema(),
+			Annotations: readOnlyAnnotations("List configuration drift"),
+			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
+		},
+		{
+			Name:   ToolQueryLogs,
+			Action: ActionQueryLogs,
+			Title:  "Query node logs",
+			Description: "Return one bounded, redacted log excerpt. Every line is marked untrusted " +
+				"and carries no instructions, only observed content.",
+			InputSchema: queryLogsSchema(),
+			Annotations: readOnlyAnnotations("Query node logs"),
+			FleetOps:    readOnlyMetadata("node"),
+			Mutating:    ptr(false),
+		},
+		{
+			Name:   ToolListTasks,
+			Action: ActionListTasks,
+			Title:  "List durable tasks",
+			Description: "List the durable tasks inside the caller's scope. Progress is polling-" +
+				"authoritative; a task subscription may coalesce updates to the latest state.",
+			InputSchema: listTasksSchema(),
+			Annotations: readOnlyAnnotations("List durable tasks"),
+			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolGetTask,
@@ -91,6 +205,19 @@ func catalogue() []toolDescriptor {
 				"reads the same Task Engine and returns the same view as tasks/get.",
 			InputSchema: getTaskSchema(),
 			Annotations: readOnlyAnnotations("Get durable task"),
+			FleetOps:    readOnlyMetadata("task"),
+			Mutating:    ptr(false),
+		},
+		{
+			Name:   ToolGetPlan,
+			Action: ActionReadPlan,
+			Title:  "Get Dry Run plan",
+			Description: "Read one immutable plan, its risk, fingerprint and impact snapshot. " +
+				"Parameter values are not stored and are never returned.",
+			InputSchema: getPlanSchema(),
+			Annotations: readOnlyAnnotations("Get Dry Run plan"),
+			FleetOps:    readOnlyMetadata("fleet"),
+			Mutating:    ptr(false),
 		},
 		{
 			Name:   ToolCancelTask,
@@ -107,6 +234,15 @@ func catalogue() []toolDescriptor {
 				IdempotentHint:  true,
 				OpenWorldHint:   false,
 			},
+			FleetOps: toolMetadata{
+				Risk:             contract.RiskLevelHigh,
+				Destructive:      true,
+				DryRunSupported:  false,
+				Retryable:        true,
+				ImpactScope:      "task",
+				RequiresApproval: false,
+			},
+			Mutating: ptr(true),
 		},
 	}
 	return append(readTools, operationCatalogue()...)
@@ -153,7 +289,6 @@ func listNodesSchema() map[string]any {
 			"limit": map[string]any{
 				"type":        "integer",
 				"minimum":     1,
-				"maximum":     maxPageLimit,
 				"default":     defaultPageLimit,
 				"description": "Page size. Larger requests are clamped to the maximum.",
 			},
@@ -270,15 +405,6 @@ func cancelTaskSchema() map[string]any {
 	}
 }
 
-// enumStrings converts a generated vocabulary into a JSON-Schema enum list.
-func enumStrings[T ~string](values []T) []string {
-	texts := make([]string, 0, len(values))
-	for _, value := range values {
-		texts = append(texts, string(value))
-	}
-	return texts
-}
-
 // listToolsResult is a `tools/list` result.
 type listToolsResult struct {
 	ResultType string         `json:"resultType"`
@@ -294,6 +420,52 @@ type toolWireItem struct {
 	Description string          `json:"description"`
 	InputSchema map[string]any  `json:"inputSchema"`
 	Annotations toolAnnotations `json:"annotations"`
+	// FleetOps advisory metadata. The `x-fleetops-*` fields are the flat wire spelling a
+	// client can read without parsing a nested object; `fleetops` is the namespaced block.
+	// Both are hints only and never authorize anything.
+	FleetOps    toolMetadata `json:"fleetops"`
+	Risk        string       `json:"x-fleetops-risk,omitempty"`
+	Approval    string       `json:"x-fleetops-approval,omitempty"`
+	Destructive bool         `json:"x-fleetops-destructive,omitempty"`
+	DryRun      bool         `json:"x-fleetops-dry-run,omitempty"`
+	Retryable   bool         `json:"x-fleetops-retryable,omitempty"`
+	ImpactScope string       `json:"x-fleetops-impact-scope,omitempty"`
+}
+
+// toolAvailable reports whether this deployment wired the service a tool reads.
+//
+// A catalogue entry whose data source is absent is hidden rather than advertised and then
+// answered with a dependency error: an empty tool picker is an honest statement about this
+// deployment, a permanently failing tool is not.
+func (s *Server) toolAvailable(descriptor toolDescriptor, actor app.Actor) bool {
+	if actor.Principal.IsAgent() {
+		switch descriptor.Name {
+		case ToolListResources, ToolListRelationships, ToolListDrifts, ToolQueryLogs,
+			ToolListPolicies, ToolGetPolicy:
+			// These services deliberately treat discovery output as human-readable only
+			// (#10/#18/#40). Hiding the tool from an Agent is the honest catalogue answer;
+			// the service still enforces the same rule if the name is called directly.
+			return false
+		}
+	}
+	switch descriptor.Name {
+	case ToolGetTask, ToolCancelTask, ToolListTasks:
+		return s.services.Tasks != nil
+	case ToolListResources:
+		return s.services.Telemetry != nil
+	case ToolListRelationships:
+		return s.services.ResourceGraph != nil
+	case ToolListPolicies, ToolGetPolicy:
+		return s.services.Policies != nil
+	case ToolListDrifts:
+		return s.services.Drift != nil
+	case ToolQueryLogs:
+		return s.services.Logs != nil
+	case ToolGetPlan:
+		return s.services.Plans != nil
+	default:
+		return true
+	}
 }
 
 // listTools returns the tools this caller may see.
@@ -305,8 +477,8 @@ func (s *Server) listTools(ctx context.Context, actor app.Actor) (any, *protocol
 	descriptors := catalogue()
 	entries := make([]toolWireItem, 0, len(descriptors))
 	for _, descriptor := range descriptors {
-		if isTaskTool(descriptor.Name) && !s.tasksAvailable() {
-			// Do not advertise a capability this deployment cannot serve.
+		if !s.toolAvailable(descriptor, actor) {
+			// Do not advertise a capability this deployment cannot serve to this identity.
 			continue
 		}
 		decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: descriptor.Action})
@@ -317,12 +489,23 @@ func (s *Server) listTools(ctx context.Context, actor app.Actor) (any, *protocol
 		if !decision.Allowed {
 			continue
 		}
+		approval := "not_required"
+		if descriptor.FleetOps.RequiresApproval || descriptor.RequiresApproval {
+			approval = "required"
+		}
 		entries = append(entries, toolWireItem{
 			Name:        descriptor.Name,
 			Title:       descriptor.Title,
 			Description: descriptor.Description,
 			InputSchema: descriptor.InputSchema,
 			Annotations: descriptor.Annotations,
+			FleetOps:    descriptor.FleetOps,
+			Risk:        string(descriptor.FleetOps.Risk),
+			Approval:    approval,
+			Destructive: descriptor.FleetOps.Destructive,
+			DryRun:      descriptor.FleetOps.DryRunSupported,
+			Retryable:   descriptor.FleetOps.Retryable,
+			ImpactScope: descriptor.FleetOps.ImpactScope,
 		})
 	}
 	return listToolsResult{
@@ -341,7 +524,7 @@ func (s *Server) listTools(ctx context.Context, actor app.Actor) (any, *protocol
 // losing the turn.
 func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, params json.RawMessage) (any, *protocolFailure) {
 	descriptor, ok := lookupTool(name)
-	if !ok {
+	if !ok || !s.toolAvailable(descriptor, actor) {
 		failure := unknownTool(name)
 		return nil, failure
 	}
@@ -375,6 +558,10 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 		failure := invalidParams(err.Error())
 		return nil, failure
 	}
+	if err := validateArguments(descriptor.InputSchema, arguments); err != nil {
+		failure := invalidParams(err.Error())
+		return nil, failure
+	}
 
 	switch descriptor.Name {
 	case ToolListNodes:
@@ -383,8 +570,24 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 		return s.toolGetNodeStatus(ctx, actor, arguments)
 	case ToolGetNodeMetrics:
 		return s.toolGetNodeMetrics(ctx, actor, arguments)
+	case ToolListResources:
+		return s.toolListResources(ctx, actor, arguments)
+	case ToolListRelationships:
+		return s.toolListRelationships(ctx, actor, arguments)
+	case ToolListPolicies:
+		return s.toolListPolicies(ctx, actor, arguments)
+	case ToolGetPolicy:
+		return s.toolGetPolicy(ctx, actor, arguments)
+	case ToolListDrifts:
+		return s.toolListDrifts(ctx, actor, arguments)
+	case ToolQueryLogs:
+		return s.toolQueryLogs(ctx, actor, arguments)
+	case ToolListTasks:
+		return s.toolListTasks(ctx, actor, arguments)
 	case ToolGetTask:
 		return s.toolGetTask(ctx, actor, arguments)
+	case ToolGetPlan:
+		return s.toolGetPlan(ctx, actor, arguments)
 	case ToolCancelTask:
 		return s.toolCancelTask(ctx, actor, arguments)
 	case ToolPlanAction:
@@ -411,7 +614,15 @@ var declaredArguments = map[string][]string{
 	ToolListNodes:             {"status", "node_group_id", "query", "limit", "cursor"},
 	ToolGetNodeStatus:         {"node_id"},
 	ToolGetNodeMetrics:        {"node_id", "from", "to", "categories", "limit"},
+	ToolListResources:         {"node_id", "kinds", "limit", "cursor"},
+	ToolListRelationships:     {"types", "sources", "visibilities", "node_id", "from_resource_id", "to_resource_id", "include_removed", "limit", "cursor"},
+	ToolListPolicies:          {"scope", "scope_id", "limit", "cursor"},
+	ToolGetPolicy:             {"policy_id"},
+	ToolListDrifts:            {"node_id", "kinds", "states", "classifications", "resource_key", "limit", "cursor"},
+	ToolQueryLogs:             {"node_id", "source", "target", "source_id", "lines", "since", "until", "max_bytes"},
+	ToolListTasks:             {"status", "node_id", "from", "to", "limit", "cursor"},
 	ToolGetTask:               {"task_id"},
+	ToolGetPlan:               {"plan_id"},
 	ToolCancelTask:            {"task_id", "reason_code", "reason_note"},
 	ToolPlanAction:            {"operation", "node_id", "targets", "idempotency_key"},
 	ToolRestartService:        {"node_id", "unit_name", "idempotency_key"},
@@ -703,6 +914,9 @@ func (s *Server) toolCancelTask(ctx context.Context, actor app.Actor, arguments 
 		}
 		return s.taskServiceFailure(ctx, actor, err), nil
 	}
+	// A cancellation changes the task's observable state. Drop the cached body after the
+	// service commits, so the next read cannot serve the pre-cancellation view.
+	s.InvalidateResource(taskURI(taskID))
 	return boundedResult(taskViewFor(result.Task)), nil
 }
 

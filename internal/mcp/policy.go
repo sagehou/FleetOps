@@ -45,9 +45,23 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 	if !actor.Can(permission) {
 		return a.refuse(ctx, actor, target, "permission_not_granted")
 	}
+	if target.Action == ActionListRelationships && !actor.Can(domain.PermissionResourcesRead) {
+		// The graph service requires both graph.read and resources.read: an edge is only
+		// visible when the caller may read its endpoints. Asking here keeps the catalogue
+		// and the service from disagreeing about who can list relationships.
+		return a.refuse(ctx, actor, target, "permission_not_granted")
+	}
 	switch target.Action {
-	case ActionListNodes:
-		if actor.NodeScope().Empty() {
+	case ActionListNodes, ActionListResources, ActionListRelationships, ActionListDrifts, ActionQueryLogs:
+		if target.NodeID == nil {
+			// The catalogue question: may this caller see the tool or the template at all?
+			// A concrete call carries the node id and is checked again below.
+			if actor.NodeScope().Empty() {
+				return a.refuse(ctx, actor, target, "scope_not_granted")
+			}
+			return Decision{Allowed: true}, nil
+		}
+		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
 			return a.refuse(ctx, actor, target, "scope_not_granted")
 		}
 	case ActionReadNode, ActionReadNodeMetrics:
@@ -64,6 +78,14 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
 			return a.refuse(ctx, actor, target, "scope_not_granted")
 		}
+	case ActionListTasks, ActionReadTask, ActionOperateTask, ActionReadPlan:
+		// The task and plan engines own the per-object decision: they know the targets and
+		// apply the Agent lease rule. This layer answers the catalogue question and rejects
+		// a caller that holds no resource scope at all; a concrete object is authorized
+		// again by the application service on every call.
+		if target.TaskID == nil && target.NodeID == nil && actor.NodeScope().Empty() {
+			return a.refuse(ctx, actor, target, "scope_not_granted")
+		}
 	case ActionPlanOperation, ActionRestartService, ActionRestartContainer, ActionExecuteOperation:
 		if target.NodeID == nil {
 			if actor.NodeScope().Empty() {
@@ -74,14 +96,11 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
 			return a.refuse(ctx, actor, target, "scope_not_granted")
 		}
-	case ActionReadTask, ActionOperateTask:
-		// The task engine owns the per-task decision: it knows the task targets and applies
-		// the Agent lease rule. This layer answers the catalogue question and rejects a caller
-		// that holds no resource scope at all; a concrete task is authorized again by
-		// app.TaskService on every call.
-		if target.TaskID == nil && actor.NodeScope().Empty() {
-			return a.refuse(ctx, actor, target, "scope_not_granted")
-		}
+	case ActionListPolicies, ActionReadPolicy:
+		// Collection policy is instance configuration. The policy service requires the
+		// management permission and the instance-wide scope for both reads; this layer asks
+		// for the permission, so a deployment that later narrows policy reads has one place
+		// to change.
 	default:
 		return a.refuse(ctx, actor, target, "unknown_action")
 	}
@@ -95,14 +114,27 @@ func permissionForAction(action Action) (domain.Permission, bool) {
 		return domain.PermissionNodesRead, true
 	case ActionReadNodeMetrics:
 		return domain.PermissionNodesMetricsRead, true
+	case ActionListTasks, ActionReadTask:
+		return domain.PermissionTasksRead, true
+	case ActionOperateTask, ActionExecuteOperation:
+		return domain.PermissionTasksOperate, true
 	case ActionPlanOperation, ActionRestartService, ActionRestartContainer:
 		return domain.PermissionPlansCreate, true
-	case ActionExecuteOperation:
-		return domain.PermissionTasksOperate, true
-	case ActionReadTask:
-		return domain.PermissionTasksRead, true
-	case ActionOperateTask:
-		return domain.PermissionTasksOperate, true
+	case ActionReadPlan:
+		return domain.PermissionPlansRead, true
+	case ActionListResources:
+		return domain.PermissionResourcesRead, true
+	case ActionListRelationships:
+		return domain.PermissionGraphRead, true
+	case ActionListPolicies, ActionReadPolicy:
+		// The policy service's read methods require the management permission and the
+		// instance-wide scope, so the catalogue asks for the same permission. Advertising a
+		// policies.read tool that the service then refuses would make the catalogue lie.
+		return domain.PermissionPoliciesManage, true
+	case ActionListDrifts:
+		return domain.PermissionResourcesRead, true
+	case ActionQueryLogs:
+		return domain.PermissionLogsRead, true
 	default:
 		return "", false
 	}
