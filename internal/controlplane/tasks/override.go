@@ -43,7 +43,7 @@ func (s *Service) GrantEmergencyOverride(ctx context.Context, actor app.Actor, p
 	if err := requireFreshStepUp(actor, now); err != nil {
 		return domain.Approval{}, err
 	}
-	planID = domain.PlanID(strings.TrimSpace(string(planID)))
+	planID = domain.PlanID(strings.TrimSpace(planID))
 	if planID == "" {
 		return domain.Approval{}, validationError("plan_id", "a plan id is required")
 	}

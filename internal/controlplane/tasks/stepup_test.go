@@ -2,7 +2,6 @@ package tasks_test
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -69,10 +68,7 @@ func (h *harness) insertApprovedPlanWithApproval(t *testing.T, planID string, ri
 	ctx := context.Background()
 	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targetsJSON := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
-	var targets []domain.ResourceScope
-	if err := json.Unmarshal([]byte(targetsJSON), &targets); err != nil {
-		t.Fatalf("decode fixture targets: %v", err)
-	}
+	targets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}}
 	plan := &domain.Plan{
 		TaskType:         "systemd.restart",
 		Risk:             risk,

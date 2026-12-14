@@ -13,8 +13,10 @@ import (
 // to one of them. Keeping the mapping here is what stops an adapter from writing a target status
 // directly or from inventing a "retry" edge the state machine does not declare.
 
-// Reconciliation decisions. The first four are the contract's declared edges; `unresolved` is the
-// explicit "looked and still cannot tell" decision that keeps the task `unknown`.
+// ReconciliationDecision is a human decision about an unknown outcome.
+//
+// The first four values are the contract's declared edges; `unresolved` is the explicit "looked
+// and still cannot tell" decision that keeps the task `unknown`.
 type ReconciliationDecision string
 
 // Declared reconciliation decisions.

@@ -38,7 +38,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 		return domain.Task{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"only a human principal may reconcile an unknown outcome")
 	}
-	taskID = domain.TaskID(strings.TrimSpace(string(taskID)))
+	taskID = domain.TaskID(strings.TrimSpace(taskID))
 	if taskID == "" {
 		return domain.Task{}, validationError("task_id", "a task id is required")
 	}
@@ -59,7 +59,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 	if err != nil {
 		return domain.Task{}, validationError("outcome", err.Error())
 	}
-	evidenceID := domain.EvidenceSnapshotID(strings.TrimSpace(resolution.Evidence))
+	evidenceID := strings.TrimSpace(resolution.Evidence)
 	if evidenceID == "" || len(evidenceID) > domain.MaxReconciliationEvidence {
 		return domain.Task{}, validationError("evidence",
 			"a frozen evidence snapshot id of at most 128 characters is required")
@@ -138,7 +138,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 			Decision:           decision,
 			FromStatus:         contract.TaskStatusUnknown,
 			ToStatus:           targetStatus,
-			EvidenceSnapshotID: string(evidenceID),
+			EvidenceSnapshotID: evidenceID,
 			Reason:             reason,
 			ActorKind:          actor.Principal.Kind,
 			ActorID:            actor.Principal.ID,
@@ -179,7 +179,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 			"decision":             string(decision),
 			"from":                 string(contract.TaskStatusUnknown),
 			"to":                   string(targetStatus),
-			"evidence_snapshot_id": string(evidenceID),
+			"evidence_snapshot_id": evidenceID,
 			"step_up_method":       string(actor.StepUpMethod),
 			"step_up_at":           formatTimestamp(actor.StepUpAt),
 			"reason_length":        len(reason),

@@ -78,8 +78,8 @@ const (
 // across processes and restarts, so a plan's frozen snapshot and a later override name the same
 // edge with the same value.
 func BlockingRelationshipID(relationship ResourceRelationship) string {
-	digest := sha256.Sum256([]byte(string(relationship.FromResourceID) + "\x00" +
-		string(relationship.RelationshipType) + "\x00" + string(relationship.ToResourceID)))
+	digest := sha256.Sum256([]byte(relationship.FromResourceID + "\x00" +
+		string(relationship.RelationshipType) + "\x00" + relationship.ToResourceID))
 	bytes := digest[:16]
 	bytes[6] = (bytes[6] & 0x0f) | 0x80
 	bytes[8] = (bytes[8] & 0x3f) | 0x80
