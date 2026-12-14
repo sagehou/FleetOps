@@ -28,7 +28,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 GO_PACKAGES := ./...
-GO_BINARIES := fleetops-controlplane fleetops-agent fleetopsctl
+GO_BINARIES := fleetops-controlplane fleetops-agent fleetopsctl fleetops-helper
 TARGET_OS := linux
 TARGET_ARCHES := amd64 arm64
 
@@ -1437,6 +1437,111 @@ healthchecks-coverage: ## Report Healthchecks coverage from the last run
 
 .PHONY: healthchecks-verify
 healthchecks-verify: healthchecks-test healthchecks-coverage ## Run the Healthchecks gate
+
+## --- restricted privileged helper (Issue #52) -------------------------------
+#
+# The gate proves the privilege boundary rather than a happy path. The request type cannot
+# express a command, argv, path or environment; an unauthorized peer account and an unpinned
+# key are refused; a target outside the helper's own allowlist or on the built-in denylist is
+# refused before any host call; a replayed nonce, an expired window and a plan or parameter
+# binding mismatch are refused; the helper re-derives the approved Resource identity from the
+# concrete target; a timeout is reported as an uncertain outcome; the audit journal is
+# append-only and bounded; and the Agent requires or falls back by configuration instead of
+# silently gaining privilege.
+#
+# Every test uses a private Unix socket in a temporary directory, a real ML-DSA-65 key and a
+# fake host, so the gate needs no root, no systemctl, no Docker daemon and no privileged
+# runner.
+
+HELPER_DIR ?= $(DIST_DIR)/helper
+HELPER_PACKAGES := ./internal/privileged/... ./internal/agent/adapters ./internal/agent ./cmd/fleetops-helper
+
+.PHONY: helper-test
+helper-test: ## Run the restricted-helper protocol, authorization, policy, client and wiring tests
+	mkdir -p $(HELPER_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -timeout 15m -covermode=atomic \
+		-coverprofile=$(HELPER_DIR)/coverage.out \
+		$(HELPER_PACKAGES) 2>&1 | tee $(HELPER_DIR)/test.log
+
+.PHONY: helper-coverage
+helper-coverage: ## Report restricted-helper coverage from the last run
+	@if [ -s $(HELPER_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(HELPER_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make helper-test first"; exit 1; \
+	fi
+
+.PHONY: helper-verify
+helper-verify: helper-test helper-coverage ## Run the restricted-helper gate and assert named evidence
+	@count=0; for test in \
+		TestHelperCatalogueIsTheSingleObjectSliceOfThePlanCatalogue \
+		TestHelperRequestHasNoCommandSurface \
+		TestHelperRequestValidationRejectsAnUnauthorizedDocument \
+		TestHelperRequestCanonicalBytesCoverEveryField \
+		TestHelperFramingBoundsTheRequestAndResponse \
+		TestHelperDecodeRejectsUnknownFields \
+		TestHelperHandshakeDescribesTheCatalogue \
+		TestHelperExecutesEachCataloguedVerbThroughTheTypedAdapter \
+		TestHelperRejectsAnOperationOutsideTheCatalogue \
+		TestHelperRejectsAnUpgradeOperationOutsideTheCatalogue \
+		TestHelperVerifiesThePlanBinding \
+		TestHelperRejectsAPlanProjectionThatDoesNotDescribeTheRequest \
+		TestHelperPlanFingerprintMatchesThePlanService \
+		TestHelperPlanProjectionRefusesMissingFields \
+		TestHelperReloadsThePinnedKeysWithoutRestart \
+		TestHelperRejectsAnUnknownFieldBeforeItReachesTheCatalogue \
+		TestHelperRejectsAnUnauthorizedCallerAndAuditsIt \
+		TestHelperRejectsABadSignature \
+		TestHelperRejectsAnExpiredAuthorization \
+		TestHelperRejectsAReplayedNonce \
+		TestHelperRejectsAConcurrentNonceReplay \
+		TestHelperRejectsATargetOutsideTheAllowlist \
+		TestHelperRejectsAProtectedTarget \
+		TestHelperDerivesTheResourceIdentityItself \
+		TestHelperRejectsAParameterDigestThatCoversOtherParameters \
+		TestHelperRejectsAMissingPlanFingerprint \
+		TestHelperRejectsAnUnsupportedProtocolVersion \
+		TestHelperReportsATimeoutAsUncertain \
+		TestHelperBoundsAHostFailureDetail \
+		TestHelperAuditsEveryAttempt \
+		TestHelperRefusesToExecuteWhenTheAuditCannotBeWritten \
+		TestHelperBoundsConcurrentOperations \
+		TestHelperCreatesAPrivateSocketAndReplacesAStaleOne \
+		TestHelperRefusesAnUnsafeConfiguration \
+		TestJournalIsAppendOnlyBoundedAndPrivate \
+		TestJournalRefusesAGroupAccessibleFile \
+		TestHelperClientRefusesACallWithoutAnApprovedBinding \
+		TestHelperClientRefusesAMismatchedApprovedIdentity \
+		TestHelperClientReportsAnUnreachableHelper \
+		TestHelperClientReportsADroppedAnswerAsUncertain \
+		TestHelperClientMapsRefusalsOntoAdapterSentinels \
+		TestHelperClientSignsTheBoundRequest \
+		TestHelperClientDescribeCarriesNoPlanBinding \
+		TestHelperClientRejectsAnAnswerForAnotherRequest \
+		TestHelperClientRefusesAMalformedAnswer \
+		TestNodeRunsOneFixedArgvPerUnitVerb \
+		TestNodeRefusesAnUnregisteredUnitBeforeAnyArgv \
+		TestNodeObservesAContainerThroughTheEngine \
+		TestNodeMapsAdapterFailuresOntoTheHelperVocabulary \
+		TestNodeUsesOnlyFixedEngineEndpoints \
+		TestAgentRequiresThePrivilegedHelperWhenConfiguredRequired \
+		TestAgentKeepsItsOwnAdaptersWhenTheHelperIsUnavailableAndPreferred \
+		TestAgentUsesTheHelperAdaptersWhenItAnswers \
+		TestAgentHelperWiringRejectsAnUnknownMode \
+		TestAgentRefusesRequiredModeWithLocalAdapters \
+		TestAgentNewRefusesRequiredModeWithLocalAdapters \
+		TestAgentExposesTheHelperStatus \
+		TestAgentReportsAConfiguredHelperBeforeItIsReady \
+		TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter \
+		TestHelperCommandPrintsBuildInformation \
+		TestHelperCommandRefusesAnUnsafeConfiguration \
+		TestHelperCommandCheckReportsTheServedCatalogue \
+		TestHelperCommandReloadsThePinnedKeyFile; do \
+		grep -q -- "--- PASS: $$test" $(HELPER_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "helper: $$count named acceptance tests ran and passed"
 
 .PHONY: go-mcp-conformance
 go-mcp-conformance: ## Run the MCP protocol and authorization-negative tests

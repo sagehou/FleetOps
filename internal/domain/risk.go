@@ -286,19 +286,66 @@ func nextRiskLevel(risk RiskLevel) RiskLevel {
 // The encoding is written here rather than delegated to encoding/json: the domain package is not
 // allowed to depend on wire encoders (see layering_test.go), and a hand-written canonical form
 // makes the "same content, same fingerprint" rule independent of a library's map ordering.
+// PlanFingerprint is the approved plan digest: the content plus the frozen impact snapshot.
+//
+// The snapshot is hashed into the digest rather than only referenced, so a plan approved against
+// one impact analysis cannot be executed against a different one.
 func PlanFingerprint(plan *Plan) (string, error) {
 	if plan == nil {
 		return "", errors.New("plan is required")
 	}
 	var b strings.Builder
+	writePlanContent(&b, plan)
+	b.WriteString(`,"impact":`)
+	writeImpact(&b, plan.Impact)
+	b.WriteString("}")
+	return sha256Digest([]byte(b.String())), nil
+}
+
+// PlanBindingDigest is the same canonical document with the impact snapshot represented by its
+// content digest instead of its body.
+//
+// It exists so an executor can prove the content it runs is the content the Control Plane froze
+// without receiving the snapshot itself: sha256 is not composable, so ImpactSnapshotDigest cannot
+// be substituted into PlanFingerprint after the fact. The Control Plane publishes this digest
+// beside the frozen plan; a holder with the plan content and the snapshot digest recomputes it and
+// refuses on a mismatch (Issue #52).
+func PlanBindingDigest(plan *Plan) (string, error) {
+	if plan == nil {
+		return "", errors.New("plan is required")
+	}
+	return PlanBindingDigestFor(plan, ImpactSnapshotDigest(plan.Impact))
+}
+
+// PlanBindingDigestFor is PlanBindingDigest for a holder that has the snapshot digest but not the
+// snapshot itself, which is the position a privileged executor is in (Issue #52).
+func PlanBindingDigestFor(plan *Plan, impactDigest string) (string, error) {
+	if plan == nil {
+		return "", errors.New("plan is required")
+	}
+	if impactDigest == "" {
+		return "", errors.New("impact digest is required")
+	}
+	var b strings.Builder
+	writePlanContent(&b, plan)
+	b.WriteString(`,"impact_digest":`)
+	writeJSONString(&b, impactDigest)
+	b.WriteString("}")
+	return sha256Digest([]byte(b.String())), nil
+}
+
+// writePlanContent writes the canonical pre-image every plan digest shares: the task type, risk,
+// approval flags, target scopes and steps, with the impact snapshot left to the caller. Both
+// digests are built from it, so the two can never drift apart in field order or encoding.
+func writePlanContent(b *strings.Builder, plan *Plan) {
 	b.WriteString(`{"task_type":`)
-	writeJSONString(&b, plan.TaskType)
+	writeJSONString(b, plan.TaskType)
 	b.WriteString(`,"risk":`)
-	writeJSONString(&b, string(plan.Risk))
+	writeJSONString(b, string(plan.Risk))
 	b.WriteString(`,"requires_approval":`)
-	writeJSONBool(&b, plan.RequiresApproval)
+	writeJSONBool(b, plan.RequiresApproval)
 	b.WriteString(`,"dry_run_only":`)
-	writeJSONBool(&b, plan.DryRunOnly)
+	writeJSONBool(b, plan.DryRunOnly)
 	b.WriteString(`,"targets":[`)
 	targets := canonicalScopes(plan.Targets)
 	for i, target := range targets {
@@ -306,9 +353,9 @@ func PlanFingerprint(plan *Plan) (string, error) {
 			b.WriteString(",")
 		}
 		b.WriteString(`{"scope_type":`)
-		writeJSONString(&b, string(target.Type))
+		writeJSONString(b, string(target.Type))
 		b.WriteString(`,"scope_id":`)
-		writeJSONString(&b, target.ID)
+		writeJSONString(b, target.ID)
 		b.WriteString("}")
 	}
 	b.WriteString(`],"steps":[`)
@@ -318,35 +365,31 @@ func PlanFingerprint(plan *Plan) (string, error) {
 			b.WriteString(",")
 		}
 		b.WriteString(`{"step_id":`)
-		writeJSONString(&b, step.StepID)
+		writeJSONString(b, step.StepID)
 		b.WriteString(`,"operation":`)
-		writeJSONString(&b, step.Operation)
+		writeJSONString(b, step.Operation)
 		b.WriteString(`,"depends_on":[`)
 		for j, dependency := range step.DependsOn {
 			if j > 0 {
 				b.WriteString(",")
 			}
-			writeJSONString(&b, dependency)
+			writeJSONString(b, dependency)
 		}
 		b.WriteString(`],"failure_policy":`)
-		writeJSONString(&b, string(step.FailurePolicy))
+		writeJSONString(b, string(step.FailurePolicy))
 		b.WriteString(`,"parameters_hash":`)
-		writeJSONString(&b, step.ParametersHash)
+		writeJSONString(b, step.ParametersHash)
 		b.WriteString(`,"parameter_names":[`)
 		for j, name := range step.ParameterNames {
 			if j > 0 {
 				b.WriteString(",")
 			}
-			writeJSONString(&b, name)
+			writeJSONString(b, name)
 		}
 		b.WriteString(`],"reversible":`)
-		writeJSONBool(&b, step.Reversible)
+		writeJSONBool(b, step.Reversible)
 		b.WriteString("}")
 	}
-	b.WriteString(`],"impact":`)
-	writeImpact(&b, plan.Impact)
-	b.WriteString("}")
-	return sha256Digest([]byte(b.String())), nil
 }
 
 // PlanTargetsDigest returns the canonical content digest of a plan's target set.

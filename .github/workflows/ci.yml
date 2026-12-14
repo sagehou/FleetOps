@@ -3022,6 +3022,105 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Restricted privileged helper (Issue #52): the typed IPC contract, the caller
+  # authentication, the target policy, the fixed adapters and the audit journal.
+  #
+  # The evidence is a real Unix socket in a temporary directory, a real ML-DSA-65
+  # key and a fake host. Nothing here needs root, a live systemctl, a Docker daemon
+  # or a privileged runner, which is what keeps the check inside the
+  # GitHub-hosted-runner rule.
+  # ---------------------------------------------------------------------------
+  helper:
+    name: helper
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/helper
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "uid=$(id -u)"
+          } | tee dist/helper/build-metadata.txt
+
+      - name: Restricted-helper protocol, authorization, policy and client tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make helper-verify 2>&1 | tee dist/helper/verify.log
+
+      - name: Assert every named acceptance test ran
+        # The Makefile target greps each acceptance name and prints the count it verified.
+        # This step re-reads that number, so a shortened list is visible and a renamed or
+        # removed test fails here instead of quietly shrinking the gate.
+        run: |
+          set -euo pipefail
+          count=$(sed -n 's/^helper: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/helper/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the restricted-helper acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "helper: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 63
+
+      - name: Assert the helper core has no execution surface
+        # The named protocol test proves the request type cannot carry a command. This
+        # step proves the shipped helper packages cannot reach a process either: the one
+        # execution surface stays in internal/host/execrun, wired only by cmd/fleetops-helper.
+        run: |
+          set -euo pipefail
+          if grep -R --include='*.go' -n '"os/exec"' internal/privileged; then
+            echo "::error title=Execution surface::internal/privileged imports os/exec" >&2
+            exit 1
+          fi
+          if grep -R --include='*.go' -n 'exec.Command' internal/privileged; then
+            echo "::error title=Execution surface::internal/privileged invokes a process" >&2
+            exit 1
+          fi
+          if grep -R --include='*.go' -n '"syscall"' internal/privileged; then
+            echo "::error title=Execution surface::internal/privileged imports syscall" >&2
+            exit 1
+          fi
+          echo "the helper core reaches no execution surface"
+
+      - name: Helper coverage summary
+        if: always()
+        run: |
+          if [ -s dist/helper/coverage.out ]; then
+            {
+              echo '### Restricted privileged helper coverage'
+              echo '```text'
+              go tool cover -func=dist/helper/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload restricted-helper reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helper-reports
+          path: dist/helper/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Evidence snapshot, core evidence and provenance (Issue #44).
   #
   # What this job proves: a frozen snapshot is write-once — the schema refuses UPDATE and DELETE,
@@ -3480,9 +3579,10 @@ jobs:
           for arch, machine in EXPECTED.items():
               # `fleetopsctl` has no hyphen, so the glob must not assume one.
               binaries = sorted(pathlib.Path("dist/linux-" + arch).glob("fleetops*"))
-              # One binary per cmd/ entry: controlplane, agent and the CLI.
-              if len(binaries) != 3:
-                  failures.append(f"linux/{arch}: expected 3 binaries, found {len(binaries)}")
+              # One binary per cmd/ entry: controlplane, agent, the CLI and the
+              # restricted privileged helper.
+              if len(binaries) != 4:
+                  failures.append(f"linux/{arch}: expected 4 binaries, found {len(binaries)}")
               for path in binaries:
                   header = path.read_bytes()[:20]
                   if header[:4] != b"\x7fELF":
@@ -3978,6 +4078,7 @@ jobs:
       - healthchecks
       - evidence
       - redaction
+      - helper
       - bootstrap
       - identity
       - tasks
@@ -4020,6 +4121,7 @@ jobs:
         healthchecks=${{ needs.healthchecks.result }}
         evidence=${{ needs.evidence.result }}
         redaction=${{ needs.redaction.result }}
+        helper=${{ needs.helper.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}
         tasks=${{ needs.tasks.result }}

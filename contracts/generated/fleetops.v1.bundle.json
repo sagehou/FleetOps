@@ -11055,6 +11055,26 @@
             "pattern": "^[A-Za-z0-9_.:-]+$",
             "description": "Fingerprint binding targets, steps, parameters and impact snapshot."
           },
+          "plan_binding_digest": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "description": "Digest of the same plan content with the impact snapshot represented by its digest. A\nprivileged executor recomputes it to prove the content it runs is the content this task\nbinds, without receiving the snapshot itself.\n"
+          },
+          "impact_digest": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "description": "Content digest of the frozen impact snapshot the plan was approved with. Part of the\nplan binding digest; published so the executor can bind the analysis without its body.\n"
+          },
+          "impact_graph_version": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Resource Graph content digest the snapshot was captured at. Context for the audit record,\nnot part of the plan digests.\n"
+          },
+          "impact_captured_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
           "approval_id": {
             "$ref": "#/components/schemas/ApprovalId"
           },
