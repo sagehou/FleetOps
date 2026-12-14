@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/privileged/protocol"
 )
 
@@ -24,6 +25,7 @@ func validRequest(t *testing.T) protocol.Request {
 	if err != nil {
 		t.Fatalf("hash parameters: %v", err)
 	}
+	plan, fingerprint := testPlan(t, domain.OperationSystemdRestart, parametersHash)
 	now := time.Now().UTC()
 	return protocol.Request{
 		Version:         protocol.Version,
@@ -34,8 +36,9 @@ func validRequest(t *testing.T) protocol.Request {
 		StepID:          "target-1",
 		Operation:       domain.OperationSystemdRestart,
 		Target:          protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: "nginx.service", ResourceID: testResourceID},
+		Plan:            plan,
 		ParametersHash:  parametersHash,
-		PlanFingerprint: "sha256:" + strings.Repeat("a", 64),
+		PlanFingerprint: fingerprint,
 		IssuedAt:        now.Format(time.RFC3339Nano),
 		NotBefore:       now.Format(time.RFC3339Nano),
 		ExpiresAt:       now.Add(time.Minute).Format(time.RFC3339Nano),
@@ -43,6 +46,30 @@ func validRequest(t *testing.T) protocol.Request {
 		KeyFingerprint:  "sha256:" + strings.Repeat("c", 64),
 		Signature:       "c2ln",
 	}
+}
+
+// testPlan builds the plan projection one catalogue request carries.
+func testPlan(t *testing.T, operation, parametersHash string) (protocol.Plan, string) {
+	t.Helper()
+	plan := protocol.Plan{
+		TaskType: operation,
+		Risk:     "medium",
+		Targets: []protocol.PlanScope{
+			{Type: "node", ID: "node-1"},
+			{Type: "resource", ID: testResourceID},
+		},
+		Steps: []protocol.PlanStep{{
+			StepID:         "target-1",
+			Operation:      operation,
+			FailurePolicy:  "stop_dependents",
+			ParametersHash: parametersHash,
+		}},
+	}
+	fingerprint, err := plan.Fingerprint()
+	if err != nil {
+		t.Fatalf("fingerprint the plan projection: %v", err)
+	}
+	return plan, fingerprint
 }
 
 // TestHelperCatalogueIsTheSingleObjectSliceOfThePlanCatalogue pins the helper's closure.
@@ -137,6 +164,10 @@ func TestHelperRequestValidationRejectsAnUnauthorizedDocument(t *testing.T) {
 			protocol.ErrPlanFingerprintInvalid, protocol.ReasonPlanFingerprintInvalid},
 		{"parameter digest over a different target", func(r *protocol.Request) {
 			r.ParametersHash = otherHash
+			// Keep the plan-consistent shape so the refusal under test is the digest rule, not
+			// the plan projection check that runs first.
+			plan, fingerprint := testPlan(t, r.Operation, otherHash)
+			r.Plan, r.PlanFingerprint = plan, fingerprint
 		}, protocol.ErrParameterMismatch, protocol.ReasonParameterMismatch},
 		{"unit name with a shell metacharacter", func(r *protocol.Request) {
 			r.Target.ID = "nginx.service;reboot"
@@ -230,6 +261,77 @@ func TestHelperRequestCanonicalBytesCoverEveryField(t *testing.T) {
 	}
 	if !bytes.Equal(canonical, baseCanonical) {
 		t.Fatal("the signature leaked into the signed bytes")
+	}
+}
+
+// TestHelperPlanFingerprintMatchesThePlanService pins the recomputation to the plan service.
+//
+// The helper rebuilds the canonical plan with the same domain functions the Control Plane used:
+// the declared parameter names, the classifier's reversibility, the risk assessment over the
+// explicit empty impact snapshot, and the plan type, targets and steps. If this test ever fails,
+// the helper would refuse a legitimate operation (or accept a tampered one), so the derivation is
+// pinned against the real domain.PlanFingerprint rather than against itself.
+func TestHelperPlanFingerprintMatchesThePlanService(t *testing.T) {
+	hash, err := protocol.ParametersHash(testResourceID)
+	if err != nil {
+		t.Fatalf("hash parameters: %v", err)
+	}
+	targets := []domain.ResourceScope{
+		{Type: contract.ScopeTypeNode, ID: "node-1"},
+		{Type: contract.ScopeTypeResource, ID: testResourceID},
+	}
+	impact := domain.ImpactSnapshot{
+		DirectlyChanged:      []domain.ImpactedResource{},
+		IndirectlyAffected:   []domain.ImpactedResource{},
+		BlockedRelationships: []domain.ResourceRelationship{},
+	}
+	assessment, err := domain.AssessRisk([]string{domain.OperationSystemdRestart}, targets, impact)
+	if err != nil {
+		t.Fatalf("assess risk: %v", err)
+	}
+	plan := &domain.Plan{
+		TaskType:         domain.OperationSystemdRestart,
+		Risk:             assessment.Risk,
+		RequiresApproval: assessment.RequiresApproval,
+		DryRunOnly:       false,
+		Targets:          targets,
+		Steps: []domain.PlanStep{{
+			StepID:         "target-1",
+			Operation:      domain.OperationSystemdRestart,
+			FailurePolicy:  contract.TaskStepFailurePolicyStopDependents,
+			ParametersHash: hash,
+			ParameterNames: []string{domain.OperationParameterResourceID},
+			Reversible:     true,
+		}},
+		Impact: impact,
+	}
+	want, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		t.Fatalf("fingerprint the reference plan: %v", err)
+	}
+	got, err := (protocol.Plan{
+		TaskType: domain.OperationSystemdRestart,
+		Risk:     string(assessment.Risk),
+		Targets: []protocol.PlanScope{
+			{Type: string(contract.ScopeTypeNode), ID: "node-1"},
+			{Type: string(contract.ScopeTypeResource), ID: testResourceID},
+		},
+		Steps: []protocol.PlanStep{{
+			StepID:         "target-1",
+			Operation:      domain.OperationSystemdRestart,
+			FailurePolicy:  string(contract.TaskStepFailurePolicyStopDependents),
+			ParametersHash: hash,
+		}},
+	}).Fingerprint()
+	if err != nil {
+		t.Fatalf("recompute: %v", err)
+	}
+	if got != want {
+		t.Fatalf("recomputed %s, the plan service computes %s", got, want)
+	}
+	if assessment.RequiresApproval != true || assessment.Risk != contract.RiskLevelMedium {
+		t.Fatalf("the reference assessment is %+v; the test fixture assumes the medium floor",
+			assessment)
 	}
 }
 

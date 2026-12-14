@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -33,6 +34,30 @@ const (
 	// PrivilegedHelperModePreferred uses the helper when it is reachable at start-up.
 	PrivilegedHelperModePreferred = "preferred"
 )
+
+// HelperStatus is the readable state of the restricted-helper decision (Issue #52).
+//
+// It is the Agent-side record an operator (or a test) can read instead of scraping logs: whether
+// a helper was configured, which mode was selected, whether the start-up handshake succeeded, what
+// the helper advertised, and whether the Agent fell back to its own adapters.
+type HelperStatus struct {
+	// Configured reports whether the Agent was started with a helper socket.
+	Configured bool `json:"configured"`
+	// Mode is "required" or "preferred", or empty when no helper is configured.
+	Mode string `json:"mode,omitempty"`
+	// Socket is the configured helper socket path.
+	Socket string `json:"socket,omitempty"`
+	// Connected reports whether the signed start-up handshake succeeded.
+	Connected bool `json:"connected"`
+	// HelperVersion and Operations are what the handshake reported.
+	HelperVersion string   `json:"helper_version,omitempty"`
+	Operations    []string `json:"operations,omitempty"`
+	// Fallback reports that the Agent kept its own lifecycle adapters. It is only ever true in
+	// preferred mode: required mode refuses to start without the helper.
+	Fallback bool `json:"fallback"`
+	// Error carries the start-up refusal or fallback reason, empty on success.
+	Error string `json:"error,omitempty"`
+}
 
 // PrivilegedHelperOptions selects the restricted privileged helper.
 type PrivilegedHelperOptions struct {
@@ -67,14 +92,24 @@ func (o *PrivilegedHelperOptions) Validate() error {
 // keeps the Agent's own adapters for the rest (preferred mode) or leaves them absent
 // (required mode). The handshake is signed, so a wrong pinned key, a protocol mismatch or a
 // stopped helper is reported here instead of on the first approved task.
-func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled state.AgentIdentity) (adapters.ContainerLifecycle, adapters.UnitLifecycle, error) {
+func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled state.AgentIdentity) (adapters.ContainerLifecycle, adapters.UnitLifecycle, HelperStatus, error) {
 	if options.PrivilegedHelper == nil {
-		return options.DockerLifecycle, options.SystemdLifecycle, nil
+		return options.DockerLifecycle, options.SystemdLifecycle, HelperStatus{}, nil
 	}
 	config := options.PrivilegedHelper
 	mode := config.Mode
 	if mode == "" {
 		mode = PrivilegedHelperModeRequired
+	}
+	status := HelperStatus{Configured: true, Mode: mode, Socket: config.SocketPath}
+	// The rule lives here, not in the CLI: an embedding caller that asks for a required helper and
+	// also hands the Agent its own lifecycle adapters would otherwise execute locally, which is
+	// exactly the silent downgrade "required" forbids.
+	if mode == PrivilegedHelperModeRequired && (options.DockerLifecycle != nil || options.SystemdLifecycle != nil) {
+		status.Error = "required mode forbids local lifecycle adapters"
+		return nil, nil, status, errors.New(
+			"the restricted privileged helper is required, but the agent was configured with its own " +
+				"lifecycle adapters; remove them or use preferred mode")
 	}
 	keyStore := identity.NewFileStore(options.DataDir)
 	client, err := helperclient.New(helperclient.Config{
@@ -86,25 +121,31 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 		Logger:     options.Logger,
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("build the restricted privileged helper client: %w", err)
+		status.Error = err.Error()
+		return nil, nil, status, fmt.Errorf("build the restricted privileged helper client: %w", err)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, helperProbeTimeout(config.Timeout))
 	defer cancel()
 	handshake, handshakeErr := client.Describe(probeCtx)
 	if handshakeErr != nil {
+		status.Error = handshakeErr.Error()
 		if mode == PrivilegedHelperModeRequired {
-			return nil, nil, fmt.Errorf(
+			return nil, nil, status, fmt.Errorf(
 				"the restricted privileged helper is required but unavailable at %s: %w",
 				config.SocketPath, handshakeErr)
 		}
 		options.Logger.Warn("restricted privileged helper unavailable; keeping the agent's own adapters",
 			slog.String("socket", config.SocketPath),
 			slog.String("error", handshakeErr.Error()))
-		return options.DockerLifecycle, options.SystemdLifecycle, nil
+		status.Fallback = true
+		return options.DockerLifecycle, options.SystemdLifecycle, status, nil
 	}
+	status.Connected = true
+	status.HelperVersion = handshake.HelperVersion
 	served := make(map[string]bool, len(handshake.Capabilities))
 	for _, capability := range handshake.Capabilities {
 		served[capability.Operation] = true
+		status.Operations = append(status.Operations, capability.Operation)
 	}
 	docker := options.DockerLifecycle
 	if served[domain.OperationDockerStart] {
@@ -130,7 +171,7 @@ func resolveLifecycleAdapters(ctx context.Context, options Options, enrolled sta
 		slog.String("mode", mode),
 		slog.String("helper_version", handshake.HelperVersion),
 		slog.Int("operations", len(handshake.Capabilities)))
-	return docker, unit, nil
+	return docker, unit, status, nil
 }
 
 // helperProbeTimeout bounds the start-up handshake.

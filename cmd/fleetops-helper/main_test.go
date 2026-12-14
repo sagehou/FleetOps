@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/identity"
@@ -120,6 +121,64 @@ func TestHelperCommandCheckReportsTheServedCatalogue(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(directory, "logs", "audit.jsonl")); err != nil {
 		t.Fatalf("the check did not open the journal: %v", err)
+	}
+}
+
+// TestHelperCommandReloadsThePinnedKeyFile proves a key change is effective without a restart.
+//
+// The key file is root-owned; editing it is how an operator revokes or rotates the Agent key. The
+// source re-reads it when the file changes, so the helper never keeps trusting a key that was
+// removed and never refuses a key that was added.
+func TestHelperCommandReloadsThePinnedKeyFile(t *testing.T) {
+	directory := t.TempDir()
+	first, err := identity.MLDSA65Provider{}.Generate()
+	if err != nil {
+		t.Fatalf("first key: %v", err)
+	}
+	second, err := identity.MLDSA65Provider{}.Generate()
+	if err != nil {
+		t.Fatalf("second key: %v", err)
+	}
+	path := filepath.Join(directory, "agent.pub")
+	writeKeyFile(t, path, first.PublicKeyBase64())
+	source, err := newKeyFileSource(path)
+	if err != nil {
+		t.Fatalf("build the source: %v", err)
+	}
+	keys, err := source.Keys()
+	if err != nil {
+		t.Fatalf("read the source: %v", err)
+	}
+	if len(keys) != 1 || keys[0].Fingerprint != first.Fingerprint {
+		t.Fatalf("keys = %+v, want the first key", keys)
+	}
+
+	// Rotation: the file now holds the second key only. The same source must see it.
+	time.Sleep(5 * time.Millisecond)
+	writeKeyFile(t, path, second.PublicKeyBase64())
+	keys, err = source.Keys()
+	if err != nil {
+		t.Fatalf("re-read the source: %v", err)
+	}
+	if len(keys) != 1 || keys[0].Fingerprint != second.Fingerprint {
+		t.Fatalf("keys = %+v, want the second key", keys)
+	}
+
+	// Revocation: an empty key file is not "trust nobody by omission", it is an unusable store.
+	time.Sleep(5 * time.Millisecond)
+	if err := os.WriteFile(path, []byte("# no keys\n"), 0o600); err != nil {
+		t.Fatalf("empty the key file: %v", err)
+	}
+	if _, err := source.Keys(); err == nil {
+		t.Fatal("an empty key file was accepted")
+	}
+}
+
+// writeKeyFile writes one pinned key document.
+func writeKeyFile(t *testing.T, path, key string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("# pinned agent key\n"+key+"\n"), 0o600); err != nil {
+		t.Fatalf("write the key file: %v", err)
 	}
 }
 

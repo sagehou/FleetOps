@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -175,7 +176,11 @@ func run(args []string, stdout io.Writer) error {
 		logger.Warn("helper is not running as root; privileged operations will be refused by the host")
 	}
 
-	keys, err := loadPinnedKeys(opts.agentKeyFile)
+	keySource, err := newKeyFileSource(opts.agentKeyFile)
+	if err != nil {
+		return err
+	}
+	keys, err := keySource.Keys()
 	if err != nil {
 		return err
 	}
@@ -197,6 +202,7 @@ func run(args []string, stdout io.Writer) error {
 		AgentID:           opts.agentID,
 		NodeID:            opts.nodeID,
 		Keys:              keys,
+		KeySource:         keySource.Keys,
 		AllowedUnits:      opts.allowedUnits,
 		AllowedContainers: opts.allowedContainers,
 		DeniedUnits:       opts.deniedUnits,
@@ -328,6 +334,48 @@ func buildHost(opts options) (*node.Host, error) {
 		config.Units = units
 	}
 	return node.New(config)
+}
+
+// keyFileSource keeps the pinned keys in step with the root-owned file.
+//
+// The file is re-read when its modification time or size changes, so revoking a key (removing it
+// from the file) takes effect on the very next helper call instead of at the next restart. A read
+// failure denies every call: the helper must not fall back to a key set it can no longer trust.
+type keyFileSource struct {
+	path string
+
+	mu      sync.Mutex
+	modTime time.Time
+	size    int64
+	keys    []helper.TrustedKey
+}
+
+// newKeyFileSource builds the source and refuses an unusable file at start-up.
+func newKeyFileSource(path string) (*keyFileSource, error) {
+	source := &keyFileSource{path: path}
+	if _, err := source.Keys(); err != nil {
+		return nil, err
+	}
+	return source, nil
+}
+
+// Keys returns the currently pinned keys, reloading them when the file changed.
+func (s *keyFileSource) Keys() ([]helper.TrustedKey, error) {
+	info, err := os.Stat(s.path)
+	if err != nil {
+		return nil, fmt.Errorf("inspect the pinned agent key file: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keys != nil && info.ModTime().Equal(s.modTime) && info.Size() == s.size {
+		return append([]helper.TrustedKey(nil), s.keys...), nil
+	}
+	keys, err := loadPinnedKeys(s.path)
+	if err != nil {
+		return nil, err
+	}
+	s.keys, s.modTime, s.size = keys, info.ModTime(), info.Size()
+	return append([]helper.TrustedKey(nil), s.keys...), nil
 }
 
 // loadPinnedKeys reads the pinned Agent public keys.

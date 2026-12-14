@@ -1249,6 +1249,11 @@ helper-verify: helper-test helper-coverage ## Run the restricted-helper gate and
 		TestHelperHandshakeDescribesTheCatalogue \
 		TestHelperExecutesEachCataloguedVerbThroughTheTypedAdapter \
 		TestHelperRejectsAnOperationOutsideTheCatalogue \
+		TestHelperRejectsAnUpgradeOperationOutsideTheCatalogue \
+		TestHelperVerifiesThePlanFingerprint \
+		TestHelperRejectsAPlanProjectionThatDoesNotDescribeTheRequest \
+		TestHelperPlanFingerprintMatchesThePlanService \
+		TestHelperReloadsThePinnedKeysWithoutRestart \
 		TestHelperRejectsAnUnknownFieldBeforeItReachesTheCatalogue \
 		TestHelperRejectsAnUnauthorizedCallerAndAuditsIt \
 		TestHelperRejectsABadSignature \
@@ -1288,10 +1293,14 @@ helper-verify: helper-test helper-coverage ## Run the restricted-helper gate and
 		TestAgentKeepsItsOwnAdaptersWhenTheHelperIsUnavailableAndPreferred \
 		TestAgentUsesTheHelperAdaptersWhenItAnswers \
 		TestAgentHelperWiringRejectsAnUnknownMode \
+		TestAgentRefusesRequiredModeWithLocalAdapters \
+		TestAgentNewRefusesRequiredModeWithLocalAdapters \
+		TestAgentExposesTheHelperStatus \
 		TestExecutorCarriesTheApprovedBindingToAPrivilegedAdapter \
 		TestHelperCommandPrintsBuildInformation \
 		TestHelperCommandRefusesAnUnsafeConfiguration \
-		TestHelperCommandCheckReportsTheServedCatalogue; do \
+		TestHelperCommandCheckReportsTheServedCatalogue \
+		TestHelperCommandReloadsThePinnedKeyFile; do \
 		grep -q -- "--- PASS: $$test" $(HELPER_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \

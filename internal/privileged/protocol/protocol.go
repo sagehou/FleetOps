@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,8 +34,9 @@ import (
 // knobs: widening a request bound is a protocol change, not a configuration change.
 const (
 	// Version is the protocol version this build speaks. A mismatch is refused, never
-	// interpreted: an upgraded helper and an old Agent must fail closed.
-	Version = 1
+	// interpreted: an upgraded helper and an old Agent must fail closed. Version 2 added the
+	// signed plan projection the helper re-fingerprints instead of trusting a format.
+	Version = 2
 	// SigningContext is the ML-DSA domain-separation context for a helper request.
 	SigningContext = "fleetops-privileged-helper-v1"
 	// MaxRequestBytes bounds one request frame, header included.
@@ -101,18 +103,32 @@ type Operation struct {
 	Verb string
 	// Kind is the only target kind the operation addresses.
 	Kind TargetKind
+	// Parameters is the declared parameter schema. The helper re-derives the names for the plan
+	// fingerprint from exactly this list, the same way the plan service does.
+	Parameters []domain.OperationParameterSchema
 }
 
 // helperOperations is the complete set. It mirrors the single-object slice of the #21
 // catalogue: Compose service operations fan out into container calls in the Agent, and
 // package-manager operations are not routed through the helper in this release.
 var helperOperations = []Operation{
-	{Name: domain.OperationDockerStart, Verb: "start", Kind: TargetKindContainer},
-	{Name: domain.OperationDockerStop, Verb: "stop", Kind: TargetKindContainer},
-	{Name: domain.OperationDockerRestart, Verb: "restart", Kind: TargetKindContainer},
-	{Name: domain.OperationSystemdStart, Verb: "start", Kind: TargetKindSystemdUnit},
-	{Name: domain.OperationSystemdStop, Verb: "stop", Kind: TargetKindSystemdUnit},
-	{Name: domain.OperationSystemdRestart, Verb: "restart", Kind: TargetKindSystemdUnit},
+	{Name: domain.OperationDockerStart, Verb: "start", Kind: TargetKindContainer, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationDockerStop, Verb: "stop", Kind: TargetKindContainer, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationDockerRestart, Verb: "restart", Kind: TargetKindContainer, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdStart, Verb: "start", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdStop, Verb: "stop", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+	{Name: domain.OperationSystemdRestart, Verb: "restart", Kind: TargetKindSystemdUnit, Parameters: resourceBindingParameters()},
+}
+
+// resourceBindingParameters is the one-parameter schema every catalogued lifecycle step declares.
+func resourceBindingParameters() []domain.OperationParameterSchema {
+	return []domain.OperationParameterSchema{{
+		Name:      domain.OperationParameterResourceID,
+		Kind:      domain.OperationParameterKindResourceID,
+		Required:  true,
+		MinLength: 1,
+		MaxLength: 128,
+	}}
 }
 
 // Operations returns the catalogue in declaration order.
@@ -176,12 +192,17 @@ type Request struct {
 	Operation string `json:"operation"`
 	// Target is the concrete object and the approved stable identity it must correspond to.
 	Target Target `json:"target"`
+	// Plan is the approved plan projection the helper re-fingerprints. It carries everything
+	// the Control Plane's fingerprint covers that a task can reconstruct, and the helper
+	// derives the rest (parameter names, reversibility, approval requirement, empty impact
+	// snapshot) with the same domain functions the plan service uses.
+	Plan Plan `json:"plan"`
 	// ParametersHash is the approved step parameter digest. The helper recomputes it from the
 	// declared parameter schema and refuses a value that covers anything else.
 	ParametersHash string `json:"parameters_hash"`
-	// PlanFingerprint is the approved immutable plan digest. The helper cannot re-verify it
-	// offline; it binds it into the signature and the audit record, and the Control Plane
-	// remains the authority that checks it against the plan.
+	// PlanFingerprint is the approved immutable plan digest. The helper recomputes it from the
+	// signed Plan projection with the same domain algorithm the plan service uses, so a
+	// mismatched fingerprint is a refusal rather than an opaque value in an audit record.
 	PlanFingerprint string `json:"plan_fingerprint"`
 	// IssuedAt, NotBefore and ExpiresAt bound the authorization window.
 	IssuedAt  string `json:"issued_at"`
@@ -222,6 +243,7 @@ type canonicalRequest struct {
 	StepID          string `json:"step_id"`
 	Operation       string `json:"operation"`
 	Target          Target `json:"target"`
+	Plan            Plan   `json:"plan"`
 	ParametersHash  string `json:"parameters_hash"`
 	PlanFingerprint string `json:"plan_fingerprint"`
 	IssuedAt        string `json:"issued_at"`
@@ -242,6 +264,7 @@ func (r Request) Canonical() ([]byte, error) {
 		StepID:          r.StepID,
 		Operation:       r.Operation,
 		Target:          r.Target,
+		Plan:            r.Plan,
 		ParametersHash:  r.ParametersHash,
 		PlanFingerprint: r.PlanFingerprint,
 		IssuedAt:        r.IssuedAt,
@@ -313,6 +336,9 @@ func (r Request) Validate(now time.Time) error {
 	if err := validateTarget(r.Target); err != nil {
 		return err
 	}
+	if err := validatePlanShape(r); err != nil {
+		return err
+	}
 	expected, err := ParametersHash(r.Target.ResourceID)
 	if err != nil {
 		return err
@@ -370,10 +396,199 @@ func (r Request) validateDescribeShape() error {
 	if r.Target.Kind != "" || r.Target.ID != "" || r.Target.ResourceID != "" {
 		return fmt.Errorf("%w: %s carries no target", ErrTargetInvalid, DescribeOperation)
 	}
-	if r.ParametersHash != "" || r.PlanFingerprint != "" {
+	if r.ParametersHash != "" || r.PlanFingerprint != "" || !r.Plan.Empty() {
 		return fmt.Errorf("%w: %s carries no plan binding", ErrParameterMismatch, DescribeOperation)
 	}
 	return nil
+}
+
+// validatePlanShape checks the plan projection the request claims, before the signature.
+//
+// The shapes are checked here so a malformed document is refused early; the fingerprint itself
+// is recomputed only after the signature verifies, because a caller that has not proven who it
+// is must not get a fingerprint oracle.
+func validatePlanShape(r Request) error {
+	if r.Plan.Empty() {
+		return fmt.Errorf("%w: the request carries no approved plan projection", ErrPlanContentMismatch)
+	}
+	if r.StepID == "" {
+		return fmt.Errorf("%w: a catalogue request must name the plan step it executes", ErrPlanContentMismatch)
+	}
+	if r.Plan.TaskType != r.Operation {
+		return fmt.Errorf("%w: the plan task type %q does not describe %q",
+			ErrPlanContentMismatch, r.Plan.TaskType, r.Operation)
+	}
+	stepFound := false
+	for _, step := range r.Plan.Steps {
+		if step.StepID != r.StepID {
+			continue
+		}
+		stepFound = true
+		if step.Operation != r.Operation || step.ParametersHash != r.ParametersHash {
+			return fmt.Errorf("%w: plan step %q does not match the request", ErrPlanContentMismatch, r.StepID)
+		}
+	}
+	if !stepFound {
+		return fmt.Errorf("%w: the plan does not contain step %q", ErrPlanContentMismatch, r.StepID)
+	}
+	nodeFound := false
+	targetFound := false
+	for _, scope := range r.Plan.Targets {
+		switch contract.ScopeType(scope.Type) {
+		case contract.ScopeTypeNode:
+			if scope.ID != r.NodeID {
+				return fmt.Errorf("%w: the plan names a different node", ErrPlanContentMismatch)
+			}
+			nodeFound = true
+		case contract.ScopeTypeResource:
+			if scope.ID == r.Target.ResourceID {
+				targetFound = true
+			}
+		default:
+			return fmt.Errorf("%w: the plan declares an unsupported target scope", ErrPlanContentMismatch)
+		}
+	}
+	if !nodeFound || !targetFound {
+		return fmt.Errorf("%w: the plan does not cover this node and target", ErrPlanContentMismatch)
+	}
+	return nil
+}
+
+// VerifyPlanFingerprint recomputes the approved fingerprint from the declared plan content.
+//
+// This is what makes the fingerprint a proof rather than a format: the helper rebuilds the same
+// domain.Plan the plan service fingerprinted — deriving the step parameter names, each step's
+// reversibility, the approval requirement and the explicit empty impact snapshot — and compares
+// the result with the signed fingerprint. A disagreement is a refusal, and the caller learns a
+// stable reason code instead of executing against a plan nobody approved.
+func (r Request) VerifyPlanFingerprint() error {
+	if r.Operation == DescribeOperation {
+		return nil
+	}
+	canonical, err := r.Plan.Fingerprint()
+	if err != nil {
+		return err
+	}
+	if canonical != r.PlanFingerprint {
+		return fmt.Errorf("%w: declared plan content fingerprints to %s, the request approved %s",
+			ErrPlanFingerprintMismatch, canonical, r.PlanFingerprint)
+	}
+	return nil
+}
+
+// Plan is the approved plan projection a helper request is bound to.
+//
+// It is deliberately the content the fingerprint covers, minus the values the Control Plane
+// hashed away: the helper derives those again from the same domain functions instead of trusting
+// the caller. It is carried inside the signed document, so a tampered projection changes the
+// signature and a tampered fingerprint fails the recomputation.
+type Plan struct {
+	TaskType string      `json:"task_type"`
+	Risk     string      `json:"risk"`
+	Targets  []PlanScope `json:"targets"`
+	Steps    []PlanStep  `json:"steps"`
+}
+
+// PlanScope is one plan target.
+type PlanScope struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
+// PlanStep is one approved step without the values the Control Plane hashed away.
+type PlanStep struct {
+	StepID         string   `json:"step_id"`
+	Operation      string   `json:"operation"`
+	DependsOn      []string `json:"depends_on,omitempty"`
+	FailurePolicy  string   `json:"failure_policy"`
+	ParametersHash string   `json:"parameters_hash"`
+}
+
+// Empty reports whether the projection carries nothing.
+func (p Plan) Empty() bool {
+	return p.TaskType == "" && p.Risk == "" && len(p.Targets) == 0 && len(p.Steps) == 0
+}
+
+// Fingerprint rebuilds the canonical plan and returns its fingerprint.
+//
+// The derivation mirrors the plan service exactly: the target scopes are the declared ones, each
+// step's declared parameter names come from the operation catalogue, its reversibility comes from
+// the shared classifier, the approval requirement is derived from the same risk assessment, and
+// the impact snapshot is the explicit empty one lifecycle plans are created with. A lifecycle plan
+// that gained a real impact snapshot is therefore not silently accepted: the recomputation
+// disagrees and the operation is refused until the snapshot travels with the request.
+func (p Plan) Fingerprint() (string, error) {
+	if p.TaskType == "" {
+		return "", fmt.Errorf("%w: the plan has no task type", ErrPlanContentMismatch)
+	}
+	if _, ok := OperationFor(p.TaskType); !ok {
+		return "", fmt.Errorf("%w: the plan task type is not a catalogue operation", ErrPlanContentMismatch)
+	}
+	if len(p.Targets) == 0 || len(p.Steps) == 0 {
+		return "", fmt.Errorf("%w: the plan has no targets or no steps", ErrPlanContentMismatch)
+	}
+	targets := make([]domain.ResourceScope, 0, len(p.Targets))
+	for _, scope := range p.Targets {
+		targets = append(targets, domain.ResourceScope{
+			Type: contract.ScopeType(scope.Type),
+			ID:   scope.ID,
+		})
+	}
+	operations := make([]string, 0, len(p.Steps))
+	steps := make([]domain.PlanStep, 0, len(p.Steps))
+	for _, step := range p.Steps {
+		operation, ok := OperationFor(step.Operation)
+		if !ok {
+			return "", fmt.Errorf("%w: plan step %q names an operation outside the catalogue",
+				ErrPlanContentMismatch, step.StepID)
+		}
+		_, reversible, err := domain.ClassifyOperation(step.Operation)
+		if err != nil {
+			return "", fmt.Errorf("%w: plan step %q: %w", ErrPlanContentMismatch, step.StepID, err)
+		}
+		names := make([]string, 0, len(operation.Parameters))
+		for _, parameter := range operation.Parameters {
+			names = append(names, parameter.Name)
+		}
+		sort.Strings(names)
+		steps = append(steps, domain.PlanStep{
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      append([]string(nil), step.DependsOn...),
+			FailurePolicy:  domain.TaskStepFailurePolicy(step.FailurePolicy),
+			ParametersHash: step.ParametersHash,
+			ParameterNames: names,
+			Reversible:     reversible,
+		})
+		operations = append(operations, step.Operation)
+	}
+	impact := domain.ImpactSnapshot{
+		DirectlyChanged:      []domain.ImpactedResource{},
+		IndirectlyAffected:   []domain.ImpactedResource{},
+		BlockedRelationships: []domain.ResourceRelationship{},
+	}
+	assessment, err := domain.AssessRisk(operations, targets, impact)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrPlanContentMismatch, err)
+	}
+	if p.Risk != "" && p.Risk != string(assessment.Risk) {
+		return "", fmt.Errorf("%w: the plan claims risk %q but its content classifies as %q",
+			ErrPlanContentMismatch, p.Risk, assessment.Risk)
+	}
+	plan := &domain.Plan{
+		TaskType:         p.TaskType,
+		Risk:             assessment.Risk,
+		RequiresApproval: assessment.RequiresApproval,
+		DryRunOnly:       false,
+		Targets:          targets,
+		Steps:            steps,
+		Impact:           impact,
+	}
+	fingerprint, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrPlanContentMismatch, err)
+	}
+	return fingerprint, nil
 }
 
 // validateTarget validates the concrete identifier and the approved identity shape.
@@ -552,9 +767,15 @@ const (
 	ReasonParameterMismatch = "parameter_mismatch"
 	// ReasonPlanFingerprintInvalid reports a missing or malformed plan fingerprint.
 	ReasonPlanFingerprintInvalid = "plan_fingerprint_invalid"
+	// ReasonPlanFingerprintMismatch reports a fingerprint recomputation that disagrees.
+	ReasonPlanFingerprintMismatch = "plan_fingerprint_mismatch"
+	// ReasonPlanContentMismatch reports a plan projection that cannot describe the request.
+	ReasonPlanContentMismatch = "plan_content_mismatch"
 	// ReasonAuditUnavailable reports that the helper could not record the attempt, so it
 	// refused to execute it.
 	ReasonAuditUnavailable = "audit_unavailable"
+	// ReasonTrustUnavailable reports that the helper could not read its pinned key store.
+	ReasonTrustUnavailable = "trust_unavailable"
 	// ReasonBusy reports that the helper is at its concurrency bound.
 	ReasonBusy = "helper_busy"
 	// ReasonCapabilityUnavailable reports that the host adapter the operation needs is not
@@ -591,6 +812,10 @@ var (
 	ErrParameterMismatch = errors.New("helper parameter digest does not match the declared schema")
 	// ErrPlanFingerprintInvalid reports a missing or malformed plan fingerprint.
 	ErrPlanFingerprintInvalid = errors.New("helper plan fingerprint is not a canonical digest")
+	// ErrPlanFingerprintMismatch reports a fingerprint that does not match the plan content.
+	ErrPlanFingerprintMismatch = errors.New("helper plan fingerprint does not cover the declared plan content")
+	// ErrPlanContentMismatch reports a plan projection that cannot describe the request.
+	ErrPlanContentMismatch = errors.New("helper plan projection does not describe the request")
 	// ErrAuthorizationExpired reports a validity window that does not cover now.
 	ErrAuthorizationExpired = errors.New("helper authorization is not valid now")
 	// ErrNonceReplayed reports a nonce that was already accepted.
@@ -601,6 +826,8 @@ var (
 	ErrBusy = errors.New("helper is busy")
 	// ErrAuditUnavailable reports that the attempt could not be recorded.
 	ErrAuditUnavailable = errors.New("helper audit journal is not writable")
+	// ErrTrustUnavailable reports that the pinned key store could not be read.
+	ErrTrustUnavailable = errors.New("helper pinned key store is not readable")
 )
 
 // ReasonFor maps an error onto its stable reason code.
@@ -627,6 +854,10 @@ func ReasonFor(err error) string {
 		return ReasonParameterMismatch
 	case errors.Is(err, ErrPlanFingerprintInvalid):
 		return ReasonPlanFingerprintInvalid
+	case errors.Is(err, ErrPlanFingerprintMismatch):
+		return ReasonPlanFingerprintMismatch
+	case errors.Is(err, ErrPlanContentMismatch):
+		return ReasonPlanContentMismatch
 	case errors.Is(err, ErrAuthorizationExpired):
 		return ReasonAuthorizationExpired
 	case errors.Is(err, ErrNonceReplayed):
@@ -637,6 +868,8 @@ func ReasonFor(err error) string {
 		return ReasonBusy
 	case errors.Is(err, ErrAuditUnavailable):
 		return ReasonAuditUnavailable
+	case errors.Is(err, ErrTrustUnavailable):
+		return ReasonTrustUnavailable
 	default:
 		return ReasonInternalError
 	}

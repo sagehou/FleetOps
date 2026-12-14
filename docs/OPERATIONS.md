@@ -186,8 +186,9 @@ Issue #52 delivered the restricted privileged helper. Operations can execute in 
    `systemctl`.
 2. **Through `fleetops-helper`**, a separate root-owned program that accepts only the six
    single-object operations in the catalogue, proves the caller with `SO_PEERCRED` plus an
-   ML-DSA-65 signature from the pinned Agent key, rejects any target outside its own allowlist or
-   on the built-in denylist, and records every attempt in its own append-only journal. See
+   ML-DSA-65 signature from the pinned Agent key, recomputes the plan fingerprint from the signed
+   plan projection, rejects any target outside its own allowlist or on the built-in denylist, and
+   records every attempt in its own append-only journal. See
    [PRIVILEGED-HELPER.md](PRIVILEGED-HELPER.md).
 
 The executor switches its adapter implementation, not the plan, task or audit contract: the
@@ -203,8 +204,10 @@ the Agent more privilege:
 | `required` (default with a socket) | the signed handshake must succeed or the Agent refuses to start | reported as a definite failure; never retried with the Agent's own privilege |
 | `preferred` | falls back to the Agent's own adapters and says so | reported as a definite failure; never retried locally |
 
-`required` refuses `-docker-operations`/`-systemd-operations` as contradictory, and a helper that
-serves only one kind narrows the capabilities the Agent advertises.
+`required` refuses a configuration that also builds the Agent's own lifecycle adapters — the rule
+lives in the runtime constructor, so an embedding caller through `agent.Options` cannot bypass it —
+and a helper that serves only one kind narrows the capabilities the Agent advertises. The decision
+is readable through `Runtime.PrivilegedHelperStatus()`.
 
 The local flags are:
 

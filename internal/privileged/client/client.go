@@ -227,6 +227,7 @@ func (c *Client) buildRequest(binding adapters.OperationBinding, operation strin
 		StepID:          binding.StepID,
 		Operation:       operation,
 		Target:          target,
+		Plan:            planDocument(binding.Plan),
 		PlanFingerprint: binding.PlanFingerprint,
 		IssuedAt:        now.Format(time.RFC3339Nano),
 		NotBefore:       now.Format(time.RFC3339Nano),
@@ -251,6 +252,29 @@ func (c *Client) buildRequest(binding adapters.OperationBinding, operation strin
 	}
 	request.Signature = base64.RawURLEncoding.EncodeToString(signature)
 	return request, nil
+}
+
+// planDocument converts the approved plan projection into the signed helper document.
+func planDocument(binding adapters.PlanBinding) protocol.Plan {
+	document := protocol.Plan{
+		TaskType: binding.TaskType,
+		Risk:     binding.Risk,
+		Targets:  make([]protocol.PlanScope, 0, len(binding.Targets)),
+		Steps:    make([]protocol.PlanStep, 0, len(binding.Steps)),
+	}
+	for _, target := range binding.Targets {
+		document.Targets = append(document.Targets, protocol.PlanScope{Type: target.Type, ID: target.ID})
+	}
+	for _, step := range binding.Steps {
+		document.Steps = append(document.Steps, protocol.PlanStep{
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      append([]string(nil), step.DependsOn...),
+			FailurePolicy:  step.FailurePolicy,
+			ParametersHash: step.ParametersHash,
+		})
+	}
+	return document
 }
 
 // roundTrip sends one request and maps the answer onto the adapter vocabulary.
@@ -314,7 +338,7 @@ func mapResponse(response protocol.Response) error {
 		case protocol.ReasonUnauthorizedCaller, protocol.ReasonUnknownAgent,
 			protocol.ReasonSignatureInvalid, protocol.ReasonPermissionDenied:
 			return helperError(adapters.ErrPermissionDenied, response)
-		case protocol.ReasonCapabilityUnavailable:
+		case protocol.ReasonCapabilityUnavailable, protocol.ReasonTrustUnavailable:
 			return helperError(adapters.ErrCapabilityUnavailable, response)
 		case protocol.ReasonTargetNotFound:
 			return helperError(adapters.ErrTargetNotFound, response)

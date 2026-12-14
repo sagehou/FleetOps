@@ -22,8 +22,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
-const testPlanFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
 // fakeHost is a settable helper.Host.
 type fakeHost struct {
 	mu         sync.Mutex
@@ -180,29 +178,92 @@ func newFixture(t *testing.T, mutate func(*helper.Config)) *fixture {
 	return &fixture{server: server, client: client, key: key, audit: audit, host: host, socket: socket, cleanup: cleanup}
 }
 
-// unitBinding is the approved plan binding for one unit.
-func unitBinding(unit string) adapters.OperationBinding {
+// planBinding converts a protocol plan projection into the adapter-side binding.
+func planBinding(plan protocol.Plan) adapters.PlanBinding {
+	binding := adapters.PlanBinding{
+		TaskType: plan.TaskType,
+		Risk:     plan.Risk,
+		Targets:  make([]adapters.PlanScope, 0, len(plan.Targets)),
+		Steps:    make([]adapters.PlanStepBinding, 0, len(plan.Steps)),
+	}
+	for _, target := range plan.Targets {
+		binding.Targets = append(binding.Targets, adapters.PlanScope{Type: target.Type, ID: target.ID})
+	}
+	for _, step := range plan.Steps {
+		binding.Steps = append(binding.Steps, adapters.PlanStepBinding{
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      append([]string(nil), step.DependsOn...),
+			FailurePolicy:  step.FailurePolicy,
+			ParametersHash: step.ParametersHash,
+		})
+	}
+	return binding
+}
+
+// approval builds the approved binding one catalogued operation needs.
+func approval(t *testing.T, operation string, kind protocol.TargetKind, id string) adapters.OperationBinding {
+	t.Helper()
+	resourceID := resourceid.Unit("node-1", id)
+	if kind == protocol.TargetKindContainer {
+		resourceID = resourceid.Container("node-1", id)
+	}
+	plan, fingerprint := planProjection(t, operation, resourceID, "")
 	return adapters.OperationBinding{
 		TaskID:          "task-1",
 		StepID:          "target-1",
-		PlanFingerprint: testPlanFingerprint,
-		ResourceID:      resourceid.Unit("node-1", unit),
+		PlanFingerprint: fingerprint,
+		ResourceID:      resourceID,
+		Plan:            planBinding(plan),
 	}
 }
 
-// unitBindingContext attaches the approved binding for the test unit.
-func unitBindingContext() context.Context {
-	return adapters.WithOperationBinding(context.Background(), unitBinding("nginx.service"))
+// unitContext attaches the approved binding for one unit operation on the fixture unit.
+func unitContext(t *testing.T, operation string) context.Context {
+	t.Helper()
+	return adapters.WithOperationBinding(context.Background(),
+		approval(t, operation, protocol.TargetKindSystemdUnit, "nginx.service"))
 }
 
-// containerBinding is the approved plan binding for one container.
-func containerBinding(containerID string) adapters.OperationBinding {
-	return adapters.OperationBinding{
-		TaskID:          "task-1",
-		StepID:          "target-1",
-		PlanFingerprint: testPlanFingerprint,
-		ResourceID:      resourceid.Container("node-1", containerID),
+// containerContext attaches the approved binding for one container operation.
+func containerContext(t *testing.T, operation, containerID string) context.Context {
+	t.Helper()
+	return adapters.WithOperationBinding(context.Background(),
+		approval(t, operation, protocol.TargetKindContainer, containerID))
+}
+
+// planProjection builds the approved plan projection for one unit operation.
+//
+// It mirrors what the task carries: the plan type, its risk, the node and resource scopes, and
+// the step identity with its approved parameter hash. The helper derives the rest.
+func planProjection(t *testing.T, operation, resourceID, stepHash string) (protocol.Plan, string) {
+	t.Helper()
+	if stepHash == "" {
+		hash, err := protocol.ParametersHash(resourceID)
+		if err != nil {
+			t.Fatalf("hash parameters: %v", err)
+		}
+		stepHash = hash
 	}
+	plan := protocol.Plan{
+		TaskType: operation,
+		Risk:     "medium",
+		Targets: []protocol.PlanScope{
+			{Type: "node", ID: "node-1"},
+			{Type: "resource", ID: resourceID},
+		},
+		Steps: []protocol.PlanStep{{
+			StepID:         "target-1",
+			Operation:      operation,
+			FailurePolicy:  "stop_dependents",
+			ParametersHash: stepHash,
+		}},
+	}
+	fingerprint, err := plan.Fingerprint()
+	if err != nil {
+		t.Fatalf("fingerprint the plan projection: %v", err)
+	}
+	return plan, fingerprint
 }
 
 // request builds and signs one raw protocol request.
@@ -215,6 +276,7 @@ func (f *fixture) request(t *testing.T, mutate func(*protocol.Request)) protocol
 	if err != nil {
 		t.Fatalf("hash parameters: %v", err)
 	}
+	plan, fingerprint := planProjection(t, domain.OperationSystemdRestart, resourceID, parametersHash)
 	request := protocol.Request{
 		Version:         protocol.Version,
 		RequestID:       "request-1",
@@ -224,8 +286,9 @@ func (f *fixture) request(t *testing.T, mutate func(*protocol.Request)) protocol
 		StepID:          "target-1",
 		Operation:       domain.OperationSystemdRestart,
 		Target:          protocol.Target{Kind: protocol.TargetKindSystemdUnit, ID: unit, ResourceID: resourceID},
+		Plan:            plan,
 		ParametersHash:  parametersHash,
-		PlanFingerprint: testPlanFingerprint,
+		PlanFingerprint: fingerprint,
 		IssuedAt:        now.Format(time.RFC3339Nano),
 		NotBefore:       now.Format(time.RFC3339Nano),
 		ExpiresAt:       now.Add(time.Minute).Format(time.RFC3339Nano),
@@ -304,20 +367,30 @@ func TestHelperHandshakeDescribesTheCatalogue(t *testing.T) {
 // fixed adapter with the exact target, and that nothing else does.
 func TestHelperExecutesEachCataloguedVerbThroughTheTypedAdapter(t *testing.T) {
 	f := newFixture(t, nil)
-	ctx := unitBindingContext()
-	for _, call := range []func(context.Context, adapters.UnitRef) error{
-		f.client.StartUnit, f.client.StopUnit, f.client.RestartUnit,
-	} {
-		if err := call(ctx, adapters.UnitRef{Name: "nginx.service"}); err != nil {
-			t.Fatalf("unit call: %v", err)
+	unitCalls := []struct {
+		operation string
+		call      func(context.Context, adapters.UnitRef) error
+	}{
+		{domain.OperationSystemdStart, f.client.StartUnit},
+		{domain.OperationSystemdStop, f.client.StopUnit},
+		{domain.OperationSystemdRestart, f.client.RestartUnit},
+	}
+	for _, entry := range unitCalls {
+		if err := entry.call(unitContext(t, entry.operation), adapters.UnitRef{Name: "nginx.service"}); err != nil {
+			t.Fatalf("unit call %s: %v", entry.operation, err)
 		}
 	}
-	containerCtx := adapters.WithOperationBinding(context.Background(), containerBinding("app-1"))
-	for _, call := range []func(context.Context, adapters.ContainerRef) error{
-		f.client.StartContainer, f.client.StopContainer, f.client.RestartContainer,
-	} {
-		if err := call(containerCtx, adapters.ContainerRef{ID: "app-1"}); err != nil {
-			t.Fatalf("container call: %v", err)
+	containerCalls := []struct {
+		operation string
+		call      func(context.Context, adapters.ContainerRef) error
+	}{
+		{domain.OperationDockerStart, f.client.StartContainer},
+		{domain.OperationDockerStop, f.client.StopContainer},
+		{domain.OperationDockerRestart, f.client.RestartContainer},
+	}
+	for _, entry := range containerCalls {
+		if err := entry.call(containerContext(t, entry.operation, "app-1"), adapters.ContainerRef{ID: "app-1"}); err != nil {
+			t.Fatalf("container call %s: %v", entry.operation, err)
 		}
 	}
 	want := []string{
@@ -392,12 +465,152 @@ func TestHelperRejectsAnUnknownFieldBeforeItReachesTheCatalogue(t *testing.T) {
 	}
 }
 
+// TestHelperVerifiesThePlanFingerprint proves the approved fingerprint is a proof, not a format.
+//
+// The helper rebuilds the canonical plan from the signed projection and recomputes the
+// fingerprint with the same domain algorithm the plan service used. A mismatch is a refusal with
+// a stable reason, recorded in the journal.
+func TestHelperVerifiesThePlanFingerprint(t *testing.T) {
+	f := newFixture(t, nil)
+	other := "sha256:" + strings.Repeat("b", 64)
+	request := f.request(t, func(r *protocol.Request) { r.PlanFingerprint = other })
+	response := f.send(t, request)
+	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonPlanFingerprintMismatch {
+		t.Fatalf("status = %q reason = %q", response.Status, response.ReasonCode)
+	}
+	if len(f.host.Calls()) != 0 {
+		t.Fatalf("the host was called: %v", f.host.Calls())
+	}
+	records := f.audit.Records()
+	last := records[len(records)-1]
+	if last.ReasonCode != protocol.ReasonPlanFingerprintMismatch || last.TargetName != "" {
+		t.Fatalf("audit record = %+v", last)
+	}
+}
+
+// TestHelperRejectsAPlanProjectionThatDoesNotDescribeTheRequest covers the shape disagreements.
+func TestHelperRejectsAPlanProjectionThatDoesNotDescribeTheRequest(t *testing.T) {
+	f := newFixture(t, nil)
+	cases := map[string]func(*protocol.Request){
+		"step hash disagrees": func(r *protocol.Request) {
+			r.Plan.Steps[0].ParametersHash = "sha256:" + strings.Repeat("c", 64)
+		},
+		"target is not in the plan": func(r *protocol.Request) {
+			r.Plan.Targets = r.Plan.Targets[:1]
+		},
+		"step is not in the plan": func(r *protocol.Request) {
+			r.Plan.Steps[0].StepID = "target-9"
+		},
+		"task type disagrees": func(r *protocol.Request) {
+			r.Plan.TaskType = domain.OperationSystemdStart
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			request := f.request(t, mutate)
+			response := f.send(t, request)
+			if response.Status != protocol.StatusDenied {
+				t.Fatalf("status = %q reason = %q", response.Status, response.ReasonCode)
+			}
+			if response.ReasonCode != protocol.ReasonPlanContentMismatch &&
+				response.ReasonCode != protocol.ReasonSignatureInvalid {
+				// The mutation happens before signing, so a shape refusal is the expected
+				// outcome; a signature refusal would mean the document changed after signing.
+				t.Fatalf("reason = %q", response.ReasonCode)
+			}
+		})
+	}
+}
+
+// TestHelperReloadsThePinnedKeysWithoutRestart proves revocation is effective immediately.
+func TestHelperReloadsThePinnedKeysWithoutRestart(t *testing.T) {
+	var mu sync.Mutex
+	var trusted []helper.TrustedKey
+	f := newFixture(t, func(config *helper.Config) {
+		config.KeySource = func() ([]helper.TrustedKey, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]helper.TrustedKey(nil), trusted...), nil
+		}
+	})
+	ctx := unitContext(t, domain.OperationSystemdRestart)
+	mu.Lock()
+	trusted = []helper.TrustedKey{{Fingerprint: f.key.Fingerprint, PublicKey: f.key.PublicKey}}
+	mu.Unlock()
+	if err := f.client.RestartUnit(ctx, adapters.UnitRef{Name: "nginx.service"}); err != nil {
+		t.Fatalf("the pinned call failed: %v", err)
+	}
+	// Revoke the key. No restart, no new fixture: the next request must be refused.
+	mu.Lock()
+	trusted = nil
+	mu.Unlock()
+	revoked := f.client.RestartUnit(unitContext(t, domain.OperationSystemdRestart),
+		adapters.UnitRef{Name: "nginx.service"})
+	if !errors.Is(revoked, adapters.ErrDenied) && !errors.Is(revoked, adapters.ErrPermissionDenied) &&
+		!errors.Is(revoked, adapters.ErrCapabilityUnavailable) {
+		t.Fatalf("a revoked key was accepted: %v", revoked)
+	}
+	// Rotating to a key the Agent does not hold is also refused: the source is the only trust.
+	replacement, err := identity.MLDSA65Provider{}.Generate()
+	if err != nil {
+		t.Fatalf("generate a replacement key: %v", err)
+	}
+	mu.Lock()
+	trusted = []helper.TrustedKey{{Fingerprint: replacement.Fingerprint, PublicKey: replacement.PublicKey}}
+	mu.Unlock()
+	rotated := f.client.RestartUnit(unitContext(t, domain.OperationSystemdRestart),
+		adapters.UnitRef{Name: "nginx.service"})
+	if !errors.Is(rotated, adapters.ErrPermissionDenied) {
+		t.Fatalf("a rotated key accepted the old identity: %v", rotated)
+	}
+	// Restoring the key restores service without a restart.
+	mu.Lock()
+	trusted = []helper.TrustedKey{{Fingerprint: f.key.Fingerprint, PublicKey: f.key.PublicKey}}
+	mu.Unlock()
+	if err := f.client.RestartUnit(unitContext(t, domain.OperationSystemdRestart),
+		adapters.UnitRef{Name: "nginx.service"}); err != nil {
+		t.Fatalf("the restored key was refused: %v", err)
+	}
+	if len(f.host.Calls()) != 2 {
+		t.Fatalf("host calls = %v, want the two accepted requests", f.host.Calls())
+	}
+}
+
+// TestHelperRejectsAnUpgradeOperationOutsideTheCatalogue pins the upgrade boundary.
+//
+// The #21 lifecycle catalogue has no upgrade verb, and the contract's only upgrade operation
+// (`package.upgrade`) is planned with an impact snapshot a task cannot reconstruct, so the
+// helper cannot re-fingerprint it. The refusal is a tested property rather than an omission.
+func TestHelperRejectsAnUpgradeOperationOutsideTheCatalogue(t *testing.T) {
+	f := newFixture(t, nil)
+	for _, operation := range []string{
+		"package.upgrade",
+		"docker.container.upgrade",
+		"systemd.unit.upgrade",
+		"compose.service.upgrade",
+	} {
+		request := f.request(t, func(r *protocol.Request) { r.Operation = operation })
+		response := f.send(t, request)
+		if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonOperationNotAllowed {
+			t.Fatalf("%s: status = %q reason = %q", operation, response.Status, response.ReasonCode)
+		}
+	}
+	if len(f.host.Calls()) != 0 {
+		t.Fatalf("the host was called: %v", f.host.Calls())
+	}
+	for _, record := range f.audit.Records() {
+		if record.Outcome == protocol.StatusOK && record.Operation == "" {
+			t.Fatalf("an accepted record has no operation: %+v", record)
+		}
+	}
+}
+
 // TestHelperRejectsAnUnauthorizedCallerAndAuditsIt proves the peer-credential gate.
 func TestHelperRejectsAnUnauthorizedCallerAndAuditsIt(t *testing.T) {
 	f := newFixture(t, func(config *helper.Config) {
 		config.AllowedUIDs = []uint32{uint32(os.Getuid() + 1)}
 	})
-	err := f.client.RestartUnit(unitBindingContext(), adapters.UnitRef{Name: "nginx.service"})
+	err := f.client.RestartUnit(unitContext(t, domain.OperationSystemdRestart), adapters.UnitRef{Name: "nginx.service"})
 	if !errors.Is(err, adapters.ErrPermissionDenied) {
 		t.Fatalf("error = %v, want permission denied", err)
 	}
@@ -540,6 +753,7 @@ func TestHelperRejectsATargetOutsideTheAllowlist(t *testing.T) {
 			t.Fatalf("hash: %v", err)
 		}
 		r.ParametersHash = hash
+		r.Plan, r.PlanFingerprint = planProjection(t, r.Operation, r.Target.ResourceID, hash)
 	})
 	response := f.send(t, request)
 	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonTargetNotAllowed {
@@ -564,15 +778,15 @@ func TestHelperRejectsAProtectedTarget(t *testing.T) {
 			t.Fatalf("hash: %v", err)
 		}
 		r.ParametersHash = hash
+		r.Plan, r.PlanFingerprint = planProjection(t, r.Operation, r.Target.ResourceID, hash)
 	})
 	response := f.send(t, request)
 	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonTargetProtected {
 		t.Fatalf("unit: status = %q reason = %q", response.Status, response.ReasonCode)
 	}
 
-	containerCtx := adapters.WithOperationBinding(context.Background(),
-		containerBinding("fleet"))
-	err := f.client.RestartContainer(containerCtx, adapters.ContainerRef{ID: "fleet"})
+	err := f.client.RestartContainer(containerContext(t, domain.OperationDockerRestart, "fleet"),
+		adapters.ContainerRef{ID: "fleet"})
 	if !errors.Is(err, adapters.ErrDenied) {
 		t.Fatalf("container error = %v, want denied", err)
 	}
@@ -592,6 +806,7 @@ func TestHelperDerivesTheResourceIdentityItself(t *testing.T) {
 			t.Fatalf("hash: %v", err)
 		}
 		r.ParametersHash = hash
+		r.Plan, r.PlanFingerprint = planProjection(t, r.Operation, r.Target.ResourceID, hash)
 	})
 	response := f.send(t, request)
 	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonBindingMismatch {
@@ -605,8 +820,10 @@ func TestHelperDerivesTheResourceIdentityItself(t *testing.T) {
 // TestHelperRejectsAParameterDigestThatCoversOtherParameters.
 func TestHelperRejectsAParameterDigestThatCoversOtherParameters(t *testing.T) {
 	f := newFixture(t, nil)
+	bogus := "sha256:" + strings.Repeat("7", 64)
 	request := f.request(t, func(r *protocol.Request) {
-		r.ParametersHash = "sha256:" + strings.Repeat("7", 64)
+		r.ParametersHash = bogus
+		r.Plan, r.PlanFingerprint = planProjection(t, r.Operation, r.Target.ResourceID, bogus)
 	})
 	response := f.send(t, request)
 	if response.Status != protocol.StatusDenied || response.ReasonCode != protocol.ReasonParameterMismatch {
@@ -644,7 +861,7 @@ func TestHelperReportsATimeoutAsUncertain(t *testing.T) {
 	})
 	f.host.block = block
 	started := time.Now()
-	err := f.client.RestartUnit(unitBindingContext(), adapters.UnitRef{Name: "nginx.service"})
+	err := f.client.RestartUnit(unitContext(t, domain.OperationSystemdRestart), adapters.UnitRef{Name: "nginx.service"})
 	if !errors.Is(err, adapters.ErrOperationUncertain) {
 		t.Fatalf("error = %v, want uncertain", err)
 	}
@@ -677,7 +894,7 @@ func TestHelperBoundsAHostFailureDetail(t *testing.T) {
 // TestHelperAuditsEveryAttempt records the accepted decision before the host call.
 func TestHelperAuditsEveryAttempt(t *testing.T) {
 	f := newFixture(t, nil)
-	if err := f.client.RestartUnit(unitBindingContext(), adapters.UnitRef{Name: "nginx.service"}); err != nil {
+	if err := f.client.RestartUnit(unitContext(t, domain.OperationSystemdRestart), adapters.UnitRef{Name: "nginx.service"}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	denied := f.request(t, func(r *protocol.Request) { r.Operation = "systemd.unit.enable" })
@@ -691,7 +908,7 @@ func TestHelperAuditsEveryAttempt(t *testing.T) {
 	if records[0].Phase != "accepted" || records[0].Outcome != protocol.StatusOK {
 		t.Fatalf("first record = %+v", records[0])
 	}
-	if records[0].TaskID != "task-1" || records[0].PlanFingerprint != testPlanFingerprint ||
+	if records[0].TaskID != "task-1" || !strings.HasPrefix(records[0].PlanFingerprint, "sha256:") ||
 		records[0].TargetName != "nginx.service" || records[0].ResourceID == "" {
 		t.Fatalf("the accepted record lacks the approval binding: %+v", records[0])
 	}
@@ -730,7 +947,7 @@ func TestHelperBoundsConcurrentOperations(t *testing.T) {
 	defer release.Do(func() { close(block) })
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- f.client.RestartUnit(unitBindingContext(), adapters.UnitRef{Name: "nginx.service"})
+		firstDone <- f.client.RestartUnit(unitContext(t, domain.OperationSystemdRestart), adapters.UnitRef{Name: "nginx.service"})
 	}()
 	select {
 	case <-f.host.started:

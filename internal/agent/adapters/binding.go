@@ -5,6 +5,40 @@ import (
 	"strings"
 )
 
+// PlanBinding is the approved plan content a privileged adapter re-fingerprints.
+//
+// It carries the projection of the approved plan a task can reconstruct: its type, risk, target
+// scopes and step identities. The privileged adapter turns it into the helper's signed plan
+// document, and the helper rebuilds the canonical plan with the same domain functions the plan
+// service uses — deriving the parameter names, each step's reversibility, the approval
+// requirement and the empty impact snapshot — then recomputes the fingerprint. A plan whose
+// content does not fingerprint to the approved value is refused instead of executed.
+type PlanBinding struct {
+	// TaskType is the plan's task type, which is also the operation every step runs.
+	TaskType string
+	// Risk is the risk the Control Plane classified the plan at.
+	Risk string
+	// Targets are the plan's scope bindings in declaration order.
+	Targets []PlanScope
+	// Steps are the plan's steps in declaration order.
+	Steps []PlanStepBinding
+}
+
+// PlanScope is one approved plan target.
+type PlanScope struct {
+	Type string
+	ID   string
+}
+
+// PlanStepBinding is one approved plan step, without the values the Control Plane hashed away.
+type PlanStepBinding struct {
+	StepID         string
+	Operation      string
+	DependsOn      []string
+	FailurePolicy  string
+	ParametersHash string
+}
+
 // OperationBinding is the approved plan step one lifecycle call belongs to.
 //
 // The controlled-operation executor already knows which task, step and approved target it is
@@ -22,13 +56,19 @@ type OperationBinding struct {
 	PlanFingerprint string
 	// ResourceID is the approved stable identity of the concrete target.
 	ResourceID string
+	// Plan is the approved plan content the call is bound to. It is required by a privileged
+	// adapter: a helper re-fingerprints it, so an operation without it is refused.
+	Plan PlanBinding
 }
 
 // Complete reports whether the binding carries everything a privileged adapter needs.
 func (b OperationBinding) Complete() bool {
-	return strings.TrimSpace(b.TaskID) != "" &&
-		strings.TrimSpace(b.PlanFingerprint) != "" &&
-		strings.TrimSpace(b.ResourceID) != ""
+	if strings.TrimSpace(b.TaskID) == "" ||
+		strings.TrimSpace(b.PlanFingerprint) == "" ||
+		strings.TrimSpace(b.ResourceID) == "" {
+		return false
+	}
+	return b.Plan.TaskType != "" && len(b.Plan.Targets) > 0 && len(b.Plan.Steps) > 0
 }
 
 // bindingContextKey is an unexported struct type, so no other package can collide with it.

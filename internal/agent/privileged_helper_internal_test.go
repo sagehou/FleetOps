@@ -120,10 +120,43 @@ func wiringOptions(t *testing.T, socket, mode string) Options {
 // start-up error, not a silent fallback.
 func TestAgentRequiresThePrivilegedHelperWhenConfiguredRequired(t *testing.T) {
 	options := wiringOptions(t, filepath.Join(t.TempDir(), "missing.sock"), PrivilegedHelperModeRequired)
-	_, _, err := resolveLifecycleAdapters(context.Background(), options,
+	// A required helper forbids the Agent's own lifecycle adapters, whether or not the helper is
+	// reachable: the contradiction is in the configuration, not in the availability.
+	_, _, _, err := resolveLifecycleAdapters(context.Background(), options,
 		state.AgentIdentity{AgentIdentityID: "agent-1", NodeID: "node-1"})
 	if err == nil {
 		t.Fatal("a missing required helper was accepted")
+	}
+}
+
+// TestAgentRefusesRequiredModeWithLocalAdapters proves the rule lives in the constructor.
+//
+// cmd/fleetops-agent used to be the only place that refused "required + local adapters". An
+// embedding caller through agent.Options could therefore configure a required helper and still
+// execute with its own adapters — a silent downgrade. The constructor now refuses it, and this
+// test calls the same entry point an embedding caller would.
+func TestAgentRefusesRequiredModeWithLocalAdapters(t *testing.T) {
+	dataDir := t.TempDir()
+	_, socket := startWiringHelper(t, dataDir)
+	options := Options{
+		DataDir:          dataDir,
+		Logger:           slog.New(slog.DiscardHandler),
+		Host:             adapters.Host{Docker: &adapters.FakeDocker{}, Systemd: &adapters.FakeSystemd{}},
+		DockerLifecycle:  &adapters.FakeDocker{},
+		SystemdLifecycle: &adapters.FakeSystemd{},
+		PrivilegedHelper: &PrivilegedHelperOptions{
+			SocketPath: socket,
+			Mode:       PrivilegedHelperModeRequired,
+			Timeout:    2 * time.Second,
+		},
+	}
+	_, _, status, err := resolveLifecycleAdapters(context.Background(), options,
+		state.AgentIdentity{AgentIdentityID: "agent-1", NodeID: "node-1"})
+	if err == nil {
+		t.Fatal("required mode with local lifecycle adapters was accepted")
+	}
+	if status.Configured != true || status.Mode != PrivilegedHelperModeRequired {
+		t.Fatalf("status = %+v", status)
 	}
 }
 
@@ -131,13 +164,16 @@ func TestAgentRequiresThePrivilegedHelperWhenConfiguredRequired(t *testing.T) {
 // fallback keeps the Agent's own (unprivileged) adapters.
 func TestAgentKeepsItsOwnAdaptersWhenTheHelperIsUnavailableAndPreferred(t *testing.T) {
 	options := wiringOptions(t, filepath.Join(t.TempDir(), "missing.sock"), PrivilegedHelperModePreferred)
-	docker, unit, err := resolveLifecycleAdapters(context.Background(), options,
+	docker, unit, status, err := resolveLifecycleAdapters(context.Background(), options,
 		state.AgentIdentity{AgentIdentityID: "agent-1", NodeID: "node-1"})
 	if err != nil {
 		t.Fatalf("preferred mode failed: %v", err)
 	}
 	if docker != options.DockerLifecycle || unit != options.SystemdLifecycle {
 		t.Fatal("preferred mode did not keep the agent's own adapters")
+	}
+	if !status.Configured || !status.Fallback || status.Connected || status.Error == "" {
+		t.Fatalf("status = %+v", status)
 	}
 }
 
@@ -157,7 +193,7 @@ func TestAgentUsesTheHelperAdaptersWhenItAnswers(t *testing.T) {
 			Timeout:    2 * time.Second,
 		},
 	}
-	docker, unit, err := resolveLifecycleAdapters(context.Background(), options,
+	docker, unit, status, err := resolveLifecycleAdapters(context.Background(), options,
 		state.AgentIdentity{AgentIdentityID: "agent-1", NodeID: "node-1"})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -165,11 +201,48 @@ func TestAgentUsesTheHelperAdaptersWhenItAnswers(t *testing.T) {
 	if docker == nil || unit == nil {
 		t.Fatalf("adapters = %v/%v", docker, unit)
 	}
+	if !status.Connected || status.Fallback || status.HelperVersion == "" || len(status.Operations) == 0 {
+		t.Fatalf("status = %+v", status)
+	}
+	resourceID := resourceid.Unit("node-1", "nginx.service")
+	parametersHash, err := protocol.ParametersHash(resourceID)
+	if err != nil {
+		t.Fatalf("hash the approved parameters: %v", err)
+	}
+	plan := protocol.Plan{
+		TaskType: domain.OperationSystemdRestart,
+		Risk:     "medium",
+		Targets: []protocol.PlanScope{
+			{Type: "node", ID: "node-1"},
+			{Type: "resource", ID: resourceID},
+		},
+		Steps: []protocol.PlanStep{{
+			StepID:         "target-1",
+			Operation:      domain.OperationSystemdRestart,
+			FailurePolicy:  "stop_dependents",
+			ParametersHash: parametersHash,
+		}},
+	}
+	fingerprint, err := plan.Fingerprint()
+	if err != nil {
+		t.Fatalf("fingerprint the plan: %v", err)
+	}
 	ctx := adapters.WithOperationBinding(context.Background(), adapters.OperationBinding{
 		TaskID:          "task-1",
 		StepID:          "target-1",
-		PlanFingerprint: "sha256:" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		ResourceID:      resourceid.Unit("node-1", "nginx.service"),
+		PlanFingerprint: fingerprint,
+		ResourceID:      resourceID,
+		Plan: adapters.PlanBinding{
+			TaskType: plan.TaskType,
+			Risk:     plan.Risk,
+			Targets:  []adapters.PlanScope{{Type: "node", ID: "node-1"}, {Type: "resource", ID: resourceID}},
+			Steps: []adapters.PlanStepBinding{{
+				StepID:         "target-1",
+				Operation:      domain.OperationSystemdRestart,
+				FailurePolicy:  "stop_dependents",
+				ParametersHash: parametersHash,
+			}},
+		},
 	})
 	if err := unit.RestartUnit(ctx, adapters.UnitRef{Name: "nginx.service"}); err != nil {
 		t.Fatalf("restart through the helper: %v", err)
@@ -177,6 +250,43 @@ func TestAgentUsesTheHelperAdaptersWhenItAnswers(t *testing.T) {
 	calls := host.Calls()
 	if len(calls) != 1 || calls[0] != domain.OperationSystemdRestart+":nginx.service" {
 		t.Fatalf("helper calls = %v", calls)
+	}
+}
+
+// TestAgentNewRefusesRequiredModeWithLocalAdapters proves the Options path cannot bypass the rule.
+//
+// cmd/fleetops-agent used to be the only place that refused this combination, so an embedding
+// caller through agent.Options could configure a required helper and still execute with its own
+// adapters. The constructor now refuses it before any state is opened.
+func TestAgentNewRefusesRequiredModeWithLocalAdapters(t *testing.T) {
+	_, err := New(context.Background(), Options{
+		DataDir:          t.TempDir(),
+		Logger:           slog.New(slog.DiscardHandler),
+		DockerLifecycle:  &adapters.FakeDocker{},
+		SystemdLifecycle: &adapters.FakeSystemd{},
+		PrivilegedHelper: &PrivilegedHelperOptions{
+			SocketPath: filepath.Join(t.TempDir(), "helper.sock"),
+			Mode:       PrivilegedHelperModeRequired,
+		},
+	})
+	if err == nil {
+		t.Fatal("the constructor accepted required mode with local lifecycle adapters")
+	}
+}
+
+// TestAgentExposesTheHelperStatus proves the start-up decision is readable, not only logged.
+func TestAgentExposesTheHelperStatus(t *testing.T) {
+	runtime, err := New(context.Background(), Options{
+		DataDir: t.TempDir(),
+		Logger:  slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("build the runtime: %v", err)
+	}
+	t.Cleanup(func() { _ = runtime.Shutdown(context.Background()) })
+	status := runtime.PrivilegedHelperStatus()
+	if status.Configured || status.Connected || status.Fallback || status.Mode != "" {
+		t.Fatalf("an agent without a helper reports %+v", status)
 	}
 }
 

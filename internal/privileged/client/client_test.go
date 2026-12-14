@@ -18,8 +18,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
-const testPlanFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
 // newKey generates a test identity key.
 func newKey(t *testing.T) identity.KeyPair {
 	t.Helper()
@@ -106,14 +104,69 @@ func cannedServer(t *testing.T, handler func(protocol.Request) (protocol.Respons
 	return socket, requests
 }
 
-// bindingFor returns the approved binding for the test unit.
-func bindingFor() context.Context {
-	return adapters.WithOperationBinding(context.Background(), adapters.OperationBinding{
+// planBinding converts a protocol plan into the adapter-side projection.
+func planBinding(plan protocol.Plan) adapters.PlanBinding {
+	binding := adapters.PlanBinding{
+		TaskType: plan.TaskType,
+		Risk:     plan.Risk,
+		Targets:  make([]adapters.PlanScope, 0, len(plan.Targets)),
+		Steps:    make([]adapters.PlanStepBinding, 0, len(plan.Steps)),
+	}
+	for _, target := range plan.Targets {
+		binding.Targets = append(binding.Targets, adapters.PlanScope{Type: target.Type, ID: target.ID})
+	}
+	for _, step := range plan.Steps {
+		binding.Steps = append(binding.Steps, adapters.PlanStepBinding{
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			FailurePolicy:  step.FailurePolicy,
+			ParametersHash: step.ParametersHash,
+		})
+	}
+	return binding
+}
+
+// approvalFor builds the approved binding for one unit or container operation.
+func approvalFor(operation, kind, id string) adapters.OperationBinding {
+	resourceID := resourceid.Unit("node-1", id)
+	if kind == "container" {
+		resourceID = resourceid.Container("node-1", id)
+	}
+	hash, err := protocol.ParametersHash(resourceID)
+	if err != nil {
+		panic(err)
+	}
+	plan := protocol.Plan{
+		TaskType: operation,
+		Risk:     "medium",
+		Targets: []protocol.PlanScope{
+			{Type: "node", ID: "node-1"},
+			{Type: "resource", ID: resourceID},
+		},
+		Steps: []protocol.PlanStep{{
+			StepID:         "target-1",
+			Operation:      operation,
+			FailurePolicy:  "stop_dependents",
+			ParametersHash: hash,
+		}},
+	}
+	fingerprint, err := plan.Fingerprint()
+	if err != nil {
+		panic(err)
+	}
+	return adapters.OperationBinding{
 		TaskID:          "task-1",
 		StepID:          "target-1",
-		PlanFingerprint: testPlanFingerprint,
-		ResourceID:      resourceid.Unit("node-1", "nginx.service"),
-	})
+		PlanFingerprint: fingerprint,
+		ResourceID:      resourceID,
+		Plan:            planBinding(plan),
+	}
+}
+
+// bindingFor returns the approved binding for the test unit.
+func bindingFor() context.Context {
+	return adapters.WithOperationBinding(context.Background(),
+		approvalFor("systemd.unit.restart", "unit", "nginx.service"))
 }
 
 // TestHelperClientRefusesACallWithoutAnApprovedBinding proves a privileged call cannot be
@@ -224,12 +277,10 @@ func TestHelperClientSignsTheBoundRequest(t *testing.T) {
 		}, true
 	})
 	client := newClient(t, socket, key)
-	ctx := adapters.WithOperationBinding(context.Background(), adapters.OperationBinding{
-		TaskID:          "task-9",
-		StepID:          "target-3",
-		PlanFingerprint: testPlanFingerprint,
-		ResourceID:      resourceid.Container("node-1", "app-1"),
-	})
+	binding := approvalFor("docker.container.restart", "container", "app-1")
+	binding.TaskID = "task-9"
+	binding.StepID = "target-3"
+	ctx := adapters.WithOperationBinding(context.Background(), binding)
 	if err := client.RestartContainer(ctx, adapters.ContainerRef{ID: "app-1"}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
@@ -245,8 +296,14 @@ func TestHelperClientSignsTheBoundRequest(t *testing.T) {
 	if captured.TaskID != "task-9" || captured.StepID != "target-3" {
 		t.Fatalf("binding = %q/%q", captured.TaskID, captured.StepID)
 	}
-	if captured.PlanFingerprint != testPlanFingerprint {
-		t.Fatalf("plan fingerprint = %q", captured.PlanFingerprint)
+	if captured.PlanFingerprint != binding.PlanFingerprint {
+		t.Fatalf("plan fingerprint = %q, want %q", captured.PlanFingerprint, binding.PlanFingerprint)
+	}
+	if captured.Plan.TaskType != "docker.container.restart" || len(captured.Plan.Steps) == 0 {
+		t.Fatalf("the request carries no plan projection: %+v", captured.Plan)
+	}
+	if recomputed, err := captured.Plan.Fingerprint(); err != nil || recomputed != captured.PlanFingerprint {
+		t.Fatalf("the plan projection does not fingerprint: %v (%s)", err, recomputed)
 	}
 	if captured.Target.ID != "app-1" || captured.Target.ResourceID != resourceid.Container("node-1", "app-1") {
 		t.Fatalf("target = %+v", captured.Target)

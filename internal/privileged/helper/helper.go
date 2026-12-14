@@ -115,8 +115,13 @@ type Config struct {
 	// AgentID and NodeID name the one Agent this helper serves. Required.
 	AgentID string
 	NodeID  domain.NodeID
-	// Keys are the pinned Agent public keys. At least one is required.
+	// Keys are the pinned Agent public keys. At least one key must be available, either here or
+	// from KeySource.
 	Keys []TrustedKey
+	// KeySource resolves the pinned keys per request. When set it replaces Keys, so an operator
+	// that revokes a key (by removing it from the root-owned file) takes effect on the next
+	// call instead of at the next restart. A failing source denies the call.
+	KeySource func() ([]TrustedKey, error)
 	// AllowedUnits and AllowedContainers are the target allowlists. An empty list disables the
 	// corresponding capability.
 	AllowedUnits      []string
@@ -172,23 +177,23 @@ func New(config Config) (*Server, error) {
 		return nil, errors.New("helper: the served agent id is required")
 	case config.NodeID == "":
 		return nil, errors.New("helper: the served node id is required")
-	case len(config.Keys) == 0:
+	case len(config.Keys) == 0 && config.KeySource == nil:
 		return nil, errors.New("helper: at least one pinned agent public key is required")
 	case config.Host == nil:
 		return nil, errors.New("helper: a host adapter is required")
 	case config.Audit == nil:
 		return nil, errors.New("helper: an audit sink is required")
 	}
-	keys := make(map[string][]byte, len(config.Keys))
-	for _, key := range config.Keys {
-		fingerprint, encoding, err := pinKey(key)
-		if err != nil {
-			return nil, err
+	keys, err := pinKeys(config.Keys)
+	if err != nil {
+		return nil, err
+	}
+	if config.KeySource != nil {
+		if _, sourceErr := config.KeySource(); sourceErr != nil {
+			return nil, fmt.Errorf("helper: read the pinned key source: %w", sourceErr)
 		}
-		if _, duplicate := keys[fingerprint]; duplicate {
-			continue
-		}
-		keys[fingerprint] = encoding
+	} else if len(keys) == 0 {
+		return nil, errors.New("helper: at least one pinned agent public key is required")
 	}
 	policy, err := newTargetPolicy(config.AllowedUnits, config.AllowedContainers,
 		config.DeniedUnits, config.DeniedContainers)
@@ -458,12 +463,27 @@ func (s *Server) process(parent context.Context, request protocol.Request, recor
 		return protocol.Response{Version: protocol.Version, Status: protocol.StatusDenied,
 			ReasonCode: protocol.ReasonUnknownAgent, Detail: record.Detail}
 	}
-	if err := s.verifySignature(request); err != nil {
+	keys, keyErr := s.resolveKeys()
+	if keyErr != nil {
+		record.Outcome = protocol.StatusDenied
+		record.ReasonCode = protocol.ReasonFor(keyErr)
+		record.Detail = protocol.BoundedDetail(keyErr.Error())
+		return protocol.Response{Version: protocol.Version, Status: protocol.StatusDenied,
+			ReasonCode: record.ReasonCode, Detail: "the helper cannot trust any caller right now"}
+	}
+	if err := verifySignature(request, keys); err != nil {
 		record.Outcome = protocol.StatusDenied
 		record.ReasonCode = protocol.ReasonSignatureInvalid
 		record.Detail = protocol.BoundedDetail(err.Error())
 		return protocol.Response{Version: protocol.Version, Status: protocol.StatusDenied,
 			ReasonCode: protocol.ReasonSignatureInvalid, Detail: "the request signature is not valid"}
+	}
+	if err := request.VerifyPlanFingerprint(); err != nil {
+		record.Outcome = protocol.StatusDenied
+		record.ReasonCode = protocol.ReasonFor(err)
+		record.Detail = protocol.BoundedDetail(err.Error())
+		return protocol.Response{Version: protocol.Version, Status: protocol.StatusDenied,
+			ReasonCode: record.ReasonCode, Detail: "the approved plan fingerprint does not cover this request"}
 	}
 	if err := s.nonces.reserve(request.Nonce, request.ExpiresAtTime()); err != nil {
 		record.Outcome = protocol.StatusDenied
@@ -633,9 +653,47 @@ func (s *Server) callerAllowed(peer Peer) error {
 	return fmt.Errorf("helper: uid %d is not an authorized caller", peer.UID)
 }
 
+// resolveKeys returns the pinned keys this request may be verified against.
+//
+// A configured source is consulted per request, so a revocation (removing a key from the
+// root-owned file) is effective on the next call. The static set is used when no source exists.
+func (s *Server) resolveKeys() (map[string][]byte, error) {
+	if s.config.KeySource == nil {
+		return s.keys, nil
+	}
+	trusted, err := s.config.KeySource()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", protocol.ErrTrustUnavailable, err)
+	}
+	keys, err := pinKeys(trusted)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", protocol.ErrTrustUnavailable, err)
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("%w: no pinned key is currently trusted", protocol.ErrTrustUnavailable)
+	}
+	return keys, nil
+}
+
+// pinKeys validates and indexes one key set.
+func pinKeys(trusted []TrustedKey) (map[string][]byte, error) {
+	keys := make(map[string][]byte, len(trusted))
+	for _, key := range trusted {
+		fingerprint, encoding, err := pinKey(key)
+		if err != nil {
+			return nil, err
+		}
+		if _, duplicate := keys[fingerprint]; duplicate {
+			continue
+		}
+		keys[fingerprint] = encoding
+	}
+	return keys, nil
+}
+
 // verifySignature verifies the pinned key and the ML-DSA signature over the canonical bytes.
-func (s *Server) verifySignature(request protocol.Request) error {
-	publicKey, pinned := s.keys[request.KeyFingerprint]
+func verifySignature(request protocol.Request, keys map[string][]byte) error {
+	publicKey, pinned := keys[request.KeyFingerprint]
 	if !pinned {
 		return errors.New("the key fingerprint is not pinned by this helper")
 	}

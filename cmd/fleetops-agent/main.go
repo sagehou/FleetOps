@@ -214,8 +214,7 @@ func run(args []string, stdout io.Writer) error {
 		PackageUpgrades:   *packageUpgrades,
 		LogRoot:           *logRoot,
 	}
-	helperOptions, err := parsePrivilegedHelper(*helperSocket, *helperMode, *helperTimeout,
-		*dockerOperations, *systemdOperations)
+	helperOptions, err := parsePrivilegedHelper(*helperSocket, *helperMode, *helperTimeout)
 	if err != nil {
 		return err
 	}
@@ -267,14 +266,12 @@ func run(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// parsePrivilegedHelper validates the restricted-helper configuration (Issue #52).
+// parsePrivilegedHelper validates the restricted-helper flags (Issue #52).
 //
-// The two policies are deliberately explicit. "required" means the Agent has no privileged
-// path of its own, so combining it with a local lifecycle adapter is a contradiction and is
-// refused instead of silently picking one. "preferred" may keep the local adapters: that is a
-// *reduction* in privilege, and the fallback is logged and visible.
-func parsePrivilegedHelper(socket, mode string, timeout time.Duration,
-	dockerOperations, systemdOperations bool) (*agent.PrivilegedHelperOptions, error) {
+// It only assembles the options: the rule that required mode forbids the Agent's own lifecycle
+// adapters is enforced by the runtime constructor, so an embedding caller through agent.Options
+// cannot bypass it. This function exists to reject a typo before the Agent opens any state.
+func parsePrivilegedHelper(socket, mode string, timeout time.Duration) (*agent.PrivilegedHelperOptions, error) {
 	socket = strings.TrimSpace(socket)
 	if socket == "" {
 		if mode != agent.PrivilegedHelperModeRequired && mode != agent.PrivilegedHelperModePreferred {
@@ -291,11 +288,6 @@ func parsePrivilegedHelper(socket, mode string, timeout time.Duration,
 	}
 	if options.Mode == "" {
 		options.Mode = agent.PrivilegedHelperModeRequired
-	}
-	if options.Mode == agent.PrivilegedHelperModeRequired && (dockerOperations || systemdOperations) {
-		return nil, fmt.Errorf(
-			"-privileged-helper-mode=required forbids -docker-operations and -systemd-operations: " +
-				"an agent with its own lifecycle adapters cannot also be required to use the helper")
 	}
 	return options, nil
 }

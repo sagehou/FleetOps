@@ -51,7 +51,7 @@ the ability to perform these six operations for the one Agent identity the opera
 | Binary | `/usr/local/bin/fleetops-helper`, `root:root 0755` | Only root can replace it. |
 | Socket | `/run/fleetops-helper/helper.sock`, mode `0660` | The kernel refuses a connection from an account outside the owning group before any protocol work happens. |
 | Socket group | `fleetops-agent` (the Agent's group) | Only the Agent account can open the socket. |
-| Pinned key file | `/etc/fleetops-helper/agent.pub`, `root:root 0644` | The helper never trusts a key a request supplies. |
+| Pinned key file | `/etc/fleetops-helper/agent.pub`, `root:root 0644` | The helper never trusts a key a request supplies. It re-reads the file when it changes, so a revocation is effective on the next call. |
 | Audit journal | `/var/log/fleetops-helper/audit.jsonl`, `0600`, fsynced per record | The helper's own evidence; append-only and rotated at a size bound. |
 | State | none | The helper keeps no database. Nonces live in memory for one authorization window. |
 
@@ -65,7 +65,8 @@ Two independent gates protect every call:
    verify here, and vice versa.
 
 The request is one length-prefixed JSON frame (64 KiB request bound, 8 KiB response bound); one
-request per connection.
+request per connection. The protocol version is 2: version 2 added the signed plan projection the
+helper re-fingerprints.
 
 ## What every request must prove
 
@@ -87,7 +88,8 @@ The helper refuses, with a stable machine reason code, a request whose:
 - **parameter digest** does not cover exactly the declared parameter schema
   (`parameter_mismatch`);
 - **plan fingerprint** is missing or not a canonical `sha256:` digest
-  (`plan_fingerprint_invalid`).
+  (`plan_fingerprint_invalid`), or does not match the plan content the request carries
+  (`plan_fingerprint_mismatch`, `plan_content_mismatch`).
 
 The resource-identity check is the one that closes the "approved identity, different object" gap:
 the Agent sends the approved Resource ID and the concrete object (a container id or a unit name),
@@ -98,6 +100,33 @@ caller.
 For containers the helper also resolves the container id to the name the Engine reports and
 applies the denylist to that name. A caller cannot protect-then-swap by claiming a different
 display name.
+
+### The plan fingerprint is recomputed, not recorded
+
+A request carries a signed plan projection — the plan type, its risk, the target scopes and each
+step's identity, dependencies, failure policy and parameter hash — and the helper rebuilds the
+canonical plan with the same domain functions the plan service uses:
+
+- the parameter names come from the operation catalogue, not from the caller;
+- each step's reversibility comes from the shared operation classifier;
+- the approval requirement and the risk come from the same risk assessment, over the explicit
+  empty impact snapshot lifecycle plans are created with;
+- the plan type, targets and steps come from the projection.
+
+`domain.PlanFingerprint` then recomputes the digest, and a disagreement is a refusal with
+`plan_fingerprint_mismatch` (the content cannot describe the request: `plan_content_mismatch`).
+`TestHelperPlanFingerprintMatchesThePlanService` pins this derivation against the real plan
+service function, so a drift between the two is a red test rather than a silently refused
+operation.
+
+What the recomputation proves is that the content the Agent claims is the content the approved
+fingerprint covers. It does not prove the Control Plane approved it: the approval and the
+fingerprint's authority stay with the Control Plane (#25) and the Agent's preflight (#21). A
+lifecycle plan that gained a non-empty impact snapshot (#42) is refused until the snapshot travels
+with the request — the helper will not accept a plan it cannot re-fingerprint.
+
+The `parameter_names`/`reversible`/`requires_approval` derivation and the empty impact snapshot are
+what make the recomputation exact for the six catalogued operations.
 
 ## Target policy
 
@@ -166,7 +195,7 @@ be anonymous.
 |---|---|---|---|
 | `off` (no `-privileged-helper`) | The Agent keeps its own adapters. | — | The pre-#52 behaviour. |
 | `required` (default with a socket) | The signed handshake must succeed, otherwise the Agent refuses to start. | Reported as a definite failure; never retried with another privilege. | The Agent has no privileged path of its own. `-docker-operations`/`-systemd-operations` are refused as contradictory. |
-| `preferred` | The helper is used when the handshake succeeds; otherwise the Agent keeps the adapters it was configured with, and says so in the log and in health. | Reported as a definite failure; never retried locally. | A deliberate downgrade to the Agent's *own* (lower) privilege. |
+| `preferred` | The helper is used when the handshake succeeds; otherwise the Agent keeps the adapters it was configured with, and says so in the log and in `Runtime.PrivilegedHelperStatus()`. | Reported as a definite failure; never retried locally. | A deliberate downgrade to the Agent's *own* (lower) privilege. |
 
 There is no mode in which the Agent gains privilege: the helper is the privilege, and only the
 helper performs the mutation. A mid-task helper failure is never retried through another path —
@@ -175,6 +204,12 @@ ambiguous.
 
 `preferred` decides once, at start-up. That is why the handshake exists: a wrong pinned key, a
 protocol mismatch or a stopped helper is reported then, instead of on the first approved task.
+
+The decision is readable, not only logged: `Runtime.PrivilegedHelperStatus()` returns
+`HelperStatus{Configured, Mode, Socket, Connected, HelperVersion, Operations, Fallback, Error}`.
+The rule that `required` forbids the Agent's own lifecycle adapters is enforced by the runtime
+constructor, not by the CLI, so an embedding caller through `agent.Options` cannot configure a
+required helper and silently execute locally.
 
 The Agent also narrows the capabilities it advertises to what the helper reports: an Agent whose
 helper serves only unit operations does not claim container lifecycle work.
@@ -207,9 +242,12 @@ that cannot open its journal, fails the start instead of looking healthy.
 replace the binary, start the helper, then the Agent. The socket is recreated; an Agent call that
 was in flight during the restart is reported as `unknown`, never retried.
 
-**Key rotation (#30).** Add the new public key to `agent.pub` while the old one is still listed,
-restart the helper, let the Agent rotate, then remove the old key and restart the helper again.
-A helper that lists a single key refuses a signature from the other one — fail closed.
+**Key rotation and revocation (#30).** Edit `agent.pub`: add the new public key while the old one
+is still listed, let the Agent rotate, then remove the old key. No restart is needed — the helper
+re-reads the file when its modification time or size changes, and the next call is verified against
+the new set. Removing the last key makes the store unusable, which denies every call rather than
+trusting nobody silently. A key that was removed is refused on the next request, and the refusal is
+journalled.
 
 ## Limits and remaining work
 
@@ -218,18 +256,29 @@ A helper that lists a single key refuses a signature from the other one — fail
   binds each call to the identity of the object it actually mutates. In `required` mode a Compose
   step is refused (`denied`) rather than mis-bound. Compose lifecycle in helper mode is future
   work.
-- **Package upgrades** remain in the Agent's own executor (#26); routing them through a typed
-  helper operation is future work.
+- **Upgrade operations are refused by the catalogue.** The #21 catalogue has no container or unit
+  `upgrade` verb, and the contract's only upgrade operation is `package.upgrade` (#26). A package
+  plan carries an impact snapshot (and a batch digest over the observed updates) that a task
+  cannot reconstruct, so the helper cannot re-fingerprint it and will not execute it. The refusal
+  is a tested property (`TestHelperRejectsAnUpgradeOperationOutsideTheCatalogue`) with an audit
+  record, not an omission. Routing package upgrades through the helper needs the plan snapshot to
+  reach the Agent first (#42's execution binding) and is a #26/#52 follow-up.
 - **Uncertain outcomes** are reported, never resolved: reconciliation stays #43's work.
-- **The plan fingerprint is recorded, not re-verified.** The helper has no Control Plane
-  connection by design; the Control Plane and the Agent remain the authorities that check it.
+- **The plan fingerprint is recomputed from the signed projection, not re-approved.** The helper
+  has no Control Plane connection by design; it proves the content matches the fingerprint, while
+  the Control Plane (#25) and the Agent preflight (#21) remain the approval authorities.
+- **A plan with a populated impact snapshot is refused.** #42 is introducing impact snapshots into
+  plans; the projection a task can reconstruct carries the empty one, so a plan whose snapshot is
+  not empty cannot be re-fingerprinted yet. It must travel with the request before such a plan can
+  be routed through the helper.
 - **The helper does not observe for the Agent.** Read-only container/unit observation is still the
   Agent's own adapter; in helper mode the Agent needs read access, not mutation access.
 
 ## Verification
 
-`make helper-verify` runs the protocol, authorization, policy, client, node-adapter and Agent
-wiring tests with the race detector, and asserts each named acceptance test ran. CI runs it as the
+`make helper-verify` runs the protocol, plan-fingerprint, authorization, key-reload, policy,
+client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 61
+named acceptance tests ran. CI runs it as the
 `helper` job, re-checks the verified count, and separately greps the shipped helper packages for an
 execution surface. Every test uses a private Unix socket in a temporary directory, a real
 ML-DSA-65 key and a fake host: no test needs root, a live `systemctl`, a Docker daemon or a

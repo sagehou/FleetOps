@@ -139,9 +139,12 @@ grant and the current process-privilege boundary are documented in [OPERATIONS.m
 The Agent can delegate those mutations to the restricted privileged helper (#52) instead. The
 helper is a separate root-owned program reached over a 0660 Unix socket; it requires `SO_PEERCRED`
 plus an ML-DSA-65 signature from the pinned Agent key, accepts only the catalogue, re-derives the
-approved Resource identity from the concrete target and journals every attempt. The Agent keeps its
-read-only observation adapters and never gains the mutation privilege itself. Modes, installation
-and the exact refusal vocabulary are in [PRIVILEGED-HELPER.md](PRIVILEGED-HELPER.md).
+approved Resource identity from the concrete target, recomputes the plan fingerprint from the
+signed plan projection and journals every attempt. The Agent keeps its read-only observation
+adapters and never gains the mutation privilege itself. `Runtime.PrivilegedHelperStatus()` reports
+the decision the Agent took at start-up (mode, connection, advertised operations, fallback). Modes,
+installation and the exact refusal vocabulary are in
+[PRIVILEGED-HELPER.md](PRIVILEGED-HELPER.md).
 
 ## Cross-architecture builds
 

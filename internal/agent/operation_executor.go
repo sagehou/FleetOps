@@ -154,6 +154,12 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 		}
 	}
 
+	planBinding, err := planBindingFor(task)
+	if err != nil {
+		e.options.Logger.Warn("operation task plan projection invalid", "task_id", task.ID, "error", err.Error())
+		return e.blockedResult(task, steps, "plan_projection_invalid",
+			"the task plan is not a self-consistent approved plan projection")
+	}
 	resolved, err := e.resolveTargets(ctx, operation, targets)
 	if err != nil {
 		e.options.Logger.Warn("operation target resolution failed", "task_id", task.ID, "error", err.Error())
@@ -250,6 +256,7 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 			StepID:          step.StepID,
 			PlanFingerprint: stringValue(task.PlanFingerprint),
 			ResourceID:      targetResolution.ResourceID,
+			Plan:            planBinding,
 		}, operation.Name, targetResolution)
 		finished := e.options.Now().UTC()
 		step.FinishedAt = &finished
@@ -333,6 +340,47 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 	result.ExitSummary["completed_count"] = len(result.CompletedSteps)
 	result.ExitSummary["failed_count"] = len(result.FailedSteps)
 	return result, steps
+}
+
+// planBindingFor projects the task into the plan content a privileged adapter re-fingerprints.
+//
+// The projection carries exactly what a task can reconstruct: the plan type, its risk, the target
+// scopes and each step's identity, dependencies, failure policy and parameter hash. The helper
+// derives the rest (parameter names, reversibility, approval requirement, impact snapshot) with
+// the same domain functions the plan service used, so a task that lost or changed any of these
+// values fingerprints differently and is refused.
+func planBindingFor(task generated.Task) (adapters.PlanBinding, error) {
+	if len(task.Targets) == 0 {
+		return adapters.PlanBinding{}, errors.New("the task has no plan targets")
+	}
+	if len(task.Steps) == 0 {
+		return adapters.PlanBinding{}, errors.New("the task has no plan steps")
+	}
+	binding := adapters.PlanBinding{
+		TaskType: task.Type,
+		Risk:     string(task.Risk),
+		Targets:  make([]adapters.PlanScope, 0, len(task.Targets)),
+		Steps:    make([]adapters.PlanStepBinding, 0, len(task.Steps)),
+	}
+	for _, target := range task.Targets {
+		binding.Targets = append(binding.Targets, adapters.PlanScope{
+			Type: string(target.ScopeType),
+			ID:   stringValue(target.ScopeID),
+		})
+	}
+	for _, step := range task.Steps {
+		if step.ParametersHash == nil || strings.TrimSpace(*step.ParametersHash) == "" {
+			return adapters.PlanBinding{}, fmt.Errorf("plan step %q has no approved parameter hash", step.StepID)
+		}
+		binding.Steps = append(binding.Steps, adapters.PlanStepBinding{
+			StepID:         step.StepID,
+			Operation:      step.Operation,
+			DependsOn:      append([]string(nil), step.DependsOn...),
+			FailurePolicy:  string(step.FailurePolicy),
+			ParametersHash: *step.ParametersHash,
+		})
+	}
+	return binding, nil
 }
 
 // planTargets extracts the single node target and the ordered resource targets.

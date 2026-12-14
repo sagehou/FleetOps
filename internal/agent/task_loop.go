@@ -508,35 +508,35 @@ func (l *TaskLoop) runExecutor(ctx context.Context, task generated.Task, progres
 // enrolled must not poll, and an Agent that has must use exactly the identity it enrolled with.
 // A loop with no transport or no executor is built but disabled, so the wiring is uniform and
 // Enabled() is the single place that decides whether work happens.
-func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, error) {
+func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, HelperStatus, error) {
 	if options.TaskClient == nil {
 		options.Logger.Debug("task polling disabled: no control-plane task transport configured")
-		return nil, nil
+		return nil, HelperStatus{}, nil
 	}
 	identity, err := state.NewIdentityStore(db).Load(ctx)
 	if err != nil {
 		if errors.Is(err, state.ErrNoIdentity) {
 			options.Logger.Debug("task polling disabled: the Agent is not enrolled")
-			return nil, nil
+			return nil, HelperStatus{}, nil
 		}
-		return nil, fmt.Errorf("read Agent identity for task polling: %w", err)
+		return nil, HelperStatus{}, fmt.Errorf("read Agent identity for task polling: %w", err)
 	}
 	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
 		active.EnabledCapabilities...)
-	dockerLifecycle, systemdLifecycle, err := resolveLifecycleAdapters(ctx, options, identity)
+	dockerLifecycle, systemdLifecycle, helperStatus, err := resolveLifecycleAdapters(ctx, options, identity)
 	if err != nil {
-		return nil, err
+		return nil, helperStatus, err
 	}
 	executor := options.TaskExecutor
 	if executor == nil {
 		var packageExecutor, operationExecutor TaskExecutor
 		if options.PackageUpgrades {
 			if options.Host.Packages == nil {
-				return nil, errors.New("package upgrades are enabled but no package adapter is configured")
+				return nil, helperStatus, errors.New("package upgrades are enabled but no package adapter is configured")
 			}
 			upgradeHost, ok := options.Host.Packages.(PackageUpgradeHost)
 			if !ok {
-				return nil, errors.New("package upgrades are enabled but the package adapter cannot apply upgrades")
+				return nil, helperStatus, errors.New("package upgrades are enabled but the package adapter cannot apply upgrades")
 			}
 			networkProbe := options.PackageUpgradeNetworkProbe
 			if networkProbe == nil {
@@ -562,7 +562,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 				Logger:           options.Logger,
 			})
 			if buildErr != nil {
-				return nil, fmt.Errorf("build package executor: %w", buildErr)
+				return nil, helperStatus, fmt.Errorf("build package executor: %w", buildErr)
 			}
 			packageExecutor = built
 		}
@@ -581,7 +581,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 				Logger:           options.Logger,
 			})
 			if buildErr != nil {
-				return nil, fmt.Errorf("build operation executor: %w", buildErr)
+				return nil, helperStatus, fmt.Errorf("build operation executor: %w", buildErr)
 			}
 			operationExecutor = built
 		}
@@ -611,9 +611,9 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		Now:             options.Now,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("build task loop: %w", err)
+		return nil, helperStatus, fmt.Errorf("build task loop: %w", err)
 	}
-	return loop, nil
+	return loop, helperStatus, nil
 }
 
 // locallyAvailableCapabilities removes operation capabilities this Agent cannot execute.
