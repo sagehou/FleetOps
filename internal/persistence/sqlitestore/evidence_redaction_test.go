@@ -409,8 +409,8 @@ func TestRedactionMigrationIsRegisteredInTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Health: %v", err)
 	}
-	if health.SchemaVersion < 29 {
-		t.Fatalf("schema version = %d, want at least 29", health.SchemaVersion)
+	if health.SchemaVersion < 31 {
+		t.Fatalf("schema version = %d, want at least 31", health.SchemaVersion)
 	}
 	for _, table := range []string{
 		"evidence_redaction_runs", "evidence_redaction_documents",

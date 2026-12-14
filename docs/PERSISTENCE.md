@@ -121,7 +121,9 @@ internal/persistence/sqlitestore/migrations/
   watchtower/    0026_watchtower_observation.sql
   dryrun/        0027_dryrun_impact_provenance.sql
   evidence/      0028_evidence_snapshot.sql
-  redaction/     0029_evidence_redaction.sql
+  systemdadmin/  0029_systemd_admin.sql
+  stepup/        0030_task_reconciliation.sql
+  redaction/     0031_evidence_redaction.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -163,8 +165,10 @@ internal/persistence/sqlitestore/migrations/
 | 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
 | 0027 | #42 immutable plan columns, impact provenance and target-version supersession | shipped |
 | 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | shipped |
-| 0029 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | this PR |
-| 0030+ | next feature Issue | append in a new directory |
+| 0029 | #54 protected systemd administration and the constrained drop-in workflow | shipped |
+| 0030 | #43 step-up approval, Owner one-time release and Unknown manual reconciliation | stacked on #45 |
+| 0031 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | this PR |
+| 0032+ | next feature Issue | append in a new directory |
 
 Issue #50 (the Restic off-host adapter) adds no migration: it stores no repository, plan or
 snapshot table. The verified restic snapshot ID and checksum live in the mode-`0600` maintenance
@@ -173,8 +177,9 @@ status document next to the #28 restore point. See [BACKUP.md](BACKUP.md).
 Versions claimed by in-flight branches are **not** reserved at the loader level: a build that skips a
 number fails to load, because a history with a hole would apply later DDL on top of a schema no
 migration ever described. A branch that lands last therefore renumbers, as 0022 -> 0024 did for the
-package upgrade lock and 0027 -> 0028 did here. #45 took 0029, the next free number when #44 landed
-at 0028.
+package upgrade lock and 0027 -> 0028 did here. #54 then took 0029 and #43 (stacked on #45) took
+0030, so #45 moved from 0029 to 0031; the ordering was reserved before either branch landed, and
+`migrations.go` records it.
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,

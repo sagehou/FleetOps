@@ -961,7 +961,7 @@ evidence-verify: evidence-test evidence-test-repeat evidence-coverage ## Run the
 # magic-byte detection and the path/symlink/device refusals, the bounded recursive archive walk,
 # the explicit scan states (clean, infected, failed, timeout, unavailable, disabled, unscanned),
 # the ClamAV adapter against an in-process clamd double, the quarantine record and its
-# false-positive release, migration 0029, and the Control Plane service's authorization negatives.
+# false-positive release, migration 0031, and the Control Plane service's authorization negatives.
 #
 # No real ClamAV daemon, network access or privileged runner is involved: adapter tests use an
 # in-memory net.Conn double, and the storage and service tests use temporary SQLite directories.

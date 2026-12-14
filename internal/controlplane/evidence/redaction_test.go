@@ -884,19 +884,19 @@ func TestRedactionMigrationIsAdditiveAndContiguous(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
-	migration, ok := set.Lookup(29)
+	migration, ok := set.Lookup(31)
 	if !ok {
-		t.Fatal("migration 0029 is missing")
+		t.Fatal("migration 0031 is missing")
 	}
 	if migration.Name != "evidence_redaction" {
-		t.Fatalf("0029 name = %q, want evidence_redaction", migration.Name)
+		t.Fatalf("0031 name = %q, want evidence_redaction", migration.Name)
 	}
 	if !strings.Contains(migration.Source, "migrations/redaction/") {
-		t.Fatalf("0029 source = %q, want the redaction directory", migration.Source)
+		t.Fatalf("0031 source = %q, want the redaction directory", migration.Source)
 	}
 	for _, forbidden := range []string{"ALTER TABLE", "DROP TABLE", "DROP INDEX", "DROP TRIGGER"} {
 		if strings.Contains(migration.Statements, forbidden) {
-			t.Errorf("0029 contains %q; a feature migration is additive only", forbidden)
+			t.Errorf("0031 contains %q; a feature migration is additive only", forbidden)
 		}
 	}
 	for _, table := range []string{
@@ -905,7 +905,7 @@ func TestRedactionMigrationIsAdditiveAndContiguous(t *testing.T) {
 		"CREATE TABLE evidence_quarantine_releases",
 	} {
 		if !strings.Contains(migration.Statements, table) {
-			t.Errorf("0029 does not create %q", table)
+			t.Errorf("0031 does not create %q", table)
 		}
 	}
 	for _, trigger := range []string{
@@ -913,7 +913,7 @@ func TestRedactionMigrationIsAdditiveAndContiguous(t *testing.T) {
 		"evidence_quarantine_immutable", "evidence_quarantine_releases_immutable",
 	} {
 		if !strings.Contains(migration.Statements, trigger) {
-			t.Errorf("0029 does not create the %q trigger", trigger)
+			t.Errorf("0031 does not create the %q trigger", trigger)
 		}
 	}
 	if latest := set.Latest(); latest < 29 {

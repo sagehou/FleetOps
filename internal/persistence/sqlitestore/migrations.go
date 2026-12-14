@@ -38,11 +38,14 @@
 //	migrations/watchtower/ 0026_watchtower_observation.sql         (Issue #23)
 //	migrations/dryrun/    0027_dryrun_impact_provenance.sql        (Issue #42)
 //	migrations/evidence/  0028_evidence_snapshot.sql              (Issue #44)
-//	migrations/redaction/ 0029_evidence_redaction.sql             (Issue #45)
+//	migrations/systemdadmin/ 0029_systemd_admin.sql                 (Issue #54)
+//	migrations/stepup/    0030_task_reconciliation.sql            (Issue #43)
+//	migrations/redaction/ 0031_evidence_redaction.sql             (Issue #45)
 //
 // 0026, 0027 and 0028 are contiguous after 0025: #23 took 0026 and #42 took 0027, so #44
-// renumbered to 0028. #45 took 0029. A build that skipped a number would fail to load, so the
-// branch that lands last renumbers — the same rule the package lock followed at 0022 -> 0024.
+// renumbered to 0028. #54 then took 0029 and #43 took 0030, so #45 renumbered again to 0031.
+// A build that skipped a number would fail to load, so the branch that lands last renumbers —
+// the same rule the package lock followed at 0022 -> 0024.
 // docs/PERSISTENCE.md records the rule and the history.
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory

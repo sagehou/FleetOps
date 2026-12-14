@@ -1,4 +1,4 @@
--- 0029_evidence_redaction.sql
+-- 0031_evidence_redaction.sql
 --
 -- Issue #45: the two-stage redaction run, the attachment decisions it made, and quarantine.
 --

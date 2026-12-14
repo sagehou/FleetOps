@@ -250,7 +250,7 @@ returning a silently shorter page when any matching row is only partly covered.
 
 ## Persistence
 
-Migration 0029 (`migrations/redaction/0029_evidence_redaction.sql`) adds five tables:
+Migration 0031 (`migrations/redaction/0031_evidence_redaction.sql`) adds five tables:
 
 | Table | Contents |
 |---|---|
@@ -361,7 +361,7 @@ quietly shrink the gate.
 | `TestEvidenceQuarantineReleaseRequiresAScanner` | Without a configured scanner no release is possible. |
 | `TestEvidenceServiceRefusesOutOfRangeArchiveLimits` | An over-ceiling bound fails at service construction. |
 | `TestEvidenceRedactionRunIsWriteOnce` | UPDATE and DELETE are refused at the service level too. |
-| `TestRedactionMigrationIsAdditiveAndContiguous` | 0029 is contiguous and additive and creates its tables and triggers. |
+| `TestRedactionMigrationIsAdditiveAndContiguous` | 0031 is additive, creates its tables and triggers, and the merged history is contiguous. |
 | `TestRedactionStoreRejectsAnUnstorableRun` | A duplicate run id is a conflict and a missing run is not a silent empty answer. |
 | `TestRedactionRunSurvivesRestartWithItsDigest` | The run and its decisions survive a restart. |
 | `TestRedactionRunIsWriteOnce` | The schema refuses UPDATE and DELETE. |
