@@ -31,6 +31,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `logs` | Bounded log access: Docker, journal and registered-file sources; path and symlink refusals; line, byte and time-window ceilings; redaction; the in-memory request lease and per-principal stream ceiling; WebSocket keepalive, disconnect and frames; `logs.*` audit records; repeated stream/lease/poller runs under the race detector | a source, path, bound, redaction, lease, frame or audit test fails; a named acceptance test did not run **or was skipped**; or a test requires a real Docker daemon, journald, systemd or VPS |
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
 | `notifications` | Event routing, episode deduplication/aggregation, recovery notices, bounded retry, queue expiry, localized/redacted text, the attempt ledger, migration 0005 and the Gotify adapter against the shared mock, plus a repeated duplicate/retry run | an aggregation, recovery, retry, expiry, redaction, authorization or adapter test fails; a named acceptance test did not run |
+| `healthchecks` | Healthchecks.io adapter classification and secret hygiene, managed-check creation and existing-check binding without remote rewrites, duplicate-binding refusal, pause/unbind, disabled-node reconciliation, task start/terminal check-in timing, deduplication, bounded retry, failure-threshold observability, audit and migration 0025, plus a repeated dedup/retry/transition run | an adapter, binding, secret, timing, dedup, retry, isolation, audit or migration test fails; a named acceptance test did not run |
 | `bootstrap` | One-time node-bound enrollment: hash-only token storage, atomic consumption, replay, expiry, concurrent redemption, reissue, revocation, re-enrollment, public-key validation, Agent key-store and preflight tests, plus the versioned-artifact checksum path | a token lifecycle, authorization, key-store or checksum test fails; a named acceptance test did not run |
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, the mocked-API end-to-end flow, production build | any lint, format, type or test failure, the mocked flow fails, or coverage below 80% |
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
@@ -193,6 +194,14 @@ episode, one recovery per closed episode, a bounded retry schedule, visible expi
 token that never reaches a stored error or a message. Its SQLite tests use temporary directories and
 its notifier is the Issue #53 in-process Gotify mock on loopback, so it needs no real Gotify server,
 secret or VPS. See [NOTIFICATIONS.md](NOTIFICATIONS.md).
+
+`healthchecks` is separate because its evidence spans an external protocol, a durable queue and the
+Task Engine boundary: the adapter must classify each status, the API key must never reach storage,
+a log or a ping URL, a disabled node must pause or unbind without deleting, a replayed task
+transition must produce one check-in, and a simulated 500 or timeout must leave a task terminal
+state untouched. Adapter tests use `httptest` on loopback; the SQLite tests use temporary
+directories; no real Healthchecks account, credential or VPS is involved. See
+[HEALTHCHECKS.md](HEALTHCHECKS.md).
 
 `web` runs the mocked API flow inside the same job rather than in a skipped helper workflow. It boots the real session gateway, API client and router against an in-process HTTP double, so a route or payload regression is visible without a live Control Plane.
 `ci-required` is the only check that needs to be required. It runs with `if: always()` and expands its `needs` results, so a skipped, cancelled or missing dependency produces a failure rather than a silently absent check.

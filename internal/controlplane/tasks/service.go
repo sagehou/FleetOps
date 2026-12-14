@@ -167,6 +167,10 @@ type Config struct {
 	// Events receives post-commit task changes for the MCP subscription channel. Nil is valid:
 	// polling remains the authoritative observation path.
 	Events EventSink
+	// Transitions receives committed state changes after the task row and its audit record
+	// commit. Nil is valid. An implementation must not change the task and must return promptly;
+	// the engine bounds the call and never lets its failure affect the task result.
+	Transitions domain.TaskTransitionObserver
 }
 
 // Service implements app.TaskService and app.PlanService.
@@ -176,17 +180,18 @@ type Config struct {
 // bind them. Splitting them across packages is how an adapter ends up able to submit without a
 // plan.
 type Service struct {
-	store      persistence.Store
-	auditTx    AuditTxRecorder
-	tx         TransactionRunner
-	readTx     ReadRunner
-	clock      domain.Clock
-	newID      func() (string, error)
-	lease      time.Duration
-	maxAttempt time.Duration
-	taskTTL    time.Duration
-	logger     *slog.Logger
-	events     EventSink
+	store       persistence.Store
+	auditTx     AuditTxRecorder
+	tx          TransactionRunner
+	readTx      ReadRunner
+	clock       domain.Clock
+	newID       func() (string, error)
+	lease       time.Duration
+	maxAttempt  time.Duration
+	taskTTL     time.Duration
+	logger      *slog.Logger
+	events      EventSink
+	transitions domain.TaskTransitionObserver
 }
 
 var (
@@ -239,17 +244,18 @@ func New(config Config) (*Service, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
-		store:      config.Store,
-		auditTx:    config.AuditTx,
-		tx:         config.Tx,
-		readTx:     config.ReadTx,
-		clock:      config.Clock,
-		newID:      config.NewID,
-		lease:      lease,
-		maxAttempt: maxAttempt,
-		taskTTL:    taskTTL,
-		logger:     logger,
-		events:     config.Events,
+		store:       config.Store,
+		auditTx:     config.AuditTx,
+		tx:          config.Tx,
+		readTx:      config.ReadTx,
+		clock:       config.Clock,
+		newID:       config.NewID,
+		lease:       lease,
+		maxAttempt:  maxAttempt,
+		taskTTL:     taskTTL,
+		logger:      logger,
+		events:      config.Events,
+		transitions: config.Transitions,
 	}, nil
 }
 
@@ -740,6 +746,7 @@ func (s *Service) CancelTask(ctx context.Context, actor app.Actor, id domain.Tas
 		return app.TaskCancellation{}, mapStoreError(err)
 	}
 	s.publish(result.Task)
+	s.observe(ctx, result.Task)
 	return result, nil
 }
 
@@ -1096,6 +1103,7 @@ func (s *Service) StartExecution(ctx context.Context, actor app.Actor, id domain
 		return domain.Task{}, mapStoreError(err)
 	}
 	s.publish(result)
+	s.observe(ctx, result)
 	return result, nil
 }
 
@@ -1141,7 +1149,10 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 		return domain.Task{}, validationError("result.outcome", "the outcome is not a declared task outcome")
 	}
 	now := s.Now()
-	var stored domain.Task
+	var (
+		stored      domain.Task
+		startedTask *domain.Task
+	)
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		task, err := repos.Tasks().GetTask(ctx, report.TaskID)
 		if err != nil {
@@ -1225,6 +1236,8 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 				return err
 			}
 			task = claimed
+			started := claimed
+			startedTask = &started
 		}
 		trigger, err := domain.TriggerForOutcome(report.Result.Outcome, task.Status())
 		if err != nil {
@@ -1282,7 +1295,11 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 	if err != nil {
 		return domain.Task{}, mapStoreError(err)
 	}
+	if startedTask != nil {
+		s.observe(ctx, *startedTask)
+	}
 	s.publish(stored)
+	s.observe(ctx, stored)
 	return stored, nil
 }
 
@@ -1443,7 +1460,7 @@ func unknownReason(result domain.TaskResult) string {
 // not prevent every other lease and every due TTL from being processed. The errors are collected
 // and returned together so the caller still sees that something went wrong.
 func (s *Service) ExpireLeases(ctx context.Context, now domain.Timestamp) ([]domain.Task, error) {
-	return s.expireBatch(ctx, now, "lease", func(task domain.Task) (domain.Task, error) {
+	return s.expireBatch(ctx, now, "lease", func(task domain.Task) (domain.Task, *domain.AgentIdentityID, error) {
 		return s.expireLease(ctx, task, now)
 	}, func(ctx context.Context, now domain.Timestamp) ([]domain.Task, error) {
 		return s.store.Tasks().ExpiredLeases(ctx, now, SweepBatch)
@@ -1451,8 +1468,11 @@ func (s *Service) ExpireLeases(ctx context.Context, now domain.Timestamp) ([]dom
 }
 
 // expireLease applies one lease expiry through the edge its state declares.
-func (s *Service) expireLease(ctx context.Context, task domain.Task, now domain.Timestamp) (domain.Task, error) {
-	var result domain.Task
+func (s *Service) expireLease(ctx context.Context, task domain.Task, now domain.Timestamp) (domain.Task, *domain.AgentIdentityID, error) {
+	var (
+		result  domain.Task
+		agentID *domain.AgentIdentityID
+	)
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		current, err := repos.Tasks().GetTask(ctx, task.ID)
 		if err != nil {
@@ -1470,6 +1490,10 @@ func (s *Service) expireLease(ctx context.Context, task domain.Task, now domain.
 		if err := current.ApplyTrigger(trigger, now); err != nil {
 			return fmt.Errorf("expire lease from %s: %w", previous, err)
 		}
+		// The row no longer names an Agent, but the transition observer still needs the node
+		// the work ran on to route its check-in. The provenance is returned separately so the
+		// observed value never disagrees with what was persisted.
+		agentID = current.ClaimedByAgentID
 		current.LeaseExpiresAt = nil
 		current.ClaimedByAgentID = nil
 		if current.Status() == contract.TaskStatusUnknown {
@@ -1493,9 +1517,9 @@ func (s *Service) expireLease(ctx context.Context, task domain.Task, now domain.
 		return nil
 	})
 	if err != nil {
-		return domain.Task{}, err
+		return domain.Task{}, nil, err
 	}
-	return result, nil
+	return result, agentID, nil
 }
 
 // leaseExpiryTransition returns the declared edge for a task whose lease lapsed.
@@ -1523,7 +1547,7 @@ func leaseExpiryTransition(status domain.TaskStatus) (trigger, reason string, ok
 //
 // Like the lease sweep, one bad row never stops the pass; see expireBatch.
 func (s *Service) ExpireDueTasks(ctx context.Context, now domain.Timestamp) ([]domain.Task, error) {
-	return s.expireBatch(ctx, now, "ttl", func(task domain.Task) (domain.Task, error) {
+	return s.expireBatch(ctx, now, "ttl", func(task domain.Task) (domain.Task, *domain.AgentIdentityID, error) {
 		return s.expireTask(ctx, task, now)
 	}, func(ctx context.Context, now domain.Timestamp) ([]domain.Task, error) {
 		return s.store.Tasks().DueTasks(ctx, now, SweepBatch)
@@ -1545,7 +1569,7 @@ func (s *Service) expireBatch(
 	ctx context.Context,
 	now domain.Timestamp,
 	kind string,
-	apply func(domain.Task) (domain.Task, error),
+	apply func(domain.Task) (domain.Task, *domain.AgentIdentityID, error),
 	list func(context.Context, domain.Timestamp) ([]domain.Task, error),
 ) ([]domain.Task, error) {
 	candidates, err := list(ctx, now)
@@ -1555,11 +1579,12 @@ func (s *Service) expireBatch(
 	expired := make([]domain.Task, 0, len(candidates))
 	var failures []error
 	for _, candidate := range candidates {
-		updated, applyErr := apply(candidate)
+		updated, agentID, applyErr := apply(candidate)
 		switch {
 		case applyErr == nil:
 			expired = append(expired, updated)
 			s.publish(updated)
+			s.observeWithAgent(ctx, updated, agentID)
 		case errors.Is(applyErr, persistence.ErrConflict):
 			// Another writer moved it between the read and the update; the next pass sees the
 			// new state.
@@ -1580,7 +1605,7 @@ func (s *Service) expireBatch(
 }
 
 // expireTask applies one TTL expiry.
-func (s *Service) expireTask(ctx context.Context, task domain.Task, now domain.Timestamp) (domain.Task, error) {
+func (s *Service) expireTask(ctx context.Context, task domain.Task, now domain.Timestamp) (domain.Task, *domain.AgentIdentityID, error) {
 	var result domain.Task
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		current, err := repos.Tasks().GetTask(ctx, task.ID)
@@ -1613,9 +1638,9 @@ func (s *Service) expireTask(ctx context.Context, task domain.Task, now domain.T
 		return nil
 	})
 	if err != nil {
-		return domain.Task{}, err
+		return domain.Task{}, nil, err
 	}
-	return result, nil
+	return result, nil, nil
 }
 
 // CancelOnPermissionRevocation cancels pending work for one Agent that lost a grant.
@@ -1698,6 +1723,7 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 	}
 	for _, task := range changed {
 		s.publish(task)
+		s.observe(ctx, task)
 	}
 	return cancelled, nil
 }

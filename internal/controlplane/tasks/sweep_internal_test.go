@@ -73,15 +73,15 @@ func TestExpireBatchContinuesPastAFailingRow(t *testing.T) {
 	}
 	var applied []domain.TaskID
 	swept, err := service.expireBatch(context.Background(), now, "lease",
-		func(task domain.Task) (domain.Task, error) {
+		func(task domain.Task) (domain.Task, *domain.AgentIdentityID, error) {
 			switch task.ID {
 			case rows[1].ID:
-				return domain.Task{}, errors.New("this row cannot transition")
+				return domain.Task{}, nil, errors.New("this row cannot transition")
 			case rows[3].ID:
-				return domain.Task{}, persistence.ErrConflict
+				return domain.Task{}, nil, persistence.ErrConflict
 			default:
 				applied = append(applied, task.ID)
-				return task, nil
+				return task, nil, nil
 			}
 		},
 		func(context.Context, domain.Timestamp) ([]domain.Task, error) { return rows, nil },
@@ -115,7 +115,9 @@ func TestExpireBatchTreatsAlreadyMovedRowsAsSkipped(t *testing.T) {
 	t.Parallel()
 	service := sweepFixture(t)
 	swept, err := service.expireBatch(context.Background(), service.Now(), "ttl",
-		func(domain.Task) (domain.Task, error) { return domain.Task{}, persistence.ErrConflict },
+		func(domain.Task) (domain.Task, *domain.AgentIdentityID, error) {
+			return domain.Task{}, nil, persistence.ErrConflict
+		},
 		func(context.Context, domain.Timestamp) ([]domain.Task, error) {
 			return []domain.Task{sweepTask("66666666-6666-4666-8666-666666666666")}, nil
 		},
