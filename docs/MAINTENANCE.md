@@ -46,6 +46,7 @@ Scheduler flags:
 | `--backup-interval` | `24h` | backup cadence; `0` disables scheduled backups |
 | `--backup-retain` | `7` | scheduled restore points kept (maximum 100) |
 | `--backup-verify-restore` | `true` | restore each snapshot into the isolated workspace |
+| `--restic-backend` | empty | optional off-host Restic copy: `local`, `s3` or `ssh`; see [BACKUP.md](BACKUP.md) |
 | `--retention-export-metadata` | `0` | export-metadata window intent; cleanup is deferred to #47 |
 | `--retention-download-records` | `0` | download-record window intent; cleanup is deferred to #47/#48 |
 | `--retention-evidence-artifacts` | `0` | evidence-artifact window intent; cleanup and Legal Hold are deferred to #46/#47/#49 |
@@ -135,7 +136,7 @@ and the last restore point. It contains no row data and no secret.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "updated_at": "2026-12-13T10:00:00Z",
   "retention": {
     "last_run": {"id": "...", "kind": "retention", "status": "succeeded", "deleted_rows": 1200},
@@ -145,7 +146,23 @@ and the last restore point. It contains no row data and no secret.
     "deferred": {"export_metadata": {"window": "24h0m0s", "owner": "#47", "status": "deferred"}}
   },
   "backup": {
-    "last_run": {"id": "...", "status": "succeeded", "sha256": "...", "restore_verified": true},
+    "last_run": {
+      "id": "...",
+      "status": "succeeded",
+      "sha256": "...",
+      "restore_verified": true,
+      "restic": {
+        "status": "succeeded",
+        "backend": "s3",
+        "repository": "s3:https://s3.example.test/fleetops-backups/control-plane",
+        "snapshot_id": "...",
+        "sha256": "...",
+        "restored_sha256": "...",
+        "verified": true,
+        "restore_verified": true,
+        "duration_ms": 1500
+      }
+    },
     "last_successful": {"id": "..."},
     "retained": [{"id": "...", "status": "succeeded"}],
     "backup_directory": "/var/lib/fleetops/backups",
@@ -212,6 +229,20 @@ backup engine: shipping these snapshots off-host remains the responsibility of t
 `vps-backup`/restic-gateway tooling. Point that tooling at `backups/` and at the status document;
 do not point a second live WAL database at this file.
 
+### Off-host Restic copy
+
+When `--restic-backend` is set, the scheduler also copies the verified SQLite snapshot to Restic
+and proves it by restoring it into a private temporary directory and re-running the SQLite and
+migration-ledger checks. This is an additive copy of the #28 restore point, not a second backup
+of the live WAL database. The repository, credential, fixed-argv, failure-code and restore-drill
+contracts are documented in [BACKUP.md](BACKUP.md).
+
+A lock conflict, credential error, network failure or full repository is recorded in
+`backup.last_run.restic` with a stable `error_code`; the local snapshot remains on disk and older
+restore points are not pruned. A retried snapshot with the same SHA-256 reuses the existing restic
+snapshot instead of creating a duplicate. The adapter never runs `forget`, `prune` or `unlock` and
+never overwrites production data.
+
 ## Operations CLI
 
 `fleetopsctl` exposes the maintenance operations directly against the local database, so they work
@@ -276,6 +307,7 @@ the isolated workspace and prints the row counts.
 | Unreadable status document | moved aside, a fresh document is written |
 | Corruption detected by `integrity_check` | `fleetopsctl maintenance integrity-check` exits non-zero with `corrupt`; live data is not modified |
 | Backup verification failure | new snapshot removed, older restore points untouched, run `failed` |
+| Off-host Restic copy failure | run `failed` with the restic code; local snapshot and older restore points kept; no prune |
 | Snapshot corruption during restore proof | restore verification fails, the bad snapshot is removed, older restore points remain |
 | Foreign file in the restore workspace | cleanup refuses with `workspace_not_owned`; the new snapshot is kept, the foreign file is untouched, older restore points remain |
 | Prune failure | backup remains successful, warning recorded in `detail` |
@@ -285,6 +317,9 @@ the isolated workspace and prints the row counts.
 
 `make maintenance-verify` and the `maintenance` GitHub Actions job run the retention, protection,
 batch-resume, WAL-bound, corruption, status, backup/restore and CLI tests with the race detector.
+When the off-host copy is configured, `make restic-verify` and the separate `restic` job prove the
+fixed argv, Secret hygiene, backend validation, failure codes, idempotent retry and restore drill;
+see [BACKUP.md](BACKUP.md).
 The corruption cases inject garbage into the middle of a real snapshot and a real database, the
 WAL case disables auto-checkpointing so the explicit maintenance checkpoint is observable, and the
 local-operations case proves the commands work without API configuration and do not append audit

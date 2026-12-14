@@ -24,6 +24,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/app"
 	auditcore "github.com/sagehou/FleetOps/internal/audit"
+	"github.com/sagehou/FleetOps/internal/backup/restic"
 	"github.com/sagehou/FleetOps/internal/bootstrap"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
@@ -103,6 +104,25 @@ func run(args []string, stdout io.Writer) error {
 	backupInterval := fs.Duration("backup-interval", 24*time.Hour, "cadence of the verified Control Plane backup (0 disables scheduled backups)")
 	backupRetain := fs.Int("backup-retain", maintenance.DefaultBackupRetain, "number of scheduled restore points to keep")
 	backupVerifyRestore := fs.Bool("backup-verify-restore", true, "restore each snapshot into the isolated workspace and verify the migration ledger")
+	resticBackend := fs.String("restic-backend", "", "off-host restic backend: local, s3 or ssh (empty disables the off-host copy)")
+	resticPasswordFile := fs.String("restic-password-file", "", "Secret file holding the restic repository password (required when restic is enabled)")
+	resticBinary := fs.String("restic-binary", "restic", "restic executable name or absolute path")
+	resticCacheDir := fs.String("restic-cache-dir", "", "restic cache directory (default: <data-dir>/cache/restic)")
+	resticRestoreRoot := fs.String("restic-restore-root", "", "isolated restic restore-drill directory (default: <data-dir>/restore/restic)")
+	resticLocalPath := fs.String("restic-local-path", "", "local restic repository directory")
+	resticS3Endpoint := fs.String("restic-s3-endpoint", "", "S3-compatible endpoint URL")
+	resticS3Bucket := fs.String("restic-s3-bucket", "", "S3 bucket")
+	resticS3Prefix := fs.String("restic-s3-prefix", "", "S3 key prefix")
+	resticS3Region := fs.String("restic-s3-region", "", "S3 region")
+	resticS3CredentialsFile := fs.String("restic-s3-credentials-file", "", "AWS shared-credentials Secret file")
+	resticS3Profile := fs.String("restic-s3-profile", "default", "AWS profile in the restic S3 credentials file")
+	resticS3AllowInsecureHTTP := fs.Bool("restic-s3-allow-insecure-http", false, "allow http for a loopback S3 harness endpoint")
+	resticSSHUser := fs.String("restic-ssh-user", "", "SSH user for an sftp restic repository")
+	resticSSHHost := fs.String("restic-ssh-host", "", "SSH host for an sftp restic repository")
+	resticSSHPath := fs.String("restic-ssh-path", "", "absolute repository path on the SSH host")
+	resticSSHPort := fs.Int("restic-ssh-port", 0, "SSH port (0 uses the SSH configuration)")
+	resticInit := fs.Bool("restic-init", false, "initialize the configured restic repository, print a JSON report and exit")
+	resticCheck := fs.Bool("restic-check", false, "check the configured restic repository, print a JSON report and exit")
 	heartbeatHint := fs.Duration("heartbeat-hint", 5*time.Minute, "heartbeat cadence returned to every Agent (15s-1h)")
 	gotifyURL := fs.String("gotify-url", "", "optional Gotify base URL for event notifications")
 	gotifyTokenFile := fs.String("gotify-token-file", "", "file holding the Gotify application token (mode 0600)")
@@ -235,6 +255,19 @@ func run(args []string, stdout io.Writer) error {
 	if *backupRetain < 0 || *backupRetain > maintenance.MaxBackupRetain {
 		return fmt.Errorf("backup retain is outside [0, %d] (0 uses the default): %d", maintenance.MaxBackupRetain, *backupRetain)
 	}
+	resticEnabled := strings.TrimSpace(*resticBackend) != ""
+	resticOptionsSet := anyResticOptionSet(
+		*resticPasswordFile, *resticCacheDir, *resticRestoreRoot, *resticLocalPath,
+		*resticS3Endpoint, *resticS3Bucket, *resticS3Prefix, *resticS3Region,
+		*resticS3CredentialsFile, *resticSSHUser, *resticSSHHost, *resticSSHPath,
+	) || *resticS3AllowInsecureHTTP || *resticSSHPort != 0 ||
+		*resticS3Profile != "default" || *resticBinary != "restic"
+	if !resticEnabled && (resticOptionsSet || *resticInit || *resticCheck) {
+		return errors.New("--restic-backend is required when any restic option or one-shot command is set")
+	}
+	if *resticInit && *resticCheck {
+		return errors.New("--restic-init and --restic-check are mutually exclusive")
+	}
 	if *heartbeatHint < 15*time.Second || *heartbeatHint > time.Hour {
 		return fmt.Errorf("heartbeat hint is outside [15s, 1h]: %s", *heartbeatHint)
 	}
@@ -330,6 +363,97 @@ func run(args []string, stdout io.Writer) error {
 		slog.String("schema_from", fmt.Sprintf("%d", migration.From)),
 		slog.String("schema_to", fmt.Sprintf("%d", migration.To)),
 		slog.Duration("liveness_interval", *livenessInterval))
+
+	var resticEngine maintenance.ResticEngine
+	if resticEnabled {
+		absoluteDataDir, resolveErr := filepath.Abs(*dataDir)
+		if resolveErr != nil {
+			return fmt.Errorf("resolve data directory for restic: %w", resolveErr)
+		}
+		cacheDirectory := strings.TrimSpace(*resticCacheDir)
+		if cacheDirectory == "" {
+			cacheDirectory = filepath.Join(absoluteDataDir, "cache", "restic")
+		}
+		restoreRoot := strings.TrimSpace(*resticRestoreRoot)
+		if restoreRoot == "" {
+			restoreRoot = filepath.Join(absoluteDataDir, "restore", "restic")
+		}
+		engine, engineErr := maintenance.NewResticEngine(store, restic.Config{
+			Binary:         *resticBinary,
+			PasswordFile:   *resticPasswordFile,
+			CacheDirectory: cacheDirectory,
+			RestoreRoot:    restoreRoot,
+			Logger:         logger,
+			Backend: restic.BackendConfig{
+				Kind: restic.BackendKind(*resticBackend),
+				Local: restic.LocalConfig{
+					Path: *resticLocalPath,
+				},
+				S3: restic.S3Config{
+					Endpoint:          *resticS3Endpoint,
+					Bucket:            *resticS3Bucket,
+					Prefix:            *resticS3Prefix,
+					Region:            *resticS3Region,
+					CredentialsFile:   *resticS3CredentialsFile,
+					Profile:           *resticS3Profile,
+					AllowInsecureHTTP: *resticS3AllowInsecureHTTP,
+				},
+				SSH: restic.SSHConfig{
+					User: *resticSSHUser,
+					Host: *resticSSHHost,
+					Path: *resticSSHPath,
+					Port: *resticSSHPort,
+				},
+			},
+		})
+		if engineErr != nil {
+			return fmt.Errorf("configure restic off-host backup: %w", engineErr)
+		}
+		resticEngine = engine
+		if *resticInit {
+			result, initErr := engine.Init(ctx)
+			report := resticOperationReport{
+				Operation:          "restic-init",
+				Status:             "succeeded",
+				Backend:            result.Backend,
+				Repository:         result.Repository,
+				AlreadyInitialized: result.AlreadyInitialized,
+				DurationMS:         result.Duration.Milliseconds(),
+			}
+			if initErr != nil {
+				report.Status = "failed"
+				report.ErrorCode = string(restic.CodeOf(initErr))
+			}
+			if encodeErr := json.NewEncoder(stdout).Encode(report); encodeErr != nil {
+				return fmt.Errorf("write restic init report: %w", encodeErr)
+			}
+			if initErr != nil {
+				return fmt.Errorf("initialize restic repository: %w", initErr)
+			}
+			return nil
+		}
+		if *resticCheck {
+			result, checkErr := engine.Check(ctx)
+			report := resticOperationReport{
+				Operation:  "restic-check",
+				Status:     "succeeded",
+				Backend:    result.Backend,
+				Repository: result.Repository,
+				DurationMS: result.Duration.Milliseconds(),
+			}
+			if checkErr != nil {
+				report.Status = "failed"
+				report.ErrorCode = string(restic.CodeOf(checkErr))
+			}
+			if encodeErr := json.NewEncoder(stdout).Encode(report); encodeErr != nil {
+				return fmt.Errorf("write restic check report: %w", encodeErr)
+			}
+			if checkErr != nil {
+				return fmt.Errorf("check restic repository: %w", checkErr)
+			}
+			return nil
+		}
+	}
 
 	// Audit verification is read-only and needs only the public verifier. Signing a
 	// checkpoint needs the isolated 0600 key, so the key is created only on the serving path.
@@ -488,6 +612,7 @@ func run(args []string, stdout io.Writer) error {
 	maintenanceService, err := maintenance.New(maintenance.Config{
 		Store:                   store,
 		Audit:                   auditMaintenance,
+		Restic:                  resticEngine,
 		BackupDirectory:         filepath.Join(*dataDir, "backups"),
 		RestoreWorkspace:        filepath.Join(*dataDir, "restore", "backup"),
 		StatePath:               filepath.Join(*dataDir, "maintenance", "status.json"),
@@ -996,4 +1121,26 @@ func runHealthcheckLoop(ctx context.Context, service *healthchecks.Service, inte
 			}
 		}
 	}
+}
+
+// resticOperationReport is the machine-readable result of the one-shot init/check commands.
+type resticOperationReport struct {
+	Operation          string `json:"operation"`
+	Status             string `json:"status"`
+	Backend            string `json:"backend,omitempty"`
+	Repository         string `json:"repository,omitempty"`
+	AlreadyInitialized bool   `json:"already_initialized,omitempty"`
+	DurationMS         int64  `json:"duration_ms"`
+	ErrorCode          string `json:"error_code,omitempty"`
+}
+
+// anyResticOptionSet reports whether the operator configured any restic value without naming a
+// backend. Ignoring those flags would silently disable the off-host copy they asked for.
+func anyResticOptionSet(values ...string) bool {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }

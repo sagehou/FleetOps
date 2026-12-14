@@ -164,6 +164,10 @@ internal/persistence/sqlitestore/migrations/
 | 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | this PR |
 | 0029+ | next feature Issue | append in a new directory |
 
+Issue #50 (the Restic off-host adapter) adds no migration: it stores no repository, plan or
+snapshot table. The verified restic snapshot ID and checksum live in the mode-`0600` maintenance
+status document next to the #28 restore point. See [BACKUP.md](BACKUP.md).
+
 Versions claimed by in-flight branches are **not** reserved at the loader level: a build that skips a
 number fails to load, because a history with a hole would apply later DDL on top of a schema no
 migration ever described. A branch that lands last therefore renumbers, as 0022 -> 0024 did for the

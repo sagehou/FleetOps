@@ -57,3 +57,17 @@ regexes = [
     '''^cf430e030ddbb5b0abf93d22962f4752f3646cd9$''',
     '''^d8cbb8045d7f43706b9177cceb36c1f91a6644d5$''',
 ]
+
+# The restic adapter tests need distinctive synthetic passphrase and S3 values to prove that
+# Secret-file contents never reach argv, the child environment or a status document. These are
+# test-only strings, not credentials. The allowlist is path- and value-scoped, so a real secret
+# in the same file is still reported.
+[[allowlists]]
+description = "Synthetic restic adapter test credentials"
+condition = "AND"
+paths = ['''^internal/(backup/restic|controlplane/maintenance)/.*_test\.go$''']
+regexes = [
+    '''^test-only-restic-passphrase$''',
+    '''^AKIAEXAMPLEKEY$''',
+    '''^test-only-aws-secret$''',
+]
