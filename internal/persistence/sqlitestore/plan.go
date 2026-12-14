@@ -630,9 +630,7 @@ func marshalPlanImpactProvenance(provenance domain.PlanImpactProvenance) (string
 		Types:        make([]string, 0, len(provenance.Types)),
 		GraphVersion: provenance.GraphVersion,
 	}
-	for _, seed := range provenance.Seeds {
-		document.Seeds = append(document.Seeds, seed)
-	}
+	document.Seeds = append(document.Seeds, provenance.Seeds...)
 	for _, kind := range provenance.Types {
 		document.Types = append(document.Types, string(kind))
 	}
@@ -652,9 +650,7 @@ func decodePlanImpactProvenance(raw string) (domain.PlanImpactProvenance, error)
 		Types:        make([]domain.RelationshipType, 0, len(document.Types)),
 		GraphVersion: document.GraphVersion,
 	}
-	for _, seed := range document.Seeds {
-		provenance.Seeds = append(provenance.Seeds, seed)
-	}
+	provenance.Seeds = append(provenance.Seeds, document.Seeds...)
 	for _, kind := range document.Types {
 		provenance.Types = append(provenance.Types, domain.RelationshipType(kind))
 	}
