@@ -34,7 +34,7 @@
 //	migrations/maintenance/ 0022_notification_retention.sql        (Issue #28)
 //	migrations/maintenance/ 0023_retention_indexes.sql             (Issue #28)
 //	migrations/packages/  0024_package_upgrade_lock.sql           (Issue #26)
-//	migrations/dryrun/    0026_dryrun_impact_provenance.sql        (Issue #42)
+//	migrations/dryrun/    0027_dryrun_impact_provenance.sql        (Issue #42)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and

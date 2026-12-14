@@ -117,7 +117,7 @@ internal/persistence/sqlitestore/migrations/
   maintenance/   0022_notification_retention.sql
   maintenance/   0023_retention_indexes.sql
   packages/      0024_package_upgrade_lock.sql
-  dryrun/        0026_dryrun_impact_provenance.sql
+  dryrun/        0027_dryrun_impact_provenance.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -165,7 +165,7 @@ queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_ba
 `notifications.updated_at` index for terminal deliveries. The existing composite indexes lead with
 a node/agent/series column and cannot serve a global oldest-first batch.
 
-`0026_dryrun_impact_provenance.sql` adds `plans.impact_provenance`, the analysis input and
+`0027_dryrun_impact_provenance.sql` adds `plans.impact_provenance`, the analysis input and
 content digest that make a frozen #41 impact snapshot reproducible. It is an additive JSON column
 with a `{}` default, so pre-#42 plans remain readable, and a trigger makes it write-once under the
 same rule as the rest of the plan content. See [DRY-RUN.md](DRY-RUN.md).

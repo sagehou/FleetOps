@@ -128,7 +128,7 @@ func planImpactSeeds(targets []domain.ResourceScope) []domain.ResourceID {
 
 // revalidatePlanForExecution re-derives the plan facts immediately before binding a task.
 //
-// A legacy row written before migration 0026 has no analysis input to reproduce, so it is left to
+// A legacy row written before migration 0027 has no analysis input to reproduce, so it is left to
 // the lifecycle checks above. Every plan created by this service carries a source, including the
 // explicit `empty` value, and therefore goes through the full precheck.
 func (s *Service) revalidatePlanForExecution(ctx context.Context, actor app.Actor,

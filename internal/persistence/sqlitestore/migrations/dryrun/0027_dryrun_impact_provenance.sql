@@ -1,4 +1,4 @@
--- 0026_dryrun_impact_provenance.sql
+-- 0027_dryrun_impact_provenance.sql
 --
 -- Reproducible impact provenance for immutable Dry Run plans (Issue #42).
 --

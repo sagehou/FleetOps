@@ -179,7 +179,7 @@ const (
 // the frozen snapshot (CapturedAt is excluded), which is the plan's graph version: a material graph
 // change changes it, while an unrelated relationship change does not.
 //
-// The zero value is a legacy row written before migration 0026. It is accepted on read so an
+// The zero value is a legacy row written before migration 0027. It is accepted on read so an
 // upgrade does not turn stored plans into corrupt rows, but a new plan always carries a source.
 type PlanImpactProvenance struct {
 	Source       PlanImpactSource
