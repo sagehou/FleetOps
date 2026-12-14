@@ -139,7 +139,12 @@ See `docs/CI-REQUIRED-CHECKS.md`.
   obtain provenance.
 - **Graph availability.** A node-only plan seeds the node resource reported by inventory. If the
   node has not been observed yet, #41 refuses the capture rather than inventing an empty impact.
-- **Owner emergency override and Unknown reconciliation.** These are #43. The declared service
-  methods continue to refuse with `dependency_unavailable`; #42 does not create a bypass.
+- **Owner emergency override and Unknown reconciliation.** Implemented by #43. A Critical plan
+  whose frozen snapshot still blocks an Unverified/Stale relationship is refused at submission with
+  `blocked_relationships_unconfirmed` until an Owner grants the one-time override for exactly that
+  block; an `unknown` task is resolved only from a frozen #44 evidence decision (see
+  [APPROVALS.md](APPROVALS.md#emergency-override) and
+  [TASK-ENGINE.md](TASK-ENGINE.md#unknown-outcome-reconciliation)). The precheck itself still has no
+  fail-open branch for either case.
 - **Approval window policy.** The risk-to-window table and MFA/self-approval rules remain #25/#43;
   the precheck consumes them, it does not redefine them.

@@ -3786,6 +3786,114 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # Step-up, Owner override and Unknown reconciliation (Issue #43): a deploy/admin
+  # plan may only start while the approving MFA is inside the step-up window, the
+  # one-time Owner override clears exactly the uncertain relationship block a
+  # Critical plan froze, and an unknown outcome is reconciled only from a frozen
+  # evidence package with an operator decision that never turns "cannot confirm"
+  # into "failed". Every test uses a temporary SQLite directory, the real audit
+  # chain and the real #44 evidence service; no MFA device, host access or VPS is
+  # involved. A skipped named test is treated as missing.
+  # ---------------------------------------------------------------------------
+  stepup:
+    name: stepup
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/stepup
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+          } | tee dist/stepup/build-metadata.txt
+
+      - name: Step-up, Owner override and Unknown reconciliation tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make stepup-verify 2>&1 | tee dist/stepup/verify.log
+
+      - name: Step-up coverage summary
+        if: always()
+        run: |
+          if [ -s dist/stepup/coverage.out ]; then
+            {
+              echo '### Step-up/override/reconciliation coverage'
+              echo '```text'
+              go tool cover -func=dist/stepup/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # `stepup-verify` greps each acceptance name and prints the count it verified.
+        # This step re-reads that number so a shortened list is visible and a renamed
+        # test fails here instead of quietly shrinking the gate.
+        run: |
+          set -euo pipefail
+          required=(
+            TestStepUpIsRequiredBeforeHighRiskExecution
+            TestStepUpIsBoundToThePlanFingerprint
+            TestStepUpRelationshipIDIsDeterministic
+            TestStepUpReconciliationRoleBoundary
+            TestStepUpMigrationIsAdditiveAndContiguous
+            TestEmergencyOverrideIsRequiredForBlockedCriticalPlan
+            TestEmergencyOverrideExpiresWithTheApproval
+            TestEmergencyOverrideRejectsANonBlockedPlan
+            TestUnknownReconciliationConfirmsApplied
+            TestUnknownReconciliationConfirmsNotApplied
+            TestUnknownReconciliationPartiallyAppliedAndCancelled
+            TestUnknownReconciliationKeepsUnknownWhenUnresolved
+            TestUnknownReconciliationRequiresRoleEvidenceAndStepUp
+            TestAutomaticUnknownCheckIsBoundedAndReadOnly
+            TestReconciliationRefusalIsForbiddenAndAudited
+            TestStepUpRefusalIsForbiddenAndAudited
+            TestStepUpAndReconciliationAuditIsComplete
+          )
+          log=dist/stepup/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^stepup: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p'             dist/stepup/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the step-up acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "stepup: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 17
+
+      - name: Upload step-up reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stepup-reports
+          path: dist/stepup/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Aggregate gate. This is the check branch protection must require.
   # ---------------------------------------------------------------------------
   ci-required:
@@ -3808,6 +3916,7 @@ jobs:
       - resourcegraph
       - impact
       - dryrun
+      - stepup
       - drift
       - packages
       - watchtower
@@ -3849,6 +3958,7 @@ jobs:
         resourcegraph=${{ needs.resourcegraph.result }}
         impact=${{ needs.impact.result }}
         dryrun=${{ needs.dryrun.result }}
+        stepup=${{ needs.stepup.result }}
         drift=${{ needs.drift.result }}
         packages=${{ needs.packages.result }}
         watchtower=${{ needs.watchtower.result }}

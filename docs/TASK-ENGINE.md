@@ -21,9 +21,9 @@ Every write path still follows the pipeline in `docs/ARCHITECTURE.md`
 execute -> verify -> audit`). The Task Engine owns the part from the approved plan onward. Plan
 creation, fingerprinting and approval decisions are Issue #25 and are implemented on the same
 service (see [APPROVALS.md](APPROVALS.md)); the plan is approved before a task can be submitted.
-`ReconcileUnknown` and `GrantEmergencyOverride` remain declared as refusals until #43 lands. That is
-deliberate — a missing implementation that silently succeeded would let an adapter treat "no
-approval" as "no approval needed".
+`ReconcileUnknown` and `GrantEmergencyOverride` are implemented by #43 (see
+"Unknown outcome reconciliation" below and [APPROVALS.md](APPROVALS.md#emergency-override)); every
+refusal still carries a stable problem code and an audit record.
 
 ## State machine
 
@@ -195,8 +195,42 @@ Two keys, and they are not interchangeable:
   identity cannot speak for the old attempt, and once the newer attempt has started a stale report
   is still refused.
 
-`unknown` is terminal for *reporting*: a further plain result is refused with `task_unknown_outcome`
-until #43 reconciles it. `unknown` is not a failure and never carries a `finished_at`.
+`unknown` is terminal for *reporting*: a further plain result is refused with
+`task_unknown_outcome`. It is resolved only by an evidence-backed reconciliation, which is an
+explicit decision rather than a report (see below). `unknown` is not a failure and never carries a
+`finished_at`.
+
+## Unknown outcome reconciliation
+
+`unknown` means the side effect may or may not have landed. `ReconcileUnknown` is the only path out
+of it, and it is a decision, never an inferred retry:
+
+- **Role boundary.** Admin may reconcile Low/Medium/High; only an Owner may reconcile Critical. An
+  Operator, a custom role and an Agent principal are refused (403). Re-verifying MFA is mandatory
+  on every decision, with the same server-side step-up window as an approval.
+- **Evidence.** The resolution must cite a frozen #44 evidence snapshot of *this* task (and of its
+  plan fingerprint when the snapshot names one). The repository re-verifies the snapshot digest
+  before returning it, so a tampered package cannot be used as proof.
+- **Decisions and edges.** `confirmed_applied -> reconciled_present -> succeeded`,
+  `confirmed_not_applied -> reconciled_absent -> failed`,
+  `partially_applied -> reconciled_partial -> partially_succeeded`,
+  `cancelled -> reconciled_and_cancelled -> cancelled`. `unresolved` is the explicit "looked and
+  could not confirm" result: it keeps the task `unknown` and records the attempt.
+- **No silent failure.** Nothing maps `unknown` to `failed` implicitly. `failed` requires a human
+  `confirmed_not_applied` decision with evidence; a plain result report on an unknown task stays
+  refused with `task_unknown_outcome`.
+- **One execution.** A resolved task stays bound to its plan. Re-submitting that plan returns the
+  original (now terminal) task; running the work again requires a new plan and approval, because the
+  contract declares no `unknown -> approved` retry edge.
+- **Bounded automatic check.** The sweeper re-reads *stored* evidence for an unknown task at most
+  `MaxAutomaticUnknownChecks` (3) times, appends an `unresolved` ledger row and an
+  `task.unknown_checked` audit event per attempt, then stops and waits for a human. It never changes
+  the state. The Control Plane has no host read-back channel after an Agent vanished, and inventing
+  one here would be the failure mode this state exists to prevent.
+- **Durable ledger.** `task_reconciliations` (migration 0029) is append-only: decision, from/to
+  status, the evidence snapshot id, the operator and role, the step-up evidence and the instant.
+  A correction is a new row, never an UPDATE. The same facts go into the audit chain as
+  `task.reconciled` (or a denied record for a refused attempt).
 
 ## Execution precheck
 
@@ -380,7 +414,6 @@ twice" is not an in-memory assertion. The required check is `tasks`; see
 - Task-first `awaiting_approval` routing: #43. The plan-first route creates the task only after the
   approval, so a task reaches `approved` without visiting `awaiting_approval`; the state and its
   edges remain supported for the later flow.
-- Unknown reconciliation and emergency overrides: #43.
 - The narrow Docker/systemd lifecycle slice is #21 and is documented in
   [OPERATIONS.md](OPERATIONS.md); package operations and the privileged helper are #26/#52.
 - MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states

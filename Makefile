@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify evidence-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify evidence-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -411,6 +411,66 @@ dryrun-verify: dryrun-test dryrun-test-repeat dryrun-coverage ## Run the Dry Run
 		count=$$((count + 1)); \
 	done; \
 	echo "dryrun: $$count named acceptance tests ran and passed"
+
+## --- step-up, override and Unknown reconciliation (Issue #43) ----------------
+#
+# The step-up gate, the one-time Owner override and the Unknown reconciliation ledger. The tests use
+# the real Task Engine, the real audit chain, the real SQLite schema and the real #44 evidence
+# service; only the clock and the MFA factor are fixtures, because a service never sees the secret.
+#
+# The named list is asserted exactly like every other feature gate: a renamed or removed acceptance
+# test fails `stepup-verify` instead of quietly shrinking the evidence.
+
+STEPUP_DIR ?= $(DIST_DIR)/stepup
+STEPUP_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
+STEPUP_TEST_RUN ?= TestStepUp|TestEmergencyOverride|TestUnknownReconciliation|TestAutomaticUnknownCheck|TestReconciliation
+
+.PHONY: stepup-test
+stepup-test: ## Run the step-up, override and Unknown reconciliation tests
+	mkdir -p $(STEPUP_DIR)
+	$(GO) test -race -count=1 -v -timeout 20m -covermode=atomic \
+		-coverprofile=$(STEPUP_DIR)/coverage.out \
+		-coverpkg=./internal/controlplane/tasks/...,./internal/domain/...,./internal/persistence/sqlitestore/...,./internal/controlplane/httpapi/... \
+		-run '$(STEPUP_TEST_RUN)' $(STEPUP_PACKAGES) 2>&1 | tee $(STEPUP_DIR)/test.log
+
+.PHONY: stepup-test-repeat
+stepup-test-repeat: ## Re-run the reconciliation and override tests with the race detector
+	mkdir -p $(STEPUP_DIR)
+	$(GO) test -race -v -count=3 -timeout 20m \
+		-run '$(STEPUP_TEST_RUN)' $(STEPUP_PACKAGES) 2>&1 | tee $(STEPUP_DIR)/repeat.log
+
+.PHONY: stepup-coverage
+stepup-coverage: ## Report step-up/override/reconciliation coverage from the last run
+	@if [ -s $(STEPUP_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(STEPUP_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make stepup-test first"; exit 1; \
+	fi
+
+.PHONY: stepup-verify
+stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up gate and assert named evidence
+	@count=0; for test in \
+		TestStepUpIsRequiredBeforeHighRiskExecution \
+		TestStepUpIsBoundToThePlanFingerprint \
+		TestStepUpRelationshipIDIsDeterministic \
+		TestStepUpReconciliationRoleBoundary \
+		TestStepUpMigrationIsAdditiveAndContiguous \
+		TestEmergencyOverrideIsRequiredForBlockedCriticalPlan \
+		TestEmergencyOverrideExpiresWithTheApproval \
+		TestEmergencyOverrideRejectsANonBlockedPlan \
+		TestUnknownReconciliationConfirmsApplied \
+		TestUnknownReconciliationConfirmsNotApplied \
+		TestUnknownReconciliationPartiallyAppliedAndCancelled \
+		TestUnknownReconciliationKeepsUnknownWhenUnresolved \
+		TestUnknownReconciliationRequiresRoleEvidenceAndStepUp \
+		TestAutomaticUnknownCheckIsBoundedAndReadOnly \
+		TestReconciliationRefusalIsForbiddenAndAudited \
+		TestStepUpRefusalIsForbiddenAndAudited \
+		TestStepUpAndReconciliationAuditIsComplete; do \
+		grep -q -- "--- PASS: $$test" $(STEPUP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "stepup: $$count named acceptance tests ran and passed"
 
 ## --- controlled operations (Issue #21) -------------------------------------
 #

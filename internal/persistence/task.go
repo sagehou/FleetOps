@@ -250,6 +250,44 @@ type TaskRepository interface {
 
 	// ListTaskAttempts returns the lease history of one task in attempt order.
 	ListTaskAttempts(ctx context.Context, taskID domain.TaskID) ([]TaskAttempt, error)
+
+	// UnknownTasks returns the oldest tasks in the `unknown` state, bounded by limit. It is the
+	// candidate list for the bounded automatic read-only check (#43); the service decides whether
+	// a task's check budget is spent.
+	UnknownTasks(ctx context.Context, limit int) ([]domain.Task, error)
+	// NextReconciliationSequence returns the next per-task ledger sequence.
+	NextReconciliationSequence(ctx context.Context, taskID domain.TaskID) (int64, error)
+	// CreateReconciliation appends one reconciliation record. The row is write-once at the schema
+	// level, so a second write for the same (task, sequence) fails with ErrConflict.
+	CreateReconciliation(ctx context.Context, record TaskReconciliation) error
+	// CountReconciliations counts one task's records of a kind ('automatic' or 'manual').
+	CountReconciliations(ctx context.Context, taskID domain.TaskID, kind string) (int, error)
+	// ListReconciliations returns one task's records in decision order.
+	ListReconciliations(ctx context.Context, taskID domain.TaskID) ([]TaskReconciliation, error)
+}
+
+// TaskReconciliation is one appended reconciliation record (#43).
+//
+// It is the durable, readable basis of an `unknown` resolution: who decided, on which frozen
+// evidence snapshot, with which reason and at which instant. The audit chain records the same
+// decision; this row keeps the evidence reference queryable next to the task without duplicating
+// the audit payload.
+type TaskReconciliation struct {
+	ID                 string
+	TaskID             domain.TaskID
+	Sequence           int64
+	Kind               string
+	Decision           domain.ReconciliationDecision
+	FromStatus         domain.TaskStatus
+	ToStatus           domain.TaskStatus
+	EvidenceSnapshotID string
+	Reason             string
+	ActorKind          domain.PrincipalKind
+	ActorID            string
+	ActorRole          domain.Role
+	StepUpMethod       *domain.StepUpMethod
+	StepUpAt           *domain.Timestamp
+	CreatedAt          domain.Timestamp
 }
 
 // TaskAttempt is one stored claim record.
