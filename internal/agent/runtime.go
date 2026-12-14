@@ -128,6 +128,9 @@ type Options struct {
 	DeniedOperationUnits      []string
 	// OperationStepTimeout bounds one lifecycle host call. Zero uses the executor default.
 	OperationStepTimeout time.Duration
+	// PrivilegedHelper delegates lifecycle mutations to the restricted privileged helper
+	// (#52). Nil keeps every mutation in this process, which is the pre-#52 behaviour.
+	PrivilegedHelper *PrivilegedHelperOptions
 	// PackageUpgrades enables the fixed apt/dnf upgrade executor. Detection is independent and
 	// stays read-only; this flag is the process's authorization to apply an approved batch.
 	PackageUpgrades bool

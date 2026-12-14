@@ -98,6 +98,12 @@ func run(args []string, stdout io.Writer) error {
 		"additional protected Docker container names; the built-in safety denylist cannot be removed")
 	operationStepTimeout := fs.Duration("operation-step-timeout", 2*time.Minute,
 		"maximum duration of one lifecycle host call")
+	helperSocket := fs.String("privileged-helper", "",
+		"socket of the restricted privileged helper; empty keeps lifecycle operations in this process")
+	helperMode := fs.String("privileged-helper-mode", agent.PrivilegedHelperModeRequired,
+		"restricted helper policy: required refuses without it, preferred keeps the agent's own adapters")
+	helperTimeout := fs.Duration("privileged-helper-timeout", 2*time.Minute,
+		"maximum duration of one restricted-helper round trip")
 	driftFiles := fs.String("drift-files", "",
 		"comma-separated absolute paths whose configuration the Agent may fingerprint; empty "+
 			"disables file collection")
@@ -208,6 +214,11 @@ func run(args []string, stdout io.Writer) error {
 		PackageUpgrades:   *packageUpgrades,
 		LogRoot:           *logRoot,
 	}
+	helperOptions, err := parsePrivilegedHelper(*helperSocket, *helperMode, *helperTimeout,
+		*dockerOperations, *systemdOperations)
+	if err != nil {
+		return err
+	}
 	host, err := systemHost(scope, hosting)
 	if err != nil {
 		return err
@@ -237,6 +248,7 @@ func run(args []string, stdout io.Writer) error {
 		TLSMode:                        *tlsMode,
 		DockerLifecycle:                dockerLifecycle,
 		SystemdLifecycle:               systemdLifecycle,
+		PrivilegedHelper:               helperOptions,
 		DeniedOperationUnits:           splitPatterns(*deniedUnits),
 		DeniedOperationContainers:      splitPatterns(*deniedContainers),
 		OperationStepTimeout:           *operationStepTimeout,
@@ -253,6 +265,39 @@ func run(args []string, stdout io.Writer) error {
 	}
 	logger.Info("agent stopped", slog.String("reason", "signal received"))
 	return nil
+}
+
+// parsePrivilegedHelper validates the restricted-helper configuration (Issue #52).
+//
+// The two policies are deliberately explicit. "required" means the Agent has no privileged
+// path of its own, so combining it with a local lifecycle adapter is a contradiction and is
+// refused instead of silently picking one. "preferred" may keep the local adapters: that is a
+// *reduction* in privilege, and the fallback is logged and visible.
+func parsePrivilegedHelper(socket, mode string, timeout time.Duration,
+	dockerOperations, systemdOperations bool) (*agent.PrivilegedHelperOptions, error) {
+	socket = strings.TrimSpace(socket)
+	if socket == "" {
+		if mode != agent.PrivilegedHelperModeRequired && mode != agent.PrivilegedHelperModePreferred {
+			return nil, fmt.Errorf("unknown -privileged-helper-mode %q", mode)
+		}
+		return nil, nil
+	}
+	options := &agent.PrivilegedHelperOptions{SocketPath: socket, Mode: strings.TrimSpace(mode), Timeout: timeout}
+	if err := options.Validate(); err != nil {
+		return nil, err
+	}
+	if timeout <= 0 {
+		return nil, fmt.Errorf("-privileged-helper-timeout must be positive")
+	}
+	if options.Mode == "" {
+		options.Mode = agent.PrivilegedHelperModeRequired
+	}
+	if options.Mode == agent.PrivilegedHelperModeRequired && (dockerOperations || systemdOperations) {
+		return nil, fmt.Errorf(
+			"-privileged-helper-mode=required forbids -docker-operations and -systemd-operations: " +
+				"an agent with its own lifecycle adapters cannot also be required to use the helper")
+	}
+	return options, nil
 }
 
 // splitPatterns parses the comma-separated unit-pattern flag.

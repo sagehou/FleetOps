@@ -245,7 +245,12 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 			return result, steps
 		}
 
-		actionErr := e.runStep(ctx, operation.Name, targetResolution)
+		actionErr := e.runStep(ctx, adapters.OperationBinding{
+			TaskID:          string(task.ID),
+			StepID:          step.StepID,
+			PlanFingerprint: stringValue(task.PlanFingerprint),
+			ResourceID:      targetResolution.ResourceID,
+		}, operation.Name, targetResolution)
 		finished := e.options.Now().UTC()
 		step.FinishedAt = &finished
 		if actionErr != nil {
@@ -433,9 +438,14 @@ func (e *operationExecutor) resolveTargets(ctx context.Context, operation domain
 }
 
 // runStep invokes the fixed adapter method for one resolved target.
-func (e *operationExecutor) runStep(ctx context.Context, operation string, target *targetResolution) error {
+//
+// The approved plan binding travels with the call so a privileged adapter can prove which task
+// and plan asked for the mutation. The in-process adapters ignore it; a helper-backed adapter
+// refuses a call without it.
+func (e *operationExecutor) runStep(ctx context.Context, binding adapters.OperationBinding, operation string, target *targetResolution) error {
 	stepCtx, cancel := context.WithTimeout(ctx, e.options.StepTimeout)
 	defer cancel()
+	stepCtx = adapters.WithOperationBinding(stepCtx, binding)
 	switch operation {
 	case domain.OperationDockerStart, domain.OperationDockerStop, domain.OperationDockerRestart:
 		if e.options.DockerLifecycle == nil {

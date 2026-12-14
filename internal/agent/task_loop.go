@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/health"
 	"github.com/sagehou/FleetOps/internal/agent/state"
@@ -522,6 +523,10 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 	}
 	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
 		active.EnabledCapabilities...)
+	dockerLifecycle, systemdLifecycle, err := resolveLifecycleAdapters(ctx, options, identity)
+	if err != nil {
+		return nil, err
+	}
 	executor := options.TaskExecutor
 	if executor == nil {
 		var packageExecutor, operationExecutor TaskExecutor
@@ -561,13 +566,13 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 			}
 			packageExecutor = built
 		}
-		if options.DockerLifecycle != nil || options.SystemdLifecycle != nil {
+		if dockerLifecycle != nil || systemdLifecycle != nil {
 			built, buildErr := NewOperationExecutor(OperationExecutorOptions{
 				NodeID:           identity.NodeID,
 				Docker:           options.Host.Docker,
-				DockerLifecycle:  options.DockerLifecycle,
+				DockerLifecycle:  dockerLifecycle,
 				Systemd:          options.Host.Systemd,
-				SystemdLifecycle: options.SystemdLifecycle,
+				SystemdLifecycle: systemdLifecycle,
 				SystemdScope:     options.SystemdScope,
 				DeniedContainers: options.DeniedOperationContainers,
 				DeniedUnits:      options.DeniedOperationUnits,
@@ -589,7 +594,7 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 			executor = operationExecutor
 		}
 	}
-	capabilities = locallyAvailableCapabilities(capabilities, options)
+	capabilities = locallyAvailableCapabilities(capabilities, options, dockerLifecycle, systemdLifecycle)
 	wait := options.TaskPollWaitSeconds
 	if wait <= 0 {
 		wait = 25
@@ -617,9 +622,10 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 // configured. Advertising a capability without its adapter would make the Agent claim work it can
 // only fail, so the claim list is narrowed to the locally wired adapters while every other
 // capability is untouched.
-func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, options Options) []generated.AgentCapabilityKind {
-	docker := options.DockerLifecycle != nil && options.Host.Docker != nil
-	systemd := options.SystemdLifecycle != nil && options.Host.Systemd != nil
+func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, options Options,
+	dockerLifecycle adapters.ContainerLifecycle, systemdLifecycle adapters.UnitLifecycle) []generated.AgentCapabilityKind {
+	docker := dockerLifecycle != nil && options.Host.Docker != nil
+	systemd := systemdLifecycle != nil && options.Host.Systemd != nil
 	packageUpgrade := options.PackageUpgrades && options.Host.Packages != nil
 	filtered := make([]generated.AgentCapabilityKind, 0, len(capabilities))
 	for _, capability := range capabilities {

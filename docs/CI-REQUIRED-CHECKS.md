@@ -33,6 +33,7 @@ These job ids in `.github/workflows/ci.yml` are the check names GitHub reports. 
 | `policy` | Three-tier collection policy resolution with nested groups, immutable revisions and stale-writer conflicts, idempotent creation, policy audit, the Agent configuration ETag/conditional GET, durable dynamic apply and every rollback path, plus a repeated revision/sync run | a precedence, conflict, revision, audit, ETag, sync or rollback test fails; a named acceptance test did not run |
 | `notifications` | Event routing, episode deduplication/aggregation, recovery notices, bounded retry, queue expiry, localized/redacted text, the attempt ledger, migration 0005 and the Gotify adapter against the shared mock, plus a repeated duplicate/retry run | an aggregation, recovery, retry, expiry, redaction, authorization or adapter test fails; a named acceptance test did not run |
 | `healthchecks` | Healthchecks.io adapter classification and secret hygiene, managed-check creation and existing-check binding without remote rewrites, duplicate-binding refusal, pause/unbind, disabled-node reconciliation, task start/terminal check-in timing, deduplication, bounded retry, failure-threshold observability, audit and migration 0025, plus a repeated dedup/retry/transition run | an adapter, binding, secret, timing, dedup, retry, isolation, audit or migration test fails; a named acceptance test did not run |
+| `helper` | Restricted privileged helper (#52): the closed typed catalogue, the peer-credential and ML-DSA-65 signature gates, nonce replay, validity window, target allowlist and built-in denylist, helper-side re-derivation of the approved Resource identity, the fixed systemd argv and fixed Engine endpoints, the timeout/output/concurrency bounds, the append-only audit journal, the Agent's required/preferred wiring, and a structural check that the shipped helper packages reach no execution surface | a protocol, authorization, policy, adapter, audit, wiring or structural test fails; or a named acceptance test did not run |
 | `bootstrap` | One-time node-bound enrollment: hash-only token storage, atomic consumption, replay, expiry, concurrent redemption, reissue, revocation, re-enrollment, public-key validation, Agent key-store and preflight tests, plus the versioned-artifact checksum path | a token lifecycle, authorization, key-store or checksum test fails; a named acceptance test did not run |
 | `web` | ESLint, Prettier, TypeScript typecheck, Vitest with coverage thresholds, the mocked-API end-to-end flow, production build | any lint, format, type or test failure, the mocked flow fails, or coverage below 80% |
 | `cross-build` | `linux/amd64` and `linux/arm64` builds, ELF `e_machine` verification, native `amd64` execution, emulated `arm64` execution | a binary is missing, has the wrong architecture, or does not run and report its build information |
@@ -57,6 +58,11 @@ the new snapshot, verify-then-backup is run as an ordered case, and a restore po
 opening an isolated copy and comparing the migration ledger. A skipped test is a failure, not a pass. The tests use temporary local directories, the real driver and the real
 `fleetopsctl` command tree, so the job needs no VPS, real credential, privileged runner or manual
 deployment. See [MAINTENANCE.md](MAINTENANCE.md).
+
+`helper` is separate because the privilege boundary is runtime behaviour: a Unix socket in a
+temporary directory is opened by a real peer, a real ML-DSA-65 key signs the request, and a fake
+host records what was executed. The job needs no root, no live `systemctl`, no Docker daemon and no
+privileged runner. See [PRIVILEGED-HELPER.md](PRIVILEGED-HELPER.md).
 
 `mcp` is separate because protocol conformance is runtime behaviour: a header the server
 accepts, a session the stateless core must refuse, an Origin the endpoint must reject and a
