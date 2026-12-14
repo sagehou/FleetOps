@@ -22,7 +22,7 @@ submit (duplicate? -> fingerprint -> approval -> targets -> impact -> bind one t
 
 A material target, parameter, operation, risk or impact change produces a **new plan with a new
 Plan ID and fingerprint**. Content is never edited in place: the base schema's
-`plans_content_immutable` trigger refuses a rewrite, and migration `0024` adds the same write-once
+`plans_content_immutable` trigger refuses a rewrite, and migration `0026` adds the same write-once
 rule for the impact provenance. A new plan is a new version; the previous approval cannot authorize
 it because the approval stores the old fingerprint.
 
@@ -48,7 +48,7 @@ The snapshot keeps the directly changed resources, the indirectly affected resou
 deterministic shortest paths, the confidence of every entry, the depth-limit fact and the
 unverified/stale relationships that block a Critical plan. `CapturedAt` is provenance.
 
-The plan also stores `impact_provenance` (migration `0024`):
+The plan also stores `impact_provenance` (migration `0026`):
 
 | Field | Meaning |
 |---|---|
@@ -121,7 +121,7 @@ See `docs/CI-REQUIRED-CHECKS.md`.
   a silent fallback here.
 - **Planner-owned snapshots are not re-analysed.** The package planner's resource-specific snapshot
   cannot be reconstructed from the graph; its target set and content digest are still checked.
-- **Legacy plans.** A row written before migration `0024` has no provenance. It is accepted on read
+- **Legacy plans.** A row written before migration `0026` has no provenance. It is accepted on read
   and keeps the pre-#42 lifecycle checks; new plans always carry a source.
 - **Graph availability.** A node-only plan seeds the node resource reported by inventory. If the
   node has not been observed yet, #41 refuses the capture rather than inventing an empty impact.

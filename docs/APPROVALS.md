@@ -195,7 +195,7 @@ Migration `0015_plan_approval_workflow.sql` adds:
 - a partial unique index allowing at most one `pending` approval per plan;
 - the expiry indexes for approvals and plans.
 
-Migration `0024_dryrun_impact_provenance.sql` adds `plans.impact_provenance`: the exact analysis
+Migration `0026_dryrun_impact_provenance.sql` adds `plans.impact_provenance`: the exact analysis
 input (seeds, depth, relationship types) and the snapshot's content digest, which makes the frozen
 impact reproducible at submission. The column is write-once, like the rest of the plan content.
 
