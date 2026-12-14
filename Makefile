@@ -769,8 +769,8 @@ restic-verify: restic-test restic-test-repeat restic-coverage ## Run the restic 
 # device, Restic binary or manual deployment is involved.
 
 DRILLS_DIR ?= $(DIST_DIR)/drills
-DRILLS_PACKAGES := ./internal/controlplane/disasterrecovery/... ./cmd/fleetopsctl/...
-DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery
+DRILLS_PACKAGES := ./internal/controlplane/disasterrecovery/... ./cmd/fleetopsctl/... ./internal/persistence/sqlitestore/...
+DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0032
 
 .PHONY: drills-test
 drills-test: ## Run batch availability, shadow drill, workflow and retention tests
