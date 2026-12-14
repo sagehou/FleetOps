@@ -121,6 +121,7 @@ func run(args []string, stdout io.Writer) error {
 	clamavAllowRemote := fs.Bool("clamav-allow-remote", false, "allow a non-loopback clamd TCP address")
 	clamavTimeout := fs.Duration("clamav-timeout", 30*time.Second, "deadline of one attachment scan (1s-5m)")
 	clamavStaleAfter := fs.Duration("clamav-signature-stale-after", 7*24*time.Hour, "age after which a signature database is reported stale")
+	clamavVersionCacheTTL := fs.Duration("clamav-version-cache-ttl", time.Minute, "how long a clamd VERSION reply is reused before asking again (1s-1h; a quarantine release always re-reads it)")
 	// Issue #45 archive inspection bounds. They are operator-adjustable within a hard ceiling, so a
 	// larger archive can be inspected on a bigger host without letting one attachment become an
 	// unbounded read. Zero keeps the baseline default; an out-of-range value fails startup.
@@ -569,11 +570,12 @@ func run(args []string, stdout io.Writer) error {
 	// startup instead of appearing as an unexplained refusal at export time. An unconfigured scanner
 	// is deliberately not an error: it means "disabled", which the run record states explicitly.
 	scanner, err := buildScanner(scannerConfig{
-		SocketPath:  *clamavSocket,
-		Address:     *clamavAddress,
-		AllowRemote: *clamavAllowRemote,
-		Timeout:     *clamavTimeout,
-		StaleAfter:  *clamavStaleAfter,
+		SocketPath:      *clamavSocket,
+		Address:         *clamavAddress,
+		AllowRemote:     *clamavAllowRemote,
+		Timeout:         *clamavTimeout,
+		StaleAfter:      *clamavStaleAfter,
+		VersionCacheTTL: *clamavVersionCacheTTL,
 	})
 	if err != nil {
 		return fmt.Errorf("configure malware scanner: %w", err)

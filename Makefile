@@ -929,8 +929,8 @@ evidence-verify: evidence-test evidence-test-repeat evidence-coverage ## Run the
 # in-memory net.Conn double, and the storage and service tests use temporary SQLite directories.
 
 REDACTION_DIR ?= $(DIST_DIR)/redaction
-REDACTION_PACKAGES := ./internal/domain/... ./internal/redaction/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/... ./internal/agent/logs/... ./cmd/fleetops-controlplane
-REDACTION_TEST_RUN ?= TestRedaction|TestEvidenceRedaction|TestEvidenceQuarantine|TestEvidenceService|TestQuarantine|TestAttachment|TestArchive|TestDisabledScanner|TestScanner|TestScanOutcomes|TestScanStatusOf|TestClamAV|TestCollector|TestUnscannedPolicy|TestUnavailableScanner|TestBuildArchiveLimits
+REDACTION_PACKAGES := ./internal/domain/... ./internal/redaction/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/... ./internal/agent/logs/... ./internal/controlplane/logs/... ./internal/harness/redact/... ./internal/redactlog/... ./cmd/fleetops-controlplane
+REDACTION_TEST_RUN ?= TestRedaction|TestEvidenceRedaction|TestEvidenceQuarantine|TestEvidenceService|TestQuarantine|TestAttachment|TestArchive|TestDisabledScanner|TestScanner|TestScanOutcomes|TestScanStatusOf|TestClamAV|TestCollector|TestUnscannedPolicy|TestUnavailableScanner|TestBuildArchiveLimits|TestTruncatedPrivateKey|TestEraseTruncatedPrivateKey|TestScrubErasesATruncatedPrivateKey
 # The repeat run targets the concurrency- and digest-sensitive cases only: the full set above is
 # the gate, while a three-times repeat of every setup-heavy case would spend the job's budget for no
 # extra evidence.
@@ -1002,6 +1002,9 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestScannerFailureAndTimeoutAreNotClean \
 		TestScannerInfectedIsQuarantined \
 		TestClamAVAdapterSpeaksTheInstreamFrame \
+		TestClamAVAdapterRefusesAHitWithoutASignatureVersion \
+		TestClamAVAdapterRefreshVersionDetectsAnUpdatedDatabase \
+		TestClamAVScanRecordsTheSignatureDate \
 		TestClamAVTimeoutIsReportedAsTimeout \
 		TestScanStatusOfDistinguishesTimeout \
 		TestClamAVAdapterReportsProtocolFailure \
@@ -1009,6 +1012,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestClamAVAdapterRequiresAnExplicitRemoteAddress \
 		TestClamAVSignatureStaleness \
 		TestCollectorRunsTheCollectionStage \
+		TestTruncatedPrivateKeyIsErasedFromDeliveredLogs \
 		TestEvidenceRedactionRunsBothStagesAndAudits \
 		TestEvidenceRedactionPreviewShowsCountsNotPlaintext \
 		TestEvidenceRedactionReturnsTheDerivedCopy \
@@ -1025,7 +1029,10 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestEvidenceRedactionReadIsForbiddenAndAudited \
 		TestEvidenceQuarantineReportIsOwnerOnlyAndScoped \
 		TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes \
+		TestEvidenceQuarantineReleaseSeesAnUpdatedSignatureDatabase \
+		TestEvidenceQuarantineRefusesAHitWithoutADatabaseVersion \
 		TestEvidenceQuarantineReleaseRequiresAScanner \
+		TestEvidenceRedactionRecordsTheSignatureDatabaseAge \
 		TestEvidenceRedactionRunIsWriteOnce \
 		TestRedactionMigrationIsAdditiveAndContiguous \
 		TestRedactionStoreRejectsAnUnstorableRun \
@@ -1038,7 +1045,10 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestRedactionMigrationIsRegisteredInTheStore \
 		TestBuildArchiveLimitsUsesTheDefaults \
 		TestBuildArchiveLimitsAcceptsAnAdjustedConfiguration \
-		TestBuildArchiveLimitsRefusesABoundAboveTheCeiling; do \
+		TestBuildArchiveLimitsRefusesABoundAboveTheCeiling \
+		TestEraseTruncatedPrivateKey \
+		TestEraseTruncatedPrivateKeyLeavesCertificatesAlone \
+		TestScrubErasesATruncatedPrivateKey; do \
 		grep -q -- "--- PASS: $$test" $(REDACTION_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \

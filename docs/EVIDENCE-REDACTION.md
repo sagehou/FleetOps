@@ -150,10 +150,27 @@ status instead of collapsing every scanner error into `unavailable`; otherwise a
 refuse the whole export for a reason that is not true. Only a connection or dependency failure is
 `unavailable`.
 
-When the adapter returns `clean` it must name the engine and the signature database it used.
-A report without them is rejected as `unavailable`, because "clean" with no database is
-indistinguishable from "nobody looked". A signature database older than the configured staleness
-bound is flagged in the report.
+When the adapter returns `clean` or `infected` it must name the engine and the signature database
+it used. A verdict without them is refused: "clean" with no database is indistinguishable from
+"nobody looked", and a detection cannot be stored without the database version a false-positive
+release compares against (the quarantine model requires it, so an unattributed hit is recorded as a
+failed scan and the file is excluded, never quarantined without a version).
+
+The ClamAV adapter parses clamd's `VERSION` reply (`ClamAV <engine>/<signatures>/<date>`), records
+the engine version, the signature database version and the database date on every scan report, and
+sets `signature_stale` when that date is older than `--clamav-signature-stale-after` (7 days by
+default). clamd prints the date without a zone, so it is read as UTC; against a multi-day bound a
+timezone offset cannot change the flag. An unknown or unparsable date is recorded stale rather than
+fresh: "unknown" is not evidence of freshness. Both fields are stored with the decision and survive a
+restart.
+
+The adapter caches the `VERSION` reply for `--clamav-version-cache-ttl` (1 minute by default) so a
+package of attachments does not query the database once per file. The cache is deliberately **not**
+held for the process lifetime: an operator updates signatures by reloading clamd's database, and a
+permanently cached version would make that update invisible — every false-positive release would
+look like a rescan against an unchanged database and be refused. A hit (`FOUND`) and a quarantine
+release always re-read the version, and `RefreshVersion` is the explicit invalidation entry point;
+outside those, the next scan after the TTL expires sees the new database.
 
 The ClamAV adapter speaks clamd's fixed `INSTREAM` frame over a Unix socket or a **loopback** TCP
 address. A non-loopback address must be enabled explicitly, because forwarding an attachment over a
@@ -182,7 +199,9 @@ appended release row:
   the scanner's report. Without a configured scanner the release is refused as
   `dependency_unavailable`; a status field was never evidence;
 - a rescan signature version different from the one that produced the detection (the database must
-  have been updated).
+  have been updated). The release re-reads the scanner's current database version before rescanning
+  (it never compares against a cached value), so the ordinary operator flow — reload signatures, then
+  release — works without waiting for the cache to expire.
 
 The original quarantine row is immutable. The release is a separate append-only record, so the
 detection, the rescan and the release all remain readable.
@@ -211,7 +230,10 @@ Zero means "use the default". A value outside the ceiling fails startup: silentl
 make the configured limit a lie, and silently widening it would remove the resource protection the
 bound exists for. The same validation runs when the evidence service is built, so an invalid bound
 cannot reach a walk. ClamAV flags are `--clamav-socket`, `--clamav-address`,
-`--clamav-allow-remote`, `--clamav-timeout` and `--clamav-signature-stale-after`.
+`--clamav-allow-remote`, `--clamav-timeout`, `--clamav-signature-stale-after` (7 days) and
+`--clamav-version-cache-ttl` (1 minute; bounds 1 s–1 h). A quarantine release always re-reads the
+signature version regardless of that TTL, and `ClamAVScanner.RefreshVersion` is the explicit
+invalidation entry point for an operator-driven reconciliation.
 
 ## Authorization
 
@@ -308,6 +330,16 @@ quietly shrink the gate.
 | `TestScanStatusOfDistinguishesTimeout` | Timeout, failure and unreachable stay three distinct statuses. |
 | `TestClamAVAdapterRequiresAnExplicitRemoteAddress` | A remote scanner address needs an explicit flag. |
 | `TestClamAVSignatureStaleness` | An unknown or old signature database is flagged. |
+| `TestClamAVScanRecordsTheSignatureDate` | A scan report carries the database date and applies the staleness bound in the scan flow. |
+| `TestClamAVAdapterRefreshVersionDetectsAnUpdatedDatabase` | A reloaded database is visible after a refresh or cache expiry, not cached for the process lifetime. |
+| `TestClamAVAdapterRefusesAHitWithoutASignatureVersion` | A detection that cannot name its database is refused at the adapter. |
+| `TestEvidenceQuarantineReleaseSeesAnUpdatedSignatureDatabase` | The real adapter releases a quarantined file after an operator reloads the signature database. |
+| `TestEvidenceQuarantineRefusesAHitWithoutADatabaseVersion` | A hit with no database version never becomes a quarantine row; the file is excluded as a failed scan. |
+| `TestEvidenceRedactionRecordsTheSignatureDatabaseAge` | The database date and stale flag are stored with the decision and survive the round trip. |
+| `TestTruncatedPrivateKeyIsErasedFromDeliveredLogs` | A log line with a truncated private key reaches the API with the key erased. |
+| `TestEraseTruncatedPrivateKey` | The shared harness scrubber erases an unterminated key block. |
+| `TestEraseTruncatedPrivateKeyLeavesCertificatesAlone` | A complete certificate block is not mistaken for a private key. |
+| `TestScrubErasesATruncatedPrivateKey` | The shared log scrubber erases an unterminated key block. |
 | `TestQuarantineReleaseRequiresEveryCondition` | Reason, MFA, clean rescan and updated signatures are mandatory in the model. |
 | `TestEvidenceRedactionRunsBothStagesAndAudits` | Both passes and the run are stored and audited end to end. |
 | `TestEvidenceRedactionPreviewShowsCountsNotPlaintext` | The HTTP-facing preview carries counts, statuses and metadata only. |

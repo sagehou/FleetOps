@@ -74,11 +74,80 @@ func (r *Redactor) String(s string) string {
 	for _, secret := range secrets {
 		s = strings.ReplaceAll(s, secret, Placeholder)
 	}
+	s = EraseTruncatedPrivateKeys(s)
 	for _, pattern := range patterns {
 		s = pattern.re.ReplaceAllString(s, pattern.replace)
 	}
 
 	return s
+}
+
+// privateKeyHeader marks the start of a PEM private-key block.
+const privateKeyHeader = "-----BEGIN "
+
+// privateKeyFooter marks the end of the matching block on its own line.
+const privateKeyFooter = "PRIVATE KEY-----"
+
+// EraseTruncatedPrivateKeys replaces every private-key block, complete or truncated.
+//
+// The pattern catalogue can only match a `BEGIN ... END` pair, so a paste cut off mid-key — the
+// header and the base64 body with no footer — would survive it and keep key material in a log.
+// A header without a valid matching footer is therefore erased from the header to the end of the
+// text: there is no safe place to stop, because the body runs until the footer or the end.
+//
+// It is exported because the log scrubber in internal/redactlog and the evidence rule catalogue in
+// internal/redaction apply the same rule to free-form text; sharing one function keeps the shape
+// covered once, on the log path as well as the evidence path.
+func EraseTruncatedPrivateKeys(input string) string {
+	cleaned, _ := ErasePrivateKeys(input)
+	return cleaned
+}
+
+// ErasePrivateKeys is EraseTruncatedPrivateKeys returning how many blocks were erased.
+func ErasePrivateKeys(input string) (string, int) {
+	if !strings.Contains(input, privateKeyHeader) {
+		return input, 0
+	}
+	var out strings.Builder
+	rest := input
+	count := 0
+	for {
+		start := strings.Index(rest, privateKeyHeader)
+		if start < 0 {
+			out.WriteString(rest)
+			break
+		}
+		lineEnd := strings.IndexByte(rest[start:], '\n')
+		if lineEnd < 0 {
+			lineEnd = len(rest) - start
+		}
+		if headerLine := rest[start : start+lineEnd]; !strings.Contains(headerLine, "PRIVATE KEY") {
+			// A different BEGIN block (a certificate, a public key) is not a secret block. Keep
+			// scanning after it: a private key may follow a certificate in the same text.
+			out.WriteString(rest[:start+len(privateKeyHeader)])
+			rest = rest[start+len(privateKeyHeader):]
+			continue
+		}
+		// Everything before the header is ordinary text; the block itself is replaced.
+		out.WriteString(rest[:start])
+		body := rest[start+lineEnd:]
+		if endIndex := strings.Index(body, privateKeyFooter); endIndex >= 0 {
+			after := endIndex + len(privateKeyFooter)
+			if nl := strings.IndexByte(body[after:], '\n'); nl >= 0 {
+				rest = body[after+nl+1:]
+			} else {
+				rest = ""
+			}
+			out.WriteString(Placeholder)
+			count++
+			continue
+		}
+		// Truncated: there is no safe place to stop, so the header and everything after it is erased.
+		out.WriteString(Placeholder)
+		count++
+		break
+	}
+	return out.String(), count
 }
 
 // Bytes redacts a byte slice.

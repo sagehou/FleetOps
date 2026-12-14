@@ -3345,6 +3345,9 @@ jobs:
             TestScannerFailureAndTimeoutAreNotClean
             TestScannerInfectedIsQuarantined
             TestClamAVAdapterSpeaksTheInstreamFrame
+            TestClamAVAdapterRefusesAHitWithoutASignatureVersion
+            TestClamAVAdapterRefreshVersionDetectsAnUpdatedDatabase
+            TestClamAVScanRecordsTheSignatureDate
             TestClamAVTimeoutIsReportedAsTimeout
             TestScanStatusOfDistinguishesTimeout
             TestClamAVAdapterReportsProtocolFailure
@@ -3352,6 +3355,7 @@ jobs:
             TestClamAVAdapterRequiresAnExplicitRemoteAddress
             TestClamAVSignatureStaleness
             TestCollectorRunsTheCollectionStage
+            TestTruncatedPrivateKeyIsErasedFromDeliveredLogs
             TestEvidenceRedactionRunsBothStagesAndAudits
             TestEvidenceRedactionReturnsTheDerivedCopy
             TestEvidenceRedactionRefusesAMisreportedAttachmentSize
@@ -3368,6 +3372,9 @@ jobs:
             TestEvidenceRedactionReadIsForbiddenAndAudited
             TestEvidenceQuarantineReportIsOwnerOnlyAndScoped
             TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes
+            TestEvidenceQuarantineReleaseSeesAnUpdatedSignatureDatabase
+            TestEvidenceQuarantineRefusesAHitWithoutADatabaseVersion
+            TestEvidenceRedactionRecordsTheSignatureDatabaseAge
             TestEvidenceQuarantineReleaseRequiresAScanner
             TestEvidenceRedactionRunIsWriteOnce
             TestRedactionMigrationIsAdditiveAndContiguous
@@ -3382,6 +3389,9 @@ jobs:
             TestBuildArchiveLimitsUsesTheDefaults
             TestBuildArchiveLimitsAcceptsAnAdjustedConfiguration
             TestBuildArchiveLimitsRefusesABoundAboveTheCeiling
+            TestEraseTruncatedPrivateKey
+            TestEraseTruncatedPrivateKeyLeavesCertificatesAlone
+            TestScrubErasesATruncatedPrivateKey
           )
           log=dist/redaction/test.log
           missing=0

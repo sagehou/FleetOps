@@ -57,6 +57,17 @@ type Scanner interface {
 	Scan(ctx context.Context, request ScanRequest) (domain.ScanOutcome, error)
 }
 
+// VersionRefresher is implemented by a scanner whose signature database version can be so stale in a
+// local cache that a caller must ask it to re-read the daemon.
+//
+// The false-positive release is exactly that caller: it compares the rescan's signature version
+// against the one that produced the detection, so a cached old value would make an operator's
+// database update invisible and every release would be refused as "signatures not updated".
+type VersionRefresher interface {
+	// RefreshVersion discards any cached version and returns the version now in effect.
+	RefreshVersion(ctx context.Context) string
+}
+
 // DisabledScanner is the default scanner when none is configured.
 //
 // It reports the explicit `disabled` state and names no engine. It never reports clean, and an

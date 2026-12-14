@@ -533,6 +533,12 @@ func (s *Service) rescanQuarantined(ctx context.Context, stored domain.Attachmen
 		ContentDigest: stored.ContentDigest,
 		Content:       content,
 	}
+	// A release is the one scan whose purpose is to learn the *current* signature database, so the
+	// adapter is asked to re-read it before scanning. Without this, a cached version would make a
+	// database the operator has already reloaded look unchanged and refuse a valid release.
+	if refresher, ok := scanner.(redaction.VersionRefresher); ok {
+		refresher.RefreshVersion(ctx)
+	}
 	scan, err := redaction.ScanAttachment(ctx, scanner, attachment,
 		contract.ExportFormatAES256Zip, false, now)
 	if err != nil {
