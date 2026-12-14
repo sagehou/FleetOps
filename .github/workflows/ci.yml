@@ -1669,11 +1669,14 @@ jobs:
 
 
   # ---------------------------------------------------------------------------
-  # Package updates (Issue #24): fixed-argv apt/dnf detection on the local metadata
-  # cache, the four availability states plus lock/metadata/timeout/output details, the
-  # versioned event payload, package resources, the Control Plane projection and the
-  # pure #25 plan builder. Every adapter test injects a runner, so the job needs no
-  # package manager and never upgrades the runner's host.
+  # Package updates (Issue #24) and upgrade execution (Issue #26): fixed-argv apt/dnf
+  # detection on the local metadata cache, the four availability states plus
+  # lock/metadata/timeout/output details, the versioned event payload, package
+  # resources, the Control Plane projection and the pure #25 plan builder; plus the
+  # upgrade executor's preflight refusals, batch fuse, read-back verification and
+  # post-upgrade health, the adapter's single fixed upgrade argv per manager, the
+  # submission preflight and the per-node upgrade lock. Every adapter test injects a
+  # runner, so the job needs no package manager and never upgrades the runner's host.
   # ---------------------------------------------------------------------------
   packages:
     name: packages
@@ -1737,6 +1740,37 @@ jobs:
         run: |
           set -o pipefail
           make packages-service-test
+
+      - name: Upgrade execution, fixed-argv adapter, submission and lock tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make packages-upgrade-test
+
+      - name: Repeat the batch fuse, lock and fixed-argv tests under the race detector
+        # One pass does not prove the fuse is order-independent or that the lock cannot be
+        # taken twice; the repeat run exercises both under the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make packages-upgrade-repeat
+
+      - name: Assert no upgrade test invokes a real package manager
+        # The upgrade path is the one place that could damage a runner. The suite must reach the
+        # host only through the injected runner, so a test that imports os/exec or constructs the
+        # production runner fails the job rather than upgrading the runner's packages.
+        run: |
+          set -euo pipefail
+          if grep -rn --include='*_test.go' 'NewPackageRunner' . ; then
+            echo "::error title=Test uses the production package runner::the upgrade suite must inject a scripted runner"
+            exit 1
+          fi
+          if grep -rn --include='*_test.go' -E '^[[:space:]]*(import[[:space:]]+)?"os/exec"' \
+               internal/host/packages internal/agent internal/controlplane/tasks ; then
+            echo "::error title=Test imports os/exec::the upgrade suite must not run a command"
+            exit 1
+          fi
+          echo "no upgrade test constructs the production runner or imports os/exec"
 
       - name: Package update coverage summary
         if: always()
@@ -1814,6 +1848,38 @@ jobs:
             TestPackageMigrationPreservesExistingEvents
             TestPackageProjectionIsIdempotentAndKeepsTheNewestObservation
             TestPackageProjectionRefusesAnInvalidPayload
+            TestPackageUpgradeAppliesTheApprovedTargetsInBatches
+            TestPackageUpgradeStopsAtTheFirstFailedBatch
+            TestPackageUpgradeRefusesALockedPackageManager
+            TestPackageUpgradeRefusesInsufficientDisk
+            TestPackageUpgradeReportsATimeoutAsUnknown
+            TestPackageUpgradeRecordsTheRebootRequirement
+            TestPackageUpgradeRefusesAChangedParameterBinding
+            TestPackageUpgradeRefusesATargetThatIsNoLongerPending
+            TestPackageUpgradeReportsPostUpgradeHealth
+            TestPackageUpgradeReportsADegradedUnitAsDegradedHealth
+            TestPackageUpgradeRefusesAnUnreadableVersionReadBack
+            TestPackageUpgradeRefusesATaskForAnotherNode
+            TestPackageUpgradeStopsAtACancellationCheckpoint
+            TestPackageUpgradeRequiresAnUpgradeCapableAdapter
+            TestUpgradeAptUsesOneFixedArgvWithExactVersions
+            TestUpgradeDNFUsesOneFixedArgvWithNEVRAOperands
+            TestUpgradeRefusesWhenTheAgentWasNotConfiguredForMutation
+            TestUpgradeRefusesAnUnsafeOperandBeforeTheRunner
+            TestUpgradeClassifiesANetworkFailure
+            TestUpgradeOutputIsBounded
+            TestInstalledVersionsReadsOnlyTheRequestedPackages
+            TestInstalledVersionsRefusesAWriteCommand
+            TestPackageUpgradeSubmissionRequiresALiveNode
+            TestPackageUpgradeSubmissionRefusesAVanishedTarget
+            TestPackageUpgradeSubmissionRefusesASecondLiveUpgrade
+            TestPackageUpgradeSubmissionIsRefusedForANonPackageTarget
+            TestPackageUpgradeFuseStopsAfterAFailedNodeUpgrade
+            TestPackageUpgradeLockAllowsOneLiveUpgradePerNode
+            TestPackageUpgradeLockReleasesOnATerminalTaskState
+            TestPackageUpgradeLockSurvivesAnUnknownOutcome
+            TestPackageUpgradeLockIsReleasedWhenTheTaskRowIsDeleted
+            TestPackageUpgradeLockRefusesAnIncompleteRequest
           )
           failing=0
           skipped=()

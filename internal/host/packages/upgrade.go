@@ -208,14 +208,21 @@ func validatePackageName(name string) error {
 		return errors.New("a package name of 1-200 characters is required")
 	}
 	for index, char := range name {
-		switch {
-		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
-		case char == '+', char == '.', char == '_', char == '-':
-		case index > 0:
-			return fmt.Errorf("package name %q contains an unsupported character", name)
-		default:
-			return fmt.Errorf("package name %q must start with an alphanumeric character", name)
+		alphanumeric := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' ||
+			char >= '0' && char <= '9'
+		if index == 0 {
+			// The first character decides whether the manager reads the operand as an option.
+			// A leading `-` would make `apt-get install -- -oAPTPolicy` an option rather than a
+			// package, so only an alphanumeric is accepted here.
+			if !alphanumeric {
+				return fmt.Errorf("package name %q must start with an alphanumeric character", name)
+			}
+			continue
 		}
+		if alphanumeric || char == '+' || char == '.' || char == '_' || char == '-' {
+			continue
+		}
+		return fmt.Errorf("package name %q contains an unsupported character", name)
 	}
 	return nil
 }
@@ -226,14 +233,17 @@ func validateArchitecture(architecture string) error {
 		return errors.New("an architecture of 1-64 characters is required")
 	}
 	for index, char := range architecture {
-		switch {
-		case char >= 'a' && char <= 'z', char >= '0' && char <= '9':
-		case char == '_', char == '-':
-		case index > 0:
-			return fmt.Errorf("architecture %q contains an unsupported character", architecture)
-		default:
-			return fmt.Errorf("architecture %q must start with a lowercase alphanumeric character", architecture)
+		alphanumeric := char >= 'a' && char <= 'z' || char >= '0' && char <= '9'
+		if index == 0 {
+			if !alphanumeric {
+				return fmt.Errorf("architecture %q must start with a lowercase alphanumeric character", architecture)
+			}
+			continue
 		}
+		if alphanumeric || char == '_' || char == '-' {
+			continue
+		}
+		return fmt.Errorf("architecture %q contains an unsupported character", architecture)
 	}
 	return nil
 }
@@ -248,14 +258,19 @@ func validateVersion(version string) error {
 		return fmt.Errorf("a version of 1-%d characters is required", maxPackageArgument)
 	}
 	for index, char := range version {
-		switch {
-		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
-		case char == '.', char == '+', char == '~', char == ':', char == '-', char == '_':
-		case index > 0:
-			return fmt.Errorf("version %q contains an unsupported character", version)
-		default:
-			return fmt.Errorf("version %q must start with an alphanumeric character", version)
+		alphanumeric := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' ||
+			char >= '0' && char <= '9'
+		if index == 0 {
+			if !alphanumeric {
+				return fmt.Errorf("version %q must start with an alphanumeric character", version)
+			}
+			continue
 		}
+		if alphanumeric || char == '.' || char == '+' || char == '~' || char == ':' ||
+			char == '-' || char == '_' {
+			continue
+		}
+		return fmt.Errorf("version %q contains an unsupported character", version)
 	}
 	return nil
 }

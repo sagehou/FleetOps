@@ -10,6 +10,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
+	"github.com/sagehou/FleetOps/internal/storage/sqliteconn"
 )
 
 // taskRepo stores durable tasks, leases, attempts and the cancellation ledger.
@@ -138,7 +139,10 @@ func (t *taskRepo) AcquirePackageUpgradeLock(ctx context.Context, nodeID domain.
 			(node_id, plan_id, task_id, acquired_at) VALUES (?, ?, ?, ?)`,
 			nodeID, planID, taskID, formatTime(acquiredAt))
 		if err != nil {
-			mapped := mapError(err)
+			// The driver error is classified here, not by the outer transaction: a repository
+			// called inside a caller-owned transaction never passes through mapError, and the
+			// node primary-key conflict must become ErrPackageUpgradeInProgress on both paths.
+			mapped := mapError(sqliteconn.Classify(err))
 			if errors.Is(mapped, persistence.ErrConflict) {
 				return persistence.ErrPackageUpgradeInProgress
 			}
