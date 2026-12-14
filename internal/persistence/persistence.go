@@ -146,6 +146,9 @@ type Repositories interface {
 	// availability and instance projection plus the append-only update correlation rows. It
 	// owns no resource kind, so it never participates in resource tombstoning.
 	Watchtower() WatchtowerRepository
+	// Evidence is the frozen-snapshot surface owned by Issue #44. It is create-and-read only:
+	// a frozen snapshot has no update or delete path, and the schema refuses one directly.
+	Evidence() EvidenceRepository
 	// Maintenance is the bounded retention surface owned by Issue #28. It is separate from
 	// every aggregate repository because retention is the only path allowed to bulk-delete
 	// another module's history, and a single reviewable interface is easier to audit than a
@@ -243,7 +246,7 @@ type AuditRepository interface {
 //	notification_*                   #15 (notification delivery, migration 0005)
 //	collection_policies,
 //	collection_policy_revisions      #11
-//	exports, export_manifests        #44-#49
+//	exports, export_manifests        #46-#49 (evidence snapshots landed with #44)
 //
 // Task storage is no longer in this deferred list: Issue #20 added TaskRepository and migration
 // 0014. Audit storage is no longer in it either: Issue #33 added AuditRepository and migration
