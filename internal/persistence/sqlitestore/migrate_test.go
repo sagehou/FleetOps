@@ -225,7 +225,7 @@ INSERT INTO notifications (
 	message, state, attempts, next_attempt_at, created_at, updated_at, delivered_at,
 	last_error_code, last_error, terminal_reason
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		notificationID, "config.drift_detected|node|resource", "alert", string(nodeID),
+		notificationID, "config.drift_detected|node|resource", "alert", nodeID,
 		"resource-before-0026", "config.drift_detected", "warning", "event-before-0026", "en-US",
 		"Configuration drift detected", "A resource drifted from its desired state.",
 		"delivered", 1, nil, createdAt, createdAt, createdAt, "", "", ""); err != nil {
@@ -314,7 +314,7 @@ INSERT INTO notifications (
 	message, state, attempts, next_attempt_at, created_at, updated_at, delivered_at,
 	last_error_code, last_error, terminal_reason
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		"notification-after-0026", "watchtower.update_failed|node|resource", "alert", string(nodeID),
+		"notification-after-0026", "watchtower.update_failed|node|resource", "alert", nodeID,
 		"resource-after-0026", "watchtower.update_failed", "error", "event-after-0026", "en-US",
 		"Watchtower update failed", "The updated container is unhealthy.",
 		"pending", 0, attemptAt, createdAt, createdAt, nil, "", "", ""); err != nil {
