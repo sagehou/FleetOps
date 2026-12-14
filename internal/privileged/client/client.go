@@ -449,6 +449,11 @@ func mapResponse(response protocol.Response) error {
 		case protocol.ReasonTimeout:
 			// The helper ran out of time while the host call was in flight.
 			return helperError(adapters.ErrOperationUncertain, response)
+		case protocol.ReasonDropinRolledBack:
+			// The previous drop-in version was restored. Keep the Agent-side sentinel distinct
+			// from a generic host rejection so the executor reports `dropin_rolled_back` and the
+			// task's revision is closed as rolled_back rather than failed.
+			return helperError(adapters.ErrDropinRolledBack, response)
 		case protocol.ReasonPermissionDenied:
 			return helperError(adapters.ErrPermissionDenied, response)
 		case protocol.ReasonCapabilityUnavailable:

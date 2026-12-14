@@ -130,6 +130,7 @@ not implement the drop-in host does not advertise the operation.
 | Health probe fails | Rollback to `.bak`; `dropin_rolled_back`. |
 | Rollback itself fails | `unknown`; the task is not reported as a clean failure or success. |
 | Uncertain host call | `unknown`; never retried automatically. |
+| Any of the above through the privileged helper | The helper maps a restored rollback to `dropin_rolled_back` and an unprovable final state to `uncertain`, so the Agent reaches the same task outcome as the in-process path. |
 
 ## Audit
 

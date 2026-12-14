@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -15,14 +16,24 @@ import (
 )
 
 // dropinRunner simulates the two fixed commands the drop-in store needs.
+//
+// It mirrors execrun.Runner: the binary name is part of the runner, not the argv, so Run prepends
+// the configured binary before recording. A fake that did not prefix would hide the duplicated
+// binary bug the production runner would reintroduce.
 type dropinRunner struct {
 	calls       [][]string
+	binary      string
 	daemonError error
 	show        string
 }
 
 func (r *dropinRunner) Run(_ context.Context, argv []string) ([]byte, error) {
-	r.calls = append(r.calls, append([]string(nil), argv...))
+	binary := r.binary
+	if binary == "" {
+		binary = "systemctl"
+	}
+	full := append([]string{binary}, argv...)
+	r.calls = append(r.calls, append([]string(nil), full...))
 	if len(argv) == 0 {
 		return nil, errors.New("empty argv")
 	}
@@ -244,20 +255,27 @@ func TestDropinReadBackReturnsTheExactBody(t *testing.T) {
 
 // TestAnalyzeVerifierUsesAFixedArgv proves the production verifier asks systemd-analyze to parse a
 // staged unit and never builds a shell string.
+//
+// The fake runner mirrors execrun.Runner, which prepends its configured binary to the argv the
+// adapter passes. The assertion is therefore on the final argv: exactly one binary name, then the
+// subcommand. A second binary name would be the duplicated-command bug.
 func TestAnalyzeVerifierUsesAFixedArgv(t *testing.T) {
 	t.Parallel()
-	runner := &analyzeRunner{}
-	verifier := &systemd.AnalyzeVerifier{Runner: runner, Binary: "systemd-analyze"}
+	runner := &analyzeRunner{binary: "systemd-analyze"}
+	verifier := &systemd.AnalyzeVerifier{Runner: runner}
 	if err := verifier.Verify(context.Background(), "nginx.service", []byte("[Service]\nRestart=always\n")); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
 	if len(runner.calls) != 1 {
 		t.Fatalf("calls = %v", runner.calls)
 	}
-	want := []string{"systemd-analyze", "verify", "--man=no", "--"}
 	got := runner.calls[0]
-	if len(got) != 5 || strings.Join(got[:4], " ") != strings.Join(want, " ") {
-		t.Fatalf("argv = %v", got)
+	want := []string{"systemd-analyze", "verify", "--man=no", "--"}
+	if len(got) != 5 || !reflect.DeepEqual(got[:4], want) {
+		t.Fatalf("argv = %v, want %v followed by the staged path", got, want)
+	}
+	if got[0] == "verify" || got[1] == "systemd-analyze" {
+		t.Fatalf("argv = %v repeats the binary name", got)
 	}
 	if filepath.Ext(got[4]) != ".service" {
 		t.Fatalf("staged path = %q", got[4])
@@ -265,10 +283,15 @@ func TestAnalyzeVerifierUsesAFixedArgv(t *testing.T) {
 }
 
 type analyzeRunner struct {
-	calls [][]string
+	calls  [][]string
+	binary string
 }
 
 func (r *analyzeRunner) Run(_ context.Context, argv []string) ([]byte, error) {
-	r.calls = append(r.calls, append([]string(nil), argv...))
+	binary := r.binary
+	if binary == "" {
+		binary = "systemd-analyze"
+	}
+	r.calls = append(r.calls, append([]string{binary}, argv...))
 	return nil, nil
 }

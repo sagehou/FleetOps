@@ -199,6 +199,14 @@ func classify(err error) error {
 		return fmt.Errorf("%w: %w", protocol.ErrCapabilityUnavailable, err)
 	case errors.Is(err, adapters.ErrOperationUncertain):
 		return fmt.Errorf("%w: %w", helper.ErrHostUncertain, err)
+	case errors.Is(err, adapters.ErrDropinUncertain):
+		// The drop-in host could not prove the final state. The helper must answer uncertain so
+		// the Agent closes the task as unknown instead of reporting a clean failure or retrying.
+		return fmt.Errorf("%w: %w", helper.ErrHostUncertain, err)
+	case errors.Is(err, adapters.ErrDropinRolledBack):
+		// The previous drop-in version was restored. This is a definite, explainable failure:
+		// the Agent maps it to the `dropin_rolled_back` reason code and the task stays failed.
+		return fmt.Errorf("%w: %w", helper.ErrHostRolledBack, err)
 	case errors.Is(err, adapters.ErrDenied):
 		return fmt.Errorf("%w: %w", protocol.ErrTargetNotAllowed, err)
 	default:

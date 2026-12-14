@@ -683,6 +683,9 @@ func (s *Server) hostFailure(record *AuditRecord, err error, detail string) prot
 	case errors.Is(err, ErrHostUncertain):
 		record.Outcome = protocol.StatusUncertain
 		record.ReasonCode = protocol.ReasonExecutionFailed
+	case errors.Is(err, ErrHostRolledBack):
+		record.Outcome = protocol.StatusFailed
+		record.ReasonCode = protocol.ReasonDropinRolledBack
 	case errors.Is(err, ErrHostPermissionDenied):
 		record.Outcome = protocol.StatusFailed
 		record.ReasonCode = protocol.ReasonPermissionDenied
@@ -918,4 +921,8 @@ var (
 	ErrHostUncertain = errors.New("the host operation outcome is uncertain")
 	// ErrHostPermissionDenied reports the helper's own account being refused by the host.
 	ErrHostPermissionDenied = errors.New("the helper account may not perform this operation")
+	// ErrHostRolledBack reports a drop-in that failed after the first write and was restored to
+	// its previous version. It is a definite failure, not an uncertain outcome: the caller must
+	// report a rolled-back drop-in, never retry the content blindly.
+	ErrHostRolledBack = errors.New("the host operation failed and was rolled back")
 )

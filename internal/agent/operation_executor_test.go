@@ -371,10 +371,11 @@ func TestExecutorRefusesAStepWithAMismatchedParameterHash(t *testing.T) {
 
 // dropinTask builds the generated task shape the Control Plane produces for the protected
 // drop-in workflow. The checkpoint is the only content transport; the parameter hash binds it.
-func dropinTask(t *testing.T, content string) generated.Task {
+func dropinTask(t *testing.T) generated.Task {
 	t.Helper()
 	nodeID := domain.NodeID(executorNodeID)
 	resourceID := resourceid.Unit(nodeID, "nginx.service")
+	content := "[Service]\nRestart=always\n"
 	digest := sha256TaskText(content)
 	name := "10-fleetops.conf"
 	hash, err := domain.HashParameters(map[string]any{
@@ -430,7 +431,7 @@ func TestExecutorAppliesAnApprovedDropin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
-	task := dropinTask(t, "[Service]\nRestart=always\n")
+	task := dropinTask(t)
 	result, steps := executor.Execute(context.Background(), task, nil)
 	if result.Outcome != string(domain.TaskOutcomeSucceeded) {
 		t.Fatalf("outcome = %s (%+v)", result.Outcome, result.ExitSummary)
@@ -460,7 +461,7 @@ func TestExecutorRefusesTamperedDropinContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build executor: %v", err)
 	}
-	task := dropinTask(t, "[Service]\nRestart=always\n")
+	task := dropinTask(t)
 	entry := task.Steps[0].Checkpoint["systemd_dropin"].(map[string]any)
 	entry["content"] = "[Service]\nRestart=no\n"
 	result, _ := executor.Execute(context.Background(), task, nil)
@@ -472,5 +473,63 @@ func TestExecutorRefusesTamperedDropinContent(t *testing.T) {
 	}
 	if len(systemd.DropinCalls) != 0 {
 		t.Fatalf("a tampered body reached the adapter: %v", systemd.DropinCalls)
+	}
+}
+
+// TestExecutorDropinRollbackAndUncertainKeepTheTaskOutcome proves the Agent-side classifier keeps
+// the two drop-in outcomes distinct: a restored previous version is a definite failed step with
+// `dropin_rolled_back`, while an unprovable final state is an unknown task.
+func TestExecutorDropinRollbackAndUncertainKeepTheTaskOutcome(t *testing.T) {
+	t.Parallel()
+	rollback := &adapters.FakeSystemd{
+		Units:     []adapters.UnitState{{Name: "nginx.service", Kind: "service", ActiveState: "active"}},
+		DropinErr: adapters.ErrDropinRolledBack,
+	}
+	executor, err := agent.NewOperationExecutor(agent.OperationExecutorOptions{
+		NodeID:           executorNodeID,
+		Systemd:          rollback,
+		SystemdLifecycle: rollback,
+		SystemdDropin:    rollback,
+		SystemdScope:     adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 16},
+		StepTimeout:      5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("build executor: %v", err)
+	}
+	result, steps := executor.Execute(context.Background(), dropinTask(t), nil)
+	if result.Outcome != string(domain.TaskOutcomeFailed) {
+		t.Fatalf("rolled-back outcome = %s, want failed", result.Outcome)
+	}
+	if result.ExitSummary["reason_code"] != "dropin_rolled_back" {
+		t.Fatalf("rolled-back reason = %v", result.ExitSummary["reason_code"])
+	}
+	if steps[0].Status != generated.StepStatusFailed {
+		t.Fatalf("rolled-back step = %s, want failed", steps[0].Status)
+	}
+
+	uncertain := &adapters.FakeSystemd{
+		Units:     []adapters.UnitState{{Name: "nginx.service", Kind: "service", ActiveState: "active"}},
+		DropinErr: adapters.ErrDropinUncertain,
+	}
+	executor, err = agent.NewOperationExecutor(agent.OperationExecutorOptions{
+		NodeID:           executorNodeID,
+		Systemd:          uncertain,
+		SystemdLifecycle: uncertain,
+		SystemdDropin:    uncertain,
+		SystemdScope:     adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 16},
+		StepTimeout:      5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("build executor: %v", err)
+	}
+	result, steps = executor.Execute(context.Background(), dropinTask(t), nil)
+	if result.Outcome != string(domain.TaskOutcomeUnknown) {
+		t.Fatalf("uncertain outcome = %s, want unknown", result.Outcome)
+	}
+	if result.ExitSummary["reason_code"] != "outcome_uncertain" {
+		t.Fatalf("uncertain reason = %v", result.ExitSummary["reason_code"])
+	}
+	if steps[0].Status != generated.StepStatusUnknown {
+		t.Fatalf("uncertain step = %s, want unknown", steps[0].Status)
 	}
 }

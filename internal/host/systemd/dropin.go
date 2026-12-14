@@ -630,14 +630,15 @@ func randomSuffix() (string, error) {
 
 // AnalyzeVerifier validates one drop-in by asking systemd-analyze to parse a synthetic unit file.
 //
-// The argv is fixed: `systemd-analyze verify --man=no -- <staged-unit>`. The staged file lives in
-// a 0700 temporary directory, not on the systemd search path, and is removed before returning.
-// Systemd-analyze's own stderr is bounded and only used as an error detail.
+// The runner owns the fixed binary, exactly as the production systemctl runner does: argv starts
+// with the subcommand, and the runner prefixes `systemd-analyze` (see execrun.Runner). The argv
+// passed here is `verify --man=no -- <staged-unit>`. The staged file lives in a 0700 temporary
+// directory, not on the systemd search path, and is removed before returning. Systemd-analyze's
+// own stderr is bounded and only used as an error detail.
 type AnalyzeVerifier struct {
-	// Runner executes the fixed argv. Required.
+	// Runner executes the fixed argv. It is expected to prefix the configured binary, so the
+	// verifier passes only the subcommand.
 	Runner Runner
-	// Binary overrides the fixed binary in tests. Empty uses DefaultAnalyzeBinary.
-	Binary string
 }
 
 // Verify implements DropinVerifier.
@@ -657,11 +658,7 @@ func (v *AnalyzeVerifier) Verify(ctx context.Context, unit string, content []byt
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		return fmt.Errorf("stage the verification unit: %w", err)
 	}
-	binary := strings.TrimSpace(v.Binary)
-	if binary == "" {
-		binary = DefaultAnalyzeBinary
-	}
-	if _, err := v.Runner.Run(ctx, []string{binary, "verify", "--man=no", "--", path}); err != nil {
+	if _, err := v.Runner.Run(ctx, []string{"verify", "--man=no", "--", path}); err != nil {
 		return fmt.Errorf("systemd-analyze verify: %w", err)
 	}
 	return nil

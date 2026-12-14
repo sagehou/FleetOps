@@ -20,6 +20,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/identity"
 	helperclient "github.com/sagehou/FleetOps/internal/privileged/client"
 	"github.com/sagehou/FleetOps/internal/privileged/helper"
+	privilegednode "github.com/sagehou/FleetOps/internal/privileged/node"
 	"github.com/sagehou/FleetOps/internal/privileged/protocol"
 	"github.com/sagehou/FleetOps/internal/resourceid"
 )
@@ -1189,5 +1190,47 @@ func TestHelperClientRefusesAPathShapedDropinName(t *testing.T) {
 	}
 	if len(f.host.Calls()) != 0 {
 		t.Fatalf("a refused name reached the host: %v", f.host.Calls())
+	}
+}
+
+// TestHelperDropinRollbackAndUncertainKeepTheAgentVocabulary proves the full helper path
+// preserves the two drop-in outcomes the Agent executor distinguishes. The Host is the real
+// privileged node adapter over fake systemd operations, so the test exercises node.classify and
+// the helper reason-code mapping, not a fake that returns the final sentinel directly.
+func TestHelperDropinRollbackAndUncertainKeepTheAgentVocabulary(t *testing.T) {
+	fake := &adapters.FakeSystemd{Units: []adapters.UnitState{{
+		Name: "nginx.service", Kind: "service", ActiveState: "active",
+	}}}
+	host, err := privilegednode.New(privilegednode.Config{Units: fake, Dropins: fake})
+	if err != nil {
+		t.Fatalf("build the privileged node host: %v", err)
+	}
+	f := newFixture(t, func(config *helper.Config) { config.Host = host })
+	binding, spec := dropinBinding(t, "10-fleetops.conf", "[Service]\nRestart=always\n")
+	ctx := adapters.WithOperationBinding(context.Background(), binding)
+	unit := adapters.UnitRef{Name: "nginx.service"}
+
+	fake.DropinErr = adapters.ErrDropinRolledBack
+	result, err := f.client.ApplyDropin(ctx, unit, spec)
+	if !errors.Is(err, adapters.ErrDropinRolledBack) {
+		t.Fatalf("rolled-back apply err = %v, want ErrDropinRolledBack", err)
+	}
+	if result.Name != spec.Name {
+		t.Fatalf("rolled-back result = %+v, want the requested drop-in name", result)
+	}
+	records := f.audit.Records()
+	last := records[len(records)-1]
+	if last.Outcome != protocol.StatusFailed || last.ReasonCode != protocol.ReasonDropinRolledBack {
+		t.Fatalf("rolled-back audit = %+v, want failed/%s", last, protocol.ReasonDropinRolledBack)
+	}
+
+	fake.DropinErr = adapters.ErrDropinUncertain
+	if _, err := f.client.ApplyDropin(ctx, unit, spec); !errors.Is(err, adapters.ErrOperationUncertain) {
+		t.Fatalf("uncertain apply err = %v, want ErrOperationUncertain", err)
+	}
+	records = f.audit.Records()
+	last = records[len(records)-1]
+	if last.Outcome != protocol.StatusUncertain {
+		t.Fatalf("uncertain audit = %+v, want uncertain", last)
 	}
 }

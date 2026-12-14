@@ -521,7 +521,7 @@ ops-verify: ops-test ops-coverage ## Run the controlled-operation gate and asser
 
 SYSTEMDADMIN_DIR ?= $(DIST_DIR)/systemdadmin
 SYSTEMDADMIN_PACKAGES := ./internal/domain/... ./internal/resourceid/... ./internal/controlplane/operations/... ./internal/controlplane/tasks/... ./internal/operations/systemd/... ./internal/agent/... ./internal/host/systemd/... ./internal/privileged/protocol/... ./internal/privileged/client/... ./internal/privileged/helper/... ./internal/privileged/node/... ./internal/persistence/sqlitestore/...
-SYSTEMDADMIN_TEST_RUN ?= TestAdministrativeSystemd|TestDropin|TestAdoption|TestIgnored|TestPermissionDenial|TestHelperApplies|TestHelperClientRefuses|TestLifecycleAdministrative|TestLifecycleDaemonReload|TestExecutorApplies|TestExecutorRefusesTampered|TestAnalyzeVerifier|TestSystemdAdminMigration
+SYSTEMDADMIN_TEST_RUN ?= TestAdministrativeSystemd|TestDropin|TestAdoption|TestIgnored|TestPermissionDenial|TestHelperApplies|TestHelperClientRefuses|TestHelperDropin|TestLifecycleAdministrative|TestLifecycleDaemonReload|TestExecutorApplies|TestExecutorRefusesTampered|TestExecutorDropin|TestAnalyzeVerifier|TestSystemdAdminMigration
 
 .PHONY: systemdadmin-test
 systemdadmin-test: ## Run the protected systemd administration tests
@@ -561,9 +561,11 @@ systemdadmin-verify: systemdadmin-test systemdadmin-coverage ## Run the systemd 
 		TestLifecycleDaemonReloadRefusesAnUnregisteredUnit \
 		TestHelperAppliesAnApprovedDropinThroughTheFixedSurface \
 		TestHelperClientRefusesAPathShapedDropinName \
+		TestHelperDropinRollbackAndUncertainKeepTheAgentVocabulary \
 		TestDropinEnvelopeIsClosedAndPathFree \
 		TestExecutorAppliesAnApprovedDropin \
 		TestExecutorRefusesTamperedDropinContent \
+		TestExecutorDropinRollbackAndUncertainKeepTheTaskOutcome \
 		TestSystemdAdminMigrationIsAdditiveAndContiguous; do \
 		grep -q -- "--- PASS: $$test" $(SYSTEMDADMIN_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \

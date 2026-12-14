@@ -302,6 +302,7 @@ func (e *operationExecutor) Execute(ctx context.Context, task generated.Task, pr
 		if actionErr != nil {
 			e.options.Logger.Warn("operation step failed", "task_id", task.ID, "step_id", step.StepID, "error", actionErr.Error())
 			if errors.Is(actionErr, adapters.ErrOperationUncertain) ||
+				errors.Is(actionErr, adapters.ErrDropinUncertain) ||
 				errors.Is(actionErr, context.DeadlineExceeded) ||
 				errors.Is(actionErr, context.Canceled) {
 				// A cancellation that arrived while the host call was in flight is not a clean

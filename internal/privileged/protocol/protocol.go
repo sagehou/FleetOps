@@ -965,6 +965,9 @@ const (
 	ReasonPermissionDenied = "permission_denied"
 	// ReasonExecutionFailed reports a definite host failure.
 	ReasonExecutionFailed = "execution_failed"
+	// ReasonDropinRolledBack reports a drop-in apply that failed after the first write and was
+	// restored to its previous version. It is a definite failure, not an unknown outcome.
+	ReasonDropinRolledBack = "dropin_rolled_back"
 	// ReasonTimeout reports that the operation exceeded its deadline. The side effect may have
 	// landed, so the caller must treat it as unknown.
 	ReasonTimeout = "timeout"
