@@ -3,12 +3,14 @@ package sqlitestore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
+	"github.com/sagehou/FleetOps/internal/storage/sqliteconn"
 )
 
 // taskRepo stores durable tasks, leases, attempts and the cancellation ledger.
@@ -116,6 +118,35 @@ func (t *taskRepo) CreateTask(ctx context.Context, task domain.Task) error {
 				step.ParametersHash, parametersJSON, formatTime(task.UpdatedAt)); err != nil {
 				return err
 			}
+		}
+		return nil
+	})
+}
+
+// AcquirePackageUpgradeLock inserts the node-wide package-upgrade singleton.
+//
+// The caller runs this inside the same transaction as the task row. A conflict on the node
+// primary key is translated to ErrPackageUpgradeInProgress so the service can report a
+// precondition rather than a generic conflict. The release is a trigger on the task's terminal
+// state, so no result/cancel/expiry path has to remember to unlock the node.
+func (t *taskRepo) AcquirePackageUpgradeLock(ctx context.Context, nodeID domain.NodeID, planID domain.PlanID, taskID domain.TaskID, acquiredAt domain.Timestamp) error {
+	if nodeID == "" || planID == "" || taskID == "" || acquiredAt.IsZero() {
+		return fmt.Errorf("%w: a package upgrade lock needs node, plan, task and instant",
+			persistence.ErrInvalidRecord)
+	}
+	return t.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO package_upgrade_locks
+			(node_id, plan_id, task_id, acquired_at) VALUES (?, ?, ?, ?)`,
+			nodeID, planID, taskID, formatTime(acquiredAt))
+		if err != nil {
+			// The driver error is classified here, not by the outer transaction: a repository
+			// called inside a caller-owned transaction never passes through mapError, and the
+			// node primary-key conflict must become ErrPackageUpgradeInProgress on both paths.
+			mapped := mapError(sqliteconn.Classify(err))
+			if errors.Is(mapped, persistence.ErrConflict) {
+				return persistence.ErrPackageUpgradeInProgress
+			}
+			return mapped
 		}
 		return nil
 	})

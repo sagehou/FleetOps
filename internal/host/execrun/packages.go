@@ -23,6 +23,8 @@ const (
 	DefaultDNF = "/usr/bin/dnf"
 	// DefaultRPM is the fixed rpm path.
 	DefaultRPM = "/usr/bin/rpm"
+	// DefaultDPKGQuery is the fixed dpkg-query path used only for installed-version read-back.
+	DefaultDPKGQuery = "/usr/bin/dpkg-query"
 	// packageMaxOutputBytes bounds one command's stdout. The adapter applies its own configured
 	// bound; this ceiling only keeps a hostile or broken host from filling memory.
 	packageMaxOutputBytes = 4 << 20
@@ -45,9 +47,10 @@ var _ packageadapter.Runner = (*PackageRunner)(nil)
 // NewPackageRunner returns the production runner with the documented absolute binaries.
 func NewPackageRunner() *PackageRunner {
 	return &PackageRunner{binaries: map[string]string{
-		"apt-get": DefaultAptGet,
-		"dnf":     DefaultDNF,
-		"rpm":     DefaultRPM,
+		"apt-get":    DefaultAptGet,
+		"dnf":        DefaultDNF,
+		"rpm":        DefaultRPM,
+		"dpkg-query": DefaultDPKGQuery,
 	}}
 }
 
@@ -194,6 +197,24 @@ func classifyPackageStderr(stderr string) packageadapter.FailureKind {
 		strings.Contains(lowered, "package lists or status file could not be parsed"),
 		strings.Contains(lowered, "metadata cache"):
 		return packageadapter.FailureMetadata
+	case strings.Contains(lowered, "no space left on device"),
+		strings.Contains(lowered, "not enough free space"),
+		strings.Contains(lowered, "insufficient disk space"),
+		strings.Contains(lowered, "disk full"):
+		return packageadapter.FailureDiskFull
+	case strings.Contains(lowered, "dpkg was interrupted"),
+		strings.Contains(lowered, "dpkg --configure -a"),
+		strings.Contains(lowered, "rpmdb needs recovery"),
+		strings.Contains(lowered, "package database is corrupt"),
+		strings.Contains(lowered, "needs to be reinstalled"):
+		return packageadapter.FailureNeedsRepair
+	case strings.Contains(lowered, "could not resolve"),
+		strings.Contains(lowered, "temporary failure resolving"),
+		strings.Contains(lowered, "network is unreachable"),
+		strings.Contains(lowered, "connection failed"),
+		strings.Contains(lowered, "failed to download"),
+		strings.Contains(lowered, "cannot download"):
+		return packageadapter.FailureNetwork
 	case strings.Contains(lowered, "read-only file system"):
 		return packageadapter.FailureRestricted
 	default:
@@ -232,6 +253,6 @@ func sanitizePackageDetail(stderr string) string {
 
 // String renders the runner for a log line.
 func (r *PackageRunner) String() string {
-	return fmt.Sprintf("package-runner(apt-get=%s, dnf=%s, rpm=%s)",
-		r.binaries["apt-get"], r.binaries["dnf"], r.binaries["rpm"])
+	return fmt.Sprintf("package-runner(apt-get=%s, dnf=%s, rpm=%s, dpkg-query=%s)",
+		r.binaries["apt-get"], r.binaries["dnf"], r.binaries["rpm"], r.binaries["dpkg-query"])
 }
