@@ -520,6 +520,19 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build node service: %w", err)
 	}
 
+	// The Resource Graph service is built before the Task Engine: plan creation freezes its #41
+	// impact analysis, and submission re-runs that analysis as an execution precondition. Wiring it
+	// through the Task Engine's narrow port keeps the plan/approval chain on one service.
+	resourceGraphService, err := resourcegraph.New(resourcegraph.Config{
+		Store:   store,
+		Audit:   auditService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build resource graph service: %w", err)
+	}
+
 	// The Task Engine is constructed after the audit service: every state change it accepts is
 	// chained in the same transaction, so a task change that cannot be audited does not commit.
 	// The event broker feeds the MCP subscription channel; it is best-effort and never blocks a
@@ -533,6 +546,7 @@ func run(args []string, stdout io.Writer) error {
 		ReadTx:        store,
 		LeaseDuration: *taskLease,
 		TaskTTL:       *taskTTL,
+		Impact:        resourceGraphService,
 		Logger:        logger,
 		Events:        taskEvents,
 	})
@@ -572,15 +586,6 @@ func run(args []string, stdout io.Writer) error {
 	driftService, err := controldrift.New(controldrift.Config{Store: store})
 	if err != nil {
 		return fmt.Errorf("build configuration drift service: %w", err)
-	}
-	resourceGraphService, err := resourcegraph.New(resourcegraph.Config{
-		Store:   store,
-		Audit:   auditService,
-		Denials: service,
-		Logger:  logger,
-	})
-	if err != nil {
-		return fmt.Errorf("build resource graph service: %w", err)
 	}
 	packageService, err := controppackages.New(controppackages.Config{
 		Store:   store,

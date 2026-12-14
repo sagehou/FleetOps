@@ -1,0 +1,131 @@
+# Immutable Dry Run Plans, Impact Snapshots and Execution Binding
+
+Owner: Issue #42. The plan/approval contract is shared with #25; the Resource Graph analysis is
+owned by #41; task execution and its state machine by #20. This page explains how the three fit
+together without a second planning or execution pipeline.
+
+The Dry Run is side-effect-free: it reads the current inventory and Resource Graph, validates the
+declared operations, freezes the impact result and writes only the plan/approval/audit rows. It
+never calls a host adapter, Agent or executor.
+
+## Position in the pipeline
+
+```
+create (validate -> capture #41 impact -> risk -> fingerprint -> proposed)
+   ├── low:             approval_not_required -> approved
+   └── medium+:         pending approval
+                              approve -> approved / reject -> rejected
+                              expire  -> expired / revoke -> invalidated
+
+submit (duplicate? -> fingerprint -> approval -> targets -> impact -> bind one task)
+```
+
+A material target, parameter, operation, risk or impact change produces a **new plan with a new
+Plan ID and fingerprint**. Content is never edited in place: the base schema's
+`plans_content_immutable` trigger refuses a rewrite, and migration `0024` adds the same write-once
+rule for the impact provenance. A new plan is a new version; the previous approval cannot authorize
+it because the approval stores the old fingerprint.
+
+Expiry is a lifecycle boundary. A proposed or approved plan whose window closed is refused at
+submission; the sweeper records the terminal state for plans nobody bound. To prevent an unbound
+plan from executing, revoke its approval (the plan becomes `invalidated`) or let it expire. #42 does
+not silently invalidate sibling plans because two legitimate plans may target the same node.
+
+## Frozen impact and its provenance
+
+`PlanService.CreatePlan` captures the snapshot once:
+
+1. If the caller supplies `PlanInput.Impact`, it is a planner-owned snapshot (the package planner
+   in #24 knows the exact package resources) and is content-bound as supplied.
+2. Otherwise the target set is translated into Resource Graph seeds and #41's `AnalyzeImpact` runs
+   at the documented depth (3). Resource targets are the seeds; a node is seeded only when the plan
+   has no resource target, so a container restart does not claim every container on its node is
+   directly changed.
+3. A target set with no graph seed (a node group or the whole instance), or a deployment with no
+   wired analyzer, records the explicit empty snapshot. It is never guessed.
+
+The snapshot keeps the directly changed resources, the indirectly affected resources with their
+deterministic shortest paths, the confidence of every entry, the depth-limit fact and the
+unverified/stale relationships that block a Critical plan. `CapturedAt` is provenance.
+
+The plan also stores `impact_provenance` (migration `0024`):
+
+| Field | Meaning |
+|---|---|
+| `source` | `graph`, `caller` or `empty` |
+| `seeds` | the exact graph analysis input, sorted and de-duplicated |
+| `depth` | the traversal depth (3 for a graph capture) |
+| `types` | relationship-type restriction; empty means every declared kind |
+| `graph_version` | SHA-256 content digest of the frozen snapshot |
+
+`graph_version` is the plan's graph version: replaying the same graph at a later instant produces
+the same digest because `CapturedAt` is excluded. A material change to the affected set, a path, a
+confidence or a blocked relationship changes it; an unrelated relationship that is not part of the
+affected closure does not. The value is stored as plan provenance and copied into `plan.created`,
+`task.created` and `plan.execution_refused` audit detail. It is not a new frozen REST field; the
+plan response's `impact.captured_at` and the plan fingerprint remain the public contract.
+
+Plan creation with a graph-derived snapshot requires `graph.read` and `resources.read` as well as
+`plans.create`: the snapshot is the caller's authorized view of the affected resources. A caller
+without those permissions receives #41's refusal; the service does not silently substitute an
+unauthorized snapshot.
+
+## Execution precheck
+
+`SubmitTask` answers a duplicate submission before doing any work, so a retry of a plan that is
+already bound returns the original task with `Idempotency-Replayed: true`. For a new binding it
+re-derives:
+
+| Check | Refusal |
+|---|---|
+| stored plan content hashes to the stored fingerprint | `precondition_failed` / `plan_fingerprint_drift` |
+| the approval row is `granted` for the same plan and fingerprint, and inside its window | `precondition_failed` / `approval_binding_drift` or `approval_expired` |
+| every node/resource/group target still exists and is executable, and a resource still belongs to the declared node | `precondition_failed` / `plan_target_drift` |
+| the stored impact matches its recorded `graph_version` | `precondition_failed` / `plan_record_integrity` |
+| a graph-derived impact re-runs to the same content digest | `precondition_failed` / `impact_snapshot_drift` |
+
+`VerifyImpactComplete` also fails closed when the affected graph is truncated or contains a
+resource the caller cannot see; that refusal keeps #41's redacted authorization error instead of
+being relabelled as drift. The caller's `tasks.operate` permission and every target's scope are
+checked before the precheck.
+
+A refusal is a real security event: `plan.execution_refused` is appended with `outcome=denied`, the
+plan id, the fingerprint, the stable `reason_code` and the compared digests. It never contains
+parameter values or resource content.
+
+## One plan, one execution
+
+`tasks.plan_id` is unique and `plans.task_id` is write-once. The task row and the plan binding
+commit in one transaction, and the binding is a compare-and-set on `status = 'approved'` plus the
+expiry window. A plan revoked or expired between the precheck and the write therefore cannot gain a
+task. The task carries the plan fingerprint, and the Agent's local attempt ledger records it too, so
+a later delivery of different approved content is refused. Reusing an `Idempotency-Key` for a
+different plan is `idempotency_conflict`, not a second task.
+
+A plan that required approval cannot be submitted with a missing or mismatched approval row. A
+plan whose target moved to another node, whose node was retired, or whose affected graph changed
+is refused rather than executed against a stale preview.
+
+## Verification
+
+`make dryrun-verify` runs the immutability, impact provenance, reproducible fingerprint, single
+binding, expiry, fingerprint drift, target drift, impact drift and audit tests against the real
+SQLite store, the real Resource Graph service and the real audit chain. The `dryrun` GitHub Actions
+job runs the same target with the race detector, repeats the suite and asserts every named test.
+See `docs/CI-REQUIRED-CHECKS.md`.
+
+## Limits and remaining work
+
+- **No graph seed for a group or instance target.** Such a plan records the explicit empty
+  snapshot. Widening impact analysis to expand a group into member nodes is a #41/RBAC decision, not
+  a silent fallback here.
+- **Planner-owned snapshots are not re-analysed.** The package planner's resource-specific snapshot
+  cannot be reconstructed from the graph; its target set and content digest are still checked.
+- **Legacy plans.** A row written before migration `0024` has no provenance. It is accepted on read
+  and keeps the pre-#42 lifecycle checks; new plans always carry a source.
+- **Graph availability.** A node-only plan seeds the node resource reported by inventory. If the
+  node has not been observed yet, #41 refuses the capture rather than inventing an empty impact.
+- **Owner emergency override and Unknown reconciliation.** These are #43. The declared service
+  methods continue to refuse with `dependency_unavailable`; #42 does not create a bypass.
+- **Approval window policy.** The risk-to-window table and MFA/self-approval rules remain #25/#43;
+  the precheck consumes them, it does not redefine them.

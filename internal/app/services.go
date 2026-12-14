@@ -800,9 +800,10 @@ type PlanInput struct {
 	Steps          []PlanStepInput
 	Parameters     map[string]any
 	IdempotencyKey string
-	// Impact is the frozen Dry Run snapshot the plan is built from. Nil means an explicit empty
-	// snapshot (the pre-#42 behaviour). A package plan supplies the package/node impact it
-	// observed; the snapshot is content-bound by the fingerprint.
+	// Impact is a planner-owned Dry Run snapshot. Nil asks the plan service to capture the #41
+	// Resource Graph analysis for the target set; a package plan supplies the package/node impact
+	// it observed because a graph re-analysis cannot reconstruct that resource list. Either value
+	// is content-bound by the fingerprint.
 	Impact *domain.ImpactSnapshot
 }
 

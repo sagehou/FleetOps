@@ -82,20 +82,13 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 	}
 
 	now := s.Now()
-	// The impact snapshot is frozen at Dry Run time. Resource Graph traversal (#40/#41) fills the
-	// arrays; a caller that already has a real snapshot (the package planner in #24) supplies it.
-	// A nil input keeps the explicit empty snapshot rather than a guessed impact.
-	impact := domain.ImpactSnapshot{
-		CapturedAt:           now,
-		DirectlyChanged:      []domain.ImpactedResource{},
-		IndirectlyAffected:   []domain.ImpactedResource{},
-		BlockedRelationships: []domain.ResourceRelationship{},
-	}
-	if input.Impact != nil {
-		impact, err = validatePlanImpact(*input.Impact, now)
-		if err != nil {
-			return app.IdempotentResult[domain.Plan]{}, err
-		}
+	// The impact snapshot is frozen at Dry Run time. When the caller supplies a planner-owned
+	// snapshot (Issue #24's package plan), it is content-bound as-is; otherwise the #41 Resource
+	// Graph analysis is used. A nil analyzer or a target set with no graph seed records the
+	// explicit empty snapshot rather than a guessed impact.
+	impact, provenance, err := s.freezePlanImpact(ctx, actor, targets, input.Impact, now)
+	if err != nil {
+		return app.IdempotentResult[domain.Plan]{}, err
 	}
 	assessment, err := domain.AssessRisk(operations, targets, impact)
 	if err != nil {
@@ -118,6 +111,7 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 	plan.Targets = targets
 	plan.Steps = steps
 	plan.Impact = impact
+	plan.ImpactProvenance = provenance
 	plan.RequiresApproval = assessment.RequiresApproval
 	plan.DryRunOnly = false
 	plan.ExpiresAt = now.Add(window.Duration())
@@ -178,13 +172,21 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 			}
 		}
 		detail := map[string]any{
-			"status":            string(plan.Status()),
-			"requires_approval": plan.RequiresApproval,
-			"operation_class":   string(assessment.OperationClass),
-			"risk_reasons":      riskReasonStrings(assessment.Reasons),
-			"operations":        planOperationNames(plan.Steps),
-			"step_count":        len(plan.Steps),
-			"target_count":      len(plan.Targets),
+			"status":                     string(plan.Status()),
+			"requires_approval":          plan.RequiresApproval,
+			"operation_class":            string(assessment.OperationClass),
+			"risk_reasons":               riskReasonStrings(assessment.Reasons),
+			"operations":                 planOperationNames(plan.Steps),
+			"step_count":                 len(plan.Steps),
+			"target_count":               len(plan.Targets),
+			"impact_source":              string(plan.ImpactProvenance.Source),
+			"impact_graph_version":       plan.ImpactProvenance.GraphVersion,
+			"impact_captured_at":         formatTimestamp(plan.Impact.CapturedAt),
+			"impact_direct_count":        len(plan.Impact.DirectlyChanged),
+			"impact_indirect_count":      len(plan.Impact.IndirectlyAffected),
+			"impact_blocked_count":       len(plan.Impact.BlockedRelationships),
+			"impact_depth_limit_reached": plan.Impact.DepthLimitReached,
+			"impact_seed_count":          len(plan.ImpactProvenance.Seeds),
 		}
 		if approval != nil {
 			detail["approval_id"] = approval.ID
@@ -758,6 +760,7 @@ func planFromStorage(stored persistence.StoredPlan) (domain.Plan, error) {
 	plan.ApprovalID = stored.ApprovalID
 	plan.TaskID = stored.TaskID
 	plan.Impact = stored.Impact
+	plan.ImpactProvenance = stored.ImpactProvenance
 	steps := make([]domain.PlanStep, 0, len(stored.Steps))
 	for _, step := range stored.Steps {
 		steps = append(steps, domain.PlanStep{

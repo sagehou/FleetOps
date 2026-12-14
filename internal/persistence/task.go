@@ -176,6 +176,9 @@ type StoredPlan struct {
 	ApprovalID       *domain.ApprovalID
 	TaskID           *domain.TaskID
 	Impact           domain.ImpactSnapshot
+	// ImpactProvenance records how Impact was produced so execution can recompute and compare it.
+	// It is provenance, excluded from the plan fingerprint.
+	ImpactProvenance domain.PlanImpactProvenance
 	// IdempotencyKey is the caller key that created the plan. It is empty for plans written by a
 	// caller that did not supply one.
 	IdempotencyKey string

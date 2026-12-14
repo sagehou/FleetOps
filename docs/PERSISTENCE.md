@@ -116,6 +116,7 @@ internal/persistence/sqlitestore/migrations/
   packages/      0021_package_update_state.sql
   maintenance/   0022_notification_retention.sql
   maintenance/   0023_retention_indexes.sql
+  tasks/         0024_dryrun_impact_provenance.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -151,14 +152,20 @@ internal/persistence/sqlitestore/migrations/
 | 0020 | #32 aggregated metric rollups and the baseline-reset token | shipped |
 | 0021 | #24 package-update current-state projection and additive event type | shipped |
 | 0022 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
-| 0023 | #28 indexes for the bounded retention queries | this PR |
-| 0024+ | next feature Issue | append in a new directory |
+| 0023 | #28 indexes for the bounded retention queries | shipped |
+| 0024 | #42 write-once impact provenance for reproducible Dry Run plans | this PR |
+| 0025+ | next feature Issue | append in a new directory |
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,
 `event_batches.received_at`, `tasks.finished_at` (partial) and a partial
 `notifications.updated_at` index for terminal deliveries. The existing composite indexes lead with
 a node/agent/series column and cannot serve a global oldest-first batch.
+
+`0024_dryrun_impact_provenance.sql` adds `plans.impact_provenance`, the analysis input and
+content digest that make a frozen #41 impact snapshot reproducible. It is an additive JSON column
+with a `{}` default, so pre-#42 plans remain readable, and a trigger makes it write-once under the
+same rule as the rest of the plan content. See [DRY-RUN.md](DRY-RUN.md).
 
 ### Runner behaviour
 

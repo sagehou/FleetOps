@@ -30,7 +30,7 @@ var _ persistence.PlanRepository = (*planRepo)(nil)
 const planColumns = `
        id, task_type, risk, status, fingerprint, targets, steps, impact,
        requires_approval, dry_run_only, created_by_kind, created_by_id,
-       created_at, expires_at, approval_id, task_id, idempotency_key`
+       created_at, expires_at, approval_id, task_id, idempotency_key, impact_provenance`
 
 // approvalColumns is the stored approval projection. Keep it in step with scanStoredApproval.
 const approvalColumns = `
@@ -65,6 +65,17 @@ func (p *planRepo) CreatePlan(ctx context.Context, plan domain.Plan, idempotency
 	if err != nil {
 		return err
 	}
+	if err := plan.ImpactProvenance.Validate(); err != nil {
+		return fmt.Errorf("%w: plan impact provenance: %w", persistence.ErrInvalidRecord, err)
+	}
+	if plan.ImpactProvenance.GraphVersion != "" &&
+		plan.ImpactProvenance.GraphVersion != domain.ImpactSnapshotDigest(plan.Impact) {
+		return fmt.Errorf("%w: plan impact provenance does not match the frozen impact snapshot", persistence.ErrInvalidRecord)
+	}
+	provenance, err := marshalPlanImpactProvenance(plan.ImpactProvenance)
+	if err != nil {
+		return err
+	}
 	requiresApproval := 0
 	if plan.RequiresApproval {
 		requiresApproval = 1
@@ -77,13 +88,14 @@ func (p *planRepo) CreatePlan(ctx context.Context, plan domain.Plan, idempotency
 		_, err := tx.ExecContext(ctx, `INSERT INTO plans
 			(id, task_type, risk, status, fingerprint, targets, steps, impact,
 			 requires_approval, dry_run_only, created_by_kind, created_by_id,
-			 created_at, expires_at, approval_id, task_id, idempotency_key)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 created_at, expires_at, approval_id, task_id, idempotency_key, impact_provenance)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			plan.ID, plan.TaskType, string(plan.Risk), string(plan.Status()), plan.Fingerprint,
 			targets, steps, impact, requiresApproval, dryRunOnly,
 			string(plan.CreatedBy.Kind), plan.CreatedBy.ID,
 			formatTime(plan.CreatedAt), formatTime(plan.ExpiresAt),
-			nullableStringPtr(plan.ApprovalID), nullableStringPtr(plan.TaskID), idempotencyKey)
+			nullableStringPtr(plan.ApprovalID), nullableStringPtr(plan.TaskID), idempotencyKey,
+			provenance)
 		return err
 	})
 }
@@ -275,6 +287,7 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 	var (
 		id, taskType, risk, status, fingerprint string
 		targetsJSON, stepsJSON, impactJSON      string
+		provenanceJSON                          string
 		requiresApproval, dryRunOnly            int
 		createdByKind, createdByID              string
 		createdAt, expiresAt                    string
@@ -282,7 +295,7 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 	)
 	if err := scanner.Scan(&id, &taskType, &risk, &status, &fingerprint, &targetsJSON, &stepsJSON,
 		&impactJSON, &requiresApproval, &dryRunOnly, &createdByKind, &createdByID,
-		&createdAt, &expiresAt, &approvalID, &taskID, &idempotencyKey); err != nil {
+		&createdAt, &expiresAt, &approvalID, &taskID, &idempotencyKey, &provenanceJSON); err != nil {
 		return persistence.StoredPlan{}, mapError(err)
 	}
 	if !contract.PlanLifecycleIsKnown(domain.PlanStatus(status)) {
@@ -304,6 +317,10 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 		return persistence.StoredPlan{}, err
 	}
 	impact, err := decodePlanImpact(impactJSON)
+	if err != nil {
+		return persistence.StoredPlan{}, err
+	}
+	provenance, err := decodePlanImpactProvenance(provenanceJSON)
 	if err != nil {
 		return persistence.StoredPlan{}, err
 	}
@@ -329,6 +346,7 @@ func scanStoredPlan(scanner interface{ Scan(...any) error }) (persistence.Stored
 		CreatedAt:        created,
 		ExpiresAt:        expires,
 		Impact:           impact,
+		ImpactProvenance: provenance,
 		IdempotencyKey:   idempotencyKey.String,
 	}
 	if approvalID.Valid && approvalID.String != "" {
@@ -603,12 +621,63 @@ func decodePlanImpact(raw string) (domain.ImpactSnapshot, error) {
 	return impact, nil
 }
 
+// marshalPlanImpactProvenance renders the reproducible analysis input and content version.
+func marshalPlanImpactProvenance(provenance domain.PlanImpactProvenance) (string, error) {
+	document := planImpactProvenanceJSON{
+		Source:       string(provenance.Source),
+		Seeds:        make([]string, 0, len(provenance.Seeds)),
+		Depth:        provenance.Depth,
+		Types:        make([]string, 0, len(provenance.Types)),
+		GraphVersion: provenance.GraphVersion,
+	}
+	for _, seed := range provenance.Seeds {
+		document.Seeds = append(document.Seeds, seed)
+	}
+	for _, kind := range provenance.Types {
+		document.Types = append(document.Types, string(kind))
+	}
+	return marshalJSON(document, "{}")
+}
+
+// decodePlanImpactProvenance reads a stored provenance document. A legacy `{}` row is valid.
+func decodePlanImpactProvenance(raw string) (domain.PlanImpactProvenance, error) {
+	var document planImpactProvenanceJSON
+	if err := unmarshalJSON(raw, &document); err != nil {
+		return domain.PlanImpactProvenance{}, fmt.Errorf("%w: plan impact provenance: %w", persistence.ErrCorrupt, err)
+	}
+	provenance := domain.PlanImpactProvenance{
+		Source:       domain.PlanImpactSource(document.Source),
+		Seeds:        make([]domain.ResourceID, 0, len(document.Seeds)),
+		Depth:        document.Depth,
+		Types:        make([]domain.RelationshipType, 0, len(document.Types)),
+		GraphVersion: document.GraphVersion,
+	}
+	for _, seed := range document.Seeds {
+		provenance.Seeds = append(provenance.Seeds, seed)
+	}
+	for _, kind := range document.Types {
+		provenance.Types = append(provenance.Types, domain.RelationshipType(kind))
+	}
+	if err := provenance.Validate(); err != nil {
+		return domain.PlanImpactProvenance{}, fmt.Errorf("%w: plan impact provenance: %w", persistence.ErrCorrupt, err)
+	}
+	return provenance, nil
+}
+
 type planImpactJSON struct {
 	CapturedAt           string                     `json:"captured_at,omitempty"`
 	DirectlyChanged      []impactedResourceJSON     `json:"directly_changed"`
 	IndirectlyAffected   []impactedResourceJSON     `json:"indirectly_affected"`
 	DepthLimitReached    bool                       `json:"depth_limit_reached"`
 	BlockedRelationships []resourceRelationshipJSON `json:"blocked_relationships"`
+}
+
+type planImpactProvenanceJSON struct {
+	Source       string   `json:"source,omitempty"`
+	Seeds        []string `json:"seeds,omitempty"`
+	Depth        int      `json:"depth,omitempty"`
+	Types        []string `json:"types,omitempty"`
+	GraphVersion string   `json:"graph_version,omitempty"`
 }
 
 type impactedResourceJSON struct {

@@ -126,23 +126,21 @@ mode because a frozen change snapshot can only contain active, unverified or sta
 ## The frozen snapshot and Issue #25
 
 `AnalyzeImpact` returns `ImpactAnalysis.Snapshot`, which is exactly `domain.ImpactSnapshot` and is
-assignable to `PlanInput.Impact` without translation:
+assignable to `PlanInput.Impact` without translation. Issue #42's `PlanService.CreatePlan` calls the
+same method when the caller does not supply a planner-owned snapshot:
 
 ```go
-analysis, err := graph.AnalyzeImpact(ctx, actor, app.ImpactRequest{
-    Targets: []domain.ResourceID{containerID},
-    Depth:   3,
-})
-if err != nil {
-    return err
-}
 plan, err := plans.CreatePlan(ctx, actor, app.PlanInput{
-    TaskType: "docker.container.restart",
-    Targets:  targets,
+    TaskType: "docker.container.inspect",
+    Targets:  []domain.ResourceScope{{Type: contract.ScopeTypeResource, ID: containerID}},
     Steps:    steps,
-    Impact:   &analysis.Snapshot,
 })
 ```
+
+The plan service derives the seed set from the plan targets, records the analysis input and content
+digest as plan provenance, and freezes the resulting snapshot into the plan. A planner-owned
+snapshot (the package planner in #24) is passed through `PlanInput.Impact` and content-bound as
+supplied.
 
 The snapshot is part of the plan fingerprint, so a material change to the affected set, a path, a
 confidence or an uncertain relationship invalidates an approval. `CapturedAt` is provenance and is
@@ -150,8 +148,8 @@ excluded from the fingerprint and from `domain.ImpactSnapshotDigest`. Two analys
 therefore have the same digest even when they are captured at different instants; that is the
 reproducibility property the plan/approval chain depends on.
 
-Wiring traversal into the REST plan-create route is Issue #42. This Issue provides the service call
-and the frozen value; it does not change the plan contract or run a second analysis in `PlanService`.
+Issue #42 also re-runs `VerifyImpactComplete` from the recorded analysis input at submission and
+refuses with `impact_snapshot_drift` when the digest changed. See [DRY-RUN.md](DRY-RUN.md).
 
 ## Authorization and non-disclosure
 
@@ -218,7 +216,8 @@ the non-disclosure rules before anything leaves the process.
 ## Operational limits and remaining work
 
 - The frozen contract has no graph route or MCP tool. #35 owns MCP Tools/Resources; #42 owns the Dry
-  Run integration. Both should call this service rather than reimplementing traversal.
+  Run integration and calls this service from plan creation and the execution precheck instead of
+  reimplementing traversal.
 - A resource-scoped grant does not resolve to its node. This is deliberate fail-closed behaviour; a
   future RBAC decision can add the mapping without changing the impact snapshot.
 - A traversal that hits a hard bound prevents an impact snapshot, by design. The service does not

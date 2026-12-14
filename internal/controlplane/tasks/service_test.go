@@ -144,6 +144,9 @@ func (h *harness) seed(t *testing.T) {
 			groupID := testNodeGroup
 			hydrated.NodeGroupID = &groupID
 		}
+		if err := hydrated.ApplyTrigger("enrollment_completed", testNow); err != nil {
+			t.Fatalf("activate node: %v", err)
+		}
 		if err := h.store.Nodes().CreateNode(ctx, *hydrated); err != nil {
 			t.Fatalf("create node: %v", err)
 		}

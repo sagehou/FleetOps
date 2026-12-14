@@ -16,8 +16,8 @@ import (
 // mutable fields are the lifecycle status and the approval/execution bindings, which are written
 // with compare-and-set expectations so a concurrent decision cannot overwrite another one.
 type PlanRepository interface {
-	// CreatePlan inserts one immutable plan and its idempotency key. A duplicate id or key fails
-	// with ErrConflict instead of producing a second plan.
+	// CreatePlan inserts one immutable plan, its impact provenance and its idempotency key. A
+	// duplicate id or key fails with ErrConflict instead of producing a second plan.
 	CreatePlan(ctx context.Context, plan domain.Plan, idempotencyKey string) error
 	// GetPlan returns one plan with its impact snapshot and binding.
 	GetPlan(ctx context.Context, id domain.PlanID) (StoredPlan, error)
