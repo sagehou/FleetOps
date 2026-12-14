@@ -33,7 +33,7 @@ local fallback. A missing required backend field, Secret file or restore root al
 | Flag | Required | Meaning |
 |---|---|---|
 | `--restic-backend` | yes | `local`, `s3` or `ssh`; empty disables the off-host copy |
-| `--restic-passphrase-file` | yes | Secret file containing the repository passphrase |
+| `--restic-password-file` | yes | Secret file containing the repository passphrase |
 | `--restic-binary` | no | `restic` or an absolute path whose base name is `restic` |
 | `--restic-cache-dir` | no | default `<data-dir>/cache/restic` |
 | `--restic-restore-root` | no | private parent for restore drills; default `<data-dir>/restore/restic` |
@@ -92,7 +92,7 @@ missing key fails instead of prompting on a service with no terminal.
 
 ## Credential handling
 
-The passphrase is passed to Restic only as `--passphrase-file <path>`. The path is not a secret;
+The passphrase is passed to Restic only as `--password-file <path>`. The path is not a secret;
 the bytes never appear in argv, the child environment, a log line, a SQLite column or the
 maintenance status document. The adapter reads the file once into memory solely to redact known
 values from captured Restic output, and discards it with the engine.
@@ -126,7 +126,7 @@ validated backend fields, and starts the binary with `exec.CommandContext`.
 The global prefix is:
 
 ```text
---repo <repository> --passphrase-file <secret-path> [-o <backend-option> ...]
+--repo <repository> --password-file <secret-path> [-o <backend-option> ...]
 ```
 
 `s3.region=<region>` and `sftp.port=<port>` are the only generated `-o` values. A snapshot ID is
@@ -292,6 +292,11 @@ not-initialized and integrity classification; idempotent init and duplicate-snap
 SQLite snapshot uploaded through a fake executor, restored and verified against a real temporary
 SQLite workspace; a non-empty restore target refused without touching its contents; and the
 maintenance status retaining a failed off-host copy without losing the local restore point.
+
+One further case keeps this page honest: it reads the flag name declared in
+`cmd/fleetops-controlplane/main.go` and the argv element built in `internal/backup/restic/engine.go`
+and requires both exact tokens here. A rename on either side fails the gate instead of leaving a
+page an operator follows into "flag provided but not defined".
 
 No test installs Restic, reaches a network, uses an SSH host, needs an S3 account or reads a real
 credential. The job treats a skipped test as a failure.

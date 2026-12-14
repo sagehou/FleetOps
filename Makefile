@@ -602,7 +602,7 @@ maintenance-verify: maintenance-test maintenance-test-repeat maintenance-coverag
 
 RESTIC_DIR ?= $(DIST_DIR)/restic
 RESTIC_PACKAGES := ./internal/backup/... ./internal/controlplane/maintenance/... ./cmd/fleetops-controlplane/...
-RESTIC_TEST_PATTERN := TestRestic|TestBackend|TestFixedArgv|TestPasswordFile|TestMaintenanceRestic|TestRunRejectsRestic
+RESTIC_TEST_PATTERN := TestRestic|TestBackend|TestFixedArgv|TestPasswordFile|TestMaintenanceRestic|TestRunRejectsRestic|TestDocumentedFlags
 
 .PHONY: restic-test
 restic-test: ## Run the fixed-argv, secret-hygiene, backend and restore-drill tests

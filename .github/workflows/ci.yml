@@ -1300,6 +1300,7 @@ jobs:
             TestResticRestoreRefusesNonEmptyTarget
             TestResticBackupRejectsNonSQLiteFile
             TestResticConfigRejectsMissingPasswordFile
+            TestDocumentedFlagsMatchImplementation
             TestMaintenanceResticBackupRecordsSnapshot
             TestMaintenanceResticFailureKeepsLocalRestorePoint
             TestMaintenanceResticFailureCodes

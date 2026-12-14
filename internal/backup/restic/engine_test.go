@@ -283,6 +283,17 @@ func TestFixedArgvForEveryOperation(t *testing.T) {
 	if strings.Join(initCalls[0].Args, "\x00") != strings.Join(expectedInit, "\x00") {
 		t.Fatalf("init argv = %v, want %v", initCalls[0].Args, expectedInit)
 	}
+	snapshotCalls := findCalls(calls, "snapshots")
+	if len(snapshotCalls) != 2 {
+		// One explicit Snapshots call, plus the idempotency lookup inside Backup.
+		t.Fatalf("snapshots calls = %d, want 2", len(snapshotCalls))
+	}
+	expectedSnapshots := append(baseArgs(fixture), "snapshots", "--json")
+	for index, call := range snapshotCalls {
+		if strings.Join(call.Args, "\x00") != strings.Join(expectedSnapshots, "\x00") {
+			t.Fatalf("snapshots argv %d = %v, want %v", index, call.Args, expectedSnapshots)
+		}
+	}
 	backupCalls := findCalls(calls, "backup")
 	if len(backupCalls) != 1 {
 		t.Fatalf("backup calls = %d, want 1", len(backupCalls))
