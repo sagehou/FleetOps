@@ -204,7 +204,7 @@ func (s *Service) ReconcileUnknown(ctx context.Context, actor app.Actor, taskID 
 		if err := repos.Tasks().CreateReconciliation(ctx, record); err != nil {
 			return err
 		}
-		if !correction {
+		if !correction && trigger != "" {
 			if err := current.ApplyTrigger(trigger, now); err != nil {
 				return fmt.Errorf("apply reconciliation: %w", err)
 			}

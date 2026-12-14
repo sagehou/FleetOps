@@ -809,7 +809,7 @@ func TestUnknownReconciliationCorrectionIsAppended(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("records = %d, want the original plus one correction", len(records))
 	}
-	if records[0] != originalRecord {
+	if !sameReconciliation(records[0], originalRecord) {
 		t.Fatalf("the original row changed: %+v -> %+v", originalRecord, records[0])
 	}
 	correction := records[1]
@@ -945,4 +945,30 @@ func mustOnlyManualRecord(t *testing.T, h *harness, taskID domain.TaskID) persis
 		t.Fatalf("manual records = %d, want exactly one confirmed decision", len(found))
 	}
 	return found[0]
+}
+
+// sameReconciliation compares two ledger rows by value, dereferencing the optional step-up
+// evidence so a re-read row is not reported as changed merely because its pointers differ.
+func sameReconciliation(left, right persistence.TaskReconciliation) bool {
+	if left.ID != right.ID || left.TaskID != right.TaskID || left.Sequence != right.Sequence ||
+		left.Kind != right.Kind || left.Decision != right.Decision ||
+		left.FromStatus != right.FromStatus || left.ToStatus != right.ToStatus ||
+		left.Attempt != right.Attempt || left.EvidenceSnapshotID != right.EvidenceSnapshotID ||
+		left.Reason != right.Reason || left.ActorKind != right.ActorKind ||
+		left.ActorID != right.ActorID || left.ActorRole != right.ActorRole ||
+		left.Correction != right.Correction || left.Supersedes != right.Supersedes ||
+		!left.CreatedAt.Equal(right.CreatedAt) {
+		return false
+	}
+	if (left.StepUpMethod == nil) != (right.StepUpMethod == nil) ||
+		(left.StepUpAt == nil) != (right.StepUpAt == nil) {
+		return false
+	}
+	if left.StepUpMethod != nil && *left.StepUpMethod != *right.StepUpMethod {
+		return false
+	}
+	if left.StepUpAt != nil && !left.StepUpAt.Equal(*right.StepUpAt) {
+		return false
+	}
+	return true
 }
