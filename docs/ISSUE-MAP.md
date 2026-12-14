@@ -55,7 +55,7 @@ Project progress tracker: [Issue #56](https://github.com/sagehou/FleetOps/issues
 | #48 | MCP evidence preauthorization, Strict ZIP and authenticated delivery |
 | #49 | Export ID Legal Hold and 90-day review |
 | #50 | [Restic adapter and Local/S3/SSH storage backends](BACKUP.md) |
-| #51 | Application-consistent backup, restore validation and DR |
+| #51 | [Application-consistent backup, restore validation and DR](DISASTER-RECOVERY.md) |
 | #52 | Restricted privileged helper and fixed typed operations |
 | #53 | Integration harness, fault injection and threat-model regression |
 | #54 | Full systemd management and protected Drop-in workflow |

@@ -104,6 +104,7 @@ func run(args []string, stdout io.Writer) error {
 	backupInterval := fs.Duration("backup-interval", 24*time.Hour, "cadence of the verified Control Plane backup (0 disables scheduled backups)")
 	backupRetain := fs.Int("backup-retain", maintenance.DefaultBackupRetain, "number of scheduled restore points to keep")
 	backupVerifyRestore := fs.Bool("backup-verify-restore", true, "restore each snapshot into the isolated workspace and verify the migration ledger")
+	writeFreezeFile := fs.String("write-freeze-file", "", "disaster-recovery write-freeze marker (default <data-dir>/disaster-recovery/write.freeze)")
 	resticBackend := fs.String("restic-backend", "", "off-host restic backend: local, s3 or ssh (empty disables the off-host copy)")
 	resticPasswordFile := fs.String("restic-password-file", "", "Secret file holding the restic repository password (required when restic is enabled)")
 	resticBinary := fs.String("restic-binary", "restic", "restic executable name or absolute path")
@@ -352,6 +353,17 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
+	}
+	absoluteDataDir, err := filepath.Abs(*dataDir)
+	if err != nil {
+		return fmt.Errorf("resolve data directory: %w", err)
+	}
+	writeFreezePath := strings.TrimSpace(*writeFreezeFile)
+	if writeFreezePath == "" {
+		writeFreezePath = filepath.Join(absoluteDataDir, "disaster-recovery", "write.freeze")
+	}
+	if err := os.MkdirAll(filepath.Dir(writeFreezePath), 0o700); err != nil {
+		return fmt.Errorf("create write-freeze marker directory: %w", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -1024,6 +1036,8 @@ func run(args []string, stdout io.Writer) error {
 		MCP:          mcpHandler,
 		Credentials:  credentialService,
 		Denials:      service,
+		// The write-freeze marker is the same durable file the workflow writes and removes.
+		WriteFreezeFile: writeFreezePath,
 	})
 	if err != nil {
 		return fmt.Errorf("build HTTP adapter: %w", err)

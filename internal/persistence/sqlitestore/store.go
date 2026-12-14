@@ -248,6 +248,11 @@ func (s *Store) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: &repos{store: s}}
 }
 
+// DisasterRecovery returns the batch, drill and workflow metadata surface owned by Issue #51.
+func (s *Store) DisasterRecovery() persistence.DisasterRecoveryRepository {
+	return &disasterRecoveryRepo{r: &repos{store: s}}
+}
+
 // SystemdAdmin returns the operator management and drop-in revision surface (Issue #54).
 func (s *Store) SystemdAdmin() persistence.SystemdAdminRepository {
 	return &systemdAdminRepo{r: &repos{store: s}}
@@ -658,6 +663,9 @@ func (r *repos) EvidenceRedaction() persistence.EvidenceRedactionRepository {
 }
 func (r *repos) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: r}
+}
+func (r *repos) DisasterRecovery() persistence.DisasterRecoveryRepository {
+	return &disasterRecoveryRepo{r: r}
 }
 func (r *repos) SystemdAdmin() persistence.SystemdAdminRepository {
 	return &systemdAdminRepo{r: r}

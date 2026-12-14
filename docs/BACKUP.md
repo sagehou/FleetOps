@@ -258,7 +258,8 @@ For a manual recovery:
 - Restic repository pruning, forget policies and account/repository lifecycle belong to
   `vps-backup` / `restic-gateway`. This adapter does not run `forget`, `prune` or `unlock`.
 - It does not implement application stop/freeze hooks, single-file or Docker-volume restore, DNS
-  switching or disaster-recovery orchestration; those are Issue #51.
+  switching or disaster-recovery orchestration; those are Issue #51, documented in
+  [DISASTER-RECOVERY.md](DISASTER-RECOVERY.md).
 - It does not store a repository, plan or snapshot table in SQLite. The verified snapshot identity
   and checksum live in the mode-`0600` maintenance status document, alongside the local restore
   point. This is why Issue #50 adds **no migration**; there is no new database state, and a
