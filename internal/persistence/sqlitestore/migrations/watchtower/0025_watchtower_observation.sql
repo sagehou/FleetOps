@@ -103,6 +103,10 @@ ALTER TABLE notifications_new RENAME TO notifications;
 CREATE INDEX notifications_due_idx ON notifications (state, next_attempt_at);
 CREATE INDEX notifications_created_idx ON notifications (created_at, id);
 CREATE INDEX notifications_node_idx ON notifications (node_id, created_at);
+-- Added by maintenance migration 0023; the rebuild must preserve it.
+CREATE INDEX notifications_retention_idx
+	ON notifications (updated_at)
+	WHERE state IN ('delivered', 'failed', 'expired');
 
 CREATE TABLE events_new (
 	event_id        TEXT    NOT NULL PRIMARY KEY,
