@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify packages-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify approval-verify ops-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, package update, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, approval, controlled-operation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify drift-verify packages-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, configuration drift, package update, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -1179,6 +1179,54 @@ mcptasks-verify: mcptasks-test mcptasks-coverage ## Run the MCP Tasks gate and a
 		count=$$((count + 1)); \
 	done; \
 	echo "mcptasks: $$count named acceptance tests ran and passed"
+
+## --- MCP tools, resources, prompts and completion (Issue #35) ----------------
+#
+# The evidence is surface behaviour: every advertised tool schema is enforced, an unauthorized
+# entry point is refused and audited without touching the data layer, every resource template
+# resolves through the scope chain, the cache/prefer-live/require-live modes and concurrent
+# coalescing are bounded, prompts are deterministic and escaped, completion is scope-filtered
+# and bounded, the new read/write methods spend the right quota class, and the 2025 adapter
+# translates the same methods.
+
+MCPSURFACE_DIR ?= $(DIST_DIR)/mcpsurface
+MCPSURFACE_PACKAGES := ./internal/mcp/... ./internal/controlplane/mcpcompat/... ./internal/controlplane/mcpapi/... ./internal/controlplane/mcphttp/...
+
+.PHONY: mcpsurface-test
+mcpsurface-test: ## Run the MCP tools, resources, prompts and completion tests
+	mkdir -p $(MCPSURFACE_DIR)
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(MCPSURFACE_DIR)/coverage.out \
+		$(MCPSURFACE_PACKAGES) 2>&1 | tee $(MCPSURFACE_DIR)/test.log
+
+.PHONY: mcpsurface-coverage
+mcpsurface-coverage: ## Report MCP surface coverage from the last run
+	@if [ -s $(MCPSURFACE_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(MCPSURFACE_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make mcpsurface-test first"; exit 1; \
+	fi
+
+.PHONY: mcpsurface-verify
+mcpsurface-verify: mcpsurface-test mcpsurface-coverage ## Run the MCP surface gate and assert named evidence
+	@count=0; for test in \
+		TestToolSchemasEnforceMissingExtraAndType \
+		TestUnauthorizedSurfaceRecordsAuthzDenied \
+		TestResourcesResolveAuthorizedTemplates \
+		TestFreshnessCacheModesAndRequestCoalescing \
+		TestPromptsAreDeterministicAndDoNotLeakContext \
+		TestCompletionIsBoundedAndScopeFiltered \
+		TestRateClassesCoverTheWholeSurface \
+		TestEveryPublishedToolDeclaresItsRateClass \
+		TestGrantsFingerprintChangesWithPermissions \
+		TestUnitAndContainerResourcesUseStableIdentity \
+		TestResourceCacheInvalidatedByWrite \
+		TestCompatibilityServesPromptsAndCompletion \
+		TestCompatibilityRefusesDeprecatedPromptCapabilities; do \
+		grep -q -- "--- PASS: $$test" $(MCPSURFACE_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "mcpsurface: $$count named acceptance tests ran and passed"
 
 ## --- RBAC, resource scopes and Agent ceilings (Issue #31) --------------------
 #
