@@ -1,0 +1,12 @@
+-- 0031_disasterrecovery_reserved.sql
+--
+-- Gap-filler for Issue #51.
+--
+-- Issue #45 owns migration 0031 on its in-flight branch. Issue #51's migration is 0032, and the
+-- migration loader requires the global version sequence to be contiguous from 1, so this
+-- comment-only file fills the 0031 slot until #45 lands. It creates no object and changes no
+-- schema; the merge owner renumbers it (or replaces it with #45's migration) before landing.
+--
+-- This is deliberately additive and comment-only: the repository must never contain a silent
+-- no-op that looks like a real schema change, and the owner has agreed to renumber collisions
+-- before merge (the same rule applied to 0022 -> 0024 and 0027 -> 0028).

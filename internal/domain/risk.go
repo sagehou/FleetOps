@@ -82,6 +82,8 @@ var operationVerbs = map[string]struct {
 	"reload":   {class: OperationClassOperate, reversible: true},
 	"enable":   {class: OperationClassOperate, reversible: true},
 	"disable":  {class: OperationClassOperate, reversible: true},
+	"mask":     {class: OperationClassOperate, reversible: true},
+	"unmask":   {class: OperationClassOperate, reversible: true},
 	"pause":    {class: OperationClassOperate, reversible: true},
 	"unpause":  {class: OperationClassOperate, reversible: true},
 	"resume":   {class: OperationClassOperate, reversible: true},

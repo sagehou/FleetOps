@@ -10,12 +10,13 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 )
 
-// Lifecycle is the fixed systemd mutation adapter for Issue #21.
+// Lifecycle is the fixed systemd mutation adapter for Issues #21 and #54.
 //
-// It shares the read-only adapter's registered unit scope and runner, but exposes only start,
-// stop and restart for one unit name that already matches that registration. There is no enable,
-// disable, mask, arbitrary property or command-line path: those remain Issue #54's work. Every
-// invocation is a fixed argv, so the only variable part is the validated unit name after `--`.
+// It shares the read-only adapter's registered unit scope and runner, but exposes only the
+// declared verbs for one unit name that already matches that registration: start, stop, restart,
+// enable, disable, mask, unmask and daemon-reload. There is no arbitrary property or command-line
+// path. Every invocation is a fixed argv, so the only variable part is the validated unit name
+// after `--` (daemon-reload takes no operand at all).
 type Lifecycle struct {
 	reader *Adapter
 }
@@ -34,6 +35,10 @@ func NewLifecycle(config Config) (*Lifecycle, error) {
 	return &Lifecycle{reader: reader}, nil
 }
 
+// Reader returns the shared read-only adapter. Callers that need a second fixed surface (the
+// drop-in store) must build it from the same registration rather than constructing a laxer one.
+func (l *Lifecycle) Reader() *Adapter { return l.reader }
+
 // StartUnit starts one registered unit.
 func (l *Lifecycle) StartUnit(ctx context.Context, ref adapters.UnitRef) error {
 	return l.action(ctx, ref, "start")
@@ -49,6 +54,33 @@ func (l *Lifecycle) RestartUnit(ctx context.Context, ref adapters.UnitRef) error
 	return l.action(ctx, ref, "restart")
 }
 
+// EnableUnit enables one registered unit.
+func (l *Lifecycle) EnableUnit(ctx context.Context, ref adapters.UnitRef) error {
+	return l.action(ctx, ref, "enable")
+}
+
+// DisableUnit disables one registered unit.
+func (l *Lifecycle) DisableUnit(ctx context.Context, ref adapters.UnitRef) error {
+	return l.action(ctx, ref, "disable")
+}
+
+// MaskUnit masks one registered unit.
+func (l *Lifecycle) MaskUnit(ctx context.Context, ref adapters.UnitRef) error {
+	return l.action(ctx, ref, "mask")
+}
+
+// UnmaskUnit unmasks one registered unit.
+func (l *Lifecycle) UnmaskUnit(ctx context.Context, ref adapters.UnitRef) error {
+	return l.action(ctx, ref, "unmask")
+}
+
+// DaemonReload reloads the manager configuration. The unit reference is the plan's target and is
+// validated against the registered scope, but the fixed argv carries no operand: daemon-reload is
+// a manager-wide action, never an arbitrary unit argument.
+func (l *Lifecycle) DaemonReload(ctx context.Context, ref adapters.UnitRef) error {
+	return l.action(ctx, ref, "daemon-reload")
+}
+
 // action validates the unit against the registration and runs one fixed systemctl argv.
 func (l *Lifecycle) action(ctx context.Context, ref adapters.UnitRef, verb string) error {
 	name := strings.TrimSpace(ref.Name)
@@ -58,15 +90,19 @@ func (l *Lifecycle) action(ctx context.Context, ref adapters.UnitRef, verb strin
 	if !l.permitted(name) {
 		return fmt.Errorf("%w: unit %q is outside the registered lifecycle scope", adapters.ErrDenied, name)
 	}
+	argv := []string{verb}
 	switch verb {
-	case "start", "stop", "restart":
+	case "start", "stop", "restart", "enable", "disable", "mask", "unmask":
+		argv = append(argv, "--no-ask-password", "--", name)
+	case "daemon-reload":
+		// No operand and no `--`: the verb itself is the whole command. The unit was validated
+		// above so a caller cannot use daemon-reload as an unscoped entry point.
 	default:
 		return fmt.Errorf("%w: undeclared systemd lifecycle verb", adapters.ErrDenied)
 	}
 	if err := l.reader.ensureServiceManager(ctx); err != nil {
 		return err
 	}
-	argv := []string{verb, "--no-ask-password", "--", name}
 	if _, err := l.reader.run(ctx, argv); err != nil {
 		return l.classify(ctx, err)
 	}

@@ -108,12 +108,17 @@ func TestHelperCommandCheckReportsTheServedCatalogue(t *testing.T) {
 	if report.AgentID != "agent-1" || report.NodeID != "node-1" {
 		t.Fatalf("report = %+v", report)
 	}
-	if len(report.Capabilities) != 3 {
-		t.Fatalf("capabilities = %+v, want the three unit operations", report.Capabilities)
+	wantOperations := []string{
+		"systemd.unit.start", "systemd.unit.stop", "systemd.unit.restart",
+		"systemd.unit.enable", "systemd.unit.disable", "systemd.unit.mask",
+		"systemd.unit.unmask", "systemd.daemon.reload", "systemd.unit.dropin.apply",
 	}
-	for _, capability := range report.Capabilities {
-		if capability.TargetKind != "systemd_unit" {
-			t.Fatalf("capability = %+v", capability)
+	if len(report.Capabilities) != len(wantOperations) {
+		t.Fatalf("capabilities = %+v, want the %d declared unit operations", report.Capabilities, len(wantOperations))
+	}
+	for index, capability := range report.Capabilities {
+		if capability.TargetKind != "systemd_unit" || capability.Operation != wantOperations[index] {
+			t.Fatalf("capability[%d] = %+v, want %s", index, capability, wantOperations[index])
 		}
 	}
 	if len(report.KeyFingerprints) != 1 || report.KeyFingerprints[0] != key.Fingerprint {

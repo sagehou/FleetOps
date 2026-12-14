@@ -158,6 +158,10 @@ type Repositories interface {
 	// members, shadow restore drills and checkpointed recovery workflow runs. It stores metadata
 	// only; the snapshot and state files remain outside the live database.
 	DisasterRecovery() DisasterRecoveryRepository
+	// SystemdAdmin is the additive surface owned by Issue #54: the operator's unit management
+	// decision and the exact content of an approved drop-in revision. It is separate from the
+	// resource inventory because a decision must survive every later observation.
+	SystemdAdmin() SystemdAdminRepository
 }
 
 // AuditEventFilter is a declared audit list filter.

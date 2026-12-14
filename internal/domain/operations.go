@@ -48,6 +48,11 @@ type OperationParameterKind string
 const (
 	// OperationParameterKindResourceID is a stable Resource ID that must match the step's target.
 	OperationParameterKindResourceID OperationParameterKind = "resource_id"
+	// OperationParameterKindSHA256 is a canonical `sha256:<64 lowercase hex>` digest. It binds a
+	// drop-in revision or an expected prior content hash without carrying the content itself.
+	OperationParameterKindSHA256 OperationParameterKind = "sha256"
+	// OperationParameterKindDropinName is a validated systemd drop-in file name, never a path.
+	OperationParameterKindDropinName OperationParameterKind = "dropin_name"
 )
 
 // OperationParameterSchema declares one parameter's name, type and bounds.
@@ -76,6 +81,29 @@ const (
 	OperationSystemdStart   = "systemd.unit.start"
 	OperationSystemdStop    = "systemd.unit.stop"
 	OperationSystemdRestart = "systemd.unit.restart"
+
+	// Issue #54 extends the same closed catalogue with administrative verbs. They are still one
+	// fixed name, one target kind and one task type; the helper verb is declared separately.
+	OperationSystemdEnable       = "systemd.unit.enable"
+	OperationSystemdDisable      = "systemd.unit.disable"
+	OperationSystemdMask         = "systemd.unit.mask"
+	OperationSystemdUnmask       = "systemd.unit.unmask"
+	OperationSystemdDaemonReload = "systemd.daemon.reload"
+	// OperationSystemdDropinApply is the protected configuration workflow. Its step binds the
+	// unit, the drop-in file name and the content digest; the content itself travels in the
+	// task's opaque checkpoint, never in the plan or audit chain.
+	OperationSystemdDropinApply = "systemd.unit.dropin.apply"
+)
+
+// Audit actions recorded by the systemd administration workflow (Issue #54). They are stable
+// machine values; audit detail carries hashes and file names, never drop-in content.
+const (
+	AuditActionSystemdManagementChanged = "systemd.unit.management_changed"
+	AuditActionSystemdDropinPlanned     = "systemd.dropin.planned"
+	AuditActionSystemdDropinApplied     = "systemd.dropin.applied"
+	AuditActionSystemdDropinFailed      = "systemd.dropin.failed"
+	AuditActionSystemdDropinRolledBack  = "systemd.dropin.rolled_back"
+	AuditActionSystemdDropinRead        = "systemd.dropin.read"
 )
 
 // MaxControlledPlanTargets bounds one controlled batch across every adapter.
@@ -91,6 +119,27 @@ const MaxControlledPlanTargets = 10
 // the value is the Resource ID the plan already names, never a credential.
 const OperationParameterResourceID = "resource_id"
 
+// Additional declared parameters of the protected systemd configuration workflow.
+const (
+	// OperationParameterDropinName is the drop-in file name relative to the unit's `.d` directory.
+	// It is a name, never a path: separators, `..` and a leading dash are rejected.
+	OperationParameterDropinName = "dropin_name"
+	// OperationParameterDropinRevision is the content digest of the exact drop-in the operator
+	// approved. The Agent and the helper both recompute it from the content they hold.
+	OperationParameterDropinRevision = "dropin_revision"
+	// OperationParameterDropinBefore is the digest of the content the operator expects to
+	// replace, `absent` when the file did not exist, or `unknown` when no prior version is known.
+	// A concrete value makes a stale approval fail before anything is written; unknown still
+	// records the actual prior digest on the host instead of overwriting blindly.
+	OperationParameterDropinBefore = "dropin_before"
+)
+
+// MaxDropinNameLength bounds one drop-in file name.
+const MaxDropinNameLength = 96
+
+// MaxDropinContentBytes bounds the exact content an approved drop-in may carry.
+const MaxDropinContentBytes = 16 << 10
+
 // controlledOperations is the complete catalogue in declaration order.
 var controlledOperations = []ControlledOperation{
 	{Name: OperationDockerStart, TargetKind: contract.ResourceKindContainer, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
@@ -102,6 +151,12 @@ var controlledOperations = []ControlledOperation{
 	{Name: OperationSystemdStart, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
 	{Name: OperationSystemdStop, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
 	{Name: OperationSystemdRestart, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdEnable, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdDisable, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdMask, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdUnmask, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdDaemonReload, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledResourceBinding()},
+	{Name: OperationSystemdDropinApply, TargetKind: contract.ResourceKindSystemdUnit, Reversible: true, ProtectedTargetsAreRefused: true, Parameters: controlledDropinBinding()},
 }
 
 // controlledResourceBinding returns the one-parameter schema shared by every lifecycle operation.
@@ -113,6 +168,27 @@ func controlledResourceBinding() []OperationParameterSchema {
 		MinLength: 1,
 		MaxLength: 128,
 	}}
+}
+
+// controlledDropinBinding is the closed parameter schema of the drop-in workflow.
+func controlledDropinBinding() []OperationParameterSchema {
+	return []OperationParameterSchema{
+		{Name: OperationParameterResourceID, Kind: OperationParameterKindResourceID, Required: true, MinLength: 1, MaxLength: 128},
+		{Name: OperationParameterDropinName, Kind: OperationParameterKindDropinName, Required: true, MinLength: 1, MaxLength: MaxDropinNameLength},
+		{Name: OperationParameterDropinRevision, Kind: OperationParameterKindSHA256, Required: true, MinLength: 71, MaxLength: 71},
+		{Name: OperationParameterDropinBefore, Kind: OperationParameterKindSHA256, Required: true, MinLength: 6, MaxLength: 71},
+	}
+}
+
+// RequiredParameterNames returns the names a step must declare for this operation.
+func (o ControlledOperation) RequiredParameterNames() []string {
+	names := make([]string, 0, len(o.Parameters))
+	for _, parameter := range o.Parameters {
+		if parameter.Required {
+			names = append(names, parameter.Name)
+		}
+	}
+	return names
 }
 
 // ValidateOperationParameters checks a controlled step's values against the catalogue schema.
@@ -165,8 +241,79 @@ func ValidateOperationParameters(operationName string, parameters map[string]any
 					return fmt.Errorf("parameter %q contains an unsupported character", parameter.Name)
 				}
 			}
+		case OperationParameterKindSHA256:
+			value, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("parameter %q must be a string", parameter.Name)
+			}
+			if parameter.Name == OperationParameterDropinBefore && (value == "absent" || value == "unknown") {
+				continue
+			}
+			if err := ValidateSHA256Digest(value); err != nil {
+				return fmt.Errorf("parameter %q: %w", parameter.Name, err)
+			}
+		case OperationParameterKindDropinName:
+			value, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("parameter %q must be a string", parameter.Name)
+			}
+			if err := ValidateDropinName(value); err != nil {
+				return fmt.Errorf("parameter %q: %w", parameter.Name, err)
+			}
 		default:
 			return fmt.Errorf("parameter %q has an undeclared type", parameter.Name)
+		}
+	}
+	return nil
+}
+
+// ValidateSHA256Digest accepts the canonical `sha256:<64 lowercase hex>` form used by the plan
+// and task binding. Uppercase hex, a missing prefix and a non-64-byte value are all refused
+// rather than normalized, so the same content has exactly one approved spelling.
+func ValidateSHA256Digest(value string) error {
+	const prefix = "sha256:"
+	if !strings.HasPrefix(value, prefix) || len(value) != len(prefix)+64 {
+		return fmt.Errorf("must be a sha256:<64 hex> digest")
+	}
+	for _, char := range value[len(prefix):] {
+		switch {
+		case char >= '0' && char <= '9', char >= 'a' && char <= 'f':
+		default:
+			return fmt.Errorf("must use lowercase hexadecimal digits")
+		}
+	}
+	return nil
+}
+
+// ValidateDropinName accepts a bounded drop-in file name, never a path.
+//
+// The name is joined to `<unit>.d/` by the host adapter, so a separator, a traversal segment, a
+// leading dash or a suffix other than `.conf` is refused before any filesystem call. The same
+// rule is repeated in the host adapter and in the privileged helper; this copy is what makes the
+// plan service refuse an unrepresentable name before a plan exists.
+func ValidateDropinName(name string) error {
+	if name == "" {
+		return fmt.Errorf("a drop-in file name is required")
+	}
+	if len(name) > MaxDropinNameLength {
+		return fmt.Errorf("a drop-in file name may be at most %d bytes", MaxDropinNameLength)
+	}
+	if strings.HasPrefix(name, "-") {
+		return fmt.Errorf("a drop-in file name must not start with '-'")
+	}
+	if strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") ||
+		strings.ContainsAny(name, " \t\r\n") {
+		return fmt.Errorf("a drop-in file name must not contain a path, traversal or whitespace")
+	}
+	if !strings.HasSuffix(name, ".conf") || len(name) == len(".conf") {
+		return fmt.Errorf("a drop-in file name must end in .conf")
+	}
+	for index, char := range name {
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case index > 0 && (char == '.' || char == '_' || char == '-'):
+		default:
+			return fmt.Errorf("a drop-in file name contains an unsupported character %q", char)
 		}
 	}
 	return nil
@@ -306,15 +453,15 @@ func ValidateControlledPlanShape(taskType string, targets []ResourceScope, steps
 		if step.Operation != taskType {
 			return fmt.Errorf("step %s runs %s but the plan task type is %s", step.StepID, step.Operation, taskType)
 		}
-		found := false
+		operation, _ := ControlledOperationFor(taskType)
+		declared := make(map[string]struct{}, len(step.ParameterNames))
 		for _, name := range step.ParameterNames {
-			if name == OperationParameterResourceID {
-				found = true
-				break
-			}
+			declared[name] = struct{}{}
 		}
-		if !found {
-			return fmt.Errorf("step %s must declare the %s parameter", step.StepID, OperationParameterResourceID)
+		for _, required := range operation.RequiredParameterNames() {
+			if _, found := declared[required]; !found {
+				return fmt.Errorf("step %s must declare the %s parameter", step.StepID, required)
+			}
 		}
 		if index > 0 {
 			previous := steps[index-1]
