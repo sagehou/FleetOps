@@ -18,7 +18,7 @@ Two consequences follow, and both are structural rather than conventional:
 
 - **Write-once.** `NewEvidenceSnapshot` is the only constructor. It freezes the scope, the cutoff and
   the collection instant together and computes the content digest. There is no method that adds,
-  removes or rewrites an item. Migration 0027 installs `BEFORE UPDATE` and `BEFORE DELETE` triggers
+  removes or rewrites an item. Migration 0028 installs `BEFORE UPDATE` and `BEFORE DELETE` triggers
   on every evidence table, so a direct `UPDATE` or `DELETE` — from a bug, a script or a SQLite
   shell — is refused too.
 - **Re-collection is a new identity.** Collecting the same task again inserts a new snapshot id. It
@@ -214,7 +214,7 @@ invisible to a node-scoped caller, because there is nothing to authorize the rea
 
 ## Storage
 
-Migration 0027 (`migrations/evidence/0027_evidence_snapshot.sql`) adds five tables:
+Migration 0028 (`migrations/evidence/0028_evidence_snapshot.sql`) adds five tables:
 
 | Table | Contents |
 |---|---|
@@ -268,7 +268,7 @@ each named acceptance test actually ran, so a renamed test cannot quietly shrink
 | `TestEvidenceSnapshotIsWriteOnce` | The schema refuses UPDATE and DELETE. |
 | `TestEvidenceSnapshotStoresEveryProvenanceField` | Every provenance field round-trips. |
 | `TestEvidenceSnapshotReadRefusesTamperedRows` | A read re-verifies the digest. |
-| `TestEvidenceMigrationIsAdditiveAndContiguous` | 0027 is contiguous and additive. |
+| `TestEvidenceMigrationIsAdditiveAndContiguous` | 0028 is contiguous and additive. |
 | `TestEvidenceCollectFreezesACompleteCoreSnapshot` | The service freezes a complete core and audits it. |
 | `TestEvidenceSnapshotRejectsACutoffBeforeTheTaskFinished` | A cutoff that closed too early is refused and audited. |
 | `TestEvidenceSnapshotVerifiesAndReportsTampering` | `Verify` proves integrity and reports corruption. |

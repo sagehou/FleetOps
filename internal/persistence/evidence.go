@@ -10,7 +10,7 @@ import (
 //
 // The repository is deliberately narrow: it creates once and reads. There is no update, no delete
 // and no item-append method, so "a frozen snapshot is immutable" is a property of the storage
-// surface rather than a rule a caller has to remember. Migration 0027 enforces the same rule with
+// surface rather than a rule a caller has to remember. Migration 0028 enforces the same rule with
 // triggers, so a direct UPDATE or DELETE is refused by the database as well.
 //
 // Reads are all-or-nothing: ListSnapshots returns a snapshot only when every node it references is

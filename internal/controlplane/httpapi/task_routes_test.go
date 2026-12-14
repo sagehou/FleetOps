@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -86,6 +87,9 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 	if err != nil {
 		t.Fatalf("build node: %v", err)
 	}
+	if err := node.ApplyTrigger("enrollment_completed", now); err != nil {
+		t.Fatalf("activate node: %v", err)
+	}
 	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
@@ -103,14 +107,36 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 	}
 	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	targets := `[{"scope_type":"node","scope_id":"` + routeNodeID + `"}]`
+	planTargets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: routeNodeID}}
+	plan := &domain.Plan{
+		TaskType: "systemd.restart",
+		Risk:     contract.RiskLevelHigh,
+		Targets:  planTargets,
+		Steps: []domain.PlanStep{{
+			StepID:         "restart",
+			Operation:      "systemd.restart",
+			DependsOn:      []string{},
+			FailurePolicy:  contract.TaskStepFailurePolicyStopDependents,
+			ParametersHash: "sha256:params",
+		}},
+	}
+	plan.TargetKey = domain.PlanTargetsDigest(planTargets)
+	fingerprint, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		t.Fatalf("fingerprint route plan: %v", err)
+	}
+	provenance := fmt.Sprintf(`{"source":"empty","graph_version":%q}`,
+		domain.ImpactSnapshotDigest(domain.ImpactSnapshot{}))
 	if _, err := store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
-		 created_by_kind, created_by_id, created_at, expires_at)
-		VALUES (?, 'systemd.restart', 'high', 'approved', 'sha256:route', ?, ?, '{}', 1,
-		        'user', ?, ?, ?)`,
-		routePlanID, targets, steps, routeUserID,
+		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
+		 impact_provenance)
+		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0,
+		        'user', ?, ?, ?, ?, ?)`,
+		routePlanID, fingerprint, targets, steps, routeUserID,
 		now.UTC().Format("2006-01-02T15:04:05.000000000Z"),
-		now.Add(2*time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")); err != nil {
+		now.Add(2*time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z"),
+		plan.TargetKey, provenance); err != nil {
 		t.Fatalf("insert plan: %v", err)
 	}
 	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store})
@@ -161,7 +187,7 @@ func TestTaskRoutesAreMountedAndReachTheEngine(t *testing.T) {
 	// same one the route calls, so the task is created through it and the Agent routes are
 	// exercised over HTTP.
 	engine := tasksEngine(t, store)
-	submitted, err := engine.SubmitTask(ctx, operator, routePlanID, "sha256:route", "route-submit-key")
+	submitted, err := engine.SubmitTask(ctx, operator, routePlanID, "", "route-submit-key")
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}

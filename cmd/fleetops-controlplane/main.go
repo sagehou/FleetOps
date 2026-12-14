@@ -537,6 +537,31 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build node service: %w", err)
 	}
 
+	// The Resource Graph service is built before the Task Engine: plan creation freezes its #41
+	// impact analysis, and submission re-runs that analysis as an execution precondition. Wiring it
+	// through the Task Engine's narrow port keeps the plan/approval chain on one service.
+	resourceGraphService, err := resourcegraph.New(resourcegraph.Config{
+		Store:   store,
+		Audit:   auditService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build resource graph service: %w", err)
+	}
+
+	// The evidence snapshot service reads task, approval, audit, node and configuration-drift state,
+	// so it is built after those are available and before the Task Engine starts serving.
+	evidenceService, err := controlevidence.New(controlevidence.Config{
+		Store:   store,
+		Audit:   auditService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build evidence snapshot service: %w", err)
+	}
+
 	// Healthchecks is constructed before the Task Engine because the engine calls its observer
 	// after every committed transition. The observer only enqueues a local row; the delivery pass
 	// below owns every external call, so an outage cannot fail or delay a task.
@@ -587,6 +612,7 @@ func run(args []string, stdout io.Writer) error {
 		ReadTx:        store,
 		LeaseDuration: *taskLease,
 		TaskTTL:       *taskTTL,
+		Impact:        resourceGraphService,
 		Logger:        logger,
 		Events:        taskEvents,
 		Transitions:   transitionObserver,
@@ -635,24 +661,6 @@ func run(args []string, stdout io.Writer) error {
 	})
 	if err != nil {
 		return fmt.Errorf("build watchtower service: %w", err)
-	}
-	resourceGraphService, err := resourcegraph.New(resourcegraph.Config{
-		Store:   store,
-		Audit:   auditService,
-		Denials: service,
-		Logger:  logger,
-	})
-	if err != nil {
-		return fmt.Errorf("build resource graph service: %w", err)
-	}
-	evidenceService, err := controlevidence.New(controlevidence.Config{
-		Store:   store,
-		Audit:   auditService,
-		Denials: service,
-		Logger:  logger,
-	})
-	if err != nil {
-		return fmt.Errorf("build evidence snapshot service: %w", err)
 	}
 	packageService, err := controppackages.New(controppackages.Config{
 		Store:   store,

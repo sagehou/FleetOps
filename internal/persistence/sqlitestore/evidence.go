@@ -15,7 +15,7 @@ import (
 // evidenceRepo implements the frozen evidence snapshot storage owned by Issue #44.
 //
 // The repository only creates and reads. Write-once is enforced twice: there is no update or delete
-// method on this type, and migration 0027 installs BEFORE UPDATE/DELETE triggers so a direct
+// method on this type, and migration 0028 installs BEFORE UPDATE/DELETE triggers so a direct
 // statement fails too. A read re-verifies the stored content against the frozen digest before it
 // hands a snapshot to a service, so altered rows surface as ErrCorrupt rather than as evidence.
 type evidenceRepo struct {

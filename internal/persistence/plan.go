@@ -12,13 +12,19 @@ import (
 // exactly one execution task, so the repository lives beside TaskRepository and the task engine's
 // single binding rule stays the only binding rule.
 //
-// Content immutability is enforced by the base schema triggers, not by this interface. The only
-// mutable fields are the lifecycle status and the approval/execution bindings, which are written
-// with compare-and-set expectations so a concurrent decision cannot overwrite another one.
+// Content immutability is enforced by the schema triggers (0001 and 0027), not by this interface.
+// The only mutable fields are the lifecycle status and the write-once approval/execution and
+// supersession bindings, which are written with compare-and-set expectations so a concurrent
+// decision cannot overwrite another one.
 type PlanRepository interface {
-	// CreatePlan inserts one immutable plan and its idempotency key. A duplicate id or key fails
-	// with ErrConflict instead of producing a second plan.
+	// CreatePlan inserts one immutable plan, its impact provenance and its idempotency key. A
+	// duplicate id or key fails with ErrConflict instead of producing a second plan.
 	CreatePlan(ctx context.Context, plan domain.Plan, idempotencyKey string) error
+	// SupersedePlans marks every unbound older plan with the same task type and target key as
+	// invalidated by newPlanID. It returns the superseded ids so the caller can audit them. A
+	// legacy row without a target key is not matched; it is already refused at execution because
+	// it has no reproducible provenance.
+	SupersedePlans(ctx context.Context, taskType, targetKey string, newPlanID domain.PlanID, now domain.Timestamp) ([]domain.PlanID, error)
 	// GetPlan returns one plan with its impact snapshot and binding.
 	GetPlan(ctx context.Context, id domain.PlanID) (StoredPlan, error)
 	// FindPlanByIdempotencyKey returns the plan created with a caller's key, or ErrNotFound.

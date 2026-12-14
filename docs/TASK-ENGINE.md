@@ -180,8 +180,11 @@ Two keys, and they are not interchangeable:
 - **Creation.** `SubmitTask` is bound by the plan. A duplicate submission returns the original task
   with `Idempotency-Replayed: true`; the `plans.task_id` unique index and the
   `tasks_plan_unique` index make a second task on one plan impossible even under a race. The
-  `Idempotency-Key` header additionally binds a caller key to the created task. A reused key with a
-  different plan is `idempotency_conflict`, not a silent second task.
+  task row and the plan binding commit together, and the binding is a compare-and-set on
+  `status = 'approved'` plus the expiry window, so a plan revoked or expired between the precheck
+  and the write cannot gain a task. The `Idempotency-Key` header additionally binds a caller key to
+  the created task. A reused key with a different plan is `idempotency_conflict`, not a silent
+  second task.
 - **Reporting.** Results are idempotent per `(task, attempt)`. `task_attempts` is the stored
   attempt ledger, so "attempt 1" is a row rather than a number an Agent chose. A duplicate report
   for the current attempt is acknowledged without rewriting the outcome; a plain report from a
@@ -194,6 +197,18 @@ Two keys, and they are not interchangeable:
 
 `unknown` is terminal for *reporting*: a further plain result is refused with `task_unknown_outcome`
 until #43 reconciles it. `unknown` is not a failure and never carries a `finished_at`.
+
+## Execution precheck
+
+A duplicate submission is answered first, so a retry returns the original task. A *new* binding first
+rejects a plan without reproducible impact provenance (`plan_provenance_missing`) and a plan
+superseded by a newer version of the same task type/target set (`plan_superseded`), then re-derives
+the approved facts: plan content against its fingerprint, the approval row against the same plan and
+fingerprint, every target against current node/resource state, and the frozen impact snapshot
+against its recorded graph version. A graph-derived snapshot is re-analysed with
+`VerifyImpactComplete`. Drift refuses the submission with `precondition_failed` and records a
+denied `plan.execution_refused` event; an expired approval keeps `approval_expired`. See
+[DRY-RUN.md](DRY-RUN.md) for the reason codes.
 
 ## Expiry and TTL
 
@@ -360,8 +375,8 @@ twice" is not an in-memory assertion. The required check is `tasks`; see
 ## What this Issue does not own
 
 - Plan impact-graph traversal and resource-level impact detail: #41/#42. Issue #25 creates the
-  immutable plan, risk classification, fingerprint and approval workflow and freezes an explicit
-  (currently empty) impact snapshot.
+  immutable plan, risk classification, fingerprint and approval workflow; #42 freezes the #41
+  snapshot into the plan and revalidates it before submission.
 - Task-first `awaiting_approval` routing: #43. The plan-first route creates the task only after the
   approval, so a task reaches `approved` without visiting `awaiting_approval`; the state and its
   edges remain supported for the later flow.

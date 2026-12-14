@@ -212,6 +212,17 @@ func (h *evidenceHarness) createTask(t *testing.T) {
 		t.Fatalf("build scope: %v", err)
 	}
 	task.Targets = []domain.ResourceScope{nodeScope}
+	// The plan exists and is approved before the task binds to it: since #42 the binding is refused
+	// unless the plan is approved, unexpired and unbound.
+	plan := evidencePlan(t, planID)
+	if err := h.store.Plans().CreatePlan(ctx, *plan, "plan-idempotency-key"); err != nil {
+		t.Fatalf("create plan: %v", err)
+	}
+	if err := h.store.Plans().SetPlanStatus(ctx, planID,
+		contract.PlanStatusProposed, contract.PlanStatusApproved); err != nil {
+		t.Fatalf("approve plan: %v", err)
+	}
+
 	// Create the task while it is still running, then drive it to its terminal state through the
 	// real state machine: the row's finished_at is written by SetTaskState, not by the insert.
 	expiresAt := evidenceNow.Add(24 * time.Hour)
@@ -235,10 +246,6 @@ func (h *evidenceHarness) createTask(t *testing.T) {
 
 	// The approval row the evidence references. It is created pending and then granted through the
 	// real lifecycle, so nothing here fabricates a decided approval without the decision.
-	plan := evidencePlan(t, planID)
-	if err := h.store.Plans().CreatePlan(ctx, *plan, "plan-idempotency-key"); err != nil {
-		t.Fatalf("create plan: %v", err)
-	}
 	requestedAt := evidenceNow.Add(-3 * time.Hour)
 	approval, err := domain.NewApproval(approvalID, plan, principal, requestedAt)
 	if err != nil {
@@ -366,6 +373,9 @@ func evidencePlan(t *testing.T, planID domain.PlanID) *domain.Plan {
 		t.Fatalf("build scope: %v", err)
 	}
 	plan.Targets = []domain.ResourceScope{nodeScope}
+	// The binding precondition is `expires_at > task.created_at`, so the plan must outlive the task
+	// it is bound to.
+	plan.ExpiresAt = evidenceNow.Add(24 * time.Hour)
 	return plan
 }
 

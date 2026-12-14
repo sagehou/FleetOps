@@ -749,27 +749,27 @@ func TestEvidenceSnapshotLookupByTask(t *testing.T) {
 }
 
 // TestEvidenceMigrationIsAdditiveAndContiguous covers the migration-level acceptance criterion:
-// 0027 exists, is contiguous after 0026, and adds tables without altering an existing
+// 0028 exists, is contiguous after 0027, and adds tables without altering an existing
 // one.
 func TestEvidenceMigrationIsAdditiveAndContiguous(t *testing.T) {
 	set, err := sqlitestore.Migrations()
 	if err != nil {
 		t.Fatalf("load migrations: %v", err)
 	}
-	migration, ok := set.Lookup(27)
+	migration, ok := set.Lookup(28)
 	if !ok {
-		t.Fatal("migration 0027 is missing")
+		t.Fatal("migration 0028 is missing")
 	}
 	if migration.Name != "evidence_snapshot" {
-		t.Fatalf("0027 name = %q, want evidence_snapshot", migration.Name)
+		t.Fatalf("0028 name = %q, want evidence_snapshot", migration.Name)
 	}
 	if !strings.Contains(migration.Source, "migrations/evidence/") {
-		t.Fatalf("0027 source = %q, want the evidence directory", migration.Source)
+		t.Fatalf("0028 source = %q, want the evidence directory", migration.Source)
 	}
 	// The migration only creates new objects; it must not alter or drop an existing table.
 	for _, forbidden := range []string{"ALTER TABLE", "DROP TABLE", "DROP INDEX", "DROP TRIGGER"} {
 		if strings.Contains(migration.Statements, forbidden) {
-			t.Errorf("0027 contains %q; a feature migration is additive only", forbidden)
+			t.Errorf("0028 contains %q; a feature migration is additive only", forbidden)
 		}
 	}
 	for _, table := range []string{
@@ -778,7 +778,7 @@ func TestEvidenceMigrationIsAdditiveAndContiguous(t *testing.T) {
 		"CREATE TABLE evidence_conflicts",
 	} {
 		if !strings.Contains(migration.Statements, table) {
-			t.Errorf("0027 does not create %q", table)
+			t.Errorf("0028 does not create %q", table)
 		}
 	}
 	// The write-once guarantee has to exist in the schema, not only in the repository.
@@ -788,7 +788,7 @@ func TestEvidenceMigrationIsAdditiveAndContiguous(t *testing.T) {
 		"evidence_snapshot_nodes_immutable", "evidence_snapshot_nodes_no_delete",
 	} {
 		if !strings.Contains(migration.Statements, trigger) {
-			t.Errorf("0027 does not create the %q trigger", trigger)
+			t.Errorf("0028 does not create the %q trigger", trigger)
 		}
 	}
 }

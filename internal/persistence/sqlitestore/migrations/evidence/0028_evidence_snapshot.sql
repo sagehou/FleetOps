@@ -1,4 +1,4 @@
--- 0027_evidence_snapshot.sql
+-- 0028_evidence_snapshot.sql
 --
 -- Issue #44: the evidence snapshot, its core evidence items and their source provenance.
 --
