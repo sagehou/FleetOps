@@ -80,7 +80,7 @@ func (h *harness) insertPackagePlan(t *testing.T, planID string) {
 	stepsJSON := mustMarshal(t, []map[string]any{step})
 	targets := mustMarshal(t, []map[string]any{
 		{"scope_type": string(contract.ScopeTypeNode), "scope_id": testNodeID},
-		{"scope_type": string(contract.ScopeTypeResource), "scope_id": string(packageResourceID())},
+		{"scope_type": string(contract.ScopeTypeResource), "scope_id": packageResourceID()},
 	})
 	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
@@ -113,11 +113,11 @@ INSERT INTO resources (
 // The seeded node starts in `pending` with no heartbeat, which is the real enrollment shape: a
 // node becomes active only after its first report. Setting both here is what the Agent's own
 // heartbeat path would do, so the submission gate sees the state it would see in production.
-func (h *harness) recordHeartbeat(t *testing.T, nodeID string, at time.Time) {
+func (h *harness) recordHeartbeat(t *testing.T, at time.Time) {
 	t.Helper()
 	if _, err := h.store.Database().Writer().ExecContext(context.Background(),
 		`UPDATE nodes SET status = 'active', last_heartbeat_at = ? WHERE id = ?`,
-		at.UTC().Format("2006-01-02T15:04:05.000000000Z"), nodeID); err != nil {
+		at.UTC().Format("2006-01-02T15:04:05.000000000Z"), testNodeID); err != nil {
 		t.Fatalf("record heartbeat: %v", err)
 	}
 }
@@ -141,14 +141,14 @@ func TestPackageUpgradeSubmissionRequiresALiveNode(t *testing.T) {
 	}
 
 	// A heartbeat older than the documented window.
-	h.recordHeartbeat(t, testNodeID, testNow.Add(-tasks.MaxPackageUpgradeHeartbeatAge-time.Minute))
+	h.recordHeartbeat(t, testNow.Add(-tasks.MaxPackageUpgradeHeartbeatAge-time.Minute))
 	_, err = h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
 	if !isPreconditionFailure(err) {
 		t.Fatalf("submit with a stale heartbeat = %v, want a precondition failure", err)
 	}
 
 	// A recent heartbeat is accepted.
-	h.recordHeartbeat(t, testNodeID, testNow.Add(-time.Minute))
+	h.recordHeartbeat(t, testNow.Add(-time.Minute))
 	result, err := h.engine.SubmitTask(context.Background(), operator(), packagePlanID, testFingerprint, "")
 	if err != nil {
 		t.Fatalf("submit with a live node: %v", err)
@@ -164,7 +164,7 @@ func TestPackageUpgradeSubmissionRequiresALiveNode(t *testing.T) {
 func TestPackageUpgradeSubmissionRefusesAVanishedTarget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.recordHeartbeat(t, testNodeID, testNow.Add(-time.Minute))
+	h.recordHeartbeat(t, testNow.Add(-time.Minute))
 	// The package resource is deliberately not seeded.
 	h.insertPackagePlan(t, packagePlanID)
 
@@ -184,7 +184,7 @@ func TestPackageUpgradeSubmissionRefusesASecondLiveUpgrade(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.seedPackageResource(t)
-	h.recordHeartbeat(t, testNodeID, testNow.Add(-time.Minute))
+	h.recordHeartbeat(t, testNow.Add(-time.Minute))
 	h.insertPackagePlan(t, packagePlanID)
 	h.insertPackagePlan(t, packagePlanTwoID)
 
@@ -215,7 +215,7 @@ func TestPackageUpgradeSubmissionRefusesASecondLiveUpgrade(t *testing.T) {
 func TestPackageUpgradeSubmissionIsRefusedForANonPackageTarget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.recordHeartbeat(t, testNodeID, testNow.Add(-time.Minute))
+	h.recordHeartbeat(t, testNow.Add(-time.Minute))
 	h.insertPackagePlan(t, packagePlanID)
 	// A container resource, not a package, under the same stable identity.
 	now := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
@@ -264,7 +264,7 @@ func TestPackageUpgradeFuseStopsAfterAFailedNodeUpgrade(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.seedPackageResource(t)
-	h.recordHeartbeat(t, testNodeID, testNow.Add(-time.Minute))
+	h.recordHeartbeat(t, testNow.Add(-time.Minute))
 	h.insertPackagePlan(t, packagePlanID)
 	h.insertPackagePlan(t, packagePlanTwoID)
 
@@ -275,7 +275,7 @@ func TestPackageUpgradeFuseStopsAfterAFailedNodeUpgrade(t *testing.T) {
 	// The upgrade outcome is uncertain: the node must stay locked until reconciliation.
 	if _, err := h.store.Database().Writer().ExecContext(context.Background(),
 		`UPDATE tasks SET status = 'unknown', unknown_reason = 'package_upgrade_timeout' WHERE id = ?`,
-		string(first.Value.ID)); err != nil {
+		first.Value.ID); err != nil {
 		t.Fatalf("mark the task unknown: %v", err)
 	}
 

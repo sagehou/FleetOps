@@ -165,43 +165,43 @@ func (e *packageExecutor) Execute(ctx context.Context, task generated.Task, prog
 	steps := initialSteps(task)
 	if task.Type != corepackages.TaskTypePackageUpgrade {
 		return e.blockedResult(steps, "unsupported_task_type",
-			"the task type is not a package upgrade", "", nil)
+			"the task type is not a package upgrade", "")
 	}
 	nodeID, targetIDs, err := packageTaskTargets(task)
 	if err != nil {
 		e.options.Logger.Warn("package task target mapping invalid", "task_id", task.ID, "error", err.Error())
 		return e.blockedResult(steps, "target_mapping_invalid",
-			"the task does not map a package target list onto a node", "", nil)
+			"the task does not map a package target list onto a node", "")
 	}
 	if nodeID != e.options.NodeID {
-		return e.blockedResult(steps, "node_mismatch", "the task targets a different node", "", nil)
+		return e.blockedResult(steps, "node_mismatch", "the task targets a different node", "")
 	}
 	if task.PlanFingerprint == nil || strings.TrimSpace(*task.PlanFingerprint) == "" {
 		return e.blockedResult(steps, "plan_fingerprint_missing",
-			"the task has no approved plan fingerprint", "", nil)
+			"the task has no approved plan fingerprint", "")
 	}
 	fingerprint := strings.TrimSpace(*task.PlanFingerprint)
 	if len(steps) != 1 {
 		return e.blockedResult(steps, "step_mapping_invalid",
-			"a package upgrade task must carry exactly one package-batch step", fingerprint, nil)
+			"a package upgrade task must carry exactly one package-batch step", fingerprint)
 	}
 	step := &steps[0]
 	if step.StepID != corepackages.StepIDPackageBatch || step.Operation != corepackages.OperationPackageUpgrade {
 		return e.blockedResult(steps, "operation_mismatch",
-			"the step is not the approved package-batch operation", fingerprint, nil)
+			"the step is not the approved package-batch operation", fingerprint)
 	}
 	if len(step.DependsOn) != 0 {
 		return e.blockedResult(steps, "step_graph_invalid",
-			"the package-batch step must not depend on another step", fingerprint, nil)
+			"the package-batch step must not depend on another step", fingerprint)
 	}
 	if step.FailurePolicy != generated.TaskStepFailurePolicyStopDependents &&
 		step.FailurePolicy != generated.TaskStepFailurePolicyStopTask {
 		return e.blockedResult(steps, "step_graph_invalid",
-			"the package-batch step must stop the task on failure", fingerprint, nil)
+			"the package-batch step must stop the task on failure", fingerprint)
 	}
 	if step.ParametersHash == nil || strings.TrimSpace(*step.ParametersHash) == "" {
 		return e.blockedResult(steps, "parameter_binding_mismatch",
-			"the step has no approved parameter hash", fingerprint, nil)
+			"the step has no approved parameter hash", fingerprint)
 	}
 
 	// Preflight is read-only. The detection answers the host conditions, the target mapping
@@ -215,12 +215,12 @@ func (e *packageExecutor) Execute(ctx context.Context, task generated.Task, prog
 		reason := packagePreflightReason(detectErr)
 		e.options.Logger.Warn("package upgrade preflight detection failed",
 			"task_id", task.ID, "reason", reason)
-		return e.blockedResult(steps, reason, "the package manager could not be observed", fingerprint, nil)
+		return e.blockedResult(steps, reason, "the package manager could not be observed", fingerprint)
 	}
 	state, stateErr := packageStateFromSnapshot(e.options.NodeID, snapshot, e.options.Now())
 	if stateErr != nil {
 		return e.blockedResult(steps, "package_detection_failed",
-			"the package manager returned an unusable snapshot", fingerprint, nil)
+			"the package manager returned an unusable snapshot", fingerprint)
 	}
 	if state.State != domain.PackageAvailabilityAvailable || !state.Supported ||
 		(state.Manager != "apt" && state.Manager != "dnf") {
@@ -228,36 +228,36 @@ func (e *packageExecutor) Execute(ctx context.Context, task generated.Task, prog
 		if state.State == domain.PackageAvailabilityAvailable && !state.Supported {
 			reason = "package_distribution_unsupported"
 		}
-		return e.blockedResult(steps, reason, state.Detail, fingerprint, nil)
+		return e.blockedResult(steps, reason, state.Detail, fingerprint)
 	}
 	selected, resolveErr := corepackages.ResolveTargetsByID(nodeID, state.Updates, targetIDs)
 	if resolveErr != nil {
 		e.options.Logger.Warn("package upgrade target is not pending", "task_id", task.ID, "error", resolveErr.Error())
 		return e.blockedResult(steps, "package_not_pending",
-			"one or more approved packages are not in the current update list", fingerprint, nil)
+			"one or more approved packages are not in the current update list", fingerprint)
 	}
 	parameters, paramErr := corepackages.StepParameters(state, selected)
 	if paramErr != nil {
 		return e.blockedResult(steps, "parameter_binding_mismatch",
-			"the current observation cannot recompute the approved parameters", fingerprint, nil)
+			"the current observation cannot recompute the approved parameters", fingerprint)
 	}
 	recomputed, hashErr := domain.HashParameters(parameters)
 	if hashErr != nil || recomputed != strings.TrimSpace(*step.ParametersHash) {
 		e.options.Logger.Warn("package upgrade parameter binding changed",
 			"task_id", task.ID, "approved_hash", *step.ParametersHash, "recomputed_hash", recomputed)
 		return e.blockedResult(steps, "parameter_binding_mismatch",
-			"the approved package versions or host state changed since planning", fingerprint, nil)
+			"the approved package versions or host state changed since planning", fingerprint)
 	}
 	hostState := e.options.Packages.HostState(ctx)
 	if !hostState.Disk.Known {
 		return e.blockedResult(steps, "package_disk_unknown",
-			"the upgrade filesystem capacity could not be observed", fingerprint, nil)
+			"the upgrade filesystem capacity could not be observed", fingerprint)
 	}
 	if hostState.Disk.FreeBytes < e.options.MinDiskFreeBytes {
 		e.options.Logger.Warn("package upgrade refused for insufficient disk",
 			"task_id", task.ID, "free_bytes", hostState.Disk.FreeBytes, "required", e.options.MinDiskFreeBytes)
 		return e.blockedResult(steps, "package_disk_insufficient",
-			"the upgrade filesystem does not have the minimum free space", fingerprint, nil)
+			"the upgrade filesystem does not have the minimum free space", fingerprint)
 	}
 
 	baseline := e.captureHealthBaseline(ctx)
@@ -273,7 +273,7 @@ func (e *packageExecutor) Execute(ctx context.Context, task generated.Task, prog
 		FailedSteps:    []string{},
 		ExitSummary: map[string]any{
 			"operation":        corepackages.OperationPackageUpgrade,
-			"node_id":          string(nodeID),
+			"node_id":          nodeID,
 			"manager":          state.Manager,
 			"plan_fingerprint": fingerprint,
 		},
@@ -298,7 +298,7 @@ func (e *packageExecutor) Execute(ctx context.Context, task generated.Task, prog
 		cancel()
 		completedBatches = index + 1
 		if upgradeErr != nil {
-			reasonCode = packageUpgradeFailureReason(upgradeErr, ctx)
+			reasonCode = packageUpgradeFailureReason(ctx, upgradeErr)
 			uncertain = errors.Is(upgradeErr, adapters.ErrPackageUpgradeTimeout) ||
 				errors.Is(upgradeErr, context.DeadlineExceeded) ||
 				errors.Is(upgradeErr, context.Canceled) ||
@@ -426,7 +426,7 @@ func packageTaskTargets(task generated.Task) (domain.NodeID, []domain.ResourceID
 			}
 			nodeID = scopeID
 		case contract.ScopeTypeResource:
-			resources = append(resources, domain.ResourceID(stringValue(target.ScopeID)))
+			resources = append(resources, stringValue(target.ScopeID))
 		default:
 			return "", nil, fmt.Errorf("unsupported target scope %q", target.ScopeType)
 		}
@@ -892,7 +892,7 @@ func packagePreflightReason(err error) string {
 }
 
 // packageUpgradeFailureReason maps an upgrade failure onto a stable result code.
-func packageUpgradeFailureReason(err error, ctx context.Context) string {
+func packageUpgradeFailureReason(ctx context.Context, err error) string {
 	switch {
 	case ctx.Err() == context.Canceled:
 		return "stop_unconfirmed"
@@ -963,7 +963,7 @@ func (e *packageExecutor) cancelledResult(steps []generated.TaskStep, fingerprin
 }
 
 // blockedResult reports a preflight refusal that did not execute anything.
-func (e *packageExecutor) blockedResult(steps []generated.TaskStep, reason, detail, fingerprint string, manager any) (generated.TaskResult, []generated.TaskStep) {
+func (e *packageExecutor) blockedResult(steps []generated.TaskStep, reason, detail, fingerprint string) (generated.TaskResult, []generated.TaskStep) {
 	for index := range steps {
 		markStep(&steps[index], generated.StepStatusBlocked)
 		steps[index].ResultSummary = map[string]any{"reason_code": reason}
@@ -977,9 +977,6 @@ func (e *packageExecutor) blockedResult(steps []generated.TaskStep, reason, deta
 	}
 	if fingerprint != "" {
 		exit["plan_fingerprint"] = fingerprint
-	}
-	if manager != nil {
-		exit["manager"] = manager
 	}
 	return generated.TaskResult{
 		Outcome:        string(domain.TaskOutcomeFailed),

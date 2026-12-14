@@ -848,7 +848,7 @@ func parameterString(parameters map[string]any, name string) (string, error) {
 // The REST layer decodes JSON numbers as float64 while an in-process caller may supply int; both
 // must produce the same binding, so the reader accepts any integral representation and refuses a
 // fraction, NaN or a value outside the declared range.
-func parameterCount(parameters map[string]any, name string, min, max int) (int, error) {
+func parameterCount(parameters map[string]any, name string, lower, upper int) (int, error) {
 	raw, present := parameters[name]
 	if !present {
 		return 0, fmt.Errorf("%w: missing parameter %q", ErrParameterBinding, name)
@@ -881,8 +881,8 @@ func parameterCount(parameters map[string]any, name string, min, max int) (int, 
 	default:
 		return 0, fmt.Errorf("%w: %s must be an integer", ErrParameterBinding, name)
 	}
-	if value < min || value > max {
-		return 0, fmt.Errorf("%w: %s must be between %d and %d", ErrParameterBinding, name, min, max)
+	if value < lower || value > upper {
+		return 0, fmt.Errorf("%w: %s must be between %d and %d", ErrParameterBinding, name, lower, upper)
 	}
 	return value, nil
 }

@@ -35,7 +35,7 @@ const (
 func insertUpgradePlan(ctx context.Context, t *testing.T, store *sqlitestore.Store, planID domain.PlanID) {
 	t.Helper()
 	steps := `[{"step_id":"package-batch-1","operation":"package.upgrade","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
-	targets := `[{"scope_type":"node","scope_id":"` + string(lockNodeID) + `"}]`
+	targets := `[{"scope_type":"node","scope_id":"` + lockNodeID + `"}]`
 	instant := taskTestNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := taskTestNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
 	if _, err := store.Database().Writer().ExecContext(ctx, `INSERT INTO plans
@@ -50,7 +50,7 @@ func insertUpgradePlan(ctx context.Context, t *testing.T, store *sqlitestore.Sto
 // packageTaskFor builds the approved task row a submission would create.
 func packageTaskFor(t *testing.T, taskID domain.TaskID, planID domain.PlanID) domain.Task {
 	t.Helper()
-	task, err := domain.NewTask(string(taskID), "package.upgrade", contract.RiskLevelHigh,
+	task, err := domain.NewTask(taskID, "package.upgrade", contract.RiskLevelHigh,
 		domain.Principal{Kind: contract.PrincipalKindUser, ID: taskTestUserID}, taskTestNow)
 	if err != nil {
 		t.Fatalf("build task: %v", err)
@@ -58,7 +58,7 @@ func packageTaskFor(t *testing.T, taskID domain.TaskID, planID domain.PlanID) do
 	boundPlan := planID
 	task.PlanID = &boundPlan
 	task.PlanFingerprint = lockFingerprint
-	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: string(lockNodeID)}}
+	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: lockNodeID}}
 	deadline := taskTestNow.Add(2 * time.Hour)
 	task.ExpiresAt = &deadline
 	step, err := domain.HydrateTaskStep("package-batch-1", contract.TaskStepLifecycleInitial, "package.upgrade")
@@ -79,7 +79,7 @@ func lockCount(ctx context.Context, t *testing.T, store *sqlitestore.Store) int 
 	t.Helper()
 	var count int
 	if err := store.Database().Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM package_upgrade_locks WHERE node_id = ?`, string(lockNodeID)).Scan(&count); err != nil {
+		`SELECT COUNT(*) FROM package_upgrade_locks WHERE node_id = ?`, lockNodeID).Scan(&count); err != nil {
 		t.Fatalf("count locks: %v", err)
 	}
 	return count
@@ -104,7 +104,7 @@ func TestPackageUpgradeLockAllowsOneLiveUpgradePerNode(t *testing.T) {
 		t.Fatalf("create first task: %v", err)
 	}
 	if err := store.Tasks().AcquirePackageUpgradeLock(ctx, lockNodeID, lockPlanOne, lockTaskOne,
-		domain.Timestamp(taskTestNow)); err != nil {
+		taskTestNow); err != nil {
 		t.Fatalf("acquire the first lock: %v", err)
 	}
 	if got := lockCount(ctx, t, store); got != 1 {
@@ -116,7 +116,7 @@ func TestPackageUpgradeLockAllowsOneLiveUpgradePerNode(t *testing.T) {
 		t.Fatalf("create second task: %v", err)
 	}
 	err := store.Tasks().AcquirePackageUpgradeLock(ctx, lockNodeID, lockPlanTwo, lockTaskTwo,
-		domain.Timestamp(taskTestNow))
+		taskTestNow)
 	if !errors.Is(err, persistence.ErrPackageUpgradeInProgress) {
 		t.Fatalf("second acquire = %v, want ErrPackageUpgradeInProgress", err)
 	}
@@ -143,7 +143,7 @@ func TestPackageUpgradeLockReleasesOnATerminalTaskState(t *testing.T) {
 		t.Fatalf("create first task: %v", err)
 	}
 	if err := store.Tasks().AcquirePackageUpgradeLock(ctx, lockNodeID, lockPlanOne, lockTaskOne,
-		domain.Timestamp(taskTestNow)); err != nil {
+		taskTestNow); err != nil {
 		t.Fatalf("acquire lock: %v", err)
 	}
 
@@ -151,7 +151,7 @@ func TestPackageUpgradeLockReleasesOnATerminalTaskState(t *testing.T) {
 	instant := taskTestNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	if _, err := store.Database().Writer().ExecContext(ctx,
 		`UPDATE tasks SET status = 'succeeded', finished_at = ? WHERE id = ?`,
-		instant, string(lockTaskOne)); err != nil {
+		instant, lockTaskOne); err != nil {
 		t.Fatalf("set terminal status: %v", err)
 	}
 	if got := lockCount(ctx, t, store); got != 0 {
@@ -164,7 +164,7 @@ func TestPackageUpgradeLockReleasesOnATerminalTaskState(t *testing.T) {
 		t.Fatalf("create second task: %v", err)
 	}
 	if err := store.Tasks().AcquirePackageUpgradeLock(ctx, lockNodeID, lockPlanTwo, lockTaskTwo,
-		domain.Timestamp(taskTestNow)); err != nil {
+		taskTestNow); err != nil {
 		t.Fatalf("acquire after release: %v", err)
 	}
 }
@@ -188,14 +188,14 @@ func TestPackageUpgradeLockSurvivesAnUnknownOutcome(t *testing.T) {
 		t.Fatalf("create first task: %v", err)
 	}
 	if err := store.Tasks().AcquirePackageUpgradeLock(ctx, lockNodeID, lockPlanOne, lockTaskOne,
-		domain.Timestamp(taskTestNow)); err != nil {
+		taskTestNow); err != nil {
 		t.Fatalf("acquire lock: %v", err)
 	}
 	// `unknown` is not a terminal state, so the row keeps its open shape: no finished_at, but
 	// the schema requires the machine reason that made the outcome uncertain.
 	if _, err := store.Database().Writer().ExecContext(ctx,
 		`UPDATE tasks SET status = 'unknown', unknown_reason = 'package_upgrade_timeout' WHERE id = ?`,
-		string(lockTaskOne)); err != nil {
+		lockTaskOne); err != nil {
 		t.Fatalf("set unknown status: %v", err)
 	}
 	if got := lockCount(ctx, t, store); got != 1 {
@@ -207,7 +207,7 @@ func TestPackageUpgradeLockSurvivesAnUnknownOutcome(t *testing.T) {
 		t.Fatalf("create second task: %v", err)
 	}
 	err := store.Tasks().AcquirePackageUpgradeLock(ctx, lockNodeID, lockPlanTwo, lockTaskTwo,
-		domain.Timestamp(taskTestNow))
+		taskTestNow)
 	if !errors.Is(err, persistence.ErrPackageUpgradeInProgress) {
 		t.Fatalf("acquire after unknown = %v, want ErrPackageUpgradeInProgress", err)
 	}
@@ -230,11 +230,11 @@ func TestPackageUpgradeLockIsReleasedWhenTheTaskRowIsDeleted(t *testing.T) {
 		t.Fatalf("create task: %v", err)
 	}
 	if err := store.Tasks().AcquirePackageUpgradeLock(ctx, lockNodeID, lockPlanOne, lockTaskOne,
-		domain.Timestamp(taskTestNow)); err != nil {
+		taskTestNow); err != nil {
 		t.Fatalf("acquire lock: %v", err)
 	}
 	if _, err := store.Database().Writer().ExecContext(ctx,
-		`DELETE FROM tasks WHERE id = ?`, string(lockTaskOne)); err != nil {
+		`DELETE FROM tasks WHERE id = ?`, lockTaskOne); err != nil {
 		t.Fatalf("delete task: %v", err)
 	}
 	if got := lockCount(ctx, t, store); got != 0 {
@@ -266,7 +266,7 @@ func TestPackageUpgradeLockRefusesAnIncompleteRequest(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			err := store.Tasks().AcquirePackageUpgradeLock(ctx, testCase.nodeID, testCase.planID,
-				testCase.taskID, domain.Timestamp(taskTestNow))
+				testCase.taskID, taskTestNow)
 			if !errors.Is(err, persistence.ErrInvalidRecord) {
 				t.Fatalf("acquire = %v, want ErrInvalidRecord", err)
 			}

@@ -1155,8 +1155,13 @@ func (s *Service) ReportTaskResult(ctx context.Context, actor app.Actor, report 
 			stored = task
 			return nil
 		}
-		if err := validatePackageUpgradeResult(task, report.Result); err != nil {
-			return err
+		// The package result rules only understand a package task. A controlled-operation task
+		// reports its own `operation` name, so applying the package validator to every task
+		// rejects a legitimate restart result.
+		if task.Type == corepackages.TaskTypePackageUpgrade {
+			if err := validatePackageUpgradeResult(task, report.Result); err != nil {
+				return err
+			}
 		}
 		if task.Status() == contract.TaskStatusUnknown {
 			return app.NewAuthError(app.AuthCodeTaskUnknownOutcome,

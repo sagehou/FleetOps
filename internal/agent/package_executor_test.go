@@ -223,7 +223,7 @@ func packageTask(t *testing.T, host *fakeUpgradeHost, updates ...adapters.Packag
 	for _, update := range updates {
 		resourceID := corepackages.PackageResourceID(domain.NodeID(packageNodeID), update.Name, update.Architecture)
 		task.Targets = append(task.Targets, generated.ResourceScope{
-			ScopeType: generated.ScopeTypeResource, ScopeID: scope(string(resourceID)),
+			ScopeType: generated.ScopeTypeResource, ScopeID: scope(resourceID),
 		})
 	}
 	return task
@@ -774,8 +774,8 @@ func packageTaskForDetectionFailure(t *testing.T) generated.Task {
 		PlanFingerprint: &fingerprint,
 		Targets: []generated.ResourceScope{
 			{ScopeType: generated.ScopeTypeNode, ScopeID: scope(packageNodeID)},
-			{ScopeType: generated.ScopeTypeResource, ScopeID: scope(string(corepackages.PackageResourceID(
-				domain.NodeID(packageNodeID), "curl", "amd64")))},
+			{ScopeType: generated.ScopeTypeResource, ScopeID: scope(corepackages.PackageResourceID(
+				domain.NodeID(packageNodeID), "curl", "amd64"))},
 		},
 		Steps: []generated.TaskStep{{
 			StepID:         corepackages.StepIDPackageBatch,
