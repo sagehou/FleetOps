@@ -162,6 +162,9 @@ type Repositories interface {
 	// decision and the exact content of an approved drop-in revision. It is separate from the
 	// resource inventory because a decision must survive every later observation.
 	SystemdAdmin() SystemdAdminRepository
+	// ComposeConfig is the additive surface owned by Issue #55: safe Compose snapshots and
+	// immutable dry-run restore plans. It has no file-body column.
+	ComposeConfig() ComposeConfigRepository
 }
 
 // AuditEventFilter is a declared audit list filter.
