@@ -179,6 +179,40 @@ func TestRedactionRuleSetVersionChangeIsDetected(t *testing.T) {
 	}
 }
 
+// TestRedactionErasesATruncatedPrivateKey proves a key paste without a footer is not half-redacted.
+func TestRedactionErasesATruncatedPrivateKey(t *testing.T) {
+	t.Parallel()
+	pipeline := newPipeline(t, "")
+	secret := syntheticSecret("truncated")
+	// The block has a header and a body but no END line, which is what a paste cut off mid-key
+	// looks like. Keeping the body would keep the key material.
+	content := "context before\n" +
+		"-----BEGIN " + "OPENSSH PRIVATE KEY-----\n" +
+		base64.StdEncoding.EncodeToString([]byte("key-material-"+secret)) + "\n" +
+		"trailing line without a footer\n"
+	result, err := pipeline.CollectionStage(contract.RedactionProfileStandard,
+		[]domain.EvidenceDocument{doc("logs/deploy.log", content)})
+	if err != nil {
+		t.Fatalf("collection: %v", err)
+	}
+	cleaned := string(result.Documents[0].Content)
+	if strings.Contains(cleaned, secret) {
+		t.Fatalf("truncated key material survived: %q", cleaned)
+	}
+	if strings.Contains(cleaned, "key-material") {
+		t.Fatalf("the truncated body survived: %q", cleaned)
+	}
+	if strings.Contains(cleaned, "trailing line") {
+		t.Fatalf("the unterminated block was not erased to its end: %q", cleaned)
+	}
+	if !strings.Contains(cleaned, "context before") {
+		t.Fatalf("the text before the block was destroyed: %q", cleaned)
+	}
+	if result.Pass.CategoryCounts[domain.RedactionCategoryPrivateKeyBlock] == 0 {
+		t.Fatalf("the truncated block was not counted: %v", result.Pass.CategoryCounts)
+	}
+}
+
 // TestRedactionProfilesHideDifferentCategories proves the three profiles are distinct and strict
 // hides more than standard.
 func TestRedactionProfilesHideDifferentCategories(t *testing.T) {

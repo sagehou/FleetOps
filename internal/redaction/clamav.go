@@ -172,7 +172,7 @@ func (s *ClamAVScanner) Scan(ctx context.Context, request ScanRequest) (domain.S
 				Engine:    s.Name(),
 				Detail:    "the scan exceeded its deadline",
 				ScannedAt: now,
-			}, errors.New("scan timed out: " + err.Error())
+			}, fmt.Errorf("%w: %w", ErrScanTimeout, err)
 		case errors.Is(err, errScanProtocol):
 			return domain.ScanOutcome{}, fmt.Errorf("%w: %w", ErrScanFailed, err)
 		default:

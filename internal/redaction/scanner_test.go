@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -343,5 +344,64 @@ func TestClamAVSignatureStaleness(t *testing.T) {
 	}
 	if !scanner.SignatureStale(context.Background(), pipeAt.Add(-30*24*time.Hour), pipeAt) {
 		t.Fatal("a 30-day-old signature database was not reported stale")
+	}
+}
+
+// timeoutConn makes every read fail with a net.Error timeout after the deadline.
+type timeoutConn struct {
+	net.Conn
+	written strings.Builder
+}
+
+func (c *timeoutConn) Write(p []byte) (int, error) { return c.written.Write(p) }
+
+func (c *timeoutConn) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+func (c *timeoutConn) SetDeadline(time.Time) error { return nil }
+
+func (c *timeoutConn) Close() error { return nil }
+
+// TestClamAVTimeoutIsReportedAsTimeout proves a slow scan is a timeout, not an outage.
+func TestClamAVTimeoutIsReportedAsTimeout(t *testing.T) {
+	t.Parallel()
+	scanner, err := redaction.NewClamAVScanner(redaction.ClamAVConfig{
+		Address: "127.0.0.1:3310",
+		Timeout: time.Second,
+		Dial:    func(context.Context) (net.Conn, error) { return &timeoutConn{}, nil },
+	})
+	if err != nil {
+		t.Fatalf("new scanner: %v", err)
+	}
+	scan, err := redaction.ScanAttachment(context.Background(), scanner,
+		textAttachment(t, "notes/readme.txt"), contract.ExportFormatStrictRedactedZip, false, pipeAt)
+	if err != nil {
+		t.Fatalf("a timeout must not fail the attachment path: %v", err)
+	}
+	if scan.Scan.Status != domain.ScanStatusTimeout {
+		t.Fatalf("status = %q, want timeout", scan.Scan.Status)
+	}
+	if scan.Status != contract.ManifestEntryStatusExcluded {
+		t.Fatalf("decision = %q, want excluded", scan.Status)
+	}
+	// Crucially, a timeout is not a dependency outage: the export may continue without the file.
+	if errors.Is(err, domain.ErrScanUnavailable) {
+		t.Fatal("a timeout was reported as unavailable")
+	}
+}
+
+// TestScanStatusOfDistinguishesTimeout proves the helper keeps the three failure kinds apart.
+func TestScanStatusOfDistinguishesTimeout(t *testing.T) {
+	t.Parallel()
+	if got := redaction.ScanStatusOf(redaction.ErrScanTimeout); got != domain.ScanStatusTimeout {
+		t.Fatalf("timeout error mapped to %q", got)
+	}
+	if got := redaction.ScanStatusOf(redaction.ErrScanFailed); got != domain.ScanStatusFailed {
+		t.Fatalf("failure error mapped to %q", got)
+	}
+	if got := redaction.ScanStatusOf(errors.New("connection refused")); got != domain.ScanStatusUnavailable {
+		t.Fatalf("unclassified error mapped to %q", got)
+	}
+	if got := redaction.ScanStatusOf(context.DeadlineExceeded); got != domain.ScanStatusUnavailable {
+		t.Fatalf("a bare deadline mapped to %q; only the adapter's classified timeout counts", got)
 	}
 }

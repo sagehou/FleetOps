@@ -46,17 +46,20 @@ type ArchiveLimits struct {
 }
 
 // Normalize applies the default for every unset bound.
+//
+// Only a zero means "unset": a negative value is not a default request, it is a configuration
+// error, and Validate refuses it rather than quietly substituting the default.
 func (l ArchiveLimits) Normalize() ArchiveLimits {
-	if l.Depth <= 0 {
+	if l.Depth == 0 {
 		l.Depth = DefaultArchiveDepth
 	}
-	if l.ExpandedBytes <= 0 {
+	if l.ExpandedBytes == 0 {
 		l.ExpandedBytes = DefaultArchiveExpandedBytes
 	}
-	if l.Files <= 0 {
+	if l.Files == 0 {
 		l.Files = DefaultArchiveFiles
 	}
-	if l.Time <= 0 {
+	if l.Time == 0 {
 		l.Time = DefaultArchiveTime
 	}
 	return l
@@ -269,10 +272,15 @@ func (w *archiveWalk) walkGzip(content []byte, depth int) error {
 	w.expanded += int64(len(payload))
 	w.inspected++
 	nestedType := detectAttachmentType(payload)
-	if nestedType == "application/zip" || nestedType == "application/x-tar" {
+	switch nestedType {
+	case "application/zip", "application/x-tar", "application/gzip":
+		// A gzip member can wrap another archive, including another gzip. Every archive type the
+		// walker knows is followed, so a gzip-in-gzip is bounded by the same depth, size, file and
+		// time limits rather than being treated as opaque payload.
 		return w.enter(payload, nestedType, depth+1)
+	default:
+		return nil
 	}
-	return nil
 }
 
 // account counts one entry and reports whether the walk must stop.

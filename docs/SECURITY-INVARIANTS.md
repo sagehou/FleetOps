@@ -42,12 +42,14 @@ These invariants apply to every interface: Web, REST, MCP, CLI, Agent, backgroun
 12. ZIP SHA-256 verifies package bytes against the supplied digest; it is not a digital signature and does not prove signer identity.
 13. Unscanned ordinary binary attachments are excluded from MCP/normal ZIP; password-protected archives are the explicit exception and are included unchanged with Unscanned status after policy confirmation.
 14. Malware-positive attachments are quarantined and never exported. Release requires an updated
-    signature database, a clean rescan, Owner MFA and a reason, and is recorded as an appended row
-    beside the original detection.
+    signature database, a clean rescan of the quarantined bytes (verified against their recorded
+    digest, performed by the configured scanner, never asserted by the caller), Owner MFA and a
+    reason, and is recorded as an appended row beside the original detection.
 15. A configured scanner that cannot be reached blocks the export. A scanner that is not configured
     is an explicit `disabled` state, never a silent pass, and its attachments are excluded from the
-    ordinary ZIP. Only a scan that names the engine and the signature database may be reported as
-    `clean`.
+    ordinary ZIP. A failed or timed-out scan is its own state and excludes the file rather than
+    refusing the export. Only a scan that names the engine and the signature database may be reported
+    as `clean`.
 
 ## Persistence and delivery
 

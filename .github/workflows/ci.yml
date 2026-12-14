@@ -3212,6 +3212,7 @@ jobs:
             TestRedactionRejectsAMixedRuleSetVersion
             TestRedactionCategoriesAreProfileDependent
             TestAttachmentInfectedIsAlwaysQuarantined
+            TestAttachmentSizeComesFromTheBytes
             TestScanOutcomesAreExplicitStates
             TestUnscannedPolicyFollowsTheFormat
             TestUnavailableScannerRefusesTheExport
@@ -3226,6 +3227,7 @@ jobs:
             TestRedactionProfilesHideDifferentCategories
             TestRedactionKeepsReadableMetadata
             TestRedactionRulesCoverKnownCredentialShapes
+            TestRedactionErasesATruncatedPrivateKey
             TestRedactionPassRejectsAnotherProfile
             TestAttachmentAllowlistAcceptsDeclaredTypes
             TestAttachmentUnknownTypeIsRefusedByDefault
@@ -3233,6 +3235,7 @@ jobs:
             TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk
             TestArchiveInspectionIsBounded
             TestArchiveInspectionDetectsNestedDepthLimit
+            TestArchiveInspectionRecursesIntoGzip
             TestArchiveInspectionExpandedBoundStopsABomb
             TestArchiveInspectionMarksEncryptedMembers
             TestArchiveInspectionGzipAndTar
@@ -3243,12 +3246,19 @@ jobs:
             TestScannerFailureAndTimeoutAreNotClean
             TestScannerInfectedIsQuarantined
             TestClamAVAdapterSpeaksTheInstreamFrame
+            TestClamAVTimeoutIsReportedAsTimeout
+            TestScanStatusOfDistinguishesTimeout
             TestClamAVAdapterReportsProtocolFailure
             TestClamAVAdapterUnreachableIsUnavailable
             TestClamAVAdapterRequiresAnExplicitRemoteAddress
             TestClamAVSignatureStaleness
             TestCollectorRunsTheCollectionStage
             TestEvidenceRedactionRunsBothStagesAndAudits
+            TestEvidenceRedactionReturnsTheDerivedCopy
+            TestEvidenceRedactionRefusesAMisreportedAttachmentSize
+            TestEvidenceRedactionTreatsATimeoutAsAnExcludedFile
+            TestEvidenceRedactionConfirmsAnEncryptedArchiveWithoutAScanner
+            TestEvidenceServiceRefusesOutOfRangeArchiveLimits
             TestEvidenceRedactionPreviewShowsCountsNotPlaintext
             TestEvidenceRedactionScannerUnavailableRefusesExport
             TestEvidenceRedactionQuarantinesAnInfectedAttachment
@@ -3258,7 +3268,8 @@ jobs:
             TestEvidenceRedactionRefusesASuppliedRuleSetMismatch
             TestEvidenceRedactionReadIsForbiddenAndAudited
             TestEvidenceQuarantineReportIsOwnerOnlyAndScoped
-            TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature
+            TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes
+            TestEvidenceQuarantineReleaseRequiresAScanner
             TestEvidenceRedactionRunIsWriteOnce
             TestRedactionMigrationIsAdditiveAndContiguous
             TestRedactionStoreRejectsAnUnstorableRun
@@ -3269,6 +3280,9 @@ jobs:
             TestQuarantineListIsScopeFilteredAndAllOrNothing
             TestQuarantineReleaseIsAppendedAndConditioned
             TestRedactionMigrationIsRegisteredInTheStore
+            TestBuildArchiveLimitsUsesTheDefaults
+            TestBuildArchiveLimitsAcceptsAnAdjustedConfiguration
+            TestBuildArchiveLimitsRefusesABoundAboveTheCeiling
           )
           log=dist/redaction/test.log
           missing=0

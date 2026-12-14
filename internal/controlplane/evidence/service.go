@@ -109,6 +109,14 @@ func New(config Config) (*Service, error) {
 	if maxPerTask <= 0 {
 		maxPerTask = DefaultMaxSnapshotsPerTask
 	}
+	// Archive bounds are normalized once here and validated against the ceiling. A service built
+	// with an out-of-range bound fails at startup rather than discovering it while walking an
+	// attachment, where the only safe answer would be to leave the file Unscanned.
+	archiveLimits := config.Redaction.ArchiveLimits.Normalize()
+	if err := archiveLimits.Validate(); err != nil {
+		return nil, fmt.Errorf("evidence: invalid archive limits: %w", err)
+	}
+	config.Redaction.ArchiveLimits = archiveLimits
 	return &Service{
 		store:      config.Store,
 		audit:      config.Audit,

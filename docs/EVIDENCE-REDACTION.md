@@ -96,12 +96,24 @@ Binary attachments are opt-in and validated on three axes before anything is sca
 2. **Type** — the declared type must be on the closed allowlist and the path's extension must match
    it. Unknown types are refused by default; the allowlist is the admission rule, not a warning.
    Detected bytes must match the declaration, so an executable renamed to `.txt` is a
-   `type_mismatch`, not a text file. The allowlist is:
+   `type_mismatch`, not a text file. A candidate without bytes, or with zero bytes, is refused as
+   `content_required`: there is nothing to detect, digest or scan, and accepting it would mean
+   trusting the declaration by itself. The allowlist is:
    `text/plain` (`.txt`, `.log`), `text/csv` (`.csv`), `application/json` (`.json`),
    `application/pdf` (`.pdf`), `image/png` (`.png`), `image/jpeg` (`.jpg`, `.jpeg`),
    `application/gzip` (`.gz`), `application/zip` (`.zip`) and `application/x-tar` (`.tar`).
-3. **Size** — 50 MB per file and a 200 MB total per package. The budget is checked before a single
-   byte is scanned, so an oversized package is refused with one clear reason.
+3. **Size** — 50 MB per file and a 200 MB total per package, **measured from the bytes**. A declared
+   size is an assertion by an untrusted adapter: it is filled in when omitted and otherwise must
+   equal the actual length exactly, or the attachment is refused as `size_mismatch`. The budget sums
+   the measured lengths, so under-reporting cannot slip a package past the ceiling. The budget is
+   checked before a single byte is scanned, so an oversized package is refused with one clear
+   reason.
+
+The path walk checks **every component**, not just the last one. A symlinked parent directory is
+followed by every later syscall, so `notes -> /etc` would make `notes/shadow.txt` open a file outside
+the root even though the final component is not a link. Each intermediate component must be a real
+directory and each final component a regular file; a symlinked parent is a `path_invalid` refusal,
+the same rule #19 applies to registered log files.
 
 ### Recursive archives
 
@@ -109,9 +121,14 @@ ZIP, TAR and GZIP attachments are walked recursively within defaults of depth 5,
 5,000 files and 60 seconds. Exceeding any bound stops the walk, records which bound was hit and
 marks the attachment **Unscanned** — a partially inspected archive is never reported as clean.
 
+The walk follows every archive type it knows at every depth, **including a gzip inside a gzip**: a
+nested member is never treated as an opaque payload just because the wrapper is the same format.
+
 A passphrase-protected archive is a specific exception: its contents are never cracked, decrypted or
 scanned. It is marked Unscanned and may travel unchanged with an explicit confirmation (the Q294
-exception) in **either** ZIP format. Every other unscanned state is confined to the AES-256 ZIP.
+exception) in **either** ZIP format. Every other unscanned state is confined to the AES-256 ZIP. The
+exception does not depend on a scanner being configured: with scanning disabled, a confirmed
+encrypted archive is still Unscanned rather than excluded.
 
 ## Scanning
 
@@ -127,6 +144,11 @@ The scanner states are distinct facts and only `clean` is ever reported as scann
 | `unavailable` | the scanner could not be reached | **export refused** |
 | `disabled` | no scanner is configured | Unscanned; excluded from the ordinary ZIP |
 | `unscanned` | content deliberately not inspected (encrypted archive, archive bound) | ordinary ZIP excludes it; AES ZIP admits it only with explicit confirmation |
+
+A timeout is not an outage. The adapter classifies it as a timeout, and the pipeline keeps that
+status instead of collapsing every scanner error into `unavailable`; otherwise a slow scan would
+refuse the whole export for a reason that is not true. Only a connection or dependency failure is
+`unavailable`.
 
 When the adapter returns `clean` it must name the engine and the signature database it used.
 A report without them is rejected as `unavailable`, because "clean" with no database is
@@ -152,12 +174,44 @@ appended release row:
 - Owner role and a human principal;
 - fresh MFA within the step-up window;
 - a reason (1–1024 characters);
-- a clean rescan;
+- the quarantined bytes presented for a **real rescan**: the service verifies their length and
+  SHA-256 against the quarantine record before the scanner sees them, so a clean file cannot be
+  substituted for the quarantined one;
+- a configured scanner, and a rescan that actually comes back `clean`. The caller does not supply the
+  outcome — it presents bytes, and the service derives the rescan status and signature version from
+  the scanner's report. Without a configured scanner the release is refused as
+  `dependency_unavailable`; a status field was never evidence;
 - a rescan signature version different from the one that produced the detection (the database must
   have been updated).
 
 The original quarantine row is immutable. The release is a separate append-only record, so the
 detection, the rescan and the release all remain readable.
+
+## Handoff to packaging
+
+Preparation returns two things: the immutable run record and the **derived copy** — the redacted
+documents, each matching the `output_digest` the run stores. The copy is an explicit return value,
+not a side effect: a caller that prepares evidence and drops the result does so visibly, and the run
+still proves what was redacted even if packaging never happens. The bytes are not written to the
+Control Plane database; the run keeps only their digests, and the #46 packaging step owns the copy's
+lifetime and retention. The original stays with its owner.
+
+## Configuration
+
+Attachment and archive bounds are operator-adjustable within a hard ceiling:
+
+| Flag | Default | Ceiling |
+|---|---|---|
+| `--archive-max-depth` | 5 | 1–32 |
+| `--archive-max-expanded-bytes` | 500 MiB | 1 B–8 GiB |
+| `--archive-max-files` | 5,000 | 1–1,000,000 |
+| `--archive-timeout` | 60 s | 1 s–10 min |
+
+Zero means "use the default". A value outside the ceiling fails startup: silently clamping it would
+make the configured limit a lie, and silently widening it would remove the resource protection the
+bound exists for. The same validation runs when the evidence service is built, so an invalid bound
+cannot reach a walk. ClamAV flags are `--clamav-socket`, `--clamav-address`,
+`--clamav-allow-remote`, `--clamav-timeout` and `--clamav-signature-stale-after`.
 
 ## Authorization
 
@@ -212,7 +266,6 @@ quietly shrink the gate.
 | Test | Proves |
 |---|---|
 | `TestRedactionRequiresBothPasses` | A one-pass or out-of-order record cannot be constructed. |
-| `TestRedactionPreviewCarriesNoPlaintext` | The Web preview is profile, counts, scan states and file statuses, and has no field able to carry content. |
 | `TestRedactionRejectsAMixedRuleSetVersion` | Both passes share one version, and a stale version is refused. |
 | `TestRedactionCategoriesAreProfileDependent` | Three profiles, strictly widening; credentials are always hidden. |
 | `TestRedactionAlwaysRunsBothPasses` | The export pass runs after a collection pass that already redacted. |
@@ -221,23 +274,25 @@ quietly shrink the gate.
 | `TestRedactionProfilesHideDifferentCategories` | standard/privacy/strict differ in what they hide. |
 | `TestRedactionKeepsReadableMetadata` | Name, size, instant, encoding, node and source time survive. |
 | `TestRedactionRulesCoverKnownCredentialShapes` | Every always-hidden category has a fixture and reports its rule. |
+| `TestRedactionErasesATruncatedPrivateKey` | A key paste without a footer is erased whole, not half-redacted. |
+| `TestRedactionPassRejectsAnotherProfile` | A profile change between stages is refused. |
+| `TestRedactionPreviewCarriesNoPlaintext` | The preview is profile, counts, scan states and file statuses, with no content field. |
 | `TestCollectorRunsTheCollectionStage` | The Agent-side entry point uses the same catalogue and version. |
 | `TestAttachmentAllowlistAcceptsDeclaredTypes` | Every declared type validates with matching bytes. |
-| `TestAttachmentUnknownTypeIsRefusedByDefault` | Unknown, mismatched, traversal, symlink, device and oversize cases are refused with stable reasons. |
+| `TestAttachmentUnknownTypeIsRefusedByDefault` | Unknown, mismatched, traversal, symlink, device, empty and content-less cases are refused with stable reasons. |
+| `TestAttachmentSizeComesFromTheBytes` | The size is measured; a declared size that disagrees with the bytes is refused. |
 | `TestAttachmentBudgetIsEnforcedBeforeScanning` | The 200 MB package budget is enforced before scanning. |
 | `TestAttachmentPathRefusesTraversalAndSpecialShapes` | Traversal, absolute, backslash, alternate-stream and Unicode paths are refused. |
-| `TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk` | A symlink on disk is refused without being followed; `/dev/null` is refused. |
-| `TestRedactionPassRejectsAnotherProfile` | A profile change between stages is refused. |
-| `TestRedactionRunDigestIsOrderIndependent` | The run digest depends on content, not insertion order. |
-| `TestRedactionRunRefusesAnUnquarantinedInfectedAttachment` | An infected attachment without its quarantine row cannot be frozen; a tampered decision is detectable. |
+| `TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk` | A final symlink, a symlinked parent directory, `/dev/null` and an oversized file are refused. |
 | `TestArchiveInspectionIsBounded` | A files bound stops the walk and is reported. |
+| `TestArchiveInspectionDetectsNestedDepthLimit` | Nested archives are followed and bounded by depth. |
+| `TestArchiveInspectionRecursesIntoGzip` | A gzip inside a gzip is walked, and the recursion is bounded. |
+| `TestArchiveInspectionExpandedBoundStopsABomb` | A compression bomb hits the expanded-size bound. |
+| `TestArchiveInspectionMarksEncryptedMembers` | A passphrase-protected member is flagged Unscanned. |
 | `TestArchiveInspectionGzipAndTar` | GZIP and TAR walks are bounded and counted. |
 | `TestArchiveLimitsRejectUnsafeConfiguration` | An administrator cannot configure an unbounded walk. |
 | `TestArchiveDetectionMatchesDeclaredType` | An archive declared as text is refused before walking. |
 | `TestArchiveScanStatsRejectAnUndeclaredLimit` | The archive bound vocabulary is closed. |
-| `TestArchiveInspectionDetectsNestedDepthLimit` | Nested archives are followed and bounded by depth. |
-| `TestArchiveInspectionExpandedBoundStopsABomb` | A compression bomb hits the expanded-size bound. |
-| `TestArchiveInspectionMarksEncryptedMembers` | A passphrase-protected member is flagged Unscanned. |
 | `TestAttachmentInfectedIsAlwaysQuarantined` | Even an explicit confirmation cannot admit malware. |
 | `TestScanOutcomesAreExplicitStates` | Clean needs an engine and signatures; disabled/timeout/undeclared are distinct. |
 | `TestUnscannedPolicyFollowsTheFormat` | Ordinary ZIP excludes non-archive unscanned files; AES admits only with confirmation; an encrypted archive is the confirmed exception in both. |
@@ -249,11 +304,19 @@ quietly shrink the gate.
 | `TestClamAVAdapterSpeaksTheInstreamFrame` | The fixed protocol frame is sent; the path never enters it. |
 | `TestClamAVAdapterReportsProtocolFailure` | A malformed reply is a failed scan. |
 | `TestClamAVAdapterUnreachableIsUnavailable` | A dial failure is unavailable and blocks export. |
+| `TestClamAVTimeoutIsReportedAsTimeout` | A slow scan stays a timeout and excludes the file instead of refusing the export. |
+| `TestScanStatusOfDistinguishesTimeout` | Timeout, failure and unreachable stay three distinct statuses. |
 | `TestClamAVAdapterRequiresAnExplicitRemoteAddress` | A remote scanner address needs an explicit flag. |
 | `TestClamAVSignatureStaleness` | An unknown or old signature database is flagged. |
-| `TestQuarantineReleaseRequiresEveryCondition` | Reason, MFA, clean rescan and updated signatures are mandatory. |
+| `TestQuarantineReleaseRequiresEveryCondition` | Reason, MFA, clean rescan and updated signatures are mandatory in the model. |
 | `TestEvidenceRedactionRunsBothStagesAndAudits` | Both passes and the run are stored and audited end to end. |
 | `TestEvidenceRedactionPreviewShowsCountsNotPlaintext` | The HTTP-facing preview carries counts, statuses and metadata only. |
+| `TestRedactionRunDigestIsOrderIndependent` | The run digest depends on content, not insertion order. |
+| `TestRedactionRunRefusesAnUnquarantinedInfectedAttachment` | An infected attachment without its quarantine row cannot be frozen; a tampered decision is detectable. |
+| `TestEvidenceRedactionReturnsTheDerivedCopy` | The redacted copy is returned to the packaging step and matches the recorded digests. |
+| `TestEvidenceRedactionRefusesAMisreportedAttachmentSize` | An under-reported size is refused before any scan. |
+| `TestEvidenceRedactionTreatsATimeoutAsAnExcludedFile` | A timed-out scan excludes the file and lets the run finish. |
+| `TestEvidenceRedactionConfirmsAnEncryptedArchiveWithoutAScanner` | The Q294 confirmation works with scanning disabled. |
 | `TestEvidenceRedactionScannerUnavailableRefusesExport` | The service refuses and audits an outage; nothing is stored. |
 | `TestEvidenceRedactionQuarantinesAnInfectedAttachment` | A hit is withheld, recorded and audited; other evidence continues. |
 | `TestEvidenceRedactionExcludesUnscannedFromTheOrdinaryZip` | The format policy is applied per run. |
@@ -262,7 +325,9 @@ quietly shrink the gate.
 | `TestEvidenceRedactionRefusesASuppliedRuleSetMismatch` | A foreign/stale collection pass is refused. |
 | `TestEvidenceRedactionReadIsForbiddenAndAudited` | An out-of-scope read is 403 + `authz.denied`; a Viewer cannot prepare. |
 | `TestEvidenceQuarantineReportIsOwnerOnlyAndScoped` | The report is metadata only, Owner/Admin only and scope-filtered. |
-| `TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature` | The full false-positive path, and the refusals before it. |
+| `TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes` | The release runs a real rescan of the presented bytes and refuses substituted content, stale signatures and an infected result. |
+| `TestEvidenceQuarantineReleaseRequiresAScanner` | Without a configured scanner no release is possible. |
+| `TestEvidenceServiceRefusesOutOfRangeArchiveLimits` | An over-ceiling bound fails at service construction. |
 | `TestEvidenceRedactionRunIsWriteOnce` | UPDATE and DELETE are refused at the service level too. |
 | `TestRedactionMigrationIsAdditiveAndContiguous` | 0029 is contiguous and additive and creates its tables and triggers. |
 | `TestRedactionStoreRejectsAnUnstorableRun` | A duplicate run id is a conflict and a missing run is not a silent empty answer. |
@@ -273,3 +338,6 @@ quietly shrink the gate.
 | `TestQuarantineListIsScopeFilteredAndAllOrNothing` | The report is filtered before a page is cut and excludes expired rows. |
 | `TestQuarantineReleaseIsAppendedAndConditioned` | The release is appended, conditioned and append-only; the detection remains. |
 | `TestRedactionMigrationIsRegisteredInTheStore` | The migration is applied and no decision table has a content column. |
+| `TestBuildArchiveLimitsUsesTheDefaults` | An unset archive configuration keeps the baseline bounds. |
+| `TestBuildArchiveLimitsAcceptsAnAdjustedConfiguration` | An in-range operator adjustment is accepted. |
+| `TestBuildArchiveLimitsRefusesABoundAboveTheCeiling` | An over-ceiling bound fails startup instead of being clamped. |

@@ -136,9 +136,11 @@ func scrubPrivateKeyBlock(input string) (string, int) {
 				endRel = len(rest)
 			}
 		} else {
-			// Truncated block: redact from the header to the end of the line only, so the rest of
-			// an ordinary document is not swallowed.
-			endRel = lineEnd
+			// A header without a matching footer is a truncated paste of a key. There is no safe
+			// place to stop: the base64 body runs until the next valid marker or the end of the
+			// text, and keeping any of it would keep key material. The block is erased whole, to
+			// the end of the document, rather than truncating at the first newline.
+			endRel = len(rest)
 		}
 		result = result[:start] + placeholder + rest[endRel:]
 		count++

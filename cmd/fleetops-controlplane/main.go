@@ -121,6 +121,13 @@ func run(args []string, stdout io.Writer) error {
 	clamavAllowRemote := fs.Bool("clamav-allow-remote", false, "allow a non-loopback clamd TCP address")
 	clamavTimeout := fs.Duration("clamav-timeout", 30*time.Second, "deadline of one attachment scan (1s-5m)")
 	clamavStaleAfter := fs.Duration("clamav-signature-stale-after", 7*24*time.Hour, "age after which a signature database is reported stale")
+	// Issue #45 archive inspection bounds. They are operator-adjustable within a hard ceiling, so a
+	// larger archive can be inspected on a bigger host without letting one attachment become an
+	// unbounded read. Zero keeps the baseline default; an out-of-range value fails startup.
+	archiveDepth := fs.Int("archive-max-depth", 0, "recursive archive inspection depth (0 uses the default 5; 1-32)")
+	archiveExpandedBytes := fs.Int64("archive-max-expanded-bytes", 0, "total expanded bytes per attachment (0 uses the default 500 MiB; at most 8 GiB)")
+	archiveFiles := fs.Int("archive-max-files", 0, "archive entries inspected per attachment (0 uses the default 5000; at most 1000000)")
+	archiveTimeout := fs.Duration("archive-timeout", 0, "wall-clock bound of one archive walk (0 uses the default 60s; 1s-10m)")
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
@@ -574,6 +581,15 @@ func run(args []string, stdout io.Writer) error {
 	if scanner == nil {
 		logger.Info("malware scanning is disabled; unscanned attachments are excluded from the ordinary ZIP")
 	}
+	archiveLimits, err := buildArchiveLimits(archiveConfig{
+		Depth:         *archiveDepth,
+		ExpandedBytes: *archiveExpandedBytes,
+		Files:         *archiveFiles,
+		Timeout:       *archiveTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("configure archive inspection: %w", err)
+	}
 
 	// The evidence snapshot service reads task, approval, audit, node and configuration-drift state,
 	// so it is built after those are available and before the Task Engine starts serving. It also
@@ -584,7 +600,8 @@ func run(args []string, stdout io.Writer) error {
 		Denials: service,
 		Logger:  logger,
 		Redaction: controlevidence.RedactionConfig{
-			Scanner: scanner,
+			Scanner:       scanner,
+			ArchiveLimits: archiveLimits,
 		},
 	})
 	if err != nil {
