@@ -27,7 +27,7 @@ Project progress tracker: [Issue #56](https://github.com/sagehou/FleetOps/issues
 | #20 | Durable Task Engine, idempotency, cancellation and recovery |
 | #21 | Controlled Docker/systemd lifecycle operations |
 | #22 | [Configuration fingerprints, drift and redacted Diff](CONFIGURATION-DRIFT.md) |
-| #23 | Watchtower observation and update-event correlation |
+| #23 | [Watchtower observation and update-event correlation](WATCHTOWER.md) |
 | #24 | Linux package update detection and planning |
 | #25 | Risk classification, Dry Run and approval |
 | #26 | Approved package update execution and health verification |

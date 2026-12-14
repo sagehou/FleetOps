@@ -234,6 +234,27 @@ ALTER TABLE agent_config_revision
 ALTER TABLE agent_config_revision
 	ADD COLUMN anomaly_policy TEXT NOT NULL DEFAULT '{"Enabled":true,"WindowSamples":1440,"LearningPausedDuringAnomaly":true,"MADMultiplierWarning":3,"MADMultiplierCritical":6,"ConsecutiveConfirmationSamples":3,"RecoveryThresholdRatio":0.6}';
 `,
+	// Level 10 (Issue #23): durable Watchtower observation state.
+	//
+	// The observer must know the image digest it saw last cycle to report the before/after pair
+	// of an update, and it must remember which alert and which update correlation it already
+	// emitted so a restart or a re-read log line is not announced twice. The values are JSON
+	// objects owned by internal/agent/watchtower; this table only stores and replaces them.
+	//
+	// The rows are keyed by scope and stable key rather than by container id alone: a
+	// Watchtower rebuild changes the container id, while the Compose project/service key is what
+	// survives it and keeps the digest history attached.
+	`
+CREATE TABLE IF NOT EXISTS agent_watchtower_state (
+    scope      TEXT NOT NULL CHECK (scope IN ('meta', 'instance', 'container', 'alert')),
+    key        TEXT NOT NULL,
+    value_json TEXT NOT NULL
+        CHECK (json_valid(value_json) AND json_type(value_json) = 'object'),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope, key),
+    CHECK (length(key) BETWEEN 1 AND 512)
+);
+`,
 }
 
 // migrate applies every pending migration in one transaction per level.

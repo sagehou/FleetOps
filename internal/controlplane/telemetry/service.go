@@ -30,6 +30,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/packages"
 	"github.com/sagehou/FleetOps/internal/persistence"
+	"github.com/sagehou/FleetOps/internal/watchtower"
 )
 
 // Errors an adapter maps to a protocol response.
@@ -744,6 +745,65 @@ func validateEventReport(report domain.EventReport, maxEvents int, now domain.Ti
 			}
 			if event.OccurredAt.Sub(payload.CollectedAt).Abs() > maxFutureSkew {
 				return fmt.Errorf("event %d: package occurred_at does not match collected_at", index)
+			}
+		}
+		if event.Type == contract.EventTypeWatchtowerObserved {
+			payload, err := watchtower.ParseObservation(event.Payload)
+			if err != nil {
+				return fmt.Errorf("event %d: %w", index, err)
+			}
+			if payload.CollectedAt.After(now.Add(maxFutureSkew)) {
+				return fmt.Errorf("event %d: watchtower collected_at is in the future", index)
+			}
+			if event.OccurredAt.Sub(payload.CollectedAt).Abs() > maxFutureSkew {
+				return fmt.Errorf("event %d: watchtower occurred_at does not match collected_at", index)
+			}
+		}
+		if watchtower.IsUpdateEvent(string(event.Type)) {
+			payload, err := watchtower.ParseUpdate(event.Payload)
+			if err != nil {
+				return fmt.Errorf("event %d: %w", index, err)
+			}
+			switch event.Type {
+			case contract.EventTypeWatchtowerUpdateDetected:
+				if payload.Outcome != watchtower.OutcomeSucceeded {
+					return fmt.Errorf("event %d: a detected watchtower update must have succeeded", index)
+				}
+			case contract.EventTypeWatchtowerUpdateFailed:
+				if payload.Outcome != watchtower.OutcomeFailed {
+					return fmt.Errorf("event %d: a failed watchtower update must carry a failure", index)
+				}
+			case contract.EventTypeWatchtowerUpdateRecovered:
+				if payload.Outcome != watchtower.OutcomeSucceeded {
+					return fmt.Errorf("event %d: a recovered watchtower update must have succeeded", index)
+				}
+			default:
+			}
+			if payload.ObservedAt.After(now.Add(maxFutureSkew)) {
+				return fmt.Errorf("event %d: watchtower observed_at is in the future", index)
+			}
+			if event.OccurredAt.Sub(payload.ObservedAt).Abs() > maxFutureSkew {
+				return fmt.Errorf("event %d: watchtower occurred_at does not match observed_at", index)
+			}
+		}
+		if watchtower.IsAlertEvent(string(event.Type)) {
+			payload, err := watchtower.ParseAlert(event.Payload)
+			if err != nil {
+				return fmt.Errorf("event %d: %w", index, err)
+			}
+			switch event.Type {
+			case contract.EventTypeWatchtowerInactive, contract.EventTypeWatchtowerInstanceExited:
+				if payload.State != watchtower.AlertActive {
+					return fmt.Errorf("event %d: a watchtower alert must be active", index)
+				}
+			case contract.EventTypeWatchtowerActivityResumed, contract.EventTypeWatchtowerInstanceRecovered:
+				if payload.State != watchtower.AlertCleared {
+					return fmt.Errorf("event %d: a watchtower recovery must be cleared", index)
+				}
+			default:
+			}
+			if payload.ObservedAt.After(now.Add(maxFutureSkew)) {
+				return fmt.Errorf("event %d: watchtower alert observed_at is in the future", index)
 			}
 		}
 		if len(event.Source) > 128 {

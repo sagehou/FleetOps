@@ -47,6 +47,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/resourcegraph"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
+	controlwatchtower "github.com/sagehou/FleetOps/internal/controlplane/watchtower"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/identity"
@@ -626,6 +627,14 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build configuration drift service: %w", err)
 	}
+	watchtowerService, err := controlwatchtower.New(controlwatchtower.Config{
+		Store:   store,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build watchtower service: %w", err)
+	}
 	resourceGraphService, err := resourcegraph.New(resourcegraph.Config{
 		Store:   store,
 		Audit:   auditService,
@@ -778,6 +787,7 @@ func run(args []string, stdout io.Writer) error {
 		Telemetry:     heartbeats,
 		Discovery:     discoveryService,
 		Drift:         driftService,
+		Watchtower:    watchtowerService,
 		Packages:      packageService,
 		Logs:          logService,
 		Heartbeat:     heartbeats,

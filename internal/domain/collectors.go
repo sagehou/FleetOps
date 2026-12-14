@@ -11,6 +11,12 @@ const (
 	CollectorDocker = "docker"
 	// CollectorSystemd owns systemd units.
 	CollectorSystemd = "systemd"
+	// CollectorWatchtower reports the observation-only Watchtower collector (#23).
+	//
+	// It owns no resource kind: Watchtower updates are correlated onto the container resource
+	// the Docker collector already owns, so a missing Watchtower observation must never
+	// tombstone a container or a Compose project.
+	CollectorWatchtower = "watchtower"
 )
 
 // CollectorIsComplete reports whether a collector actually ran and declared a complete read.

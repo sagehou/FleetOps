@@ -26,6 +26,65 @@ const (
 	LabelComposeVersion = "com.docker.compose.version"
 )
 
+// watchtowerLabelPrefix is the label namespace Watchtower owns. The adapter copies only keys in
+// this namespace; every other label stays unread, so a business container's arbitrary label
+// (which could contain a credential or a host path) cannot reach inventory through this field.
+const watchtowerLabelPrefix = "com.centurylinklabs.watchtower"
+
+// watchtowerLabelLimit bounds the copied label set and value length. Watchtower itself writes a
+// handful of small labels; a larger set is not evidence this collector needs.
+const (
+	watchtowerLabelLimit      = 8
+	watchtowerLabelValueLimit = 256
+)
+
+// watchtowerLabelPriority is the deterministic order for the labels the observer actually uses.
+// Copying a random eight keys from a hostile container could otherwise omit the scope label and
+// make identification depend on map iteration order.
+var watchtowerLabelPriority = []string{
+	watchtowerLabelPrefix,
+	watchtowerLabelPrefix + ".scope",
+	watchtowerLabelPrefix + ".enable",
+	watchtowerLabelPrefix + ".monitor-only",
+}
+
+// watchtowerLabels copies the Watchtower label subset from the Engine's label map.
+func watchtowerLabels(labels map[string]string) map[string]string {
+	if len(labels) == 0 {
+		return nil
+	}
+	out := make(map[string]string)
+	copyLabel := func(key string) {
+		if len(out) >= watchtowerLabelLimit {
+			return
+		}
+		value, ok := labels[key]
+		if !ok || len(value) > watchtowerLabelValueLimit {
+			return
+		}
+		out[key] = value
+	}
+	for _, key := range watchtowerLabelPriority {
+		copyLabel(key)
+	}
+	for key, value := range labels {
+		if len(out) >= watchtowerLabelLimit {
+			break
+		}
+		if key != watchtowerLabelPrefix && !strings.HasPrefix(key, watchtowerLabelPrefix+".") {
+			continue
+		}
+		if _, copied := out[key]; copied || len(value) > watchtowerLabelValueLimit {
+			continue
+		}
+		out[key] = value
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // containerName picks the most useful name for display.
 //
 // Inspect reports a single leading-slash name; the list endpoint reports all names with the
@@ -215,4 +274,14 @@ func validContainerID(value string) bool {
 		}
 	}
 	return true
+}
+
+// chooseLabels returns the first non-empty label map.
+func chooseLabels(candidates ...map[string]string) map[string]string {
+	for _, candidate := range candidates {
+		if len(candidate) > 0 {
+			return candidate
+		}
+	}
+	return nil
 }

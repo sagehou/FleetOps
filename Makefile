@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify packages-verify logs-verify notifications-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, package update, logs, notification, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, package update, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -868,6 +868,75 @@ packages-upgrade-repeat: ## Re-run the executor fuse, lock and adapter tests und
 
 .PHONY: packages-verify
 packages-verify: packages-test packages-test-repeat packages-service-test packages-upgrade-test packages-upgrade-repeat packages-coverage ## Run the package-update and upgrade-execution gate
+
+## --- Watchtower observation (Issue #23) -----------------------------------
+#
+# The gate covers image/label identification, the versioned log parser, the six availability
+# states, the old/new digest correlation, the alert and recovery transitions, the durable local
+# deduplication, the Control Plane projection with its audit and the authorized read-back.
+# Every fixture is a recorded log excerpt, a fake Docker/log source or a temporary SQLite
+# database; nothing here needs a Watchtower instance, a registry or a Docker daemon.
+
+WATCHTOWER_DIR ?= $(DIST_DIR)/watchtower
+WATCHTOWER_PACKAGES := ./internal/watchtower/... ./internal/agent/watchtower/... ./internal/agent/state/... ./internal/agent/telemetry/... ./internal/agent/docker/... ./internal/agent/adapters/...
+WATCHTOWER_READBACK_PACKAGES := ./internal/persistence/sqlitestore ./internal/controlplane/watchtower ./internal/controlplane/telemetry ./internal/controlplane/notify ./internal/controlplane/httpapi ./cmd/fleetops-controlplane
+WATCHTOWER_READBACK_RUN ?= TestWatchtower|TestWatchtowerProjection|TestWatchtowerFailureProjection
+
+.PHONY: watchtower-test
+watchtower-test: ## Run the Watchtower parser, observer, state and telemetry tests
+	mkdir -p $(WATCHTOWER_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(WATCHTOWER_DIR)/coverage.out \
+		$(WATCHTOWER_PACKAGES) 2>&1 | tee $(WATCHTOWER_DIR)/test.log
+
+.PHONY: watchtower-test-repeat
+watchtower-test-repeat: ## Re-run the parser, correlation, restart and deduplication tests
+	mkdir -p $(WATCHTOWER_DIR)
+	$(GO) test -race -v -count=5 -timeout 15m \
+		-run 'TestParse|TestDetect|TestImageVersion|TestNormalize|TestObserver|TestWatchtowerStore' \
+		$(WATCHTOWER_PACKAGES) 2>&1 | tee $(WATCHTOWER_DIR)/repeat.log
+
+.PHONY: watchtower-readback-test
+watchtower-readback-test: ## Run the Control Plane projection, audit and authorized read-back tests
+	mkdir -p $(WATCHTOWER_DIR)
+	$(GO) test -race -count=1 -v -timeout 10m \
+		-run '$(WATCHTOWER_READBACK_RUN)' \
+		$(WATCHTOWER_READBACK_PACKAGES) 2>&1 | tee $(WATCHTOWER_DIR)/readback.log
+
+.PHONY: watchtower-coverage
+watchtower-coverage: ## Report Watchtower observation coverage from the last run
+	@if [ -s $(WATCHTOWER_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(WATCHTOWER_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make watchtower-test first"; exit 1; \
+	fi
+
+.PHONY: watchtower-verify
+watchtower-verify: watchtower-test watchtower-test-repeat watchtower-readback-test watchtower-coverage ## Run the Issue #23 gate
+	@count=0; for test in \
+		TestParseSupportedLogVersions \
+		TestParseChangedFormatDoesNotFabricateUpdates \
+		TestParseMixedFormatsIsRefused \
+		TestDetectsWatchtowerByImageAndLabelOnly \
+		TestObserverCorrelatesUpdateWithOldAndNewDigest \
+		TestObserverDoesNotAttributeAManualDigestChange \
+		TestObserverReportsAvailabilityDistinctly \
+		TestObserverDetectsInactivityAndRecovery \
+		TestObserverDetectsExitAndRecovery \
+		TestObserverDetectsUnhealthyAfterUpdateAndRecovery \
+		TestObserverDockerSurfaceCannotMutateAContainer \
+		TestWatchtowerStoreSurvivesRestart \
+		TestWatchtowerProjectionIsIdempotentAndRecordsOldAndNewDigest \
+		TestWatchtowerFailureProjectionIsAuditedAsAFailure \
+		TestWatchtowerFailureNotifiesOnceAndRecovers \
+		TestWatchtowerReadBackReturnsStatusInstancesAndUpdates \
+		TestWatchtowerReadBackRequiresHumanScopeAndPermission \
+		TestWatchtowerMigrationPreservesDeliveredNotificationsAndAttempts; do \
+		grep -q -- "--- PASS: $$test" $(WATCHTOWER_DIR)/test.log $(WATCHTOWER_DIR)/repeat.log $(WATCHTOWER_DIR)/readback.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "watchtower: $$count named acceptance tests ran and passed"
 
 ## --- Bounded logs (Issue #19) ---------------------------------------------
 #

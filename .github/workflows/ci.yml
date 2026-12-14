@@ -1027,6 +1027,7 @@ jobs:
           required=(
             TestMigrateEmptyDatabase
             TestUpgradeFromBaseSchemaOnly
+            TestWatchtowerMigrationPreservesDeliveredNotificationsAndAttempts
             TestMigrationConcurrency
             TestMigrationIsPreemptedByAnotherWriter
             TestRestartPreservesDataAndSchema
@@ -2158,6 +2159,138 @@ jobs:
         with:
           name: packages-reports
           path: dist/packages/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Watchtower observation (Issue #23): image/label identification, the versioned
+  # log parser (supported, unknown and changed formats), the six availability
+  # states, old/new digest correlation, the alert/recovery transitions, durable
+  # node-side deduplication, the Control Plane projection with its audit record and
+  # the authorized read-back. Every fixture is a recorded log excerpt, a fake
+  # Docker/log source or a temporary SQLite database, so the job needs no Watchtower
+  # instance, image registry or Docker daemon.
+  # ---------------------------------------------------------------------------
+  watchtower:
+    name: watchtower
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/watchtower
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "docker_binary=$(command -v docker || echo none)"
+          } | tee dist/watchtower/build-metadata.txt
+
+      - name: Parser, observer, state and telemetry tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make watchtower-test
+
+      - name: Repeat the parser, correlation, restart and deduplication tests
+        # A single pass does not prove that a re-read log line stays deduplicated or
+        # that the digest history survives a restart; the repeat run exercises both
+        # under the race detector.
+        shell: bash
+        run: |
+          set -o pipefail
+          make watchtower-test-repeat
+
+      - name: Control Plane projection, audit and authorized read-back tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make watchtower-readback-test
+
+      - name: Watchtower coverage summary
+        if: always()
+        run: |
+          if [ -s dist/watchtower/coverage.out ]; then
+            {
+              echo '### Watchtower observation coverage'
+              echo '```text'
+              go tool cover -func=dist/watchtower/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert the acceptance criteria each have a named test
+        # A skipped test proves nothing about the behaviour it names, so a SKIP is a
+        # hard failure alongside a missing PASS.
+        run: |
+          set -euo pipefail
+          required=(
+            TestParseSupportedLogVersions
+            TestParseChangedFormatDoesNotFabricateUpdates
+            TestParseMixedFormatsIsRefused
+            TestDetectsWatchtowerByImageAndLabelOnly
+            TestObserverCorrelatesUpdateWithOldAndNewDigest
+            TestObserverDoesNotAttributeAManualDigestChange
+            TestObserverReportsAvailabilityDistinctly
+            TestObserverDetectsInactivityAndRecovery
+            TestObserverDetectsExitAndRecovery
+            TestObserverDetectsUnhealthyAfterUpdateAndRecovery
+            TestObserverDockerSurfaceCannotMutateAContainer
+            TestWatchtowerStoreSurvivesRestart
+            TestWatchtowerProjectionIsIdempotentAndRecordsOldAndNewDigest
+            TestWatchtowerFailureProjectionIsAuditedAsAFailure
+            TestWatchtowerFailureNotifiesOnceAndRecovers
+            TestWatchtowerReadBackReturnsStatusInstancesAndUpdates
+            TestWatchtowerReadBackRequiresHumanScopeAndPermission
+            TestWatchtowerMigrationPreservesDeliveredNotificationsAndAttempts
+          )
+          logs=(
+            dist/watchtower/test.log
+            dist/watchtower/repeat.log
+            dist/watchtower/readback.log
+          )
+          skipped=()
+          missing=()
+          failing=0
+          for name in "${required[@]}"; do
+            if grep -q -- "--- SKIP: ${name}" "${logs[@]}"; then
+              skipped+=("${name}")
+              failing=1
+            elif ! grep -q -- "--- PASS: ${name}" "${logs[@]}"; then
+              missing+=("${name}")
+              failing=1
+            fi
+          done
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            echo "::error title=Skipped acceptance test::${skipped[*]} was skipped, which proves nothing"
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing acceptance test::${missing[*]} did not run or does not exist"
+          fi
+          if [ "$failing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests passed"
+
+      - name: Upload Watchtower reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: watchtower-reports
+          path: dist/watchtower/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -3441,6 +3574,7 @@ jobs:
       - impact
       - drift
       - packages
+      - watchtower
       - logs
       - policy
       - notifications
@@ -3479,6 +3613,7 @@ jobs:
         impact=${{ needs.impact.result }}
         drift=${{ needs.drift.result }}
         packages=${{ needs.packages.result }}
+        watchtower=${{ needs.watchtower.result }}
         logs=${{ needs.logs.result }}
         policy=${{ needs.policy.result }}
         notifications=${{ needs.notifications.result }}
