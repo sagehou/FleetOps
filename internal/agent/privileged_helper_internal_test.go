@@ -122,7 +122,7 @@ func TestAgentRequiresThePrivilegedHelperWhenConfiguredRequired(t *testing.T) {
 	options := wiringOptions(t, filepath.Join(t.TempDir(), "missing.sock"), PrivilegedHelperModeRequired)
 	// A required helper forbids the Agent's own lifecycle adapters, whether or not the helper is
 	// reachable: the contradiction is in the configuration, not in the availability.
-	_, _, _, err := resolveLifecycleAdapters(context.Background(), options,
+	_, _, _, _, err := resolveLifecycleAdapters(context.Background(), options,
 		state.AgentIdentity{AgentIdentityID: "agent-1", NodeID: "node-1"})
 	if err == nil {
 		t.Fatal("a missing required helper was accepted")
@@ -150,7 +150,7 @@ func TestAgentRefusesRequiredModeWithLocalAdapters(t *testing.T) {
 			Timeout:    2 * time.Second,
 		},
 	}
-	_, _, status, err := resolveLifecycleAdapters(context.Background(), options,
+	_, _, _, status, err := resolveLifecycleAdapters(context.Background(), options,
 		state.AgentIdentity{AgentIdentityID: "agent-1", NodeID: "node-1"})
 	if err == nil {
 		t.Fatal("required mode with local lifecycle adapters was accepted")
@@ -164,12 +164,12 @@ func TestAgentRefusesRequiredModeWithLocalAdapters(t *testing.T) {
 // fallback keeps the Agent's own (unprivileged) adapters.
 func TestAgentKeepsItsOwnAdaptersWhenTheHelperIsUnavailableAndPreferred(t *testing.T) {
 	options := wiringOptions(t, filepath.Join(t.TempDir(), "missing.sock"), PrivilegedHelperModePreferred)
-	docker, unit, status, err := resolveLifecycleAdapters(context.Background(), options,
+	docker, unit, dropin, status, err := resolveLifecycleAdapters(context.Background(), options,
 		state.AgentIdentity{AgentIdentityID: "agent-1", NodeID: "node-1"})
 	if err != nil {
 		t.Fatalf("preferred mode failed: %v", err)
 	}
-	if docker != options.DockerLifecycle || unit != options.SystemdLifecycle {
+	if docker != options.DockerLifecycle || unit != options.SystemdLifecycle || dropin != options.SystemdDropin {
 		t.Fatal("preferred mode did not keep the agent's own adapters")
 	}
 	if !status.Configured || !status.Fallback || status.Connected || status.Error == "" {
@@ -193,7 +193,7 @@ func TestAgentUsesTheHelperAdaptersWhenItAnswers(t *testing.T) {
 			Timeout:    2 * time.Second,
 		},
 	}
-	docker, unit, status, err := resolveLifecycleAdapters(context.Background(), options,
+	docker, unit, dropin, status, err := resolveLifecycleAdapters(context.Background(), options,
 		state.AgentIdentity{AgentIdentityID: "agent-1", NodeID: "node-1"})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -201,6 +201,7 @@ func TestAgentUsesTheHelperAdaptersWhenItAnswers(t *testing.T) {
 	if docker == nil || unit == nil {
 		t.Fatalf("adapters = %v/%v", docker, unit)
 	}
+	_ = dropin
 	if !status.Connected || status.Fallback || status.HelperVersion == "" || len(status.Operations) == 0 {
 		t.Fatalf("status = %+v", status)
 	}

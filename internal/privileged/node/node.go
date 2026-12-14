@@ -32,6 +32,8 @@ type Config struct {
 	Docker adapters.DockerRuntime
 	// Units mutates one registered systemd unit. Nil disables unit operations.
 	Units adapters.UnitLifecycle
+	// Dropins applies and reads protected systemd drop-ins. Nil disables the drop-in operation.
+	Dropins adapters.UnitDropin
 }
 
 // Host implements helper.Host over the Agent's fixed adapters.
@@ -39,6 +41,7 @@ type Host struct {
 	containers adapters.ContainerLifecycle
 	docker     adapters.DockerRuntime
 	units      adapters.UnitLifecycle
+	dropins    adapters.UnitDropin
 }
 
 var _ helper.Host = (*Host)(nil)
@@ -51,7 +54,10 @@ func New(config Config) (*Host, error) {
 	if config.Containers == nil && config.Units == nil {
 		return nil, errors.New("helper: at least one host adapter is required")
 	}
-	return &Host{containers: config.Containers, docker: config.Docker, units: config.Units}, nil
+	if config.Dropins != nil && config.Units == nil {
+		return nil, errors.New("helper: drop-in operations require the fixed unit adapter")
+	}
+	return &Host{containers: config.Containers, docker: config.Docker, units: config.Units, dropins: config.Dropins}, nil
 }
 
 // Kinds reports the target kinds this host can serve.
@@ -135,6 +141,16 @@ func (h *Host) Execute(ctx context.Context, operation protocol.Operation, id str
 			err = h.units.StopUnit(ctx, ref)
 		case "restart":
 			err = h.units.RestartUnit(ctx, ref)
+		case "enable":
+			err = h.units.EnableUnit(ctx, ref)
+		case "disable":
+			err = h.units.DisableUnit(ctx, ref)
+		case "mask":
+			err = h.units.MaskUnit(ctx, ref)
+		case "unmask":
+			err = h.units.UnmaskUnit(ctx, ref)
+		case "daemon-reload":
+			err = h.units.DaemonReload(ctx, ref)
 		default:
 			return fmt.Errorf("%w: undeclared unit verb", protocol.ErrOperationNotAllowed)
 		}
@@ -142,6 +158,31 @@ func (h *Host) Execute(ctx context.Context, operation protocol.Operation, id str
 		return fmt.Errorf("%w: %q", protocol.ErrTargetInvalid, operation.Kind)
 	}
 	return classify(err)
+}
+
+// ApplyDropin runs one fixed drop-in apply through the same host adapter the Agent uses.
+func (h *Host) ApplyDropin(ctx context.Context, unit string, spec protocol.Dropin) (protocol.DropinResult, error) {
+	if h.dropins == nil {
+		return protocol.DropinResult{}, fmt.Errorf("%w: drop-in operations are not configured",
+			protocol.ErrCapabilityUnavailable)
+	}
+	result, err := h.dropins.ApplyDropin(ctx, adapters.UnitRef{Name: unit}, adapters.DropinSpec{
+		Name:     spec.Name,
+		Content:  []byte(spec.Content),
+		Revision: spec.Revision,
+		Before:   spec.Before,
+	})
+	if err != nil {
+		return protocol.DropinResult{Name: spec.Name}, classify(err)
+	}
+	return protocol.DropinResult{
+		Name:           result.Name,
+		Path:           result.Path,
+		BeforeSHA256:   result.BeforeSHA256,
+		AfterSHA256:    result.AfterSHA256,
+		Backup:         result.Backup,
+		DaemonReloaded: result.DaemonReloaded,
+	}, nil
 }
 
 // classify maps the fixed adapters' error vocabulary onto the helper's.
@@ -158,6 +199,14 @@ func classify(err error) error {
 		return fmt.Errorf("%w: %w", protocol.ErrCapabilityUnavailable, err)
 	case errors.Is(err, adapters.ErrOperationUncertain):
 		return fmt.Errorf("%w: %w", helper.ErrHostUncertain, err)
+	case errors.Is(err, adapters.ErrDropinUncertain):
+		// The drop-in host could not prove the final state. The helper must answer uncertain so
+		// the Agent closes the task as unknown instead of reporting a clean failure or retrying.
+		return fmt.Errorf("%w: %w", helper.ErrHostUncertain, err)
+	case errors.Is(err, adapters.ErrDropinRolledBack):
+		// The previous drop-in version was restored. This is a definite, explainable failure:
+		// the Agent maps it to the `dropin_rolled_back` reason code and the task stays failed.
+		return fmt.Errorf("%w: %w", helper.ErrHostRolledBack, err)
 	case errors.Is(err, adapters.ErrDenied):
 		return fmt.Errorf("%w: %w", protocol.ErrTargetNotAllowed, err)
 	default:

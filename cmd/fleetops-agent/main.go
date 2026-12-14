@@ -222,7 +222,7 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	dockerLifecycle, systemdLifecycle, err := lifecycleAdapters(scope, hosting)
+	dockerLifecycle, systemdLifecycle, systemdDropin, err := lifecycleAdapters(scope, hosting)
 	if err != nil {
 		return err
 	}
@@ -247,6 +247,7 @@ func run(args []string, stdout io.Writer) error {
 		TLSMode:                        *tlsMode,
 		DockerLifecycle:                dockerLifecycle,
 		SystemdLifecycle:               systemdLifecycle,
+		SystemdDropin:                  systemdDropin,
 		PrivilegedHelper:               helperOptions,
 		DeniedOperationUnits:           splitPatterns(*deniedUnits),
 		DeniedOperationContainers:      splitPatterns(*deniedContainers),
@@ -437,7 +438,7 @@ type hostOptions struct {
 // systemd scope is reported as a capability state. A mutating adapter is different: it is
 // wired only on an explicit flag, and its absence means the Agent does not advertise or claim
 // a lifecycle task at all.
-func lifecycleAdapters(scope adapters.UnitScope, options hostOptions) (adapters.ContainerLifecycle, adapters.UnitLifecycle, error) {
+func lifecycleAdapters(scope adapters.UnitScope, options hostOptions) (adapters.ContainerLifecycle, adapters.UnitLifecycle, adapters.UnitDropin, error) {
 	socketPath := options.DockerSocketPath
 	if socketPath == "" {
 		socketPath = docker.DefaultSocketPath
@@ -446,18 +447,19 @@ func lifecycleAdapters(scope adapters.UnitScope, options hostOptions) (adapters.
 	if options.DockerOperations {
 		lifecycle, err := docker.NewLifecycle(docker.Config{SocketPath: socketPath})
 		if err != nil {
-			return nil, nil, fmt.Errorf("build docker lifecycle adapter: %w", err)
+			return nil, nil, nil, fmt.Errorf("build docker lifecycle adapter: %w", err)
 		}
 		container = lifecycle
 	}
 	var unit adapters.UnitLifecycle
+	var dropin adapters.UnitDropin
 	if options.SystemdOperations {
 		if len(scope.Patterns) == 0 {
-			return nil, nil, errors.New("systemd operations require a non-empty -systemd-units registration")
+			return nil, nil, nil, errors.New("systemd operations require a non-empty -systemd-units registration")
 		}
 		runner, err := execrun.New(execrun.DefaultBinary)
 		if err != nil {
-			return nil, nil, fmt.Errorf("build systemd lifecycle runner: %w", err)
+			return nil, nil, nil, fmt.Errorf("build systemd lifecycle runner: %w", err)
 		}
 		lifecycle, err := systemd.NewLifecycle(systemd.Config{
 			Runner:   runner,
@@ -465,11 +467,23 @@ func lifecycleAdapters(scope adapters.UnitScope, options hostOptions) (adapters.
 			Limit:    scope.Limit,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("build systemd lifecycle adapter: %w", err)
+			return nil, nil, nil, fmt.Errorf("build systemd lifecycle adapter: %w", err)
+		}
+		analyzeRunner, err := execrun.New(systemd.DefaultAnalyzeBinary)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("build systemd-analyze runner: %w", err)
+		}
+		store, err := systemd.NewDropinStore(systemd.DropinConfig{
+			Reader:   lifecycle.Reader(),
+			Verifier: &systemd.AnalyzeVerifier{Runner: analyzeRunner},
+		})
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("build systemd drop-in store: %w", err)
 		}
 		unit = lifecycle
+		dropin = store
 	}
-	return container, unit, nil
+	return container, unit, dropin, nil
 }
 
 // runCheck opens local state, prints a health report and exits.
