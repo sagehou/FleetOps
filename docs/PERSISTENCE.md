@@ -116,7 +116,7 @@ internal/persistence/sqlitestore/migrations/
   packages/      0021_package_update_state.sql
   maintenance/   0022_notification_retention.sql
   maintenance/   0023_retention_indexes.sql
-  tasks/         0024_dryrun_impact_provenance.sql
+  dryrun/        0024_dryrun_impact_provenance.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.

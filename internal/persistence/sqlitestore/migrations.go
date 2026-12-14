@@ -33,7 +33,7 @@
 //	migrations/packages/  0021_package_update_state.sql          (Issue #24)
 //	migrations/maintenance/ 0022_notification_retention.sql        (Issue #28)
 //	migrations/maintenance/ 0023_retention_indexes.sql             (Issue #28)
-//	migrations/tasks/     0024_dryrun_impact_provenance.sql         (Issue #42)
+//	migrations/dryrun/    0024_dryrun_impact_provenance.sql        (Issue #42)
 //
 // A feature Issue that needs a table appends `NNNN_feature_snake_case.sql` in its own directory
 // and adds that directory to the EmbedFS list below. It never edits an existing migration and
@@ -50,7 +50,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/dryrun/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -76,6 +76,7 @@ var migrationRoots = []string{
 	"migrations/adaptive",
 	"migrations/packages",
 	"migrations/maintenance",
+	"migrations/dryrun",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.
