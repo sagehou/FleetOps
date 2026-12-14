@@ -335,6 +335,47 @@ func TestHelperPlanFingerprintMatchesThePlanService(t *testing.T) {
 	}
 }
 
+// TestHelperPlanProjectionRefusesMissingFields is the fail-closed rule for plan content.
+//
+// A plan document with a hole must be refused, never completed from a default: a default would
+// let the recomputed fingerprint cover content the Control Plane never fingerprinted, which is the
+// lenient branch the identity of this proof depends on not having.
+func TestHelperPlanProjectionRefusesMissingFields(t *testing.T) {
+	hash, err := protocol.ParametersHash(testResourceID)
+	if err != nil {
+		t.Fatalf("hash parameters: %v", err)
+	}
+	cases := map[string]func(*protocol.Plan){
+		"no risk":                func(p *protocol.Plan) { p.Risk = "" },
+		"empty target scope":     func(p *protocol.Plan) { p.Targets[1].ID = "" },
+		"empty step id":          func(p *protocol.Plan) { p.Steps[0].StepID = "" },
+		"empty parameter hash":   func(p *protocol.Plan) { p.Steps[0].ParametersHash = "" },
+		"empty failure policy":   func(p *protocol.Plan) { p.Steps[0].FailurePolicy = "" },
+		"no targets":             func(p *protocol.Plan) { p.Targets = nil },
+		"no steps":               func(p *protocol.Plan) { p.Steps = nil },
+		"no task type":           func(p *protocol.Plan) { p.TaskType = "" },
+		"undeclared task type":   func(p *protocol.Plan) { p.TaskType = "systemd.unit.enable" },
+		"operation not declared": func(p *protocol.Plan) { p.Steps[0].Operation = "systemd.unit.enable" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			plan, _ := testPlan(t, domain.OperationSystemdRestart, hash)
+			mutate(&plan)
+			if _, err := plan.Fingerprint(); err == nil {
+				t.Fatal("a plan with a missing field was fingerprinted")
+			}
+		})
+	}
+
+	// The claim must also disagree with the risk the content classifies as. A missing risk is
+	// refused above; a wrong one is refused here rather than silently overwritten.
+	plan, _ := testPlan(t, domain.OperationSystemdRestart, hash)
+	plan.Risk = string(contract.RiskLevelCritical)
+	if _, err := plan.Fingerprint(); err == nil {
+		t.Fatal("a plan claiming a risk its content does not classify as was accepted")
+	}
+}
+
 // TestHelperFramingBoundsTheRequestAndResponse.
 func TestHelperFramingBoundsTheRequestAndResponse(t *testing.T) {
 	payload := bytes.Repeat([]byte("x"), 128)

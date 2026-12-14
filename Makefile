@@ -1360,6 +1360,7 @@ helper-verify: helper-test helper-coverage ## Run the restricted-helper gate and
 		TestHelperVerifiesThePlanFingerprint \
 		TestHelperRejectsAPlanProjectionThatDoesNotDescribeTheRequest \
 		TestHelperPlanFingerprintMatchesThePlanService \
+		TestHelperPlanProjectionRefusesMissingFields \
 		TestHelperReloadsThePinnedKeysWithoutRestart \
 		TestHelperRejectsAnUnknownFieldBeforeItReachesTheCatalogue \
 		TestHelperRejectsAnUnauthorizedCallerAndAuditsIt \

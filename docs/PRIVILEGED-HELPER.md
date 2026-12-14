@@ -113,6 +113,10 @@ canonical plan with the same domain functions the plan service uses:
   empty impact snapshot lifecycle plans are created with;
 - the plan type, targets and steps come from the projection.
 
+Every field the fingerprint covers must be present; a missing risk, target scope, step identity,
+parameter hash or failure policy is a refusal, never a default filled in by the helper. A claimed
+risk that disagrees with the content's own classification is also refused, not overwritten.
+
 `domain.PlanFingerprint` then recomputes the digest, and a disagreement is a refusal with
 `plan_fingerprint_mismatch` (the content cannot describe the request: `plan_content_mismatch`).
 `TestHelperPlanFingerprintMatchesThePlanService` pins this derivation against the real plan
@@ -290,7 +294,7 @@ journalled.
 ## Verification
 
 `make helper-verify` runs the protocol, plan-fingerprint, authorization, key-reload, policy,
-client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 61
+client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 62
 named acceptance tests ran. CI runs it as the
 `helper` job, re-checks the verified count, and separately greps the shipped helper packages for an
 execution surface. Every test uses a private Unix socket in a temporary directory, a real

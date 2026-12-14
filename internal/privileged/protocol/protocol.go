@@ -527,8 +527,17 @@ func (p Plan) Fingerprint() (string, error) {
 	if len(p.Targets) == 0 || len(p.Steps) == 0 {
 		return "", fmt.Errorf("%w: the plan has no targets or no steps", ErrPlanContentMismatch)
 	}
+	// Fail-closed: every field the fingerprint covers must be present. A missing value is never
+	// filled in from a default, because a default is exactly how an approval would end up covering
+	// content the Control Plane never fingerprinted.
+	if p.Risk == "" {
+		return "", fmt.Errorf("%w: the plan carries no risk classification", ErrPlanContentMismatch)
+	}
 	targets := make([]domain.ResourceScope, 0, len(p.Targets))
 	for _, scope := range p.Targets {
+		if scope.Type == "" || scope.ID == "" {
+			return "", fmt.Errorf("%w: the plan carries an empty target scope", ErrPlanContentMismatch)
+		}
 		targets = append(targets, domain.ResourceScope{
 			Type: contract.ScopeType(scope.Type),
 			ID:   scope.ID,
@@ -541,6 +550,10 @@ func (p Plan) Fingerprint() (string, error) {
 		if !ok {
 			return "", fmt.Errorf("%w: plan step %q names an operation outside the catalogue",
 				ErrPlanContentMismatch, step.StepID)
+		}
+		if step.StepID == "" || step.ParametersHash == "" || step.FailurePolicy == "" {
+			return "", fmt.Errorf("%w: a plan step is missing its identity, parameter hash or failure policy",
+				ErrPlanContentMismatch)
 		}
 		_, reversible, err := domain.ClassifyOperation(step.Operation)
 		if err != nil {
@@ -571,7 +584,7 @@ func (p Plan) Fingerprint() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrPlanContentMismatch, err)
 	}
-	if p.Risk != "" && p.Risk != string(assessment.Risk) {
+	if p.Risk != string(assessment.Risk) {
 		return "", fmt.Errorf("%w: the plan claims risk %q but its content classifies as %q",
 			ErrPlanContentMismatch, p.Risk, assessment.Risk)
 	}
