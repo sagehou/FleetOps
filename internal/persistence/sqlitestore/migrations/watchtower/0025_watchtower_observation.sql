@@ -26,6 +26,84 @@
 -- bounds and indexes and every existing row is copied. This is the same additive pattern
 -- migration 0021 used for `package.updates_detected`; no event type is removed.
 
+-- The notification queue stores the routed event type in a CHECK. The six new alert types
+-- must be accepted, and the table has an incoming foreign key from notification_attempts, so the
+-- rebuild defers foreign-key enforcement until this transaction commits and recreates the same
+-- parent ids under the same table name.
+PRAGMA defer_foreign_keys = ON;
+
+CREATE TABLE notifications_new (
+	id              TEXT NOT NULL PRIMARY KEY,
+	dedup_key       TEXT NOT NULL,
+	kind            TEXT NOT NULL CHECK (kind IN ('alert', 'recovery')),
+	node_id         TEXT NOT NULL REFERENCES nodes (id) ON DELETE CASCADE ON UPDATE RESTRICT,
+	resource_id     TEXT NOT NULL DEFAULT '',
+	event_type      TEXT NOT NULL
+		CHECK (event_type IN ('node.enrolled', 'node.retired', 'node.disabled', 'node.enabled',
+			'node.unreachable', 'node.recovered', 'agent.rotation_due', 'agent.suspended',
+			'agent.revoked', 'metric.anomaly.detected', 'metric.anomaly.recovered', 'task.created',
+			'task.awaiting_approval', 'task.approved', 'task.claimed', 'task.cancelled',
+			'task.unknown', 'task.succeeded', 'task.failed', 'approval.granted', 'approval.rejected',
+			'approval.expired', 'policy.revision_changed', 'config.drift_detected',
+			'config.drift_cleared', 'watchtower.update_failed', 'watchtower.update_recovered',
+			'watchtower.inactive', 'watchtower.activity_resumed', 'watchtower.instance_exited',
+			'watchtower.instance_recovered', 'export.requested', 'export.completed', 'export.failed',
+			'backup.completed', 'backup.failed')),
+	severity        TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'error', 'critical')),
+	event_id        TEXT NOT NULL,
+	locale          TEXT NOT NULL,
+	title           TEXT NOT NULL,
+	message         TEXT NOT NULL,
+	state           TEXT NOT NULL CHECK (state IN ('pending', 'delivered', 'failed', 'expired')),
+	attempts        INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+	next_attempt_at TEXT,
+	created_at      TEXT NOT NULL,
+	updated_at      TEXT NOT NULL,
+	delivered_at    TEXT,
+	last_error_code TEXT NOT NULL DEFAULT '',
+	last_error      TEXT NOT NULL DEFAULT '',
+	terminal_reason TEXT NOT NULL DEFAULT ''
+		CHECK (terminal_reason IN ('', 'permanent', 'retry_exhausted', 'ttl_expired', 'queue_full')),
+	CHECK (length(dedup_key) BETWEEN 1 AND 512),
+	CHECK (length(event_id) BETWEEN 1 AND 128),
+	CHECK (length(locale) BETWEEN 2 AND 16),
+	CHECK (length(title) BETWEEN 1 AND 256),
+	CHECK (length(message) BETWEEN 1 AND 2048),
+	CHECK (length(last_error_code) <= 64),
+	CHECK (length(last_error) <= 512),
+	CHECK (state <> 'pending' OR next_attempt_at IS NOT NULL),
+	CHECK (state = 'pending' OR next_attempt_at IS NULL),
+	CHECK (state <> 'delivered' OR delivered_at IS NOT NULL),
+	CHECK (state <> 'delivered' OR terminal_reason = ''),
+	CHECK (state NOT IN ('pending', 'delivered') OR terminal_reason = ''),
+	CHECK (state IN ('pending', 'delivered') OR
+		terminal_reason IN ('permanent', 'retry_exhausted', 'ttl_expired', 'queue_full')),
+	CHECK (length(created_at) >= 20 AND substr(created_at, -1) = 'Z'),
+	CHECK (length(updated_at) >= 20 AND substr(updated_at, -1) = 'Z'),
+	CHECK (next_attempt_at IS NULL OR
+		(length(next_attempt_at) >= 20 AND substr(next_attempt_at, -1) = 'Z')),
+	CHECK (delivered_at IS NULL OR
+		(length(delivered_at) >= 20 AND substr(delivered_at, -1) = 'Z'))
+) STRICT;
+
+INSERT INTO notifications_new (
+	id, dedup_key, kind, node_id, resource_id, event_type, severity, event_id, locale, title,
+	message, state, attempts, next_attempt_at, created_at, updated_at, delivered_at,
+	last_error_code, last_error, terminal_reason
+)
+SELECT
+	id, dedup_key, kind, node_id, resource_id, event_type, severity, event_id, locale, title,
+	message, state, attempts, next_attempt_at, created_at, updated_at, delivered_at,
+	last_error_code, last_error, terminal_reason
+FROM notifications;
+
+DROP TABLE notifications;
+ALTER TABLE notifications_new RENAME TO notifications;
+
+CREATE INDEX notifications_due_idx ON notifications (state, next_attempt_at);
+CREATE INDEX notifications_created_idx ON notifications (created_at, id);
+CREATE INDEX notifications_node_idx ON notifications (node_id, created_at);
+
 CREATE TABLE events_new (
 	event_id        TEXT    NOT NULL PRIMARY KEY,
 	batch_id        TEXT    REFERENCES event_batches (batch_id) ON DELETE SET NULL ON UPDATE RESTRICT,
