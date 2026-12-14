@@ -284,8 +284,10 @@ func (a *Adapter) initialize(actor app.Actor, request envelope, sessionID, reque
 	body := &mcp.ResponseBody{JSONRPC: "2.0", ID: request.ID, Result: initializeResult{
 		ProtocolVersion: string(Revision20251125),
 		Capabilities: initializeCapabilities{
-			Tools:     capabilityEntry{ListChanged: false},
-			Resources: resourceCapability{Subscribe: false, ListChanged: false},
+			Tools:       capabilityEntry{ListChanged: false},
+			Resources:   resourceCapability{Subscribe: false, ListChanged: false},
+			Prompts:     capabilityEntry{ListChanged: false},
+			Completions: completionCapability{},
 		},
 		ServerInfo: generated.MCPServerInfo{Name: a.info.Name, Version: a.info.Version},
 	}}
@@ -386,9 +388,15 @@ type initializeResult struct {
 
 // initializeCapabilities advertises only what this build serves.
 type initializeCapabilities struct {
-	Tools     capabilityEntry    `json:"tools"`
-	Resources resourceCapability `json:"resources"`
+	Tools       capabilityEntry      `json:"tools"`
+	Resources   resourceCapability   `json:"resources"`
+	Prompts     capabilityEntry      `json:"prompts"`
+	Completions completionCapability `json:"completions"`
 }
+
+// completionCapability advertises dynamic completion. The object is empty because the
+// 2025-11-25 profile defines no completion sub-flags; presence is the claim.
+type completionCapability struct{}
 
 // capabilityEntry is a minimal capability advertisement.
 type capabilityEntry struct {
@@ -404,7 +412,8 @@ type resourceCapability struct {
 // isTranslatedMethod reports whether the stateless core implements the method.
 func isTranslatedMethod(method string) bool {
 	switch method {
-	case "tools/list", "tools/call", "resources/list", "resources/read", "resources/templates/list":
+	case "tools/list", "tools/call", "resources/list", "resources/read", "resources/templates/list",
+		"prompts/list", "prompts/get", "completion/complete":
 		return true
 	default:
 		return false

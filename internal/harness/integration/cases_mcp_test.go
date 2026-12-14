@@ -106,10 +106,19 @@ func TestMCPProductTransport(t *testing.T) {
 		c.Fail("the signed Agent tools/list through the shared client: %v", err)
 	}
 	// The enrolled Agent's capabilities include inventory and metrics, so its effective
-	// permission set includes nodes.metrics.read; the catalogue contains all three read
-	// tools. The owning user's ceiling still applies, and the RBAC authorizer re-checks
-	// every call below.
-	c.Require(len(agentTools) == 3, "the shared Agent client saw %d tools, want 3", len(agentTools))
+	// permission set includes nodes.metrics.read. Human-only discovery tools are hidden
+	// from an Agent catalogue because #10/#18/#40 refuse an Agent on those reads. The
+	// owning user's ceiling still applies, and the RBAC authorizer re-checks every call.
+	agentNames := make(map[string]bool, len(agentTools))
+	for _, tool := range agentTools {
+		agentNames[tool.Name] = true
+	}
+	for _, required := range []string{"fleetops_list_nodes", "fleetops_get_node_status", "fleetops_get_node_metrics"} {
+		c.Require(agentNames[required], "the shared Agent client did not see %s (catalogue: %v)", required, agentNames)
+	}
+	for _, forbidden := range []string{"fleetops_list_resources", "fleetops_list_relationships", "fleetops_list_drifts", "fleetops_query_logs", "fleetops_list_policies"} {
+		c.Require(!agentNames[forbidden], "the Agent catalogue advertised the human-only tool %s", forbidden)
+	}
 	c.Step("the shared harness client completed discovery, tool and resource reads")
 
 	// --- 2026-07-28: stateless discovery and routing metadata ----------------
@@ -136,8 +145,25 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(tools.header.Get(mock.HeaderSessionID) == "", "tools/list returned Mcp-Session-Id on the stateless profile")
 	toolsResult := mcpResultMap(c, decodeMCPEnvelope(c, tools, "tools/list"), "tools/list")
 	toolItems, _ := toolsResult["tools"].([]any)
-	c.Require(len(toolItems) == 9, "tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(toolItems))
-	c.Step("tools/list returned three read tools, two task fallbacks and four controlled-operation tools")
+	c.Require(len(toolItems) >= 9, "tools/list returned %d tools, want at least the reads, task fallbacks and operation tools", len(toolItems))
+	for _, required := range []string{
+		"fleetops_list_nodes", "fleetops_get_node_status", "fleetops_get_node_metrics",
+		"fleetops_get_task", "fleetops_cancel_task",
+		"fleetops_plan_action", "fleetops_restart_service", "fleetops_restart_container",
+		"fleetops_execute_approved_action",
+		"fleetops_list_resources", "fleetops_list_relationships", "fleetops_get_plan",
+	} {
+		found := false
+		for _, entry := range toolItems {
+			tool, _ := entry.(map[string]any)
+			if tool["name"] == required {
+				found = true
+				break
+			}
+		}
+		c.Require(found, "tools/list did not advertise %s", required)
+	}
+	c.Step("tools/list returned the reads, task fallbacks, operation tools and Issue #35 discovery tools")
 
 	listCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 3, "tools/call", map[string]any{
 		"name": "fleetops_list_nodes", "arguments": map[string]any{},
@@ -226,8 +252,8 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(string(wrongVersionEnvelope.Code) == "version_unsupported",
 		"an unsupported revision returned code %q", wrongVersionEnvelope.Code)
 
-	unknownMethod := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 12, "prompts/list", map[string]any{}),
-		mcpHeaders(mock.MCPRevision2026, "prompts/list", ""))
+	unknownMethod := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 12, "resources/subscribe", map[string]any{"uri": "fleetops://nodes"}),
+		mcpHeaders(mock.MCPRevision2026, "resources/subscribe", ""))
 	c.Require(unknownMethod.status == http.StatusNotFound, "an unknown method returned %d, want 404", unknownMethod.status)
 	unknownMethodEnvelope := decodeMCPEnvelope(c, unknownMethod, "unknown method")
 	c.Require(unknownMethodEnvelope.Error != nil && unknownMethodEnvelope.Error.Code == -32601,
@@ -280,7 +306,23 @@ func TestMCPProductTransport(t *testing.T) {
 		"2025 tools/list returned %d, want 200 (body: %s)", compatibilityTools.status, truncateForReport(string(compatibilityTools.payload), 300))
 	compatibilityToolsResult := mcpResultMap(c, decodeMCPEnvelope(c, compatibilityTools, "2025 tools/list"), "2025 tools/list")
 	compatibilityToolItems, _ := compatibilityToolsResult["tools"].([]any)
-	c.Require(len(compatibilityToolItems) == 9, "2025 tools/list returned %d tools, want 9 (three reads, two task fallbacks and four controlled-operation tools)", len(compatibilityToolItems))
+	c.Require(len(compatibilityToolItems) >= 9, "2025 tools/list returned %d tools, want at least the reads, task fallbacks and operation tools", len(compatibilityToolItems))
+	for _, required := range []string{
+		"fleetops_list_nodes", "fleetops_get_node_status", "fleetops_get_node_metrics",
+		"fleetops_get_task", "fleetops_cancel_task",
+		"fleetops_plan_action", "fleetops_execute_approved_action",
+		"fleetops_list_resources", "fleetops_get_plan",
+	} {
+		found := false
+		for _, entry := range compatibilityToolItems {
+			tool, _ := entry.(map[string]any)
+			if tool["name"] == required {
+				found = true
+				break
+			}
+		}
+		c.Require(found, "2025 tools/list did not advertise %s", required)
+	}
 
 	withoutSession := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 22, "tools/list", map[string]any{}),
 		map[string]string{mock.HeaderProtocolRev: mock.MCPRevision2025})

@@ -44,11 +44,6 @@ const (
 	ToolCancelTask = "fleetops_cancel_task"
 )
 
-// isTaskTool reports whether a tool belongs to the fallback task surface.
-func isTaskTool(name string) bool {
-	return name == ToolGetTask || name == ToolCancelTask
-}
-
 // Tasks extension statuses. The extension has five; FleetOps states map onto them, and the
 // exact engine state travels beside the mapping in `fleetopsStatus`.
 const (
@@ -257,7 +252,9 @@ func (s *Server) taskCancel(ctx context.Context, actor app.Actor, params json.Ra
 		return nil, s.taskFailure(ctx, actor, err)
 	}
 	// SEP-2663: cancellation is cooperative and answered with an empty result. The task's
-	// observable status changes independently and is read through tasks/get.
+	// observable status changes independently and is read through tasks/get. The cached state
+	// is dropped after the service accepted the request, so the next read observes the change.
+	s.InvalidateResource(taskURI(taskID))
 	return taskAckResult{ResultType: resultTypeComplete}, nil
 }
 

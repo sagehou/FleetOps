@@ -3,6 +3,8 @@ package mcp
 import (
 	"sort"
 	"testing"
+
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // In-package tests.
@@ -58,7 +60,15 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 		ToolListNodes:             true,
 		ToolGetNodeStatus:         true,
 		ToolGetNodeMetrics:        true,
+		ToolListResources:         true,
+		ToolListRelationships:     true,
+		ToolListPolicies:          true,
+		ToolGetPolicy:             true,
+		ToolListDrifts:            true,
+		ToolQueryLogs:             true,
+		ToolListTasks:             true,
 		ToolGetTask:               true,
+		ToolGetPlan:               true,
 		ToolCancelTask:            true,
 		ToolPlanAction:            true,
 		ToolRestartService:        true,
@@ -81,10 +91,10 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 	}
 }
 
-// TestToolAnnotationsMatchTheirEffect proves the advisory annotations do not claim a different
-// effect from the handler. Read tools are read-only; the task cancellation fallback and the
-// operation execution tool are destructive; plan creation is neither destructive nor
-// idempotent without a caller key.
+// TestToolAnnotationsMatchTheirEffect proves the advisory annotations and the FleetOps
+// extension agree with the handler's effect. Read tools are read-only; the task cancellation
+// fallback and the operation execution tool are destructive; plan creation is a reversible
+// write that is neither destructive nor idempotent without a caller key.
 func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 	t.Parallel()
 
@@ -95,8 +105,17 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 		if descriptor.Annotations.OpenWorldHint {
 			t.Errorf("%s declares openWorldHint, so it claims to reach beyond the fleet", descriptor.Name)
 		}
+		if descriptor.FleetOps.Risk == "" || descriptor.FleetOps.ImpactScope == "" {
+			t.Errorf("%s has incomplete FleetOps advisory metadata", descriptor.Name)
+		}
 		switch descriptor.Name {
 		case ToolCancelTask, ToolExecuteApprovedAction:
+			if descriptor.FleetOps.Risk != contract.RiskLevelHigh {
+				t.Errorf("%s risk = %q, want high", descriptor.Name, descriptor.FleetOps.Risk)
+			}
+			if !descriptor.FleetOps.Destructive {
+				t.Errorf("%s does not declare the destructive FleetOps extension", descriptor.Name)
+			}
 			if descriptor.Annotations.ReadOnlyHint {
 				t.Errorf("%s declares readOnlyHint", descriptor.Name)
 			}
@@ -107,21 +126,27 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 				t.Errorf("%s does not declare idempotentHint", descriptor.Name)
 			}
 		case ToolPlanAction, ToolRestartService, ToolRestartContainer:
+			if descriptor.FleetOps.Destructive || descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s claims to be destructive although it only creates a plan", descriptor.Name)
+			}
+			if !descriptor.FleetOps.DryRunSupported {
+				t.Errorf("%s does not declare dry-run support", descriptor.Name)
+			}
 			if descriptor.Annotations.ReadOnlyHint {
 				t.Errorf("%s declares readOnlyHint", descriptor.Name)
-			}
-			if descriptor.Annotations.DestructiveHint {
-				t.Errorf("%s declares destructiveHint", descriptor.Name)
 			}
 			if descriptor.Annotations.IdempotentHint {
 				t.Errorf("%s declares idempotentHint without a caller key", descriptor.Name)
 			}
 		default:
+			if descriptor.FleetOps.Risk != contract.RiskLevelLow {
+				t.Errorf("%s risk = %q, want low", descriptor.Name, descriptor.FleetOps.Risk)
+			}
+			if descriptor.FleetOps.Destructive || descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s is marked destructive but is not a write tool", descriptor.Name)
+			}
 			if !descriptor.Annotations.ReadOnlyHint {
 				t.Errorf("%s does not declare readOnlyHint", descriptor.Name)
-			}
-			if descriptor.Annotations.DestructiveHint {
-				t.Errorf("%s declares destructiveHint", descriptor.Name)
 			}
 			if !descriptor.Annotations.IdempotentHint {
 				t.Errorf("%s does not declare idempotentHint", descriptor.Name)
@@ -130,7 +155,7 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 	}
 }
 
-// TestWriteToolsDeclareTheirSideEffects pins the write-side annotations.
+// TestWriteToolsDeclareTheirSideEffects pins the write-side annotations and metadata.
 func TestWriteToolsDeclareTheirSideEffects(t *testing.T) {
 	t.Parallel()
 
@@ -151,18 +176,18 @@ func TestWriteToolsDeclareTheirSideEffects(t *testing.T) {
 			t.Errorf("%s claims openWorldHint", descriptor.Name)
 		}
 		if descriptor.Name == ToolExecuteApprovedAction {
-			if !descriptor.Annotations.DestructiveHint {
-				t.Errorf("%s must declare destructiveHint", descriptor.Name)
+			if !descriptor.FleetOps.RequiresApproval {
+				t.Errorf("%s does not declare the approval requirement", descriptor.Name)
 			}
-			if !descriptor.Annotations.IdempotentHint {
-				t.Errorf("%s must declare idempotentHint: one plan binds at most one task", descriptor.Name)
+			if !descriptor.Annotations.DestructiveHint || !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s must declare destructive and idempotent hints", descriptor.Name)
 			}
 		} else {
-			if descriptor.Annotations.DestructiveHint {
-				t.Errorf("%s must not declare destructiveHint: it only creates a plan", descriptor.Name)
+			if descriptor.FleetOps.RequiresApproval {
+				t.Errorf("%s claims to require approval although it only creates a plan", descriptor.Name)
 			}
-			if descriptor.Annotations.IdempotentHint {
-				t.Errorf("%s must not declare idempotentHint without an idempotency key", descriptor.Name)
+			if descriptor.Annotations.DestructiveHint || descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s must not declare destructive or idempotent hints", descriptor.Name)
 			}
 		}
 		if descriptor.Annotations.Title == "" {
