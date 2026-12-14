@@ -1,4 +1,4 @@
--- 0022_package_upgrade_lock.sql
+-- 0024_package_upgrade_lock.sql
 --
 -- Issue #26 applies an approved package plan to one node. Two executions of the same plan are
 -- already impossible (one plan binds one task, and the Agent's attempt ledger refuses a replayed
