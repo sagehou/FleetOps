@@ -30,6 +30,25 @@ type ResourceGraphRepository interface {
 	ListRelationships(ctx context.Context, filter RelationshipFilter,
 		page Page) (RelationshipPage, error)
 
+	// IncidentRelationships returns effective edges with at least one endpoint in the frontier.
+	// It is the storage primitive for a bounded multi-hop traversal: the caller expands one layer at
+	// a time and applies the typed direction rule itself. The method is not a caller-facing read;
+	// the application service filters every endpoint for authorization before returning anything.
+	IncidentRelationships(ctx context.Context,
+		filter RelationshipIncidentFilter) (RelationshipNeighborhood, error)
+
+	// GraphResources returns the identity, kind, owning node, current visibility and display name
+	// of the requested resources. Missing identities are omitted; the caller decides whether that
+	// is a refusal or corruption.
+	GraphResources(ctx context.Context, resourceIDs []domain.ResourceID) ([]GraphResource, error)
+
+	// ListOpenConflicts returns open same-priority candidates for the given source resources. It is
+	// used to annotate a traversed edge as disputed. Callers must never expose CandidateTo: the
+	// retained effective edge is the contract's answer and the conflict queue is the authorized
+	// surface for both sides.
+	ListOpenConflicts(ctx context.Context, fromResourceIDs []domain.ResourceID,
+		limit int) ([]domain.RelationshipConflict, bool, error)
+
 	// ListConflicts returns one cursor page of conflict candidates.
 	ListConflicts(ctx context.Context, filter RelationshipConflictFilter,
 		page Page) (RelationshipConflictPage, error)
@@ -96,6 +115,37 @@ type RelationshipPage struct {
 	Items      []domain.Relationship
 	NextCursor string
 	HasMore    bool
+}
+
+// RelationshipIncidentFilter selects the edges incident to one traversal frontier.
+type RelationshipIncidentFilter struct {
+	// Frontier is the set of resource identities expanded in this layer.
+	Frontier []domain.ResourceID
+	// Types restricts the relationship kinds; empty means every declared kind.
+	Types []domain.RelationshipType
+	// IncludeRemoved includes historical edges and edges whose endpoint was tombstoned.
+	IncludeRemoved bool
+	// Limit bounds the number of returned edges. Zero uses MaxImpactEdges and a larger value is
+	// clamped to it.
+	Limit int
+}
+
+// RelationshipNeighborhood is one bounded expansion of a traversal layer.
+type RelationshipNeighborhood struct {
+	Items []domain.Relationship
+	// Truncated is true when more edges matched than the limit. A caller that needs a complete
+	// impact snapshot must fail closed instead of treating the partial layer as complete.
+	Truncated bool
+}
+
+// GraphResource is the graph-facing projection of one stable Resource identity.
+type GraphResource struct {
+	ResourceID  domain.ResourceID
+	Kind        domain.ResourceKind
+	NodeID      *domain.NodeID
+	NodeGroupID *domain.NodeGroupID
+	DisplayName string
+	Visibility  domain.ResourceVisibility
 }
 
 // RelationshipConflictFilter narrows the administrator's conflict queue.

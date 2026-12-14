@@ -42,6 +42,7 @@ import (
 	controppackages "github.com/sagehou/FleetOps/internal/controlplane/packages"
 	"github.com/sagehou/FleetOps/internal/controlplane/policy"
 	"github.com/sagehou/FleetOps/internal/controlplane/ratelimit"
+	"github.com/sagehou/FleetOps/internal/controlplane/resourcegraph"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -529,6 +530,15 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build package update service: %w", err)
 	}
 	logger.Info("package update service enabled")
+	graphService, err := resourcegraph.New(resourcegraph.Config{
+		Store:   store,
+		Audit:   auditService,
+		Denials: service,
+		Logger:  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build resource graph service: %w", err)
+	}
 	logService, err := controllogs.New(controllogs.Config{
 		Store:  store,
 		Audit:  auditService,
@@ -660,6 +670,7 @@ func run(args []string, stdout io.Writer) error {
 		AgentConfig: policyService,
 		Tasks:       taskService,
 		Plans:       taskService,
+		Graph:       graphService,
 		Audit:       auditService,
 	}
 	if applicationServices.Packages == nil {

@@ -2,8 +2,8 @@
 
 Issue #40 owns stable Resource identities, typed directed relationships, provenance precedence,
 same-priority conflicts and the tombstone that keeps a retired identity addressable. Issue #41
-owns dependency queries and impact analysis; it consumes this storage rather than creating a
-second graph.
+implements bounded dependency queries and impact analysis on top of this storage rather than
+creating a second graph; see [IMPACT-ANALYSIS.md](IMPACT-ANALYSIS.md).
 
 ## Position in the code
 
@@ -13,7 +13,7 @@ second graph.
 | Agent | `internal/agent/discovery`, `internal/agent/collector` | derive typed edges from Docker/Compose and systemd observations |
 | Ingestion | `internal/controlplane/telemetry`, `internal/persistence/sqlitestore/telemetry.go` | apply the snapshot, its resources and its edges in one transaction |
 | Storage | `internal/persistence/sqlitestore/resourcegraph.go` | effective edges, history, conflict candidates, tombstones |
-| Application | `internal/controlplane/resourcegraph` | authorized read, administrator correction and conflict adjudication |
+| Application | `internal/controlplane/resourcegraph` | authorized read, administrator correction, conflict adjudication, dependency traversal and impact analysis (#41) |
 
 The frozen contract has no resource-graph read route. The application service is therefore
 service-only, the same way Issue #18 shipped `TelemetryService.ListResources` before a route
@@ -207,6 +207,11 @@ existing inventory path; the Control Plane acknowledges the batch as a whole.
   endpoint; an Agent principal is refused.
 - `RecordOperationRelationships` accepts only an internal service principal. Points are never
   resolved from request text.
+- `QueryRelationships`, `AnalyzeImpact` and `VerifyImpactComplete` (#41) require both `graph.read`
+  and `resources.read` with a non-empty node/group/instance scope. They apply the same both-endpoints
+  rule to every hop, omit a visible resource whose only path crosses an invisible one, and refuse a
+  concrete out-of-scope identity with a redacted `403` plus `authz.denied`. See
+  [IMPACT-ANALYSIS.md](IMPACT-ANALYSIS.md).
 
 A node-scoped caller with no grant sees nothing rather than everything: the empty scope is the
 fail-closed answer.
@@ -233,11 +238,15 @@ idempotent through the existing inventory `batch_id` deduplication.
 - An Agent that has to truncate its relationship set marks the snapshot `incomplete`, so omitted
   edges are not aged.
 - The graph read is cursor-paginated; the default page is 50 and the maximum is 200.
+- A dependency traversal defaults to depth 3, hard-caps at depth 10, 5,000 reached nodes and 20,000
+  edges per expansion layer. A query may return a partial page with `Truncated`; an impact snapshot
+  fails closed instead of binding an incomplete closure.
 - Conflict rows are retained; resolving one moves it to `confirmed`/`rejected` and supersedes the
   other open candidates for the same functional edge.
 
 ## Verification
 
 `make resourcegraph-verify` and the `resourcegraph` GitHub Actions job run the domain, discovery,
-ingestion, storage and application tests. The job asserts every acceptance-criterion test by name
-and treats a skipped test as missing.
+ingestion, storage and application tests. The `impact` job and `make impact-verify` cover the #41
+traversal, snapshot, scope-filtering and conflict-annotation evidence. Both jobs assert every
+acceptance-criterion test by name and treat a skipped test as missing.

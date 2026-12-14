@@ -199,9 +199,11 @@ list, so a renamed or removed acceptance test fails the gate instead of shrinkin
 
 ## Limits and remaining work
 
-- **Impact content.** Resource Graph traversal (#40/#41) is not implemented, so the impact snapshot
-  is an explicit empty snapshot with its capture instant. It is still part of the canonical content,
-  so #42 can populate it without changing the fingerprint rule or the approval binding.
+- **Impact content.** Resource Graph traversal is implemented by #41
+  ([IMPACT-ANALYSIS.md](IMPACT-ANALYSIS.md)): `AnalyzeImpact` returns a frozen snapshot that is
+  assignable to `PlanInput.Impact`, and the snapshot is part of the fingerprint. The REST plan-create
+  route still creates the explicit empty snapshot when the caller supplies none; wiring traversal
+  into that route is #42.
 - **Resource-scope targets.** A plan may name a `resource` target; the service resolves it to its
   node and checks the caller's node/group scope before accepting it (#21). A resource-scoped
   *grant* still does not widen to a node in this release, so an operator with only a resource grant

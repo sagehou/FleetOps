@@ -42,6 +42,9 @@ type Config struct {
 	Store persistence.Store
 	// Audit is required for a mutation. A read-only service may omit it.
 	Audit AuditRecorder
+	// Denials records authz.denied for a refused concrete graph read. It is optional so a
+	// read-only test can omit the audit chain, but production wires the authentication service.
+	Denials app.DenialRecorder
 	// Clock supplies timestamps. A nil clock uses UTC system time.
 	Clock domain.Clock
 	// NewID overrides audit event identifiers in tests.
@@ -52,11 +55,12 @@ type Config struct {
 
 // Service implements app.ResourceGraphService.
 type Service struct {
-	store  persistence.Store
-	audit  AuditRecorder
-	clock  domain.Clock
-	newID  func() (string, error)
-	logger *slog.Logger
+	store   persistence.Store
+	audit   AuditRecorder
+	denials app.DenialRecorder
+	clock   domain.Clock
+	newID   func() (string, error)
+	logger  *slog.Logger
 }
 
 var _ app.ResourceGraphService = (*Service)(nil)
@@ -76,11 +80,12 @@ func New(config Config) (*Service, error) {
 		config.Logger = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
-		store:  config.Store,
-		audit:  config.Audit,
-		clock:  config.Clock,
-		newID:  config.NewID,
-		logger: config.Logger,
+		store:   config.Store,
+		audit:   config.Audit,
+		denials: config.Denials,
+		clock:   config.Clock,
+		newID:   config.NewID,
+		logger:  config.Logger,
 	}, nil
 }
 
