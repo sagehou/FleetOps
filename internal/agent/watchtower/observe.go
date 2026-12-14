@@ -241,7 +241,7 @@ func (o *Observer) Observe(ctx context.Context, nodeID domain.NodeID, prior Prio
 	}
 
 	if len(instances) == 0 {
-		return o.noInstances(now, nodeID, prior, next)
+		return o.noInstances(now, prior, next)
 	}
 
 	observation := Observation{
@@ -370,8 +370,8 @@ func (o *Observer) Observe(ctx context.Context, nodeID domain.NodeID, prior Prio
 // "No Watchtower" is not "no updates": the state is not_installed, and any alert that was about
 // an instance which no longer exists is recovered so the notification episode does not stay
 // active forever.
-func (o *Observer) noInstances(now time.Time, nodeID domain.NodeID,
-	prior PriorState, next PriorState) (Observation, error) {
+func (o *Observer) noInstances(now time.Time, prior PriorState,
+	next PriorState) (Observation, error) {
 	observation := Observation{
 		State:      adapters.CapabilityStateUnavailable,
 		Detail:     shared.DetailWatchtowerAbsent,
@@ -555,7 +555,7 @@ func (o *Observer) correlate(nodeID domain.NodeID, now time.Time, container adap
 		payload.Reason = reason
 		eventType := contract.EventTypeWatchtowerUpdateDetected
 		severity := contract.SeverityInfo
-		resourceID := domain.ResourceID(current.ResourceID)
+		resourceID := current.ResourceID
 		if outcome == shared.OutcomeFailed {
 			eventType = contract.EventTypeWatchtowerUpdateFailed
 			severity = contract.SeverityError
@@ -583,7 +583,7 @@ func (o *Observer) correlate(nodeID domain.NodeID, now time.Time, container adap
 					Since:        payload.ScanAt,
 					LastEventID:  event.ID,
 					LastUpdateID: updateID,
-					ResourceID:   string(resourceID),
+					ResourceID:   resourceID,
 					Reason:       reason,
 				}
 			}
@@ -653,7 +653,7 @@ func (o *Observer) correlate(nodeID domain.NodeID, now time.Time, container adap
 			WatchtowerName:              instanceName,
 			WatchtowerVersion:           state.Version,
 			ContainerKey:                key,
-			ContainerResourceID:         string(resourceID),
+			ContainerResourceID:         resourceID,
 			PreviousContainerResourceID: previous.ResourceID,
 			ContainerName:               containerName,
 			ComposeProject:              currentProject(prior, key, watched, found),
@@ -670,7 +670,7 @@ func (o *Observer) correlate(nodeID domain.NodeID, now time.Time, container adap
 			ID:         updateID,
 			Type:       contract.EventTypeWatchtowerUpdateFailed,
 			Severity:   contract.SeverityError,
-			ResourceID: domain.ResourceID(resourceID),
+			ResourceID: resourceID,
 			Update:     &payload,
 		}
 		events = append(events, event)
@@ -680,7 +680,7 @@ func (o *Observer) correlate(nodeID domain.NodeID, now time.Time, container adap
 			Since:        at,
 			LastEventID:  event.ID,
 			LastUpdateID: updateID,
-			ResourceID:   string(resourceID),
+			ResourceID:   resourceID,
 			Reason:       shared.ReasonUpdateFailed,
 		}
 		updatedContainers[key] = updateKey
@@ -710,7 +710,7 @@ func (o *Observer) correlate(nodeID domain.NodeID, now time.Time, container adap
 					sessionKey+"|"+alert.Since.Format(time.RFC3339Nano)+"|recovered"),
 				Type:       contract.EventTypeWatchtowerUpdateRecovered,
 				Severity:   contract.SeverityInfo,
-				ResourceID: domain.ResourceID(watchtowerResourceID),
+				ResourceID: watchtowerResourceID,
 				Update:     &payload,
 			}
 			events = append(events, event)
@@ -749,7 +749,7 @@ func (o *Observer) recoverHealthyUpdates(nodeID domain.NodeID, now time.Time, in
 		if !found || !isRunning(container) || strings.EqualFold(container.Health, "unhealthy") {
 			continue
 		}
-		resourceID := domain.ResourceID(alert.ResourceID)
+		resourceID := alert.ResourceID
 		if resourceID == "" {
 			resourceID = discovery.ContainerResourceID(nodeID, container.ID)
 		}
@@ -822,7 +822,7 @@ func (o *Observer) evaluateLiveness(nodeID domain.NodeID, now time.Time,
 					Detail:                shared.DetailWatchtowerFound,
 					WatchtowerContainerID: instanceID,
 					WatchtowerName:        name,
-					ResourceID:            string(resourceID),
+					ResourceID:            resourceID,
 					LastActivityAt:        optionalTime(state.LastActivityAt),
 					ObservedAt:            now,
 				}
@@ -834,7 +834,7 @@ func (o *Observer) evaluateLiveness(nodeID domain.NodeID, now time.Time,
 					Active:      true,
 					Since:       now,
 					LastEventID: event.ID,
-					ResourceID:  string(resourceID),
+					ResourceID:  resourceID,
 					Reason:      shared.ReasonInactive,
 				}
 			} else if !inactive && alert.Active {
@@ -844,7 +844,7 @@ func (o *Observer) evaluateLiveness(nodeID domain.NodeID, now time.Time,
 					Reason:                shared.ReasonResumed,
 					WatchtowerContainerID: instanceID,
 					WatchtowerName:        name,
-					ResourceID:            string(resourceID),
+					ResourceID:            resourceID,
 					LastActivityAt:        optionalTime(state.LastActivityAt),
 					ObservedAt:            now,
 				}
@@ -864,7 +864,7 @@ func (o *Observer) evaluateLiveness(nodeID domain.NodeID, now time.Time,
 				Reason:                shared.ReasonStarted,
 				WatchtowerContainerID: instanceID,
 				WatchtowerName:        name,
-				ResourceID:            string(resourceID),
+				ResourceID:            resourceID,
 				ObservedAt:            now,
 			}
 			event := newAlertEvent(now, contract.EventTypeWatchtowerInstanceRecovered,
@@ -887,7 +887,7 @@ func (o *Observer) evaluateLiveness(nodeID domain.NodeID, now time.Time,
 			Detail:                state.Detail,
 			WatchtowerContainerID: instanceID,
 			WatchtowerName:        name,
-			ResourceID:            string(resourceID),
+			ResourceID:            resourceID,
 			LastActivityAt:        optionalTime(state.LastActivityAt),
 			ObservedAt:            now,
 		}
@@ -899,7 +899,7 @@ func (o *Observer) evaluateLiveness(nodeID domain.NodeID, now time.Time,
 			Active:      true,
 			Since:       now,
 			LastEventID: event.ID,
-			ResourceID:  string(resourceID),
+			ResourceID:  resourceID,
 			Reason:      shared.ReasonExited,
 		}
 	}
@@ -927,7 +927,7 @@ func observationEvent(now time.Time, observation *Observation) Event {
 // recoveryEvent builds the matching recovery for one active alert.
 func recoveryEvent(now time.Time, alert AlertState,
 	update *shared.UpdatePayload) (Event, bool) {
-	resourceID := domain.ResourceID(alert.ResourceID)
+	resourceID := alert.ResourceID
 	if resourceID == "" {
 		return Event{}, false
 	}
@@ -973,7 +973,7 @@ func recoveryEvent(now time.Time, alert AlertState,
 		Reason:                reason,
 		WatchtowerContainerID: updateWatchtowerID(update),
 		WatchtowerName:        updateWatchtowerName(update),
-		ResourceID:            string(resourceID),
+		ResourceID:            resourceID,
 		ObservedAt:            now,
 	}
 	if payload.WatchtowerContainerID == "" {
@@ -999,7 +999,7 @@ func newAlertEvent(now time.Time, eventType contract.EventType,
 	prior *AlertState) Event {
 	event := Event{
 		ID: idgen.NamespacedUUID("fleetops-watchtower-alert",
-			string(eventType)+"|"+string(resourceID)+"|"+payload.Reason+"|"+now.Format(time.RFC3339Nano)),
+			string(eventType)+"|"+resourceID+"|"+payload.Reason+"|"+now.Format(time.RFC3339Nano)),
 		Type:       eventType,
 		Severity:   severity,
 		ResourceID: resourceID,

@@ -777,6 +777,7 @@ func validateEventReport(report domain.EventReport, maxEvents int, now domain.Ti
 				if payload.Outcome != watchtower.OutcomeSucceeded {
 					return fmt.Errorf("event %d: a recovered watchtower update must have succeeded", index)
 				}
+			default:
 			}
 			if payload.ObservedAt.After(now.Add(maxFutureSkew)) {
 				return fmt.Errorf("event %d: watchtower observed_at is in the future", index)
@@ -799,6 +800,7 @@ func validateEventReport(report domain.EventReport, maxEvents int, now domain.Ti
 				if payload.State != watchtower.AlertCleared {
 					return fmt.Errorf("event %d: a watchtower recovery must be cleared", index)
 				}
+			default:
 			}
 			if payload.ObservedAt.After(now.Add(maxFutureSkew)) {
 				return fmt.Errorf("event %d: watchtower alert observed_at is in the future", index)

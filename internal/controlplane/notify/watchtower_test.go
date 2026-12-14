@@ -49,14 +49,14 @@ func TestWatchtowerFailureNotifiesOnceAndRecovers(t *testing.T) {
 	sender := &scriptedSender{fallback: delivered()}
 	f := newFixture(t, sender, nil)
 	base := testInstant()
-	resourceID := domain.ResourceID("e1111111-1111-4111-8111-111111111111")
+	resourceID := "e1111111-1111-4111-8111-111111111111"
 	failure := shared.UpdatePayload{
 		Version:               shared.PayloadVersion,
 		UpdateID:              "e2222222-2222-4222-8222-222222222222",
 		WatchtowerContainerID: "watchtower-container",
 		WatchtowerName:        "watchtower",
 		ContainerKey:          "compose:shop/web",
-		ContainerResourceID:   string(resourceID),
+		ContainerResourceID:   resourceID,
 		ContainerName:         "web",
 		Image:                 "nginx:1.27",
 		Outcome:               shared.OutcomeFailed,

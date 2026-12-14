@@ -10,15 +10,70 @@
 --     detail column; the state still travels in the inventory collector entry so the existing
 --     /nodes/{id}/collectors read shows the same value.
 --   * watchtower_instances is the current instance inventory: version, running state, health,
---     Compose placement, the last scan and the last log activity. An unavailable observation
---     does not delete rows; only a newer `available` observation can replace the set.
+--     Compose placement, the last scan and the last log activity. A newer observation replaces
+--     the set, including a failed-log observation that still carries the current containers; a
+--     late observation does not.
 --   * watchtower_updates is the append-only correlation record. One row is one container update
 --     the Watchtower log reported, with the image digest observed before and after. `audit_sequence`
 --     points at the #33 audit record written in the same transaction, so the correlation can be
 --     traced back to the hash chain.
 --
 -- Nothing existing is altered. No row changes meaning, no constraint is relaxed, and the
--- migration is additive: an older database keeps every table and receives these three.
+-- migration is additive: an older database keeps every row and receives these three tables.
+--
+-- The event type CHECK must also accept the eight additive Watchtower types. SQLite cannot
+-- alter a CHECK in place, so the events table is rebuilt with the same columns, foreign keys,
+-- bounds and indexes and every existing row is copied. This is the same additive pattern
+-- migration 0021 used for `package.updates_detected`; no event type is removed.
+
+CREATE TABLE events_new (
+	event_id        TEXT    NOT NULL PRIMARY KEY,
+	batch_id        TEXT    REFERENCES event_batches (batch_id) ON DELETE SET NULL ON UPDATE RESTRICT,
+	node_id         TEXT    REFERENCES nodes (id) ON DELETE CASCADE ON UPDATE RESTRICT,
+	agent_id        TEXT    REFERENCES agent_identities (id) ON DELETE SET NULL ON UPDATE RESTRICT,
+	resource_id     TEXT,
+	task_id         TEXT,
+	type            TEXT    NOT NULL
+		CHECK (type IN ('node.enrolled', 'node.retired', 'node.disabled', 'node.enabled',
+			'node.unreachable', 'node.recovered', 'agent.rotation_due', 'agent.suspended',
+			'agent.revoked', 'metric.anomaly.detected', 'metric.anomaly.recovered', 'task.created',
+			'task.awaiting_approval', 'task.approved', 'task.claimed', 'task.cancelled',
+			'task.unknown', 'task.succeeded', 'task.failed', 'approval.granted', 'approval.rejected',
+			'approval.expired', 'policy.revision_changed', 'config.drift_detected',
+			'config.drift_cleared', 'package.updates_detected', 'watchtower.observed',
+			'watchtower.update_detected', 'watchtower.update_failed', 'watchtower.update_recovered',
+			'watchtower.inactive', 'watchtower.activity_resumed', 'watchtower.instance_exited',
+			'watchtower.instance_recovered', 'export.requested', 'export.completed', 'export.failed',
+			'backup.completed', 'backup.failed')),
+	severity        TEXT    NOT NULL CHECK (severity IN ('info', 'warning', 'error', 'critical')),
+	occurred_at     TEXT    NOT NULL,
+	received_at     TEXT    NOT NULL,
+	source          TEXT    NOT NULL DEFAULT '',
+	correlation_id  TEXT    NOT NULL DEFAULT '',
+	payload         TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(payload) AND json_type(payload) = 'object'),
+	CHECK (length(event_id) BETWEEN 1 AND 128),
+	CHECK (source <> ''),
+	CHECK (length(occurred_at) >= 20 AND substr(occurred_at, -1) = 'Z'),
+	CHECK (length(received_at) >= 20 AND substr(received_at, -1) = 'Z')
+) STRICT;
+
+INSERT INTO events_new (
+	event_id, batch_id, node_id, agent_id, resource_id, task_id, type, severity,
+	occurred_at, received_at, source, correlation_id, payload
+)
+SELECT
+	event_id, batch_id, node_id, agent_id, resource_id, task_id, type, severity,
+	occurred_at, received_at, source, correlation_id, payload
+FROM events;
+
+DROP TABLE events;
+ALTER TABLE events_new RENAME TO events;
+
+CREATE INDEX events_node_time_idx ON events (node_id, occurred_at);
+CREATE INDEX events_severity_time_idx ON events (severity, occurred_at);
+CREATE INDEX events_time_idx ON events (occurred_at);
+CREATE INDEX events_batch_idx ON events (batch_id);
+CREATE INDEX events_received_idx ON events (received_at, event_id);
 
 CREATE TABLE watchtower_status (
 	node_id        TEXT    NOT NULL PRIMARY KEY

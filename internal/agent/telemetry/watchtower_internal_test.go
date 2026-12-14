@@ -73,7 +73,7 @@ func TestWatchtowerEventTranslationKeepsTheCorrelation(t *testing.T) {
 		ID:         "33333333-3333-4333-8333-333333333333",
 		Type:       contract.EventTypeWatchtowerUpdateDetected,
 		Severity:   contract.SeverityInfo,
-		ResourceID: domain.ResourceID(update.ContainerResourceID),
+		ResourceID: update.ContainerResourceID,
 		Update:     &update,
 	})
 	if err != nil {

@@ -318,16 +318,17 @@ func ParseLogs(lines []LogLine, hintVersion string) ParsedLogs {
 				result.Supported = versionWithinRange(major, minor, patch)
 			}
 		}
-		if !result.VersionKnown {
+		switch {
+		case !result.VersionKnown:
 			result.Supported = false
 			result.Detail = shared.DetailLogVersionUnknown
-		} else if result.Supported && result.IgnoredLines > 0 {
+		case result.Supported && result.IgnoredLines > 0:
 			// A supported format with an unparsable update line is a format change, not proof
 			// that nothing happened.
 			result.Detail = shared.DetailLogFormatChanged
-		} else if !result.Supported {
+		case !result.Supported:
 			result.Detail = shared.DetailLogVersionUnsupported
-		} else {
+		default:
 			result.Detail = shared.DetailWatchtowerFound
 		}
 	}
@@ -410,11 +411,17 @@ func parseLogrusEnvelope(line string) (string, string, bool) {
 	level = strings.Trim(level, `"'`)
 	message := strings.TrimSpace(line[msgIndex+len("msg="):])
 	if strings.HasPrefix(message, `"`) {
-		unquoted, ok := unquoteLogrus(message)
+		unquoted, trailing, ok := unquoteLogrus(message)
 		if !ok {
 			return "", "", false
 		}
 		message = unquoted
+		// Watchtower writes the session totals as logrus fields after the quoted message:
+		// msg="Session done" Failed=0 Scanned=3 Updated=1. They are part of the event, so
+		// append them only for the message that carries counts.
+		if trailing != "" && strings.HasPrefix(message, "Session done") {
+			message += " " + trailing
+		}
 	}
 	if message == "" {
 		return "", "", false
@@ -424,7 +431,7 @@ func parseLogrusEnvelope(line string) (string, string, bool) {
 
 // unquoteLogrus reads a quoted logrus value, including backslash escapes. It returns false when
 // the value is unterminated, which is a format change rather than a message.
-func unquoteLogrus(value string) (string, bool) {
+func unquoteLogrus(value string) (string, string, bool) {
 	var builder strings.Builder
 	escaped := false
 	for index := 1; index < len(value); index++ {
@@ -445,12 +452,12 @@ func unquoteLogrus(value string) (string, bool) {
 		case char == '\\':
 			escaped = true
 		case char == '"':
-			return builder.String(), true
+			return builder.String(), strings.TrimSpace(value[index+1:]), true
 		default:
 			builder.WriteByte(char)
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 func parseSession(message string, at time.Time) shared.ScanSummary {

@@ -37,7 +37,7 @@ func watchtowerContainer(status, health string) adapters.ContainerState {
 	}
 }
 
-func webContainer(id, digest, status, health string) adapters.ContainerState {
+func webContainer(id, digest, health string) adapters.ContainerState {
 	return adapters.ContainerState{
 		ID:             id,
 		Name:           "web",
@@ -112,7 +112,7 @@ func TestObserverCorrelatesUpdateWithOldAndNewDigest(t *testing.T) {
 	const oldResource = "11111111-1111-4111-8111-111111111111"
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{
 		watchtowerContainer("running", "healthy"),
-		webContainer("web-new", newDigest, "running", "healthy"),
+		webContainer("web-new", newDigest, "healthy"),
 	}}
 	logs := &adapters.FakeLogSource{Lines: updateLogLines(t, at)}
 	observer := newTestObserver(t, docker, logs, now)
@@ -177,7 +177,7 @@ func TestObserverDoesNotAttributeAManualDigestChange(t *testing.T) {
 	const newDigest = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{
 		watchtowerContainer("running", "healthy"),
-		webContainer("web-new", newDigest, "running", "healthy"),
+		webContainer("web-new", newDigest, "healthy"),
 	}}
 	logs := &adapters.FakeLogSource{Lines: []adapters.LogReadLine{
 		adapterLine(t, at, `time="`+at+`" level=info msg="Watchtower 1.7.1"`),
@@ -221,7 +221,7 @@ func TestObserverReportsAvailabilityDistinctly(t *testing.T) {
 		{
 			name:        "no watchtower",
 			capability:  adapters.DockerCapability{State: adapters.CapabilityStateAvailable},
-			containers:  []adapters.ContainerState{webContainer("web", "sha256:a", "running", "healthy")},
+			containers:  []adapters.ContainerState{webContainer("web", "sha256:a", "healthy")},
 			wantState:   adapters.CapabilityStateUnavailable,
 			wantDetail:  shared.DetailWatchtowerAbsent,
 			wantAdvance: true,
@@ -416,7 +416,7 @@ func TestObserverDetectsUnhealthyAfterUpdateAndRecovery(t *testing.T) {
 	const newDigest = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{
 		watchtowerContainer("running", "healthy"),
-		webContainer("web-new", newDigest, "running", "unhealthy"),
+		webContainer("web-new", newDigest, "unhealthy"),
 	}}
 	logs := &adapters.FakeLogSource{Lines: updateLogLines(t, at)}
 	observer := newTestObserver(t, docker, logs, now)
@@ -435,7 +435,7 @@ func TestObserverDetectsUnhealthyAfterUpdateAndRecovery(t *testing.T) {
 
 	docker.Containers = []adapters.ContainerState{
 		watchtowerContainer("running", "healthy"),
-		webContainer("web-new", newDigest, "running", "healthy"),
+		webContainer("web-new", newDigest, "healthy"),
 	}
 	second, err := observer.Observe(context.Background(), testNodeID, first.Next)
 	if err != nil {

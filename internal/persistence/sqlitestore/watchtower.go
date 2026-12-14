@@ -354,7 +354,7 @@ func appendWatchtowerAudit(ctx context.Context, r *repos, tx dbTX, event domain.
 	}
 	target := []domain.ResourceScope{{
 		Type: contract.ScopeTypeNode,
-		ID:   string(*event.NodeID),
+		ID:   *event.NodeID,
 	}}
 	if payload.ContainerResourceID != "" {
 		target = []domain.ResourceScope{{
@@ -363,7 +363,7 @@ func appendWatchtowerAudit(ctx context.Context, r *repos, tx dbTX, event domain.
 		}}
 	}
 	audit := domain.AuditEvent{
-		ID:         domain.AuditEventID(auditID),
+		ID:         auditID,
 		OccurredAt: event.OccurredAt,
 		RecordedAt: receivedAt,
 		Action:     domain.AuditActionWatchtowerUpdate,
@@ -381,7 +381,7 @@ func appendWatchtowerAudit(ctx context.Context, r *repos, tx dbTX, event domain.
 			RedactedFields: []string{},
 		},
 		Detail: map[string]any{
-			"node_id":                 string(*event.NodeID),
+			"node_id":                 *event.NodeID,
 			"update_id":               payload.UpdateID,
 			"watchtower_container_id": payload.WatchtowerContainerID,
 			"container_resource_id":   payload.ContainerResourceID,
