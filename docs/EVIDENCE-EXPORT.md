@@ -8,7 +8,8 @@ result; the Control Plane stores only its digests, and packaging owns the copy's
 
 At-rest decision (accepted in ADR-0009): both ZIP formats are stored in a private temporary directory (directory 0700, files 0600). Production deployments should use host/volume encryption. FleetOps does not add a second application-encryption layer or KMS. The ordinary ZIP is strict-redacted but is not application-encrypted at rest; never describe permissions or redaction as encryption. No static file serving; delivery is only through authenticated handlers.
 
-This document is normative for Issues #44–#49.
+This document is normative for Issues #44–#49. The packaging that fills it is
+[EVIDENCE-ZIP.md](EVIDENCE-ZIP.md) (#46).
 
 ## Evidence model and snapshot
 
