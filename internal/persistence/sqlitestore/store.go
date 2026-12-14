@@ -243,6 +243,11 @@ func (s *Store) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: &repos{store: s}}
 }
 
+// SystemdAdmin returns the operator management and drop-in revision surface (Issue #54).
+func (s *Store) SystemdAdmin() persistence.SystemdAdminRepository {
+	return &systemdAdminRepo{r: &repos{store: s}}
+}
+
 // WriteTx runs fn inside one write transaction.
 func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error {
 	if s == nil || s.db == nil {
@@ -648,6 +653,9 @@ func (r *repos) EvidenceRedaction() persistence.EvidenceRedactionRepository {
 }
 func (r *repos) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: r}
+}
+func (r *repos) SystemdAdmin() persistence.SystemdAdminRepository {
+	return &systemdAdminRepo{r: r}
 }
 func (r *repos) Plans() persistence.PlanRepository       { return &planRepo{r: r} }
 func (r *repos) Packages() persistence.PackageRepository { return &packageRepo{r: r} }

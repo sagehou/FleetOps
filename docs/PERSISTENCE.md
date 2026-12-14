@@ -123,6 +123,7 @@ internal/persistence/sqlitestore/migrations/
   evidence/      0028_evidence_snapshot.sql
   redaction/     0029_evidence_redaction.sql
   stepup/        0030_task_reconciliation.sql
+  systemdadmin/  0031_systemd_admin.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -166,7 +167,8 @@ internal/persistence/sqlitestore/migrations/
 | 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | shipped |
 | 0029 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | #45 |
 | 0030 | #43 append-only task reconciliation ledger (decision, evidence snapshot, attempt, operator, step-up, corrections) | this PR |
-| 0031+ | next feature Issue | append in a new directory |
+| 0031 | #54 systemd unit management decisions and immutable drop-in revisions | this PR |
+| 0032+ | next feature Issue | append in a new directory |
 
 Issue #50 (the Restic off-host adapter) adds no migration: it stores no repository, plan or
 snapshot table. The verified restic snapshot ID and checksum live in the mode-`0600` maintenance

@@ -331,7 +331,19 @@ func buildHost(opts options) (*node.Host, error) {
 		if err != nil {
 			return nil, fmt.Errorf("build the systemd adapter: %w", err)
 		}
+		analyzeRunner, err := execrun.New(systemd.DefaultAnalyzeBinary)
+		if err != nil {
+			return nil, fmt.Errorf("build the systemd-analyze runner: %w", err)
+		}
+		dropins, err := systemd.NewDropinStore(systemd.DropinConfig{
+			Reader:   units.Reader(),
+			Verifier: &systemd.AnalyzeVerifier{Runner: analyzeRunner},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("build the systemd drop-in store: %w", err)
+		}
 		config.Units = units
+		config.Dropins = dropins
 	}
 	return node.New(config)
 }

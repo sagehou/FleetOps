@@ -34,7 +34,7 @@ Deliberately **not** delivered:
 | Unknown-outcome reconciliation workflow and evidence package | #43 |
 | Restricted privileged helper, caller signatures and typed IPC | #52 |
 | Compose service lifecycle through the restricted privileged helper | #52 follow-up (see below) |
-| Full systemd management: enable/disable, drop-ins, protected workflows | #54 |
+| Full systemd management: enable/disable, drop-ins, protected workflows | #54 — see [SYSTEMD-ADMIN.md](SYSTEMD-ADMIN.md) |
 | Compose file editing, image updates, Watchtower replacement | out of scope for the release |
 | A REST route for granting a mutating capability | #3 contract extension (see "Capability grant") |
 
@@ -53,6 +53,12 @@ The catalogue is the complete list of mutating verbs this release speaks.
 | `systemd.unit.start` | `systemd_unit` | medium | yes |
 | `systemd.unit.stop` | `systemd_unit` | medium | yes |
 | `systemd.unit.restart` | `systemd_unit` | medium | yes |
+| `systemd.unit.enable` | `systemd_unit` | medium | yes |
+| `systemd.unit.disable` | `systemd_unit` | medium | yes |
+| `systemd.unit.mask` | `systemd_unit` | medium | yes |
+| `systemd.unit.unmask` | `systemd_unit` | medium | yes |
+| `systemd.daemon.reload` | `systemd_unit` | medium | yes |
+| `systemd.unit.dropin.apply` | `systemd_unit` | high | yes (approved before/after digest and `.bak`) |
 
 The explicit names are the only spellings in the catalogue. A shorter name such as
 `systemd.restart` is still a well-formed operation for the generic plan classifier, but it is not
@@ -132,7 +138,8 @@ Before the first mutation the executor checks:
   local row without a fingerprint is refused rather than executed.
 
 The default protected systemd units include `systemd-*`, `fleetops-*`, Docker/containerd, SSH,
-the system bus, networking and audit/log services. The default protected containers include
+the system bus, networking and audit/log services. The #54 administrative verbs additionally
+require the unit to be adopted as `managed`; see [SYSTEMD-ADMIN.md](SYSTEMD-ADMIN.md). The default protected containers include
 `fleetops-*`, `kube-*` and `systemd-*`. `-operation-denied-units` and
 `-operation-denied-containers` add names; they cannot remove the defaults.
 

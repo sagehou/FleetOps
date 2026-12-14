@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify telemetry-verify adaptive-verify docker-verify systemd-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, redaction, helper, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, telemetry, adaptive, Docker discovery, systemd, systemd administration, Resource Graph, dependency/impact, configuration drift, evidence snapshot, redaction, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -573,6 +573,69 @@ ops-verify: ops-test ops-coverage ## Run the controlled-operation gate and asser
 		count=$$((count + 1)); \
 	done; \
 	echo "ops: $$count named acceptance tests ran and passed"
+
+
+
+## --- systemd administration (Issue #54) -------------------------------------
+#
+# The protected drop-in workflow and the administrative verbs are runtime security behaviour:
+# content is bound by a digest, the path is derived and checked for symlink escapes, verification
+# failure must leave no file, and a failed daemon-reload/health probe must restore the previous
+# version. Every test uses a temporary directory, a fake systemctl/systemd-analyze runner and an
+# in-process SQLite store, so the job needs no live service manager, root or VPS.
+
+SYSTEMDADMIN_DIR ?= $(DIST_DIR)/systemdadmin
+SYSTEMDADMIN_PACKAGES := ./internal/domain/... ./internal/resourceid/... ./internal/controlplane/operations/... ./internal/controlplane/tasks/... ./internal/operations/systemd/... ./internal/agent/... ./internal/host/systemd/... ./internal/privileged/protocol/... ./internal/privileged/client/... ./internal/privileged/helper/... ./internal/privileged/node/... ./internal/persistence/sqlitestore/...
+SYSTEMDADMIN_TEST_RUN ?= TestAdministrativeSystemd|TestDropin|TestAdoption|TestIgnored|TestPermissionDenial|TestHelperApplies|TestHelperClientRefuses|TestHelperDropin|TestLifecycleAdministrative|TestLifecycleDaemonReload|TestExecutorApplies|TestExecutorRefusesTampered|TestExecutorDropin|TestAnalyzeVerifier|TestSystemdAdminMigration
+
+.PHONY: systemdadmin-test
+systemdadmin-test: ## Run the protected systemd administration tests
+	mkdir -p $(SYSTEMDADMIN_DIR)
+	$(GO) test -race -count=1 -v -timeout 25m -covermode=atomic \
+		-coverprofile=$(SYSTEMDADMIN_DIR)/coverage.out \
+		-run '$(SYSTEMDADMIN_TEST_RUN)' $(SYSTEMDADMIN_PACKAGES) 2>&1 | tee $(SYSTEMDADMIN_DIR)/test.log
+
+.PHONY: systemdadmin-coverage
+systemdadmin-coverage: ## Report systemd administration coverage from the last run
+	@if [ -s $(SYSTEMDADMIN_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(SYSTEMDADMIN_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make systemdadmin-test first"; exit 1; \
+	fi
+
+.PHONY: systemdadmin-verify
+systemdadmin-verify: systemdadmin-test systemdadmin-coverage ## Run the systemd administration gate and assert named evidence
+	@count=0; for test in \
+		TestAdministrativeSystemdVerbRequiresAdoption \
+		TestAdministrativeSystemdVerbReachesTheAgentExecutor \
+		TestDropinPlanningRequiresAdoption \
+		TestAdoptionRecordsTheDecisionAndAudit \
+		TestIgnoredAndProtectedUnitsCannotBePlanned \
+		TestDropinPlanBindsTheExactContentToTheTask \
+		TestDropinExecutionClosesTheRevisionAndAuditsTheHashes \
+		TestDropinReadbackRedactsEnvironment \
+		TestPermissionDenialIsAudited \
+		TestDropinApplyWritesAtomicallyAndKeepsABackup \
+		TestDropinVerificationFailureLeavesNoFile \
+		TestDropinDaemonReloadFailureRestoresThePreviousVersion \
+		TestDropinRefusesPathAndScopeEscapes \
+		TestDropinRefusesProtectedUnits \
+		TestDropinReadBackReturnsTheExactBody \
+		TestAnalyzeVerifierUsesAFixedArgv \
+		TestLifecycleAdministrativeVerbsUseFixedArgv \
+		TestLifecycleDaemonReloadRefusesAnUnregisteredUnit \
+		TestHelperAppliesAnApprovedDropinThroughTheFixedSurface \
+		TestHelperClientRefusesAPathShapedDropinName \
+		TestHelperDropinRollbackAndUncertainKeepTheAgentVocabulary \
+		TestDropinEnvelopeIsClosedAndPathFree \
+		TestExecutorAppliesAnApprovedDropin \
+		TestExecutorRefusesTamperedDropinContent \
+		TestExecutorDropinRollbackAndUncertainKeepTheTaskOutcome \
+		TestSystemdAdminMigrationIsAdditiveAndContiguous; do \
+		grep -q -- "--- PASS: $$test" $(SYSTEMDADMIN_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "systemdadmin: $$count named acceptance tests ran and passed"
 
 
 ## --- persistence (Issue #4) ------------------------------------------------

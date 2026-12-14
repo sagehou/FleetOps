@@ -815,3 +815,115 @@ func TestExecuteRefusesAnUnknownHeartbeat(t *testing.T) {
 		t.Fatal("a node with a stale heartbeat must not execute an operation")
 	}
 }
+
+// adoptUnit records the #54 management decision directly in the repository. The operations
+// service reads the same row, so this is the state an operator's adoption produces.
+func (h *harness) adoptUnit(t *testing.T, unitName string) {
+	t.Helper()
+	resourceID := resourceid.Unit(opNodeID, unitName)
+	if _, err := h.store.SystemdAdmin().SetUnitManagement(h.ctx, persistence.SystemdUnitManagement{
+		NodeID: opNodeID, ResourceID: resourceID, UnitName: unitName,
+		State:     domain.DiscoveryStateManaged,
+		UpdatedBy: domain.Principal{Kind: contract.PrincipalKindUser, ID: opUserID},
+		UpdatedAt: opNow,
+	}); err != nil {
+		t.Fatalf("adopt unit: %v", err)
+	}
+}
+
+// TestAdministrativeSystemdVerbRequiresAdoption proves discovered is not managed for the #54
+// vocabulary, while the #21 restart path keeps its existing contract.
+func TestAdministrativeSystemdVerbRequiresAdoption(t *testing.T) {
+	h := newHarness(t)
+	target := resourceid.Unit(opNodeID, "nginx.service")
+	_, err := h.ops.PlanAction(h.ctx, h.owner(), app.ActionPlanInput{
+		Operation: domain.OperationSystemdEnable, NodeID: opNodeID,
+		Targets: []domain.ResourceScope{{Type: contract.ScopeTypeResource, ID: target}},
+	})
+	if err == nil {
+		t.Fatal("an unadopted unit was accepted")
+	}
+	var authErr *app.AuthError
+	if !errors.As(err, &authErr) || authErr.Code != app.AuthCodePlanNotExecutable {
+		t.Fatalf("err = %v, want plan_not_executable", err)
+	}
+	h.adoptUnit(t, "nginx.service")
+	if _, err := h.ops.PlanAction(h.ctx, h.owner(), app.ActionPlanInput{
+		Operation: domain.OperationSystemdEnable, NodeID: opNodeID,
+		Targets: []domain.ResourceScope{{Type: contract.ScopeTypeResource, ID: target}},
+	}); err != nil {
+		t.Fatalf("plan enable after adoption: %v", err)
+	}
+}
+
+// TestAdministrativeSystemdVerbReachesTheAgentExecutor is the full #54 chain for one fixed verb:
+// plan, approval, task, claim, typed adapter call, read-back and result audit.
+func TestAdministrativeSystemdVerbReachesTheAgentExecutor(t *testing.T) {
+	h := newHarness(t)
+	h.adoptUnit(t, "nginx.service")
+	target := resourceid.Unit(opNodeID, "nginx.service")
+	result, err := h.ops.PlanAction(h.ctx, h.owner(), app.ActionPlanInput{
+		Operation: domain.OperationSystemdEnable, NodeID: opNodeID,
+		Targets: []domain.ResourceScope{{Type: contract.ScopeTypeResource, ID: target}},
+	})
+	if err != nil {
+		t.Fatalf("plan enable: %v", err)
+	}
+	plan := result.Value
+	h.approve(t, plan)
+	executed, err := h.ops.ExecuteApprovedAction(h.ctx, h.owner(), plan.ID, plan.Fingerprint, "enable-execute")
+	if err != nil {
+		t.Fatalf("execute enable: %v", err)
+	}
+	owner := domain.UserID(opUserID)
+	agentActor := app.Actor{
+		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: opAgentID},
+		OwningUserID:   &owner,
+		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+		GrantsResolved: true,
+		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: opNodeID}},
+		Transport:      domain.TransportAgent,
+	}
+	claim, err := h.plans.ClaimTask(h.ctx, agentActor, app.ClaimInput{AgentID: opAgentID})
+	if err != nil || claim.Task == nil {
+		t.Fatalf("claim enable: %v %+v", err, claim)
+	}
+	systemd := &adapters.FakeSystemd{Units: []adapters.UnitState{{
+		Name: "nginx.service", Kind: "service", ActiveState: "inactive", UnitFileState: "disabled",
+	}}}
+	executor, err := agent.NewOperationExecutor(agent.OperationExecutorOptions{
+		NodeID:           opNodeID,
+		Systemd:          systemd,
+		SystemdLifecycle: systemd,
+		SystemdScope:     adapters.UnitScope{Patterns: []string{"nginx.*", "certbot.*"}, Limit: 16},
+		StepTimeout:      5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("build executor: %v", err)
+	}
+	execution, steps := executor.Execute(h.ctx, generatedTaskFromDomain(t, *claim.Task), nil)
+	if execution.Outcome != string(domain.TaskOutcomeSucceeded) {
+		t.Fatalf("outcome = %s (%+v)", execution.Outcome, execution.ExitSummary)
+	}
+	if len(systemd.LifecycleCalls) != 1 || systemd.LifecycleCalls[0] != "enable:nginx.service" {
+		t.Fatalf("lifecycle calls = %v", systemd.LifecycleCalls)
+	}
+	stored, err := h.plans.ReportTaskResult(h.ctx, agentActor, app.TaskResultReport{
+		TaskID: claim.Task.ID, AgentID: opAgentID, Attempt: claim.Attempt, ReportedAt: h.clock.Now(),
+		Result: domain.TaskResult{
+			Outcome:        domain.TaskOutcome(execution.Outcome),
+			CompletedSteps: execution.CompletedSteps, FailedSteps: execution.FailedSteps,
+			ExitSummary: execution.ExitSummary,
+		},
+		Steps: domainStepsFromGenerated(t, steps),
+	})
+	if err != nil {
+		t.Fatalf("report result: %v", err)
+	}
+	if stored.Status() != contract.TaskStatusSucceeded {
+		t.Fatalf("task status = %s", stored.Status())
+	}
+	if stored.ID != executed.Value.ID {
+		t.Fatalf("task id = %s, want %s", stored.ID, executed.Value.ID)
+	}
+}

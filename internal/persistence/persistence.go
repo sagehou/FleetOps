@@ -158,6 +158,10 @@ type Repositories interface {
 	// another module's history, and a single reviewable interface is easier to audit than a
 	// delete method on each feature repository.
 	Maintenance() MaintenanceRepository
+	// SystemdAdmin is the additive surface owned by Issue #54: the operator's unit management
+	// decision and the exact content of an approved drop-in revision. It is separate from the
+	// resource inventory because a decision must survive every later observation.
+	SystemdAdmin() SystemdAdminRepository
 }
 
 // AuditEventFilter is a declared audit list filter.
