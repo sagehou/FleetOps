@@ -102,7 +102,8 @@ type Set struct {
 // body and a unique version. It deliberately does not require the versions to start at 1 or to be
 // contiguous, because a feature directory legitimately owns only its own slice of the global
 // sequence (the profile preferences migration, for example, is 0002 and lives alone). Contiguity
-// is a property of the merged set and is enforced by Merge and Validate.
+// is a property of the whole history and is enforced by LoadAll once every root is merged, and by
+// Validate for a set built by hand.
 func Load(fsys fs.FS, root string) (*Set, error) {
 	entries, err := fs.ReadDir(fsys, root)
 	if err != nil {
@@ -175,6 +176,13 @@ func LoadAll(fsys fs.FS, roots ...string) (*Set, error) {
 	if combined == nil {
 		return nil, fmt.Errorf("%w: no migration roots given", ErrInvalidMigration)
 	}
+	// Contiguity is a property of the whole history, not of a prefix of it: a feature directory
+	// may hold the highest versions (packages owns 0021 and 0024 while maintenance owns the 0022
+	// and 0023 between them), so a partially merged set is legitimately full of holes. Validate
+	// once, here, after every root has been merged.
+	if err := combined.Validate(); err != nil {
+		return nil, err
+	}
 	return combined, nil
 }
 
@@ -216,7 +224,10 @@ func (s *Set) Merge(other *Set) error {
 	}
 	s.migrations = sortedMigrations(merged)
 	s.byVersion = merged
-	return s.Validate()
+	// Deliberately no Validate here: the merged set is a prefix of the history while LoadAll is
+	// still walking the roots, and a prefix may hold a gap that a later root fills in. Duplicate
+	// versions are still rejected above, which is the part one directory can decide on its own.
+	return nil
 }
 
 // Validate reports whether the merged set is a usable history: versions start at 1 and are

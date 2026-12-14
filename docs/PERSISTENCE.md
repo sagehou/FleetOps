@@ -152,7 +152,8 @@ internal/persistence/sqlitestore/migrations/
 | 0021 | #24 package-update current-state projection and additive event type | shipped |
 | 0022 | #28 explainable notification-delivery retention segment and trigger exception | this PR |
 | 0023 | #28 indexes for the bounded retention queries | this PR |
-| 0024+ | next feature Issue | append in a new directory |
+| 0024 | #26 exclusive package-upgrade lock (renumbered from 0022 after a merge-order collision) | this PR |
+| 0025+ | next feature Issue | append in a new directory |
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,

@@ -18,7 +18,7 @@ Delivered:
   exact-version operands, and the installed-version read-back.
 - `internal/controlplane/tasks/package_plan.go` — the submission preflight that makes a package
   plan executable only against a live node with current inventory.
-- `internal/persistence/sqlitestore/migrations/packages/0022_package_upgrade_lock.sql` — the
+- `internal/persistence/sqlitestore/migrations/packages/0024_package_upgrade_lock.sql` — the
   per-node upgrade lock and its release triggers.
 
 Deliberately **not** delivered:
