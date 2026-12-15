@@ -112,6 +112,17 @@ const (
 	AuditActionEvidenceExportArtifactDeleted = "evidence.export_artifact_deleted"
 )
 
+// Audit actions for Legal Hold (Issue #49). Every action records who, which Export ID, the reason
+// and the outcome; a reminder is an explicit event so silence cannot be mistaken for a review.
+const (
+	AuditActionEvidenceLegalHoldApplied        = "evidence.legal_hold_applied"
+	AuditActionEvidenceLegalHoldReleased       = "evidence.legal_hold_released"
+	AuditActionEvidenceLegalHoldReviewed       = "evidence.legal_hold_reviewed"
+	AuditActionEvidenceLegalHoldReviewReminded = "evidence.legal_hold_review_reminded"
+	AuditActionEvidenceLegalHoldReviewOverdue  = "evidence.legal_hold_review_overdue"
+	AuditActionEvidenceLegalHoldCleanupBlocked = "evidence.legal_hold_cleanup_blocked"
+)
+
 // Phase projects the published lifecycle onto the operator-facing job phase.
 func (e *Export) Phase() ExportPhase {
 	if e == nil {
@@ -296,18 +307,28 @@ func (e *Export) Cancel(now Timestamp) error {
 	return nil
 }
 
-// Expire moves a ready package to expired and records the download grace deadline.
+// Expire moves a package past its lifetime and records the download grace deadline.
 //
-// A Legal Hold is not a lifecycle state transition this method may take: the hold guard belongs
-// to the caller (#49), which must skip an actively held export.
+// A held package whose hold is still active is never expired. A package whose hold was released
+// before its lifetime elapsed stays `held` in the published lifecycle and moves to `expired` here
+// through the declared `legal_hold_released_and_lifetime_elapsed` edge.
 func (e *Export) Expire(now, graceUntil Timestamp) error {
 	if e == nil {
 		return errors.New("export is nil")
 	}
-	if e.Hold.Active || e.status == contract.ExportStatusHeld {
+	if e.Hold.Active {
 		return errors.New("a held export is not expired by the ordinary lifetime rule")
 	}
-	if err := e.ApplyTrigger("lifetime_elapsed", now); err != nil {
+	var trigger string
+	switch e.status {
+	case contract.ExportStatusReady:
+		trigger = "lifetime_elapsed"
+	case contract.ExportStatusHeld:
+		trigger = "legal_hold_released_and_lifetime_elapsed"
+	default:
+		return transitionError("ExportLifecycle", e.status, "lifetime_elapsed")
+	}
+	if err := e.ApplyTrigger(trigger, now); err != nil {
 		return err
 	}
 	if !graceUntil.IsZero() {

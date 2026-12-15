@@ -49,8 +49,26 @@ type ExportRepository interface {
 	// ListExpiredLeases returns jobs whose worker lease lapsed.
 	ListExpiredLeases(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Export, error)
 
-	// ListDueExpiredExports returns ready packages past their lifetime.
+	// ListDueExpiredExports returns ready packages past their lifetime and released holds whose
+	// lifetime elapsed while the package stayed `held`.
 	ListDueExpiredExports(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Export, error)
+
+	// UpdateExportHold writes the hold guard and its review clock with a compare-and-set on the
+	// status, the previous hold flag and the previous review instant. A package whose artifact
+	// was already removed, or whose logical deletion landed first, is refused with ErrConflict.
+	// It writes no other job field, so a hold cannot overwrite a concurrent claim or cancellation.
+	UpdateExportHold(ctx context.Context, export domain.Export, expectedStatus domain.ExportStatus,
+		expectedHoldActive bool, expectedNextReview *domain.Timestamp, requireArtifact bool,
+		now domain.Timestamp) error
+
+	// ListDueHoldReviews returns active holds whose review instant is due and whose current
+	// cycle has not been reminded yet.
+	ListDueHoldReviews(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Export, error)
+
+	// MarkExportHoldReminded records one sent reminder with a compare-and-set on the review
+	// instant, so two overlapping sweeps cannot both record the same reminder.
+	MarkExportHoldReminded(ctx context.Context, id domain.ExportID,
+		expectedNextReview domain.Timestamp, now domain.Timestamp) error
 
 	// FinishExportAttempt records the outcome of one attempt row.
 	FinishExportAttempt(ctx context.Context, id domain.ExportID, attempt int,
@@ -77,9 +95,16 @@ type ExportRepository interface {
 	// CompleteExportCleanup marks one cleanup job done.
 	CompleteExportCleanup(ctx context.Context, id string, now domain.Timestamp) error
 
-	// FailExportCleanup records a retryable failure or the terminal outcome.
+	// FailExportCleanup records a retryable failure or the terminal outcome. A real deletion
+	// failure consumes one bounded attempt.
 	FailExportCleanup(ctx context.Context, id string, code string, next domain.Timestamp,
 		terminal bool, now domain.Timestamp) error
+
+	// DeferExportCleanup returns a claimed job to the queue without consuming an attempt. It is
+	// used when the artifact must not be removed yet (an active Legal Hold, or a package whose
+	// lifetime has not elapsed); a long hold must not exhaust the deletion retry budget.
+	DeferExportCleanup(ctx context.Context, id string, code string, next domain.Timestamp,
+		now domain.Timestamp) error
 
 	// ListExportCleanup returns one cursor page of cleanup jobs.
 	ListExportCleanup(ctx context.Context, filter ExportCleanupFilter, page Page) (ExportCleanupPage, error)

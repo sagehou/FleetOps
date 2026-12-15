@@ -175,6 +175,7 @@ func run(args []string, stdout io.Writer) error {
 	exportCleanupBaseDelay := fs.Duration("export-cleanup-base-delay", controlexport.DefaultCleanupBaseDelay, "first retry delay of a failed export cleanup (1s-24h)")
 	exportCleanupMaxDelay := fs.Duration("export-cleanup-max-delay", controlexport.DefaultCleanupMaxDelay, "cap of the exponential export-cleanup retry delay (base-24h)")
 	exportCleanupMaxAttempts := fs.Int("export-cleanup-max-attempts", controlexport.DefaultCleanupMaxAttempts, "attempts before an export-cleanup failure is terminal (1-100)")
+	exportHoldReviewInterval := fs.Duration("export-hold-review-interval", domain.DefaultLegalHoldReviewInterval, "Legal Hold review cadence (24h-3650d)")
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
@@ -398,6 +399,9 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *exportCleanupMaxAttempts < 1 || *exportCleanupMaxAttempts > 100 {
 		return fmt.Errorf("export cleanup max attempts is outside [1, 100]: %d", *exportCleanupMaxAttempts)
+	}
+	if *exportHoldReviewInterval < 24*time.Hour || *exportHoldReviewInterval > 3650*24*time.Hour {
+		return fmt.Errorf("export Legal Hold review interval is outside [24h, 3650d]: %s", *exportHoldReviewInterval)
 	}
 	if *mcpMaxBodyBytes <= 0 {
 		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
@@ -787,6 +791,40 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("build evidence snapshot service: %w", err)
 	}
 
+	var notificationService *notify.Service
+	if *gotifyURL != "" {
+		if *gotifyTokenFile == "" {
+			return errors.New("gotify token file is required when gotify is configured")
+		}
+		sender, senderErr := notify.NewGotifySender(notify.GotifyConfig{
+			BaseURL:           *gotifyURL,
+			TokenFile:         *gotifyTokenFile,
+			AllowInsecureHTTP: *allowInsecureGotify,
+		})
+		if senderErr != nil {
+			return fmt.Errorf("build Gotify sender: %w", senderErr)
+		}
+		queue := domain.DefaultNotificationQueuePolicy()
+		queue.SeenRetention = domain.Seconds(int64(*retentionNotificationObservations / time.Second))
+		notificationService, err = notify.New(notify.Config{
+			Repository: store.Notifications(),
+			Sender:     sender,
+			Queue:      queue,
+		})
+		if err != nil {
+			return fmt.Errorf("build notification service: %w", err)
+		}
+		go runNotificationLoop(ctx, notificationService, *notificationInterval, logger)
+		logger.Info("notification delivery enabled", slog.Duration("interval", *notificationInterval))
+	} else {
+		logger.Info("notification delivery disabled: no Gotify URL configured")
+	}
+
+	var holdNotifier controlexport.LegalHoldNotifier
+	if notificationService != nil {
+		holdNotifier = notificationService
+	}
+
 	// The export service owns the durable queue, the private staging/artifact directory, the
 	// queue and storage quotas and the retryable cleanup queue. It consumes the frozen #44
 	// snapshot and the #45 preparation pass, so it is built after the evidence service. Packaging
@@ -811,6 +849,9 @@ func run(args []string, stdout io.Writer) error {
 		CleanupBaseDelay:   *exportCleanupBaseDelay,
 		CleanupMaxDelay:    *exportCleanupMaxDelay,
 		CleanupMaxAttempts: *exportCleanupMaxAttempts,
+		LegalHold:          controlexport.NewActiveHoldGuard(),
+		HoldNotifier:       holdNotifier,
+		ReviewInterval:     *exportHoldReviewInterval,
 	})
 	if err != nil {
 		return fmt.Errorf("build export service: %w", err)
@@ -1059,35 +1100,6 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build MCP transport: %w", err)
 	}
-	var notificationService *notify.Service
-	if *gotifyURL != "" {
-		if *gotifyTokenFile == "" {
-			return errors.New("gotify token file is required when gotify is configured")
-		}
-		sender, senderErr := notify.NewGotifySender(notify.GotifyConfig{
-			BaseURL:           *gotifyURL,
-			TokenFile:         *gotifyTokenFile,
-			AllowInsecureHTTP: *allowInsecureGotify,
-		})
-		if senderErr != nil {
-			return fmt.Errorf("build Gotify sender: %w", senderErr)
-		}
-		queue := domain.DefaultNotificationQueuePolicy()
-		queue.SeenRetention = domain.Seconds(int64(*retentionNotificationObservations / time.Second))
-		notificationService, err = notify.New(notify.Config{
-			Repository: store.Notifications(),
-			Sender:     sender,
-			Queue:      queue,
-		})
-		if err != nil {
-			return fmt.Errorf("build notification service: %w", err)
-		}
-		go runNotificationLoop(ctx, notificationService, *notificationInterval, logger)
-		logger.Info("notification delivery enabled", slog.Duration("interval", *notificationInterval))
-	} else {
-		logger.Info("notification delivery disabled: no Gotify URL configured")
-	}
-
 	applicationServices := app.Services{
 		Nodes:             nodeService,
 		Agents:            agentService,
@@ -1107,6 +1119,7 @@ func run(args []string, stdout io.Writer) error {
 		EvidenceSnapshots: evidenceService,
 		EvidenceRedaction: evidenceService,
 		Exports:           exportService,
+		LegalHold:         exportService,
 		ExportMaintenance: exportService,
 	}
 	if applicationServices.Packages == nil {
