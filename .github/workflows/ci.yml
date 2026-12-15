@@ -4982,6 +4982,23 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
+  # Temporary formatting diagnostic; removed before the PR is marked ready.
+  fmtdebug:
+    name: fmtdebug
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: false
+      - name: Show gofmt diff
+        run: |
+          gofmt -d internal/app/legalhold.go internal/app/services.go internal/controlplane/evidence/export/legalhold_test.go internal/controlplane/notify/legalhold.go || true
+
   # ---------------------------------------------------------------------------
   # Aggregate gate. This is the check branch protection must require.
   # ---------------------------------------------------------------------------

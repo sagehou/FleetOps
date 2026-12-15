@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/idgen"
 )
 
@@ -50,7 +51,7 @@ func (s *Service) NotifyLegalHoldReview(ctx context.Context, export domain.Expor
 		NotificationID: notificationID,
 		Title:          title,
 		Message:        message,
-		Severity:       domain.SeverityWarning,
+		Severity:       contract.SeverityWarning,
 	})
 	switch delivery.Outcome {
 	case domain.NotificationAttemptDelivered, domain.NotificationAttemptDuplicate:
