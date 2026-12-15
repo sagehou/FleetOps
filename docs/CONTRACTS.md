@@ -191,6 +191,13 @@ Metric batches, event reports and inventory snapshots are at-least-once. Each ca
 client identifier, and the acknowledgement is the only signal that lets an Agent delete local
 data. A replayed batch is acknowledged idempotently and never double-counts.
 
+`MetricBatchItem` carries optional `labels`, isomorphic to `MetricSample.labels` (at most 32
+keys; keys and values at most 128 characters). The additive field lets Counter and State rollups
+key on `(series_key, labels)`; clients that omit it keep the label-free behaviour. Over-limit
+label sets are rejected with `422 validation_failed` and a stable
+`invalid_params[].code` (`out_of_range` for count or length, `invalid_format` for an empty or
+control-byte key), matching the field-level error model above.
+
 ## Heartbeat ingestion
 
 `POST /api/v1/agent/heartbeat` is idempotent per `(agent_id, sent_at)`. The acknowledgement is

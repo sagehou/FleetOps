@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -18,18 +19,112 @@ import (
 	"github.com/sagehou/FleetOps/internal/storage/sqliteconn"
 )
 
-// openStore opens a store on a fresh temporary directory.
+var (
+	migratedTemplateOnce sync.Once
+	migratedTemplatePath string
+	migratedTemplateDir  string
+	migratedTemplateErr  error
+)
+
+// TestMain removes the process-wide migrated template after the package's tests finish.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if migratedTemplateDir != "" {
+		_ = os.RemoveAll(migratedTemplateDir)
+	}
+	os.Exit(code)
+}
+
+// migratedTemplatePathForTest builds one fully migrated database for this test binary.
 //
-// Every test gets a fresh database and its own backup directory: the tests exercise migration,
-// backup and restart paths, and a shared file would make them interfere.
+// Every test opens its own copy on a fresh temporary directory, so the tests remain isolated.
+// Without the template each of roughly a hundred tests repeats all 36 migrations, and every
+// migration commits in its own FULL-synchronous transaction; that schema rebuild dominates the
+// package runtime. Dedicated migration tests below still start from an empty database with
+// openEmptyStore, so the real upgrade paths remain covered.
+func migratedTemplatePathForTest(t *testing.T) string {
+	t.Helper()
+	migratedTemplateOnce.Do(func() {
+		directory, err := os.MkdirTemp("", "fleetops-sqlitestore-template-")
+		if err != nil {
+			migratedTemplateErr = fmt.Errorf("create migrated template directory: %w", err)
+			return
+		}
+		migratedTemplateDir = directory
+		path := filepath.Join(directory, "controlplane.sqlite")
+		store, err := sqlitestore.New(context.Background(), sqlitestore.Config{
+			Path:             path,
+			BackupDirectory:  filepath.Join(directory, "backups"),
+			RestoreWorkspace: filepath.Join(directory, "restore"),
+		})
+		if err != nil {
+			migratedTemplateErr = fmt.Errorf("open migrated template: %w", err)
+			return
+		}
+		if _, err := store.Migrate(context.Background()); err != nil {
+			_ = store.Close()
+			migratedTemplateErr = fmt.Errorf("migrate template: %w", err)
+			return
+		}
+		if err := store.Close(); err != nil {
+			migratedTemplateErr = fmt.Errorf("close migrated template: %w", err)
+			return
+		}
+		migratedTemplatePath = path
+	})
+	if migratedTemplateErr != nil {
+		t.Fatalf("%v", migratedTemplateErr)
+	}
+	return migratedTemplatePath
+}
+
+// openStore opens an isolated database already at the latest schema by copying the shared
+// migrated template into the test's own temporary directory. Tests that need to exercise the
+// migration path itself use openEmptyStore instead.
 func openStore(t *testing.T) *sqlitestore.Store {
 	t.Helper()
 	directory := t.TempDir()
-	config := sqlitestore.Config{
+	config := storeConfig(directory)
+	if err := os.MkdirAll(filepath.Dir(config.Path), 0o700); err != nil {
+		t.Fatalf("create data directory: %v", err)
+	}
+	source, err := os.Open(migratedTemplatePathForTest(t))
+	if err != nil {
+		t.Fatalf("open migrated template: %v", err)
+	}
+	defer func() { _ = source.Close() }()
+	target, err := os.OpenFile(config.Path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatalf("create test database: %v", err)
+	}
+	if _, err := io.Copy(target, source); err != nil {
+		_ = target.Close()
+		t.Fatalf("copy migrated template: %v", err)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatalf("close test database copy: %v", err)
+	}
+	return openStoreWithConfig(t, config)
+}
+
+// openEmptyStore opens a store on a fresh temporary directory with no schema applied.
+func openEmptyStore(t *testing.T) *sqlitestore.Store {
+	t.Helper()
+	return openStoreWithConfig(t, storeConfig(t.TempDir()))
+}
+
+// storeConfig builds the standard test configuration for one temporary directory.
+func storeConfig(directory string) sqlitestore.Config {
+	return sqlitestore.Config{
 		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
 		BackupDirectory:  filepath.Join(directory, "backups"),
 		RestoreWorkspace: filepath.Join(directory, "restore"),
 	}
+}
+
+// openStoreWithConfig opens one store and registers its cleanup.
+func openStoreWithConfig(t *testing.T, config sqlitestore.Config) *sqlitestore.Store {
+	t.Helper()
 	store, err := sqlitestore.New(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -112,7 +207,7 @@ func TestMigrateEmptyDatabase(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	store := openStore(t)
+	store := openEmptyStore(t)
 	result, err := store.Migrate(ctx)
 	if err != nil {
 		t.Fatalf("migrate empty database: %v", err)
@@ -336,7 +431,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	store := openStore(t)
+	store := openEmptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
@@ -464,7 +559,7 @@ func TestMigrationChecksumDivergenceFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	store := openStore(t)
+	store := openEmptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -485,7 +580,7 @@ func TestSchemaTooNewFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	store := openStore(t)
+	store := openEmptyStore(t)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

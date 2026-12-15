@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify skills-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation, credential gate and Skill core gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify metriclabels-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify skills-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, metric label aggregation, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation, credential gate and Skill core gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -770,7 +770,7 @@ restic-verify: restic-test restic-test-repeat restic-coverage ## Run the restic 
 
 DRILLS_DIR ?= $(DIST_DIR)/drills
 DRILLS_PACKAGES := ./internal/controlplane/disasterrecovery/... ./cmd/fleetopsctl/... ./internal/persistence/sqlitestore/...
-DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0036
+DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0037
 
 .PHONY: drills-test
 drills-test: ## Run batch availability, shadow drill, workflow and retention tests
@@ -856,6 +856,28 @@ adaptive-test: ## Run the adaptive sampling, aggregation and anomaly tests
 
 .PHONY: adaptive-verify
 adaptive-verify: adaptive-test ## Run the adaptive telemetry gate
+
+## --- metric label aggregation (Issue #84) ---------------------------------
+#
+# Focused evidence for optional MetricBatchItem labels: Counter/State rollups keyed by
+# (series_key, labels), the 2000-dimension bound dropping the oldest window with a log line,
+# bounded label validation with a stable invalid_params code, migration 0036 preserving
+# pre-label rows, and the server read path filtered by (node, series_key, labels, window_end).
+
+METRICLABELS_DIR ?= $(DIST_DIR)/telemetry
+METRICLABELS_PACKAGES := ./internal/agent/telemetry/... ./internal/controlplane/telemetry/... ./internal/controlplane/httpapi/... ./internal/persistence/sqlitestore/... ./internal/domain/...
+METRICLABELS_TEST_RUN ?= TestAggregateLabelled|TestAggregateCardinalityBoundDropsOldestDimension|TestMetricBatchItemLabelsMatchMetricSampleAndStayOptional|TestMetricAggregateValidatesLabelBounds|TestMetricBatchAggregateIdentityIncludesLabels|TestMetricBatchValidatesAggregateLabels|TestMetricAggregatesReadBackByDimension|TestAgentMetricBatchLabelBoundsReturnStableInvalidParam|TestAgentMetricBatchCarriesAggregateLabels|TestMetricAggregatesWithLabelsPersistAndReadByDimension|TestMetricAggregatesMigrationPreservesUnlabelledRows|TestMigrationHistoryIsContiguousThrough0037
+
+.PHONY: metriclabels-test
+metriclabels-test: ## Run dimensional metric label aggregation, storage and validation tests
+	mkdir -p $(METRICLABELS_DIR)
+	$(GO) test -race -count=1 -v -timeout 10m \
+		-run '$(METRICLABELS_TEST_RUN)' \
+		$(METRICLABELS_PACKAGES) 2>&1 | tee $(METRICLABELS_DIR)/metriclabels.log
+
+.PHONY: metriclabels-verify
+metriclabels-verify: metriclabels-test ## Run the metric label aggregation gate
+
 ## --- Docker and Compose discovery (Issue #17) -----------------------------
 #
 # The discovery gate covers parsing of recorded Engine documents, the six availability
@@ -1270,7 +1292,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 
 LEGALHOLD_DIR ?= $(DIST_DIR)/legalhold
 LEGALHOLD_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/domain/... ./internal/controlplane/notify/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane
-LEGALHOLD_TEST_RUN ?= TestLegalHold|TestExportLegalHoldSeam|TestMigrationHistoryIsContiguousThrough0036
+LEGALHOLD_TEST_RUN ?= TestLegalHold|TestExportLegalHoldSeam|TestMigrationHistoryIsContiguousThrough0037
 LEGALHOLD_REPEAT_RUN ?= TestLegalHoldDeletionRaceIsAtomic|TestLegalHoldBatchIsIdempotentAndScoped|TestLegalHoldReviewReminderAndResultsAreAudited|TestLegalHoldReleaseRestoresTTLCleanup
 
 .PHONY: legalhold-test
@@ -1313,7 +1335,7 @@ legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run
 		TestLegalHoldAuthorizationMFAAndAudit \
 		TestLegalHoldGuardFailureFailsClosed \
 		TestExportLegalHoldSeamSkipsExpiry \
-		TestMigrationHistoryIsContiguousThrough0036; do \
+		TestMigrationHistoryIsContiguousThrough0037; do \
 		grep -q -- "--- PASS: $$test" $(LEGALHOLD_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
@@ -1331,7 +1353,7 @@ legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run
 
 SKILLS_DIR ?= $(DIST_DIR)/skills
 SKILLS_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/skills/... ./internal/mcp/... ./internal/controlplane/mcpapi/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane
-SKILLS_TEST_RUN ?= TestSkill|TestMCPRemainsUsableWithoutSkillInstalled|TestMigrationHistoryIsContiguousThrough0036
+SKILLS_TEST_RUN ?= TestSkill|TestMCPRemainsUsableWithoutSkillInstalled|TestMigrationHistoryIsContiguousThrough0037
 SKILLS_REPEAT_RUN ?= TestSkillAtomicInstallRollsBackOnFailure|TestSkillUninstallDoesNotAffectRunningTask|TestSkillGitHubInstallVersionLockAndUpdateCheck|TestSkillDynamicContextFiltersByCurrentPermissions
 
 .PHONY: skills-test
@@ -1375,7 +1397,7 @@ skills-verify: skills-test skills-test-repeat skills-coverage ## Run the Skill c
 		TestSkillClientDetectionAndCustomPath \
 		TestSkillMCPToolsFollowPermissionsAndRateClass \
 		TestMCPRemainsUsableWithoutSkillInstalled \
-		TestMigrationHistoryIsContiguousThrough0036; do \
+		TestMigrationHistoryIsContiguousThrough0037; do \
 		grep -q -- "--- PASS: $$test" $(SKILLS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
@@ -1473,7 +1495,7 @@ zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate a
 
 EXPORTJOBS_DIR ?= $(DIST_DIR)/exportjobs
 EXPORTJOBS_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/controlplane/maintenance/... ./internal/persistence/sqlitestore/... ./internal/domain/... ./cmd/fleetops-controlplane
-EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0036
+EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0037
 EXPORTJOBS_REPEAT_RUN ?= TestExportDuplicateIdempotencyKey|TestExportJobStateMachine|TestExportTTL|TestExportCleanupRetries|TestExportArtifactSHA256|TestExportConcurrency|TestExportFairQueue|TestExportOrphanScanRemovesInterruptedTemporaryFile|TestExportStagingKeyIsClearedAfterCleanup
 
 .PHONY: exportjobs-test
@@ -1538,7 +1560,7 @@ exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ##
 		TestExportExecutionFreeSpaceIsRechecked \
 		TestExportStagingKeyIsClearedAfterCleanup \
 		TestExportCleanupFlagsChangeBackoffAndAttempts \
-		TestMigrationHistoryIsContiguousThrough0036; do \
+		TestMigrationHistoryIsContiguousThrough0037; do \
 		grep -q -- "--- PASS: $$test" $(EXPORTJOBS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
