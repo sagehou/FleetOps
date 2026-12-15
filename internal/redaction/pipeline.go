@@ -48,6 +48,22 @@ type StageResult struct {
 	Documents []DocumentResult
 }
 
+// DerivedDocuments returns the redacted copy for packaging, in the order the pass produced it.
+func (r StageResult) DerivedDocuments() []domain.EvidenceDocument {
+	out := make([]domain.EvidenceDocument, 0, len(r.Documents))
+	for _, document := range r.Documents {
+		out = append(out, domain.EvidenceDocument{
+			Name:     document.Name,
+			Content:  document.Content,
+			Metadata: document.Metadata,
+		})
+	}
+	return out
+}
+
+// DigestBytes renders the SHA-256 of a payload as lowercase hex.
+func DigestBytes(payload []byte) string { return digestBytes(payload) }
+
 // Pipeline runs the two passes against one rule catalogue.
 type Pipeline struct {
 	version  string

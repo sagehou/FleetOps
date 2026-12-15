@@ -46,7 +46,16 @@ func (s *Service) redactionPipeline() (*redaction.Pipeline, error) {
 	})
 }
 
-// PrepareRedaction runs the export pass and records one redaction run for a frozen snapshot.
+// PrepareRedaction runs the export pass and returns the frozen run for callers that only need
+// the audit record. PrepareRedactionForExport is the packaging handoff with the derived copy.
+func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
+	request app.EvidenceRedactionRequest) (domain.EvidenceRedactionRun, error) {
+	result, err := s.PrepareRedactionForExport(ctx, actor, request)
+	return result.Run, err
+}
+
+// PrepareRedactionForExport runs the export pass and records one redaction run for a frozen
+// snapshot, returning the derived copy for packaging.
 //
 // The caller supplies the collection pass attestation (it ran while evidence was collected), the
 // evidence documents and the attachment candidates. This method:
@@ -58,42 +67,42 @@ func (s *Service) redactionPipeline() (*redaction.Pipeline, error) {
 //  5. runs the export redaction pass over the derived documents — always, even when the
 //     collection pass already removed something;
 //  6. freezes the run record, stores it with its quarantine entries, and audits the outcome.
-func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
-	request app.EvidenceRedactionRequest) (domain.EvidenceRedactionRun, error) {
+func (s *Service) PrepareRedactionForExport(ctx context.Context, actor app.Actor,
+	request app.EvidenceRedactionRequest) (app.EvidenceRedactionResult, error) {
 	if err := s.requireCollect(actor); err != nil {
 		s.recordDenial(ctx, actor, "permission_not_granted")
-		return domain.EvidenceRedactionRun{}, err
+		return app.EvidenceRedactionResult{}, err
 	}
 	if request.SnapshotID == "" {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a snapshot id is required")
 	}
 	if !domain.IsKnownRedactionProfile(request.Profile) {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a declared redaction profile is required")
 	}
 	if !isKnownExportFormat(request.Format) {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a declared export format is required")
 	}
 	if request.CollectionPass.Stage != domain.RedactionStageCollection {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the collection-stage redaction pass is required")
 	}
 	snapshot, err := s.store.Evidence().GetSnapshot(ctx, request.SnapshotID)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
-			return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeNotFound,
+			return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeNotFound,
 				"the evidence snapshot was not found")
 		}
 		if errors.Is(err, persistence.ErrCorrupt) {
-			return domain.EvidenceRedactionRun{}, s.integrityError(err)
+			return app.EvidenceRedactionResult{}, s.integrityError(err)
 		}
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("read evidence snapshot: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("read evidence snapshot: %w", err)
 	}
 	if !s.snapshotVisible(ctx, actor, snapshot) {
 		s.recordDenial(ctx, actor, "scope_not_granted")
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodePermissionDenied,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the evidence snapshot is outside the caller's resource scope")
 	}
 
@@ -101,12 +110,12 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 	// profile. A pass tagged with another profile or another rule set version is refused rather
 	// than re-labelled, so a record cannot claim a rule set that did not run.
 	if request.CollectionPass.Profile != request.Profile {
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the collection-stage profile does not match the requested profile")
 	}
 	pipeline, err := s.redactionPipeline()
 	if err != nil {
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("build redaction pipeline: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("build redaction pipeline: %w", err)
 	}
 	// The caller's collection pass is the collector's attestation: it proves stage one ran at
 	// collection time. It is checked for its stage, version, profile and shape, and then the service
@@ -115,18 +124,18 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 	// then always runs over that result.
 	if err := request.CollectionPass.Validate(); err != nil {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "collection_stage_invalid")
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the collection-stage redaction pass is invalid")
 	}
 	if request.CollectionPass.RuleSetVersion != pipeline.RuleSetVersion() {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "rule_set_mismatch")
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the collection-stage rule set does not match this build")
 	}
 	collectionResult, err := pipeline.CollectionStage(request.Profile, request.Documents)
 	if err != nil {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "collection_stage_invalid")
-		return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+		return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the evidence documents cannot be collected for redaction")
 	}
 
@@ -136,22 +145,22 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 		// so an operator can see "not packaged because the scanner was down" rather than an empty
 		// package that looks complete.
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, stableRedactionReason(scanErr))
-		return domain.EvidenceRedactionRun{}, scanErr
+		return app.EvidenceRedactionResult{}, scanErr
 	}
 
 	exportResult, err := pipeline.ExportStage(request.Profile, collectionResult)
 	if err != nil {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "export_stage_invalid")
 		if errors.Is(err, domain.ErrRedactionRuleSetMismatch) || errors.Is(err, domain.ErrRedactionInvalid) {
-			return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+			return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 				"the export-stage redaction pass failed")
 		}
-		return domain.EvidenceRedactionRun{}, err
+		return app.EvidenceRedactionResult{}, err
 	}
 
 	runID, err := s.newID()
 	if err != nil {
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("generate redaction run id: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("generate redaction run id: %w", err)
 	}
 	var agentID *domain.AgentIdentityID
 	if actor.Principal.IsAgent() {
@@ -173,17 +182,17 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 	if err != nil {
 		s.recordRedactionRejection(ctx, actor, request.SnapshotID, "run_invalid")
 		if errors.Is(err, domain.ErrRedactionInvalid) || errors.Is(err, domain.ErrRedactionRuleSetMismatch) {
-			return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeValidationFailed,
+			return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeValidationFailed,
 				"the redaction run is invalid")
 		}
-		return domain.EvidenceRedactionRun{}, err
+		return app.EvidenceRedactionResult{}, err
 	}
 	if err := s.store.EvidenceRedaction().CreateRun(ctx, *run); err != nil {
 		if errors.Is(err, persistence.ErrConflict) {
-			return domain.EvidenceRedactionRun{}, app.NewAuthError(app.AuthCodeConflict,
+			return app.EvidenceRedactionResult{}, app.NewAuthError(app.AuthCodeConflict,
 				"the redaction run already exists")
 		}
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("store evidence redaction run: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("store evidence redaction run: %w", err)
 	}
 	if err := s.recordEvent(ctx, actor, domain.AuditActionEvidenceRedactionCompleted,
 		contract.AuditOutcomeSuccess, snapshot.Scope, map[string]any{
@@ -201,7 +210,7 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 			"allow_unscanned":   run.AllowUnscanned,
 			"content_digest":    run.ContentDigest,
 		}); err != nil {
-		return domain.EvidenceRedactionRun{}, fmt.Errorf("audit evidence redaction: %w", err)
+		return app.EvidenceRedactionResult{}, fmt.Errorf("audit evidence redaction: %w", err)
 	}
 	for _, entry := range run.Quarantine {
 		// A quarantine is audited individually so an operator can find the attachment by id or
@@ -219,7 +228,7 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 				"detected_type":  entry.DetectedType,
 				"expires_at":     entry.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			}); err != nil {
-			return domain.EvidenceRedactionRun{}, fmt.Errorf("audit quarantined attachment: %w", err)
+			return app.EvidenceRedactionResult{}, fmt.Errorf("audit quarantined attachment: %w", err)
 		}
 	}
 	for _, attachment := range run.Attachments {
@@ -235,10 +244,10 @@ func (s *Service) PrepareRedaction(ctx context.Context, actor app.Actor,
 				"scan_status":   string(attachment.Scan.Status),
 				"reason":        "unscanned_excluded_from_ordinary_zip",
 			}); err != nil {
-			return domain.EvidenceRedactionRun{}, fmt.Errorf("audit excluded attachment: %w", err)
+			return app.EvidenceRedactionResult{}, fmt.Errorf("audit excluded attachment: %w", err)
 		}
 	}
-	return *run, nil
+	return app.EvidenceRedactionResult{Run: *run, DerivedDocuments: exportResult.DerivedDocuments()}, nil
 }
 
 // GetRedactionRun returns one stored run after authorizing its snapshot.

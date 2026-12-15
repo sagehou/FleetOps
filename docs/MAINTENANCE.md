@@ -28,9 +28,9 @@ delete.
 | Notification deliveries | `notifications` + attempts | `updated_at` | `--retention-notification-deliveries` |
 | Relationship history | `resource_relationship_history` | `recorded_at` | `--retention-resource-history` |
 | Audit chain | complete checkpointed segments | category policy | `--audit-retention-*` |
-| Export metadata (deferred) | `exports`, `export_manifests` | owned by #47 | `--retention-export-metadata` |
-| Download records (deferred) | download records | owned by #47/#48 | `--retention-download-records` |
-| Evidence artifacts (deferred) | artifact packs and temporary files | owned by #46/#47/#49 | `--retention-evidence-artifacts` |
+| Export metadata (deferred) | `exports`, `export_manifests` | owned by #47/#48 | `--retention-export-metadata` |
+| Download records (deferred) | `export_downloads` | owned by #47/#48 | `--retention-download-records` |
+| Evidence artifacts | artifact packs and temporary files | #47 TTL/cleanup; #49 hold | `--export-ttl` (a separate policy) |
 
 Audit retention is triggered by the same scheduler but keeps its own category policy and its own
 complete-checkpointed-segment rule; see [AUDIT.md](AUDIT.md). It is wired only when at least one
@@ -47,9 +47,9 @@ Scheduler flags:
 | `--backup-retain` | `7` | scheduled restore points kept (maximum 100) |
 | `--backup-verify-restore` | `true` | restore each snapshot into the isolated workspace |
 | `--restic-backend` | empty | optional off-host Restic copy: `local`, `s3` or `ssh`; see [BACKUP.md](BACKUP.md) |
-| `--retention-export-metadata` | `0` | export-metadata window intent; cleanup is deferred to #47 |
-| `--retention-download-records` | `0` | download-record window intent; cleanup is deferred to #47/#48 |
-| `--retention-evidence-artifacts` | `0` | evidence-artifact window intent; cleanup and Legal Hold are deferred to #46/#47/#49 |
+| `--retention-export-metadata` | `0` | export-metadata window intent; row cleanup is deferred to the #47/#48 lifecycle |
+| `--retention-download-records` | `0` | download-record window intent; row cleanup is deferred to the #47/#48 lifecycle |
+| `--retention-evidence-artifacts` | `0` | evidence-artifact window intent; #47 implements the package TTL/cleanup separately, and #49 owns Legal Hold |
 
 The notification observation markers (`notification_events`) are still pruned by the notification
 pipeline at `--retention-notification-observations`. They are an internal scan marker, not a
@@ -72,6 +72,20 @@ Two additive migrations belong to this work:
 The status document and the run history are operational metadata, kept outside the database so
 they remain readable while the database is being investigated.
 
+### Evidence export cleanup (Issue #47)
+
+When the export service is wired, `SweepRetention` runs one bounded export pass after the category
+and audit sweeps: it recovers expired worker leases, expires ready packages past the artifact TTL,
+drains the durable cleanup queue with its stored backoff, and removes only unreferenced orphan
+files. The pass is capped by the export service's own batch bound and writes its counts and error
+into `retention.exports`.
+
+A failed export cleanup marks the run failed but does not undo or block the category work that
+already ran; that ordering is the reason the export pass is last. The artifact TTL is
+`--export-ttl` (default 24h) and is deliberately independent of `--retention-evidence-artifacts`.
+The cleanup queue, grace window and Legal Hold seam are documented in
+[EVIDENCE-JOBS.md](EVIDENCE-JOBS.md).
+
 ### Derived cleanup
 
 After old metric samples are removed, an old `metric_batches` row with no samples and no
@@ -91,7 +105,7 @@ becoming an unbounded index of deleted payloads without adding a second user-fac
 | Current relationships, conflict candidates and tombstones | current graph state and stable identity | only `resource_relationship_history` is named |
 | Current node liveness | `node_connectivity` is current state | only the deduplication ledger `agent_heartbeats` is named |
 | Audit rows in a live or uncovered segment | evidence | the audit complete-segment rule and its signed checkpoint |
-| Export metadata, download records and evidence artifacts | owned by #46/#47/#48/#49 | the switches exist as deferred policy; this build records the window and refuses to delete the rows |
+| Export metadata, download records and evidence artifacts | owned by #46/#47/#48/#49 | the retention switches are policy intent; #47 removes only the package bytes and temporary staging, never the export metadata or manifest |
 
 Drift notices are events, so they expire with the event category. Registered log paths are
 configuration, so they never expire. There is no persisted log-content table to clean: a log

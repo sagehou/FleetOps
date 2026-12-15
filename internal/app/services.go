@@ -996,6 +996,18 @@ type EvidenceRedactionService interface {
 		request QuarantineReleaseRequest) (domain.QuarantineRelease, error)
 }
 
+// EvidenceRedactionResult is what one export preparation produces.
+//
+// The run is the audit record; DerivedDocuments is the redacted copy the packaging step consumes.
+// Returning the copy explicitly is what makes the handoff visible. The bytes are not stored in the
+// run (it keeps only their digests), so the packaging step owns their lifetime.
+type EvidenceRedactionResult struct {
+	Run domain.EvidenceRedactionRun
+	// DerivedDocuments are the redacted documents, in the same order as Run.Documents, whose
+	// OutputDigest each document matches.
+	DerivedDocuments []domain.EvidenceDocument
+}
+
 // EvidenceRedactionRequest is one export-preparation request.
 type EvidenceRedactionRequest struct {
 	// SnapshotID is the frozen evidence the run packages.
@@ -1163,6 +1175,11 @@ type Services struct {
 	// EvidenceRedaction is the two-stage redaction, attachment and quarantine surface owned by
 	// Issue #45. It consumes EvidenceSnapshots' frozen evidence.
 	EvidenceRedaction EvidenceRedactionService
+	// Exports is the durable export-job, temporary-storage, quota and cleanup surface owned by
+	// Issue #47. It consumes the frozen snapshot and the redaction run.
+	Exports ExportJobService
+	// ExportMaintenance is the scheduler entry point implemented by the export service.
+	ExportMaintenance ExportMaintenanceService
 	ResourceGraph     ResourceGraphService
 	MCP               McpService
 	Health            HealthService

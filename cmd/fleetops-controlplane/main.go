@@ -34,6 +34,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/discovery"
 	controldrift "github.com/sagehou/FleetOps/internal/controlplane/drift"
 	controlevidence "github.com/sagehou/FleetOps/internal/controlplane/evidence"
+	controlexport "github.com/sagehou/FleetOps/internal/controlplane/evidence/export"
 	"github.com/sagehou/FleetOps/internal/controlplane/healthchecks"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
@@ -142,6 +143,30 @@ func run(args []string, stdout io.Writer) error {
 	clamavAllowRemote := fs.Bool("clamav-allow-remote", false, "allow a non-loopback clamd TCP address")
 	clamavTimeout := fs.Duration("clamav-timeout", 30*time.Second, "deadline of one attachment scan (1s-5m)")
 	clamavStaleAfter := fs.Duration("clamav-signature-stale-after", 7*24*time.Hour, "age after which a signature database is reported stale")
+	// Issue #47 evidence export jobs. The private temporary directory is created 0700 and every
+	// artifact is 0600; the quotas bound the queue, execution and disk.
+	exportDir := fs.String("export-dir", "", "private evidence-export storage directory (default <data-dir>/evidence-exports)")
+	exportTTL := fs.Duration("export-ttl", controlexport.DefaultRetention, "temporary evidence-artifact lifetime (1m-7d)")
+	exportDownloadGrace := fs.Duration("export-download-grace", controlexport.DefaultDownloadGrace, "grace for an already-open transfer after expiry (0-1h)")
+	exportMaxBytes := fs.Int64("export-max-bytes", controlexport.DefaultMaxPackageBytes, "maximum size of one evidence package")
+	exportMaxDocumentBytes := fs.Int64("export-max-document-bytes", controlexport.DefaultMaxDocumentBytes, "maximum size of one evidence document")
+	exportMaxDocuments := fs.Int("export-max-documents", controlexport.DefaultMaxDocuments, "maximum evidence documents per export")
+	exportMaxAttachments := fs.Int("export-max-attachments", controlexport.DefaultMaxAttachments, "maximum attachments per export")
+	exportUserConcurrent := fs.Int("export-user-concurrency", controlexport.DefaultUserConcurrent, "maximum concurrent exports per creator")
+	exportInstanceConcurrent := fs.Int("export-instance-concurrency", controlexport.DefaultInstanceConcurrent, "maximum concurrent exports instance-wide")
+	exportUserQueue := fs.Int("export-user-queue", controlexport.DefaultUserQueue, "maximum queued exports per creator")
+	exportInstanceQueue := fs.Int("export-instance-queue", controlexport.DefaultInstanceQueue, "maximum queued exports instance-wide")
+	exportDailyLimit := fs.Int("export-daily-limit", controlexport.DefaultDailyPerUser, "maximum exports per creator per UTC day")
+	exportUserStorage := fs.Int64("export-user-storage-bytes", controlexport.DefaultUserStorageBytes, "reserved and occupied export storage per creator")
+	exportInstanceStorage := fs.Int64("export-instance-storage-bytes", controlexport.DefaultInstanceStorageBytes, "reserved and occupied export storage instance-wide")
+	exportMinFree := fs.Int64("export-min-free-bytes", controlexport.DefaultMinFreeBytes, "free disk headroom retained by the export store")
+	exportJobLease := fs.Duration("export-job-lease", controlexport.DefaultJobLease, "export worker lease (1m-1h)")
+	exportWorkerInterval := fs.Duration("export-worker-interval", controlexport.DefaultWorkerInterval, "cadence of the export worker (0 disables it)")
+	exportSweepInterval := fs.Duration("export-sweep-interval", controlexport.DefaultSweepInterval, "cadence of the export lease/expiry/cleanup sweep (0 disables it)")
+	exportCleanupBatch := fs.Int("export-cleanup-batch", controlexport.DefaultCleanupBatch, "cleanup jobs one sweep may claim")
+	exportCleanupBaseDelay := fs.Duration("export-cleanup-base-delay", controlexport.DefaultCleanupBaseDelay, "first retry delay of a failed export cleanup (1s-24h)")
+	exportCleanupMaxDelay := fs.Duration("export-cleanup-max-delay", controlexport.DefaultCleanupMaxDelay, "cap of the exponential export-cleanup retry delay (base-24h)")
+	exportCleanupMaxAttempts := fs.Int("export-cleanup-max-attempts", controlexport.DefaultCleanupMaxAttempts, "attempts before an export-cleanup failure is terminal (1-100)")
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
@@ -321,6 +346,50 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *dataDir == "" {
 		return errors.New("data directory is required")
+	}
+	if *exportDir == "" {
+		*exportDir = filepath.Join(*dataDir, "evidence-exports")
+	}
+	if *exportTTL < time.Minute || *exportTTL > 7*24*time.Hour {
+		return fmt.Errorf("export TTL is outside [1m, 7d]: %s", *exportTTL)
+	}
+	if *exportDownloadGrace < 0 || *exportDownloadGrace > time.Hour {
+		return fmt.Errorf("export download grace is outside [0, 1h]: %s", *exportDownloadGrace)
+	}
+	if *exportJobLease < time.Minute || *exportJobLease > time.Hour {
+		return fmt.Errorf("export job lease is outside [1m, 1h]: %s", *exportJobLease)
+	}
+	if *exportWorkerInterval < 0 || *exportSweepInterval < 0 {
+		return errors.New("export worker and sweep intervals must not be negative")
+	}
+	exportLimits := controlexport.Limits{
+		MaxPackageBytes:      *exportMaxBytes,
+		MaxDocumentBytes:     *exportMaxDocumentBytes,
+		MaxDocuments:         *exportMaxDocuments,
+		MaxAttachments:       *exportMaxAttachments,
+		UserConcurrent:       *exportUserConcurrent,
+		InstanceConcurrent:   *exportInstanceConcurrent,
+		UserQueue:            *exportUserQueue,
+		InstanceQueue:        *exportInstanceQueue,
+		DailyPerUser:         *exportDailyLimit,
+		UserStorageBytes:     *exportUserStorage,
+		InstanceStorageBytes: *exportInstanceStorage,
+		MinFreeBytes:         *exportMinFree,
+	}.Normalize()
+	if err := exportLimits.Validate(); err != nil {
+		return fmt.Errorf("export limits: %w", err)
+	}
+	if *exportCleanupBatch < 1 || *exportCleanupBatch > 500 {
+		return fmt.Errorf("export cleanup batch is outside [1, 500]: %d", *exportCleanupBatch)
+	}
+	if *exportCleanupBaseDelay < time.Second || *exportCleanupBaseDelay > 24*time.Hour {
+		return fmt.Errorf("export cleanup base delay is outside [1s, 24h]: %s", *exportCleanupBaseDelay)
+	}
+	if *exportCleanupMaxDelay < *exportCleanupBaseDelay || *exportCleanupMaxDelay > 24*time.Hour {
+		return fmt.Errorf("export cleanup max delay is outside [%s, 24h]: %s", *exportCleanupBaseDelay, *exportCleanupMaxDelay)
+	}
+	if *exportCleanupMaxAttempts < 1 || *exportCleanupMaxAttempts > 100 {
+		return fmt.Errorf("export cleanup max attempts is outside [1, 100]: %d", *exportCleanupMaxAttempts)
 	}
 	if *mcpMaxBodyBytes <= 0 {
 		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
@@ -622,35 +691,6 @@ func run(args []string, stdout io.Writer) error {
 	}
 	defer sweeper.Stop()
 
-	// One scheduler owns every retention category and the scheduled backup. Audit retention is
-	// wired only when a policy is configured; a disabled policy must not produce an hourly
-	// checkpoint-only run that looks like maintenance work.
-	var auditMaintenance maintenance.AuditRetention
-	if auditRetention.Default > 0 || len(auditRetention.Categories) > 0 {
-		auditMaintenance = auditService
-	}
-	maintenanceService, err := maintenance.New(maintenance.Config{
-		Store:                   store,
-		Audit:                   auditMaintenance,
-		Restic:                  resticEngine,
-		BackupDirectory:         filepath.Join(*dataDir, "backups"),
-		RestoreWorkspace:        filepath.Join(*dataDir, "restore", "backup"),
-		StatePath:               filepath.Join(*dataDir, "maintenance", "status.json"),
-		Policy:                  retentionPolicy,
-		RetentionInterval:       *retentionInterval,
-		BackupInterval:          *backupInterval,
-		BackupRetain:            *backupRetain,
-		SkipRestoreVerification: !*backupVerifyRestore,
-		Logger:                  logger,
-	})
-	if err != nil {
-		return fmt.Errorf("build maintenance service: %w", err)
-	}
-	if err := maintenanceService.Start(ctx); err != nil {
-		return fmt.Errorf("start maintenance service: %w", err)
-	}
-	defer maintenanceService.Stop()
-
 	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: sessionPolicy, Logger: logger, Audit: auditService})
 	if err != nil {
 		return fmt.Errorf("initialise authentication: %w", err)
@@ -727,6 +767,70 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build evidence snapshot service: %w", err)
 	}
+
+	// The export service owns the durable queue, the private staging/artifact directory, the
+	// queue and storage quotas and the retryable cleanup queue. It consumes the frozen #44
+	// snapshot and the #45 preparation pass, so it is built after the evidence service. Packaging
+	// currently uses the issue-local strict container; #46's evidencepkg is merged but not wired
+	// because #48 owns the AES passphrase/delivery path (see docs/EVIDENCE-JOBS.md).
+	exportService, err := controlexport.New(controlexport.Config{
+		Store:              store,
+		AuditTx:            auditService,
+		Denials:            service,
+		Snapshots:          evidenceService,
+		Redaction:          evidenceService,
+		Packager:           controlexport.NewBundlePackager(exportLimits.MaxPackageBytes),
+		StorageDir:         *exportDir,
+		Logger:             logger,
+		Limits:             exportLimits,
+		Retention:          *exportTTL,
+		DownloadGrace:      *exportDownloadGrace,
+		JobLease:           *exportJobLease,
+		WorkerInterval:     *exportWorkerInterval,
+		SweepInterval:      *exportSweepInterval,
+		CleanupBatch:       *exportCleanupBatch,
+		CleanupBaseDelay:   *exportCleanupBaseDelay,
+		CleanupMaxDelay:    *exportCleanupMaxDelay,
+		CleanupMaxAttempts: *exportCleanupMaxAttempts,
+	})
+	if err != nil {
+		return fmt.Errorf("build export service: %w", err)
+	}
+
+	// One scheduler owns every retention category and the scheduled backup. Audit retention is
+	// wired only when a policy is configured; a disabled policy must not produce an hourly
+	// checkpoint-only run that looks like maintenance work.
+	var auditMaintenance maintenance.AuditRetention
+	if auditRetention.Default > 0 || len(auditRetention.Categories) > 0 {
+		auditMaintenance = auditService
+	}
+	maintenanceService, err := maintenance.New(maintenance.Config{
+		Store:                   store,
+		Audit:                   auditMaintenance,
+		Restic:                  resticEngine,
+		BackupDirectory:         filepath.Join(*dataDir, "backups"),
+		RestoreWorkspace:        filepath.Join(*dataDir, "restore", "backup"),
+		StatePath:               filepath.Join(*dataDir, "maintenance", "status.json"),
+		Policy:                  retentionPolicy,
+		Exports:                 exportService,
+		RetentionInterval:       *retentionInterval,
+		BackupInterval:          *backupInterval,
+		BackupRetain:            *backupRetain,
+		SkipRestoreVerification: !*backupVerifyRestore,
+		Logger:                  logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build maintenance service: %w", err)
+	}
+	if err := maintenanceService.Start(ctx); err != nil {
+		return fmt.Errorf("start maintenance service: %w", err)
+	}
+	defer maintenanceService.Stop()
+
+	if err := exportService.Start(ctx); err != nil {
+		return fmt.Errorf("start export service: %w", err)
+	}
+	defer exportService.Stop()
 
 	// Healthchecks is constructed before the Task Engine because the engine calls its observer
 	// after every committed transition. The observer only enqueues a local row; the delivery pass
@@ -983,6 +1087,8 @@ func run(args []string, stdout io.Writer) error {
 		Audit:             auditService,
 		EvidenceSnapshots: evidenceService,
 		EvidenceRedaction: evidenceService,
+		Exports:           exportService,
+		ExportMaintenance: exportService,
 	}
 	if applicationServices.Packages == nil {
 		return errors.New("package update service is not wired into the application services")

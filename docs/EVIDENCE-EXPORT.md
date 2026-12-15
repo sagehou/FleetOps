@@ -7,8 +7,12 @@ publish yet.
 
 At-rest decision (accepted in ADR-0009): both ZIP formats are stored in a private temporary directory (directory 0700, files 0600). Production deployments should use host/volume encryption. FleetOps does not add a second application-encryption layer or KMS. The ordinary ZIP is strict-redacted but is not application-encrypted at rest; never describe permissions or redaction as encryption. No static file serving; delivery is only through authenticated handlers.
 
-This document is normative for Issues #44–#49. The packaging that fills it is
-[EVIDENCE-ZIP.md](EVIDENCE-ZIP.md) (#46).
+This document is normative for Issues #44–#49. The normative packaging contract is
+[EVIDENCE-ZIP.md](EVIDENCE-ZIP.md) (#46); the current #47 production wiring still uses an
+issue-local strict container until #48 owns the AES passphrase/delivery path (the gap and its
+reason are recorded in [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md)). The durable job, private temporary
+storage, queue and storage quotas, TTL and cleanup queue are implemented in EVIDENCE-JOBS.md; #49
+owns Legal Hold.
 
 ## Evidence model and snapshot
 
@@ -72,7 +76,11 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 
 ## Jobs, storage and lifecycle
 
-- Small exports are synchronous; large exports asynchronous via the shared Task Engine. Decide from estimated input size, file count and compression cost; thresholds are globally configurable.
+- Every export accepted by this build is asynchronous: it is persisted first and executed by the
+  Control Plane export worker. There is no synchronous small-package response and no Task Engine
+  task per export. The original small-sync / large-async split backed by the shared Task Engine is
+  a known gap, not a claim of this build; [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md#async-only-execution-and-task-engine-status)
+  records why and what the queue reuses instead.
 - Support progress, status query and cancellation. Cancellation stops at a safe checkpoint, deletes incomplete ZIP/temp files and clears password state. No resume.
 - Concurrency and queue/storage quotas are instance + user scoped. Scheduling is fair round-robin between users and FIFO within each user.
 - Queue capacity is bounded. Reject new requests at capacity; never silently drop accepted tasks.
@@ -83,9 +91,10 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Keep Export ID, Task ID, creator, timestamps, format, SHA-256, redaction profile, download history and cleanup result after ZIP deletion. Do not retain ZIP content, password or sensitive file content.
 - Export metadata and download logs have independent retention settings; security audit follows global audit retention.
 - #28 adds the policy switches `--retention-export-metadata`, `--retention-download-records` and
-  `--retention-evidence-artifacts` and records them as `deferred` in the maintenance status. Their
-  actual cleanup, queue/quota handling and Legal Hold remain owned by #47/#48/#49; the switch is
-  not a promise that this build deletes an export row.
+  `--retention-evidence-artifacts` and records them as `deferred` in the maintenance status. #47 now
+  owns the artifact TTL, the durable cleanup queue and the maintenance hook; #48 owns delivery
+  records and #49 owns Legal Hold. The switches remain configurable intent for the metadata and
+  download-record windows rather than a promise that this build deletes an export row.
 
 ## Legal Hold
 

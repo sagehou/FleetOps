@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/controlplane/maintenance"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -953,5 +954,47 @@ func TestBackupKeepsSnapshotWhenWorkspaceNotOwned(t *testing.T) {
 	}
 	if _, err := f.service.RunBackup(ctx); err != nil {
 		t.Fatalf("backup after cleaning the workspace: %v", err)
+	}
+}
+
+// failingExportCleaner reports a cleanup failure after recording work.
+type failingExportCleaner struct{}
+
+func (failingExportCleaner) SweepExports(context.Context, domain.Timestamp) (app.ExportSweepReport, error) {
+	return app.ExportSweepReport{Expired: 1, ArtifactsDeleted: 2, CleanupRetried: 1},
+		errors.New("export artifact storage is unavailable")
+}
+
+// TestExportCleanupFailureDoesNotBlockRetentionCategories proves the #47 hook is additive: a
+// failed export cleanup is reported and the other retention categories still run.
+func TestExportCleanupFailureDoesNotBlockRetentionCategories(t *testing.T) {
+	f := newFixture(t, maintenance.RetentionPolicy{})
+	service, err := maintenance.New(maintenance.Config{
+		Store:     f.store,
+		StatePath: f.state,
+		Policy:    maintenance.RetentionPolicy{NotificationDeliveries: time.Hour},
+		Exports:   failingExportCleaner{},
+		Clock:     f.clock,
+	})
+	if err != nil {
+		t.Fatalf("build maintenance service: %v", err)
+	}
+	outcome, err := service.SweepRetention(context.Background(), testNow())
+	if err == nil {
+		t.Fatal("a failed export cleanup was reported as a clean run")
+	}
+	if len(outcome.Categories) != 1 || outcome.Categories[0].Status != maintenance.RunSucceeded {
+		t.Fatalf("retention categories did not run: %+v", outcome.Categories)
+	}
+	if outcome.Exports.Status != maintenance.RunFailed ||
+		outcome.Exports.ArtifactsDeleted != 2 {
+		t.Fatalf("export cleanup report = %+v", outcome.Exports)
+	}
+	state, err := maintenance.LoadState(f.state)
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if state.Retention.Exports == nil || state.Retention.Exports.Status != maintenance.RunFailed {
+		t.Fatalf("export cleanup status was not persisted: %+v", state.Retention.Exports)
 	}
 }
