@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -1336,6 +1336,85 @@ exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ##
 		count=$$((count + 1)); \
 	done; \
 	echo "exportjobs: $$count named acceptance tests ran and passed"
+
+## --- Evidence ZIP packaging (Issue #46) -------------------------------------
+#
+# The packaging gate covers both delivery formats and their shared layout: the WinZip AES-256
+# archive (round-trip, a wrong passphrase refused, a tampered entry refused by its authentication
+# code, and a real external extractor opening the result), the strict-redacted admission rules
+# (the #45 derived copy only, a clean or explicitly confirmed attachment, quarantine never
+# packaged), the manifest (provenance and rule set version, no per-file hashes, the package
+# payload digest) and the ZIP-wide SHA-256 and external sidecar loop. Nothing here needs a
+# network, a database, a VPS or a real ClamAV daemon.
+#
+# The CI job installs p7zip-full and sets FLEETOPS_REQUIRE_EXTERNAL_EXTRACTOR=1, so the
+# interoperability test cannot skip its way to a pass.
+
+ZIP_DIR ?= $(DIST_DIR)/zip
+ZIP_PACKAGES := ./internal/evidencepkg/...
+ZIP_TEST_RUN ?= TestAES|TestPassword|TestWinZip|TestEntryNames|TestManifest|TestStrict|TestUnscanned|TestEncryptedArchive|TestAttachment|TestPackage|TestBothFormats|TestExternalExtractor|TestRandomSource|TestQuarantined|TestMissingEvidence
+ZIP_REPEAT_RUN ?= TestPackageIsReproducibleWithoutEncryption|TestAES256PackageOpensWithItsPassword|TestManifestVerificationRejectsATamperedDigest|TestWinZipAESRoundTrip
+
+.PHONY: zip-test
+zip-test: ## Run evidence ZIP packaging, AES-256, manifest and digest tests
+	mkdir -p $(ZIP_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(ZIP_DIR)/coverage.out \
+		-run '$(ZIP_TEST_RUN)' \
+		$(ZIP_PACKAGES) 2>&1 | tee $(ZIP_DIR)/test.log
+
+.PHONY: zip-test-repeat
+zip-test-repeat: ## Re-run the reproducible-package and AES round-trip tests
+	mkdir -p $(ZIP_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(ZIP_REPEAT_RUN)' \
+		$(ZIP_PACKAGES) 2>&1 | tee $(ZIP_DIR)/repeat.log
+
+.PHONY: zip-coverage
+zip-coverage: ## Report evidence ZIP coverage from the last run
+	@if [ -s $(ZIP_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(ZIP_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make zip-test first"; exit 1; \
+	fi
+
+.PHONY: zip-verify
+zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate and assert named evidence
+	@count=0; for test in \
+		TestAES256PackageOpensWithItsPassword \
+		TestAES256PackageNeverCarriesThePassword \
+		TestAES256PackageRefusesAWrongPassword \
+		TestAES256EntryAuthenticationDetectsTampering \
+		TestPasswordHasTheDeclaredShape \
+		TestWinZipAESRoundTrip \
+		TestEntryNamesUseStableIDsUTCAndType \
+		TestManifestRejectsAnIncompleteCore \
+		TestStrictPackageRefusesRawContentNotInTheRun \
+		TestStrictPackageRefusesADocumentDigestMismatch \
+		TestStrictPackageRefusesAnUnscannedAttachment \
+		TestQuarantinedAttachmentIsExcludedAndThePackageContinues \
+		TestPackageWithNothingDeliverableIsRefused \
+		TestMissingEvidenceReasonMustBeDeclared \
+		TestManifestRecordsTheOriginalFileNamePerProfile \
+		TestManifestPackageDigestUsesTheAdditivePayloadField \
+		TestStrictPackageRequiresTheStrictProfile \
+		TestStrictPackageRefusesAPassword \
+		TestAESPackageRequiresAValidPassword \
+		TestUnscannedAttachmentNeedsExplicitConfirmation \
+		TestEncryptedArchiveMayEnterTheStrictPackage \
+		TestAttachmentDigestMismatchIsRefused \
+		TestAttachmentBytesMustBeSupplied \
+		TestPackageDigestSidecarAndVerifyRoundTrip \
+		TestManifestVerificationRejectsATamperedDigest \
+		TestManifestRecordsSourceAndRuleVersionWithoutPerFileHashes \
+		TestBothFormatsShareTheSameLayout \
+		TestPackageIsReproducibleWithoutEncryption \
+		TestExternalExtractorOpensTheAES256Package; do \
+		grep -q -- "--- PASS: $$test" $(ZIP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "zip: $$count named acceptance tests ran and passed"
 
 ## --- Package update detection and planning (Issue #24) --------------------
 #
