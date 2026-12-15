@@ -1426,7 +1426,7 @@ jobs:
             TestApplicationStateContainsNoCredentialSecrets
             TestCLIDisasterRecoveryBackupAndDrillClosedLoop
             TestCLIDisasterRecoveryStatusReadsLatestWorkflow
-            TestMigrationHistoryIsContiguousThrough0037
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/drills/test.log
           failing=0
@@ -1554,7 +1554,7 @@ jobs:
             TestMetricBatchItemLabelsMatchMetricSampleAndStayOptional
             TestMetricAggregateValidatesLabelBounds
             TestMetricBatchAggregateIdentityIncludesLabels
-            TestMigrationHistoryIsContiguousThrough0037
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/telemetry/metriclabels.log
           missing=0
@@ -4149,7 +4149,7 @@ jobs:
             TestExportExecutionFreeSpaceIsRechecked
             TestExportStagingKeyIsClearedAfterCleanup
             TestExportCleanupFlagsChangeBackoffAndAttempts
-            TestMigrationHistoryIsContiguousThrough0037
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/exportjobs/test.log
           missing=0
@@ -4245,7 +4245,7 @@ jobs:
             TestLegalHoldAuthorizationMFAAndAudit
             TestLegalHoldGuardFailureFailsClosed
             TestExportLegalHoldSeamSkipsExpiry
-            TestMigrationHistoryIsContiguousThrough0037
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/legalhold/test.log
           missing=0
