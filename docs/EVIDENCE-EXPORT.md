@@ -3,7 +3,8 @@
 The two-stage redaction, attachment validation, ClamAV scan and quarantine rules in this document
 are implemented in [EVIDENCE-REDACTION.md](EVIDENCE-REDACTION.md). This page remains the normative
 contract; that page records the pipeline that fills it and the fields the frozen contract does not
-publish yet.
+publish yet. Preparation returns the redacted derived copy to this packaging step as an explicit
+result; the Control Plane stores only its digests, and packaging owns the copy's lifetime.
 
 At-rest decision (accepted in ADR-0009): both ZIP formats are stored in a private temporary directory (directory 0700, files 0600). Production deployments should use host/volume encryption. FleetOps does not add a second application-encryption layer or KMS. The ordinary ZIP is strict-redacted but is not application-encrypted at rest; never describe permissions or redaction as encryption. No static file serving; delivery is only through authenticated handlers.
 
@@ -102,3 +103,4 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Hold is indefinite until explicitly released; send a review reminder every 90 days. Bulk hold is supported; each Export has independent hold state.
 - Owner may release any hold. Admin may release only within their management scope. Release requires fresh MFA and a reason.
 - Hold preserves the ZIP, Export metadata and related audit only; it does not extend underlying log/monitoring retention.
+- The implementation, bulk rules, review decisions and cleanup race are documented in [LEGAL-HOLD.md](LEGAL-HOLD.md).

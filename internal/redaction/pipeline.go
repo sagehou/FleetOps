@@ -48,7 +48,11 @@ type StageResult struct {
 	Documents []DocumentResult
 }
 
-// DerivedDocuments returns the redacted copy for packaging, in the order the pass produced it.
+// DerivedDocuments converts a pass result into the documents a packaging step consumes.
+//
+// This is the handoff the two-stage design exists for: the redacted bytes and the metadata that
+// survives redaction travel to packaging, while the digests and counts stay on the run record. The
+// returned slice is a copy of the headers; the content is the pass output, not the original.
 func (r StageResult) DerivedDocuments() []domain.EvidenceDocument {
 	out := make([]domain.EvidenceDocument, 0, len(r.Documents))
 	for _, document := range r.Documents {
@@ -60,9 +64,6 @@ func (r StageResult) DerivedDocuments() []domain.EvidenceDocument {
 	}
 	return out
 }
-
-// DigestBytes renders the SHA-256 of a payload as lowercase hex.
-func DigestBytes(payload []byte) string { return digestBytes(payload) }
 
 // Pipeline runs the two passes against one rule catalogue.
 type Pipeline struct {

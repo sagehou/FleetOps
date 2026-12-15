@@ -143,6 +143,14 @@ func run(args []string, stdout io.Writer) error {
 	clamavAllowRemote := fs.Bool("clamav-allow-remote", false, "allow a non-loopback clamd TCP address")
 	clamavTimeout := fs.Duration("clamav-timeout", 30*time.Second, "deadline of one attachment scan (1s-5m)")
 	clamavStaleAfter := fs.Duration("clamav-signature-stale-after", 7*24*time.Hour, "age after which a signature database is reported stale")
+	clamavVersionCacheTTL := fs.Duration("clamav-version-cache-ttl", time.Minute, "how long a clamd VERSION reply is reused before asking again (1s-1h; a quarantine release always re-reads it)")
+	// Issue #45 archive inspection bounds. They are operator-adjustable within a hard ceiling, so a
+	// larger archive can be inspected on a bigger host without letting one attachment become an
+	// unbounded read. Zero keeps the baseline default; an out-of-range value fails startup.
+	archiveDepth := fs.Int("archive-max-depth", 0, "recursive archive inspection depth (0 uses the default 5; 1-32)")
+	archiveExpandedBytes := fs.Int64("archive-max-expanded-bytes", 0, "total expanded bytes per attachment (0 uses the default 500 MiB; at most 8 GiB)")
+	archiveFiles := fs.Int("archive-max-files", 0, "archive entries inspected per attachment (0 uses the default 5000; at most 1000000)")
+	archiveTimeout := fs.Duration("archive-timeout", 0, "wall-clock bound of one archive walk (0 uses the default 60s; 1s-10m)")
 	// Issue #47 evidence export jobs. The private temporary directory is created 0700 and every
 	// artifact is 0600; the quotas bound the queue, execution and disk.
 	exportDir := fs.String("export-dir", "", "private evidence-export storage directory (default <data-dir>/evidence-exports)")
@@ -167,6 +175,7 @@ func run(args []string, stdout io.Writer) error {
 	exportCleanupBaseDelay := fs.Duration("export-cleanup-base-delay", controlexport.DefaultCleanupBaseDelay, "first retry delay of a failed export cleanup (1s-24h)")
 	exportCleanupMaxDelay := fs.Duration("export-cleanup-max-delay", controlexport.DefaultCleanupMaxDelay, "cap of the exponential export-cleanup retry delay (base-24h)")
 	exportCleanupMaxAttempts := fs.Int("export-cleanup-max-attempts", controlexport.DefaultCleanupMaxAttempts, "attempts before an export-cleanup failure is terminal (1-100)")
+	exportHoldReviewInterval := fs.Duration("export-hold-review-interval", domain.DefaultLegalHoldReviewInterval, "Legal Hold review cadence (24h-3650d)")
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
@@ -391,6 +400,9 @@ func run(args []string, stdout io.Writer) error {
 	if *exportCleanupMaxAttempts < 1 || *exportCleanupMaxAttempts > 100 {
 		return fmt.Errorf("export cleanup max attempts is outside [1, 100]: %d", *exportCleanupMaxAttempts)
 	}
+	if *exportHoldReviewInterval < 24*time.Hour || *exportHoldReviewInterval > 3650*24*time.Hour {
+		return fmt.Errorf("export Legal Hold review interval is outside [24h, 3650d]: %s", *exportHoldReviewInterval)
+	}
 	if *mcpMaxBodyBytes <= 0 {
 		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
 	}
@@ -415,12 +427,12 @@ func run(args []string, stdout io.Writer) error {
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
+	absoluteDataDir, err := filepath.Abs(*dataDir)
+	if err != nil {
+		return fmt.Errorf("resolve data directory: %w", err)
+	}
 	writeFreezePath := strings.TrimSpace(*writeFreezeFile)
 	if writeFreezePath == "" {
-		absoluteDataDir, resolveErr := filepath.Abs(*dataDir)
-		if resolveErr != nil {
-			return fmt.Errorf("resolve data directory for the write-freeze marker: %w", resolveErr)
-		}
 		writeFreezePath = filepath.Join(absoluteDataDir, "disaster-recovery", "write.freeze")
 	}
 	if err := os.MkdirAll(filepath.Dir(writeFreezePath), 0o700); err != nil {
@@ -739,17 +751,27 @@ func run(args []string, stdout io.Writer) error {
 	// startup instead of appearing as an unexplained refusal at export time. An unconfigured scanner
 	// is deliberately not an error: it means "disabled", which the run record states explicitly.
 	scanner, err := buildScanner(scannerConfig{
-		SocketPath:  *clamavSocket,
-		Address:     *clamavAddress,
-		AllowRemote: *clamavAllowRemote,
-		Timeout:     *clamavTimeout,
-		StaleAfter:  *clamavStaleAfter,
+		SocketPath:      *clamavSocket,
+		Address:         *clamavAddress,
+		AllowRemote:     *clamavAllowRemote,
+		Timeout:         *clamavTimeout,
+		StaleAfter:      *clamavStaleAfter,
+		VersionCacheTTL: *clamavVersionCacheTTL,
 	})
 	if err != nil {
 		return fmt.Errorf("configure malware scanner: %w", err)
 	}
 	if scanner == nil {
 		logger.Info("malware scanning is disabled; unscanned attachments are excluded from the ordinary ZIP")
+	}
+	archiveLimits, err := buildArchiveLimits(archiveConfig{
+		Depth:         *archiveDepth,
+		ExpandedBytes: *archiveExpandedBytes,
+		Files:         *archiveFiles,
+		Timeout:       *archiveTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("configure archive inspection: %w", err)
 	}
 
 	// The evidence snapshot service reads task, approval, audit, node and configuration-drift state,
@@ -761,11 +783,46 @@ func run(args []string, stdout io.Writer) error {
 		Denials: service,
 		Logger:  logger,
 		Redaction: controlevidence.RedactionConfig{
-			Scanner: scanner,
+			Scanner:       scanner,
+			ArchiveLimits: archiveLimits,
 		},
 	})
 	if err != nil {
 		return fmt.Errorf("build evidence snapshot service: %w", err)
+	}
+
+	var notificationService *notify.Service
+	if *gotifyURL != "" {
+		if *gotifyTokenFile == "" {
+			return errors.New("gotify token file is required when gotify is configured")
+		}
+		sender, senderErr := notify.NewGotifySender(notify.GotifyConfig{
+			BaseURL:           *gotifyURL,
+			TokenFile:         *gotifyTokenFile,
+			AllowInsecureHTTP: *allowInsecureGotify,
+		})
+		if senderErr != nil {
+			return fmt.Errorf("build Gotify sender: %w", senderErr)
+		}
+		queue := domain.DefaultNotificationQueuePolicy()
+		queue.SeenRetention = domain.Seconds(int64(*retentionNotificationObservations / time.Second))
+		notificationService, err = notify.New(notify.Config{
+			Repository: store.Notifications(),
+			Sender:     sender,
+			Queue:      queue,
+		})
+		if err != nil {
+			return fmt.Errorf("build notification service: %w", err)
+		}
+		go runNotificationLoop(ctx, notificationService, *notificationInterval, logger)
+		logger.Info("notification delivery enabled", slog.Duration("interval", *notificationInterval))
+	} else {
+		logger.Info("notification delivery disabled: no Gotify URL configured")
+	}
+
+	var holdNotifier controlexport.LegalHoldNotifier
+	if notificationService != nil {
+		holdNotifier = notificationService
 	}
 
 	// The export service owns the durable queue, the private staging/artifact directory, the
@@ -792,6 +849,9 @@ func run(args []string, stdout io.Writer) error {
 		CleanupBaseDelay:   *exportCleanupBaseDelay,
 		CleanupMaxDelay:    *exportCleanupMaxDelay,
 		CleanupMaxAttempts: *exportCleanupMaxAttempts,
+		LegalHold:          controlexport.NewActiveHoldGuard(),
+		HoldNotifier:       holdNotifier,
+		ReviewInterval:     *exportHoldReviewInterval,
 	})
 	if err != nil {
 		return fmt.Errorf("build export service: %w", err)
@@ -1040,35 +1100,6 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build MCP transport: %w", err)
 	}
-	var notificationService *notify.Service
-	if *gotifyURL != "" {
-		if *gotifyTokenFile == "" {
-			return errors.New("gotify token file is required when gotify is configured")
-		}
-		sender, senderErr := notify.NewGotifySender(notify.GotifyConfig{
-			BaseURL:           *gotifyURL,
-			TokenFile:         *gotifyTokenFile,
-			AllowInsecureHTTP: *allowInsecureGotify,
-		})
-		if senderErr != nil {
-			return fmt.Errorf("build Gotify sender: %w", senderErr)
-		}
-		queue := domain.DefaultNotificationQueuePolicy()
-		queue.SeenRetention = domain.Seconds(int64(*retentionNotificationObservations / time.Second))
-		notificationService, err = notify.New(notify.Config{
-			Repository: store.Notifications(),
-			Sender:     sender,
-			Queue:      queue,
-		})
-		if err != nil {
-			return fmt.Errorf("build notification service: %w", err)
-		}
-		go runNotificationLoop(ctx, notificationService, *notificationInterval, logger)
-		logger.Info("notification delivery enabled", slog.Duration("interval", *notificationInterval))
-	} else {
-		logger.Info("notification delivery disabled: no Gotify URL configured")
-	}
-
 	applicationServices := app.Services{
 		Nodes:             nodeService,
 		Agents:            agentService,
@@ -1088,6 +1119,7 @@ func run(args []string, stdout io.Writer) error {
 		EvidenceSnapshots: evidenceService,
 		EvidenceRedaction: evidenceService,
 		Exports:           exportService,
+		LegalHold:         exportService,
 		ExportMaintenance: exportService,
 	}
 	if applicationServices.Packages == nil {

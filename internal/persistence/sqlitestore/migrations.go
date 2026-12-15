@@ -38,15 +38,18 @@
 //	migrations/watchtower/ 0026_watchtower_observation.sql         (Issue #23)
 //	migrations/dryrun/    0027_dryrun_impact_provenance.sql        (Issue #42)
 //	migrations/evidence/  0028_evidence_snapshot.sql              (Issue #44)
-//	migrations/redaction/ 0029_evidence_redaction.sql             (Issue #45)
+//	migrations/systemdadmin/ 0029_systemd_admin.sql               (Issue #54)
 //	migrations/stepup/    0030_task_reconciliation.sql            (Issue #43)
-//	migrations/systemdadmin/ 0031_systemd_admin.sql                 (Issue #54)
+//	migrations/redaction/ 0031_evidence_redaction.sql             (Issue #45)
 //	migrations/compose/   0032_compose_config.sql                 (Issue #55)
 //	migrations/disasterrecovery/ 0033_disaster_recovery.sql       (Issue #51)
+//	migrations/exportjobs/ 0034_export_jobs.sql                 (Issue #47)
+//	migrations/legalhold/ 0035_export_legal_hold.sql            (Issue #49)
 //
-// 0026, 0027, 0028, 0029, 0030 and 0031 are contiguous after 0025: #23 took 0026, #42 took 0027, #44
-// took 0028, #45 took 0029, #43 took 0030 and #54 took 0031. #55 landed last and was renumbered to
-// 0032 so the sequence stays contiguous; Issue #51 appended 0033. A build that skipped a number
+// 0026, 0027, 0028 and 0029 are contiguous after 0025: #23 took 0026, #42 took 0027, #44 took
+// 0028 and #54 takes 0029. #43 then took 0030, #45 renumbered to 0031 and #55 landed last and took
+// 0032. Issue #51 appended 0033 after #43, #45 and #55 were merged, #47 appended 0034 and #49
+// appended 0035. A build that skipped a number
 // would fail to load, so the branch that lands last renumbers — the same rule the package lock
 // followed at 0022 -> 0024. docs/PERSISTENCE.md records the rule and the history.
 //
@@ -65,7 +68,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/redaction/*.sql migrations/stepup/*.sql migrations/systemdadmin/*.sql migrations/compose/*.sql migrations/disasterrecovery/*.sql migrations/exportjobs/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/systemdadmin/*.sql migrations/stepup/*.sql migrations/redaction/*.sql migrations/compose/*.sql migrations/disasterrecovery/*.sql migrations/exportjobs/*.sql migrations/legalhold/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -95,12 +98,13 @@ var migrationRoots = []string{
 	"migrations/watchtower",
 	"migrations/dryrun",
 	"migrations/evidence",
-	"migrations/redaction",
-	"migrations/stepup",
 	"migrations/systemdadmin",
+	"migrations/stepup",
+	"migrations/redaction",
 	"migrations/compose",
 	"migrations/disasterrecovery",
 	"migrations/exportjobs",
+	"migrations/legalhold",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

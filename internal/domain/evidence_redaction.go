@@ -560,10 +560,12 @@ func (o ScanOutcome) Validate() error {
 	if len(o.Engine) > 64 || len(o.EngineVersion) > 128 || len(o.SignatureVersion) > 128 {
 		return errors.New("scan engine metadata exceeds its bound")
 	}
-	if o.Status == ScanStatusClean && (o.Engine == scanEngineNone || o.SignatureVersion == "") {
-		// A clean result has to name the engine and the signature database it used; otherwise
-		// "clean" is indistinguishable from "nobody looked".
-		return errors.New("a clean scan requires an engine and a signature version")
+	if (o.Status == ScanStatusClean || o.Status == ScanStatusInfected) &&
+		(o.Engine == scanEngineNone || o.SignatureVersion == "") {
+		// A verdict has to name the engine and the signature database it came from; otherwise
+		// "clean" is indistinguishable from "nobody looked", and a detection could not be recorded
+		// with the database version a false-positive release compares against.
+		return errors.New("a scan verdict requires an engine and a signature version")
 	}
 	if o.Status == ScanStatusInfected && strings.TrimSpace(o.Detection) == "" {
 		return errors.New("an infected scan requires the detection name")

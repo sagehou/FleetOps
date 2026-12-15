@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, telemetry, adaptive, Docker discovery, systemd, systemd administration, Resource Graph, dependency/impact, configuration drift, evidence snapshot, redaction, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -770,7 +770,7 @@ restic-verify: restic-test restic-test-repeat restic-coverage ## Run the restic 
 
 DRILLS_DIR ?= $(DIST_DIR)/drills
 DRILLS_PACKAGES := ./internal/controlplane/disasterrecovery/... ./cmd/fleetopsctl/... ./internal/persistence/sqlitestore/...
-DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0034
+DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0035
 
 .PHONY: drills-test
 drills-test: ## Run batch availability, shadow drill, workflow and retention tests
@@ -1129,14 +1129,14 @@ evidence-verify: evidence-test evidence-test-repeat evidence-coverage ## Run the
 # magic-byte detection and the path/symlink/device refusals, the bounded recursive archive walk,
 # the explicit scan states (clean, infected, failed, timeout, unavailable, disabled, unscanned),
 # the ClamAV adapter against an in-process clamd double, the quarantine record and its
-# false-positive release, migration 0029, and the Control Plane service's authorization negatives.
+# false-positive release, migration 0031, and the Control Plane service's authorization negatives.
 #
 # No real ClamAV daemon, network access or privileged runner is involved: adapter tests use an
 # in-memory net.Conn double, and the storage and service tests use temporary SQLite directories.
 
 REDACTION_DIR ?= $(DIST_DIR)/redaction
-REDACTION_PACKAGES := ./internal/domain/... ./internal/redaction/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/... ./internal/agent/logs/... ./cmd/fleetops-controlplane
-REDACTION_TEST_RUN ?= TestRedaction|TestEvidenceRedaction|TestEvidenceQuarantine|TestQuarantine|TestAttachment|TestArchive|TestDisabledScanner|TestScanner|TestScanOutcomes|TestClamAV|TestCollector|TestUnscannedPolicy|TestUnavailableScanner
+REDACTION_PACKAGES := ./internal/domain/... ./internal/redaction/... ./internal/controlplane/evidence/... ./internal/persistence/sqlitestore/... ./internal/agent/logs/... ./internal/controlplane/logs/... ./internal/harness/redact/... ./internal/redactlog/... ./cmd/fleetops-controlplane
+REDACTION_TEST_RUN ?= TestRedaction|TestEvidenceRedaction|TestEvidenceQuarantine|TestEvidenceService|TestQuarantine|TestAttachment|TestArchive|TestDisabledScanner|TestScanner|TestScanOutcomes|TestScanStatusOf|TestClamAV|TestCollector|TestUnscannedPolicy|TestUnavailableScanner|TestBuildArchiveLimits|TestTruncatedPrivateKey|TestEraseTruncatedPrivateKey|TestScrubErasesATruncatedPrivateKey
 # The repeat run targets the concurrency- and digest-sensitive cases only: the full set above is
 # the gate, while a three-times repeat of every setup-heavy case would spend the job's budget for no
 # extra evidence.
@@ -1174,6 +1174,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestRedactionRejectsAMixedRuleSetVersion \
 		TestRedactionCategoriesAreProfileDependent \
 		TestAttachmentInfectedIsAlwaysQuarantined \
+		TestAttachmentSizeComesFromTheBytes \
 		TestScanOutcomesAreExplicitStates \
 		TestUnscannedPolicyFollowsTheFormat \
 		TestUnavailableScannerRefusesTheExport \
@@ -1188,6 +1189,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestRedactionProfilesHideDifferentCategories \
 		TestRedactionKeepsReadableMetadata \
 		TestRedactionRulesCoverKnownCredentialShapes \
+		TestRedactionErasesATruncatedPrivateKey \
 		TestRedactionPassRejectsAnotherProfile \
 		TestAttachmentAllowlistAcceptsDeclaredTypes \
 		TestAttachmentUnknownTypeIsRefusedByDefault \
@@ -1195,6 +1197,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestAttachmentInspectRefusesSymlinkAndDeviceOnDisk \
 		TestArchiveInspectionIsBounded \
 		TestArchiveInspectionDetectsNestedDepthLimit \
+		TestArchiveInspectionRecursesIntoGzip \
 		TestArchiveInspectionExpandedBoundStopsABomb \
 		TestArchiveInspectionMarksEncryptedMembers \
 		TestArchiveInspectionGzipAndTar \
@@ -1205,13 +1208,24 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestScannerFailureAndTimeoutAreNotClean \
 		TestScannerInfectedIsQuarantined \
 		TestClamAVAdapterSpeaksTheInstreamFrame \
+		TestClamAVAdapterRefusesAHitWithoutASignatureVersion \
+		TestClamAVAdapterRefreshVersionDetectsAnUpdatedDatabase \
+		TestClamAVScanRecordsTheSignatureDate \
+		TestClamAVTimeoutIsReportedAsTimeout \
+		TestScanStatusOfDistinguishesTimeout \
 		TestClamAVAdapterReportsProtocolFailure \
 		TestClamAVAdapterUnreachableIsUnavailable \
 		TestClamAVAdapterRequiresAnExplicitRemoteAddress \
 		TestClamAVSignatureStaleness \
 		TestCollectorRunsTheCollectionStage \
+		TestTruncatedPrivateKeyIsErasedFromDeliveredLogs \
 		TestEvidenceRedactionRunsBothStagesAndAudits \
 		TestEvidenceRedactionPreviewShowsCountsNotPlaintext \
+		TestEvidenceRedactionReturnsTheDerivedCopy \
+		TestEvidenceRedactionRefusesAMisreportedAttachmentSize \
+		TestEvidenceRedactionTreatsATimeoutAsAnExcludedFile \
+		TestEvidenceRedactionConfirmsAnEncryptedArchiveWithoutAScanner \
+		TestEvidenceServiceRefusesOutOfRangeArchiveLimits \
 		TestEvidenceRedactionScannerUnavailableRefusesExport \
 		TestEvidenceRedactionQuarantinesAnInfectedAttachment \
 		TestEvidenceRedactionExcludesUnscannedFromTheOrdinaryZip \
@@ -1220,7 +1234,11 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestEvidenceRedactionRefusesASuppliedRuleSetMismatch \
 		TestEvidenceRedactionReadIsForbiddenAndAudited \
 		TestEvidenceQuarantineReportIsOwnerOnlyAndScoped \
-		TestEvidenceQuarantineReleaseRequiresMFAAndAnUpdatedSignature \
+		TestEvidenceQuarantineReleaseRescansTheQuarantinedBytes \
+		TestEvidenceQuarantineReleaseSeesAnUpdatedSignatureDatabase \
+		TestEvidenceQuarantineRefusesAHitWithoutADatabaseVersion \
+		TestEvidenceQuarantineReleaseRequiresAScanner \
+		TestEvidenceRedactionRecordsTheSignatureDatabaseAge \
 		TestEvidenceRedactionRunIsWriteOnce \
 		TestRedactionMigrationIsAdditiveAndContiguous \
 		TestRedactionStoreRejectsAnUnstorableRun \
@@ -1230,11 +1248,76 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 		TestRedactionRunReadRefusesTamperedRows \
 		TestQuarantineListIsScopeFilteredAndAllOrNothing \
 		TestQuarantineReleaseIsAppendedAndConditioned \
-		TestRedactionMigrationIsRegisteredInTheStore; do \
+		TestRedactionMigrationIsRegisteredInTheStore \
+		TestBuildArchiveLimitsUsesTheDefaults \
+		TestBuildArchiveLimitsAcceptsAnAdjustedConfiguration \
+		TestBuildArchiveLimitsRefusesABoundAboveTheCeiling \
+		TestEraseTruncatedPrivateKey \
+		TestEraseTruncatedPrivateKeyLeavesCertificatesAlone \
+		TestScrubErasesATruncatedPrivateKey; do \
 		grep -q -- "--- PASS: $$test" $(REDACTION_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
 	echo "redaction: $$count named acceptance tests ran and passed"
+
+## --- Export ID Legal Hold, bulk hold and the 90-day review (Issue #49) ------
+#
+# The hold gate covers the lifecycle rule on an existing Export ID, the Owner/Admin role and
+# resource-scope checks, fresh MFA on release, bulk idempotency and per-item refusal, the 90-day
+# reminder through the #15 notification seam, the audit chain entries, the hold-versus-deletion
+# race and the fail-closed guard. It runs against a real SQLite store and a private temporary
+# directory; no VPS, external storage or notification service is involved.
+
+LEGALHOLD_DIR ?= $(DIST_DIR)/legalhold
+LEGALHOLD_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/domain/... ./internal/controlplane/notify/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane
+LEGALHOLD_TEST_RUN ?= TestLegalHold|TestExportLegalHoldSeam|TestMigrationHistoryIsContiguousThrough0035
+LEGALHOLD_REPEAT_RUN ?= TestLegalHoldDeletionRaceIsAtomic|TestLegalHoldBatchIsIdempotentAndScoped|TestLegalHoldReviewReminderAndResultsAreAudited|TestLegalHoldReleaseRestoresTTLCleanup
+
+.PHONY: legalhold-test
+legalhold-test: ## Run Legal Hold, bulk hold, review reminder and race tests
+	mkdir -p $(LEGALHOLD_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(LEGALHOLD_DIR)/coverage.out \
+		-run '$(LEGALHOLD_TEST_RUN)' \
+		$(LEGALHOLD_PACKAGES) 2>&1 | tee $(LEGALHOLD_DIR)/test.log
+
+.PHONY: legalhold-test-repeat
+legalhold-test-repeat: ## Re-run the hold/delete race, bulk and review cases to catch flakiness
+	mkdir -p $(LEGALHOLD_DIR)
+	$(GO) test -race -v -count=3 -timeout 20m \
+		-run '$(LEGALHOLD_REPEAT_RUN)' \
+		$(LEGALHOLD_PACKAGES) 2>&1 | tee $(LEGALHOLD_DIR)/repeat.log
+
+.PHONY: legalhold-coverage
+legalhold-coverage: ## Report Legal Hold coverage from the last run
+	@if [ -s $(LEGALHOLD_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(LEGALHOLD_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make legalhold-test first"; exit 1; \
+	fi
+
+.PHONY: legalhold-verify
+legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run the Legal Hold gate and assert named evidence
+	@count=0; for test in \
+		TestLegalHoldLifecycle \
+		TestLegalHoldReleaseIsGuarded \
+		TestLegalHoldReleaseBeforeLifetimeStaysHeld \
+		TestLegalHoldReviewContinueResetsClock \
+		TestLegalHoldCanProtectAnExpiredPackage \
+		TestLegalHoldBlocksCleanupQueueAndPreservesArtifact \
+		TestLegalHoldReleaseRestoresTTLCleanup \
+		TestLegalHoldBatchIsIdempotentAndScoped \
+		TestLegalHoldReviewReminderAndResultsAreAudited \
+		TestLegalHoldDeletionRaceIsAtomic \
+		TestLegalHoldAuthorizationMFAAndAudit \
+		TestLegalHoldGuardFailureFailsClosed \
+		TestExportLegalHoldSeamSkipsExpiry \
+		TestMigrationHistoryIsContiguousThrough0035; do \
+		grep -q -- "--- PASS: $$test" $(LEGALHOLD_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "legalhold: $$count named acceptance tests ran and passed"
 
 ## --- Evidence ZIP packaging (Issue #46) -------------------------------------
 #
@@ -1328,7 +1411,7 @@ zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate a
 
 EXPORTJOBS_DIR ?= $(DIST_DIR)/exportjobs
 EXPORTJOBS_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/controlplane/maintenance/... ./internal/persistence/sqlitestore/... ./internal/domain/... ./cmd/fleetops-controlplane
-EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0034
+EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0035
 EXPORTJOBS_REPEAT_RUN ?= TestExportDuplicateIdempotencyKey|TestExportJobStateMachine|TestExportTTL|TestExportCleanupRetries|TestExportArtifactSHA256|TestExportConcurrency|TestExportFairQueue|TestExportOrphanScanRemovesInterruptedTemporaryFile|TestExportStagingKeyIsClearedAfterCleanup
 
 .PHONY: exportjobs-test
@@ -1393,90 +1476,11 @@ exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ##
 		TestExportExecutionFreeSpaceIsRechecked \
 		TestExportStagingKeyIsClearedAfterCleanup \
 		TestExportCleanupFlagsChangeBackoffAndAttempts \
-		TestMigrationHistoryIsContiguousThrough0034; do \
+		TestMigrationHistoryIsContiguousThrough0035; do \
 		grep -q -- "--- PASS: $$test" $(EXPORTJOBS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
 	echo "exportjobs: $$count named acceptance tests ran and passed"
-
-## --- Evidence ZIP packaging (Issue #46) -------------------------------------
-#
-# The packaging gate covers both delivery formats and their shared layout: the WinZip AES-256
-# archive (round-trip, a wrong passphrase refused, a tampered entry refused by its authentication
-# code, and a real external extractor opening the result), the strict-redacted admission rules
-# (the #45 derived copy only, a clean or explicitly confirmed attachment, quarantine never
-# packaged), the manifest (provenance and rule set version, no per-file hashes, the package
-# payload digest) and the ZIP-wide SHA-256 and external sidecar loop. Nothing here needs a
-# network, a database, a VPS or a real ClamAV daemon.
-#
-# The CI job installs p7zip-full and sets FLEETOPS_REQUIRE_EXTERNAL_EXTRACTOR=1, so the
-# interoperability test cannot skip its way to a pass.
-
-ZIP_DIR ?= $(DIST_DIR)/zip
-ZIP_PACKAGES := ./internal/evidencepkg/...
-ZIP_TEST_RUN ?= TestAES|TestPassword|TestWinZip|TestEntryNames|TestManifest|TestStrict|TestUnscanned|TestEncryptedArchive|TestAttachment|TestPackage|TestBothFormats|TestExternalExtractor|TestRandomSource|TestQuarantined|TestMissingEvidence
-ZIP_REPEAT_RUN ?= TestPackageIsReproducibleWithoutEncryption|TestAES256PackageOpensWithItsPassword|TestManifestVerificationRejectsATamperedDigest|TestWinZipAESRoundTrip
-
-.PHONY: zip-test
-zip-test: ## Run evidence ZIP packaging, AES-256, manifest and digest tests
-	mkdir -p $(ZIP_DIR)
-	# -v is part of the contract with the CI step that asserts every named test ran.
-	$(GO) test -race -count=1 -v -covermode=atomic \
-		-coverprofile=$(ZIP_DIR)/coverage.out \
-		-run '$(ZIP_TEST_RUN)' \
-		$(ZIP_PACKAGES) 2>&1 | tee $(ZIP_DIR)/test.log
-
-.PHONY: zip-test-repeat
-zip-test-repeat: ## Re-run the reproducible-package and AES round-trip tests
-	mkdir -p $(ZIP_DIR)
-	$(GO) test -race -v -count=3 -timeout 15m \
-		-run '$(ZIP_REPEAT_RUN)' \
-		$(ZIP_PACKAGES) 2>&1 | tee $(ZIP_DIR)/repeat.log
-
-.PHONY: zip-coverage
-zip-coverage: ## Report evidence ZIP coverage from the last run
-	@if [ -s $(ZIP_DIR)/coverage.out ]; then \
-		$(GO) tool cover -func=$(ZIP_DIR)/coverage.out | tail -n 1; \
-	else \
-		echo "no coverage profile; run make zip-test first"; exit 1; \
-	fi
-
-.PHONY: zip-verify
-zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate and assert named evidence
-	@count=0; for test in \
-		TestAES256PackageOpensWithItsPassword \
-		TestAES256PackageNeverCarriesThePassword \
-		TestAES256PackageRefusesAWrongPassword \
-		TestAES256EntryAuthenticationDetectsTampering \
-		TestPasswordHasTheDeclaredShape \
-		TestWinZipAESRoundTrip \
-		TestEntryNamesUseStableIDsUTCAndType \
-		TestManifestRejectsAnIncompleteCore \
-		TestStrictPackageRefusesRawContentNotInTheRun \
-		TestStrictPackageRefusesADocumentDigestMismatch \
-		TestStrictPackageRefusesAnUnscannedAttachment \
-		TestQuarantinedAttachmentIsExcludedAndThePackageContinues \
-		TestPackageWithNothingDeliverableIsRefused \
-		TestMissingEvidenceReasonMustBeDeclared \
-		TestManifestRecordsTheOriginalFileNamePerProfile \
-		TestManifestPackageDigestUsesTheAdditivePayloadField \
-		TestStrictPackageRequiresTheStrictProfile \
-		TestStrictPackageRefusesAPassword \
-		TestAESPackageRequiresAValidPassword \
-		TestUnscannedAttachmentNeedsExplicitConfirmation \
-		TestEncryptedArchiveMayEnterTheStrictPackage \
-		TestAttachmentDigestMismatchIsRefused \
-		TestAttachmentBytesMustBeSupplied \
-		TestPackageDigestSidecarAndVerifyRoundTrip \
-		TestManifestVerificationRejectsATamperedDigest \
-		TestManifestRecordsSourceAndRuleVersionWithoutPerFileHashes \
-		TestBothFormatsShareTheSameLayout \
-		TestPackageIsReproducibleWithoutEncryption \
-		TestExternalExtractorOpensTheAES256Package; do \
-		grep -q -- "--- PASS: $$test" $(ZIP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
-		count=$$((count + 1)); \
-	done; \
-	echo "zip: $$count named acceptance tests ran and passed"
 
 ## --- Package update detection and planning (Issue #24) --------------------
 #

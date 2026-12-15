@@ -121,9 +121,9 @@ internal/persistence/sqlitestore/migrations/
   watchtower/    0026_watchtower_observation.sql
   dryrun/        0027_dryrun_impact_provenance.sql
   evidence/      0028_evidence_snapshot.sql
-  redaction/     0029_evidence_redaction.sql
+  systemdadmin/  0029_systemd_admin.sql
   stepup/        0030_task_reconciliation.sql
-  systemdadmin/  0031_systemd_admin.sql
+  redaction/     0031_evidence_redaction.sql
   compose/       0032_compose_config.sql
   disasterrecovery/ 0033_disaster_recovery.sql
   exportjobs/    0034_export_jobs.sql
@@ -180,15 +180,27 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0026 | #23 current Watchtower availability/instance projection and append-only update correlations | shipped |
 | 0027 | #42 immutable plan columns, impact provenance and target-version supersession | shipped |
 | 0028 | #44 evidence snapshots, items, node index, declared gaps and retained conflicts | shipped |
-| 0029 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | #45 |
+| 0029 | #54 systemd unit management decisions and immutable drop-in revisions | shipped |
 | 0030 | #43 append-only task reconciliation ledger (decision, evidence snapshot, attempt, operator, step-up, corrections) | shipped |
-| 0031 | #54 systemd unit management decisions and immutable drop-in revisions | shipped |
-| 0032 | #55 safe Compose snapshot projection and immutable dry-run restore plans | this PR |
+| 0031 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | shipped |
+| 0032 | #55 safe Compose snapshot projection and immutable dry-run restore plans | shipped |
 | 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | shipped |
-| 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | this PR |
-| 0035+ | next feature Issue | append in a new directory |
+| 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | shipped |
+| 0035 | #49 Legal Hold reminder marker and due-review index | this PR |
+| 0036+ | next feature Issue | append in a new directory |
 
-Issue #47 appended 0034 after #51 and #55, so the global sequence is contiguous from 1 to 0034.
+Issue #47 appended 0034 after #51, #45 and #55 were merged, and Issue #49 appended 0035. The global
+sequence is contiguous from 1 to 0035 with no gap-filler files. A build that skipped a number would
+fail to load, so the branch that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were
+renumbered.
+
+### Legal Hold (Issue #49)
+
+`0035_export_legal_hold.sql` is additive on the #47 export row. It adds
+`hold_last_review_reminded_at` and a partial index on `hold_next_review_at` for active holds. There
+is no separate hold table: the Export ID is the hold identity, and `0034` already carries the holder,
+reason, placement instant and next review instant. The marker exists so a 30-second sweep reminds a
+cycle once instead of on every pass; it is cleared when a review decision resets the cycle.
 
 ### Evidence export jobs (Issue #47)
 
@@ -224,8 +236,9 @@ status document next to the #28 restore point. See [BACKUP.md](BACKUP.md).
 Versions claimed by in-flight branches are **not** reserved at the loader level: a build that skips a
 number fails to load, because a history with a hole would apply later DDL on top of a schema no
 migration ever described. A branch that lands last therefore renumbers, as 0022 -> 0024 did for the
-package upgrade lock, 0027 -> 0028, 0029 -> 0030, 0030 -> 0031 and 0031 -> 0032 did here. #45 took
-0029, #43 took 0030, #54 took 0031 and #55 landed last as the next free number, 0032.
+package upgrade lock and 0027 -> 0028 did here. #54 took 0029, #43 took 0030 and #45 renumbered to
+0031; the ordering was reserved before those branches landed. #55 landed last and took the next
+free number, 0032. `migrations.go` records it.
 
 `0023_retention_indexes.sql` adds the age-column indexes used by the bounded maintenance
 queries: `metric_samples.sampled_at`, `metric_aggregates.window_end`, `metric_batches.received_at`,

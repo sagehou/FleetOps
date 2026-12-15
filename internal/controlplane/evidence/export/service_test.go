@@ -148,7 +148,7 @@ type exportTestRedaction struct {
 	calls   int
 }
 
-func (f *exportTestRedaction) PrepareRedactionForExport(ctx context.Context, _ app.Actor,
+func (f *exportTestRedaction) PrepareRedaction(ctx context.Context, _ app.Actor,
 	request app.EvidenceRedactionRequest) (app.EvidenceRedactionResult, error) {
 	f.mu.Lock()
 	f.calls++

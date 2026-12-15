@@ -28,7 +28,7 @@ Delivered:
   checkpoint, and a reported result closes the revision and appends the hashes to the audit chain.
 - `internal/privileged/helper` and `internal/privileged/protocol` — protocol version 4, the fixed
   drop-in envelope (name, content, revision, before) and the optional `DropinHost` surface.
-- Migration `0031_systemd_admin` — the management decision and the immutable revision body.
+- Migration `0029_systemd_admin` — the management decision and the immutable revision body.
 
 Deliberately **not** delivered in this slice:
 

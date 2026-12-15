@@ -153,3 +153,39 @@ func TestConcurrentUseIsSafe(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestEraseTruncatedPrivateKey(t *testing.T) {
+	t.Parallel()
+
+	r := New()
+	// A header and body with no footer: the pattern catalogue cannot match this pair, so it used to
+	// survive as key material.
+	body := "MIIEow" + "IBAAKCAQEA" + "truncatedkeymaterial0123456789"
+	input := "before " + "-----BEGIN " + "OPENSSH PRIVATE KEY-----" + "\n" + body + "\nafter"
+
+	got := r.String(input)
+	if strings.Contains(got, body) || strings.Contains(got, "OPENSSH PRIVATE KEY") {
+		t.Fatalf("truncated key survived redaction: %q", got)
+	}
+	if !strings.Contains(got, Placeholder) {
+		t.Fatalf("no placeholder in %q", got)
+	}
+	if !strings.Contains(got, "before ") {
+		t.Fatalf("the text before the block was destroyed: %q", got)
+	}
+	// The body runs to the end of the text when no footer exists, so nothing after the header is
+	// kept as if it were ordinary text.
+	if strings.Contains(got, "after") {
+		t.Fatalf("text after an unterminated key block survived: %q", got)
+	}
+}
+
+func TestEraseTruncatedPrivateKeyLeavesCertificatesAlone(t *testing.T) {
+	t.Parallel()
+
+	r := New()
+	cert := "-----BEGIN " + "CERTIFICATE-----" + "MIIBcertbody" + "-----END " + "CERTIFICATE-----"
+	if got := r.String(cert); got != cert {
+		t.Fatalf("a certificate was rewritten: %q", got)
+	}
+}

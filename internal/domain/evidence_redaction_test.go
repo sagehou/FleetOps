@@ -208,9 +208,25 @@ func TestScanOutcomesAreExplicitStates(t *testing.T) {
 		{
 			name: "infected requires a detection",
 			outcome: domain.ScanOutcome{
-				Status: domain.ScanStatusInfected, Engine: "clamav", ScannedAt: redactionAt,
+				Status: domain.ScanStatusInfected, Engine: "clamav",
+				SignatureVersion: "27000", ScannedAt: redactionAt,
 			},
 			wantErr: true,
+		},
+		{
+			name: "infected requires a signature version",
+			outcome: domain.ScanOutcome{
+				Status: domain.ScanStatusInfected, Engine: "clamav",
+				Detection: "Eicar-Test-Signature", ScannedAt: redactionAt,
+			},
+			wantErr: true,
+		},
+		{
+			name: "infected is valid with an engine, a signature version and a detection",
+			outcome: domain.ScanOutcome{
+				Status: domain.ScanStatusInfected, Engine: "clamav",
+				SignatureVersion: "27000", Detection: "Eicar-Test-Signature", ScannedAt: redactionAt,
+			},
 		},
 		{
 			name: "disabled is explicit and names no engine",

@@ -61,6 +61,11 @@ const (
 	msgEventApprovalRejected    messageID = "notify.event.approval_rejected"
 	msgEventExportFailed        messageID = "notify.event.export_failed"
 	msgEventBackupFailed        messageID = "notify.event.backup_failed"
+
+	// Legal Hold review reminder. It is instance-scoped (an Export ID has no node), so it uses
+	// the #15 renderer and sender directly rather than the node episode queue.
+	msgTitleLegalHoldReview messageID = "notify.legal_hold.review_title"
+	msgBodyLegalHoldReview  messageID = "notify.legal_hold.review_body"
 )
 
 // eventLabelMessages maps each routed contract event type onto its catalog label.
@@ -160,6 +165,9 @@ var catalogs = map[string]*catalog{
 			msgEventApprovalRejected:    "Approval rejected",
 			msgEventExportFailed:        "Evidence export failed",
 			msgEventBackupFailed:        "Backup failed",
+
+			msgTitleLegalHoldReview: "FleetOps Legal Hold review due",
+			msgBodyLegalHoldReview:  "Export {export} is under Legal Hold and its review is due at {due}. Responsible holder: {holder}. The review does not release the hold automatically.",
 		},
 	},
 	"zh-CN": {
@@ -199,6 +207,9 @@ var catalogs = map[string]*catalog{
 			msgEventApprovalRejected:    "审批已拒绝",
 			msgEventExportFailed:        "证据导出失败",
 			msgEventBackupFailed:        "备份失败",
+
+			msgTitleLegalHoldReview: "FleetOps 法律保全需要复核",
+			msgBodyLegalHoldReview:  "导出 {export} 处于法律保全状态，复核时间 {due}。责任保全人：{holder}。复核本身不会自动解除保全。",
 		},
 	},
 }

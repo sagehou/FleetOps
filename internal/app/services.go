@@ -977,11 +977,11 @@ type EvidenceSnapshotFilter struct {
 // this interface. The business half is complete and tested here, following the #18/#22/#44
 // precedent.
 type EvidenceRedactionService interface {
-	// PrepareRedaction runs both passes over a frozen snapshot's evidence and records the run. It
-	// always runs the export pass; a supplied collection pass is checked as an attestation, never
-	// trusted for its counts.
+	// PrepareRedaction runs both passes over a frozen snapshot's evidence, records the run and
+	// returns the derived copy for packaging. It always runs the export pass; a supplied collection
+	// pass is checked as an attestation, never trusted for its counts.
 	PrepareRedaction(ctx context.Context, actor Actor,
-		request EvidenceRedactionRequest) (domain.EvidenceRedactionRun, error)
+		request EvidenceRedactionRequest) (EvidenceRedactionResult, error)
 	// GetRedactionRun returns one stored run after authorizing its snapshot.
 	GetRedactionRun(ctx context.Context, actor Actor, id string) (domain.EvidenceRedactionRun, error)
 	// PreviewRedaction returns the metadata-only Web preview of one run: profile, rule set version,
@@ -999,8 +999,9 @@ type EvidenceRedactionService interface {
 // EvidenceRedactionResult is what one export preparation produces.
 //
 // The run is the audit record; DerivedDocuments is the redacted copy the packaging step consumes.
-// Returning the copy explicitly is what makes the handoff visible. The bytes are not stored in the
-// run (it keeps only their digests), so the packaging step owns their lifetime.
+// Returning the copy explicitly is what makes the handoff visible: preparing without passing it on
+// would produce an audited run whose redacted bytes nobody packages. The bytes are not stored here
+// — the run keeps only their digests — so the packaging step owns their lifetime and retention.
 type EvidenceRedactionResult struct {
 	Run domain.EvidenceRedactionRun
 	// DerivedDocuments are the redacted documents, in the same order as Run.Documents, whose
@@ -1040,8 +1041,10 @@ type EvidenceAttachmentInput struct {
 	ID           string
 	Path         string
 	DeclaredType string
-	SizeBytes    int64
-	Content      []byte
+	// SizeBytes is an assertion by the adapter. The service measures Content, refuses a disagreement
+	// and uses the measured length for the per-file and per-package budget.
+	SizeBytes int64
+	Content   []byte
 	// Kind is the filesystem entry kind when the candidate came from disk. Empty means regular.
 	Kind string
 }
@@ -1055,12 +1058,18 @@ type QuarantineFilter struct {
 }
 
 // QuarantineReleaseRequest is one false-positive release.
+//
+// The caller presents the quarantined bytes and a reason; it does not get to claim the rescan
+// outcome. The service verifies the bytes against the stored digest and runs the configured
+// scanner itself, and only its clean result — against an updated signature database — releases the
+// attachment. A caller that could set the status would be able to release malware with a field.
 type QuarantineReleaseRequest struct {
-	RunID                  string
-	AttachmentID           string
-	Reason                 string
-	RescanStatus           domain.ScanStatus
-	RescanSignatureVersion string
+	RunID        string
+	AttachmentID string
+	Reason       string
+	// Content is the quarantined bytes presented for a fresh scan. It must match the stored SHA-256
+	// and size exactly; the service refuses a different payload rather than releasing it.
+	Content []byte
 }
 
 // ExportFilter is the declared export list filter. Legal hold filtering is explicit rather than
@@ -1180,10 +1189,13 @@ type Services struct {
 	Exports ExportJobService
 	// ExportMaintenance is the scheduler entry point implemented by the export service.
 	ExportMaintenance ExportMaintenanceService
-	ResourceGraph     ResourceGraphService
-	MCP               McpService
-	Health            HealthService
-	Roles             RoleService
+	// LegalHold is the Export ID hold, bulk hold and 90-day review surface owned by Issue #49.
+	// It is implemented by the same service that owns the export row and the cleanup queue.
+	LegalHold     LegalHoldService
+	ResourceGraph ResourceGraphService
+	MCP           McpService
+	Health        HealthService
+	Roles         RoleService
 }
 
 // ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).

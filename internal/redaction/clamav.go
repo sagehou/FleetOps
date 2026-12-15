@@ -49,8 +49,17 @@ type ClamAVConfig struct {
 	// SignatureStaleAfter marks a signature database older than this as stale in the report.
 	// Zero uses 7 days.
 	SignatureStaleAfter time.Duration
+	// VersionCacheTTL bounds how long one VERSION reply is reused before clamd is asked again.
+	//
+	// A cached version is what an operator updates by reloading the signature database, so the
+	// cache cannot last for the process lifetime: the false-positive release path requires a
+	// rescan against a *new* database, and a permanently cached old version would make every
+	// release look like a rescan with an unchanged database. Zero uses DefaultVersionCacheTTL.
+	VersionCacheTTL time.Duration
 	// Dial overrides the connection for tests. It receives the resolved address.
 	Dial func(ctx context.Context) (net.Conn, error)
+	// Now overrides the clock the version cache and staleness bound read. It is a test hook.
+	Now func() time.Time
 }
 
 // DefaultClamAVTimeout bounds one inline scan.
@@ -58,6 +67,13 @@ const DefaultClamAVTimeout = 30 * time.Second
 
 // DefaultSignatureStaleAfter is how old a signature database may be before it is reported stale.
 const DefaultSignatureStaleAfter = 7 * 24 * time.Hour
+
+// DefaultVersionCacheTTL is how long one clamd VERSION reply is reused.
+//
+// One minute is short enough that a database update is visible to the next scan after an operator
+// reloads signatures, and long enough that a package of attachments does not query VERSION once per
+// file. A release forces a refresh regardless of the TTL.
+const DefaultVersionCacheTTL = time.Minute
 
 // ClamAVScanner is the clamd-backed scanner.
 type ClamAVScanner struct {
@@ -67,17 +83,32 @@ type ClamAVScanner struct {
 	maxSize    int64
 	staleAfter time.Duration
 	dial       func(ctx context.Context) (net.Conn, error)
-	// versionMu guards the lazily cached VERSION reply: one scanner instance is shared by every
+	// versionTTL bounds how long a VERSION reply is reused; see ClamAVConfig.VersionCacheTTL.
+	versionTTL time.Duration
+	// now is the clock the cache and the staleness bound read. It is a field so a test can advance
+	// time without sleeping.
+	now func() time.Time
+	// versionMu guards the cached VERSION reply: one scanner instance is shared by every
 	// preparation, so the cache must be safe under concurrent scans.
 	versionMu sync.Mutex
 	version   *engineVersion
 }
 
-// engineVersion caches the most recent VERSION reply.
+// engineVersion is one parsed VERSION reply.
+//
+// clamd answers `ClamAV <engine>/<signature version>/<signature date>`, so one reply carries the
+// engine version, the signature database version and that database's date. All three are recorded:
+// the version is what a release compares, and the date is what the staleness bound reads.
 type engineVersion struct {
-	version string
-	at      time.Time
+	engineVersion    string
+	signatureVersion string
+	signatureDate    *time.Time
+	// at is when this reply was read, so the cache can expire.
+	at time.Time
 }
+
+// usable reports whether the reply names a signature database.
+func (v engineVersion) usable() bool { return v.signatureVersion != "" }
 
 // NewClamAVScanner validates a configuration.
 func NewClamAVScanner(config ClamAVConfig) (*ClamAVScanner, error) {
@@ -103,7 +134,23 @@ func NewClamAVScanner(config ClamAVConfig) (*ClamAVScanner, error) {
 	if staleAfter <= 0 {
 		staleAfter = DefaultSignatureStaleAfter
 	}
-	scanner := &ClamAVScanner{timeout: timeout, maxSize: maxSize, staleAfter: staleAfter}
+	versionTTL := config.VersionCacheTTL
+	if versionTTL < 0 {
+		return nil, errors.New("ClamAV version cache TTL must not be negative")
+	}
+	if versionTTL == 0 {
+		versionTTL = DefaultVersionCacheTTL
+	}
+	if versionTTL < time.Second || versionTTL > time.Hour {
+		return nil, fmt.Errorf("ClamAV version cache TTL is outside [1s, 1h]: %s", versionTTL)
+	}
+	scanner := &ClamAVScanner{
+		timeout:    timeout,
+		maxSize:    maxSize,
+		staleAfter: staleAfter,
+		versionTTL: versionTTL,
+		now:        time.Now,
+	}
 	switch {
 	case config.SocketPath != "":
 		scanner.network = "unix"
@@ -124,6 +171,9 @@ func NewClamAVScanner(config ClamAVConfig) (*ClamAVScanner, error) {
 		scanner.network = "tcp"
 		scanner.address = address
 	}
+	if config.Now != nil {
+		scanner.now = config.Now
+	}
 	if config.Dial != nil {
 		scanner.dial = config.Dial
 	} else {
@@ -140,7 +190,7 @@ func (s *ClamAVScanner) Name() string { return "clamav" }
 
 // Scan implements Scanner using clamd's INSTREAM command.
 func (s *ClamAVScanner) Scan(ctx context.Context, request ScanRequest) (domain.ScanOutcome, error) {
-	now := time.Now().UTC()
+	now := s.now().UTC()
 	if int64(len(request.Content)) > s.maxSize {
 		// The size is checked before the connection: streaming a large attachment to a scanner is
 		// the cost the bound exists to avoid.
@@ -172,21 +222,14 @@ func (s *ClamAVScanner) Scan(ctx context.Context, request ScanRequest) (domain.S
 				Engine:    s.Name(),
 				Detail:    "the scan exceeded its deadline",
 				ScannedAt: now,
-			}, errors.New("scan timed out: " + err.Error())
+			}, fmt.Errorf("%w: %w", ErrScanTimeout, err)
 		case errors.Is(err, errScanProtocol):
 			return domain.ScanOutcome{}, fmt.Errorf("%w: %w", ErrScanFailed, err)
 		default:
 			return domain.ScanOutcome{}, fmt.Errorf("%w: %w", domain.ErrScanUnavailable, err)
 		}
 	}
-	engine := s.Name()
-	signatureVersion := s.cachedSignatureVersion()
-	outcome := domain.ScanOutcome{
-		Status:           domain.ScanStatusClean,
-		Engine:           engine,
-		SignatureVersion: signatureVersion,
-		ScannedAt:        now,
-	}
+	outcome := s.outcome(ctx, now, false)
 	switch {
 	case strings.HasSuffix(reply, "OK"):
 		if outcome.SignatureVersion == "" {
@@ -197,20 +240,45 @@ func (s *ClamAVScanner) Scan(ctx context.Context, request ScanRequest) (domain.S
 		}
 		return outcome, nil
 	case strings.Contains(reply, "FOUND"):
-		detection := detectionFromReply(reply)
-		return domain.ScanOutcome{
-			Status:           domain.ScanStatusInfected,
-			Engine:           engine,
-			SignatureVersion: outcome.SignatureVersion,
-			Detection:        detection,
-			Detail:           "a malware signature matched",
-			ScannedAt:        now,
-		}, nil
+		// A hit is the one report whose database version is compared later, when a release asks for
+		// a *different* one. It is therefore read fresh instead of from the cache: recording an
+		// older cached version would let an unchanged database look updated.
+		outcome = s.outcome(ctx, now, true)
+		if outcome.SignatureVersion == "" {
+			// A hit must name the database that flagged it: the quarantine record stores that version
+			// so a release can require a *different*, updated one, and the model refuses a quarantine
+			// entry without it. Reporting a hit with no version would make the finding unrecordable,
+			// so it is refused here rather than written later as an invalid row.
+			return domain.ScanOutcome{}, fmt.Errorf("%w: clamd did not report a signature version for a detection",
+				ErrScanFailed)
+		}
+		outcome.Status = domain.ScanStatusInfected
+		outcome.Detection = detectionFromReply(reply)
+		outcome.Detail = "a malware signature matched"
+		return outcome, nil
 	case strings.HasPrefix(reply, "ERROR"):
 		return domain.ScanOutcome{}, fmt.Errorf("%w: %s", ErrScanFailed, reply)
 	default:
 		return domain.ScanOutcome{}, fmt.Errorf("%w: %w: unexpected clamd reply %q",
 			ErrScanFailed, errScanProtocol, reply)
+	}
+}
+
+// outcome builds a scan report from the current signature database, without a verdict.
+//
+// The staleness bound is applied here rather than left to a caller: the record an operator reads is
+// the one this function builds, so computing it anywhere else would leave the report claiming nothing
+// about the database's age. An unknown date is reported stale, which is the safe side.
+func (s *ClamAVScanner) outcome(ctx context.Context, now time.Time, force bool) domain.ScanOutcome {
+	version := s.signatureVersion(ctx, force)
+	return domain.ScanOutcome{
+		Status:           domain.ScanStatusClean,
+		Engine:           s.Name(),
+		EngineVersion:    version.engineVersion,
+		SignatureVersion: version.signatureVersion,
+		SignatureDate:    version.datePointer(),
+		SignatureStale:   s.SignatureStale(ctx, version.dateValue(), now),
+		ScannedAt:        now,
 	}
 }
 
@@ -291,55 +359,134 @@ func detectionFromReply(reply string) string {
 	return detection
 }
 
-// cachedSignatureVersion returns the cached VERSION reply, querying clamd when it is missing.
+// signatureVersion returns the clamd VERSION reply, from the cache when it is fresh.
 //
-// A successful reply is cached for the process lifetime. A failed query is not cached: the next
-// scan tries again, so a scanner that came back is not stuck with an empty signature version.
-func (s *ClamAVScanner) cachedSignatureVersion() string {
+// The cache is bounded by VersionCacheTTL rather than lasting for the process lifetime: an operator
+// updates signatures by reloading clamd's database, and a permanently cached version would make that
+// update invisible, so every false-positive release would look like a rescan against an unchanged
+// database and be refused. A failed query is never cached, so a scanner that came back is not stuck
+// with an empty version.
+//
+// A release passes force=true: the whole point of that rescan is to learn the *current* database, so
+// waiting out the TTL there would refuse an update the operator has already made.
+func (s *ClamAVScanner) signatureVersion(ctx context.Context, force bool) engineVersion {
 	s.versionMu.Lock()
 	defer s.versionMu.Unlock()
-	if s.version != nil && s.version.version != "" {
-		return s.version.version
+	now := s.now().UTC()
+	if !force && s.version != nil && s.version.usable() && now.Sub(s.version.at) < s.versionTTL {
+		return *s.version
 	}
-	version := s.queryVersion()
-	if version == "" {
-		return ""
+	version := s.queryVersion(ctx)
+	if !version.usable() {
+		return engineVersion{}
 	}
-	s.version = &engineVersion{version: version, at: time.Now().UTC()}
+	version.at = now
+	s.version = &version
 	return version
 }
 
+// RefreshVersion discards the cached VERSION reply so the next scan asks clamd again.
+//
+// It is the explicit entry point for an operator-driven reconciliation ("signatures were reloaded,
+// reconcile now") and for a release, which must not compare against a stale cached version. It
+// returns the version read afterwards, so a caller can log what it now believes.
+func (s *ClamAVScanner) RefreshVersion(ctx context.Context) string {
+	return s.signatureVersion(ctx, true).signatureVersion
+}
+
 // queryVersion asks clamd for its version string.
-func (s *ClamAVScanner) queryVersion() string {
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+func (s *ClamAVScanner) queryVersion(ctx context.Context) engineVersion {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	conn, err := s.dial(ctx)
 	if err != nil {
-		return ""
+		return engineVersion{}
 	}
 	defer func() { _ = conn.Close() }()
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
-			return ""
+			return engineVersion{}
 		}
 	}
 	if _, err := conn.Write([]byte("zVERSION\x00")); err != nil {
-		return ""
+		return engineVersion{}
 	}
 	reader := bufio.NewReader(io.LimitReader(conn, 512))
 	line, err := reader.ReadString('\x00')
 	if err != nil && !errors.Is(err, io.EOF) {
-		return ""
+		return engineVersion{}
 	}
-	line = strings.TrimRight(line, "\x00\r\n")
-	if !strings.HasPrefix(line, "ClamAV ") {
-		return ""
+	return parseVersionReply(strings.TrimRight(line, "\x00\r\n"))
+}
+
+// parseVersionReply parses `ClamAV <engine>/<signatures>/<date>`.
+//
+// The engine part is kept too: an operator reading the record wants to know which engine produced
+// the verdict, not only which database. A reply missing the signature version is not usable — that
+// is the field a release compares — but whatever was present is still returned.
+func parseVersionReply(line string) engineVersion {
+	const prefix = "ClamAV "
+	if !strings.HasPrefix(line, prefix) {
+		return engineVersion{}
 	}
-	fields := strings.Fields(line)
-	if len(fields) < 2 {
-		return ""
+	remainder := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+	if remainder == "" {
+		return engineVersion{}
 	}
-	return truncateTo(fields[1], 128)
+	// The reply is `<engine>/<signatures>/<date>`, and the date itself contains spaces
+	// (`14 Dec 2026`, or clamd's ctime form `Wed Dec 10 08:22:19 2026`). Splitting on the first two
+	// slashes therefore keeps the date whole; splitting on whitespace first would cut it off.
+	parts := strings.SplitN(remainder, "/", 3)
+	version := engineVersion{
+		engineVersion:    truncateTo(strings.TrimSpace(parts[0]), 128),
+		signatureVersion: "",
+	}
+	if len(parts) >= 2 {
+		version.signatureVersion = truncateTo(strings.TrimSpace(parts[1]), 128)
+	}
+	if len(parts) == 3 {
+		if date, err := parseClamDate(parts[2]); err == nil {
+			version.signatureDate = &date
+		}
+	}
+	return version
+}
+
+// parseClamDate parses clamd's signature date, which is either `dd Mon yy` or `dd Mon yyyy`
+// (for example `14 Dec 2026`). An unparsable date is not an error the scan can act on: it is
+// reported as "unknown" and therefore stale.
+func parseClamDate(value string) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, errors.New("no signature date")
+	}
+	for _, layout := range []string{
+		"02 Jan 2006", "02 Jan 06", "2006-01-02",
+		// clamd's own form, which is a ctime-like stamp with two spaces before a single-digit day.
+		"Mon Jan _2 15:04:05 2006", "Mon Jan 2 15:04:05 2006", "Jan _2 15:04:05 2006",
+	} {
+		if parsed, err := time.ParseInLocation(layout, value, time.UTC); err == nil {
+			return parsed.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unrecognized clamd signature date %q", value)
+}
+
+// datePointer renders the signature date for the report, or nil when it is unknown.
+func (v engineVersion) datePointer() *domain.Timestamp {
+	if v.signatureDate == nil {
+		return nil
+	}
+	at := *v.signatureDate
+	return &at
+}
+
+// dateValue renders the signature date, or the zero instant when it is unknown.
+func (v engineVersion) dateValue() domain.Timestamp {
+	if v.signatureDate == nil {
+		return time.Time{}
+	}
+	return *v.signatureDate
 }
 
 // truncateTo bounds a string.

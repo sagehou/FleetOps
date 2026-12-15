@@ -126,7 +126,7 @@ func (s *Service) executeClaimed(ctx context.Context, export domain.Export) {
 		Documents:      staging.Documents,
 		Attachments:    stagingAttachments(staging.Attachments),
 	}
-	result, err := s.redaction.PrepareRedactionForExport(ctx, actor, request)
+	result, err := s.redaction.PrepareRedaction(ctx, actor, request)
 	if err != nil {
 		code, detail := classifyJobError(domain.ExportFailureRedaction, err)
 		s.failJob(ctx, export, code, detail, domain.ExportFailureRedaction, "")

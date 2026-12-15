@@ -1,10 +1,10 @@
--- 0031_systemd_admin.sql
+-- 0029_systemd_admin.sql
 --
 -- Issue #54: protected systemd management state and the approved drop-in revisions.
 --
 -- The migration is additive: it creates two tables, their indexes and one trigger. No existing
--- table changes meaning. The version is the next contiguous number after 0030 on main: #45 took
--- 0029 and #43 took 0030, so #54 is renumbered to 0031 rather than editing them.
+-- table changes meaning. The version is the next number after 0028 on main; if another feature
+-- lands first, the merger renumbers this file rather than editing it.
 --
 -- Two properties are structural:
 --

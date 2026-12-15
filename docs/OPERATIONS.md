@@ -32,7 +32,6 @@ Deliberately **not** delivered:
 | Resource Graph traversal and a populated impact snapshot | #40/#41/#42 |
 | MFA step-up policy beyond the existing approval window | #43 |
 | Unknown-outcome reconciliation workflow and evidence package | #43 |
-| Restricted privileged helper, caller signatures and typed IPC | #52 |
 | Compose service lifecycle through the restricted privileged helper | #52 follow-up (see below) |
 | Full systemd management: enable/disable, drop-ins, protected workflows | #54 — see [SYSTEMD-ADMIN.md](SYSTEMD-ADMIN.md) |
 | Compose file editing, image updates, Watchtower replacement | out of scope for the release |
@@ -291,10 +290,8 @@ credential.
 
 - **Impact snapshot.** The plan is explicit that the snapshot is empty. #42 must populate it and
   #40/#41 must supply graph traversal; the fingerprint already includes the empty value.
-- **Unknown reconciliation.** The executor reports `unknown`; the Control Plane resolves it only
-  through the #43 evidence-backed decision (see
-  [TASK-ENGINE.md](TASK-ENGINE.md#unknown-outcome-reconciliation)). A blind retry remains impossible
-  by design, and the automatic check never turns an unanswered result into a failure.
+- **Unknown reconciliation.** The executor reports `unknown`, but only #43 may resolve it with
+  evidence. A blind retry remains impossible by design.
 - **Privileged helper coverage.** #52 delivered the helper for container and unit operations.
   Compose service steps are expanded by the Agent into per-container calls whose approved identity
   is the service, so the helper cannot bind them and refuses them in `required` mode; routing them
