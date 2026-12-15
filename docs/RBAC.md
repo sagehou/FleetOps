@@ -59,11 +59,15 @@ from the code that authorizes requests.
 | `graph.read` | yes | yes | yes | yes |
 | `logs.read` | yes | yes | yes | no |
 | `mcp.read` | yes | yes | yes | yes |
+| `skills.read` | yes | yes | yes | yes |
+| `skills.manage` | yes | yes | no | no |
 <!-- END PERMISSION MATRIX -->
 
-Viewer is read-only across inventory, telemetry, policy, tasks, plans and evidence metadata, and
-does not hold `evidence.export`. Operator may export task evidence and operate nodes, Agents,
-tasks and plans, but cannot manage users, roles, providers, sessions, audit or policy definitions.
+Viewer is read-only across inventory, telemetry, policy, tasks, plans, evidence metadata and Skill
+guidance, and does not hold `evidence.export`. Operator may export task evidence and operate nodes,
+Agents, tasks and plans, but cannot manage users, roles, providers, sessions, audit, policy
+definitions or Skills. Skill installation, updates, pinning and uninstall require
+`skills.manage`, which only Owner and Admin hold.
 
 ## Resource scopes
 

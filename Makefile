@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify metriclabels-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify legalhold-verify mcpexport-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, metric label aggregation, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify metriclabels-verify mcpclient-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify legalhold-verify mcpexport-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify skills-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, metric label aggregation, MCP client configuration, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, legal hold, MCP export, controlled-operation, approval, Dry Run, step-up/override/reconciliation, credential gate and Skill core gate
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
 
@@ -1424,6 +1424,74 @@ legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run
 		count=$$((count + 1)); \
 	done; \
 	echo "legalhold: $$count named acceptance tests ran and passed"
+
+## --- Instance-level Skills (Issue #38) --------------------------------------
+#
+# The Skill gate covers the declarative declaration schema and embedded-script/secret refusal,
+# configured GitHub source verification (hash mismatch, untrusted repository and unavailable
+# source are distinct refusals), the independent version lock and update check, permission and
+# Agent-capability non-escalation, atomic replace with rollback, uninstall without task writes,
+# audit completeness, current-scope dynamic context filtering and the MCP tools.
+# GitHub is injected with httptest and a loopback client; no real network, VPS or credential is
+# involved.
+
+SKILLS_DIR ?= $(DIST_DIR)/skills
+SKILLS_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/skills/... ./internal/mcp/... ./internal/controlplane/mcpapi/... ./internal/controlplane/httpapi/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane ./cmd/fleetopsctl
+SKILLS_TEST_RUN ?= TestSkill|TestMCPRemainsUsableWithoutSkillInstalled|TestMigrationHistoryIsContiguousThrough0039
+SKILLS_REPEAT_RUN ?= TestSkillAtomicInstallRollsBackOnFailure|TestSkillUninstallDoesNotAffectRunningTask|TestSkillGitHubInstallVersionLockAndUpdateCheck|TestSkillDynamicContextFiltersByCurrentPermissions
+
+.PHONY: skills-test
+skills-test: ## Run Skill declaration, source, install, update, uninstall and MCP tests
+	mkdir -p $(SKILLS_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(SKILLS_DIR)/coverage.out \
+		-run '$(SKILLS_TEST_RUN)' \
+		$(SKILLS_PACKAGES) 2>&1 | tee $(SKILLS_DIR)/test.log
+
+.PHONY: skills-test-repeat
+skills-test-repeat: ## Re-run the atomic, uninstall, version-lock and context cases to catch flakiness
+	mkdir -p $(SKILLS_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(SKILLS_REPEAT_RUN)' \
+		$(SKILLS_PACKAGES) 2>&1 | tee $(SKILLS_DIR)/repeat.log
+
+.PHONY: skills-coverage
+skills-coverage: ## Report Skill core coverage from the last run
+	@if [ -s $(SKILLS_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(SKILLS_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make skills-test first"; exit 1; \
+	fi
+
+.PHONY: skills-verify
+skills-verify: skills-test skills-test-repeat skills-coverage ## Run the Skill core gate and assert named evidence
+	@count=0; for test in \
+		TestSkillDeclarationValidationRejectsEmbeddedScripts \
+		TestSkillSourceVerificationRefusesMismatchAndUntrustedSource \
+		TestSkillGitHubInstallVersionLockAndUpdateCheck \
+		TestSkillPermissionNonEscalationAndAgentCeiling \
+		TestSkillAtomicInstallRollsBackOnFailure \
+		TestSkillUninstallDoesNotAffectRunningTask \
+		TestSkillAuditRecordsWhoSkillVersionSourceHashResult \
+		TestSkillDynamicContextFiltersByCurrentPermissions \
+		TestSkillDownloadAndReinstallBundle \
+		TestSkillHTTPRoutesAreMounted \
+		TestSkillHTTPInstallFromBundle \
+		TestSkillHTTPClientPackage \
+		TestSkillHTTPPermissionDenied \
+		TestSkillCLIInstallFromBundleWritesClientPackage \
+		TestSkillCLIGitHubCheckUpdate \
+		TestSkillUnauthorizedReturns403AndAuthzDenied \
+		TestSkillClientPackagesStayConsistentAcrossClients \
+		TestSkillClientDetectionAndCustomPath \
+		TestSkillMCPToolsFollowPermissionsAndRateClass \
+		TestMCPRemainsUsableWithoutSkillInstalled \
+		TestMigrationHistoryIsContiguousThrough0039; do \
+		grep -q -- "--- PASS: $$test" $(SKILLS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "skills: $$count named acceptance tests ran and passed"
 
 ## --- MCP client configuration (Issue #39) -----------------------------------
 #

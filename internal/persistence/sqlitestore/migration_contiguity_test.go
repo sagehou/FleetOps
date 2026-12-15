@@ -78,19 +78,16 @@ func TestMigrationHistoryIsContiguousThrough0037(t *testing.T) {
 }
 
 // TestMigrationHistoryIsContiguousThrough0038 proves the embedded global migration history has no
-// gap and ends at the #48 MCP export preauthorization migration, after #47's export jobs, #49's
-// Legal Hold, #84's metric aggregate labels and #39's MCP client configuration migrations.
+// gap and includes the #48 MCP export preauthorization migration after #47, #49, #84 and #39.
+// It checks at least 0038 so later Issues can append without renumbering this gate.
 func TestMigrationHistoryIsContiguousThrough0038(t *testing.T) {
 	set, err := sqlitestore.Migrations()
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
 	migrations := set.Migrations()
-	if latest := set.Latest(); latest != 38 {
-		t.Fatalf("latest migration version = %d, want 38", latest)
-	}
-	if len(migrations) != 38 {
-		t.Fatalf("migration count = %d, want 38", len(migrations))
+	if latest := set.Latest(); latest < 38 {
+		t.Fatalf("latest migration version = %d, want at least 38", latest)
 	}
 	foundExportJobs := false
 	foundLegalHold := false
@@ -128,5 +125,27 @@ func TestMigrationHistoryIsContiguousThrough0038(t *testing.T) {
 	}
 	if !foundMCPExport {
 		t.Fatal("the 0038 MCP export preauthorization migration is not in the embedded history")
+	}
+}
+
+// TestMigrationHistoryIsContiguousThrough0039 proves the #38 Skill migration is present after the
+// #48 MCP export preauthorization migration and that the sequence has no gap.
+func TestMigrationHistoryIsContiguousThrough0039(t *testing.T) {
+	set, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load embedded migrations: %v", err)
+	}
+	migrations := set.Migrations()
+	if latest := set.Latest(); latest < 39 {
+		t.Fatalf("latest migration version = %d, want at least 39", latest)
+	}
+	found := false
+	for _, migration := range migrations {
+		if migration.Version == 39 && strings.Contains(migration.Source, "skills") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the 0039 Skill migration is not in the embedded history")
 	}
 }

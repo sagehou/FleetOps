@@ -1304,9 +1304,13 @@ type Services struct {
 	// storage seam.
 	EvidenceExports EvidenceExportService
 	ResourceGraph   ResourceGraphService
-	MCP             McpService
-	Health          HealthService
-	Roles           RoleService
+	// Skills is the instance-level declarative Skill core owned by Issue #38. It is optional:
+	// MCP remains fully usable when no Skill service is wired.
+	Skills SkillService
+	MCP    McpService
+	Health HealthService
+	Roles  RoleService
+
 	// MCPClientConfigs is the saved MCP client configuration surface owned by Issue #39.
 	MCPClientConfigs MCPClientConfigService
 }

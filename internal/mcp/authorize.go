@@ -81,6 +81,10 @@ const (
 	// ActionExecuteOperation asks whether the caller may bind an already approved operation
 	// plan to its single execution task. It maps to tasks.operate and is rechecked per node.
 	ActionExecuteOperation Action = "operations.execute"
+	// ActionListSkills asks whether the installed Skill catalogue may be read.
+	ActionListSkills Action = "skills.list"
+	// ActionInvokeSkill asks whether one Skill may be rendered for the caller.
+	ActionInvokeSkill Action = "skills.invoke"
 
 	// MCP evidence-export actions (Issue #48). They all require evidence.export; the service
 	// re-checks the active preauthorization, the frozen scope and the category whitelist on every

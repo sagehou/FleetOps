@@ -193,13 +193,14 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0035 | #49 Legal Hold reminder marker and due-review index | shipped |
 | 0036 | #84 metric aggregate labels, rebuilt primary key/index and `(node, series_key, labels, window_end)` read path | shipped |
 | 0037 | #39 MCP client configuration records: one row per (owner, alias) holding the client profile, endpoint, credential reference, permission set and contract revision | shipped |
-| 0038 | #48 durable MCP evidence-export preauthorizations, Q294 policy and one-shot expiry reminder marker | this PR |
-| 0039+ | next feature Issue | append in a new directory |
+| 0038 | #48 durable MCP evidence-export preauthorizations, Q294 policy and one-shot expiry reminder marker | shipped |
+| 0039 | #38 instance-level Skill identity, immutable revisions and per-target install locks | this PR |
+| 0040+ | next feature Issue | append in a new directory |
 
 Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036,
-#39 appended 0037 and Issue #48 follows with 0038. The global sequence is contiguous from 1 to 0038
-with no gap-filler files. A build that skipped a number would fail to load, so the branch that
-lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+#39 appended 0037, #48 appended 0038 and Issue #38 appended 0039. The global sequence is contiguous
+from 1 to 0039 with no gap-filler files. A build that skipped a number would fail to load, so the
+branch that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
 
 ### Metric aggregate labels (Issue #84)
 
@@ -214,6 +215,17 @@ path keyed by `(node, series_key, labels, window_end)`. The migration then runs 
 metric_aggregates` so the rebuilt table's planner statistics are current instead of describing
 the dropped pre-rebuild indexes. No `metric_batches` or `metric_samples` row changes, and no
 existing label-free reader loses its data.
+
+### Skills (Issue #38)
+
+`0039_skills.sql` adds the instance-level Skill core. `skills` holds the stable name and template
+kind; `skill_revisions` stores each verified declaration and its source provenance as an immutable
+snapshot; `skill_installs` holds one row per scope/project target with the independent version lock
+and pin state. The creation revision is retained when an install is uninstalled so prior provenance remains
+explainable while new invocations stop. Tasks do not bind Skill versions in this Issue; uninstall
+does not read or write task rows. The tables are additive and reference nothing outside the Skill
+aggregate; the audit chain records who installed, updated, uninstalled or invoked a Skill, with the
+declaration digest and result.
 
 ### Legal Hold (Issue #49)
 

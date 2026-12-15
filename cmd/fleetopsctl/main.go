@@ -146,7 +146,7 @@ func isLocalCommand(args []string) bool {
 }
 
 func isLocalName(name string) bool {
-	return name == "auth" || name == "setup-token" || name == "maintenance" || name == "disaster-recovery"
+	return name == "auth" || name == "setup-token" || name == "maintenance" || name == "disaster-recovery" || name == "skills"
 }
 
 func hasHelpFlag(args []string) bool {
@@ -161,7 +161,8 @@ func hasHelpFlag(args []string) bool {
 const localUsage = "usage: fleetopsctl [--data-dir <dir>] auth reset-password --user <username>\n" +
 	"       fleetopsctl [--data-dir <dir>] setup-token [--yes]\n" +
 	"       fleetopsctl [--data-dir <dir>] maintenance status|checkpoint|integrity-check|vacuum|backup|verify-restore\n" +
-	"       fleetopsctl [--data-dir <dir>] disaster-recovery status|list|backup|drill|prune|workflow"
+	"       fleetopsctl [--data-dir <dir>] disaster-recovery status|list|backup|drill|prune|workflow\n" +
+	"       fleetopsctl [--data-dir <dir>] skills list|get|install|update|uninstall|check-update|download|clients"
 
 // run executes one local recovery command. It is separate from main so its argument handling
 // and hidden prompt are directly testable.
@@ -202,6 +203,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		return runMaintenance(rest[1:], *dataDir, stdout, stderr)
 	case "disaster-recovery":
 		return runDisasterRecovery(rest[1:], *dataDir, stdout, stderr)
+	case "skills":
+		return runSkills(rest[1:], *dataDir, stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", rest[0])
 	}
