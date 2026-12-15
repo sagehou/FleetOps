@@ -51,6 +51,9 @@ func TestOldFixtureMigratesToTheCurrentSchema(t *testing.T) {
 	if migrated.To != migrated.Latest || migrated.NoOp {
 		t.Fatalf("migration = %+v, want a real migration to the latest schema", migrated)
 	}
+	if migrated.Latest < 39 {
+		t.Fatalf("current schema is %d, older than the 0039 baseline this gate must migrate to", migrated.Latest)
+	}
 	if migrated.BackupPath == "" {
 		t.Fatal("a non-empty old database must be snapshotted before migration")
 	}

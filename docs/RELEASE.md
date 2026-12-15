@@ -15,7 +15,8 @@ A release tag is accepted only when all of the following are true:
 The required-check list is parsed from `ci-required.needs` by
 [`tools/release/required_checks.py`](../tools/release/required_checks.py); the release workflow
 does not keep a second hand-maintained list. If a job is added to the aggregate gate, the next
-release requires it automatically (for example `mcpexport` after #48 merged).
+release requires it automatically (for example `mcpexport` after #48 and `skills` after #38
+merged).
 
 A green local run or a manually re-run job is not a substitute. The release gate names the Actions
 run it accepted in the summary and in the release manifest.
@@ -47,7 +48,7 @@ The workflow has no `workflow_dispatch` input. A failed run is retried from the 
 | `release-images` | multi-architecture `linux/amd64` + `linux/arm64` manifests are pushed to GHCR under the version tag |
 | `release-sbom` | SPDX SBOMs for both architecture binary sets and both image digests |
 | `release-vulnerability` | `govulncheck` JSON and a Trivy filesystem report; a HIGH/CRITICAL finding fails the gate |
-| `release-validation` | empty install, schema-0034 migration, verified backup and isolated restore, safe SIGTERM, integrity check, Agent local-state check |
+| `release-validation` | empty install, schema-0034 migration to the current schema (0039 at this baseline), verified backup and isolated restore, safe SIGTERM, integrity check, Agent local-state check |
 | `release-draft` | manifest, release notes and `SHA256SUMS.txt`; build-provenance attestations; a **draft** GitHub Release |
 
 The image is not pushed until both architecture scans have passed. If any later job fails, no

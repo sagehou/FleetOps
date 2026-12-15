@@ -27,14 +27,16 @@ advertised in the release announcement.
 - [ ] Notifications (Gotify) and Healthchecks.io integration
 - [ ] Evidence snapshot, redaction, scanner/quarantine, ZIP and export jobs (#44–#49)
 - [ ] MCP evidence export preauthorization, authenticated delivery and revocation (#48)
+- [ ] Canonical Skills, GitHub distribution and client adapters (#38)
 - [ ] Export ID Legal Hold and 90-day review (#49)
 - [ ] Application-consistent backup, shadow restore drills and DR workflow (#51)
 - [ ] Restic off-host adapter with Local/S3/SSH backends (#50)
 - [ ] Internationalization: `zh-CN` and `en-US`
 
 If a work package merged after the schema this template was written against is present in the tag,
-add it here before publishing. In particular, canonical Skills (#38) and client adapters are a
-later-phase feature and must not be advertised unless they are in the tag and listed above.
+add it here before publishing. Canonical Skills (#38) and client adapters merged at schema 0039;
+keep that box ticked when the tag contains them, because the declaration must describe the tag,
+not an earlier draft.
 
 **V1 boundary:** advanced evidence export (#44–#49) and backup/DR (#50/#51) are only part of the
 release if the boxes above are ticked. Do not describe them as V1 features otherwise. A V1 that
@@ -62,7 +64,7 @@ exposes mutating MCP operations must include #20, #21, #25, #30, #31, #33, #34, 
 | Web Console | current evergreen Chromium, Firefox and Safari | CI exercises lint, typecheck, unit tests, a mocked-API flow and a jsdom run against a real binary; no browser lab |
 | Go build | 1.27.5 | `go.mod` and CI pin it |
 | Database | SQLite WAL on a local filesystem | Network filesystems are refused at startup |
-| Control Plane upgrade source | schema 0034 and later | The release gate migrates a real 0034 fixture to the tag's schema; earlier schemas migrate sequentially but are not separately re-proven |
+| Control Plane upgrade source | schema 0034 and later | The release gate migrates a real 0034 fixture to the tag's schema (currently 0039); earlier schemas migrate sequentially but are not separately re-proven |
 | MCP primary | 2026-07-28 | Stateless endpoint and Tasks extension |
 | MCP compatibility | 2025-11-25 Streamable HTTP | HTTP+SSE is intentionally unsupported |
 | Docker Engine | compatible with the fixed discovery/lifecycle endpoints | No Docker socket is mounted into the Control Plane |
@@ -127,8 +129,8 @@ Rollback:
 - The release gate is not an external penetration test. It is an evidence-backed review against
   the security invariants in [SECURITY-INVARIANTS.md](SECURITY-INVARIANTS.md); see
   [RELEASE-SECURITY-REVIEW.md](RELEASE-SECURITY-REVIEW.md).
-- Skills (#38) and later-phase features are not part of V1 unless the scope declaration above
-  explicitly includes them.
+- Any feature merged after this template was written is outside the declaration until the
+  release owner adds it; code presence alone is not an announcement.
 
 ## Security review
 

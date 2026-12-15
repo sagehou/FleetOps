@@ -2,7 +2,8 @@
 
 Owner: Issue #29. Scope: the release gate, the release artifacts and the security invariants that
 the shipped features claim. Baseline: `origin/main` at the commit named in the draft release
-manifest (this review was updated after #48 merged as `6f09ce5`, schema 0038).
+manifest (this review was updated after #48 merged as `6f09ce5` and #38 Skills merged as
+`9fd24db`, schema 0039).
 
 This is a code-and-evidence review, not an external penetration test. Every conclusion below names
 the required-check job and the test or document that carries the evidence. A test name is the
@@ -56,7 +57,10 @@ Healthchecks tokens are file-backed and never echoed.
 
 **Residual risk.** A secret that an operator places in a non-registered file or passes on a
 command line is outside the product's control. The CLI rejects tokens on the command line; the
-remaining risk is operator behaviour and is documented.
+remaining risk is operator behaviour and is documented. Skills source verification refuses a
+hash mismatch and an untrusted source (`TestSkillSourceVerificationRefusesMismatchAndUntrustedSource`),
+and every install records who, which version, which source digest and the result
+(`TestSkillAuditRecordsWhoSkillVersionSourceHashResult`).
 
 ## Arbitrary command execution
 
@@ -111,6 +115,10 @@ targets refuse the live database and non-empty directories.
 - `drift`: `TestFileSourceRejectsTraversalAndSymlink`.
 - `restic` / `drills`: `TestResticRestoreRefusesNonEmptyTarget`,
   `TestRestoreRefusesAProtectedLiveContainer`, `TestChecksumFailureHasStableCode`.
+- `skills`: custom client install paths must be absolute and client detection is limited to
+  user-level directories (`TestSkillCustomInstallPath`, `TestSkillClientDetectionAndCustomPath`);
+  declarations refuse embedded scripts and secrets
+  (`TestSkillDeclarationValidationRejectsEmbeddedScripts`). See [SKILLS.md](SKILLS.md).
 - Normative detail: [EVIDENCE-REDACTION.md](EVIDENCE-REDACTION.md),
   [EVIDENCE-ZIP.md](EVIDENCE-ZIP.md), [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md),
   [COMPOSE-CONFIG.md](COMPOSE-CONFIG.md), [SYSTEMD-ADMIN.md](SYSTEMD-ADMIN.md).
@@ -144,6 +152,10 @@ either endpoint is out of scope and redacts paths and errors.
   revocation blocking a download and a mid-transfer revocation, narrowed-scope refusal, the
   refused-download `authz.denied` record with a 403 Problem, the Owner/Admin creation rule,
   catalogue write-quota classification and migration 0038. See [EVIDENCE-EXPORT.md](EVIDENCE-EXPORT.md).
+- `skills`: `TestSkillPermissionNonEscalationAndAgentCeiling`,
+  `TestSkillUnauthorizedReturns403AndAuthzDenied`, `TestSkillMCPToolsFollowPermissionsAndRateClass`
+  and `TestSkillDynamicContextFiltersByCurrentPermissions` cover #38 permission and Agent-ceiling
+  non-escalation; migration 0039 and [SKILLS.md](SKILLS.md) are the schema evidence.
 - `compose`: `TestComposeServiceDeniesOutOfScopeWithAuthzDenied`.
 - Normative detail: [RBAC.md](RBAC.md), [SECURITY-INVARIANTS.md](SECURITY-INVARIANTS.md) identity
   rules 1–9.
@@ -325,8 +337,8 @@ detectable once anchored.
 - Strict-redacted ZIPs are not encrypted at rest; deployment must provide disk encryption.
 - ClamAV is optional and operator-supplied; an unreachable configured scanner blocks export.
 - No automatic rollback of host operations.
-- Skills (#38) and other later-phase work are not V1 unless the release notes' scope declaration
-  includes them.
+- Any feature merged after the release-notes template was written must be added to the scope
+  declaration before it is announced.
 
 ## How to reproduce the evidence
 
