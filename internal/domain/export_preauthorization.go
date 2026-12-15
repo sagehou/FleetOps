@@ -422,16 +422,9 @@ const (
 	AuditActionEvidenceExportPreauthorized = "evidence.export_preauthorized"
 	// AuditActionEvidenceExportPreauthorizationRevoked records a withdrawn grant.
 	AuditActionEvidenceExportPreauthorizationRevoked = "evidence.export_preauthorization_revoked"
-	// AuditActionEvidenceExportStarted records an admitted export.
-	AuditActionEvidenceExportStarted = "evidence.export_started"
-	// AuditActionEvidenceExportCompleted records a sealed package.
+	// AuditActionEvidenceExportCompleted records a sealed MCP package. The start, failure,
+	// cancellation and download actions are shared with Issue #47's durable job ledger.
 	AuditActionEvidenceExportCompleted = "evidence.export_completed"
-	// AuditActionEvidenceExportFailed records a terminal build failure.
-	AuditActionEvidenceExportFailed = "evidence.export_failed"
-	// AuditActionEvidenceExportCancelled records a checkpoint cancellation.
-	AuditActionEvidenceExportCancelled = "evidence.export_cancelled"
-	// AuditActionEvidenceExportDownloaded records one authorized package delivery.
-	AuditActionEvidenceExportDownloaded = "evidence.export_downloaded"
 	// AuditActionEvidenceExportDenied records a refused start or download.
 	AuditActionEvidenceExportDenied = "evidence.export_denied"
 )
