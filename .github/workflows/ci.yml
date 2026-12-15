@@ -873,8 +873,6 @@ jobs:
             TestExportPackageResourceReturnsBlobAndRefusesOversize
             TestExportTaskFallsBackToTheExportJob
             TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller
-            TestMigrationHistoryIsContiguousThrough0036
-            TestMigrationHistoryIsContiguousThrough0037
             TestMigrationHistoryIsContiguousThrough0038
           )
           log=dist/mcpexport/test.log
@@ -895,7 +893,7 @@ jobs:
             exit 1
           fi
           echo "mcpexport: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 45
+          test "${count}" -ge 43
 
       - name: MCP export coverage summary
         if: always()

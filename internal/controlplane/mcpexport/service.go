@@ -434,7 +434,7 @@ func (s *Service) SweepPreauthorizationReminders(ctx context.Context,
 		grant.ExpiryRemindedAt = &now
 		owner := ""
 		if grant.OwningUserID != nil {
-			owner = string(*grant.OwningUserID)
+			owner = *grant.OwningUserID
 		}
 		if err := s.recordEvent(ctx, preauthorizationReminderActor(),
 			domain.AuditActionEvidenceExportPreauthorizationExpiryReminded,

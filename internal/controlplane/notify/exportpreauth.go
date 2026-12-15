@@ -35,7 +35,7 @@ func (s *Service) NotifyExportPreauthorizationExpiry(ctx context.Context,
 	}
 	owner := ""
 	if grant.OwningUserID != nil {
-		owner = string(*grant.OwningUserID)
+		owner = *grant.OwningUserID
 	}
 	params := map[string]string{
 		"preauthorization": sanitizeIdentifier(grant.ID),

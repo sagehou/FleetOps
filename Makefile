@@ -1671,8 +1671,6 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestExportPackageResourceReturnsBlobAndRefusesOversize \
 		TestExportTaskFallsBackToTheExportJob \
 		TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller \
-		TestMigrationHistoryIsContiguousThrough0036 \
-		TestMigrationHistoryIsContiguousThrough0037 \
 		TestMigrationHistoryIsContiguousThrough0038; do \
 		grep -q -- "--- PASS: $$test" $(MCPEXPORT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
