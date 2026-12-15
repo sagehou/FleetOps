@@ -17,6 +17,10 @@ import (
 // name, is what protects against a replaced claim.
 const exportWorkerID = "export-worker"
 
+// errExecutionFreeSpace distinguishes a filesystem that ran out of room from the storage quota
+// counters; the two failures have different operator responses.
+var errExecutionFreeSpace = errors.New("export staging has insufficient free space")
+
 // processOne claims and executes at most one queued export.
 func (s *Service) processOne(ctx context.Context) {
 	if ctx == nil || ctx.Err() != nil {
@@ -95,8 +99,14 @@ func (s *Service) executeClaimed(ctx context.Context, export domain.Export) {
 		return
 	}
 	if err := s.checkExecutionQuota(ctx, export); err != nil {
-		s.failJob(ctx, export, domain.ExportFailureQuota,
-			"the export quota is no longer satisfied", domain.ExportFailureQuota, "")
+		if errors.Is(err, errExecutionFreeSpace) {
+			s.failJob(ctx, export, domain.ExportFailureStorageFull,
+				"the export filesystem no longer has enough free space",
+				domain.ExportFailureStorageFull, "")
+		} else {
+			s.failJob(ctx, export, domain.ExportFailureQuota,
+				"the export quota is no longer satisfied", domain.ExportFailureQuota, "")
+		}
 		return
 	}
 	if s.cancelCheckpoint(ctx, &export) {
@@ -252,6 +262,9 @@ func (s *Service) checkExecutionQuota(ctx context.Context, export domain.Export)
 	if quota.UserReservedBytes > s.limits.UserStorageBytes ||
 		quota.InstanceReserved > s.limits.InstanceStorageBytes {
 		return packageTooLarge("the export storage quota is exceeded")
+	}
+	if err := s.ensureFreeSpace(export.ReservedBytes); err != nil {
+		return fmt.Errorf("%w: %w", errExecutionFreeSpace, err)
 	}
 	return nil
 }

@@ -216,8 +216,10 @@ func mergeExportUpdate(target *domain.Export, stored domain.Export) {
 	} else if target.StorageKey == "" {
 		target.StorageKey = stored.StorageKey
 	}
-	if target.StagingKey == "" {
-		target.StagingKey = stored.StagingKey
+	if stored.StagingKey == "" {
+		// A cleared staging key is final: a stale worker must not resurrect a directory the
+		// cleanup queue has already removed.
+		target.StagingKey = ""
 	}
 	if target.RedactionRunID == nil {
 		target.RedactionRunID = stored.RedactionRunID

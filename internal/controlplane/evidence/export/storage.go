@@ -571,16 +571,43 @@ func (s *artifactStorage) RemoveStagingDirectory(name string) error {
 	return nil
 }
 
-// RemoveArtifactFile removes one orphan artifact file by its validated name.
+// RemoveArtifactFile removes one orphan artifact or interrupted temporary file.
+//
+// A crash between CreateTemp and Rename leaves a `.export-*.tmp` file that no export row names.
+// The orphan scan must be able to remove it, otherwise every sweep reports the same permanent
+// error; only names this storage layer itself creates are accepted.
 func (s *artifactStorage) RemoveArtifactFile(name string) error {
-	path, err := s.artifactPath(name)
-	if err != nil {
-		return err
+	var (
+		path string
+		err  error
+	)
+	if isOwnedArtifactTemp(name) {
+		path = filepath.Join(s.artifacts, name)
+	} else {
+		path, err = s.artifactPath(name)
+		if err != nil {
+			return err
+		}
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("export: remove orphan artifact: %w", err)
 	}
 	return nil
+}
+
+// isOwnedArtifactTemp reports whether the name is one WriteArtifact's CreateTemp can produce.
+//
+// The check is deliberately structural: a base name with the exact prefix/suffix that contains
+// no separator and no traversal segment. A caller cannot use this path to remove an arbitrary
+// file from the private directory.
+func isOwnedArtifactTemp(name string) bool {
+	if name == "" || len(name) > 128 || filepath.Base(name) != name {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return false
+	}
+	return strings.HasPrefix(name, ".export-") && strings.HasSuffix(name, ".tmp")
 }
 
 // FreeBytes reports the free space available to the artifact directory.

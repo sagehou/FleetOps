@@ -17,7 +17,7 @@ frozen #44 snapshot + #45 redaction preparation
   enqueue (persist before acknowledge, idempotent)
                     |
                     v
-  queued --claim/lease--> preparing (#45 export pass) --> packaging (#46 package) --> ready
+  queued --claim/lease--> preparing (#45 export pass) --> packaging (issue-local container; #46 adapter pending) --> ready
      |                         |                              |                       |
      +-- cancel (queued)       +-- cancel at checkpoint -------+                       |
      |                         +-- fail (snapshot/scan/...)    +-- fail (package/storage)|
@@ -45,6 +45,22 @@ job phase is a projection, not a second state machine:
 
 Every transition goes through `domain.Export.ApplyTrigger`, so an undeclared edge is impossible from
 the worker as well as from an adapter.
+
+## Async-only execution and Task Engine status
+
+This build has one execution path: the durable export worker. It does not return a small package
+synchronously, and it does not create a Task Engine (#20) task per export. The queue deliberately
+reuses #20's *semantics* — persist before acknowledge, a compare-and-set claim with a lease and
+attempt ledger, idempotency, cancellation at a safe checkpoint and restart recovery — without
+placing an Agent task.
+
+Why: the Task Engine executes plan-bound work on an Agent (claim by node identity, capability,
+approved plan), while an evidence export is generated locally by the Control Plane from a frozen
+snapshot and a redaction run. Binding an export to a synthetic plan/Agent task would add an
+approval-shaped object that has no operation to execute. A synchronous small-package path would
+also need a delivery contract (and, for AES, a passphrase shown exactly once) that #48 owns. Both
+remain a future contract change; this page states the current behavior rather than claiming the
+original split.
 
 ## Persist before acknowledge
 
@@ -205,7 +221,7 @@ The stored `failure_code` is stable and separate from the shared problem code an
 | `attachment_invalid` | attachment decision missing or invalid | `validation_failed` |
 | `package_too_large` | actual package over the limit | `payload_too_large` |
 | `packaging_failed` | builder failed | `internal_error` |
-| `packaging_unavailable` | #46 builder not wired for the format | `dependency_unavailable` |
+| `packaging_unavailable` | the builder for this format is not wired (AES delivery is #48) | `dependency_unavailable` |
 | `storage_write_failed` | filesystem write/rename failed | `internal_error` |
 | `storage_full` | no space/quota left | `payload_too_large`/`dependency_unavailable` |
 | `artifact_integrity_failed` | SHA-256 disagreement | `internal_error` |
@@ -218,9 +234,13 @@ Cancellation is `cancelled`, not a failure. An unknown outcome is not invented: 
 ## What this Issue does not own
 
 - **#46** owns the normative ZIP directory layout, README/manifest contents, AES-256 writer and its
-  cross-platform compatibility. This build ships a deterministic issue-local container for the
-  strict format so the queue, storage, TTL and cleanup are operable and testable; it refuses the AES
-  format instead of mislabelling an unencrypted file. The `Packager` port is the seam #46 replaces.
+  cross-platform compatibility. `internal/evidencepkg` is merged, but this branch does not wire it
+  into the Control Plane production path: the production wiring still uses
+  `NewBundlePackager`, a deterministic issue-local strict container. #46's builder enforces the
+  strict profile and, for AES, needs a per-package passphrase shown exactly once; #47 has no
+  delivery route and #48 owns that passphrase/format wiring. The `Packager` port is the integration
+  seam. This is a known gap: do not read the #46 documentation as evidence that #46's builder is
+  executing in this build.
 - **#48** owns MCP preauthorization, AES password display, the 5 MB Resource/HTTPS threshold,
   download records presentation and active-transfer termination. This service records one
   authorized download row and re-checks authorization per open.
@@ -253,6 +273,8 @@ Cancellation is `cancelled`, not a failure. An unknown outcome is not invented: 
 limits at admission and execution, queued and running cancellation, TTL expiry with grace, cleanup
 retry/backoff/terminal notification, no-delete-before-expiry, orphan safety, private permissions,
 package SHA-256, traversal refusal, Range/ETag/If-Range, delete-before-cleanup, restart recovery,
-fair queue, Legal Hold seam, failure-code separation, and the maintenance hook that keeps a cleanup
-failure from blocking other retention categories. The required check is `exportjobs`; see
+fair queue, Legal Hold seam, failure-code separation, interrupted `.tmp` cleanup, Agent-delete
+`authz.denied` (including the real audit chain), owning-user management of an Agent-created export,
+execution-time free-space recheck, staging-key clearing, and the maintenance hook that keeps a
+cleanup failure from blocking other retention categories. The required check is `exportjobs`; see
 [CI-REQUIRED-CHECKS.md](CI-REQUIRED-CHECKS.md).

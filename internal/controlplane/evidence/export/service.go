@@ -449,6 +449,7 @@ func (s *Service) DeleteExport(ctx context.Context, actor app.Actor, id domain.E
 		return domain.Export{}, err
 	}
 	if actor.Principal.IsAgent() {
+		s.recordDenial(ctx, actor, "agent_delete_denied")
 		return domain.Export{}, permissionDenied("an Agent cannot delete an export")
 	}
 	export, err := s.store.Exports().GetExport(ctx, id)
@@ -792,6 +793,13 @@ func (s *Service) snapshotVisible(ctx context.Context, actor app.Actor,
 func (s *Service) canManage(actor app.Actor, export domain.Export) bool {
 	if actor.Principal.ID != "" && actor.Principal.ID == export.CreatedBy.ID &&
 		actor.Principal.Kind == export.CreatedBy.Kind {
+		return true
+	}
+	// An Agent creates an export on behalf of its owning user. The user must be able to cancel or
+	// delete that package without being an Owner/Admin; the authorization snapshot records the
+	// ceiling under which the Agent acted.
+	if actor.Principal.IsHuman() && export.CreatorAuthorization.OwningUserID != nil &&
+		actor.Principal.ID == *export.CreatorAuthorization.OwningUserID {
 		return true
 	}
 	return actor.Role == domain.RoleOwner || actor.Role == domain.RoleAdmin

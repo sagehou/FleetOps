@@ -13,6 +13,11 @@ import (
 // the #18/#22/#44 precedent, the complete business half lives here and in the Control Plane
 // service; an adapter will publish it when #3 freezes the route. MCP delivery (#48) consumes this
 // interface rather than reimplementing a second queue or a second storage layout.
+//
+// This build is asynchronous only: every accepted export is a durable Control Plane job, with no
+// synchronous small-package path and no Task Engine task. The export queue reuses the Task Engine's
+// claim/lease/attempt and idempotency semantics because the export itself is Control Plane-local,
+// not plan-bound Agent work. See docs/EVIDENCE-JOBS.md.
 
 // ExportJobService is the export job, temporary-storage, quota and cleanup surface.
 type ExportJobService interface {
@@ -44,8 +49,8 @@ type ExportJobService interface {
 type ExportRequest struct {
 	// SnapshotID is the frozen #44 evidence snapshot the package documents. It is required.
 	SnapshotID domain.EvidenceSnapshotID
-	// Format selects the delivery format. #46 owns the AES-256 writer; #47 runs the job for both
-	// formats and refuses one whose packager is not wired.
+	// Format selects the delivery format. #46 owns the AES-256 writer; this build runs the strict
+	// format through its issue-local container and refuses AES until #48 wires passphrase/delivery.
 	Format domain.ExportFormat
 	// Profile is the redaction profile both #45 passes must use.
 	Profile domain.RedactionProfile

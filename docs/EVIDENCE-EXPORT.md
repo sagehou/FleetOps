@@ -8,10 +8,12 @@ result; the Control Plane stores only its digests, and packaging owns the copy's
 
 At-rest decision (accepted in ADR-0009): both ZIP formats are stored in a private temporary directory (directory 0700, files 0600). Production deployments should use host/volume encryption. FleetOps does not add a second application-encryption layer or KMS. The ordinary ZIP is strict-redacted but is not application-encrypted at rest; never describe permissions or redaction as encryption. No static file serving; delivery is only through authenticated handlers.
 
-This document is normative for Issues #44–#49. The packaging that fills it is
-[EVIDENCE-ZIP.md](EVIDENCE-ZIP.md) (#46); the durable job, private temporary storage, queue and
-storage quotas, TTL and cleanup queue are implemented in [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md)
-(#47); #49 owns Legal Hold.
+This document is normative for Issues #44–#49. The normative packaging contract is
+[EVIDENCE-ZIP.md](EVIDENCE-ZIP.md) (#46); the current #47 production wiring still uses an
+issue-local strict container until #48 owns the AES passphrase/delivery path (the gap and its
+reason are recorded in [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md)). The durable job, private temporary
+storage, queue and storage quotas, TTL and cleanup queue are implemented in EVIDENCE-JOBS.md; #49
+owns Legal Hold.
 
 ## Evidence model and snapshot
 
@@ -75,7 +77,11 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 
 ## Jobs, storage and lifecycle
 
-- Small exports are synchronous; large exports asynchronous via the shared Task Engine. Decide from estimated input size, file count and compression cost; thresholds are globally configurable.
+- Every export accepted by this build is asynchronous: it is persisted first and executed by the
+  Control Plane export worker. There is no synchronous small-package response and no Task Engine
+  task per export. The original small-sync / large-async split backed by the shared Task Engine is
+  a known gap, not a claim of this build; [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md#async-only-execution-and-task-engine-status)
+  records why and what the queue reuses instead.
 - Support progress, status query and cancellation. Cancellation stops at a safe checkpoint, deletes incomplete ZIP/temp files and clears password state. No resume.
 - Concurrency and queue/storage quotas are instance + user scoped. Scheduling is fair round-robin between users and FIFO within each user.
 - Queue capacity is bounded. Reject new requests at capacity; never silently drop accepted tasks.

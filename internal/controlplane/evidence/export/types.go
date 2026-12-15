@@ -5,7 +5,8 @@
 // evidence model: a job names one snapshot, one redaction run and one delivery format, and the
 // published Export lifecycle is the only state machine. Packaging is an injected port because
 // #46 owns the normative ZIP format; this package owns the queue, the private temporary directory,
-// the TTL and the retryable cleanup that surrounds it.
+// the TTL and the retryable cleanup that surrounds it. The current production wiring still uses the
+// issue-local strict container; docs/EVIDENCE-JOBS.md records that #46 is merged but not yet wired.
 package export
 
 import (
@@ -164,7 +165,9 @@ type RedactionPreparer interface {
 }
 
 // Packager builds the artifact bytes. #46 owns the normative ZIP implementation; #47 supplies the
-// job context and verifies the returned digest before anything reaches storage.
+// job context and verifies the returned digest before anything reaches storage. The production
+// wiring currently uses BundlePackager; the #46 builder is the intended replacement once #48 owns
+// passphrase/delivery.
 type Packager interface {
 	Build(ctx context.Context, request PackageRequest) (Package, error)
 }

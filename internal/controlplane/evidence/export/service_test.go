@@ -69,6 +69,40 @@ func (d *exportTestDenials) count() int {
 	return len(d.reasons)
 }
 
+func (d *exportTestDenials) recordedReasons() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.reasons...)
+}
+
+// exportAuditDenials writes a real authz.denied event through the audit chain.
+type exportAuditDenials struct {
+	store *sqlitestore.Store
+	clock *exportTestClock
+}
+
+func (d *exportAuditDenials) RecordDenial(ctx context.Context, actor app.Actor,
+	_ []domain.ResourceScope, reason string) error {
+	eventID, err := idgen.UUID()
+	if err != nil {
+		return err
+	}
+	now := d.clock.Now()
+	_, err = d.store.Audit().AppendAuditEvent(ctx, domain.AuditEvent{
+		ID: eventID, OccurredAt: now, RecordedAt: now,
+		Action: domain.AuditActionAuthorizationDenied, Outcome: contract.AuditOutcomeDenied,
+		Actor: domain.AuditActor{Principal: actor.Principal, PrincipalKind: actor.Principal.Kind,
+			OwningUserID: actor.OwningUserID},
+		Transport: domain.TransportREST, Sensitivity: contract.SensitivitySensitive,
+		Redaction: domain.RedactionRecord{
+			Profile: contract.RedactionProfileStandard, RulesApplied: []contract.RedactionRule{},
+			RedactedFields: []string{}, RedactedFieldCount: 0,
+		},
+		Detail: map[string]any{"reason": reason},
+	})
+	return err
+}
+
 // exportTestSnapshots returns one frozen snapshot for any authorized caller. Authorization is the
 // service's rule under test, so the fake deliberately does not re-implement it.
 type exportTestSnapshots struct {
@@ -1078,5 +1112,150 @@ func TestExportCleanupFailureBecomesTerminalAndNotifies(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("artifact cleanup record missing: %+v", cleanup.Items)
+	}
+}
+
+// TestExportOrphanScanRemovesInterruptedTemporaryFile proves a crash before rename is cleanable.
+func TestExportOrphanScanRemovesInterruptedTemporaryFile(t *testing.T) {
+	h := newExportHarness(t, nil)
+	job := h.enqueue(t, "interrupted-temp")
+	h.process(t)
+	ready := h.get(t, job.Export.ID)
+	tempPath := filepath.Join(h.service.storage.artifacts, ".export-interrupted.tmp")
+	if err := os.WriteFile(tempPath, []byte("partial package"), 0o600); err != nil {
+		t.Fatalf("write interrupted temp: %v", err)
+	}
+	old := h.clock.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(tempPath, old, old); err != nil {
+		t.Fatalf("age interrupted temp: %v", err)
+	}
+	report, err := h.service.SweepExports(context.Background(), h.clock.Now())
+	if err != nil {
+		t.Fatalf("sweep refused its own temporary file: %v", err)
+	}
+	if report.OrphansDeleted < 1 {
+		t.Fatalf("orphan report = %+v", report)
+	}
+	if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+		t.Fatalf("interrupted temporary file was not removed: %v", err)
+	}
+	if _, err := os.Stat(h.artifactPath(ready.ID)); err != nil {
+		t.Fatalf("live artifact was removed with the temp file: %v", err)
+	}
+}
+
+// TestExportAgentDeleteIsDeniedAndAudited proves the Agent refusal is recorded, not just returned.
+func TestExportAgentDeleteIsDeniedAndAudited(t *testing.T) {
+	h := newExportHarness(t, nil)
+	job := h.enqueue(t, "agent-delete")
+	agent := h.actor
+	agent.Principal = domain.Principal{Kind: contract.PrincipalKindAgent,
+		ID: "77777777-7777-4777-8777-777777777777"}
+	agent.OwningUserID = &[]domain.UserID{exportTestUserID}[0]
+	agent.GrantsResolved = true
+	before := h.denials.count()
+	_, err := h.service.DeleteExport(context.Background(), agent, job.Export.ID, "agent")
+	var authErr *app.AuthError
+	if !errors.As(err, &authErr) || authErr.Code != app.AuthCodePermissionDenied {
+		t.Fatalf("Agent delete = %v, want permission_denied", err)
+	}
+	if h.denials.count() <= before {
+		t.Fatal("Agent delete refusal was not audited")
+	}
+	found := false
+	for _, reason := range h.denials.recordedReasons() {
+		if reason == "agent_delete_denied" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Agent delete denial reasons = %v", h.denials.recordedReasons())
+	}
+}
+
+// TestExportAgentDeleteWritesAuthzDenied proves the refusal reaches the real audit chain.
+func TestExportAgentDeleteWritesAuthzDenied(t *testing.T) {
+	h := newExportHarness(t, nil)
+	h.service.denials = &exportAuditDenials{store: h.store, clock: h.clock}
+	job := h.enqueue(t, "agent-delete-audit")
+	agent := h.actor
+	agent.Principal = domain.Principal{Kind: contract.PrincipalKindAgent,
+		ID: "99999999-9999-4999-8999-999999999999"}
+	agent.OwningUserID = &[]domain.UserID{exportTestUserID}[0]
+	agent.GrantsResolved = true
+	if _, err := h.service.DeleteExport(context.Background(), agent, job.Export.ID, "agent"); err == nil {
+		t.Fatal("Agent delete was accepted")
+	}
+	action := domain.AuditActionAuthorizationDenied
+	events, err := h.store.Audit().ListAuditEvents(context.Background(),
+		persistence.AuditEventFilter{Action: &action}, persistence.Page{Limit: 10})
+	if err != nil {
+		t.Fatalf("list denial audit: %v", err)
+	}
+	found := false
+	for _, event := range events.Items {
+		if event.Detail["reason"] == "agent_delete_denied" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("authz.denied with agent_delete_denied not found: %+v", events.Items)
+	}
+}
+
+// TestExportOwningUserCanManageAgentExport proves the owning user is not foreign to its Agent's job.
+func TestExportOwningUserCanManageAgentExport(t *testing.T) {
+	h := newExportHarness(t, nil)
+	agent := h.actor
+	agent.Principal = domain.Principal{Kind: contract.PrincipalKindAgent,
+		ID: "88888888-8888-4888-8888-888888888888"}
+	agent.OwningUserID = &[]domain.UserID{exportTestUserID}[0]
+	agent.GrantsResolved = true
+	job, err := h.service.Enqueue(context.Background(), agent, h.request(t, "agent-owned"))
+	if err != nil {
+		t.Fatalf("Agent enqueue: %v", err)
+	}
+	h.process(t)
+	ready := h.get(t, job.Export.ID)
+	deleted, err := h.service.DeleteExport(context.Background(), h.actor, ready.ID, "owner delete")
+	if err != nil {
+		t.Fatalf("owning user delete: %v", err)
+	}
+	if deleted.DeletedAt == nil {
+		t.Fatal("owning user delete did not mark the Agent-created export")
+	}
+}
+
+// TestExportExecutionFreeSpaceIsRechecked proves the filesystem headroom is checked again before generation.
+func TestExportExecutionFreeSpaceIsRechecked(t *testing.T) {
+	h := newExportHarness(t, nil)
+	job := h.enqueue(t, "execution-free-space")
+	h.service.limits.MinFreeBytes = 1 << 62
+	h.process(t)
+	failed := h.get(t, job.Export.ID)
+	if failed.Status() != contract.ExportStatusFailed ||
+		failed.FailureCode != string(domain.ExportFailureStorageFull) {
+		t.Fatalf("execution free-space = %q/%q", failed.Status(), failed.FailureCode)
+	}
+}
+
+// TestExportStagingKeyIsClearedAfterCleanup proves the staging reference is removed, not restored.
+func TestExportStagingKeyIsClearedAfterCleanup(t *testing.T) {
+	h := newExportHarness(t, nil)
+	job := h.enqueue(t, "staging-key-clear")
+	h.process(t)
+	ready := h.get(t, job.Export.ID)
+	if ready.StagingKey == "" {
+		t.Fatal("sealed export has no staging key before cleanup")
+	}
+	if _, err := h.service.SweepExports(context.Background(), h.clock.Now()); err != nil {
+		t.Fatalf("staging cleanup sweep: %v", err)
+	}
+	cleaned := h.get(t, job.Export.ID)
+	if cleaned.StagingKey != "" {
+		t.Fatalf("staging key was restored after cleanup: %q", cleaned.StagingKey)
+	}
+	if _, err := os.Stat(filepath.Join(h.service.storage.staging, ready.ID)); !os.IsNotExist(err) {
+		t.Fatalf("staging directory still exists: %v", err)
 	}
 }

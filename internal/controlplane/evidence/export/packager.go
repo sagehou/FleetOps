@@ -14,19 +14,19 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
-// ErrPackagingUnavailable reports a format whose builder has not been wired yet. #46 owns the
-// normative AES-256 ZIP writer; #47 refuses that format instead of emitting an unencrypted file
-// under an encrypted format's name.
+// ErrPackagingUnavailable reports a format whose production builder has not been wired. #46 owns
+// the normative AES-256 ZIP writer; this build refuses that format instead of emitting an
+// unencrypted file under an encrypted format's name, and #48 owns the passphrase/delivery path.
 var ErrPackagingUnavailable = errors.New("export packaging is unavailable for this format")
 
 // BundlePackager is the issue-local artifact container.
 //
 // It produces a deterministic ZIP of the derived documents and the accepted attachments plus a
-// README. The manifest is returned alongside the bytes and stored in `export_manifests`; the
-// normative #46 package layout (including manifest.json inside the ZIP and AES-256 encryption)
-// replaces this builder through the Packager port when that Issue lands. The container is useful
-// now because the queue, storage, TTL and cleanup can be tested and operated without pretending
-// the #46 format has been implemented.
+// README. The manifest is returned alongside the bytes and stored in `export_manifests`. #46's
+// `internal/evidencepkg` is merged, but it is not wired here: its builder enforces the strict
+// profile and needs a per-package AES passphrase that #48 must display exactly once; #47 has no
+// delivery route. This container keeps the queue, storage, TTL and cleanup operable until that
+// integration, and the Packager port is the seam.
 type BundlePackager struct {
 	// MaxBytes bounds the in-memory build. The service applies the same limit again before
 	// accepting the result.

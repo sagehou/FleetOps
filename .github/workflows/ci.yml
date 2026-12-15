@@ -4102,6 +4102,12 @@ jobs:
             TestExportStorageRefusesPathEscape
             TestBundlePackagerIsDeterministicAndRejectsAES
             TestExportCleanupFailureDoesNotBlockRetentionCategories
+            TestExportOrphanScanRemovesInterruptedTemporaryFile
+            TestExportAgentDeleteIsDeniedAndAudited
+            TestExportAgentDeleteWritesAuthzDenied
+            TestExportOwningUserCanManageAgentExport
+            TestExportExecutionFreeSpaceIsRechecked
+            TestExportStagingKeyIsClearedAfterCleanup
             TestMigrationHistoryIsContiguousThrough0034
           )
           log=dist/exportjobs/test.log

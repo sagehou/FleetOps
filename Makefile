@@ -1274,7 +1274,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 EXPORTJOBS_DIR ?= $(DIST_DIR)/exportjobs
 EXPORTJOBS_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/controlplane/maintenance/... ./internal/persistence/sqlitestore/... ./internal/domain/... ./cmd/fleetops-controlplane
 EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0034
-EXPORTJOBS_REPEAT_RUN ?= TestExportDuplicateIdempotencyKey|TestExportJobStateMachine|TestExportTTL|TestExportCleanupRetries|TestExportArtifactSHA256|TestExportConcurrency|TestExportFairQueue
+EXPORTJOBS_REPEAT_RUN ?= TestExportDuplicateIdempotencyKey|TestExportJobStateMachine|TestExportTTL|TestExportCleanupRetries|TestExportArtifactSHA256|TestExportConcurrency|TestExportFairQueue|TestExportOrphanScanRemovesInterruptedTemporaryFile|TestExportStagingKeyIsClearedAfterCleanup
 
 .PHONY: exportjobs-test
 exportjobs-test: ## Run export job, storage, quota, delivery and cleanup tests
@@ -1331,6 +1331,12 @@ exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ##
 		TestExportStorageRefusesPathEscape \
 		TestBundlePackagerIsDeterministicAndRejectsAES \
 		TestExportCleanupFailureDoesNotBlockRetentionCategories \
+		TestExportOrphanScanRemovesInterruptedTemporaryFile \
+		TestExportAgentDeleteIsDeniedAndAudited \
+		TestExportAgentDeleteWritesAuthzDenied \
+		TestExportOwningUserCanManageAgentExport \
+		TestExportExecutionFreeSpaceIsRechecked \
+		TestExportStagingKeyIsClearedAfterCleanup \
 		TestMigrationHistoryIsContiguousThrough0034; do \
 		grep -q -- "--- PASS: $$test" $(EXPORTJOBS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \

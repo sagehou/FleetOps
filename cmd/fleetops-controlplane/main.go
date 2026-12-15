@@ -777,7 +777,9 @@ func run(args []string, stdout io.Writer) error {
 
 	// The export service owns the durable queue, the private staging/artifact directory, the
 	// queue and storage quotas and the retryable cleanup queue. It consumes the frozen #44
-	// snapshot and the #45 preparation pass, so it is built after the evidence service.
+	// snapshot and the #45 preparation pass, so it is built after the evidence service. Packaging
+	// currently uses the issue-local strict container; #46's evidencepkg is merged but not wired
+	// because #48 owns the AES passphrase/delivery path (see docs/EVIDENCE-JOBS.md).
 	exportService, err := controlexport.New(controlexport.Config{
 		Store:          store,
 		AuditTx:        auditService,
