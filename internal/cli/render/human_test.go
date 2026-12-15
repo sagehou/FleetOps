@@ -187,6 +187,7 @@ func TestMetricsRenderMissingAggregatesAsDash(t *testing.T) {
 	// A metric without min/max/avg must not be shown as 0: the server did not claim one.
 	entry := generated.MetricBatchItem{
 		SeriesKey:   "cpu.usage_percent",
+		Labels:      map[string]string{"cpu": "0", "mode": "user"},
 		WindowStart: time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC),
 		Unit:        generated.MetricUnitPercent,
 		SampleCount: 5,
@@ -201,6 +202,9 @@ func TestMetricsRenderMissingAggregatesAsDash(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "-") {
 		t.Errorf("a missing aggregate must render as a dash: %s", rendered)
+	}
+	if !strings.Contains(rendered, "cpu=0,mode=user") {
+		t.Errorf("labels must render deterministically so dimensions stay distinguishable: %s", rendered)
 	}
 	if strings.Contains(rendered, "0 0 0") {
 		t.Errorf("a missing aggregate was rendered as zero: %s", rendered)

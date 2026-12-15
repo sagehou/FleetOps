@@ -43,7 +43,7 @@ const (
 	DefaultRetryBase = 5 * time.Second
 	// DefaultRetryMax caps the exponential retry delay.
 	DefaultRetryMax = 5 * time.Minute
-	// DefaultMaxAggregateSeries bounds the number of open aggregation windows.
+	// DefaultMaxAggregateSeries bounds the number of open aggregation dimension windows.
 	DefaultMaxAggregateSeries = defaultMaxAggregateSeries
 	// DefaultJointWarningSeries is how many independent warning series escalate a host.
 	DefaultJointWarningSeries = 3
@@ -132,7 +132,7 @@ type Manager struct {
 	mu           sync.Mutex
 	pending      []pendingSample
 	pendingBytes int
-	// aggregates holds one open rollup per label-free series in normal mode.
+	// aggregates holds one open rollup per (series_key, labels) dimension in normal mode.
 	aggregates map[string]*metricAccumulator
 	// adaptive owns the tier and upload backoff. detector owns the learned baselines.
 	adaptive *adaptiveStateMachine

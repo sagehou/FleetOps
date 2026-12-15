@@ -74,6 +74,13 @@ type TelemetryRepository interface {
 	// after confirming an instance-wide scope.
 	ListEvents(ctx context.Context, filter EventFilter, page Page) (EventPage, error)
 
+	// ListMetricAggregates returns one cursor page of rollups for one node. Every returned
+	// item carries its labels, and the filter includes the labels and window_end dimensions so
+	// the read path keys on (node, series_key, labels, window_end) instead of guessing from
+	// series_key alone. NodeID is required; a missing node is an invalid record rather than an
+	// unbounded cross-node scan.
+	ListMetricAggregates(ctx context.Context, filter MetricAggregateFilter, page Page) (MetricAggregatePage, error)
+
 	// RequestBaselineReset records the opaque token an administrator released for one node.
 	// Baselines live on the Agent, so the Control Plane stores the request and delivers the
 	// token on the next configuration response. Replacing an older token is intentional: the
@@ -200,6 +207,31 @@ type EventFilter struct {
 // EventPage is one page of events.
 type EventPage struct {
 	Items      []domain.Event
+	NextCursor string
+	HasMore    bool
+}
+
+// MetricAggregateFilter is the declared aggregate read filter at the storage boundary.
+//
+// NodeID is the required partition key. SeriesKey, Labels and WindowEnd are optional exact
+// matches; a nil Labels map means any label set, while a non-nil map (including an empty one)
+// matches that exact dimension set. The scope fields mirror EventFilter and are an
+// authorization set rather than a display filter.
+type MetricAggregateFilter struct {
+	NodeID    *domain.NodeID
+	SeriesKey string
+	Labels    map[string]string
+	WindowEnd *domain.Timestamp
+	// Scoped marks the authorization set as authoritative.
+	Scoped              bool
+	Unrestricted        bool
+	AllowedNodeIDs      []domain.NodeID
+	AllowedNodeGroupIDs []domain.NodeGroupID
+}
+
+// MetricAggregatePage is one page of metric aggregations.
+type MetricAggregatePage struct {
+	Items      []domain.MetricAggregate
 	NextCursor string
 	HasMore    bool
 }

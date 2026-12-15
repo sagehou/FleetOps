@@ -66,16 +66,22 @@ func TestSystemdCollectionReportsStateMetrics(t *testing.T) {
 		t.Fatalf("Upload: %v", err)
 	}
 	batches := f.up.metricCalls()
-	if len(batches) != 1 {
-		t.Fatalf("accepted batches = %d, want 1", len(batches))
+	if len(batches) != 2 {
+		t.Fatalf("accepted batches = %d, want the aggregate and labelled-gauge batches", len(batches))
 	}
 
 	byKey := make(map[string][]generated.MetricSample)
-	for _, sample := range batches[0].Samples {
-		if sample.Category == nil || *sample.Category != generated.MetricCategorySystemd {
-			t.Errorf("sample %s has category %v, want systemd", sample.SeriesKey, sample.Category)
+	aggregates := make(map[string][]generated.MetricBatchItem)
+	for _, batch := range batches {
+		for _, sample := range batch.Samples {
+			if sample.Category == nil || *sample.Category != generated.MetricCategorySystemd {
+				t.Errorf("sample %s has category %v, want systemd", sample.SeriesKey, sample.Category)
+			}
+			byKey[sample.SeriesKey] = append(byKey[sample.SeriesKey], sample)
 		}
-		byKey[sample.SeriesKey] = append(byKey[sample.SeriesKey], sample)
+		for _, item := range batch.Aggregates {
+			aggregates[item.SeriesKey] = append(aggregates[item.SeriesKey], item)
+		}
 	}
 	for _, series := range []string{
 		"systemd.unit.active_state",
@@ -105,6 +111,39 @@ func TestSystemdCollectionReportsStateMetrics(t *testing.T) {
 	}
 	if len(units) != 2 {
 		t.Errorf("labelled units = %v, want both units", units)
+	}
+
+	// State rollups are dimensioned by the unit label: each unit has its own aggregate for
+	// every state series, and the trigger gauges stay raw rather than becoming ambiguous
+	// rollups.
+	for _, series := range []string{
+		"systemd.unit.active_state",
+		"systemd.unit.sub_state",
+		"systemd.unit.unit_file_state",
+	} {
+		if len(aggregates[series]) != 2 {
+			t.Errorf("aggregates for %s = %d, want one per unit", series, len(aggregates[series]))
+		}
+		for _, item := range aggregates[series] {
+			if item.Kind != generated.MetricKindState {
+				t.Errorf("aggregate %s kind = %q, want state", series, item.Kind)
+			}
+			if unit := item.Labels["unit"]; unit != "nginx.service" && unit != "certbot.timer" {
+				t.Errorf("aggregate %s has unit label %q", series, unit)
+			}
+		}
+	}
+	activeAggregates := aggregates["systemd.unit.active_state"]
+	if len(activeAggregates) == 2 {
+		for _, item := range activeAggregates {
+			if item.StateValue == nil || *item.StateValue != "active" {
+				t.Errorf("active_state aggregate state = %v, want active", item.StateValue)
+			}
+		}
+	}
+	if len(aggregates["systemd.unit.last_trigger_age_seconds"]) != 0 ||
+		len(aggregates["systemd.unit.next_trigger_in_seconds"]) != 0 {
+		t.Errorf("labelled gauge trigger metrics were aggregated: %v", aggregates)
 	}
 
 	// A trigger instant is reported as an age, never as an absolute timestamp: the contract
@@ -151,6 +190,9 @@ func TestSystemdSamplesHonourTheCategoryGate(t *testing.T) {
 			if sample.Category != nil && *sample.Category == generated.MetricCategorySystemd {
 				t.Fatalf("a gated-off category produced sample %s", sample.SeriesKey)
 			}
+		}
+		if len(batch.Aggregates) != 0 {
+			t.Fatalf("a gated-off category produced %d aggregates", len(batch.Aggregates))
 		}
 	}
 
@@ -206,6 +248,20 @@ func TestSystemdCollectionCollectsNothingSensitive(t *testing.T) {
 			rendered.WriteString(" ")
 		}
 		for key, value := range sample.Labels {
+			rendered.WriteString(key)
+			rendered.WriteString("=")
+			rendered.WriteString(value)
+			rendered.WriteString(" ")
+		}
+	}
+	for _, item := range batches[0].Aggregates {
+		rendered.WriteString(item.SeriesKey)
+		rendered.WriteString(" ")
+		if item.StateValue != nil {
+			rendered.WriteString(*item.StateValue)
+			rendered.WriteString(" ")
+		}
+		for key, value := range item.Labels {
 			rendered.WriteString(key)
 			rendered.WriteString("=")
 			rendered.WriteString(value)
@@ -545,14 +601,16 @@ func TestSystemdTriggerInstantsReachTheReport(t *testing.T) {
 		t.Fatalf("Upload: %v", err)
 	}
 	batches := f.up.metricCalls()
-	if len(batches) != 1 {
-		t.Fatalf("accepted batches = %d, want 1", len(batches))
+	if len(batches) != 2 {
+		t.Fatalf("accepted batches = %d, want the aggregate and labelled-gauge batches", len(batches))
 	}
 
 	gauges := make(map[string]float64)
-	for _, sample := range batches[0].Samples {
-		if sample.Kind == generated.MetricKindGauge {
-			gauges[sample.SeriesKey] = sample.Value
+	for _, batch := range batches {
+		for _, sample := range batch.Samples {
+			if sample.Kind == generated.MetricKindGauge {
+				gauges[sample.SeriesKey] = sample.Value
+			}
 		}
 	}
 	age, ok := gauges["systemd.unit.last_trigger_age_seconds"]

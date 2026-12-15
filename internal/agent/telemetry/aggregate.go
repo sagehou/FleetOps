@@ -12,27 +12,27 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/idgen"
 )
 
 // Metric aggregation for normal-density uploads.
 //
-// The contract's MetricBatchItem describes one rollup per series and one upload window:
-// gauges keep min/max/avg/last, counters keep delta/rate and state metrics keep the last state
-// and the number of transitions. The Agent performs this rollup locally because the normal
-// cadence is one sample per minute and uploading every raw sample would be fifteen times more
-// data than the Control Plane needs while nothing is wrong.
+// The contract's MetricBatchItem describes one rollup per series dimension and one upload
+// window: gauges keep min/max/avg/last, counters keep delta/rate and state metrics keep the
+// last state and the number of transitions. The Agent performs this rollup locally because
+// the normal cadence is one sample per minute and uploading every raw sample would be fifteen
+// times more data than the Control Plane needs while nothing is wrong.
 //
-// Two limits are deliberate:
+// Two rules are deliberate:
 //
-//   - Only series without labels are aggregated. MetricBatchItem has no labels field, so two
-//     disk mounts or network interfaces sharing a series key would become one ambiguous
-//     rollup. Label-bearing series are uploaded as raw samples instead; a contract change can
-//     remove this limitation, but inventing a label-encoded series key would make the wire
-//     identity different from the raw identity and silently break comparisons.
-//   - Every aggregate batch also carries the last raw sample of each aggregated series. The
-//     contract requires at least one sample in a batch, and the last observation preserves
+//   - Counter and state series are aggregated per (series_key, labels) dimension, so two
+//     network interfaces or two systemd units sharing a series key get independent rollups.
+//     Gauge aggregation keeps its original behaviour: only label-free gauges are rolled up
+//     and a labelled gauge stays a raw sample.
+//   - Every aggregate batch also carries the last raw sample of each aggregated dimension.
+//     The contract requires at least one sample in a batch, and the last observation preserves
 //     exactly the value an operator expects to see at the end of the window.
 const (
 	// maxAggregatesPerBatch is the contract's MetricBatch.aggregates maximum.
@@ -53,6 +53,9 @@ type metricAccumulator struct {
 	SeriesKey string
 	Kind      generated.MetricKind
 	Unit      generated.MetricUnit
+	// Labels are the dimensions this window was opened for. They are copied from the first
+	// sample so a caller mutating its map cannot change the identity after the fact.
+	Labels map[string]string
 
 	WindowStart time.Time
 	WindowEnd   time.Time
@@ -80,12 +83,26 @@ func newMetricAccumulator(sample generated.MetricSample) *metricAccumulator {
 		SeriesKey:   sample.SeriesKey,
 		Kind:        sample.Kind,
 		Unit:        sample.Unit,
+		Labels:      copyMetricLabels(sample.Labels),
 		WindowStart: sample.SampledAt,
 		WindowEnd:   sample.SampledAt,
 		lastSample:  sample,
 	}
 	acc.add(sample)
 	return acc
+}
+
+// copyMetricLabels returns a private copy of a label map. Nil and an empty map both mean the
+// unlabelled series and are normalised to nil so the optional wire field stays omitted.
+func copyMetricLabels(labels map[string]string) map[string]string {
+	if len(labels) == 0 {
+		return nil
+	}
+	copied := make(map[string]string, len(labels))
+	for key, value := range labels {
+		copied[key] = value
+	}
+	return copied
 }
 
 // add folds one sample into the window.
@@ -151,6 +168,7 @@ func (a *metricAccumulator) item() generated.MetricBatchItem {
 		SeriesKey:   a.SeriesKey,
 		Kind:        a.Kind,
 		Unit:        a.Unit,
+		Labels:      copyMetricLabels(a.Labels),
 		WindowStart: a.WindowStart,
 		WindowEnd:   a.WindowEnd,
 		SampleCount: a.SampleCount,
@@ -189,19 +207,16 @@ func (m *Manager) ingestSamples(samples []generated.MetricSample) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, sample := range samples {
-		if normal && len(sample.Labels) == 0 {
-			if acc, ok := m.aggregates[sample.SeriesKey]; ok {
+		if normal && aggregatesByDimension(sample) {
+			key := domain.MetricDimensionKey(sample.SeriesKey, sample.Labels)
+			if acc, ok := m.aggregates[key]; ok {
 				acc.add(sample)
 				continue
 			}
 			if len(m.aggregates) >= m.maxAggregateSeries() {
-				m.logger.Warn("aggregation window limit reached; uploading the sample raw",
-					slog.String("series_key", sample.SeriesKey),
-					slog.Int("open_windows", len(m.aggregates)))
-				m.pending = append(m.pending, newPendingSample(sample, tier))
-				continue
+				m.dropOldestAggregateLocked()
 			}
-			m.aggregates[sample.SeriesKey] = newMetricAccumulator(sample)
+			m.aggregates[key] = newMetricAccumulator(sample)
 			continue
 		}
 		m.pending = append(m.pending, newPendingSample(sample, tier))
@@ -249,22 +264,42 @@ func (m *Manager) enforceBufferBoundsLocked() {
 	}
 }
 
-// dropOldestAggregateLocked removes the window with the earliest start.
+// aggregatesByDimension reports whether a normal-tier sample opens or joins an aggregate
+// window. Counter and state rollups are dimensional because MetricBatchItem carries labels;
+// gauge behaviour is unchanged, so a labelled gauge remains a raw sample.
+func aggregatesByDimension(sample generated.MetricSample) bool {
+	if len(sample.Labels) == 0 {
+		return true
+	}
+	switch sample.Kind {
+	case generated.MetricKindCounter, generated.MetricKindState:
+		return true
+	default:
+		return false
+	}
+}
+
+// dropOldestAggregateLocked removes the window with the earliest start. Ties are broken by
+// the canonical dimension key so the choice is deterministic when a bound is reached.
 func (m *Manager) dropOldestAggregateLocked() {
 	oldestKey := ""
-	var oldest time.Time
+	var oldest *metricAccumulator
 	for key, acc := range m.aggregates {
-		if oldestKey == "" || acc.WindowStart.Before(oldest) {
+		if oldest == nil || acc.WindowStart.Before(oldest.WindowStart) ||
+			(acc.WindowStart.Equal(oldest.WindowStart) && key < oldestKey) {
 			oldestKey = key
-			oldest = acc.WindowStart
+			oldest = acc
 		}
 	}
-	if oldestKey == "" {
+	if oldest == nil {
 		return
 	}
 	delete(m.aggregates, oldestKey)
-	m.logger.Warn("metric aggregation buffer is full; dropped the oldest window",
-		slog.String("series_key", oldestKey))
+	m.logger.Warn("metric aggregation window bound reached; dropped the oldest window",
+		slog.String("series_key", oldest.SeriesKey),
+		slog.Any("labels", oldest.Labels),
+		slog.Time("window_start", oldest.WindowStart),
+		slog.Int("open_windows", len(m.aggregates)))
 }
 
 // estimatePendingBytesLocked approximates the memory a flush would encode.
@@ -341,6 +376,7 @@ func (m *Manager) buildAggregateBatchLocked() (*generated.MetricBatch, []byte) {
 	}
 	if len(aggregates) > maxAggregatesPerBatch {
 		aggregates = aggregates[:maxAggregatesPerBatch]
+		samples = samples[:maxAggregatesPerBatch]
 	}
 	batchID, err := idgen.UUID()
 	if err != nil {

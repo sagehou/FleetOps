@@ -69,6 +69,11 @@ schemas:
       labels:
         type: object
         description: Low-cardinality dimensions. High-cardinality or sensitive values are rejected.
+        maxProperties: 32
+        propertyNames:
+          type: string
+          minLength: 1
+          maxLength: 128
         additionalProperties:
           type: string
           maxLength: 128
@@ -90,6 +95,21 @@ schemas:
         $ref: '#/schemas/MetricKind'
       unit:
         $ref: '#/schemas/MetricUnit'
+      labels:
+        type: object
+        description: |
+          Optional low-cardinality dimensions of the rollup. A rollup is keyed by `series_key`
+          and `labels`, so two label sets for one series are distinct dimensions. At most 32
+          keys; keys and values are at most 128 characters. High-cardinality or sensitive
+          values are rejected.
+        maxProperties: 32
+        propertyNames:
+          type: string
+          minLength: 1
+          maxLength: 128
+        additionalProperties:
+          type: string
+          maxLength: 128
       window_start:
         $ref: './common.yaml#/schemas/Timestamp'
       window_end:

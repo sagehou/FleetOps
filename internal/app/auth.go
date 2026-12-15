@@ -57,11 +57,14 @@ const (
 // "unknown user" from "wrong password". Field names the rejected input property for field-level
 // validation, so a client can localize from a stable value.
 type AuthError struct {
-	Code       string
-	Status     int
-	Detail     string
-	Field      string
-	RetryAfter time.Duration
+	Code   string
+	Status int
+	Detail string
+	Field  string
+	// InvalidParamCode is the stable `InvalidParam.code` for Field. An empty value keeps the
+	// historical `invalid_format` default so existing field errors do not change.
+	InvalidParamCode string
+	RetryAfter       time.Duration
 }
 
 // Error implements error without exposing anything beyond the stable detail.
