@@ -94,6 +94,15 @@ No development task, PR, merge or release may require:
 
 Use GitHub-hosted runners, Linux containers, QEMU where needed, fake executables, disposable Docker daemons, mock OIDC/MCP services, synthetic data and deterministic fault injection. Real-world deployment tests are optional, non-blocking supplementary checks only.
 
+## Releases
+
+A `vMAJOR.MINOR.PATCH` tag runs the release gate in `.github/workflows/release.yml`. The gate
+refuses a tag whose commit is not on `main` or whose required checks did not all pass, builds the
+`linux/amd64` and `linux/arm64` binaries and OCI images, records SBOMs, vulnerability reports,
+image digests, checksums and build provenance, and creates a **draft** GitHub Release. Publishing
+the draft is the repository owner's action; see [docs/RELEASE.md](docs/RELEASE.md) and
+[docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md).
+
 ## Repository status
 
 This repository is the clean implementation repository. The previous repository was renamed to `fleetops-old` and is retained as a historical reference. This repository starts with a fresh canonical issue sequence and normative documents. Issue #7 is a closed duplicate from the interrupted migration; do not assign it. Open task titles use matching [NNN] prefixes. Do not copy old repository issue numbers into new dependencies.
@@ -117,6 +126,7 @@ web/src/api/                 Generated API client types and locale negotiation
 docs/                        Normative specifications and ADR index
 docs/INTEGRATION-HARNESS.md  Integration harness contract (#53)
 .github/workflows/ci.yml     Required checks (the only merge gate)
+.github/workflows/release.yml Tag release gate, multi-arch artifacts and draft release
 .github/pull_request_template.md
 Makefile                     Unified task entry point
 ```

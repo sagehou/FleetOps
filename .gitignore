@@ -25,3 +25,7 @@
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Python bytecode from local release tooling
+__pycache__/
+*.pyc

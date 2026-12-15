@@ -1,0 +1,131 @@
+# FleetOps Release Gate
+
+Owner: Issue #29. This page is the operational contract for producing a release. It does not grant
+release authority: creating a tag and publishing the draft are **owner actions**.
+
+## What a release proves
+
+A release tag is accepted only when all of the following are true:
+
+1. The tag looks like `vMAJOR.MINOR.PATCH` (an optional pre-release suffix is allowed).
+2. The tagged commit is reachable from `origin/main`.
+3. A successful `push` run of `.github/workflows/ci.yml` exists for that exact commit on `main`.
+4. Every job that `ci-required` waits on in that run has `conclusion: success`.
+
+The required-check list is parsed from `ci-required.needs` by
+[`tools/release/required_checks.py`](../tools/release/required_checks.py); the release workflow
+does not keep a second hand-maintained list. If a job is added to the aggregate gate, the next
+release requires it automatically.
+
+A green local run or a manually re-run job is not a substitute. The release gate names the Actions
+run it accepted in the summary and in the release manifest.
+
+## Trigger
+
+The workflow is `.github/workflows/release.yml` and runs on a tag push only:
+
+```sh
+git tag -a v1.0.0 -m "FleetOps v1.0.0"
+git push origin v1.0.0
+```
+
+An annotated tag is recommended because it records who tagged the commit and why. Force-moving a
+tag after a release has started is not supported; use a new patch version.
+
+The workflow has no `workflow_dispatch` input. A failed run is retried from the Actions UI or with
+`gh run rerun`, which keeps the same tag and commit. It never falls back to an untagged branch.
+
+## Gate jobs
+
+| Job | What it proves |
+|---|---|
+| `release-preflight` | tag format, `main` ancestry, the required-check run exists, and every required job succeeded |
+| `release-web` | the Web bundle is produced by the same toolchain and lockfile as CI |
+| `release-binaries-<arch>` | all four binaries are cross-built with the version and commit embedded, then ELF-checked |
+| `release-package` | deterministic tarballs for Control Plane and Agent on each architecture |
+| `release-image-scan-<component>-<arch>` | a single-architecture image builds and has no HIGH/CRITICAL vulnerability |
+| `release-images` | multi-architecture `linux/amd64` + `linux/arm64` manifests are pushed to GHCR under the version tag |
+| `release-sbom` | SPDX SBOMs for both architecture binary sets and both image digests |
+| `release-vulnerability` | `govulncheck` JSON and a Trivy filesystem report; a HIGH/CRITICAL finding fails the gate |
+| `release-validation` | empty install, schema-0034 migration, verified backup and isolated restore, safe SIGTERM, integrity check, Agent local-state check |
+| `release-draft` | manifest, release notes and `SHA256SUMS.txt`; build-provenance attestations; a **draft** GitHub Release |
+
+The image is not pushed until both architecture scans have passed. If any later job fails, no
+draft release is created; the already-pushed versioned image tags are the only partial artifact and
+must be deleted or superseded by a new patch version before retrying.
+
+## Artifacts
+
+| Artifact | Contents |
+|---|---|
+| `fleetops-controlplane_<version>_linux_<arch>.tar.gz` | `fleetops-controlplane`, `fleetopsctl`, built `web/`, Compose example, README, docs |
+| `fleetops-agent_<version>_linux_<arch>.tar.gz` | `fleetops-agent`, `fleetops-helper`, systemd units, install helper, README, docs |
+| `image-digests.json` | image repository, immutable version tag, manifest digest and both platforms |
+| `sbom/*.spdx.json` | binary and image SBOMs (SPDX JSON) |
+| `vulnerability/*.json` | `govulncheck`, Trivy filesystem and per-image Trivy reports |
+| `validation/validation-report.json` | the runtime checks above, with schema versions and outcomes |
+| `manifest.json` | version, commit, source link, accepted CI run, image digests and every artifact digest |
+| `SHA256SUMS.txt` | SHA-256 for every release file except itself |
+| `RELEASE-NOTES.md` | [RELEASE-NOTES.md](RELEASE-NOTES.md) plus tag/commit/run metadata |
+
+The GitHub Release is created with `--draft`. **Publishing the draft is the owner's action.** The
+workflow deliberately has no `gh release edit --draft=false` step.
+
+## After the workflow
+
+The release owner should:
+
+1. Open the draft release and confirm the tag, commit and required-check run match the intended
+   change.
+2. Read [RELEASE-NOTES.md](RELEASE-NOTES.md), especially the scope declaration and known
+   limitations, and remove any claim that overstates what this tag contains.
+3. Verify the checksums and attestations:
+
+   ```sh
+   gh release download v1.0.0 --pattern 'SHA256SUMS.txt'
+   sha256sum -c SHA256SUMS.txt
+   gh attestation verify fleetops-controlplane_v1.0.0_linux_amd64.tar.gz \
+     --repo sagehou/FleetOps
+   docker buildx imagetools inspect ghcr.io/sagehou/fleetops-controlplane:v1.0.0
+   ```
+
+4. Confirm the GHCR packages are visible to the intended audience. Version tags never include
+   `latest`; tag immutability should also be enabled on the package.
+5. Publish the draft, or leave it as a draft and start a new patch release.
+
+## Retry and failure rules
+
+- A failed required-check lookup is not a transient permission problem to bypass. Fix the CI run or
+  tag a newer commit.
+- If a release job fails before `release-draft`, re-run that job. The preflight is re-evaluated on
+  every run and must still pass.
+- If `release-draft` fails after images were pushed, the image tag already exists. Do not edit it;
+  fix the cause and release a new patch version (or delete the package version explicitly).
+- If the draft already exists, the workflow replaces it only when it is still a draft. It refuses
+  to touch a published release.
+
+## Local reproduction
+
+The same commands are available through the Makefile, but local output is not acceptance evidence:
+
+```sh
+make cross-build VERSION=v1.0.0 COMMIT=$(git rev-parse HEAD)
+make web-install web-build
+make release-package RELEASE_ARCH=amd64 VERSION=v1.0.0 COMMIT=$(git rev-parse HEAD)
+make release-verify VERSION=v1.0.0
+make release-required-checks
+```
+
+`release-verify` compiles `tools/release/olddb`, starts the Control Plane on disposable data
+directories, and never opens a real database.
+
+## Deliberate limits
+
+- The release gate does not contact a real VPS, physical ARM device, production OIDC provider,
+  Gotify/Healthchecks account, S3/SSH backend or restic repository. Those are non-blocking
+  post-release observations, per the project baseline.
+- The release gate does not prove the browser matrix or a human setup flow; the `web` and
+  `integration` jobs cover those with doubles and emulation.
+- The release gate is not an external penetration test. It is an evidence-backed review of the
+  invariants in [SECURITY-INVARIANTS.md](SECURITY-INVARIANTS.md); see
+  [RELEASE-SECURITY-REVIEW.md](RELEASE-SECURITY-REVIEW.md).

@@ -1,0 +1,32 @@
+# FleetOps Agent image.
+#
+# The supported Agent deployment remains the unprivileged systemd unit in deploy/systemd. This
+# image is produced so the release has an inspectable, digest-pinned OCI artifact for both
+# architectures and so registry delivery matches the Control Plane. It contains no shell and no
+# host service manager, which is why the systemd tarball remains the documented runtime.
+ARG BASE_IMAGE=gcr.io/distroless/static-debian12:nonroot
+FROM ${BASE_IMAGE}
+
+ARG TARGETARCH=amd64
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG BUILD_TIME=unknown
+
+LABEL org.opencontainers.image.title="FleetOps Agent" \
+      org.opencontainers.image.description="FleetOps Linux Agent and restricted privileged helper" \
+      org.opencontainers.image.url="https://github.com/sagehou/FleetOps" \
+      org.opencontainers.image.source="https://github.com/sagehou/FleetOps" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILD_TIME}" \
+      org.opencontainers.image.licenses="NOASSERTION"
+
+COPY --chown=65532:65532 dist/linux-${TARGETARCH}/fleetops-agent /usr/local/bin/fleetops-agent
+COPY --chown=65532:65532 dist/linux-${TARGETARCH}/fleetops-helper /usr/local/bin/fleetops-helper
+
+USER 65532:65532
+WORKDIR /var/lib/fleetops-agent
+VOLUME ["/var/lib/fleetops-agent"]
+
+ENTRYPOINT ["/usr/local/bin/fleetops-agent"]
+CMD ["-data-dir", "/var/lib/fleetops-agent", "-log-format", "json"]

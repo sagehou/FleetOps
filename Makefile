@@ -2586,6 +2586,45 @@ web-audit: ## Audit Web dependencies at high severity and above
 .PHONY: audit
 audit: go-vulncheck web-audit secret-scan ## Run every security gate
 
+## --- release (Issue #29) ----------------------------------------------------
+#
+# The release workflow uses these targets so a local invocation and the published gate run the
+# same commands. `release-verify` expects the linux/amd64 binaries from `make cross-build` and the
+# built Web bundle; it never opens a real data directory.
+
+RELEASE_ARCH ?= amd64
+RELEASE_OUT_DIR ?= $(DIST_DIR)/release
+RELEASE_BIN_DIR ?= $(DIST_DIR)/linux-$(RELEASE_ARCH)
+RELEASE_WEB_DIR ?= $(WEB_DIR)/dist
+RELEASE_OLDDB_VERSION ?= 34
+RELEASE_CI_RUN_URL ?=
+RELEASE_SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || echo 0)
+
+.PHONY: release-required-checks
+release-required-checks: ## Print the required-check names derived from ci-required.needs
+	python3 tools/release/required_checks.py .github/workflows/ci.yml
+
+.PHONY: release-package
+release-package: ## Package one architecture's binaries and Web bundle into $(RELEASE_OUT_DIR)
+	RELEASE_VERSION='$(VERSION)' RELEASE_COMMIT='$(COMMIT)' RELEASE_ARCH='$(RELEASE_ARCH)' \
+	RELEASE_BIN_DIR='$(RELEASE_BIN_DIR)' RELEASE_WEB_DIR='$(RELEASE_WEB_DIR)' \
+	RELEASE_OUT_DIR='$(RELEASE_OUT_DIR)' RELEASE_SOURCE_DATE_EPOCH='$(RELEASE_SOURCE_DATE_EPOCH)' \
+	./tools/release/package.sh
+
+.PHONY: release-verify
+release-verify: ## Validate empty install, migration, backup/restore and shutdown on built artifacts
+	RELEASE_BIN_DIR='$(DIST_DIR)/linux-amd64' RELEASE_WEB_DIR='$(RELEASE_WEB_DIR)' \
+	RELEASE_REPO_ROOT='$(CURDIR)' RELEASE_VERSION='$(VERSION)' \
+	RELEASE_OLDDB_VERSION='$(RELEASE_OLDDB_VERSION)' \
+	RELEASE_REPORT_PATH='$(RELEASE_OUT_DIR)/validation/validation-report.json' \
+	./tools/release/verify-release.sh
+
+.PHONY: release-assemble
+release-assemble: ## Write manifest.json, RELEASE-NOTES.md and SHA256SUMS.txt from downloaded artifacts
+	RELEASE_DIR='$(RELEASE_OUT_DIR)' RELEASE_VERSION='$(VERSION)' RELEASE_COMMIT='$(COMMIT)' \
+	RELEASE_CI_RUN_URL='$(RELEASE_CI_RUN_URL)' RELEASE_SOURCE_DATE_EPOCH='$(RELEASE_SOURCE_DATE_EPOCH)' \
+	python3 tools/release/assemble.py
+
 ## --- housekeeping ----------------------------------------------------------
 
 .PHONY: clean
