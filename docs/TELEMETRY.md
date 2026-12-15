@@ -222,9 +222,11 @@ The Control Plane stores each rollup in `metric_aggregates` inside the same tran
 batch. Migration `adaptive/0036` rebuilds the table with `labels` as canonical JSON defaulting
 to `{}` in the primary key `(batch_id, series_key, labels, window_start, window_end)`, copies
 every pre-#84 row with `{}` and recreates the indexes plus
-`metric_aggregates_dimension_idx (node_id, series_key, labels, window_end)`. A replayed batch
-is recognised by `batch_id` before any aggregate row is written, so a retry cannot
-double-count. `ListMetricAggregates` filters on the node, series key, exact label map (a nil
+`metric_aggregates_dimension_idx (node_id, series_key, labels, window_end)` and refreshes
+planner statistics with `ANALYZE metric_aggregates`. Sample and aggregate inserts are chunked
+multi-row statements inside the same batch transaction, and empty labels serialize directly to
+`{}` without a per-row JSON encoder. A replayed batch is recognised by `batch_id` before any
+aggregate row is written, so a retry cannot double-count. `ListMetricAggregates` filters on the node, series key, exact label map (a nil
 map means any labels; a non-nil map, including `{}`, matches that exact set) and exact
 `window_end`; this is the server-side read path for the future contract route, not a new
 advertised HTTP API.

@@ -206,8 +206,10 @@ same-series/same-window rollups for different dimensions coexist and a replay st
 per batch. Existing pre-#84 rows are copied with `{}` and remain readable through the empty-label
 filter. The migration recreates the 0020/0023 indexes and adds
 `metric_aggregates_dimension_idx (node_id, series_key, labels, window_end)` for the server read
-path keyed by `(node, series_key, labels, window_end)`. No `metric_batches` or `metric_samples`
-row changes, and no existing label-free reader loses its data.
+path keyed by `(node, series_key, labels, window_end)`. The migration then runs `ANALYZE
+metric_aggregates` so the rebuilt table's planner statistics are current instead of describing
+the dropped pre-rebuild indexes. No `metric_batches` or `metric_samples` row changes, and no
+existing label-free reader loses its data.
 
 ### Legal Hold (Issue #49)
 

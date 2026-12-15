@@ -3,6 +3,7 @@ package sqlitestore_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -139,6 +140,20 @@ func TestMetricAggregatesWithLabelsPersistAndReadByDimension(t *testing.T) {
 		t.Fatalf("all dimension items = %d, want 4", len(all.Items))
 	}
 
+	// The exact dimension lookup must use the new dimension index, and the batch replay /
+	// conflict target must match the primary-key autoindex rather than scanning the table.
+	assertMetricAggregatePlanUses(t, store,
+		"SELECT batch_id FROM metric_aggregates WHERE node_id = ? AND series_key = ? AND labels = ? AND window_end = ? ORDER BY series_key, labels, window_end, batch_id LIMIT ?",
+		[]any{nodeID, "system.network.received_bytes", `{"interface":"eth1"}`,
+			now.Format("2006-01-02T15:04:05.000000000Z07:00"), 10},
+		"metric_aggregates_dimension_idx")
+	assertMetricAggregatePlanUses(t, store,
+		"SELECT batch_id FROM metric_aggregates WHERE batch_id = ? AND series_key = ? AND labels = ? AND window_start = ? AND window_end = ?",
+		[]any{"batch-labels-read", "system.network.received_bytes", `{"interface":"eth1"}`,
+			earlier.Format("2006-01-02T15:04:05.000000000Z07:00"),
+			now.Format("2006-01-02T15:04:05.000000000Z07:00")},
+		"sqlite_autoindex_metric_aggregates")
+
 	pageOne, err := store.Telemetry().ListMetricAggregates(ctx, persistence.MetricAggregateFilter{
 		NodeID:    &nodeID,
 		SeriesKey: "system.network.received_bytes",
@@ -185,6 +200,37 @@ func TestMetricAggregatesWithLabelsPersistAndReadByDimension(t *testing.T) {
 	}
 }
 
+// assertMetricAggregatePlanUses checks the SQLite planner picks the named index and never
+// falls back to a full table scan for the aggregate read/lookup predicates.
+func assertMetricAggregatePlanUses(t *testing.T, store *sqlitestore.Store, query string, args []any, index string) {
+	t.Helper()
+	rows, err := store.Database().Reader().QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("explain query plan: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	foundIndex := false
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatalf("scan query plan: %v", err)
+		}
+		if strings.Contains(detail, "SCAN metric_aggregates") {
+			t.Fatalf("query plan scans metric_aggregates: %s", detail)
+		}
+		if strings.Contains(detail, index) {
+			foundIndex = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate query plan: %v", err)
+	}
+	if !foundIndex {
+		t.Fatalf("query plan did not use %s", index)
+	}
+}
+
 // TestMetricAggregatesMigrationPreservesUnlabelledRows proves migration 0036 rebuilds the
 // aggregate table without losing pre-#84 rows: the old row gains labels = {}, stays readable
 // through the exact empty-label filter, and a new labelled row with the same series and window
@@ -211,7 +257,7 @@ func TestMetricAggregatesMigrationPreservesUnlabelledRows(t *testing.T) {
 		t.Fatalf("build pre-0036 set: %v", err)
 	}
 
-	store := openStore(t)
+	store := openEmptyStore(t)
 	if _, err := preSet.Apply(ctx, store.Database().Writer(), migrate.Options{}); err != nil {
 		t.Fatalf("apply pre-0036 set: %v", err)
 	}
@@ -326,5 +372,13 @@ INSERT INTO metric_aggregates (
 	}
 	if indexColumns != 4 {
 		t.Fatalf("metric_aggregates_dimension_idx columns = %d, want 4 (node_id, series_key, labels, window_end)", indexColumns)
+	}
+	var statRows int
+	if err := store.Database().Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'metric_aggregates'`).Scan(&statRows); err != nil {
+		t.Fatalf("read metric aggregate planner statistics: %v", err)
+	}
+	if statRows == 0 {
+		t.Fatal("migration 0036 rebuilt metric_aggregates without refreshing sqlite_stat1")
 	}
 }

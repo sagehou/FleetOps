@@ -259,6 +259,26 @@ UPDATE node_connectivity
 	return applied, nil
 }
 
+// metricWriteChunkSize bounds one multi-row INSERT below SQLite's 999-variable floor: a
+// sample row binds 13 columns and an aggregate row 19, so 32 rows need at most 608 parameters.
+// Batching rows removes per-row statement execution from the hot ingestion path while one
+// transaction still makes the whole batch atomic.
+const metricWriteChunkSize = 32
+
+const (
+	metricSampleRowPlaceholders    = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	metricAggregateRowPlaceholders = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+// encodeMetricLabels stores the canonical empty object for a label-free series without
+// constructing a JSON encoder per row, and canonical JSON for a labelled dimension.
+func encodeMetricLabels(labels map[string]string) (string, error) {
+	if len(labels) == 0 {
+		return "{}", nil
+	}
+	return marshalJSON(labels, "{}")
+}
+
 // ApplyMetricBatch stores one batch and its samples atomically.
 func (t *telemetryRepo) ApplyMetricBatch(ctx context.Context, batch domain.MetricBatch, receivedAt domain.Timestamp) (persistence.MetricBatchResult, error) {
 	if err := batch.Validate(0); err != nil {
@@ -298,83 +318,92 @@ VALUES (?, ?, ?, ?, ?, 0, ?)`,
 			return fmt.Errorf("record metric batch: %w", err)
 		}
 
-		sampleStatement := prepareTelemetryStatement(ctx, tx, `
-INSERT INTO metric_samples (
-    agent_id, sample_id, batch_id, node_id, series_key, kind, category, unit,
-    value, state_value, labels, sampled_at, received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (agent_id, sample_id) DO NOTHING`)
-		if sampleStatement != nil {
-			defer func() { _ = sampleStatement.Close() }()
-		}
+		receivedAtText := formatTime(receivedAt)
 		inserted := 0
-		for _, sample := range batch.Samples {
-			category := sample.Category
-			if category == "" {
-				// The contract leaves category optional; an unclassified sample is basic,
-				// not a reason to reject an otherwise valid batch.
-				category = contract.MetricCategoryBasic
+		for start := 0; start < len(batch.Samples); start += metricWriteChunkSize {
+			end := start + metricWriteChunkSize
+			if end > len(batch.Samples) {
+				end = len(batch.Samples)
 			}
-			labels, err := marshalJSON(sample.Labels, "{}")
-			if err != nil {
-				return err
-			}
-			insert, err := execTelemetryStatement(ctx, tx, sampleStatement, `
-INSERT INTO metric_samples (
+			query := strings.Builder{}
+			query.WriteString(`INSERT INTO metric_samples (
     agent_id, sample_id, batch_id, node_id, series_key, kind, category, unit,
     value, state_value, labels, sampled_at, received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (agent_id, sample_id) DO NOTHING`,
-				batch.AgentID, sample.SampleID, batch.BatchID, batch.NodeID,
-				sample.SeriesKey, string(sample.Kind), string(category), string(sample.Unit),
-				sample.Value, sample.StateValue, labels,
-				formatTime(sample.SampledAt), formatTime(receivedAt))
-			if err != nil {
-				return fmt.Errorf("record metric sample %s: %w", sample.SampleID, err)
+) VALUES `)
+			args := make([]any, 0, (end-start)*13)
+			for index := start; index < end; index++ {
+				if index > start {
+					query.WriteString(", ")
+				}
+				query.WriteString(metricSampleRowPlaceholders)
+				sample := batch.Samples[index]
+				category := sample.Category
+				if category == "" {
+					// The contract leaves category optional; an unclassified sample is basic,
+					// not a reason to reject an otherwise valid batch.
+					category = contract.MetricCategoryBasic
+				}
+				labels, err := encodeMetricLabels(sample.Labels)
+				if err != nil {
+					return err
+				}
+				args = append(args,
+					batch.AgentID, sample.SampleID, batch.BatchID, batch.NodeID,
+					sample.SeriesKey, string(sample.Kind), string(category), string(sample.Unit),
+					sample.Value, sample.StateValue, labels,
+					formatTime(sample.SampledAt), receivedAtText)
 			}
-			affected, err := insert.RowsAffected()
+			query.WriteString(" ON CONFLICT (agent_id, sample_id) DO NOTHING")
+			result, err := tx.ExecContext(ctx, query.String(), args...)
 			if err != nil {
-				return fmt.Errorf("count metric sample %s: %w", sample.SampleID, err)
+				return fmt.Errorf("record metric samples %d..%d: %w", start, end-1, err)
+			}
+			affected, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count recorded metric samples: %w", err)
 			}
 			inserted += int(affected)
 		}
 
-		aggregateStatement := prepareTelemetryStatement(ctx, tx, `
-INSERT INTO metric_aggregates (
-    batch_id, node_id, agent_id, series_key, labels, kind, unit,
-    window_start, window_end, sample_count, min, max, avg, last,
-    delta, rate_per_second, state_value, transitions, received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (batch_id, series_key, labels, window_start, window_end) DO NOTHING`)
-		if aggregateStatement != nil {
-			defer func() { _ = aggregateStatement.Close() }()
-		}
 		aggregates := 0
-		for _, aggregate := range batch.Aggregates {
-			stateValue := aggregate.StateValue
-			labels, err := marshalJSON(aggregate.Labels, "{}")
-			if err != nil {
-				return err
+		for start := 0; start < len(batch.Aggregates); start += metricWriteChunkSize {
+			end := start + metricWriteChunkSize
+			if end > len(batch.Aggregates) {
+				end = len(batch.Aggregates)
 			}
-			insert, err := execTelemetryStatement(ctx, tx, aggregateStatement, `
-INSERT INTO metric_aggregates (
+			query := strings.Builder{}
+			query.WriteString(`INSERT INTO metric_aggregates (
     batch_id, node_id, agent_id, series_key, labels, kind, unit,
     window_start, window_end, sample_count, min, max, avg, last,
     delta, rate_per_second, state_value, transitions, received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (batch_id, series_key, labels, window_start, window_end) DO NOTHING`,
-				batch.BatchID, batch.NodeID, batch.AgentID, aggregate.SeriesKey,
-				labels, string(aggregate.Kind), string(aggregate.Unit),
-				formatTime(aggregate.WindowStart), formatTime(aggregate.WindowEnd),
-				aggregate.SampleCount, aggregate.Min, aggregate.Max, aggregate.Avg,
-				aggregate.Last, aggregate.Delta, aggregate.RatePerSecond,
-				stateValue, aggregate.Transitions, formatTime(receivedAt))
-			if err != nil {
-				return fmt.Errorf("record metric aggregate %s: %w", aggregate.SeriesKey, err)
+) VALUES `)
+			args := make([]any, 0, (end-start)*19)
+			for index := start; index < end; index++ {
+				if index > start {
+					query.WriteString(", ")
+				}
+				query.WriteString(metricAggregateRowPlaceholders)
+				aggregate := batch.Aggregates[index]
+				labels, err := encodeMetricLabels(aggregate.Labels)
+				if err != nil {
+					return err
+				}
+				args = append(args,
+					batch.BatchID, batch.NodeID, batch.AgentID, aggregate.SeriesKey,
+					labels, string(aggregate.Kind), string(aggregate.Unit),
+					formatTime(aggregate.WindowStart), formatTime(aggregate.WindowEnd),
+					aggregate.SampleCount, aggregate.Min, aggregate.Max, aggregate.Avg,
+					aggregate.Last, aggregate.Delta, aggregate.RatePerSecond,
+					aggregate.StateValue, aggregate.Transitions, receivedAtText)
 			}
-			affected, err := insert.RowsAffected()
+			query.WriteString(" ON CONFLICT (batch_id, series_key, labels, window_start, window_end) DO NOTHING")
+			result, err := tx.ExecContext(ctx, query.String(), args...)
 			if err != nil {
-				return fmt.Errorf("count metric aggregate %s: %w", aggregate.SeriesKey, err)
+				return fmt.Errorf("record metric aggregates %d..%d: %w", start, end-1, err)
+			}
+			affected, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count recorded metric aggregates: %w", err)
 			}
 			aggregates += int(affected)
 		}
@@ -1379,32 +1408,4 @@ func (t *telemetryRepo) writeExec(ctx context.Context, query string, args ...any
 		return execErr
 	})
 	return result, err
-}
-
-// prepareTelemetryStatement prepares a statement when the transaction handle supports it.
-//
-// database/sql does not cache a statement between ExecContext calls. Preparing once per batch
-// turns thousands of SQL parses into one and is what keeps the 5 000-sample contract maximum
-// inside the Control Plane's transaction budget. A handle without PrepareContext (a narrow
-// test double) falls back to the ordinary ExecContext path.
-func prepareTelemetryStatement(ctx context.Context, tx dbTX, query string) *sql.Stmt {
-	preparer, ok := tx.(interface {
-		PrepareContext(context.Context, string) (*sql.Stmt, error)
-	})
-	if !ok {
-		return nil
-	}
-	statement, err := preparer.PrepareContext(ctx, query)
-	if err != nil {
-		return nil
-	}
-	return statement
-}
-
-// execTelemetryStatement executes on the prepared statement when present.
-func execTelemetryStatement(ctx context.Context, tx dbTX, statement *sql.Stmt, query string, args ...any) (sql.Result, error) {
-	if statement != nil {
-		return statement.ExecContext(ctx, args...)
-	}
-	return tx.ExecContext(ctx, query, args...)
 }

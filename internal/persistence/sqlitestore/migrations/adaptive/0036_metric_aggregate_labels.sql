@@ -68,3 +68,7 @@ CREATE INDEX metric_aggregates_window_end_idx
 	ON metric_aggregates (window_end);
 CREATE INDEX metric_aggregates_dimension_idx
 	ON metric_aggregates (node_id, series_key, labels, window_end);
+
+-- Refresh the planner statistics for the rebuilt table so the new dimension index is chosen
+-- by the read query without falling back to a table scan or a stale pre-rebuild entry.
+ANALYZE metric_aggregates;
