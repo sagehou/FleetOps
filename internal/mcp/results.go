@@ -38,6 +38,10 @@ type toolResult struct {
 	Content    []textContent      `json:"content"`
 	IsError    bool               `json:"isError,omitempty"`
 	Problem    *generated.Problem `json:"fleetops_problem,omitempty"`
+	// Reason is the stable machine reason for a domain refusal, when the Problem's code is too
+	// coarse to distinguish variants (for example preauthorization_required versus
+	// scope_not_covered). It is a fixed vocabulary, never formatted prose.
+	Reason string `json:"fleetops_reason,omitempty"`
 }
 
 // textContent is one MCP text content block.
@@ -129,6 +133,14 @@ func summarize(payload any) string {
 		return fmt.Sprintf("plan %s is %s (%s); approval required=%t", value.PlanID, value.Status, value.Risk, value.RequiresApproval)
 	case operationTaskView:
 		return fmt.Sprintf("task %s is %s for plan %s", value.TaskID, value.Status, optionalPlanID(value.PlanID))
+	case exportPreauthorizationView:
+		return fmt.Sprintf("export preauthorization %s for agent %s is %s", value.ID, value.AgentID, value.Status)
+	case exportPreauthorizationListView:
+		return fmt.Sprintf("%d export preauthorization(s) returned; has_more=%t", len(value.Items), value.Page.HasMore)
+	case exportJobView:
+		return fmt.Sprintf("export %s is %s at %.0f%%", value.ExportID, value.Status, value.ProgressPercent)
+	case exportDownloadView:
+		return fmt.Sprintf("export %s is delivered by %s with sha256 %s", value.ExportID, value.Delivery, value.SHA256)
 	default:
 		return "ok"
 	}
@@ -269,6 +281,8 @@ func statusForCode(code contract.ErrorCode) int {
 		return 429
 	case contract.ErrorCodeDependencyUnavailable:
 		return 503
+	case contract.ErrorCodeConflict, contract.ErrorCodeTaskNotCancellable:
+		return 409
 	default:
 		return 500
 	}

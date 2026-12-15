@@ -50,12 +50,14 @@ type ExportRequest struct {
 	// SnapshotID is the frozen #44 evidence snapshot the package documents. It is required.
 	SnapshotID domain.EvidenceSnapshotID
 	// Format selects the delivery format. #46 owns the AES-256 writer; this build runs the strict
-	// format through its issue-local container and refuses AES until #48 wires passphrase/delivery.
+	// format through its issue-local container and refuses AES because Web passphrase delivery is
+	// not wired. #48 is the MCP resource path and never carries an AES passphrase.
 	Format domain.ExportFormat
 	// Profile is the redaction profile both #45 passes must use.
 	Profile domain.RedactionProfile
-	// AllowUnscanned admits an unscanned attachment into the AES format only; the ordinary ZIP
-	// always excludes it.
+	// AllowUnscanned is the explicit confirmation that admits a confirmed passphrase-protected
+	// archive into the strict ZIP unchanged and marked Unscanned (Q294). An ordinary unscanned
+	// binary remains excluded.
 	AllowUnscanned bool
 	// IdempotencyKey is required. A duplicate key with the same canonical request returns the
 	// original Export ID instead of creating a second job.

@@ -16,17 +16,19 @@ import (
 
 // ErrPackagingUnavailable reports a format whose production builder has not been wired. #46 owns
 // the normative AES-256 ZIP writer; this build refuses that format instead of emitting an
-// unencrypted file under an encrypted format's name, and #48 owns the passphrase/delivery path.
+// unencrypted file under an encrypted format's name. AES-256 Web delivery and its one-time
+// passphrase are not implemented; #48 is the MCP-only surface.
 var ErrPackagingUnavailable = errors.New("export packaging is unavailable for this format")
 
 // BundlePackager is the issue-local artifact container.
 //
 // It produces a deterministic ZIP of the derived documents and the accepted attachments plus a
 // README. The manifest is returned alongside the bytes and stored in `export_manifests`. #46's
-// `internal/evidencepkg` is merged, but it is not wired here: its builder enforces the strict
-// profile and needs a per-package AES passphrase that #48 must display exactly once; #47 has no
-// delivery route. This container keeps the queue, storage, TTL and cleanup operable until that
-// integration, and the Packager port is the seam.
+// `internal/evidencepkg` is merged, but it is not wired here: AES-256 Web delivery and its
+// one-time passphrase remain unwired, and #48 is the MCP resource path, not an HTTPS route. This
+// container keeps the queue, storage, TTL and cleanup operable until that integration, and the
+// Packager port is the seam. It carries only attachments admitted by #45, including the confirmed
+// Q294 archive unchanged and marked Unscanned.
 type BundlePackager struct {
 	// MaxBytes bounds the in-memory build. The service applies the same limit again before
 	// accepting the result.
@@ -108,6 +110,12 @@ func (p *BundlePackager) Build(ctx context.Context, request PackageRequest) (Pac
 		})
 	}
 	for _, attachment := range attachments {
+		if contract.ManifestEntryStatus(attachment.Status) == contract.ManifestEntryStatusUnscanned &&
+			(!request.Run.AllowUnscanned || !confirmedEncryptedArchive(request.Run, attachment.ID)) {
+			return Package{}, fmt.Errorf(
+				"export: attachment %q is unscanned without a confirmed passphrase-protected archive",
+				attachment.Path)
+		}
 		if err := writeZipEntry(archive, attachment.Path, attachment.Content, fixed); err != nil {
 			return Package{}, err
 		}
@@ -141,15 +149,57 @@ func (p *BundlePackager) Build(ctx context.Context, request PackageRequest) (Pac
 			SidecarSHA256Available: true,
 			RangeRequestsSupported: true,
 		},
-		Hold:            request.Export.Hold,
-		MissingEvidence: manifestMissing(request.Snapshot),
+		Hold: request.Export.Hold,
 	}
+	manifest.MissingEvidence = append(manifestMissing(request.Snapshot),
+		missingAttachmentEvidence(request.Run, request.GeneratedAt)...)
 	if err := manifest.Validate(request.Export.ID); err != nil {
 		return Package{}, fmt.Errorf("export: manifest is invalid: %w", err)
 	}
 	return Package{
 		Content: content, SHA256: digest, SizeBytes: int64(len(content)), Manifest: manifest,
 	}, nil
+}
+
+// confirmedEncryptedArchive reports whether the run recorded one attachment as the Q294
+// passphrase-protected-archive exception.
+func confirmedEncryptedArchive(run domain.EvidenceRedactionRun, attachmentID string) bool {
+	for _, attachment := range run.Attachments {
+		if attachment.ID != attachmentID {
+			continue
+		}
+		return attachment.Scan.Status == domain.ScanStatusUnscanned &&
+			attachment.Scan.Archive != nil && attachment.Scan.Archive.Encrypted
+	}
+	return false
+}
+
+// missingAttachmentEvidence records attachments the run excluded or quarantined. Their bytes are
+// never written; only the declared absence and its stable reason enter the manifest.
+func missingAttachmentEvidence(run domain.EvidenceRedactionRun,
+	generatedAt domain.Timestamp) []domain.MissingEvidence {
+	missing := make([]domain.MissingEvidence, 0)
+	for _, attachment := range run.Attachments {
+		switch attachment.Status {
+		case contract.ManifestEntryStatusExcluded:
+			missing = append(missing, domain.MissingEvidence{
+				Source:     "attachment:" + attachment.ID,
+				Reason:     "excluded_by_policy",
+				RecordedAt: generatedAt,
+				Detail:     "the #45 scan decision for this format excludes the attachment",
+			})
+		case contract.ManifestEntryStatusQuarantined:
+			missing = append(missing, domain.MissingEvidence{
+				Source:     "attachment:" + attachment.ID,
+				Reason:     "quarantined",
+				RecordedAt: generatedAt,
+				Detail:     "the attachment is quarantined and excluded from every package",
+			})
+		default:
+			continue
+		}
+	}
+	return missing
 }
 
 // validatePackageName refuses unsafe, empty and reserved package paths.
