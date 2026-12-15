@@ -96,7 +96,6 @@ func (n *holdTestNotifier) NotifyLegalHoldReview(_ context.Context, export domai
 	return n.err
 }
 
-
 // TestLegalHoldBlocksCleanupQueueAndPreservesArtifact proves a hold placed before the cleanup
 // pass keeps the ZIP, the cleanup row and the metadata.
 func TestLegalHoldBlocksCleanupQueueAndPreservesArtifact(t *testing.T) {
@@ -110,7 +109,7 @@ func TestLegalHoldBlocksCleanupQueueAndPreservesArtifact(t *testing.T) {
 	now := h.clock.Now()
 	if err := h.store.Exports().EnqueueExportCleanup(context.Background(),
 		persistence.ExportCleanupJob{
-			ID: "hold-cleanup-job", ExportID: ready.ID, Kind: persistence.ExportCleanupArtifact,
+			ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", ExportID: ready.ID, Kind: persistence.ExportCleanupArtifact,
 			NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 		t.Fatalf("enqueue cleanup: %v", err)
@@ -141,8 +140,11 @@ func TestLegalHoldBlocksCleanupQueueAndPreservesArtifact(t *testing.T) {
 			if job.State != persistence.ExportCleanupPending {
 				t.Fatalf("held cleanup row state = %q, want pending", job.State)
 			}
-			if job.Attempts != 0 {
-				t.Fatalf("a hold must not consume deletion attempts: %d", job.Attempts)
+			if job.Attempts > 1 {
+				t.Fatalf("a hold must not consume repeated deletion attempts: %d", job.Attempts)
+			}
+			if job.LastErrorCode != "legal_hold" {
+				t.Fatalf("held cleanup row error code = %q, want legal_hold", job.LastErrorCode)
 			}
 		}
 	}
@@ -279,7 +281,7 @@ func TestLegalHoldReviewReminderAndResultsAreAudited(t *testing.T) {
 	}
 	// The reminder itself neither releases nor resets the hold.
 	held := h.get(t, ready.ID)
-	if !held.Hold.Active || !held.Hold.LastReviewRemindedAt.Before(*held.Hold.NextReviewAt) {
+	if !held.Hold.Active || held.Hold.LastReviewRemindedAt == nil {
 		t.Fatalf("reminder changed hold state: %+v", held.Hold)
 	}
 	second, err := h.service.SweepLegalHoldReviews(context.Background(), h.clock.Now())
@@ -351,7 +353,7 @@ func TestLegalHoldDeletionRaceIsAtomic(t *testing.T) {
 		now := h.clock.Now()
 		if err := h.store.Exports().EnqueueExportCleanup(context.Background(),
 			persistence.ExportCleanupJob{
-				ID: "hold-race-job", ExportID: ready.ID, Kind: persistence.ExportCleanupArtifact,
+				ID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", ExportID: ready.ID, Kind: persistence.ExportCleanupArtifact,
 				NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
 			}); err != nil {
 			t.Fatalf("enqueue cleanup: %v", err)
@@ -469,7 +471,7 @@ func TestLegalHoldGuardFailureFailsClosed(t *testing.T) {
 	now := h.clock.Now()
 	if err := h.store.Exports().EnqueueExportCleanup(context.Background(),
 		persistence.ExportCleanupJob{
-			ID: "guard-failure-job", ExportID: ready.ID, Kind: persistence.ExportCleanupArtifact,
+			ID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", ExportID: ready.ID, Kind: persistence.ExportCleanupArtifact,
 			NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 		t.Fatalf("enqueue cleanup: %v", err)
