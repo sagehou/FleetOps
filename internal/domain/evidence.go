@@ -44,6 +44,30 @@ type Export struct {
 	DownloadCount    int
 	LastDownloadedAt *Timestamp
 
+	// Job lifecycle fields (Issue #47). They describe the durable export job that produces the
+	// package; the delivery metadata above is meaningful once the job reaches ready.
+	SnapshotID           *EvidenceSnapshotID
+	RedactionRunID       *string
+	AllowUnscanned       bool
+	Attempt              int
+	Progress             int
+	FailureCode          string
+	FailureDetail        string
+	StorageKey           string
+	StagingKey           string
+	ReservedBytes        int64
+	StartedAt            *Timestamp
+	FinishedAt           *Timestamp
+	CancelRequestedAt    *Timestamp
+	CancelReason         string
+	DownloadGraceUntil   *Timestamp
+	ArtifactDeletedAt    *Timestamp
+	IdempotencyKey       string
+	RequestHash          string
+	CreatorAuthorization ExportAuthorization
+	LeaseOwner           string
+	LeaseExpiresAt       *Timestamp
+
 	status ExportStatus
 }
 

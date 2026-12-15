@@ -243,6 +243,11 @@ func (s *Store) EvidenceRedaction() persistence.EvidenceRedactionRepository {
 	return &redactionRepo{r: &repos{store: s}}
 }
 
+// Exports returns the durable export-job repository (#47).
+func (s *Store) Exports() persistence.ExportRepository {
+	return &exportRepo{r: &repos{store: s}}
+}
+
 // Maintenance returns the bounded retention surface owned by Issue #28.
 func (s *Store) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: &repos{store: s}}
@@ -660,6 +665,9 @@ func (r *repos) Evidence() persistence.EvidenceRepository {
 }
 func (r *repos) EvidenceRedaction() persistence.EvidenceRedactionRepository {
 	return &redactionRepo{r: r}
+}
+func (r *repos) Exports() persistence.ExportRepository {
+	return &exportRepo{r: r}
 }
 func (r *repos) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: r}

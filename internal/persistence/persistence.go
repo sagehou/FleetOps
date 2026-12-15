@@ -153,6 +153,10 @@ type Repositories interface {
 	// attachment decisions and quarantine. It is create-and-read only as well; a false-positive
 	// release is an appended row, never an edit.
 	EvidenceRedaction() EvidenceRedactionRepository
+	// Exports is the durable export-job surface owned by Issue #47: the queue, the lease and
+	// attempt ledger, the package metadata that survives cleanup, and the cleanup queue. It is
+	// additive; the frozen `exports` table is extended by migration 0034 rather than duplicated.
+	Exports() ExportRepository
 	// Maintenance is the bounded retention surface owned by Issue #28. It is separate from
 	// every aggregate repository because retention is the only path allowed to bulk-delete
 	// another module's history, and a single reviewable interface is easier to audit than a

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/persistence"
@@ -66,6 +67,10 @@ type Config struct {
 	SkipRestoreVerification bool
 	// AuditMaxEvents bounds one audit-retention call. Zero uses DefaultAuditMaxEvents.
 	AuditMaxEvents int64
+	// Exports is the Issue #47 export-job cleanup surface. It is optional so an adapter built
+	// before that Issue keeps working; when set, every retention run also expires jobs and
+	// drains the durable cleanup queue.
+	Exports app.ExportMaintenanceService
 	// Clock supplies run instants. A nil clock uses the system clock in UTC.
 	Clock domain.Clock
 	// NewID generates run identifiers. It is injectable for deterministic tests.
@@ -88,6 +93,7 @@ type Service struct {
 	backupKeep  int
 	skipRestore bool
 	auditMax    int64
+	exports     app.ExportMaintenanceService
 	clock       domain.Clock
 	newID       func() (string, error)
 	logger      *slog.Logger
@@ -108,6 +114,7 @@ type RetentionOutcome struct {
 	Run        RunReport
 	Categories []CategoryReport
 	Audit      AuditRetentionReport
+	Exports    ExportCleanupReport
 	Checkpoint CheckpointReport
 }
 
@@ -199,6 +206,7 @@ func New(config Config) (*Service, error) {
 		backupKeep:  keep,
 		skipRestore: config.SkipRestoreVerification,
 		auditMax:    auditMax,
+		exports:     config.Exports,
 		clock:       clock,
 		newID:       newID,
 		logger:      logger,
@@ -361,7 +369,7 @@ func (s *Service) SweepRetention(ctx context.Context, now domain.Timestamp) (Ret
 	categories := s.policy.Categories()
 	deferred := deferredState(s.policy.DeferredCategories())
 	outcome := RetentionOutcome{Categories: make([]CategoryReport, 0, len(categories))}
-	if len(categories) == 0 && s.audit == nil {
+	if len(categories) == 0 && s.audit == nil && s.exports == nil {
 		if len(deferred) > 0 {
 			if err := s.recordDeferred(deferred); err != nil {
 				return outcome, err
@@ -467,6 +475,27 @@ func (s *Service) SweepRetention(ctx context.Context, now domain.Timestamp) (Ret
 		}
 	}
 
+	if s.exports != nil {
+		exportStarted := s.now()
+		exportReport, exportErr := s.exports.SweepExports(ctx, now)
+		outcome.Exports = ExportCleanupReport{
+			Status:           RunSucceeded,
+			Expired:          exportReport.Expired,
+			Interrupted:      exportReport.Interrupted,
+			ArtifactsDeleted: exportReport.ArtifactsDeleted,
+			StagingDeleted:   exportReport.StagingDeleted,
+			CleanupRetried:   exportReport.CleanupRetried,
+			CleanupFailed:    exportReport.CleanupFailed,
+			OrphansDeleted:   exportReport.OrphansDeleted,
+			DurationMS:       s.now().Sub(exportStarted).Milliseconds(),
+		}
+		if exportErr != nil {
+			outcome.Exports.Status = RunFailed
+			outcome.Exports.ErrorCode = errorCode(exportErr)
+			runErrs = append(runErrs, fmt.Errorf("exports: %w", exportErr))
+		}
+	}
+
 	checkpointStarted := s.now()
 	checkpoint, checkpointErr := s.store.Checkpoint(ctx, persistence.CheckpointPassive)
 	outcome.Checkpoint = CheckpointReport{
@@ -502,6 +531,7 @@ func (s *Service) SweepRetention(ctx context.Context, now domain.Timestamp) (Ret
 		state.Retention.LastRun = outcome.Run
 		state.Retention.Audit = outcome.Audit
 		state.Retention.Checkpoint = outcome.Checkpoint
+		state.Retention.Exports = exportReportPtr(outcome.Exports)
 	}); err != nil {
 		runErrs = append(runErrs, err)
 	}
