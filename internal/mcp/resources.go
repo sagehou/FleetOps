@@ -823,7 +823,7 @@ func (s *Server) readExportPackage(ctx context.Context, actor app.Actor,
 	if s.services.EvidenceExports == nil {
 		return nil, unknownResource(ref.canonicalURI(), "resource is not available in this deployment")
 	}
-	artifact, err := s.services.EvidenceExports.OpenExport(ctx, actor, domain.ExportID(ref.ID))
+	artifact, err := s.services.EvidenceExports.OpenExport(ctx, actor, ref.ID)
 	if err != nil {
 		return nil, exportResourceFailure(err)
 	}

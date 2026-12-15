@@ -224,7 +224,7 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 		s.recordDenial(ctx, actor, "export_preauthorization_not_permitted")
 		return domain.ExportPreauthorization{}, err
 	}
-	if strings.TrimSpace(string(input.AgentID)) == "" {
+	if strings.TrimSpace(input.AgentID) == "" {
 		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"an Agent id is required")
 	}
@@ -240,7 +240,7 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the Agent is not active")
 	}
-	if strings.TrimSpace(string(agent.OwningUserID)) == "" {
+	if strings.TrimSpace(agent.OwningUserID) == "" {
 		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the Agent has no owning user")
 	}
@@ -317,7 +317,7 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 		contract.AuditOutcomeSuccess, grant.Scope, map[string]any{
 			"preauthorization_id": grant.ID,
 			"agent_id":            grant.GranteeID,
-			"owning_user_id":      string(agent.OwningUserID),
+			"owning_user_id":      agent.OwningUserID,
 			"expires_at":          grant.ExpiresAt.UTC().Format(time.RFC3339),
 			"categories":          categoryStrings(grant.Categories),
 			"format":              string(grant.Format),
@@ -336,7 +336,7 @@ func (s *Service) ListPreauthorizations(ctx context.Context, actor app.Actor,
 		return app.ListResult[domain.ExportPreauthorization]{}, err
 	}
 	storeFilter := persistence.ExportAuthorizationFilter{
-		GranteeID: strings.TrimSpace(string(filter.AgentID)),
+		GranteeID: strings.TrimSpace(filter.AgentID),
 		Now:       s.now(),
 	}
 	if storeFilter.GranteeID != "" {
@@ -430,7 +430,7 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 		return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
 			app.ExportReasonPreauthorizationRequired, err)
 	}
-	if strings.TrimSpace(string(input.TaskID)) == "" {
+	if strings.TrimSpace(input.TaskID) == "" {
 		return app.IdempotentResult[app.ExportJob]{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a task id is required")
 	}
@@ -957,7 +957,7 @@ func actorSharesGrant(actor app.Actor, grant domain.ExportPreauthorization) bool
 		return false
 	}
 	if actor.Principal.Kind == contract.PrincipalKindUser &&
-		actor.Principal.ID == string(*grant.OwningUserID) {
+		actor.Principal.ID == *grant.OwningUserID {
 		return true
 	}
 	if actor.Principal.Kind == contract.PrincipalKindAgent && actor.OwningUserID != nil &&
@@ -973,7 +973,7 @@ func (s *Service) runJob(job *jobState) {
 	defer cancel()
 	job.setCancel(cancel)
 	if job.isCancelRequested() {
-		s.cancelJob(job, job.cancellationReason())
+		_ = s.cancelJob(job, job.cancellationReason())
 		return
 	}
 	if err := s.transition(job, "scheduling_started", "preparing", 5); err != nil {
@@ -1007,7 +1007,7 @@ func (s *Service) runJob(job *jobState) {
 		return
 	}
 	if job.isCancelRequested() {
-		s.cancelJob(job, job.cancellationReason())
+		_ = s.cancelJob(job, job.cancellationReason())
 		return
 	}
 	if err := s.transition(job, "snapshot_frozen", "packaging", 95); err != nil {
@@ -1119,7 +1119,7 @@ func (s *Service) failJob(job *jobState, err error) {
 		// A queued export has no direct failed edge; start it, then fail at the snapshot edge.
 		if transitionErr := s.transition(job, "scheduling_started", "preparing", job.progress); transitionErr != nil {
 			s.logger.Warn("export failure transition rejected",
-				slog.String("export_id", string(job.id)), slog.String("error", transitionErr.Error()))
+				slog.String("export_id", job.id), slog.String("error", transitionErr.Error()))
 		}
 		trigger = "snapshot_failed"
 	case contract.ExportStatusPreparing:
@@ -1131,7 +1131,7 @@ func (s *Service) failJob(job *jobState, err error) {
 	}
 	if err := s.transition(job, trigger, "failed", job.progress); err != nil {
 		s.logger.Warn("export failure transition rejected",
-			slog.String("export_id", string(job.id)), slog.String("error", err.Error()))
+			slog.String("export_id", job.id), slog.String("error", err.Error()))
 	}
 	s.recordExportFailure(context.Background(), job.actor, job.id, reason)
 }
@@ -1176,7 +1176,7 @@ func (s *Service) cancelJob(job *jobState, reason string) error {
 // storeArtifact writes the package and sidecar with private permissions.
 func (s *Service) storeArtifact(id domain.ExportID,
 	artifact app.ExportArtifact) (string, string, error) {
-	path := filepath.Join(s.workDir, string(id)+".zip")
+	path := filepath.Join(s.workDir, id+".zip")
 	if err := writePrivateFile(path, artifact.Data); err != nil {
 		return "", "", app.NewExportFailure(app.ExportReasonInternal, err)
 	}
@@ -1214,7 +1214,7 @@ func writePrivateFile(path string, data []byte) error {
 // downloadURL builds the authenticated HTTPS link. Issue #47 mounts the route; this method only
 // publishes the stable path, so the MCP surface never serves a static directory.
 func (s *Service) downloadURL(id domain.ExportID) string {
-	path := "/api/v1/evidence/exports/" + url.PathEscape(string(id)) + "/download"
+	path := "/api/v1/evidence/exports/" + url.PathEscape(id) + "/download"
 	if s.publicOrigin == "" {
 		return path
 	}
@@ -1232,7 +1232,7 @@ func (j *jobState) createdAgentID() string {
 	if j.export.CreatedByAgentID == nil {
 		return ""
 	}
-	return string(*j.export.CreatedByAgentID)
+	return *j.export.CreatedByAgentID
 }
 
 // actualAgentID returns the Agent that made the current call, or an empty string.
@@ -1297,7 +1297,7 @@ func (s *Service) recordEvent(ctx context.Context, actor app.Actor, action strin
 		OwningUserID:  actor.OwningUserID,
 	}
 	if actor.Principal.Kind == contract.PrincipalKindAgent {
-		agent := domain.AgentIdentityID(actor.Principal.ID)
+		agent := actor.Principal.ID
 		auditActor.AgentID = &agent
 	}
 	event := domain.AuditEvent{

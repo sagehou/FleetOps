@@ -297,7 +297,7 @@ func scanExportAuthorization(scanner interface{ Scan(...any) error }) (domain.Ex
 	grant.GranteeKind = domain.PrincipalKind(granteeKind)
 	grant.CreatedBy.Kind = domain.PrincipalKind(createdByKind)
 	if owningUserID.Valid {
-		owner := domain.UserID(owningUserID.String)
+		owner := owningUserID.String
 		grant.OwningUserID = &owner
 	}
 	var scope []storedExportScope
@@ -308,7 +308,7 @@ func scanExportAuthorization(scanner interface{ Scan(...any) error }) (domain.Ex
 	for _, entry := range scope {
 		validated, err := domain.NewResourceScope(domain.ScopeType(entry.Type), entry.ID)
 		if err != nil {
-			return domain.ExportPreauthorization{}, fmt.Errorf("%w: export preauthorization scope: %v",
+			return domain.ExportPreauthorization{}, fmt.Errorf("%w: export preauthorization scope: %w",
 				persistence.ErrCorrupt, err)
 		}
 		grant.Scope = append(grant.Scope, validated)
@@ -334,7 +334,7 @@ func scanExportAuthorization(scanner interface{ Scan(...any) error }) (domain.Ex
 	if revokedAt.Valid {
 		instant, err := parseTime(revokedAt.String)
 		if err != nil {
-			return domain.ExportPreauthorization{}, fmt.Errorf("%w: export preauthorization revoked_at: %v",
+			return domain.ExportPreauthorization{}, fmt.Errorf("%w: export preauthorization revoked_at: %w",
 				persistence.ErrCorrupt, err)
 		}
 		grant.RevokedAt = &instant

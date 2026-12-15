@@ -448,7 +448,7 @@ func (s *Server) toolCreateExportPreauthorization(ctx context.Context, actor app
 		return nil, invalidParams(err.Error())
 	}
 	input := app.ExportPreauthorizationInput{
-		AgentID:    domain.AgentIdentityID(agentID),
+		AgentID:    agentID,
 		Scope:      scope,
 		Categories: categories,
 	}
@@ -480,7 +480,7 @@ func (s *Server) toolListExportPreauthorizations(ctx context.Context, actor app.
 		return nil, invalidParams(err.Error())
 	}
 	if hasAgent {
-		filter.AgentID = domain.AgentIdentityID(agentID)
+		filter.AgentID = agentID
 	}
 	statusRaw, hasStatus, err := optionalStringArgument("status", arguments)
 	if err != nil {
@@ -568,7 +568,7 @@ func (s *Server) toolStartEvidenceExport(ctx context.Context, actor app.Actor,
 		return nil, invalidParams("idempotency_key must be between 8 and 128 characters")
 	}
 	result, err := s.services.EvidenceExports.StartExport(ctx, actor, app.ExportStartInput{
-		TaskID:         domain.TaskID(taskID),
+		TaskID:         taskID,
 		Categories:     categories,
 		Format:         format,
 		IdempotencyKey: idempotencyKey,
@@ -589,7 +589,7 @@ func (s *Server) toolGetEvidenceExport(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	job, err := s.services.EvidenceExports.GetExport(ctx, actor, domain.ExportID(id))
+	job, err := s.services.EvidenceExports.GetExport(ctx, actor, id)
 	if err != nil {
 		return exportFailureResult(err), nil
 	}
@@ -610,7 +610,7 @@ func (s *Server) toolCancelEvidenceExport(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	job, err := s.services.EvidenceExports.CancelExport(ctx, actor, domain.ExportID(id), reason)
+	job, err := s.services.EvidenceExports.CancelExport(ctx, actor, id, reason)
 	if err != nil {
 		return exportFailureResult(err), nil
 	}
@@ -627,7 +627,7 @@ func (s *Server) toolDownloadEvidenceExport(ctx context.Context, actor app.Actor
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	artifact, err := s.services.EvidenceExports.OpenExport(ctx, actor, domain.ExportID(id))
+	artifact, err := s.services.EvidenceExports.OpenExport(ctx, actor, id)
 	if err != nil {
 		return exportFailureResult(err), nil
 	}
@@ -784,7 +784,7 @@ func categoryStringsForMCP(categories []domain.EvidenceKind) []string {
 // exportPackageURI is the stable resource identity of one package.
 func exportPackageURI(id domain.ExportID) string {
 	return resourceScheme + "://" + resourceAuthorityExports + "/" +
-		url.PathEscape(string(id)) + "/package"
+		url.PathEscape(id) + "/package"
 }
 
 // exportFailureResult maps a stable export failure onto a tool result.

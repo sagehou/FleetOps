@@ -908,7 +908,7 @@ func (s *Server) toolGetTask(ctx context.Context, actor app.Actor, arguments map
 		return deniedResult(), nil
 	}
 	if s.taskService() == nil {
-		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, domain.ExportID(taskID))
+		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, taskID)
 		if exportErr != nil {
 			return exportFailureResult(exportErr), nil
 		}
@@ -917,7 +917,7 @@ func (s *Server) toolGetTask(ctx context.Context, actor app.Actor, arguments map
 	task, err := s.taskService().GetTask(ctx, actor, taskID)
 	if err != nil {
 		if s.services.EvidenceExports != nil && isTaskNotFound(err) {
-			job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, domain.ExportID(taskID))
+			job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, taskID)
 			if exportErr == nil {
 				return boundedResult(exportTaskViewFor(job)), nil
 			}
@@ -962,7 +962,7 @@ func (s *Server) toolCancelTask(ctx context.Context, actor app.Actor, arguments 
 	}
 	if s.taskService() == nil {
 		job, exportErr := s.services.EvidenceExports.CancelExport(ctx, actor,
-			domain.ExportID(taskID), reasonCode)
+			taskID, reasonCode)
 		if exportErr != nil {
 			if isTaskNotCancellable(exportErr) {
 				return s.exportTaskResult(ctx, actor, taskID), nil
@@ -978,7 +978,7 @@ func (s *Server) toolCancelTask(ctx context.Context, actor app.Actor, arguments 
 	if err != nil {
 		if s.services.EvidenceExports != nil && isTaskNotFound(err) {
 			job, exportErr := s.services.EvidenceExports.CancelExport(ctx, actor,
-				domain.ExportID(taskID), reasonCode)
+				taskID, reasonCode)
 			if exportErr != nil {
 				if isTaskNotCancellable(exportErr) {
 					return s.exportTaskResult(ctx, actor, taskID), nil
@@ -1003,7 +1003,7 @@ func (s *Server) toolCancelTask(ctx context.Context, actor app.Actor, arguments 
 
 // exportTaskResult reads a settled export after a no-op cancellation acknowledgement.
 func (s *Server) exportTaskResult(ctx context.Context, actor app.Actor, taskID domain.TaskID) any {
-	job, err := s.services.EvidenceExports.GetExport(ctx, actor, domain.ExportID(taskID))
+	job, err := s.services.EvidenceExports.GetExport(ctx, actor, taskID)
 	if err != nil {
 		return exportFailureResult(err)
 	}

@@ -31,12 +31,6 @@ func (c *fixedClock) Now() domain.Timestamp {
 	return c.now
 }
 
-func (c *fixedClock) advance(duration time.Duration) {
-	c.mu.Lock()
-	c.now = c.now.Add(duration)
-	c.mu.Unlock()
-}
-
 // testHarness bundles the service and its fakes.
 type testHarness struct {
 	service  *Service
@@ -91,7 +85,7 @@ func newTestHarness(t *testing.T) *testHarness {
 		ResolveActor: func(_ context.Context, actor app.Actor) (app.Actor, error) {
 			if actor.Principal.IsAgent() {
 				agent, err := h.agents.GetAgentIdentity(context.Background(),
-					domain.AgentIdentityID(actor.Principal.ID))
+					actor.Principal.ID)
 				if err != nil {
 					return app.Actor{}, err
 				}
@@ -462,7 +456,7 @@ func testTask(t *testing.T, now time.Time, id string, nodes ...string) domain.Ta
 	if err != nil {
 		t.Fatalf("principal: %v", err)
 	}
-	task, err := domain.NewTask(domain.TaskID(id), "evidence.export", contract.RiskLevelLow, createdBy, now)
+	task, err := domain.NewTask(id, "evidence.export", contract.RiskLevelLow, createdBy, now)
 	if err != nil {
 		t.Fatalf("task: %v", err)
 	}
@@ -481,7 +475,7 @@ type fakeTasks struct {
 func newFakeTasks(t *testing.T, now time.Time, id, node string) *fakeTasks {
 	t.Helper()
 	task := testTask(t, now, id, node)
-	return &fakeTasks{tasks: map[domain.TaskID]domain.Task{domain.TaskID(id): task}}
+	return &fakeTasks{tasks: map[domain.TaskID]domain.Task{id: task}}
 }
 
 func (f *fakeTasks) GetTask(_ context.Context, id domain.TaskID) (domain.Task, error) {
@@ -501,17 +495,17 @@ type fakeAgents struct {
 
 func newFakeAgents(t *testing.T, now time.Time, id, owner, node string) *fakeAgents {
 	t.Helper()
-	agent, err := domain.HydrateAgentIdentity(domain.AgentIdentityID(id),
-		contract.AgentIdentityStatusActive, domain.NodeID(node), "fingerprint",
+	agent, err := domain.HydrateAgentIdentity(id,
+		contract.AgentIdentityStatusActive, node, "fingerprint",
 		contract.AgentKeyAlgorithmMLDsaX65)
 	if err != nil {
 		t.Fatalf("agent: %v", err)
 	}
-	agent.OwningUserID = domain.UserID(owner)
+	agent.OwningUserID = owner
 	agent.EffectiveScope = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: node}}
 	agent.CreatedAt = now
 	return &fakeAgents{agents: map[domain.AgentIdentityID]domain.AgentIdentity{
-		domain.AgentIdentityID(id): *agent,
+		id: *agent,
 	}}
 }
 
@@ -532,7 +526,7 @@ type fakeUsers struct {
 func newFakeUsers(ids ...domain.UserID) *fakeUsers {
 	users := make(map[domain.UserID]persistence.UserAccount, len(ids))
 	for _, id := range ids {
-		users[id] = persistence.UserAccount{ID: id, Username: string(id), Status: persistence.UserStatusActive}
+		users[id] = persistence.UserAccount{ID: id, Username: id, Status: persistence.UserStatusActive}
 	}
 	return &fakeUsers{users: users}
 }
@@ -553,7 +547,7 @@ type fakeNodes struct {
 func newFakeNodes(ids ...domain.NodeID) *fakeNodes {
 	nodes := make(map[domain.NodeID]domain.Node, len(ids))
 	for _, id := range ids {
-		node, _ := domain.HydrateNode(id, contract.NodeStatusActive, string(id))
+		node, _ := domain.HydrateNode(id, contract.NodeStatusActive, id)
 		nodes[id] = *node
 	}
 	return &fakeNodes{nodes: nodes}
@@ -782,7 +776,7 @@ func (f *fakePackager) Build(ctx context.Context, spec BuildSpec,
 		artifact.SizeBytes = int64(len(artifact.Data))
 	}
 	if artifact.ArchiveName == "" {
-		artifact.ArchiveName = string(spec.JobID) + ".zip"
+		artifact.ArchiveName = spec.JobID + ".zip"
 	}
 	if artifact.Sidecar == nil {
 		artifact.Sidecar = evidencepkg.SidecarText(artifact.ArchiveName, artifact.SHA256)

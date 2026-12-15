@@ -219,7 +219,7 @@ func (s *Server) taskGet(ctx context.Context, actor app.Actor, params json.RawMe
 		return nil, failure
 	}
 	if s.taskService() == nil {
-		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, domain.ExportID(request.TaskID))
+		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, request.TaskID)
 		if exportErr != nil {
 			return nil, exportTaskFailure(exportErr)
 		}
@@ -230,7 +230,7 @@ func (s *Server) taskGet(ctx context.Context, actor app.Actor, params json.RawMe
 		return taskViewFor(task), nil
 	}
 	if s.services.EvidenceExports != nil && isTaskNotFound(err) {
-		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, domain.ExportID(request.TaskID))
+		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, request.TaskID)
 		if exportErr == nil {
 			return exportTaskViewFor(job), nil
 		}
@@ -266,7 +266,7 @@ func (s *Server) taskCancel(ctx context.Context, actor app.Actor, params json.Ra
 		reasonCode = "mcp_cancel"
 	}
 	if s.taskService() == nil {
-		if _, err := s.services.EvidenceExports.CancelExport(ctx, actor, domain.ExportID(taskID),
+		if _, err := s.services.EvidenceExports.CancelExport(ctx, actor, taskID,
 			reasonCode); err != nil {
 			if isTaskNotCancellable(err) {
 				return taskAckResult{ResultType: resultTypeComplete}, nil
@@ -281,7 +281,7 @@ func (s *Server) taskCancel(ctx context.Context, actor app.Actor, params json.Ra
 	}); err != nil {
 		if s.services.EvidenceExports != nil && isTaskNotFound(err) {
 			if _, exportErr := s.services.EvidenceExports.CancelExport(ctx, actor,
-				domain.ExportID(taskID), reasonCode); exportErr != nil {
+				taskID, reasonCode); exportErr != nil {
 				if isTaskNotCancellable(exportErr) {
 					return taskAckResult{ResultType: resultTypeComplete}, nil
 				}
@@ -326,7 +326,7 @@ func (s *Server) taskUpdate(ctx context.Context, actor app.Actor, params json.Ra
 			return nil, failure
 		}
 		if _, exportErr := s.services.EvidenceExports.GetExport(ctx, actor,
-			domain.ExportID(request.TaskID)); exportErr != nil {
+			request.TaskID); exportErr != nil {
 			return nil, exportTaskFailure(exportErr)
 		}
 		return taskAckResult{ResultType: resultTypeComplete}, nil
@@ -474,7 +474,7 @@ func exportTaskViewFor(job app.ExportJob) taskView {
 	status, message, fleetopsStatus := mapExportStatus(job)
 	view := taskView{
 		ResultType:         resultTypeComplete,
-		TaskID:             domain.TaskID(job.ID),
+		TaskID:             job.ID,
 		Status:             status,
 		StatusMessage:      message,
 		FleetOpsStatus:     fleetopsStatus,
