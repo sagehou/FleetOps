@@ -327,9 +327,9 @@ func TestAggregateGaugeCounterAndStateWindows(t *testing.T) {
 	}
 
 	stateSamples := []generated.MetricSample{
-		stateSample("systemd.unit.active_state", "active", now),
-		stateSample("systemd.unit.active_state", "active", now.Add(60*time.Second)),
-		stateSample("systemd.unit.active_state", "failed", now.Add(120*time.Second)),
+		stateSample("active", now),
+		stateSample("active", now.Add(60*time.Second)),
+		stateSample("failed", now.Add(120*time.Second)),
 	}
 	stateMetric := newMetricAccumulator(stateSamples[0])
 	stateMetric.add(stateSamples[1])
@@ -370,7 +370,7 @@ func TestAggregateLabelledCounterAndStateByDimension(t *testing.T) {
 		return sample
 	}
 	labelledState := func(unit, state string, at time.Time) generated.MetricSample {
-		sample := stateSample("systemd.unit.active_state", state, at)
+		sample := stateSample(state, at)
 		sample.SampleID = "state-" + unit + "-" + at.Format("150405")
 		sample.Labels = map[string]string{"unit": unit}
 		return sample
@@ -572,8 +572,8 @@ func counterSample(series string, value float64, at time.Time) generated.MetricS
 }
 
 // stateSample builds a state sample.
-func stateSample(series, state string, at time.Time) generated.MetricSample {
-	sample := gaugeSample(series, 0, at)
+func stateSample(state string, at time.Time) generated.MetricSample {
+	sample := gaugeSample("systemd.unit.active_state", 0, at)
 	sample.Kind = generated.MetricKindState
 	sample.Unit = generated.MetricUnitCount
 	value := state
