@@ -12,7 +12,7 @@ does not carry the AES-256 package or its one-time passphrase through MCP.
 | Frozen evidence snapshot | #44 | Consumes `EvidenceSnapshotService.Collect`; never invents evidence. |
 | Two-stage redaction and quarantine | #45 | Consumes `EvidenceRedactionService.PrepareRedaction` with the strict profile. |
 | ZIP layout, manifest and whole-file digest | #46 | Consumes `evidencepkg.Build`; only `strict_redacted_zip` is accepted. |
-| Durable export jobs, temporary storage, quotas, cleanup, Range downloads | #47 | Leaves a `Packager`/job seam and an HTTPS download path. Until #47 lands, the job record is in memory and the artifact lives in a private process directory with a 24-hour lifetime. |
+| Durable export jobs, temporary storage, quotas, cleanup, Range downloads | #47 | #47 now ships the durable job service. This adapter keeps its own orchestrator seam so the MCP preauthorization rules are testable in isolation; wiring the seam to #47's `ExportJobService` is a follow-up. |
 | Legal Hold | #49 | Records an empty hold in the #46 manifest; a future hold check can refuse cleanup without changing this surface. |
 
 The seam is explicit:
@@ -21,9 +21,10 @@ The seam is explicit:
   job storage and attachment/log-fragment inputs, and the MCP handlers, preauthorization rules and
   delivery view stay unchanged.
 - `Service` owns the asynchronous state used by the MCP tests. Its jobs are not durable across a
-  restart; this is recorded as a known gap, not presented as a #47 implementation.
-- The HTTPS link is `GET /api/v1/evidence/exports/{exportId}/download`. #47 mounts the authenticated
-  route with Range/ETag support; this Issue publishes the stable path and checksum and never maps a
+  restart; #47's durable store exists in this tree but is not yet bound to this adapter. This is a
+  known gap, not presented as a #47 implementation.
+- The HTTPS link is `GET /api/v1/evidence/exports/{exportId}/download`. #47 owns the authenticated
+  download implementation; this Issue publishes the stable path and checksum and never maps a
   static directory.
 
 ## Preauthorization
@@ -135,11 +136,11 @@ the progress percentage, the current stage and the stable failure reason. Cancel
 - from `preparing` or `packaging` uses `cancelled_at_checkpoint`;
 - a `ready` package is not cancellable; it is left to expire.
 
-The MCP Tasks extension (`tasks/get`, `tasks/cancel`, `tasks/update`) accepts an export ID while
-#47 has not yet made the export a durable Task Engine row. When the Task Engine has no matching task,
-the core reads the export job and maps it onto the same extension view. The exact export state is
-also carried in `fleetopsStatus`. After #47 lands, its durable task is the source of truth and this
-fallback stops being selected naturally.
+The MCP Tasks extension (`tasks/get`, `tasks/cancel`, `tasks/update`) accepts an export ID. When the
+Task Engine has no matching task, the core reads the MCP export job and maps it onto the same
+extension view. The exact export state is also carried in `fleetopsStatus`. Once the MCP adapter is
+bound to #47's durable `ExportJobService`, that service is the source of truth and this fallback
+stops being selected naturally.
 
 ## Failure reasons
 
@@ -181,16 +182,15 @@ or download records `authz.denied` with the stable reason and never includes evi
 
 ## Persistence
 
-Migration `0034_export_preauthorizations.sql` creates one additive table:
+Migration `0035_export_preauthorizations.sql` creates one additive table:
 
 - the frozen grantee, owning user, scope JSON and category JSON;
 - the fixed strict format, created-by and expiry;
 - the one-way revocation triple.
 
 A trigger permits only the revocation transition and refuses DELETE. The table has no package bytes
-and no job rows; #47 owns those. The migration directory is `migrations/mcpexport/`. At the time of
-writing #47's branch also claims version 0034; the landing branch must renumber one of them before
-merge, and the contiguity test names the final latest version.
+and no job rows; #47 owns those. The migration directory is `migrations/mcpexport/`. #47's
+`0034_export_jobs.sql` merged first, so this branch took the next contiguous version, 0035.
 
 ## CI
 
@@ -209,14 +209,17 @@ manual step is involved.
 
 ## Known gaps and seams
 
-- Export jobs and package files are process-local and lost on restart until #47 lands durable jobs
-  and cleanup. The 24-hour retention is enforced only for the lifetime of the process.
-- The authenticated HTTPS download route is published but mounted by #47. The package resource is
-  the complete delivery path for a package below the MCP threshold.
+- Export jobs and package files are process-local and lost on restart because the MCP adapter is
+  not yet bound to #47's durable service. The 24-hour retention is enforced only for the lifetime
+  of the process. #47's service is present in this tree and is the intended replacement.
+- The authenticated HTTPS download route is owned by #47. The package resource is the complete
+  delivery path for a package below the MCP threshold in this adapter.
 - Attachment and log-fragment content is not added by this Issue. The packager consumes the frozen
   snapshot's metadata document; a #47 worker that adds attachment bytes must still call #45 and #46
   before returning a package.
 - Legal Hold (#49) is recorded as inactive by this packager. A hold-aware cleanup belongs to #49.
+- The MCP adapter's job record is not yet bound to #47's durable `ExportJobService`; the
+  preauthorization record itself is durable and every start/download revalidates it.
 - Expiry is enforced at every start, checkpoint and download, but the Owner/Admin reminder
   delivery is a #15 notification seam and is not mounted by this Issue. A grant past its expiry
   authorizes nothing even though no reminder was sent.
