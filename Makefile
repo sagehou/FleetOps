@@ -1588,7 +1588,8 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestExportTaskFallsBackToTheExportJob \
 		TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller \
 		TestMigrationHistoryIsContiguousThrough0037; do \
-		grep -q -- "--- PASS: $$test" $(MCPEXPORT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \		count=$$((count + 1)); \
+		grep -q -- "--- PASS: $$test" $(MCPEXPORT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
 	done; \
 	echo "mcpexport: $$count named acceptance tests ran and passed"
 
