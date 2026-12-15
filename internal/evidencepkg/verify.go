@@ -90,10 +90,10 @@ func VerifyManifest(data []byte, passphrase string) error {
 	}
 	sum := sha256.Sum256(data[:offset])
 	actual := hex.EncodeToString(sum[:])
-	if subtle.ConstantTimeCompare([]byte(actual), []byte(manifest.Package.SHA256)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(actual), []byte(manifest.Package.PayloadSHA256)) != 1 {
 		return integrityFailure("payload_digest_mismatch",
 			"the package payload is %s but manifest.json records %s",
-			actual, manifest.Package.SHA256)
+			actual, manifest.Package.PayloadSHA256)
 	}
 	if manifest.Package.DigestScope != DigestScopePackagePayload {
 		return integrityFailure("payload_scope_invalid",

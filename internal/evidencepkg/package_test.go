@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,6 +271,24 @@ func entryMap(entries []Entry) map[string][]byte {
 	return index
 }
 
+// openManifest opens a package and decodes its manifest.
+func openManifest(t *testing.T, data []byte, passphrase string) Manifest {
+	t.Helper()
+	entries, err := Open(data, passphrase)
+	if err != nil {
+		t.Fatalf("open package: %v", err)
+	}
+	raw, ok := entryMap(entries)[ManifestName]
+	if !ok {
+		t.Fatalf("the package has no manifest")
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("manifest is not JSON: %v", err)
+	}
+	return manifest
+}
+
 // TestAES256PackageOpensWithItsPassword proves the encrypted archive is a real AES package that
 // round-trips, and that every entry is encrypted rather than only the manifest.
 func TestAES256PackageOpensWithItsPassword(t *testing.T) {
@@ -422,16 +441,71 @@ func TestStrictPackageRefusesAnUnscannedAttachment(t *testing.T) {
 	requireRefusal(t, err, ReasonRunIntegrity)
 }
 
-// TestStrictPackageRefusesAQuarantinedAttachment proves malware never enters either format.
-func TestStrictPackageRefusesAQuarantinedAttachment(t *testing.T) {
+// TestQuarantinedAttachmentIsExcludedAndThePackageContinues proves the baseline rule: the
+// malware file is left out, the rest of the evidence still travels, and the manifest records the
+// absence with its stable reason.
+func TestQuarantinedAttachmentIsExcludedAndThePackageContinues(t *testing.T) {
 	documents := testDocuments()
 	attachment, entry := quarantinedAttachment()
 	run := newTestRun(t, contract.ExportFormatAES256Zip, contract.RedactionProfileStrict,
 		false, documents, []domain.AttachmentScan{attachment}, []domain.QuarantineEntry{entry})
-	request := testRequest(t, contract.ExportFormatAES256Zip, run, documents,
+	passphrase := validPassphrase(t)
+	packaged, err := Build(testRequest(t, contract.ExportFormatAES256Zip, run, documents,
+		[]Attachment{{ID: attachment.ID, Content: testAttachmentContent}}, passphrase))
+	if err != nil {
+		t.Fatalf("a quarantined attachment refused the whole package: %v", err)
+	}
+	manifest := openManifest(t, packaged.Data, passphrase)
+	for _, file := range manifest.Files {
+		if file.Status == string(contract.ManifestEntryStatusQuarantined) {
+			t.Fatalf("the quarantined attachment is listed as packaged at %q", file.Path)
+		}
+	}
+	if len(manifest.Files) != len(documents) {
+		t.Fatalf("the package carries %d files, want the %d documents",
+			len(manifest.Files), len(documents))
+	}
+	recorded := false
+	for _, missing := range manifest.Missing {
+		if missing.Source == "attachment:"+attachment.ID && missing.Reason == "quarantined" {
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatalf("the manifest does not record the quarantined attachment")
+	}
+}
+
+// TestPackageWithNothingDeliverableIsRefused proves a package is only refused when nothing at all
+// can be delivered.
+func TestPackageWithNothingDeliverableIsRefused(t *testing.T) {
+	attachment, entry := quarantinedAttachment()
+	run := newTestRun(t, contract.ExportFormatAES256Zip, contract.RedactionProfileStrict,
+		false, nil, []domain.AttachmentScan{attachment}, []domain.QuarantineEntry{entry})
+	request := testRequest(t, contract.ExportFormatAES256Zip, run, nil,
 		[]Attachment{{ID: attachment.ID, Content: testAttachmentContent}}, validPassphrase(t))
 	_, err := Build(request)
-	requireRefusal(t, err, ReasonAttachmentQuarantined)
+	requireRefusal(t, err, ReasonNoDeliverableEntries)
+}
+
+// TestMissingEvidenceReasonMustBeDeclared proves the contract's closed reason enum is enforced.
+func TestMissingEvidenceReasonMustBeDeclared(t *testing.T) {
+	documents := testDocuments()
+	run := newTestRun(t, contract.ExportFormatStrictRedactedZip, contract.RedactionProfileStrict,
+		false, documents, nil, nil)
+	request := testRequest(t, contract.ExportFormatStrictRedactedZip, run, documents, nil, "")
+	request.Missing = []domain.MissingEvidence{{
+		Source:     "agent_logs",
+		Reason:     "because_i_said_so",
+		RecordedAt: testNow,
+	}}
+	_, err := Build(request)
+	requireRefusal(t, err, ReasonMissingEvidence)
+
+	request.Missing[0].Reason = "retention_elapsed"
+	if _, err := Build(request); err != nil {
+		t.Fatalf("a declared missing-evidence reason was refused: %v", err)
+	}
 }
 
 // TestStrictPackageRequiresTheStrictProfile proves the ordinary ZIP cannot claim to be
@@ -493,12 +567,16 @@ func TestEncryptedArchiveMayEnterTheStrictPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build strict package with a passphrase-protected archive: %v", err)
 	}
-	entries, err := Open(packaged.Data, "")
-	if err != nil {
-		t.Fatalf("open strict package: %v", err)
+	manifest := openManifest(t, packaged.Data, "")
+	unscanned := 0
+	for _, file := range manifest.Files {
+		if file.Status != string(contract.ManifestEntryStatusUnscanned) {
+			continue
+		}
+		unscanned++
 	}
-	if _, ok := entryMap(entries)[attachment.Path]; !ok {
-		t.Fatalf("the confirmed archive is not in the package")
+	if unscanned != 1 {
+		t.Fatalf("the package carries %d unscanned entries, want the confirmed archive", unscanned)
 	}
 }
 
@@ -569,7 +647,7 @@ func TestManifestVerificationRejectsATamperedDigest(t *testing.T) {
 		}
 	}
 	manifest := packaged.Manifest
-	manifest.Package.SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+	manifest.Package.PayloadSHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
 	encoded, err := manifest.Encode()
 	if err != nil {
 		t.Fatalf("encode manifest: %v", err)
@@ -622,6 +700,12 @@ func TestManifestRecordsSourceAndRuleVersionWithoutPerFileHashes(t *testing.T) {
 	if packageBlock["digest_scope"] != DigestScopePackagePayload {
 		t.Fatalf("manifest digest scope is %v", packageBlock["digest_scope"])
 	}
+	if _, present := packageBlock["sha256"]; present {
+		t.Fatalf("manifest fills the contract's complete-file sha256 with a payload value")
+	}
+	if payload, ok := packageBlock["payload_sha256"].(string); !ok || payload == "" {
+		t.Fatalf("manifest has no additive payload digest")
+	}
 	files, ok := document["files"].([]any)
 	if !ok || len(files) != 3 {
 		t.Fatalf("manifest files block is %v, want three entries", document["files"])
@@ -636,6 +720,100 @@ func TestManifestRecordsSourceAndRuleVersionWithoutPerFileHashes(t *testing.T) {
 				t.Fatalf("manifest file %v carries a per-file %q", file["path"], forbidden)
 			}
 		}
+		if mode, ok := file["source_name_mode"].(string); !ok || mode != SourceNameModeHash {
+			t.Fatalf("manifest file %v has source name mode %v, want the strict hash mode", file["path"], file["source_name_mode"])
+		}
+		if name, ok := file["source_name"].(string); !ok || !strings.HasPrefix(name, sourceNameHashPrefix) {
+			t.Fatalf("manifest file %v does not record a hashed original name", file["path"])
+		}
+		if pathValue, ok := file["path"].(string); !ok || strings.Contains(pathValue, "app.log") {
+			t.Fatalf("manifest path %v still carries the source name", file["path"])
+		}
+	}
+}
+
+// TestManifestRecordsTheOriginalFileNamePerProfile proves the entry name is generated while the
+// original name survives only as far as the redaction profile allows.
+func TestManifestRecordsTheOriginalFileNamePerProfile(t *testing.T) {
+	// The strict profile hashes the original name and keeps it out of the entry path.
+	strict := openManifest(t, buildStrict(t).Data, "")
+	for _, file := range strict.Files {
+		if file.SourceNameMode != SourceNameModeHash ||
+			!strings.HasPrefix(file.SourceName, sourceNameHashPrefix) {
+			t.Fatalf("file %q records source name %q in mode %q",
+				file.Path, file.SourceName, file.SourceNameMode)
+		}
+		if strings.Contains(file.Path, "app.log") || strings.Contains(file.Path, "task.json") {
+			t.Fatalf("entry name %q carries the source name", file.Path)
+		}
+	}
+
+	// The standard profile keeps the relative path in the manifest and still renames the entry.
+	documents := testDocuments()
+	passphrase := validPassphrase(t)
+	run := newTestRun(t, contract.ExportFormatAES256Zip, contract.RedactionProfileStandard,
+		false, documents, nil, nil)
+	packaged, err := Build(testRequest(t, contract.ExportFormatAES256Zip, run, documents, nil, passphrase))
+	if err != nil {
+		t.Fatalf("build standard package: %v", err)
+	}
+	manifest := openManifest(t, packaged.Data, passphrase)
+	found := false
+	for _, file := range manifest.Files {
+		if file.SourceName != "logs/"+testNodeID+"/app.log" {
+			continue
+		}
+		found = true
+		if file.SourceNameMode != SourceNameModePath {
+			t.Fatalf("standard profile recorded source name mode %q", file.SourceNameMode)
+		}
+		if strings.Contains(file.Path, "app.log") {
+			t.Fatalf("entry name %q carries the source name", file.Path)
+		}
+	}
+	if !found {
+		t.Fatalf("the standard manifest does not record the original path")
+	}
+}
+
+// TestManifestPackageDigestUsesTheAdditivePayloadField proves the contract's complete-file field is
+// left empty and the payload digest travels in the additive field instead.
+func TestManifestPackageDigestUsesTheAdditivePayloadField(t *testing.T) {
+	packaged := buildStrict(t)
+	if packaged.Manifest.Package.SHA256 != "" {
+		t.Fatalf("the manifest fills the contract's complete-file digest field")
+	}
+	if !sha256Pattern.MatchString(packaged.Manifest.Package.PayloadSHA256) {
+		t.Fatalf("the additive payload digest is %q", packaged.Manifest.Package.PayloadSHA256)
+	}
+	entries, err := Open(packaged.Data, "")
+	if err != nil {
+		t.Fatalf("open package: %v", err)
+	}
+	raw, ok := entryMap(entries)[ManifestName]
+	if !ok {
+		t.Fatalf("the package has no manifest")
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatalf("manifest is not JSON: %v", err)
+	}
+	packageBlock, ok := document["package"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest has no package block")
+	}
+	if _, present := packageBlock["sha256"]; present {
+		t.Fatalf("manifest records the contract's complete-file digest field")
+	}
+	if payload, ok := packageBlock["payload_sha256"].(string); !ok ||
+		payload != packaged.Manifest.Package.PayloadSHA256 {
+		t.Fatalf("manifest payload digest is %v", packageBlock["payload_sha256"])
+	}
+	if packageBlock["digest_scope"] != DigestScopePackagePayload {
+		t.Fatalf("manifest digest scope is %v", packageBlock["digest_scope"])
+	}
+	if err := VerifyManifest(packaged.Data, ""); err != nil {
+		t.Fatalf("the additive payload digest failed verification: %v", err)
 	}
 }
 

@@ -107,10 +107,10 @@ func Build(request Request) (Package, error) {
 	// the complete archive: it is inside that archive. The complete-file digest is the sidecar.
 	payloadSHA256, payloadSize := writer.payloadDigest()
 	prepared.manifest.Package = PackageIntegrity{
-		SHA256:                 payloadSHA256,
 		SizeBytes:              payloadSize,
 		SidecarSHA256Available: true,
 		RangeRequestsSupported: true,
+		PayloadSHA256:          payloadSHA256,
 		DigestScope:            DigestScopePackagePayload,
 	}
 	if err := prepared.manifest.Validate(); err != nil {
@@ -175,24 +175,46 @@ func prepare(request Request) (preparedPackage, error) {
 	if err := checkRun(request); err != nil {
 		return preparedPackage{}, err
 	}
-	files, entries, names, err := collectDocuments(request)
+	candidates, err := collectDocuments(request)
 	if err != nil {
 		return preparedPackage{}, err
 	}
-	attachmentFiles, attachmentEntries, attachmentNames, err := collectAttachments(request)
+	attachmentCandidates, gaps, err := collectAttachments(request)
 	if err != nil {
 		return preparedPackage{}, err
 	}
-	files = append(files, attachmentFiles...)
-	entries = append(entries, attachmentEntries...)
-	names = append(names, attachmentNames...)
+	candidates = append(candidates, attachmentCandidates...)
+	if len(candidates) == 0 {
+		// README.txt and manifest.json are always written, but they are not deliverable evidence.
+		// A package whose every attachment was quarantined or excluded has nothing to deliver, so
+		// it fails instead of shipping an empty shell that looks like a successful export.
+		return preparedPackage{}, refuse(ReasonNoDeliverableEntries,
+			"the package has no deliverable entry: no evidence document was supplied and every attachment was quarantined or excluded")
+	}
 
-	// Entries are ordered by packaged path so the archive is deterministic for the same input,
-	// which is what makes the digest reproducible and a re-run comparable.
+	// Names are assigned in source-path order so a collision is resolved the same way on every
+	// run, independent of the order the caller supplied the documents in.
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].sourcePath < candidates[j].sourcePath
+	})
+	used := make(map[string]struct{}, len(candidates))
+	files := make([]FileEntry, 0, len(candidates))
+	entries := make([]zipEntry, 0, len(candidates))
+	names := make([]string, 0, len(candidates))
+	for index := range candidates {
+		name := uniqueEntryName(candidates[index].entry.Name, used)
+		candidates[index].entry.Name = name
+		candidates[index].file.Path = name
+		files = append(files, candidates[index].file)
+		entries = append(entries, candidates[index].entry)
+		names = append(names, name)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	sort.Strings(names)
 
-	manifest := buildManifest(request, generatedAt, files)
+	missing := append(append([]domain.MissingEvidence(nil), request.Missing...), gaps...)
+	manifest := buildManifest(request, generatedAt, files, missing)
 	readme := renderReadme(request, manifest)
 	// README.txt is always the first entry, so a reader that inspects the archive start sees the
 	// human summary before any evidence.
@@ -263,15 +285,9 @@ func validateRequestHeader(request Request, generatedAt time.Time) error {
 
 // validateMissing checks every declared absence is explainable.
 func validateMissing(missing []domain.MissingEvidence) error {
-	for index, entry := range missing {
-		if strings.TrimSpace(entry.Source) == "" || strings.TrimSpace(entry.Reason) == "" ||
-			entry.RecordedAt.IsZero() {
-			return refuse(ReasonMissingEvidence,
-				"missing evidence %d requires a source, a reason and a time", index+1)
-		}
-		if len(entry.Detail) > 512 {
-			return refuse(ReasonMissingEvidence,
-				"missing evidence %d carries more than 512 characters of detail", index+1)
+	for _, entry := range missing {
+		if err := validateMissingEntry(entry.Source, entry.Reason, entry.Detail, entry.RecordedAt); err != nil {
+			return refuseCause(ReasonMissingEvidence, err)
 		}
 	}
 	return nil
@@ -306,81 +322,100 @@ func checkRun(request Request) error {
 	return nil
 }
 
-// collectDocuments verifies every derived copy against the run and turns it into an entry.
-func collectDocuments(request Request) ([]FileEntry, []zipEntry, []string, error) {
+// entryCandidate is one file the package will contain, before names are finalised.
+type entryCandidate struct {
+	// sourcePath is the validated #45 source path, used only for deterministic ordering.
+	sourcePath string
+	entry      zipEntry
+	file       FileEntry
+}
+
+// collectDocuments verifies every derived copy against the run and turns it into a candidate.
+func collectDocuments(request Request) ([]entryCandidate, error) {
 	records := make(map[string]domain.RedactedDocumentRecord, len(request.Run.Documents))
 	for _, record := range request.Run.Documents {
 		records[record.Name] = record
 	}
 	if len(records) != len(request.Documents) {
-		return nil, nil, nil, refuse(ReasonDocumentMissing,
+		return nil, refuse(ReasonDocumentMissing,
 			"the package supplies %d documents but the redaction run froze %d",
 			len(request.Documents), len(records))
 	}
-	files := make([]FileEntry, 0, len(request.Documents))
-	entries := make([]zipEntry, 0, len(request.Documents))
-	names := make([]string, 0, len(request.Documents))
+	candidates := make([]entryCandidate, 0, len(request.Documents))
 	seen := make(map[string]struct{}, len(request.Documents))
 	for _, document := range request.Documents {
 		record, known := records[document.Name]
 		if !known {
-			return nil, nil, nil, refuse(ReasonDocumentUnredacted,
+			return nil, refuse(ReasonDocumentUnredacted,
 				"document %q is not part of the redaction run; raw content never enters a package",
 				document.Name)
 		}
 		if _, duplicate := seen[document.Name]; duplicate {
-			return nil, nil, nil, refuse(ReasonEntryDuplicate, "document %q appears twice", document.Name)
+			return nil, refuse(ReasonEntryDuplicate, "document %q appears twice", document.Name)
 		}
 		seen[document.Name] = struct{}{}
 		digest := redaction.DigestBytes(document.Content)
 		if digest != record.OutputDigest {
-			return nil, nil, nil, refuse(ReasonDocumentDigestMismatch,
+			return nil, refuse(ReasonDocumentDigestMismatch,
 				"document %q carries %s but the redaction run recorded %s",
 				document.Name, digest, record.OutputDigest)
 		}
 		if err := document.Metadata.Validate(); err != nil {
-			return nil, nil, nil, refuse(ReasonRequestInvalid, "document %q: %v", document.Name, err)
+			return nil, refuse(ReasonRequestInvalid, "document %q: %v", document.Name, err)
 		}
-		packed, err := entryPath(document.Name, document.Metadata.NodeID)
+		modified := generatedAtOr(document.Metadata.ModifiedAt, request.GeneratedAt)
+		detected := detectDocumentType(document.Content)
+		stableID := ""
+		if document.Metadata.ResourceID != nil {
+			stableID = *document.Metadata.ResourceID
+		}
+		name, err := entryName(document.Name, document.Metadata.NodeID, stableID, modified, detected)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
+		sourceName, sourceMode := describeSourceName(document.Name, request.Run.Redaction.Profile)
 		status := string(contract.ManifestEntryStatusIncluded)
 		if record.Changed {
 			status = string(contract.ManifestEntryStatusRedacted)
 		}
-		file := FileEntry{
-			Path:               packed,
-			SizeBytes:          int64(len(document.Content)),
-			DetectedType:       detectDocumentType(document.Content),
-			Status:             status,
-			SourceNodeID:       optionalString(document.Metadata.NodeID),
-			SourceResourceID:   optionalString(document.Metadata.ResourceID),
-			SourceModifiedAt:   optionalTime(document.Metadata.ModifiedAt),
-			Encoding:           describeEncoding(document.Content),
-			RedactionProfile:   string(request.Run.Redaction.Profile),
-			RedactedFieldCount: record.FieldCount,
-		}
-		files = append(files, file)
-		entries = append(entries, zipEntry{
-			Name:     packed,
-			Content:  document.Content,
-			Modified: generatedAtOr(document.Metadata.ModifiedAt, request.GeneratedAt),
+		candidates = append(candidates, entryCandidate{
+			sourcePath: document.Name,
+			entry: zipEntry{
+				Name:     name,
+				Content:  document.Content,
+				Modified: modified,
+			},
+			file: FileEntry{
+				SizeBytes:          int64(len(document.Content)),
+				DetectedType:       detected,
+				Status:             status,
+				SourceName:         sourceName,
+				SourceNameMode:     sourceMode,
+				SourceNodeID:       optionalString(document.Metadata.NodeID),
+				SourceResourceID:   optionalString(document.Metadata.ResourceID),
+				SourceModifiedAt:   optionalTime(document.Metadata.ModifiedAt),
+				Encoding:           describeEncoding(document.Content),
+				RedactionProfile:   string(request.Run.Redaction.Profile),
+				RedactedFieldCount: record.FieldCount,
+			},
 		})
-		names = append(names, packed)
 	}
-	return files, entries, names, nil
+	return candidates, nil
 }
 
 // collectAttachments re-derives every attachment decision and verifies the supplied bytes.
-func collectAttachments(request Request) ([]FileEntry, []zipEntry, []string, error) {
+//
+// A quarantined or excluded attachment is not an error: the file is left out and the manifest
+// records the absence with its stable reason, so the rest of the evidence still travels. Only a
+// package with nothing deliverable fails.
+func collectAttachments(request Request) ([]entryCandidate, []domain.MissingEvidence, error) {
 	supplied := make(map[string][]byte, len(request.Attachments))
 	for _, attachment := range request.Attachments {
 		if strings.TrimSpace(attachment.ID) == "" {
-			return nil, nil, nil, refuse(ReasonRequestInvalid, "an attachment id is required")
+			return nil, nil, refuse(ReasonRequestInvalid, "an attachment id is required")
 		}
 		if _, duplicate := supplied[attachment.ID]; duplicate {
-			return nil, nil, nil, refuse(ReasonEntryDuplicate,
+			return nil, nil, refuse(ReasonEntryDuplicate,
 				"attachment %q is supplied twice", attachment.ID)
 		}
 		supplied[attachment.ID] = attachment.Content
@@ -391,42 +426,46 @@ func collectAttachments(request Request) ([]FileEntry, []zipEntry, []string, err
 	}
 	for id := range supplied {
 		if _, ok := known[id]; !ok {
-			return nil, nil, nil, refuse(ReasonAttachmentStatus,
+			return nil, nil, refuse(ReasonAttachmentStatus,
 				"attachment %q is not part of the redaction run", id)
 		}
 	}
 
-	files := make([]FileEntry, 0, len(request.Run.Attachments))
-	entries := make([]zipEntry, 0, len(request.Run.Attachments))
-	names := make([]string, 0, len(request.Run.Attachments))
+	recordedAt := request.GeneratedAt.UTC()
+	candidates := make([]entryCandidate, 0, len(request.Run.Attachments))
+	gaps := make([]domain.MissingEvidence, 0, len(request.Run.Attachments))
 	for _, attachment := range request.Run.Attachments {
 		if err := attachment.Validate(); err != nil {
-			return nil, nil, nil, refuse(ReasonAttachmentStatus, "attachment %q: %v", attachment.ID, err)
+			return nil, nil, refuse(ReasonAttachmentStatus, "attachment %q: %v", attachment.ID, err)
 		}
 		// The decision is re-derived, not read: a stored status that disagrees with the scan it
 		// records is refused instead of packaged.
 		decision, err := attachment.Decision(request.Format, request.AllowUnscanned)
 		if err != nil {
-			return nil, nil, nil, refuse(ReasonAttachmentStatus, "attachment %q: %v", attachment.ID, err)
+			return nil, nil, refuse(ReasonAttachmentStatus, "attachment %q: %v", attachment.ID, err)
 		}
 		if decision != attachment.Status {
-			return nil, nil, nil, refuse(ReasonRunIntegrity,
+			return nil, nil, refuse(ReasonRunIntegrity,
 				"attachment %q is recorded as %q but its scan requires %q",
 				attachment.ID, attachment.Status, decision)
 		}
 		switch attachment.Status {
 		case contract.ManifestEntryStatusQuarantined:
-			// A malware-positive attachment is never packaged in either format.
-			return nil, nil, nil, refuse(ReasonAttachmentQuarantined,
-				"attachment %q is quarantined and never enters a package", attachment.ID)
+			// The baseline quarantines the file and continues with the rest of the evidence. The
+			// original stays in quarantine; only the absence is recorded here, never its content.
+			gaps = append(gaps, missingAttachment(attachment, "quarantined", recordedAt,
+				"the scanner quarantined this attachment; it is excluded from every package"))
+			continue
 		case contract.ManifestEntryStatusExcluded:
-			// Excluded by the run's own decision: it is not part of the package. Its bytes may
-			// still be supplied; the run's decision wins and nothing is written for it.
+			// Excluded by the run's own decision for this format, for example an unscanned file in
+			// the strict-redacted ZIP. Its bytes may still be supplied; the decision wins.
+			gaps = append(gaps, missingAttachment(attachment, "excluded_by_policy", recordedAt,
+				"the scan decision for this format excludes the attachment"))
 			continue
 		case contract.ManifestEntryStatusIncluded, contract.ManifestEntryStatusRedacted:
 		case contract.ManifestEntryStatusUnscanned:
 			if !request.AllowUnscanned {
-				return nil, nil, nil, refuse(ReasonAttachmentUnscanned,
+				return nil, nil, refuse(ReasonAttachmentUnscanned,
 					"attachment %q was not scanned and needs an explicit confirmation", attachment.ID)
 			}
 			if request.Format == contract.ExportFormatStrictRedactedZip &&
@@ -434,53 +473,89 @@ func collectAttachments(request Request) ([]FileEntry, []zipEntry, []string, err
 				// The ordinary ZIP is the "already inspected" delivery. The one exception the
 				// baseline names is a passphrase-protected archive, whose contents were never
 				// going to be inspected and which is marked unscanned for the reader.
-				return nil, nil, nil, refuse(ReasonAttachmentUnscanned,
+				return nil, nil, refuse(ReasonAttachmentUnscanned,
 					"only a passphrase-protected archive may enter the strict-redacted ZIP unscanned")
 			}
 		default:
-			return nil, nil, nil, refuse(ReasonAttachmentStatus,
+			return nil, nil, refuse(ReasonAttachmentStatus,
 				"attachment %q has the undeclared status %q", attachment.ID, attachment.Status)
 		}
 		content, present := supplied[attachment.ID]
 		if !present {
-			return nil, nil, nil, refuse(ReasonAttachmentMissing,
+			return nil, nil, refuse(ReasonAttachmentMissing,
 				"attachment %q was admitted but its bytes were not supplied", attachment.ID)
 		}
 		if int64(len(content)) != attachment.SizeBytes {
-			return nil, nil, nil, refuse(ReasonAttachmentDigestMismatch,
+			return nil, nil, refuse(ReasonAttachmentDigestMismatch,
 				"attachment %q carries %d bytes but the run recorded %d",
 				attachment.ID, len(content), attachment.SizeBytes)
 		}
 		digest := redaction.DigestBytes(content)
 		if digest != attachment.ContentDigest {
-			return nil, nil, nil, refuse(ReasonAttachmentDigestMismatch,
+			return nil, nil, refuse(ReasonAttachmentDigestMismatch,
 				"attachment %q carries %s but the run recorded %s",
 				attachment.ID, digest, attachment.ContentDigest)
 		}
-		packed, err := entryPath(attachment.Path, nil)
+		modified := generatedAtOr(nil, request.GeneratedAt)
+		name, err := entryName(attachment.Path, nil, attachment.ID, modified, attachment.DetectedType)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
-		files = append(files, FileEntry{
-			Path:             packed,
-			SizeBytes:        attachment.SizeBytes,
-			DetectedType:     attachment.DetectedType,
-			Status:           string(attachment.Status),
-			RedactionProfile: string(request.Run.Redaction.Profile),
+		sourceName, sourceMode := describeSourceName(attachment.Path, request.Run.Redaction.Profile)
+		candidates = append(candidates, entryCandidate{
+			sourcePath: attachment.Path,
+			entry: zipEntry{
+				Name:     name,
+				Content:  content,
+				Modified: modified,
+			},
+			file: FileEntry{
+				SizeBytes:        attachment.SizeBytes,
+				DetectedType:     attachment.DetectedType,
+				Status:           string(attachment.Status),
+				SourceName:       sourceName,
+				SourceNameMode:   sourceMode,
+				RedactionProfile: string(request.Run.Redaction.Profile),
+			},
 		})
-		entries = append(entries, zipEntry{
-			Name:     packed,
-			Content:  content,
-			Modified: generatedAtOr(nil, request.GeneratedAt),
-		})
-		names = append(names, packed)
 	}
-	return files, entries, names, nil
+	return candidates, gaps, nil
+}
+
+// missingAttachment records one withheld attachment as a declared absence.
+func missingAttachment(attachment domain.AttachmentScan, reason string, recordedAt time.Time, detail string) domain.MissingEvidence {
+	return domain.MissingEvidence{
+		Source:     "attachment:" + attachment.ID,
+		Reason:     reason,
+		RecordedAt: recordedAt,
+		Detail:     detail,
+	}
+}
+
+// describeSourceName reduces the original path for the manifest by redaction profile.
+//
+// Standard keeps the relative path, Privacy drops the directories (they can name hosts or mount
+// points) and Strict keeps only a digest, so the package never records a name the profile exists
+// to hide.
+func describeSourceName(original string, profile contract.RedactionProfile) (string, string) {
+	switch profile {
+	case contract.RedactionProfileStandard:
+		return original, SourceNameModePath
+	case contract.RedactionProfilePrivacy:
+		if index := strings.LastIndex(original, "/"); index >= 0 {
+			return original[index+1:], SourceNameModeName
+		}
+		return original, SourceNameModeName
+	default:
+		sum := sha256.Sum256([]byte(original))
+		return sourceNameHashPrefix + hex.EncodeToString(sum[:]), SourceNameModeHash
+	}
 }
 
 // buildManifest assembles the manifest without the package-integrity block, which is filled in
 // after the payload has been written.
-func buildManifest(request Request, generatedAt time.Time, files []FileEntry) Manifest {
+func buildManifest(request Request, generatedAt time.Time, files []FileEntry,
+	missing []domain.MissingEvidence) Manifest {
 	manifest := Manifest{
 		SchemaVersion:    ManifestSchemaVersion,
 		ExporterVersion:  exporterVersion(request.ExporterVersion),
@@ -491,7 +566,7 @@ func buildManifest(request Request, generatedAt time.Time, files []FileEntry) Ma
 		SourceSnapshotID: request.Run.SnapshotID,
 		RelatedLogWindow: request.RelatedLogWindow,
 		Core:             coreEvidence(request.Core),
-		Missing:          missingEvidence(request.Missing),
+		Missing:          missingEvidence(missing),
 		Redaction:        redactionSummary(request.Run),
 		Files:            files,
 		LegalHold:        legalHold(request.Hold),

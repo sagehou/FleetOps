@@ -3963,12 +3963,16 @@ jobs:
             TestAES256EntryAuthenticationDetectsTampering
             TestPasswordHasTheDeclaredShape
             TestWinZipAESRoundTrip
-            TestEntryLayoutRequiresStandardDirectoriesAndNodeGrouping
+            TestEntryNamesUseStableIDsUTCAndType
             TestManifestRejectsAnIncompleteCore
             TestStrictPackageRefusesRawContentNotInTheRun
             TestStrictPackageRefusesADocumentDigestMismatch
             TestStrictPackageRefusesAnUnscannedAttachment
-            TestStrictPackageRefusesAQuarantinedAttachment
+            TestQuarantinedAttachmentIsExcludedAndThePackageContinues
+            TestPackageWithNothingDeliverableIsRefused
+            TestMissingEvidenceReasonMustBeDeclared
+            TestManifestRecordsTheOriginalFileNamePerProfile
+            TestManifestPackageDigestUsesTheAdditivePayloadField
             TestStrictPackageRequiresTheStrictProfile
             TestStrictPackageRefusesAPassword
             TestAESPackageRequiresAValidPassword

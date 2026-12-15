@@ -79,12 +79,28 @@ type RedactionSummary struct {
 	CategoryCounts      map[string]int `json:"unredacted_category_counts,omitempty"`
 }
 
+// The original file name is reduced according to the redaction profile before it reaches the
+// manifest: a path, a bare name or a digest. The mode field says which one the value is, so a
+// reader never mistakes a hash for a name.
+const (
+	// SourceNameModePath records the original relative path.
+	SourceNameModePath = "path"
+	// SourceNameModeName records the original file name without its directories.
+	SourceNameModeName = "name"
+	// SourceNameModeHash records only a SHA-256 of the original relative path.
+	SourceNameModeHash = "hash"
+	// sourceNameHashPrefix marks a hashed source name and names the algorithm.
+	sourceNameHashPrefix = "sha256:"
+)
+
 // FileEntry is one packaged evidence file.
 type FileEntry struct {
 	Path               string     `json:"path"`
 	SizeBytes          int64      `json:"size_bytes"`
 	DetectedType       string     `json:"detected_type"`
 	Status             string     `json:"status"`
+	SourceName         string     `json:"source_name"`
+	SourceNameMode     string     `json:"source_name_mode"`
 	SourceResourceID   *string    `json:"source_resource_id,omitempty"`
 	SourceNodeID       *string    `json:"source_node_id,omitempty"`
 	SourceModifiedAt   *time.Time `json:"source_modified_at,omitempty"`
@@ -94,20 +110,62 @@ type FileEntry struct {
 	RedactedFieldCount int        `json:"redacted_field_count,omitempty"`
 }
 
-// PackageIntegrity is the ZIP-wide digest recorded in the manifest.
+// PackageIntegrity is the whole-package integrity block recorded in the manifest.
+//
+// The contract defines `sha256` as the digest of the complete ZIP file. That value cannot be
+// written inside the archive it describes, so this writer leaves `sha256` empty and records what
+// it can compute — the digest of the package payload, every archive byte before manifest.json —
+// in the additive `payload_sha256` field, with `digest_scope` naming the region. The complete-file
+// digest is delivered in the external `.sha256` sidecar and in the export row. docs/EVIDENCE-ZIP.md
+// records the deviation.
 type PackageIntegrity struct {
-	// SHA256 is the digest of the package payload: every archive byte written before
-	// manifest.json. The complete-file digest is in the external sidecar.
-	SHA256                 string `json:"sha256"`
-	SizeBytes              int64  `json:"size_bytes"`
-	SidecarSHA256Available bool   `json:"sidecar_sha256_available"`
-	RangeRequestsSupported bool   `json:"range_requests_supported"`
-	// DigestScope names what SHA256 covers, so a reader is never left to guess.
+	// SHA256 is the contract's complete-file digest. Empty here; see the type comment.
+	SHA256 string `json:"sha256,omitempty"`
+	// SizeBytes is the size of the same payload region PayloadSHA256 covers.
+	SizeBytes              int64 `json:"size_bytes"`
+	SidecarSHA256Available bool  `json:"sidecar_sha256_available"`
+	RangeRequestsSupported bool  `json:"range_requests_supported"`
+	// PayloadSHA256 is the additive digest of the package payload, before manifest.json.
+	PayloadSHA256 string `json:"payload_sha256"`
+	// DigestScope names what PayloadSHA256 covers, so a reader is never left to guess.
 	DigestScope string `json:"digest_scope"`
 }
 
 // DigestScopePackagePayload is the value PackageIntegrity.DigestScope carries.
 const DigestScopePackagePayload = "package_payload_before_manifest"
+
+// missingEvidenceReasons is the contract's closed list of absence reasons.
+//
+// It is a closed enum rather than free text so a reader can branch on it and an audit report can
+// count it. A caller-supplied sentence would be untranslatable, unqueryable and unbounded.
+var missingEvidenceReasons = map[string]struct{}{
+	"not_collected":      {},
+	"retention_elapsed":  {},
+	"collection_failed":  {},
+	"excluded_by_policy": {},
+	"permission_denied":  {},
+	"quarantined":        {},
+	"unsupported_type":   {},
+}
+
+// isKnownMissingReason reports whether a reason is on the contract's enum.
+func isKnownMissingReason(reason string) bool {
+	_, known := missingEvidenceReasons[reason]
+	return known
+}
+
+// MissingEvidenceReasons returns the declared reasons in documentation order.
+func MissingEvidenceReasons() []string {
+	return []string{
+		"not_collected",
+		"retention_elapsed",
+		"collection_failed",
+		"excluded_by_policy",
+		"permission_denied",
+		"quarantined",
+		"unsupported_type",
+	}
+}
 
 // HeldBy names the principal that applied a Legal Hold.
 type HeldBy struct {
@@ -183,8 +241,11 @@ func (m Manifest) Validate() error {
 	if err := validateFiles(m.Files); err != nil {
 		return err
 	}
-	if !sha256Pattern.MatchString(m.Package.SHA256) {
+	if m.Package.SHA256 != "" && !sha256Pattern.MatchString(m.Package.SHA256) {
 		return fmt.Errorf("%w: the package digest is not a lowercase hex SHA-256", ErrRefused)
+	}
+	if !sha256Pattern.MatchString(m.Package.PayloadSHA256) {
+		return fmt.Errorf("%w: the payload digest is not a lowercase hex SHA-256", ErrRefused)
 	}
 	if m.Package.SizeBytes <= 0 {
 		return fmt.Errorf("%w: the package payload size must be positive", ErrRefused)
@@ -203,10 +264,31 @@ func (m Manifest) Validate() error {
 		return fmt.Errorf("%w: a legal hold requires a hold instant", ErrRefused)
 	}
 	for _, missing := range m.Missing {
-		if strings.TrimSpace(missing.Source) == "" || strings.TrimSpace(missing.Reason) == "" ||
-			missing.RecordedAt.IsZero() {
-			return fmt.Errorf("%w: missing evidence requires source, reason and time", ErrRefused)
+		if err := validateMissingEntry(missing.Source, missing.Reason, missing.Detail, missing.RecordedAt); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// validateMissingEntry checks one declared absence against the contract.
+//
+// The reason is the contract's closed enum, not free text: a caller-supplied sentence would be
+// untranslatable and unqueryable, and a typo would turn a counted category into a one-off string.
+func validateMissingEntry(source, reason, detail string, recordedAt time.Time) error {
+	if strings.TrimSpace(source) == "" || len(source) > 128 {
+		return fmt.Errorf("%w: missing evidence requires a source of 1..128 characters", ErrMissingEvidence)
+	}
+	if !isKnownMissingReason(reason) {
+		return fmt.Errorf("%w: missing evidence reason %q is not on the declared enum",
+			ErrMissingEvidence, reason)
+	}
+	if len(detail) > 512 {
+		return fmt.Errorf("%w: missing evidence carries more than 512 characters of detail",
+			ErrMissingEvidence)
+	}
+	if recordedAt.IsZero() {
+		return fmt.Errorf("%w: missing evidence requires a recorded instant", ErrMissingEvidence)
 	}
 	return nil
 }
@@ -242,6 +324,31 @@ func (r RedactionSummary) validate() error {
 	return nil
 }
 
+// validateSourceName checks the original-name field matches its declared mode.
+//
+// A hash mode must carry a `sha256:` prefix and a full digest, so a reader can tell "the name was
+// withheld by the strict profile" from "the exporter recorded the name".
+func validateSourceName(value, mode string) error {
+	if strings.TrimSpace(value) == "" || len(value) > 512 {
+		return fmt.Errorf("%w: a source name of 1..512 characters is required", ErrRefused)
+	}
+	switch mode {
+	case SourceNameModePath, SourceNameModeName:
+		return nil
+	case SourceNameModeHash:
+		if !strings.HasPrefix(value, sourceNameHashPrefix) {
+			return fmt.Errorf("%w: a hashed source name requires the %q prefix",
+				ErrRefused, sourceNameHashPrefix)
+		}
+		if !sha256Pattern.MatchString(strings.TrimPrefix(value, sourceNameHashPrefix)) {
+			return fmt.Errorf("%w: a hashed source name requires a lowercase hex SHA-256", ErrRefused)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: undeclared source name mode %q", ErrRefused, mode)
+	}
+}
+
 // validateFiles checks every entry and refuses duplicates.
 func validateFiles(files []FileEntry) error {
 	seen := make(map[string]struct{}, len(files))
@@ -258,6 +365,9 @@ func validateFiles(files []FileEntry) error {
 		}
 		if strings.TrimSpace(file.DetectedType) == "" || len(file.DetectedType) > 128 {
 			return fmt.Errorf("%w: manifest path %q has no detected type", ErrRefused, file.Path)
+		}
+		if err := validateSourceName(file.SourceName, file.SourceNameMode); err != nil {
+			return err
 		}
 		if !domain.IsKnownAttachmentStatus(contract.ManifestEntryStatus(file.Status)) {
 			return fmt.Errorf("%w: manifest path %q has an undeclared status %q",

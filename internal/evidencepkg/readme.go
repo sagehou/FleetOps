@@ -81,8 +81,8 @@ func renderReadme(request Request, manifest Manifest) []byte {
 	writeLine("Integrity")
 	writeLine("---------")
 	writeLine("The SHA-256 of the complete ZIP file is delivered in the external .sha256 sidecar.")
-	writeLine("manifest.json records the SHA-256 of the package payload: every archive byte")
-	writeLine("before manifest.json. No per-file hashes and no checksum file are stored inside")
-	writeLine("this ZIP.")
+	writeLine("manifest.json records the payload SHA-256 in its additive payload_sha256 field:")
+	writeLine("the digest of every archive byte before manifest.json. No per-file hashes and no")
+	writeLine("checksum file are stored inside this ZIP.")
 	return []byte(text.String())
 }

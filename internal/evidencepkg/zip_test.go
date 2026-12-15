@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -82,40 +83,80 @@ func TestWinZipAESRoundTrip(t *testing.T) {
 	}
 }
 
-// TestEntryLayoutRequiresStandardDirectoriesAndNodeGrouping proves the fixed layout and the
-// node grouping rule, including the paths that are refused rather than rewritten.
-func TestEntryLayoutRequiresStandardDirectoriesAndNodeGrouping(t *testing.T) {
+// TestEntryNamesUseStableIDsUTCAndType proves an entry is named from stable facts only.
+//
+// The baseline requires stable-ID/UTC/type filenames; a caller-supplied path must never decide
+// where a file lands or which characters its name carries.
+func TestEntryNamesUseStableIDsUTCAndType(t *testing.T) {
 	node := testNodeID
+	modified := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
-		name    string
-		nodeID  *domain.NodeID
-		want    string
-		wantErr bool
+		name       string
+		sourcePath string
+		nodeID     *domain.NodeID
+		stableID   string
+		detected   string
+		want       string
+		wantErr    bool
 	}{
-		{name: "logs/" + testNodeID + "/app.log", nodeID: &node, want: "logs/" + testNodeID + "/app.log"},
-		{name: "logs/app.log", nodeID: &node, want: "logs/" + testNodeID + "/app.log"},
-		{name: "logs/other/app.log", nodeID: &node, wantErr: true},
-		{name: "logs/app.log", wantErr: true},
-		{name: "metadata/task.json", want: "metadata/task.json"},
-		{name: "notes/app.log", wantErr: true},
-		{name: "../logs/app.log", wantErr: true},
-		{name: "README.txt", wantErr: true},
-		{name: "manifest.json", wantErr: true},
+		{
+			name:       "resource id and node grouping",
+			sourcePath: "logs/" + testNodeID + "/app.log",
+			nodeID:     &node,
+			stableID:   testResourceID,
+			detected:   "text/plain",
+			want:       "logs/" + testNodeID + "/" + testResourceID + "-20261214T120000Z-text.txt",
+		},
+		{
+			name:       "a flat source path is grouped under the node identity",
+			sourcePath: "logs/app.log",
+			nodeID:     &node,
+			stableID:   testResourceID,
+			detected:   "text/plain",
+			want:       "logs/" + testNodeID + "/" + testResourceID + "-20261214T120000Z-text.txt",
+		},
+		{
+			name:       "the stable id falls back to a sanitized source name",
+			sourcePath: "metadata/task.json",
+			detected:   "application/json",
+			want:       "metadata/task-20261214T120000Z-json.json",
+		},
+		{
+			name:       "an mixed-case source name is reduced to a safe segment",
+			sourcePath: "metadata/My_File.v2.txt",
+			detected:   "text/plain",
+			want:       "metadata/my-file-v2-20261214T120000Z-text.txt",
+		},
+		{name: "a grouped directory without a node is refused", sourcePath: "logs/app.log", wantErr: true},
+		{name: "an unknown directory is refused", sourcePath: "notes/app.log", wantErr: true},
+		{name: "traversal is refused", sourcePath: "../logs/app.log", wantErr: true},
 	}
 	for _, testCase := range cases {
-		got, err := entryPath(testCase.name, testCase.nodeID)
+		got, err := entryName(testCase.sourcePath, testCase.nodeID, testCase.stableID,
+			modified, testCase.detected)
 		if testCase.wantErr {
 			if err == nil {
-				t.Fatalf("entryPath(%q) returned %q, want a refusal", testCase.name, got)
+				t.Fatalf("%s: entryName(%q) returned %q, want a refusal", testCase.name, testCase.sourcePath, got)
 			}
 			continue
 		}
 		if err != nil {
-			t.Fatalf("entryPath(%q): %v", testCase.name, err)
+			t.Fatalf("%s: entryName(%q): %v", testCase.name, testCase.sourcePath, err)
 		}
 		if got != testCase.want {
-			t.Fatalf("entryPath(%q) = %q, want %q", testCase.name, got, testCase.want)
+			t.Fatalf("%s: entryName(%q) = %q, want %q", testCase.name, testCase.sourcePath, got, testCase.want)
 		}
+		if strings.Contains(got, "app.log") || strings.Contains(got, " ") {
+			t.Fatalf("%s: entry name %q still carries caller-controlled text", testCase.name, got)
+		}
+	}
+	// The sanitizer itself never lets a separator, a dot segment or a space through, even when it
+	// is asked directly rather than through a validated path.
+	if got := sanitizeID("My File (1)/../etc"); got != "my-file-1-etc" {
+		t.Fatalf("sanitizeID returned %q", got)
+	}
+	if got := sanitizeID("..."); got != "" {
+		t.Fatalf("sanitizeID returned %q for a dot-only name", got)
 	}
 }
 
@@ -140,7 +181,7 @@ func TestManifestRejectsAnIncompleteCore(t *testing.T) {
 			SecondPassCompleted: true,
 		},
 		Package: PackageIntegrity{
-			SHA256:                 strings.Repeat("a", 64),
+			PayloadSHA256:          strings.Repeat("a", 64),
 			SizeBytes:              1,
 			SidecarSHA256Available: true,
 			DigestScope:            DigestScopePackagePayload,

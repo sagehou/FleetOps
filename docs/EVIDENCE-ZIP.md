@@ -48,9 +48,31 @@ output and resource snapshots must be grouped under a node identity: a flat `log
 refused unless the document carries a `NodeID`, which the packager then inserts as the node
 segment. A path that names a *different* node is refused rather than rewritten.
 
-The source path is preserved, not renamed. #45 recorded the derived copy under that name, and a
-silent rename would break the correspondence between the run record and the archive. What the
-packager enforces is the layout, not the filename vocabulary.
+### Entry names
+
+Every entry is renamed. The baseline requires stable-ID/UTC/type filenames, and a caller-supplied
+path is exactly the kind of user-controlled text that must not decide where a file lands: a path can
+collide with a reserved name, hide a traversal attempt or encode host details. An entry is therefore
+
+```text
+<directory>/[<node>/]<stable-id>-<YYYYMMDDTHHMMSSZ>-<type><extension>
+```
+
+- **stable id** — the identifier #45 already gives the item: the document's `ResourceID`, the
+  attachment's id, or a sanitized source stem when the record carries neither. It is reduced to
+  `[a-z0-9-]`, bounded to 48 characters and trimmed, so it is one safe segment and never a path.
+- **UTC timestamp** — the source modification instant when one is recorded, otherwise the package
+  generation instant, rendered in UTC.
+- **type** — a closed token and extension derived from the detected media type (`text`, `json`,
+  `csv`, `pdf`, `png`, `jpg`, `gz`, `zip`, `tar`, `bin`), never from the caller's extension.
+- two candidates that still collide get a numeric suffix assigned after a deterministic
+  source-path ordering, so the same input always produces the same archive.
+
+The entry name contains no user-controlled path. The original name is not lost: it travels in the
+manifest's `source_name`, reduced according to the redaction profile — the relative path under
+`standard`, the bare file name under `privacy`, and only `sha256:<hex>` under `strict`.
+`source_name_mode` says which of the three the value is, so a reader never mistakes a digest for a
+name.
 
 ## AES-256 ZIP
 
@@ -115,10 +137,12 @@ whole package before a byte is written; there is no partial package and no "best
    `document_unredacted` or `document_digest_mismatch`.
 5. Every attachment decision is **re-derived** from its scan and compared with the stored status.
    A stored status that disagrees with the scan it records is refused (`run_integrity`).
-6. A `quarantined` attachment refuses the package outright. Malware never enters either format.
+6. A `quarantined` attachment is **excluded**, not a package failure. The baseline quarantines the
+   file and lets the rest of the evidence continue; the manifest records the absence in
+   `missing_evidence` with reason `quarantined`. The bytes never enter either format.
 7. A `clean` attachment is included after its bytes are checked against the recorded SHA-256 and
-   size. `excluded` attachments are omitted; their bytes may be supplied, but the run's decision
-   wins.
+   size. An `excluded` attachment is omitted and recorded with reason `excluded_by_policy`; its
+   bytes may be supplied, but the run's decision wins.
 8. An `unscanned` attachment needs `AllowUnscanned` **and**, in the strict format, must be a
    passphrase-protected archive. That is the one exception the baseline names: its contents were
    never going to be inspected, and the manifest marks it `unscanned` for the reader. Any other
@@ -126,6 +150,11 @@ whole package before a byte is written; there is no partial package and no "best
 
 The AES format follows the same rules with one difference: an unscanned non-archive file is
 admissible when the caller explicitly confirmed it.
+
+A package is refused only when **nothing at all** can be delivered: no evidence document was
+supplied and every attachment was quarantined or excluded. That fails with
+`no_deliverable_entries`, because a README and a manifest alone would look like a successful
+export of an empty package.
 
 ## Manifest
 
@@ -138,8 +167,9 @@ admissible when the caller explicitly confirmed it.
 - `missing_evidence`, each with source, stable reason and time;
 - `redaction`: profile, `rule_set_version`, applied rule identifiers, counts, both-passes flag and
   scan failures;
-- `files`: path, size, detected type, status and provenance (source node/resource, source
-  modified instant, encoding, redaction profile, redacted field count);
+- `files`: path, size, detected type, status, the original `source_name` / `source_name_mode`,
+  and provenance (source node/resource, source modified instant, encoding, redaction profile,
+  redacted field count);
 - `package`: the digest described below;
 - `legal_hold` and `readme` metadata.
 
@@ -149,6 +179,16 @@ Two fields are additive, which the schema explicitly allows:
 |---|---|
 | `source_snapshot_id` | The contract's core block has no field for the frozen snapshot the package was built from. |
 | `redaction.rule_set_version` | The rule catalogue both #45 passes used, so a reader can attribute the redaction without opening the run record. |
+| `files[].source_name`, `files[].source_name_mode` | The contract records no original file name, and the Issue requires one reduced by redaction level. |
+| `package.payload_sha256`, `package.digest_scope` | The contract's `package.sha256` is the complete-file digest, which cannot be written inside the file it describes; these carry what the exporter can actually compute. |
+
+### Missing evidence reasons
+
+`missing_evidence[].reason` is the contract's closed enum, not free text:
+`not_collected`, `retention_elapsed`, `collection_failed`, `excluded_by_policy`,
+`permission_denied`, `quarantined`, `unsupported_type`. Any other value refuses the package with
+`missing_evidence_invalid`; a caller-supplied sentence would be untranslatable, unqueryable and
+unbounded, and a typo would turn a counted category into a one-off string.
 
 ### No per-file hashes
 
@@ -165,23 +205,27 @@ per-file hash in the output.
 ### The package digest, and why it is the payload digest
 
 `manifest.json` lives inside the archive, so it cannot record the SHA-256 of the complete archive:
-no file can contain the hash of itself. The packager therefore records the digest of everything
-written **before** `manifest.json` and names it explicitly:
+no file can contain the hash of itself. The contract's `package.sha256` is defined as the digest of
+the complete ZIP file, so this writer leaves that field **empty rather than filling it with a value
+that does not match its definition**, and records what it can compute — the digest of the package
+payload, every archive byte before `manifest.json` — in the additive `payload_sha256`:
 
 ```json
 "package": {
-  "sha256": "…64 hex…",
   "size_bytes": 12345,
   "sidecar_sha256_available": true,
   "range_requests_supported": true,
+  "payload_sha256": "…64 hex…",
   "digest_scope": "package_payload_before_manifest"
 }
 ```
 
-`digest_scope` is additive and says exactly what the value covers. The **complete-file** SHA-256 is
-delivered in the external `.sha256` sidecar and in the API/Web response; it is the value a user
-checks with `sha256sum`. `VerifyManifest` recomputes the payload digest and refuses an archive whose
-manifest records a different one.
+This is a documented deviation from the contract's `sha256` definition, not a silent
+reinterpretation: the field is absent, `payload_sha256` names its own value, `digest_scope` says
+which region it covers, and `size_bytes` describes the same payload region. The **complete-file**
+SHA-256 is delivered in the external `.sha256` sidecar and in the API/Web response; it is the value
+a user checks with `sha256sum`. `VerifyManifest` recomputes `payload_sha256` and refuses an archive
+whose manifest records a different one.
 
 The sidecar format is the one every checksum tool reads, and it is never stored inside the ZIP:
 
@@ -234,12 +278,14 @@ named acceptance test below actually ran. A skipped test fails the gate.
 | `TestAES256EntryAuthenticationDetectsTampering` | The HMAC, not only the verifier, is checked. |
 | `TestWinZipAESRoundTrip` | The entry layout and its two independent checks. |
 | `TestPasswordHasTheDeclaredShape` | 32 Base64URL characters, 192 bits, malformed values refused. |
-| `TestEntryLayoutRequiresStandardDirectoriesAndNodeGrouping` | Fixed layout, node grouping, refusals. |
+| `TestEntryNamesUseStableIDsUTCAndType` | Stable-ID/UTC/type names, node grouping, sanitization, refusals. |
 | `TestManifestRejectsAnIncompleteCore` | A partial package is never described. |
 | `TestStrictPackageRefusesRawContentNotInTheRun` | Raw content cannot enter the ordinary ZIP. |
 | `TestStrictPackageRefusesADocumentDigestMismatch` | Bytes must equal the derived copy #45 recorded. |
 | `TestStrictPackageRefusesAnUnscannedAttachment` | A forged decision cannot admit unscanned content. |
-| `TestStrictPackageRefusesAQuarantinedAttachment` | Malware is never packaged. |
+| `TestQuarantinedAttachmentIsExcludedAndThePackageContinues` | Malware is excluded and the rest of the evidence still travels. |
+| `TestPackageWithNothingDeliverableIsRefused` | An empty package fails instead of shipping a shell. |
+| `TestMissingEvidenceReasonMustBeDeclared` | The absence reason enum is enforced. |
 | `TestStrictPackageRequiresTheStrictProfile` | The ordinary ZIP cannot claim another profile. |
 | `TestStrictPackageRefusesAPassword` | An unencrypted package refuses a passphrase. |
 | `TestAESPackageRequiresAValidPassword` | AES never falls back to no encryption. |
@@ -250,6 +296,8 @@ named acceptance test below actually ran. A skipped test fails the gate.
 | `TestPackageDigestSidecarAndVerifyRoundTrip` | SHA-256 and sidecar round-trip; one changed byte fails. |
 | `TestManifestVerificationRejectsATamperedDigest` | A manifest with a wrong digest is refused. |
 | `TestManifestRecordsSourceAndRuleVersionWithoutPerFileHashes` | Provenance and rule version, no per-file hash. |
+| `TestManifestRecordsTheOriginalFileNamePerProfile` | Original name kept per redaction profile, never in the entry path. |
+| `TestManifestPackageDigestUsesTheAdditivePayloadField` | The contract field stays empty and the additive field carries the payload digest. |
 | `TestBothFormatsShareTheSameLayout` | The formats differ only in encryption. |
 | `TestPackageIsReproducibleWithoutEncryption` | The unencrypted format is deterministic. |
 | `TestExternalExtractorOpensTheAES256Package` | A real extractor opens the AES archive. |

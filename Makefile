@@ -1275,7 +1275,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 
 ZIP_DIR ?= $(DIST_DIR)/zip
 ZIP_PACKAGES := ./internal/evidencepkg/...
-ZIP_TEST_RUN ?= TestAES|TestPassword|TestWinZip|TestEntryLayout|TestManifest|TestStrict|TestUnscanned|TestEncryptedArchive|TestAttachment|TestPackage|TestBothFormats|TestExternalExtractor|TestRandomSource
+ZIP_TEST_RUN ?= TestAES|TestPassword|TestWinZip|TestEntryNames|TestManifest|TestStrict|TestUnscanned|TestEncryptedArchive|TestAttachment|TestPackage|TestBothFormats|TestExternalExtractor|TestRandomSource|TestQuarantined|TestMissingEvidence
 ZIP_REPEAT_RUN ?= TestPackageIsReproducibleWithoutEncryption|TestAES256PackageOpensWithItsPassword|TestManifestVerificationRejectsATamperedDigest|TestWinZipAESRoundTrip
 
 .PHONY: zip-test
@@ -1311,12 +1311,16 @@ zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate a
 		TestAES256EntryAuthenticationDetectsTampering \
 		TestPasswordHasTheDeclaredShape \
 		TestWinZipAESRoundTrip \
-		TestEntryLayoutRequiresStandardDirectoriesAndNodeGrouping \
+		TestEntryNamesUseStableIDsUTCAndType \
 		TestManifestRejectsAnIncompleteCore \
 		TestStrictPackageRefusesRawContentNotInTheRun \
 		TestStrictPackageRefusesADocumentDigestMismatch \
 		TestStrictPackageRefusesAnUnscannedAttachment \
-		TestStrictPackageRefusesAQuarantinedAttachment \
+		TestQuarantinedAttachmentIsExcludedAndThePackageContinues \
+		TestPackageWithNothingDeliverableIsRefused \
+		TestMissingEvidenceReasonMustBeDeclared \
+		TestManifestRecordsTheOriginalFileNamePerProfile \
+		TestManifestPackageDigestUsesTheAdditivePayloadField \
 		TestStrictPackageRequiresTheStrictProfile \
 		TestStrictPackageRefusesAPassword \
 		TestAESPackageRequiresAValidPassword \

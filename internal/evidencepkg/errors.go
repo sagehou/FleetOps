@@ -29,6 +29,7 @@ const (
 	ReasonPackageTooLarge          = "package_too_large"
 	ReasonManifestInvalid          = "manifest_invalid"
 	ReasonMissingEvidence          = "missing_evidence_invalid"
+	ReasonNoDeliverableEntries     = "no_deliverable_entries"
 )
 
 var (
@@ -40,6 +41,8 @@ var (
 	ErrPassword = errors.New("evidence package password is invalid")
 	// ErrLimit reports an archive that would need ZIP64, which this writer does not produce.
 	ErrLimit = errors.New("evidence package exceeds the bounded ZIP format limits")
+	// ErrMissingEvidence reports a declared absence the contract cannot describe.
+	ErrMissingEvidence = errors.New("missing evidence declaration is invalid")
 )
 
 // Refusal is a package refusal with its stable reason.
