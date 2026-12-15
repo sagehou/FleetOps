@@ -356,6 +356,7 @@ func TestExpiredExportIsRefusedOnGetAndOpen(t *testing.T) {
 func TestOpenExportDeliversStrictZipWithDigest(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
+	h.grantAgent(t)
 	export := exportFixture(t, h.now, contract.ExportStatusReady)
 	data := []byte("strict-zip-bytes")
 	digest := digestHex(data)
@@ -707,6 +708,7 @@ func newFakeAgents(t *testing.T, id, owner, node string) *fakeAgents {
 	}
 	agent.DisplayName = id
 	agent.OwningUserID = owner
+	agent.EffectiveScope = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: node}}
 	return &fakeAgents{agents: map[domain.AgentIdentityID]domain.AgentIdentity{agent.ID: *agent}}
 }
 
