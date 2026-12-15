@@ -1169,6 +1169,94 @@ type RoleService interface {
 	AssignCustomRole(ctx context.Context, actx AuthContext, userID domain.UserID, roleID domain.CustomRoleID, assigned bool) (domain.User, error)
 }
 
+// MCPClientProfile is one supported MCP client profile as an adapter may display it.
+//
+// It mirrors the generator's catalogue without importing it: the app package depends only on the
+// domain and the standard library, and an adapter maps these values onto its own payload.
+type MCPClientProfile struct {
+	// ID is the stable profile identifier.
+	ID string
+	// DisplayName is the client name. It is a proper noun, not translated.
+	DisplayName string
+	// Format is `json` or `toml`.
+	Format string
+	// DefaultPaths maps a GOOS value to the default configuration path. It is a hint for the
+	// operator's own machine; the server never writes a client file.
+	DefaultPaths map[string]string
+	// Notes are non-secret operator instructions.
+	Notes []string
+}
+
+// MCPClientConfigStatus is the freshness of one saved configuration.
+type MCPClientConfigStatus struct {
+	// Freshness is `current`, `stale_version`, `stale_scopes`, `stale_endpoint` or `unknown`.
+	Freshness string
+	// InstalledVersion and CurrentVersion are the recorded and current contract revisions.
+	InstalledVersion string
+	CurrentVersion   string
+	// MissingScopes and ExtraScopes describe a permission-set change.
+	MissingScopes []string
+	ExtraScopes   []string
+	// EndpointChanged reports a different deployment endpoint.
+	EndpointChanged bool
+	// NeedsUpdate is true for every non-current status.
+	NeedsUpdate bool
+}
+
+// MCPClientConfigView is one saved configuration plus its generated, secret-free entry.
+type MCPClientConfigView struct {
+	// Config is the stored record.
+	Config domain.MCPClientConfig
+	// Profile is the profile catalogue entry the record uses.
+	Profile MCPClientProfile
+	// Snippet is the paste-ready entry for this profile. It contains no secret.
+	Snippet string
+	// Table is the TOML table or JSON key path FleetOps owns.
+	Table string
+	// SecretRef is the keystore reference the snippet names.
+	SecretRef string
+	// TokenEnv is the environment variable the snippet interpolates.
+	TokenEnv string
+	// Warnings are non-secret operator instructions.
+	Warnings []string
+	// Status is the freshness comparison against the current contract.
+	Status MCPClientConfigStatus
+}
+
+// MCPClientConfigInput writes one saved configuration.
+//
+// The record is metadata: the server stores no generated file and no credential. OwnerUserID must
+// be the caller's own account unless a future administrative surface explicitly allows otherwise;
+// the service refuses another account.
+type MCPClientConfigInput struct {
+	OwnerUserID   domain.UserID
+	Alias         string
+	Profile       string
+	Endpoint      string
+	AuthKind      string
+	CredentialRef string
+	Scopes        []string
+}
+
+// MCPClientConfigService owns the saved MCP client configuration records (Issue #39).
+//
+// It is the one generation path Web and CLI share: the service renders the entry from the record
+// and the current contract, and the CLI renders the same entry through the same generator when it
+// installs it on an operator's machine. Neither adapter owns a second template.
+type MCPClientConfigService interface {
+	// List returns the caller's own saved configurations.
+	List(ctx context.Context, actor Actor) ([]MCPClientConfigView, error)
+	// Get returns one saved configuration owned by ownerID. Another account's record is refused
+	// with a permission error and an `authz.denied` audit event, never a silent empty result.
+	Get(ctx context.Context, actor Actor, ownerID domain.UserID, alias string) (MCPClientConfigView, error)
+	// Upsert creates or replaces one saved configuration and returns its rendered entry.
+	Upsert(ctx context.Context, actor Actor, input MCPClientConfigInput) (MCPClientConfigView, error)
+	// Delete removes one saved configuration.
+	Delete(ctx context.Context, actor Actor, ownerID domain.UserID, alias string) error
+	// Profiles returns the supported client profiles in display order.
+	Profiles(ctx context.Context, actor Actor) ([]MCPClientProfile, error)
+}
+
 // Services is the complete application surface an adapter may depend on.
 //
 // An adapter receives this value and nothing else. Handing an adapter the storage handle or
@@ -1213,6 +1301,8 @@ type Services struct {
 	MCP           McpService
 	Health        HealthService
 	Roles         RoleService
+	// MCPClientConfigs is the saved MCP client configuration surface owned by Issue #39.
+	MCPClientConfigs MCPClientConfigService
 }
 
 // ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).

@@ -58,6 +58,7 @@ export interface Messages {
     readonly nodes: string
     readonly tasks: string
     readonly collectionPolicies: string
+    readonly mcpClients: string
     readonly settings: string
     readonly account: string
   }
@@ -411,6 +412,39 @@ export interface Messages {
       readonly updatedAt: string
     }
     readonly empty: string
+  }
+  readonly mcp: {
+    readonly title: string
+    readonly description: string
+    readonly formTitle: string
+    readonly listTitle: string
+    readonly new: string
+    readonly alias: string
+    readonly aliasHint: string
+    readonly profile: string
+    readonly endpoint: string
+    readonly auth: string
+    readonly authStatic: string
+    readonly authOAuth: string
+    readonly credentialRef: string
+    readonly credentialRefHint: string
+    readonly scopes: string
+    readonly scopesHint: string
+    readonly save: string
+    readonly saving: string
+    readonly remove: string
+    readonly empty: string
+    readonly selectHint: string
+    readonly template: string
+    readonly secretNotice: string
+    readonly status: string
+    readonly upToDate: string
+    readonly stale: string
+    readonly staleHint: string
+    readonly installed: string
+    readonly currentVersion: string
+    readonly saved: string
+    readonly removed: string
   }
   readonly policy: {
     readonly description: string

@@ -69,7 +69,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/systemdadmin/*.sql migrations/stepup/*.sql migrations/redaction/*.sql migrations/compose/*.sql migrations/disasterrecovery/*.sql migrations/exportjobs/*.sql migrations/legalhold/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/systemdadmin/*.sql migrations/stepup/*.sql migrations/redaction/*.sql migrations/compose/*.sql migrations/disasterrecovery/*.sql migrations/exportjobs/*.sql migrations/legalhold/*.sql migrations/mcpclient/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -106,6 +106,7 @@ var migrationRoots = []string{
 	"migrations/disasterrecovery",
 	"migrations/exportjobs",
 	"migrations/legalhold",
+	"migrations/mcpclient",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

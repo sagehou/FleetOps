@@ -8,10 +8,12 @@ import (
 )
 
 // TestMigrationHistoryIsContiguousThrough0036 proves the embedded global migration history has no
-// gap and ends at the #84 metric aggregate labels migration.
+// gap and includes the #49 Legal Hold and #84 metric aggregate labels migrations.
 //
 // The loader rejects a build whose version sequence is not contiguous from 1, so a renumbered
-// collision or a forgotten gap-filler would fail here instead of at the first database open.
+// collision or a forgotten gap-filler would fail here instead of at the first database open. This
+// assertion is also the #49 gate's named evidence, so it stays valid as later Issues append
+// migrations: it checks that history through 0036 exists rather than that nothing came after it.
 func TestMigrationHistoryIsContiguousThrough0036(t *testing.T) {
 	set, err := sqlitestore.Migrations()
 	if err != nil {
@@ -31,8 +33,8 @@ func TestMigrationHistoryIsContiguousThrough0036(t *testing.T) {
 	if latest := set.Latest(); latest != int64(len(migrations)) {
 		t.Fatalf("Latest() = %d, want %d", latest, len(migrations))
 	}
-	if latest := set.Latest(); latest != 36 {
-		t.Fatalf("latest migration version = %d, want 36", latest)
+	if latest := set.Latest(); latest < 36 {
+		t.Fatalf("latest migration version = %d, want at least 36", latest)
 	}
 	foundLegalHold := false
 	foundMetricLabels := false
@@ -49,5 +51,32 @@ func TestMigrationHistoryIsContiguousThrough0036(t *testing.T) {
 	}
 	if !foundMetricLabels {
 		t.Fatal("the 0036 metric aggregate labels migration is not in the embedded history")
+	}
+}
+
+// TestMigrationHistoryIsContiguousThrough0037 proves the #39 MCP client configuration migration is
+// the next version after the #84 metric aggregate labels migration and that the sequence has no
+// gap. The loader rejects a gap, but this assertion also catches a renumbered collision before a
+// database is opened.
+func TestMigrationHistoryIsContiguousThrough0037(t *testing.T) {
+	set, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load embedded migrations: %v", err)
+	}
+	migrations := set.Migrations()
+	if latest := set.Latest(); latest != 37 {
+		t.Fatalf("latest migration version = %d, want 37", latest)
+	}
+	if len(migrations) != 37 {
+		t.Fatalf("migration count = %d, want 37", len(migrations))
+	}
+	found := false
+	for _, migration := range migrations {
+		if migration.Version == 37 && strings.Contains(migration.Source, "mcp_client_configs") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the 0037 MCP client configuration migration is not in the embedded history")
 	}
 }

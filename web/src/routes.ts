@@ -13,6 +13,7 @@ import { CollectionPoliciesPage } from './pages/CollectionPoliciesPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { LoginPage } from './pages/LoginPage'
 import { NodeDetailPage } from './pages/NodeDetailPage'
+import { McpClientConfigPage } from './pages/McpClientConfigPage'
 import { NodesPage } from './pages/NodesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { SetupPage } from './pages/SetupPage'
@@ -39,6 +40,7 @@ export type RouteLabelKey =
   | 'nav.nodes'
   | 'nav.tasks'
   | 'nav.collectionPolicies'
+  | 'nav.mcpClients'
   | 'nav.settings'
   | 'nav.account'
   | 'pages.login.title'
@@ -89,6 +91,13 @@ export const ROUTES: readonly RouteDefinition[] = [
     path: '/collection-policies',
     labelKey: 'nav.collectionPolicies',
     element: CollectionPoliciesPage,
+    layout: 'shell',
+    nav: true,
+  },
+  {
+    path: '/mcp-clients',
+    labelKey: 'nav.mcpClients',
+    element: McpClientConfigPage,
     layout: 'shell',
     nav: true,
   },
