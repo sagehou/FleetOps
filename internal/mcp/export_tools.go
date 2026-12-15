@@ -775,6 +775,11 @@ func categoryStringsForMCP(categories []domain.EvidenceKind) []string {
 	return out
 }
 
+// exportPackageBlob encodes one package for a resource content block.
+func exportPackageBlob(data []byte) string {
+	return base64.StdEncoding.EncodeToString(data)
+}
+
 // exportPackageURI is the stable resource identity of one package.
 func exportPackageURI(id domain.ExportID) string {
 	return resourceScheme + "://" + resourceAuthorityExports + "/" +

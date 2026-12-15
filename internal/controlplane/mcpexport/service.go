@@ -633,7 +633,7 @@ func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 
 // jobsTask validates and reads the task the export covers.
 func (s *Service) jobsTask(ctx context.Context, id domain.TaskID) (domain.Task, error) {
-	task, err := s.jobsTaskReader().GetTask(ctx, id)
+	task, err := s.taskReader.GetTask(ctx, id)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
 			return domain.Task{}, app.NewExportFailure(app.ExportReasonTaskNotFound, err)
