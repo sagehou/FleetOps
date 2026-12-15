@@ -1480,7 +1480,10 @@ jobs:
   telemetry:
     name: telemetry
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The full telemetry suite runs under the race detector and regularly takes ~19 minutes;
+    # the focused Issue #84 metric-label pass and its named-test assertion run in the same job,
+    # so the timeout leaves margin for those additional steps.
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
