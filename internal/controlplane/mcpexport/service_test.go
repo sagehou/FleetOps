@@ -186,7 +186,7 @@ func TestExportPreauthorizationExpiryReminderSendsOnceBeforeExpiry(t *testing.T)
 	if report.Due != 1 || report.Reminded != 1 || report.Failed != 0 {
 		t.Fatalf("due reminder = %+v", report)
 	}
-	if calls := h.notifier.calls(); len(calls) != 1 || calls[0].ID != grant.ID {
+	if calls := h.notifier.recordedCalls(); len(calls) != 1 || calls[0].ID != grant.ID {
 		t.Fatalf("reminder calls = %+v", calls)
 	}
 	events := h.audit.eventsForAction(domain.AuditActionEvidenceExportPreauthorizationExpiryReminded)
@@ -1225,7 +1225,7 @@ func (f *fakePreauthExpiryNotifier) callCount() int {
 	return len(f.calls)
 }
 
-func (f *fakePreauthExpiryNotifier) calls() []domain.ExportPreauthorization {
+func (f *fakePreauthExpiryNotifier) recordedCalls() []domain.ExportPreauthorization {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]domain.ExportPreauthorization(nil), f.calls...)
