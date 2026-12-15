@@ -1337,6 +1337,7 @@ exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ##
 		TestExportOwningUserCanManageAgentExport \
 		TestExportExecutionFreeSpaceIsRechecked \
 		TestExportStagingKeyIsClearedAfterCleanup \
+		TestExportCleanupFlagsChangeBackoffAndAttempts \
 		TestMigrationHistoryIsContiguousThrough0034; do \
 		grep -q -- "--- PASS: $$test" $(EXPORTJOBS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \

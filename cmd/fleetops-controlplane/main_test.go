@@ -247,3 +247,48 @@ func TestRunRejectsResticInitAndCheckTogether(t *testing.T) {
 		t.Errorf("error = %q, want it to mention mutual exclusion", err)
 	}
 }
+
+func TestRunAcceptsExportCleanupFlags(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	err := run([]string{
+		"--data-dir", t.TempDir(),
+		"--export-cleanup-base-delay", "2s",
+		"--export-cleanup-max-delay", "3s",
+		"--export-cleanup-max-attempts", "4",
+		"--mcp-max-body-bytes", "0",
+	}, &out)
+	if err == nil {
+		t.Fatal("expected the later MCP body validation to stop the run")
+	}
+	if !strings.Contains(err.Error(), "MCP maximum body size") {
+		t.Fatalf("error = %q, want the later MCP body validation", err)
+	}
+}
+
+func TestRunRejectsInvalidExportCleanupFlags(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "base delay below one second", args: []string{"--export-cleanup-base-delay", "0"}, want: "export cleanup base delay"},
+		{name: "max delay below base", args: []string{"--export-cleanup-base-delay", "2s", "--export-cleanup-max-delay", "1s"}, want: "export cleanup max delay"},
+		{name: "max attempts zero", args: []string{"--export-cleanup-max-attempts", "0"}, want: "export cleanup max attempts"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			args := append([]string{"--data-dir", t.TempDir()}, tc.args...)
+			err := run(args, &out)
+			if err == nil {
+				t.Fatal("expected the invalid cleanup flag to be refused")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %q, want it to mention %q", err, tc.want)
+			}
+		})
+	}
+}

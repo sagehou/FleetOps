@@ -266,6 +266,8 @@ Cancellation is `cancelled`, not a failure. An unknown outcome is not invented: 
 | `--export-min-free-bytes` | `512MiB` |
 | `--export-job-lease` / `--export-worker-interval` | `10m` / `2s` |
 | `--export-sweep-interval` / `--export-cleanup-batch` | `30s` / `50` |
+| `--export-cleanup-base-delay` / `--export-cleanup-max-delay` | `30s` / `1h` |
+| `--export-cleanup-max-attempts` | `10` |
 
 ## Testing and CI
 
@@ -275,6 +277,7 @@ retry/backoff/terminal notification, no-delete-before-expiry, orphan safety, pri
 package SHA-256, traversal refusal, Range/ETag/If-Range, delete-before-cleanup, restart recovery,
 fair queue, Legal Hold seam, failure-code separation, interrupted `.tmp` cleanup, Agent-delete
 `authz.denied` (including the real audit chain), owning-user management of an Agent-created export,
-execution-time free-space recheck, staging-key clearing, and the maintenance hook that keeps a
-cleanup failure from blocking other retention categories. The required check is `exportjobs`; see
+execution-time free-space recheck, staging-key clearing, cleanup backoff/attempt flags changing
+behavior, and the maintenance hook that keeps a cleanup failure from blocking other retention
+categories. The required check is `exportjobs`; see
 [CI-REQUIRED-CHECKS.md](CI-REQUIRED-CHECKS.md).

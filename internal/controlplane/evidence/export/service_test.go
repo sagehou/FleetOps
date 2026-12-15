@@ -1259,3 +1259,91 @@ func TestExportStagingKeyIsClearedAfterCleanup(t *testing.T) {
 		t.Fatalf("staging directory still exists: %v", err)
 	}
 }
+
+// TestExportCleanupFlagsChangeBackoffAndAttempts proves the cleanup tunables are not inert.
+func TestExportCleanupFlagsChangeBackoffAndAttempts(t *testing.T) {
+	cleanupArtifact := func(t *testing.T, h *exportHarness, id domain.ExportID) persistence.ExportCleanupJob {
+		t.Helper()
+		page, err := h.store.Exports().ListExportCleanup(context.Background(),
+			persistence.ExportCleanupFilter{ExportID: &id}, persistence.Page{Limit: 10})
+		if err != nil {
+			t.Fatalf("list cleanup: %v", err)
+		}
+		for _, entry := range page.Items {
+			if entry.Kind == persistence.ExportCleanupArtifact {
+				return entry
+			}
+		}
+		t.Fatalf("artifact cleanup record missing for %s: %+v", id, page.Items)
+		return persistence.ExportCleanupJob{}
+	}
+	blockArtifact := func(t *testing.T, h *exportHarness, id domain.ExportID) {
+		t.Helper()
+		ready := h.get(t, id)
+		path := h.artifactPath(ready.ID)
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("remove artifact: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(path, "blocker"), 0o700); err != nil {
+			t.Fatalf("block artifact: %v", err)
+		}
+		if _, err := h.service.DeleteExport(context.Background(), h.actor, id, "test"); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+	}
+
+	t.Run("attempts=1 is terminal after one failure", func(t *testing.T) {
+		h := newExportHarness(t, func(config *Config) {
+			config.CleanupBaseDelay = time.Second
+			config.CleanupMaxDelay = 2 * time.Second
+			config.CleanupMaxAttempts = 1
+		})
+		job := h.enqueue(t, "flag-attempts-one")
+		h.process(t)
+		blockArtifact(t, h, job.Export.ID)
+		if _, err := h.service.SweepExports(context.Background(), h.clock.Now()); err != nil {
+			t.Fatalf("sweep: %v", err)
+		}
+		entry := cleanupArtifact(t, h, job.Export.ID)
+		if entry.State != persistence.ExportCleanupFailed || entry.Attempts != 1 {
+			t.Fatalf("cleanup after first failure = %+v", entry)
+		}
+	})
+
+	t.Run("configured base, max and attempts drive retries", func(t *testing.T) {
+		h := newExportHarness(t, func(config *Config) {
+			config.CleanupBaseDelay = time.Second
+			config.CleanupMaxDelay = 2 * time.Second
+			config.CleanupMaxAttempts = 3
+		})
+		job := h.enqueue(t, "flag-backoff")
+		h.process(t)
+		blockArtifact(t, h, job.Export.ID)
+		start := h.clock.Now()
+		if _, err := h.service.SweepExports(context.Background(), start); err != nil {
+			t.Fatalf("first sweep: %v", err)
+		}
+		entry := cleanupArtifact(t, h, job.Export.ID)
+		if entry.State != persistence.ExportCleanupPending || entry.Attempts != 1 ||
+			!entry.NextAttemptAt.Equal(start.Add(time.Second)) {
+			t.Fatalf("first retry = %+v, want pending at %s", entry, start.Add(time.Second))
+		}
+		second := start.Add(time.Second)
+		if _, err := h.service.SweepExports(context.Background(), second); err != nil {
+			t.Fatalf("second sweep: %v", err)
+		}
+		entry = cleanupArtifact(t, h, job.Export.ID)
+		if entry.State != persistence.ExportCleanupPending || entry.Attempts != 2 ||
+			!entry.NextAttemptAt.Equal(second.Add(2*time.Second)) {
+			t.Fatalf("second retry = %+v, want pending at %s", entry, second.Add(2*time.Second))
+		}
+		third := second.Add(2 * time.Second)
+		if _, err := h.service.SweepExports(context.Background(), third); err != nil {
+			t.Fatalf("third sweep: %v", err)
+		}
+		entry = cleanupArtifact(t, h, job.Export.ID)
+		if entry.State != persistence.ExportCleanupFailed || entry.Attempts != 3 {
+			t.Fatalf("terminal cleanup = %+v", entry)
+		}
+	})
+}

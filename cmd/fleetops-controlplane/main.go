@@ -172,6 +172,9 @@ func run(args []string, stdout io.Writer) error {
 	exportWorkerInterval := fs.Duration("export-worker-interval", controlexport.DefaultWorkerInterval, "cadence of the export worker (0 disables it)")
 	exportSweepInterval := fs.Duration("export-sweep-interval", controlexport.DefaultSweepInterval, "cadence of the export lease/expiry/cleanup sweep (0 disables it)")
 	exportCleanupBatch := fs.Int("export-cleanup-batch", controlexport.DefaultCleanupBatch, "cleanup jobs one sweep may claim")
+	exportCleanupBaseDelay := fs.Duration("export-cleanup-base-delay", controlexport.DefaultCleanupBaseDelay, "first retry delay of a failed export cleanup (1s-24h)")
+	exportCleanupMaxDelay := fs.Duration("export-cleanup-max-delay", controlexport.DefaultCleanupMaxDelay, "cap of the exponential export-cleanup retry delay (base-24h)")
+	exportCleanupMaxAttempts := fs.Int("export-cleanup-max-attempts", controlexport.DefaultCleanupMaxAttempts, "attempts before an export-cleanup failure is terminal (1-100)")
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
@@ -386,6 +389,15 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *exportCleanupBatch < 1 || *exportCleanupBatch > 500 {
 		return fmt.Errorf("export cleanup batch is outside [1, 500]: %d", *exportCleanupBatch)
+	}
+	if *exportCleanupBaseDelay < time.Second || *exportCleanupBaseDelay > 24*time.Hour {
+		return fmt.Errorf("export cleanup base delay is outside [1s, 24h]: %s", *exportCleanupBaseDelay)
+	}
+	if *exportCleanupMaxDelay < *exportCleanupBaseDelay || *exportCleanupMaxDelay > 24*time.Hour {
+		return fmt.Errorf("export cleanup max delay is outside [%s, 24h]: %s", *exportCleanupBaseDelay, *exportCleanupMaxDelay)
+	}
+	if *exportCleanupMaxAttempts < 1 || *exportCleanupMaxAttempts > 100 {
+		return fmt.Errorf("export cleanup max attempts is outside [1, 100]: %d", *exportCleanupMaxAttempts)
 	}
 	if *mcpMaxBodyBytes <= 0 {
 		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
@@ -781,21 +793,24 @@ func run(args []string, stdout io.Writer) error {
 	// currently uses the issue-local strict container; #46's evidencepkg is merged but not wired
 	// because #48 owns the AES passphrase/delivery path (see docs/EVIDENCE-JOBS.md).
 	exportService, err := controlexport.New(controlexport.Config{
-		Store:          store,
-		AuditTx:        auditService,
-		Denials:        service,
-		Snapshots:      evidenceService,
-		Redaction:      evidenceService,
-		Packager:       controlexport.NewBundlePackager(exportLimits.MaxPackageBytes),
-		StorageDir:     *exportDir,
-		Logger:         logger,
-		Limits:         exportLimits,
-		Retention:      *exportTTL,
-		DownloadGrace:  *exportDownloadGrace,
-		JobLease:       *exportJobLease,
-		WorkerInterval: *exportWorkerInterval,
-		SweepInterval:  *exportSweepInterval,
-		CleanupBatch:   *exportCleanupBatch,
+		Store:              store,
+		AuditTx:            auditService,
+		Denials:            service,
+		Snapshots:          evidenceService,
+		Redaction:          evidenceService,
+		Packager:           controlexport.NewBundlePackager(exportLimits.MaxPackageBytes),
+		StorageDir:         *exportDir,
+		Logger:             logger,
+		Limits:             exportLimits,
+		Retention:          *exportTTL,
+		DownloadGrace:      *exportDownloadGrace,
+		JobLease:           *exportJobLease,
+		WorkerInterval:     *exportWorkerInterval,
+		SweepInterval:      *exportSweepInterval,
+		CleanupBatch:       *exportCleanupBatch,
+		CleanupBaseDelay:   *exportCleanupBaseDelay,
+		CleanupMaxDelay:    *exportCleanupMaxDelay,
+		CleanupMaxAttempts: *exportCleanupMaxAttempts,
 	})
 	if err != nil {
 		return fmt.Errorf("build export service: %w", err)
