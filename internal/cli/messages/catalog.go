@@ -77,6 +77,20 @@ var catalog = map[i18n.MessageID]map[string]string{
 	MsgPolicySecondsBody:  {"en-US": "normal {normal}s, anomaly {anomaly}s, severe {severe}s", "zh-CN": "正常 {normal} 秒，普通异常 {anomaly} 秒，严重异常 {severe} 秒"},
 	MsgPolicyCriticalImm:  {"en-US": "Critical events are delivered immediately.", "zh-CN": "Critical 事件立即上报。"},
 
+	// MCP client configuration (Issue #39).
+	MsgMCPAlias:        {"en-US": "Alias", "zh-CN": "别名"},
+	MsgMCPProfile:      {"en-US": "Profile", "zh-CN": "客户端"},
+	MsgMCPPath:         {"en-US": "Path", "zh-CN": "路径"},
+	MsgMCPState:        {"en-US": "State", "zh-CN": "状态"},
+	MsgMCPVersion:      {"en-US": "Contract version", "zh-CN": "契约版本"},
+	MsgMCPInstalled:    {"en-US": "installed {alias} at {path}", "zh-CN": "已安装 {alias} 到 {path}"},
+	MsgMCPUpdated:      {"en-US": "updated {alias} at {path} to contract {version}", "zh-CN": "已将 {alias}（{path}）更新到契约 {version}"},
+	MsgMCPRemoved:      {"en-US": "removed {alias} from {path}", "zh-CN": "已从 {path} 移除 {alias}"},
+	MsgMCPRolledBack:   {"en-US": "restored {alias} at {path} from {backup}", "zh-CN": "已用 {backup} 恢复 {path} 中的 {alias}"},
+	MsgMCPSecretStored: {"en-US": "stored the rotated credential for {alias}", "zh-CN": "已为 {alias} 保存轮换后的凭据"},
+	MsgMCPBackup:       {"en-US": "backup written to {path}", "zh-CN": "备份已写入 {path}"},
+	MsgMCPEmpty:        {"en-US": "no MCP client configurations are installed", "zh-CN": "尚未安装任何 MCP 客户端配置"},
+
 	// Authentication.
 	MsgLoginStored:        {"en-US": "Stored credential for {server}.", "zh-CN": "已保存 {server} 的凭据。"},
 	MsgLoginVerifiedAs:    {"en-US": "Verified as {username}.", "zh-CN": "已验证身份：{username}。"},

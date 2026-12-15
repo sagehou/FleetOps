@@ -1,4 +1,4 @@
--- 0037_export_preauthorizations.sql
+-- 0038_export_preauthorizations.sql
 --
 -- Issue #48: durable MCP evidence-export preauthorizations.
 --

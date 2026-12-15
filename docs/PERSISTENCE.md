@@ -129,7 +129,8 @@ internal/persistence/sqlitestore/migrations/
   exportjobs/    0034_export_jobs.sql
   legalhold/     0035_export_legal_hold.sql
   adaptive/      0036_metric_aggregate_labels.sql
-  mcpexport/     0037_export_preauthorizations.sql
+  mcpclient/     0037_mcp_client_configs.sql
+  mcpexport/     0038_export_preauthorizations.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -191,13 +192,14 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | shipped |
 | 0035 | #49 Legal Hold reminder marker and due-review index | shipped |
 | 0036 | #84 metric aggregate labels, rebuilt primary key/index and `(node, series_key, labels, window_end)` read path | shipped |
-| 0037 | #48 durable MCP evidence-export preauthorizations | this PR |
-| 0038+ | next feature Issue | append in a new directory |
+| 0037 | #39 MCP client configuration records: one row per (owner, alias) holding the client profile, endpoint, credential reference, permission set and contract revision | shipped |
+| 0038 | #48 durable MCP evidence-export preauthorizations | this PR |
+| 0039+ | next feature Issue | append in a new directory |
 
-Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036
-and Issue #48 follows with 0037. The global sequence is contiguous from 1 to 0037 with no
-gap-filler files. A build that skipped a number would fail to load, so the branch that lands last
-renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036,
+#39 appended 0037 and Issue #48 follows with 0038. The global sequence is contiguous from 1 to 0038
+with no gap-filler files. A build that skipped a number would fail to load, so the branch that
+lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
 
 ### Metric aggregate labels (Issue #84)
 
@@ -223,7 +225,7 @@ cycle once instead of on every pass; it is cleared when a review decision resets
 
 ### MCP evidence-export preauthorizations (Issue #48)
 
-`0037_export_preauthorizations.sql` creates the durable grant that lets one Agent export evidence
+`0038_export_preauthorizations.sql` creates the durable grant that lets one Agent export evidence
 without a per-export human confirmation. The row freezes the grantee, owning user, scope, category
 whitelist, strict-only format, creator and expiry. It also records `allow_unscanned`, the explicit
 Owner/Admin policy confirmation for the Q294 passphrase-protected-archive exception. The update

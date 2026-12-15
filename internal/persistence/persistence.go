@@ -122,6 +122,10 @@ type Repositories interface {
 	// Credentials stores MCP Agent credentials, static tokens and OAuth client records. It
 	// never stores a plaintext value: every secret row is a SHA-256 digest.
 	Credentials() CredentialRepository
+	// MCPClientConfigs stores the operator-side MCP client configuration records owned by
+	// Issue #39. It stores metadata only: the generated entry is rendered on read and the
+	// credential stays in the operator's keystore.
+	MCPClientConfigs() MCPClientConfigRepository
 	// Audit is the append-only audit chain and its signed checkpoints. Every module
 	// records through this repository or the AuditService; there is no second writer.
 	Audit() AuditRepository

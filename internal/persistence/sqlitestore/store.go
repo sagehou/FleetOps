@@ -152,6 +152,11 @@ func (s *Store) Credentials() persistence.CredentialRepository {
 	return &credentialRepo{r: &repos{store: s}}
 }
 
+// MCPClientConfigs returns the MCP client configuration record repository (#39).
+func (s *Store) MCPClientConfigs() persistence.MCPClientConfigRepository {
+	return &mcpClientConfigRepo{r: &repos{store: s}}
+}
+
 // Audit returns the append-only audit chain repository.
 func (s *Store) Audit() persistence.AuditRepository { return &auditRepo{r: &repos{store: s}} }
 
@@ -644,6 +649,9 @@ func (r *repos) Users() persistence.UserRepository             { return &userRep
 func (r *repos) Auth() persistence.AuthRepository              { return &authRepo{r: r} }
 func (r *repos) RBAC() persistence.RBACRepository              { return &rbacRepo{r: r} }
 func (r *repos) Credentials() persistence.CredentialRepository { return &credentialRepo{r: r} }
+func (r *repos) MCPClientConfigs() persistence.MCPClientConfigRepository {
+	return &mcpClientConfigRepo{r: r}
+}
 func (r *repos) Audit() persistence.AuditRepository            { return &auditRepo{r: r} }
 func (r *repos) Profiles() persistence.ProfileRepository       { return &profileRepo{r: r} }
 func (r *repos) NodeGroups() persistence.NodeGroupRepository   { return &nodeGroupRepo{r: r} }

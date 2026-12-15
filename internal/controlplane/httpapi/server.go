@@ -79,6 +79,9 @@ type Config struct {
 	// version negotiation and error rendering, so it is mounted as-is instead of behind
 	// the REST session middleware. Nil leaves the endpoint unmounted.
 	MCP http.Handler
+	// MCPClientConfigs is the saved MCP client configuration surface (#39). Nil leaves the
+	// routes unmounted. It is the one generation path Web and CLI share.
+	MCPClientConfigs app.MCPClientConfigService
 	// Denials records a redacted audit event when an authenticated request is refused with
 	// 403. Service-level denials are recorded by the service; this covers refusals produced by
 	// the adapter (for example CSRF, origin, or a service that returned a safe 403).
@@ -259,6 +262,16 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("POST /api/v1/agents/{agentId}/credentials/{credentialId}/revoke", s.mutating(s.handleRevokeAgentCredential))
 		s.mux.HandleFunc("POST /api/v1/oauth/token", s.public(s.handleOAuthToken))
 		s.mux.HandleFunc("POST /api/v1/oauth/rotate", s.public(s.handleOAuthRotate))
+	}
+	if s.cfg.MCPClientConfigs != nil {
+		// Provisional routes: the frozen contract publishes no MCP client configuration
+		// surface yet (#3 owns it). The payload shape follows the generated conventions so
+		// publishing them later is an additive schema change.
+		s.mux.HandleFunc("GET /api/v1/mcp/client-profiles", s.authenticated(s.handleListMCPClientProfiles))
+		s.mux.HandleFunc("GET /api/v1/mcp/client-configs", s.authenticated(s.handleListMCPClientConfigs))
+		s.mux.HandleFunc("GET /api/v1/users/{userId}/mcp/client-configs/{alias}", s.authenticated(s.handleGetMCPClientConfig))
+		s.mux.HandleFunc("PUT /api/v1/users/{userId}/mcp/client-configs/{alias}", s.mutating(s.handleUpsertMCPClientConfig))
+		s.mux.HandleFunc("DELETE /api/v1/users/{userId}/mcp/client-configs/{alias}", s.mutating(s.handleDeleteMCPClientConfig))
 	}
 	if s.cfg.Tasks != nil {
 		s.mux.HandleFunc("GET /api/v1/tasks", s.authenticated(s.handleListTasks))

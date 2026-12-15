@@ -40,6 +40,7 @@ import (
 	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
 	"github.com/sagehou/FleetOps/internal/controlplane/maintenance"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
+	controlmcpclientcfg "github.com/sagehou/FleetOps/internal/controlplane/mcpclientcfg"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpexport"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
@@ -1044,6 +1045,29 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build MCP credential service: %w", err)
 	}
+	// The MCP client configuration surface renders a paste-ready entry for one deployment. A
+	// deployment with no browser-visible origin cannot name an endpoint an operator's client could
+	// reach, so the surface stays unmounted instead of inventing one.
+	var mcpClientConfigService app.MCPClientConfigService
+	if strings.TrimSpace(*publicOrigin) != "" {
+		clientConfigService, configErr := controlmcpclientcfg.New(controlmcpclientcfg.Config{
+			Store: store,
+			Contract: controlmcpclientcfg.Contract{
+				Endpoint: strings.TrimSuffix(strings.TrimSpace(*publicOrigin), "/") + "/mcp",
+				Issuer:   issuer,
+				Version:  string(contract.MCPProtocolRevisionX2026X07X28),
+				Scopes:   []string{"mcp.read", "nodes.read", "tasks.read"},
+			},
+			Denials: service,
+			Logger:  logger,
+		})
+		if configErr != nil {
+			return fmt.Errorf("build MCP client configuration service: %w", configErr)
+		}
+		mcpClientConfigService = clientConfigService
+	} else {
+		logger.Warn("MCP client configuration surface disabled: no --public-origin is configured")
+	}
 	if *mcpCredentialReminderInterval > 0 {
 		go runCredentialReminderLoop(ctx, credentialService, *mcpCredentialReminderInterval, *mcpCredentialReminderWindow, logger)
 	}
@@ -1154,6 +1178,7 @@ func run(args []string, stdout io.Writer) error {
 		LegalHold:         exportService,
 		ExportMaintenance: exportService,
 		EvidenceExports:   mcpExportService,
+		MCPClientConfigs:  mcpClientConfigService,
 	}
 	if applicationServices.Packages == nil {
 		return errors.New("package update service is not wired into the application services")
@@ -1171,23 +1196,24 @@ func run(args []string, stdout io.Writer) error {
 		WebDir:        *webDir,
 		// The frozen telemetry contract bounds one report at 1 MiB. A smaller generic
 		// body cap would reject a valid metric batch before the service sees it.
-		MaxBodyBytes: 1 << 20,
-		Logger:       logger,
-		Nodes:        nodeService,
-		Agents:       agentService,
-		AgentAuth:    agentService,
-		Telemetry:    heartbeats,
-		Discovery:    discoveryService,
-		Logs:         logService,
-		Heartbeat:    heartbeats,
-		Policies:     policyService,
-		AgentConfig:  policyService,
-		Tasks:        taskService,
-		Plans:        taskService,
-		TaskEngine:   taskService,
-		MCP:          mcpHandler,
-		Credentials:  credentialService,
-		Denials:      service,
+		MaxBodyBytes:     1 << 20,
+		Logger:           logger,
+		Nodes:            nodeService,
+		Agents:           agentService,
+		AgentAuth:        agentService,
+		Telemetry:        heartbeats,
+		Discovery:        discoveryService,
+		Logs:             logService,
+		Heartbeat:        heartbeats,
+		Policies:         policyService,
+		AgentConfig:      policyService,
+		Tasks:            taskService,
+		Plans:            taskService,
+		TaskEngine:       taskService,
+		MCP:              mcpHandler,
+		Credentials:      credentialService,
+		MCPClientConfigs: mcpClientConfigService,
+		Denials:          service,
 		// The write-freeze marker is the same durable file the workflow writes and removes.
 		WriteFreezeFile: writeFreezePath,
 	})

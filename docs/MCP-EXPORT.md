@@ -183,7 +183,7 @@ or download records `authz.denied` with the stable reason and never includes evi
 
 ## Persistence
 
-Migration `0037_export_preauthorizations.sql` creates one additive table:
+Migration `0038_export_preauthorizations.sql` creates one additive table:
 
 - the frozen grantee, owning user, scope JSON and category JSON;
 - the fixed strict format, created-by, expiry and the `allow_unscanned` Q294 policy confirmation;
@@ -192,7 +192,7 @@ Migration `0037_export_preauthorizations.sql` creates one additive table:
 A trigger permits only the revocation transition and refuses DELETE; `allow_unscanned` is frozen
 after creation. The table has no package bytes and no job rows; #47 owns those. The migration
 directory is `migrations/mcpexport/`. #47's `0034_export_jobs.sql` and #49's
-`0035_export_legal_hold.sql` and #84's `0036_metric_aggregate_labels.sql` landed first, so this branch took the next contiguous version, 0037.
+`0035_export_legal_hold.sql`, #84's `0036_metric_aggregate_labels.sql` and #39's `0037_mcp_client_configs.sql` landed first, so this branch took the next contiguous version, 0038.
 
 ## CI
 
