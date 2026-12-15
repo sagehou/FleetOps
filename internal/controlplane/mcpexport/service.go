@@ -550,7 +550,7 @@ func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 		s.denyDownload(ctx, actor, export, failure)
 		return app.ExportArtifact{}, failure
 	}
-	if _, err := s.authorizeExportDownload(ctx, actor, export); err != nil {
+	if err := s.authorizeExportDownload(ctx, actor, export); err != nil {
 		s.denyDownload(ctx, actor, export, err)
 		return app.ExportArtifact{}, err
 	}
@@ -574,7 +574,7 @@ func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 	buffer := bytes.NewBuffer(make([]byte, 0, capacity))
 	chunk := make([]byte, 64*1024)
 	for {
-		if _, err := s.authorizeExportDownload(ctx, actor, export); err != nil {
+		if err := s.authorizeExportDownload(ctx, actor, export); err != nil {
 			s.denyDownload(ctx, actor, export, err)
 			return app.ExportArtifact{}, err
 		}
@@ -837,26 +837,25 @@ func actorSharesGrant(actor app.Actor, grant domain.ExportPreauthorization) bool
 
 // authorizeExportDownload re-checks the active grant, ownership and every resource scope.
 func (s *Service) authorizeExportDownload(ctx context.Context, actor app.Actor,
-	export domain.Export) (domain.ExportPreauthorization, error) {
+	export domain.Export) error {
 	refreshed, err := s.refreshActor(ctx, actor)
 	if err != nil {
-		return domain.ExportPreauthorization{}, app.NewExportFailure(
-			app.ExportReasonPreauthorizationRequired, err)
+		return app.NewExportFailure(app.ExportReasonPreauthorizationRequired, err)
 	}
 	grant, err := s.grantForExport(ctx, refreshed, export)
 	if err != nil {
-		return domain.ExportPreauthorization{}, err
+		return err
 	}
 	if !actorSharesGrant(refreshed, grant) || !refreshed.Can(domain.PermissionEvidenceExport) {
-		return domain.ExportPreauthorization{}, app.NewExportFailure(
+		return app.NewExportFailure(
 			app.ExportReasonExportNotFound, errors.New("the export is not visible to this caller"))
 	}
 	if !s.coverage.scopesCover(ctx, refreshed.Scopes, export.Scope) {
-		return domain.ExportPreauthorization{}, app.NewExportFailure(
+		return app.NewExportFailure(
 			app.ExportReasonScopeNotCovered,
 			errors.New("the export scope is outside the caller's current scope"))
 	}
-	return grant, nil
+	return nil
 }
 
 // grantForExport resolves the grant that authorized the export.

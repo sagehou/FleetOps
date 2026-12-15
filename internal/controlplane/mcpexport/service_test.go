@@ -317,7 +317,6 @@ func TestGetExportMapsStableFailureCodes(t *testing.T) {
 		{domain.ExportFailureIntegrity, app.ExportReasonIntegrity},
 	}
 	for _, testCase := range cases {
-		testCase := testCase
 		t.Run(string(testCase.code), func(t *testing.T) {
 			export := exportFixture(t, h.now, contract.ExportStatusFailed)
 			export.FailureCode = string(testCase.code)
@@ -662,7 +661,7 @@ func (f *fakeLogs) Query(_ context.Context, _ app.Actor, node domain.NodeID,
 		NodeID: node,
 		Source: contract.LogSourceKindJournal,
 		Lines: []domain.LogLine{{
-			Timestamp: domain.Timestamp(time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)),
+			Timestamp: time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC),
 			Stream:    contract.LogStreamNameStdout,
 			Message:   "export log line",
 		}},
@@ -683,7 +682,7 @@ type fakeTasks struct{ tasks map[domain.TaskID]domain.Task }
 
 func newFakeTasks(t *testing.T, now time.Time, id, node string) *fakeTasks {
 	t.Helper()
-	task := taskFixture(t, now, domain.TaskID(id), domain.NodeID(node))
+	task := taskFixture(t, now, id, node)
 	return &fakeTasks{tasks: map[domain.TaskID]domain.Task{task.ID: task}}
 }
 
@@ -1009,7 +1008,7 @@ func downloadFixture(export domain.Export) app.ExportDownload {
 		ContentLength: int64(len(data)),
 		SHA256:        digest,
 		Format:        contract.ExportFormatStrictRedactedZip,
-		FileName:      "fleetops-export-" + string(export.ID) + ".zip",
+		FileName:      "fleetops-export-" + export.ID + ".zip",
 	}
 }
 

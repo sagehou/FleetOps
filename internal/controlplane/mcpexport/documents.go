@@ -63,7 +63,7 @@ func (s *Service) buildDocuments(ctx context.Context, actor app.Actor,
 	if s.logs == nil {
 		return documents, nil
 	}
-	logs, err := s.logDocuments(ctx, actor, snapshot, items)
+	logs, err := s.logDocuments(ctx, actor, items)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +71,7 @@ func (s *Service) buildDocuments(ctx context.Context, actor app.Actor,
 }
 
 // logDocuments expands every permitted log-fragment reference into one bounded text document.
-func (s *Service) logDocuments(ctx context.Context, actor app.Actor, snapshot domain.EvidenceSnapshot,
-	items []domain.EvidenceItem) ([]domain.EvidenceDocument, error) {
+func (s *Service) logDocuments(ctx context.Context, actor app.Actor, items []domain.EvidenceItem) ([]domain.EvidenceDocument, error) {
 	documents := make([]domain.EvidenceDocument, 0)
 	for index, item := range items {
 		if item.Kind != domain.EvidenceKindLogFragment || item.LogFragment == nil {
