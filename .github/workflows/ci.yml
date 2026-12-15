@@ -3865,6 +3865,131 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
   # ---------------------------------------------------------------------------
+  # Evidence ZIP packaging (Issue #46): the WinZip AES-256 archive, the strict-redacted
+  # admission rules, the manifest and the ZIP-wide digest/sidecar. A real extractor opens the
+  # encrypted archive, so interoperability is proved against a tool this repository does not
+  # implement, not only against its own reader.
+  # ---------------------------------------------------------------------------
+  zip:
+    name: zip
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # The interoperability test must run, not skip: a skipped test is not evidence.
+      FLEETOPS_REQUIRE_EXTERNAL_EXTRACTOR: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Install cross-platform ZIP extractors
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends p7zip-full unzip
+
+      - name: Record runner and extractor metadata
+        run: |
+          mkdir -p dist/zip
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "extractor=$(command -v 7z || command -v unzip || echo none)"
+          } | tee dist/zip/build-metadata.txt
+
+      - name: Evidence ZIP packaging, AES-256, manifest and digest tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make zip-verify 2>&1 | tee dist/zip/verify.log
+
+      - name: Evidence ZIP coverage summary
+        if: always()
+        run: |
+          if [ -s dist/zip/coverage.out ]; then
+            {
+              echo '### Evidence ZIP coverage'
+              echo '```text'
+              go tool cover -func=dist/zip/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        # Issue #46's checklist is only meaningful if a named test proves each item. A SKIP is a
+        # hard failure here: the external-extractor test skips when no tool is on PATH, and this
+        # job installs one, so a skip would mean the check stopped testing interoperability.
+        run: |
+          set -euo pipefail
+          required=(
+            TestAES256PackageOpensWithItsPassword
+            TestAES256PackageNeverCarriesThePassword
+            TestAES256PackageRefusesAWrongPassword
+            TestAES256EntryAuthenticationDetectsTampering
+            TestPasswordHasTheDeclaredShape
+            TestWinZipAESRoundTrip
+            TestEntryNamesUseStableIDsUTCAndType
+            TestManifestRejectsAnIncompleteCore
+            TestStrictPackageRefusesRawContentNotInTheRun
+            TestStrictPackageRefusesADocumentDigestMismatch
+            TestStrictPackageRefusesAnUnscannedAttachment
+            TestQuarantinedAttachmentIsExcludedAndThePackageContinues
+            TestPackageWithNothingDeliverableIsRefused
+            TestMissingEvidenceReasonMustBeDeclared
+            TestManifestRecordsTheOriginalFileNamePerProfile
+            TestManifestPackageDigestUsesTheAdditivePayloadField
+            TestStrictPackageRequiresTheStrictProfile
+            TestStrictPackageRefusesAPassword
+            TestAESPackageRequiresAValidPassword
+            TestUnscannedAttachmentNeedsExplicitConfirmation
+            TestEncryptedArchiveMayEnterTheStrictPackage
+            TestAttachmentDigestMismatchIsRefused
+            TestAttachmentBytesMustBeSupplied
+            TestPackageDigestSidecarAndVerifyRoundTrip
+            TestManifestVerificationRejectsATamperedDigest
+            TestManifestRecordsSourceAndRuleVersionWithoutPerFileHashes
+            TestBothFormatsShareTheSameLayout
+            TestPackageIsReproducibleWithoutEncryption
+            TestExternalExtractorOpensTheAES256Package
+          )
+          log=dist/zip/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name} " "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^zip: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/zip/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the evidence ZIP acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran (gate verified ${count})"
+
+      - name: Upload evidence ZIP reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zip-reports
+          path: dist/zip/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Web: ESLint, Prettier, typecheck, unit tests and production build.
   # ---------------------------------------------------------------------------
   web:
@@ -4647,6 +4772,7 @@ jobs:
       - healthchecks
       - evidence
       - redaction
+      - zip
       - helper
       - bootstrap
       - identity
@@ -4695,6 +4821,7 @@ jobs:
         healthchecks=${{ needs.healthchecks.result }}
         evidence=${{ needs.evidence.result }}
         redaction=${{ needs.redaction.result }}
+        zip=${{ needs.zip.result }}
         helper=${{ needs.helper.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}

@@ -237,7 +237,7 @@ know is reported as corruption rather than coerced.
 
 ## What this Issue does not do
 
-- No packaging, ZIP writer, encryption or checksum sidecar: #46.
+- No packaging, ZIP writer, encryption or checksum sidecar: #46, in [EVIDENCE-ZIP.md](EVIDENCE-ZIP.md).
 - No redaction pass, attachment validation or ClamAV here: those are #45, implemented in
   [EVIDENCE-REDACTION.md](EVIDENCE-REDACTION.md).
 - No export lifecycle, queue, quota or cleanup: #47.

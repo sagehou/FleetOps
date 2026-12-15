@@ -50,7 +50,7 @@ Project progress tracker: [Issue #56](https://github.com/sagehou/FleetOps/issues
 | #43 | Risk approval, MFA step-up and Unknown reconciliation |
 | #44 | [Evidence snapshot, core/optional evidence and provenance](EVIDENCE.md) |
 | #45 | [Two-stage redaction, attachment validation, ClamAV and quarantine](EVIDENCE-REDACTION.md) |
-| #46 | AES-256 ZIP, strict-redacted ZIP, Manifest/README and SHA-256 |
+| #46 | [AES-256 ZIP, strict-redacted ZIP, Manifest/README and SHA-256](EVIDENCE-ZIP.md) |
 | #47 | Evidence task lifecycle, temp storage, queues, quotas and cleanup |
 | #48 | MCP evidence preauthorization, Strict ZIP and authenticated delivery |
 | #49 | Export ID Legal Hold and 90-day review |
