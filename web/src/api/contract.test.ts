@@ -263,6 +263,27 @@ describe('shared conventions', () => {
   })
 })
 
+describe('metric aggregate labels', () => {
+  it('declares optional bounded labels on MetricBatchItem isomorphic to MetricSample', () => {
+    const item = schemas['MetricBatchItem']
+    expect(item?.required ?? []).not.toContain('labels')
+    const itemLabels = item?.properties?.['labels']
+    const sampleLabels = schemas['MetricSample']?.properties?.['labels']
+    expect(itemLabels).toBeDefined()
+    expect(itemLabels?.type).toBe('object')
+    expect(itemLabels?.maxProperties).toBe(32)
+    expect(itemLabels?.['propertyNames']).toEqual({ type: 'string', minLength: 1, maxLength: 128 })
+    expect(itemLabels?.['additionalProperties']).toEqual({ type: 'string', maxLength: 128 })
+    expect(sampleLabels?.type).toBe(itemLabels?.type)
+    expect(sampleLabels?.maxProperties).toBe(itemLabels?.maxProperties)
+    expect(sampleLabels?.['propertyNames']).toEqual(itemLabels?.['propertyNames'])
+    expect(sampleLabels?.['additionalProperties']).toEqual(itemLabels?.['additionalProperties'])
+    expect(generatedSchema).toMatch(
+      /export interface MetricBatchItem \{[\s\S]*?labels\?: Record<string, string> \| undefined;/,
+    )
+  })
+})
+
 describe('profile preferences', () => {
   it('keeps locale and time zone as independent required fields', () => {
     const preferences = schemas['ProfilePreferences']

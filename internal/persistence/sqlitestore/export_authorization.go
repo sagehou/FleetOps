@@ -15,7 +15,7 @@ import (
 // exportAuthorizationRepo implements the MCP export preauthorization surface of Issue #48.
 //
 // The table stores one frozen grant. The repository never updates scope, expiry, grantee or the
-// category whitelist: the only accepted mutation is the one-way revocation, and migration 0036
+// category whitelist: the only accepted mutation is the one-way revocation, and migration 0037
 // enforces that with a trigger. Expiry is derived by the domain model, so reading a grant never
 // rewrites it just because the clock moved.
 type exportAuthorizationRepo struct {

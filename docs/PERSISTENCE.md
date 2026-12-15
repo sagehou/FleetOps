@@ -128,7 +128,8 @@ internal/persistence/sqlitestore/migrations/
   disasterrecovery/ 0033_disaster_recovery.sql
   exportjobs/    0034_export_jobs.sql
   legalhold/     0035_export_legal_hold.sql
-  mcpexport/     0036_export_preauthorizations.sql
+  adaptive/      0036_metric_aggregate_labels.sql
+  mcpexport/     0037_export_preauthorizations.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -189,13 +190,28 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | shipped |
 | 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | shipped |
 | 0035 | #49 Legal Hold reminder marker and due-review index | shipped |
-| 0036 | #48 durable MCP evidence-export preauthorizations | this PR |
-| 0037+ | next feature Issue | append in a new directory |
+| 0036 | #84 metric aggregate labels, rebuilt primary key/index and `(node, series_key, labels, window_end)` read path | shipped |
+| 0037 | #48 durable MCP evidence-export preauthorizations | this PR |
+| 0038+ | next feature Issue | append in a new directory |
 
-Issue #47 appended 0034 after #51, #45 and #55 were merged. Issue #49 then appended 0035; Issue
-#48 follows with 0036 because #49 landed first. The global sequence is contiguous from 1 to 0036
-with no gap-filler files. A build that skipped a number would fail to load, so the branch that
-lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036
+and Issue #48 follows with 0037. The global sequence is contiguous from 1 to 0037 with no
+gap-filler files. A build that skipped a number would fail to load, so the branch that lands last
+renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+
+### Metric aggregate labels (Issue #84)
+
+`0036_metric_aggregate_labels.sql` rebuilds `metric_aggregates` in place with the same columns,
+foreign keys and kind-specific CHECK constraints plus a `labels` JSON object column defaulting to
+`{}`. The primary key becomes `(batch_id, series_key, labels, window_start, window_end)`, so
+same-series/same-window rollups for different dimensions coexist and a replay still deduplicates
+per batch. Existing pre-#84 rows are copied with `{}` and remain readable through the empty-label
+filter. The migration recreates the 0020/0023 indexes and adds
+`metric_aggregates_dimension_idx (node_id, series_key, labels, window_end)` for the server read
+path keyed by `(node, series_key, labels, window_end)`. The migration then runs `ANALYZE
+metric_aggregates` so the rebuilt table's planner statistics are current instead of describing
+the dropped pre-rebuild indexes. No `metric_batches` or `metric_samples` row changes, and no
+existing label-free reader loses its data.
 
 ### Legal Hold (Issue #49)
 
@@ -207,7 +223,7 @@ cycle once instead of on every pass; it is cleared when a review decision resets
 
 ### MCP evidence-export preauthorizations (Issue #48)
 
-`0036_export_preauthorizations.sql` creates the durable grant that lets one Agent export evidence
+`0037_export_preauthorizations.sql` creates the durable grant that lets one Agent export evidence
 without a per-export human confirmation. The row freezes the grantee, owning user, scope, category
 whitelist, strict-only format, creator and expiry. It also records `allow_unscanned`, the explicit
 Owner/Admin policy confirmation for the Q294 passphrase-protected-archive exception. The update

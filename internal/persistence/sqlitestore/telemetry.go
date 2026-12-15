@@ -259,6 +259,26 @@ UPDATE node_connectivity
 	return applied, nil
 }
 
+// metricWriteChunkSize bounds one multi-row INSERT below SQLite's 999-variable floor: a
+// sample row binds 13 columns and an aggregate row 19, so 32 rows need at most 608 parameters.
+// Batching rows removes per-row statement execution from the hot ingestion path while one
+// transaction still makes the whole batch atomic.
+const metricWriteChunkSize = 32
+
+const (
+	metricSampleRowPlaceholders    = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	metricAggregateRowPlaceholders = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+// encodeMetricLabels stores the canonical empty object for a label-free series without
+// constructing a JSON encoder per row, and canonical JSON for a labelled dimension.
+func encodeMetricLabels(labels map[string]string) (string, error) {
+	if len(labels) == 0 {
+		return "{}", nil
+	}
+	return marshalJSON(labels, "{}")
+}
+
 // ApplyMetricBatch stores one batch and its samples atomically.
 func (t *telemetryRepo) ApplyMetricBatch(ctx context.Context, batch domain.MetricBatch, receivedAt domain.Timestamp) (persistence.MetricBatchResult, error) {
 	if err := batch.Validate(0); err != nil {
@@ -298,79 +318,92 @@ VALUES (?, ?, ?, ?, ?, 0, ?)`,
 			return fmt.Errorf("record metric batch: %w", err)
 		}
 
-		sampleStatement := prepareTelemetryStatement(ctx, tx, `
-INSERT INTO metric_samples (
-    agent_id, sample_id, batch_id, node_id, series_key, kind, category, unit,
-    value, state_value, labels, sampled_at, received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (agent_id, sample_id) DO NOTHING`)
-		if sampleStatement != nil {
-			defer func() { _ = sampleStatement.Close() }()
-		}
+		receivedAtText := formatTime(receivedAt)
 		inserted := 0
-		for _, sample := range batch.Samples {
-			category := sample.Category
-			if category == "" {
-				// The contract leaves category optional; an unclassified sample is basic,
-				// not a reason to reject an otherwise valid batch.
-				category = contract.MetricCategoryBasic
+		for start := 0; start < len(batch.Samples); start += metricWriteChunkSize {
+			end := start + metricWriteChunkSize
+			if end > len(batch.Samples) {
+				end = len(batch.Samples)
 			}
-			labels, err := marshalJSON(sample.Labels, "{}")
-			if err != nil {
-				return err
-			}
-			insert, err := execTelemetryStatement(ctx, tx, sampleStatement, `
-INSERT INTO metric_samples (
+			query := strings.Builder{}
+			query.WriteString(`INSERT INTO metric_samples (
     agent_id, sample_id, batch_id, node_id, series_key, kind, category, unit,
     value, state_value, labels, sampled_at, received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (agent_id, sample_id) DO NOTHING`,
-				batch.AgentID, sample.SampleID, batch.BatchID, batch.NodeID,
-				sample.SeriesKey, string(sample.Kind), string(category), string(sample.Unit),
-				sample.Value, sample.StateValue, labels,
-				formatTime(sample.SampledAt), formatTime(receivedAt))
-			if err != nil {
-				return fmt.Errorf("record metric sample %s: %w", sample.SampleID, err)
+) VALUES `)
+			args := make([]any, 0, (end-start)*13)
+			for index := start; index < end; index++ {
+				if index > start {
+					query.WriteString(", ")
+				}
+				query.WriteString(metricSampleRowPlaceholders)
+				sample := batch.Samples[index]
+				category := sample.Category
+				if category == "" {
+					// The contract leaves category optional; an unclassified sample is basic,
+					// not a reason to reject an otherwise valid batch.
+					category = contract.MetricCategoryBasic
+				}
+				labels, err := encodeMetricLabels(sample.Labels)
+				if err != nil {
+					return err
+				}
+				args = append(args,
+					batch.AgentID, sample.SampleID, batch.BatchID, batch.NodeID,
+					sample.SeriesKey, string(sample.Kind), string(category), string(sample.Unit),
+					sample.Value, sample.StateValue, labels,
+					formatTime(sample.SampledAt), receivedAtText)
 			}
-			affected, err := insert.RowsAffected()
+			query.WriteString(" ON CONFLICT (agent_id, sample_id) DO NOTHING")
+			result, err := tx.ExecContext(ctx, query.String(), args...)
 			if err != nil {
-				return fmt.Errorf("count metric sample %s: %w", sample.SampleID, err)
+				return fmt.Errorf("record metric samples %d..%d: %w", start, end-1, err)
+			}
+			affected, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count recorded metric samples: %w", err)
 			}
 			inserted += int(affected)
 		}
 
-		aggregateStatement := prepareTelemetryStatement(ctx, tx, `
-INSERT INTO metric_aggregates (
-    batch_id, node_id, agent_id, series_key, kind, unit,
-    window_start, window_end, sample_count, min, max, avg, last,
-    delta, rate_per_second, state_value, transitions, received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (batch_id, series_key, window_start, window_end) DO NOTHING`)
-		if aggregateStatement != nil {
-			defer func() { _ = aggregateStatement.Close() }()
-		}
 		aggregates := 0
-		for _, aggregate := range batch.Aggregates {
-			stateValue := aggregate.StateValue
-			insert, err := execTelemetryStatement(ctx, tx, aggregateStatement, `
-INSERT INTO metric_aggregates (
-    batch_id, node_id, agent_id, series_key, kind, unit,
+		for start := 0; start < len(batch.Aggregates); start += metricWriteChunkSize {
+			end := start + metricWriteChunkSize
+			if end > len(batch.Aggregates) {
+				end = len(batch.Aggregates)
+			}
+			query := strings.Builder{}
+			query.WriteString(`INSERT INTO metric_aggregates (
+    batch_id, node_id, agent_id, series_key, labels, kind, unit,
     window_start, window_end, sample_count, min, max, avg, last,
     delta, rate_per_second, state_value, transitions, received_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (batch_id, series_key, window_start, window_end) DO NOTHING`,
-				batch.BatchID, batch.NodeID, batch.AgentID, aggregate.SeriesKey,
-				string(aggregate.Kind), string(aggregate.Unit),
-				formatTime(aggregate.WindowStart), formatTime(aggregate.WindowEnd),
-				aggregate.SampleCount, aggregate.Min, aggregate.Max, aggregate.Avg,
-				aggregate.Last, aggregate.Delta, aggregate.RatePerSecond,
-				stateValue, aggregate.Transitions, formatTime(receivedAt))
-			if err != nil {
-				return fmt.Errorf("record metric aggregate %s: %w", aggregate.SeriesKey, err)
+) VALUES `)
+			args := make([]any, 0, (end-start)*19)
+			for index := start; index < end; index++ {
+				if index > start {
+					query.WriteString(", ")
+				}
+				query.WriteString(metricAggregateRowPlaceholders)
+				aggregate := batch.Aggregates[index]
+				labels, err := encodeMetricLabels(aggregate.Labels)
+				if err != nil {
+					return err
+				}
+				args = append(args,
+					batch.BatchID, batch.NodeID, batch.AgentID, aggregate.SeriesKey,
+					labels, string(aggregate.Kind), string(aggregate.Unit),
+					formatTime(aggregate.WindowStart), formatTime(aggregate.WindowEnd),
+					aggregate.SampleCount, aggregate.Min, aggregate.Max, aggregate.Avg,
+					aggregate.Last, aggregate.Delta, aggregate.RatePerSecond,
+					aggregate.StateValue, aggregate.Transitions, receivedAtText)
 			}
-			affected, err := insert.RowsAffected()
+			query.WriteString(" ON CONFLICT (batch_id, series_key, labels, window_start, window_end) DO NOTHING")
+			result, err := tx.ExecContext(ctx, query.String(), args...)
 			if err != nil {
-				return fmt.Errorf("count metric aggregate %s: %w", aggregate.SeriesKey, err)
+				return fmt.Errorf("record metric aggregates %d..%d: %w", start, end-1, err)
+			}
+			affected, err := result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count recorded metric aggregates: %w", err)
 			}
 			aggregates += int(affected)
 		}
@@ -837,6 +870,235 @@ SELECT event_id, node_id, resource_id, task_id, type, severity,
 	return result, nil
 }
 
+// ListMetricAggregates returns one keyset page of stored rollups for one node.
+//
+// Ordering is (series_key, labels, window_end, batch_id), which matches the
+// metric_aggregates_dimension_idx prefix for the common exact-dimension read. Labels are stored
+// as canonical JSON and every returned aggregate carries its decoded label map, so a read by
+// (node, series_key, labels, window_end) cannot confuse two dimensions of the same series.
+func (t *telemetryRepo) ListMetricAggregates(ctx context.Context, filter persistence.MetricAggregateFilter, page persistence.Page) (persistence.MetricAggregatePage, error) {
+	if filter.NodeID == nil || *filter.NodeID == "" {
+		return persistence.MetricAggregatePage{}, fmt.Errorf("%w: metric aggregate read requires node_id", persistence.ErrInvalidRecord)
+	}
+	limit := clampLimit(page.Limit)
+	cursorKey, err := decodeCursor(page.Cursor)
+	if err != nil {
+		return persistence.MetricAggregatePage{}, err
+	}
+	comparison, order := orderDirection(page.Descending)
+
+	query := strings.Builder{}
+	query.WriteString(`
+SELECT batch_id, series_key, labels, kind, unit, window_start, window_end,
+       sample_count, min, max, avg, last, delta, rate_per_second, state_value, transitions
+  FROM metric_aggregates
+ WHERE node_id = ?`)
+	args := make([]any, 0, 16)
+	args = append(args, *filter.NodeID)
+	if filter.SeriesKey != "" {
+		query.WriteString(" AND series_key = ?")
+		args = append(args, filter.SeriesKey)
+	}
+	if filter.Labels != nil {
+		labels, err := marshalJSON(filter.Labels, "{}")
+		if err != nil {
+			return persistence.MetricAggregatePage{}, err
+		}
+		query.WriteString(" AND labels = ?")
+		args = append(args, labels)
+	}
+	if filter.WindowEnd != nil {
+		query.WriteString(" AND window_end = ?")
+		args = append(args, formatTime(*filter.WindowEnd))
+	}
+	// The scope predicate is the authorization boundary, kept here as well as in the service so
+	// a future adapter cannot widen the query by forgetting it. An empty scoped set sees nothing.
+	if !filter.Unrestricted && (filter.Scoped || len(filter.AllowedNodeIDs) > 0 || len(filter.AllowedNodeGroupIDs) > 0) {
+		switch {
+		case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedNodeGroupIDs) == 0:
+			query.WriteString(" AND 0 = 1")
+		default:
+			query.WriteString(" AND (")
+			if len(filter.AllowedNodeIDs) > 0 {
+				query.WriteString("node_id IN (")
+				for index, nodeID := range filter.AllowedNodeIDs {
+					if index > 0 {
+						query.WriteString(", ")
+					}
+					query.WriteString("?")
+					args = append(args, nodeID)
+				}
+				query.WriteString(")")
+			}
+			if len(filter.AllowedNodeGroupIDs) > 0 {
+				if len(filter.AllowedNodeIDs) > 0 {
+					query.WriteString(" OR ")
+				}
+				query.WriteString("node_id IN (SELECT id FROM nodes WHERE node_group_id IN (")
+				for index, groupID := range filter.AllowedNodeGroupIDs {
+					if index > 0 {
+						query.WriteString(", ")
+					}
+					query.WriteString("?")
+					args = append(args, groupID)
+				}
+				query.WriteString("))")
+			}
+			query.WriteString(")")
+		}
+	}
+	if cursorKey != "" {
+		seriesPart, labelsPart, windowPart, batchPart, ok := splitMetricAggregateCursor(cursorKey)
+		if !ok {
+			return persistence.MetricAggregatePage{}, persistence.ErrEmptyPage
+		}
+		fmt.Fprintf(&query,
+			" AND (series_key %s ? OR (series_key = ? AND (labels %s ? OR (labels = ? AND (window_end %s ? OR (window_end = ? AND batch_id %s ?))))))",
+			comparison, comparison, comparison, comparison)
+		args = append(args, seriesPart, seriesPart, labelsPart, labelsPart,
+			windowPart, windowPart, batchPart)
+	}
+	fmt.Fprintf(&query, " ORDER BY series_key %s, labels %s, window_end %s, batch_id %s LIMIT ?",
+		order, order, order, order)
+	args = append(args, limit+1)
+
+	rows, err := t.r.read().QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return persistence.MetricAggregatePage{}, fmt.Errorf("list metric aggregates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	rowsRead := make([]aggregateRow, 0, limit+1)
+	for rows.Next() {
+		row, err := scanMetricAggregate(rows)
+		if err != nil {
+			return persistence.MetricAggregatePage{}, err
+		}
+		rowsRead = append(rowsRead, row)
+	}
+	if err := rows.Err(); err != nil {
+		return persistence.MetricAggregatePage{}, fmt.Errorf("iterate metric aggregates: %w", err)
+	}
+
+	result := persistence.MetricAggregatePage{}
+	hasMore := len(rowsRead) > limit
+	if hasMore {
+		rowsRead = rowsRead[:limit]
+	}
+	result.Items = make([]domain.MetricAggregate, 0, len(rowsRead))
+	for _, row := range rowsRead {
+		result.Items = append(result.Items, row.aggregate)
+	}
+	if hasMore {
+		result.HasMore = true
+		last := rowsRead[len(rowsRead)-1]
+		result.NextCursor = encodeCursor(joinMetricAggregateCursor(
+			last.aggregate.SeriesKey, last.labels, last.window, last.batchID))
+	}
+	return result, nil
+}
+
+// metricAggregateCursorSeparator separates the four sort columns inside an aggregate cursor.
+// None of identifiers, canonical JSON labels or UTC timestamps can contain this control byte.
+const metricAggregateCursorSeparator = "\x1f"
+
+func joinMetricAggregateCursor(seriesPart, labelsPart, windowPart, batchPart string) string {
+	return seriesPart + metricAggregateCursorSeparator + labelsPart +
+		metricAggregateCursorSeparator + windowPart + metricAggregateCursorSeparator + batchPart
+}
+
+func splitMetricAggregateCursor(cursor string) (seriesPart, labelsPart, windowPart, batchPart string, ok bool) {
+	parts := strings.Split(cursor, metricAggregateCursorSeparator)
+	if len(parts) != 4 {
+		return "", "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], parts[3], true
+}
+
+type aggregateRow struct {
+	batchID   string
+	labels    string
+	window    string
+	aggregate domain.MetricAggregate
+}
+
+// scanMetricAggregate reads one metric aggregate row and validates the stored enums and shape.
+func scanMetricAggregate(rows *sql.Rows) (aggregateRow, error) {
+	var (
+		batchID, seriesKey, labelsJSON, kind, unit string
+		windowStart, windowEnd                     string
+		sampleCount                                int64
+		minValue, maxValue, avgValue, lastValue    sql.NullFloat64
+		deltaValue, rateValue                      sql.NullFloat64
+		stateValue                                 string
+		transitions                                int64
+	)
+	if err := rows.Scan(&batchID, &seriesKey, &labelsJSON, &kind, &unit,
+		&windowStart, &windowEnd, &sampleCount,
+		&minValue, &maxValue, &avgValue, &lastValue,
+		&deltaValue, &rateValue, &stateValue, &transitions); err != nil {
+		return aggregateRow{}, fmt.Errorf("scan metric aggregate: %w", err)
+	}
+	parsedKind, err := contract.ParseMetricKind(kind)
+	if err != nil {
+		return aggregateRow{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	parsedUnit, err := contract.ParseMetricUnit(unit)
+	if err != nil {
+		return aggregateRow{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	var labels map[string]string
+	if err := unmarshalJSON(labelsJSON, &labels); err != nil {
+		return aggregateRow{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	if len(labels) == 0 {
+		labels = nil
+	}
+	start, err := parseTime(windowStart)
+	if err != nil {
+		return aggregateRow{}, err
+	}
+	end, err := parseTime(windowEnd)
+	if err != nil {
+		return aggregateRow{}, err
+	}
+	aggregate := domain.MetricAggregate{
+		SeriesKey:     seriesKey,
+		Kind:          parsedKind,
+		Unit:          parsedUnit,
+		Labels:        labels,
+		WindowStart:   start,
+		WindowEnd:     end,
+		SampleCount:   int(sampleCount),
+		Min:           nullableFloat64(minValue),
+		Max:           nullableFloat64(maxValue),
+		Avg:           nullableFloat64(avgValue),
+		Last:          nullableFloat64(lastValue),
+		Delta:         nullableFloat64(deltaValue),
+		RatePerSecond: nullableFloat64(rateValue),
+		StateValue:    stateValue,
+		Transitions:   transitions,
+	}
+	if err := aggregate.Validate(); err != nil {
+		return aggregateRow{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
+	}
+	return aggregateRow{
+		batchID:   batchID,
+		labels:    labelsJSON,
+		window:    windowEnd,
+		aggregate: aggregate,
+	}, nil
+}
+
+// nullableFloat64 converts a nullable REAL column to the contract's optional pointer.
+func nullableFloat64(value sql.NullFloat64) *float64 {
+	if !value.Valid {
+		return nil
+	}
+	converted := value.Float64
+	return &converted
+}
+
 // scanEvent reads one event row and validates the stored enums.
 func scanEvent(rows *sql.Rows) (domain.Event, error) {
 	var (
@@ -1146,32 +1408,4 @@ func (t *telemetryRepo) writeExec(ctx context.Context, query string, args ...any
 		return execErr
 	})
 	return result, err
-}
-
-// prepareTelemetryStatement prepares a statement when the transaction handle supports it.
-//
-// database/sql does not cache a statement between ExecContext calls. Preparing once per batch
-// turns thousands of SQL parses into one and is what keeps the 5 000-sample contract maximum
-// inside the Control Plane's transaction budget. A handle without PrepareContext (a narrow
-// test double) falls back to the ordinary ExecContext path.
-func prepareTelemetryStatement(ctx context.Context, tx dbTX, query string) *sql.Stmt {
-	preparer, ok := tx.(interface {
-		PrepareContext(context.Context, string) (*sql.Stmt, error)
-	})
-	if !ok {
-		return nil
-	}
-	statement, err := preparer.PrepareContext(ctx, query)
-	if err != nil {
-		return nil
-	}
-	return statement
-}
-
-// execTelemetryStatement executes on the prepared statement when present.
-func execTelemetryStatement(ctx context.Context, tx dbTX, statement *sql.Stmt, query string, args ...any) (sql.Result, error) {
-	if statement != nil {
-		return statement.ExecContext(ctx, args...)
-	}
-	return tx.ExecContext(ctx, query, args...)
 }

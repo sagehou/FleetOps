@@ -337,6 +337,11 @@ type TelemetryService interface {
 	SubmitEvents(ctx context.Context, actor Actor, report domain.EventReport) (domain.EventReportAck, error)
 	SubmitInventory(ctx context.Context, actor Actor, report domain.InventoryReport) (domain.InventoryAck, error)
 	ListEvents(ctx context.Context, actor Actor, filter EventFilter, page PageRequest) (ListResult[domain.Event], error)
+	// ListMetricAggregates reads one node's stored rollups by
+	// (node, series_key, labels, window_end). It is the authorized read path for aggregated
+	// dimensions; API v1 still publishes no metrics query route, so no adapter invents one.
+	// The labels filter is nil for any dimension set and non-nil for an exact label map.
+	ListMetricAggregates(ctx context.Context, actor Actor, filter MetricAggregateFilter, page PageRequest) (ListResult[domain.MetricAggregate], error)
 	// ListResources reads back the current resource inventory an Agent reported.
 	//
 	// It is the authorized read half of discovery: REST, MCP and the CLI call this one method,
@@ -360,6 +365,18 @@ type ResourceFilter struct {
 	// Kinds restricts the read to declared resource kinds, for example systemd_unit.
 	Kinds  []domain.ResourceKind
 	NodeID *domain.NodeID
+}
+
+// MetricAggregateFilter is the declared aggregate read filter.
+type MetricAggregateFilter struct {
+	// NodeID is required: an aggregate read is always node-scoped.
+	NodeID    domain.NodeID
+	SeriesKey string
+	// Labels nil means any label set; a non-nil map (including an empty map) matches that
+	// exact dimension set.
+	Labels map[string]string
+	// WindowEnd exact-matches one window end when set.
+	WindowEnd *domain.Timestamp
 }
 
 // HeartbeatService owns Agent liveness ingestion and the missing-heartbeat sweep.

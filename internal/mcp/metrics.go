@@ -14,8 +14,9 @@ import (
 // Node metric reads.
 //
 // The REST contract for v1 publishes metric *ingestion* (`/api/v1/agent/metrics/batches`)
-// and no metric *query* operation, and `app.TelemetryService` exposes no read method for
-// history. `fleetops_get_node_metrics` is nevertheless one of the three tools Issue #14
+// and no metric *query* operation. `app.TelemetryService` exposes the Issue #84 aggregate
+// rollup read (`ListMetricAggregates`), not raw sample history, so this tool still needs a
+// dedicated `MetricPoint` read port. `fleetops_get_node_metrics` is one of the three tools #14
 // requires, so this package declares the read port it needs and leaves the wiring to the
 // Issue that owns the data:
 //

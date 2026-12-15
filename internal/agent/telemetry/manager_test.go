@@ -320,8 +320,8 @@ func TestCollectBatchesAndDeletesAfterAcknowledgement(t *testing.T) {
 	if samples != 13 {
 		t.Errorf("batch samples = %d, want the 13 series representatives", samples)
 	}
-	if aggregates != 7 {
-		t.Errorf("batch aggregates = %d, want the 7 label-free series rollups", aggregates)
+	if aggregates != 9 {
+		t.Errorf("batch aggregates = %d, want 9 rollups (7 label-free gauges and 2 labelled network counters)", aggregates)
 	}
 	if samples, _ := f.manager.Pending(); samples != 0 {
 		t.Errorf("pending samples after upload = %d, want 0", samples)
