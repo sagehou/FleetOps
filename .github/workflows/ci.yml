@@ -62,7 +62,9 @@ jobs:
   go:
     name: go
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The full race suite now includes the export-job package; the previous 20-minute ceiling
+    # was already close to the observed runtime and cancelled a healthy run mid-test.
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
