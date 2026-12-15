@@ -1,0 +1,11 @@
+.git
+.github
+.gitignore
+.gitleaks.toml
+.golangci.yml
+web/node_modules
+web/coverage
+web/test-results
+dist/release
+dist/auth
+bin

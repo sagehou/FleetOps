@@ -1,0 +1,41 @@
+# FleetOps Control Plane deployment example.
+#
+# This is the Docker Compose deployment named by the frozen baseline: one Control Plane instance,
+# its SQLite database on a local volume, and no Docker socket. The image tag must be an immutable
+# release version; do not use `latest`.
+#
+#   FLEETOPS_VERSION=v1.0.0 docker compose -f deploy/compose/compose.yaml up -d
+name: fleetops
+
+services:
+  controlplane:
+    image: ${FLEETOPS_IMAGE:-ghcr.io/sagehou/fleetops-controlplane}:${FLEETOPS_VERSION:?set FLEETOPS_VERSION to a release tag}
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    ports:
+      - "${FLEETOPS_BIND:-127.0.0.1}:8080:8080"
+    volumes:
+      - fleetops-data:/var/lib/fleetops
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command:
+      - -data-dir
+      - /var/lib/fleetops
+      - -listen
+      - :8080
+      - -web-dir
+      - /usr/share/fleetops/web
+      - -log-format
+      - json
+    # No container healthcheck is declared: the distroless image has no shell or curl, and a
+    # probe that only ran `fleetopsctl --version` would prove nothing about the server. Point the
+    # orchestrator or reverse proxy at GET /api/v1/health/ready instead.
+
+volumes:
+  fleetops-data:
+    driver: local

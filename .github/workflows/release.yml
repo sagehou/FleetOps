@@ -1,0 +1,830 @@
+name: Release
+
+# A release is a tag on a commit that is already on `main` and whose required checks passed.
+# This workflow proves that property before building anything, then produces the multi-architecture
+# binaries, the OCI images, the supply-chain evidence and a **draft** GitHub Release. It never
+# publishes the release and never writes to `main`; publishing is the repository owner's action.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOFLAGS: -buildvcs=false
+  GOTOOLCHAIN: local
+  NODE_VERSION: 24.24.0
+  GOVULNCHECK_VERSION: v1.11.0
+  ARTIFACT_RETENTION_DAYS: 90
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Gate: the tag must point at a `main` commit whose CI run passed every job
+  # `ci-required` waits on. The list is parsed from ci.yml, never duplicated.
+  # ---------------------------------------------------------------------------
+  preflight:
+    name: release-preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      ci_run_id: ${{ steps.checks.outputs.run_id }}
+      ci_run_url: ${{ steps.checks.outputs.run_url }}
+      source_date_epoch: ${{ steps.meta.outputs.source_date_epoch }}
+      build_time: ${{ steps.meta.outputs.build_time }}
+    steps:
+      - name: Checkout the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 - "$TAG" <<'PY'
+          import re
+          import sys
+
+          tag = sys.argv[1]
+          pattern = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$")
+          if not pattern.fullmatch(tag):
+              raise SystemExit(f"release tag must look like v1.2.3, got {tag!r}")
+          PY
+          commit=$(git rev-list -n 1 "$TAG")
+          epoch=$(git show -s --format=%ct "$commit")
+          build_time=$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)
+          {
+            echo "version=$TAG"
+            echo "commit=$commit"
+            echo "source_date_epoch=$epoch"
+            echo "build_time=$build_time"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Require the tag commit to be on main
+        env:
+          COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
+            echo "::error title=Not on main::commit $COMMIT is not reachable from origin/main"
+            exit 1
+          fi
+          echo "commit $COMMIT is on origin/main" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Verify every required check passed on the commit
+        id: checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/required_checks.py .github/workflows/ci.yml > required-checks.txt
+          count=$(wc -l < required-checks.txt)
+          if [ "$count" -lt 40 ]; then
+            echo "::error title=Required-check list too short::derived $count checks; ci-required.needs was not parsed"
+            exit 1
+          fi
+          echo "Derived $count required checks from ci-required.needs" >>"$GITHUB_STEP_SUMMARY"
+
+          gh api "repos/${REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${COMMIT}&per_page=100" > ci-runs.json
+          python3 - ci-runs.json "$COMMIT" > ci-run.txt <<'PY'
+          import json
+          import sys
+
+          document = json.load(open(sys.argv[1], encoding="utf-8"))
+          candidates = [
+              run
+              for run in document.get("workflow_runs", [])
+              if run.get("event") == "push"
+              and run.get("head_branch") == "main"
+              and run.get("head_sha") == sys.argv[2]
+              and run.get("conclusion") == "success"
+          ]
+          if not candidates:
+              raise SystemExit("no successful push-to-main CI run exists for this commit")
+          candidates.sort(key=lambda run: run.get("created_at", ""), reverse=True)
+          chosen = candidates[0]
+          print(chosen["id"])
+          print(chosen["html_url"])
+          PY
+          run_id=$(sed -n '1p' ci-run.txt)
+          run_url=$(sed -n '2p' ci-run.txt)
+          if [ -z "$run_id" ] || [ -z "$run_url" ]; then
+            echo "::error title=No green CI run::the tagged commit has no successful push-to-main CI run"
+            exit 1
+          fi
+
+          gh api --paginate --slurp "repos/${REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" > ci-jobs.json
+          python3 - required-checks.txt ci-jobs.json > check-report.txt <<'PY'
+          import json
+          import sys
+
+          required = [line.strip() for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+          pages = json.load(open(sys.argv[2], encoding="utf-8"))
+          jobs = {}
+          for page in pages:
+              for job in page.get("jobs", []):
+                  jobs[job.get("name", "")] = job
+          missing = []
+          failed = []
+          for name in required:
+              job = jobs.get(name)
+              if job is None:
+                  missing.append(name)
+                  continue
+              if job.get("conclusion") != "success":
+                  failed.append(f"{name}={job.get('conclusion')}")
+          if missing:
+              raise SystemExit("required checks missing from the run: " + ", ".join(missing))
+          if failed:
+              raise SystemExit("required checks not successful: " + ", ".join(failed))
+          print(f"all {len(required)} required checks are green")
+          PY
+          echo "run_id=$run_id" >>"$GITHUB_OUTPUT"
+          echo "run_url=$run_url" >>"$GITHUB_OUTPUT"
+          {
+            echo "### Release preflight"
+            echo "- Tag: \`${{ github.ref_name }}\`"
+            echo "- Commit: \`$COMMIT\`"
+            echo "- Required checks: $count"
+            echo "- CI run: $run_url"
+            cat check-report.txt
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the required-check evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-preflight
+          path: |
+            required-checks.txt
+            ci-run.txt
+            check-report.txt
+            ci-jobs.json
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  web:
+    name: release-web
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the Web application
+        run: make web-install web-build
+
+      - name: Upload the Web bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-web
+          path: web/dist
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  binaries:
+    name: release-binaries-${{ matrix.arch }}
+    needs: preflight
+    strategy:
+      fail-fast: true
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Build linux/${{ matrix.arch }}
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          BUILD_TIME: ${{ needs.preflight.outputs.build_time }}
+        run: make cross-build TARGET_ARCHES=${{ matrix.arch }}
+
+      - name: Verify ELF architecture and embedded build metadata
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          python3 - "dist/linux-${ARCH}" "$ARCH" <<'PY'
+          import pathlib
+          import struct
+          import sys
+
+          directory, arch = pathlib.Path(sys.argv[1]), sys.argv[2]
+          expected = {"amd64": 62, "arm64": 183}[arch]
+          binaries = sorted(directory.glob("fleetops*"))
+          if len(binaries) != 4:
+              raise SystemExit(f"expected 4 binaries, found {len(binaries)}")
+          for path in binaries:
+              header = path.read_bytes()[:20]
+              if header[:4] != b"\x7fELF":
+                  raise SystemExit(f"{path}: not an ELF binary")
+              machine = struct.unpack("<H", header[18:20])[0]
+              if machine != expected:
+                  raise SystemExit(f"{path}: e_machine={machine}, want {expected}")
+          PY
+          if [ "$ARCH" = "amd64" ]; then
+            for binary in dist/linux-amd64/fleetops*; do
+              "$binary" -version | grep -q '"version"'
+            done
+          fi
+          cd "dist/linux-${ARCH}"
+          sha256sum fleetops* >SHA256SUMS.txt
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-binaries-linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Package the already-built binaries. The Web bundle is required for the
+  # Control Plane tarball and image, so this job waits for both build jobs.
+  # ---------------------------------------------------------------------------
+  package:
+    name: release-package
+    needs: [preflight, web, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download binaries
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-binaries-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download Web bundle
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-web
+          path: web/dist
+
+      - name: Package both architectures
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          SOURCE_DATE_EPOCH: ${{ needs.preflight.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          chmod +x dist/linux-amd64/fleetops* dist/linux-arm64/fleetops*
+          for arch in amd64 arm64; do
+            make release-package \
+              VERSION="$VERSION" \
+              COMMIT="$COMMIT" \
+              RELEASE_ARCH="$arch" \
+              RELEASE_BIN_DIR="$PWD/dist/linux-$arch" \
+              RELEASE_WEB_DIR="$PWD/web/dist" \
+              RELEASE_OUT_DIR="$PWD/dist/release" \
+              RELEASE_SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
+          done
+
+      - name: Upload release packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-packages
+          path: dist/release
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Vulnerability and SBOM checks run before the images are pushed, so a
+  # HIGH/CRITICAL finding cannot leave an apparently published version tag.
+  # ---------------------------------------------------------------------------
+  image-scan:
+    name: release-image-scan-${{ matrix.component }}-${{ matrix.arch }}
+    needs: [preflight, web, binaries]
+    strategy:
+      fail-fast: true
+      matrix:
+        component: [controlplane, agent]
+        arch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download binaries
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-binaries-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download Web bundle
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-web
+          path: web/dist
+
+      - name: Register QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build the local image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.${{ matrix.component }}
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: fleetops-${{ matrix.component }}:scan-${{ matrix.arch }}
+          build-args: |
+            VERSION=${{ needs.preflight.outputs.version }}
+            REVISION=${{ needs.preflight.outputs.commit }}
+            BUILD_TIME=${{ needs.preflight.outputs.build_time }}
+
+      - name: Prepare the report directory
+        run: mkdir -p dist/release/vulnerability
+
+      - name: Scan the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: fleetops-${{ matrix.component }}:scan-${{ matrix.arch }}
+          format: json
+          output: dist/release/vulnerability/image-${{ matrix.component }}-${{ matrix.arch }}.json
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: false
+          timeout: 15m
+
+      - name: Keep the scan report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-image-scan-${{ matrix.component }}-${{ matrix.arch }}
+          path: dist/release/vulnerability/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  images:
+    name: release-images
+    needs: [preflight, image-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      # `provenance: mode=max` and `sbom: true` on docker/build-push-action mint a build
+      # provenance and SBOM attestation through the Sigstore OIDC path. Without `id-token: write`
+      # the attestation step fails before the manifest is pushed; `attestations: write` is granted
+      # for the same reason.
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download binaries
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-binaries-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download Web bundle
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-web
+          path: web/dist
+
+      - name: Resolve the lower-case registry owner
+        run: echo "REGISTRY_OWNER=${GITHUB_REPOSITORY_OWNER,,}" >>"$GITHUB_ENV"
+
+      - name: Register QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the Control Plane manifest
+        id: controlplane
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.controlplane
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/${{ env.REGISTRY_OWNER }}/fleetops-controlplane:${{ needs.preflight.outputs.version }}
+          build-args: |
+            VERSION=${{ needs.preflight.outputs.version }}
+            REVISION=${{ needs.preflight.outputs.commit }}
+            BUILD_TIME=${{ needs.preflight.outputs.build_time }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Build and push the Agent manifest
+        id: agent
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.agent
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/${{ env.REGISTRY_OWNER }}/fleetops-agent:${{ needs.preflight.outputs.version }}
+          build-args: |
+            VERSION=${{ needs.preflight.outputs.version }}
+            REVISION=${{ needs.preflight.outputs.commit }}
+            BUILD_TIME=${{ needs.preflight.outputs.build_time }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Record the immutable tags and digests
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          CP_DIGEST: ${{ steps.controlplane.outputs.digest }}
+          AGENT_DIGEST: ${{ steps.agent.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release/images
+          python3 - "$VERSION" "$REGISTRY_OWNER" "$CP_DIGEST" "$AGENT_DIGEST" >dist/release/images/image-digests.json <<'PY'
+          import json
+          import sys
+
+          version, owner, controlplane, agent = sys.argv[1:]
+          print(json.dumps({
+              "controlplane": {
+                  "image": f"ghcr.io/{owner}/fleetops-controlplane",
+                  "tag": version,
+                  "digest": controlplane,
+                  "platforms": ["linux/amd64", "linux/arm64"],
+              },
+              "agent": {
+                  "image": f"ghcr.io/{owner}/fleetops-agent",
+                  "tag": version,
+                  "digest": agent,
+                  "platforms": ["linux/amd64", "linux/arm64"],
+              },
+          }, indent=2))
+          PY
+          for component in controlplane agent; do
+            image="ghcr.io/${REGISTRY_OWNER}/fleetops-${component}:${VERSION}"
+            docker buildx imagetools inspect "$image" >"dist/release/images/${component}-inspect.txt"
+            docker buildx imagetools inspect --raw "$image" >"dist/release/images/${component}-manifest.json"
+          done
+          cat dist/release/images/image-digests.json >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Upload image manifests and digests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-images
+          path: dist/release/images
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  sbom:
+    name: release-sbom
+    needs: [preflight, binaries, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download binaries
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-binaries-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download image digests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-images
+          path: dist/release/images
+
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate SBOMs for the shipped binaries and images
+        env:
+          SYFT_CHECK_FOR_APP_UPDATE: 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release/sbom
+          syft "dir:dist/linux-amd64" -o "spdx-json=dist/release/sbom/binaries-linux-amd64.spdx.json"
+          syft "dir:dist/linux-arm64" -o "spdx-json=dist/release/sbom/binaries-linux-arm64.spdx.json"
+          cp_image=$(python3 -c 'import json; print(json.load(open("dist/release/images/image-digests.json"))["controlplane"]["image"] + "@" + json.load(open("dist/release/images/image-digests.json"))["controlplane"]["digest"])')
+          agent_image=$(python3 -c 'import json; print(json.load(open("dist/release/images/image-digests.json"))["agent"]["image"] + "@" + json.load(open("dist/release/images/image-digests.json"))["agent"]["digest"])')
+          syft "$cp_image" -o "spdx-json=dist/release/sbom/image-controlplane.spdx.json"
+          syft "$agent_image" -o "spdx-json=dist/release/sbom/image-agent.spdx.json"
+
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sbom
+          path: dist/release/sbom
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  vulnerability:
+    name: release-vulnerability
+    needs: [preflight, binaries, image-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Download binaries
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-binaries-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Install govulncheck
+        run: |
+          set -euo pipefail
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          echo "$(go env GOPATH)/bin" >>"$GITHUB_PATH"
+
+      - name: Scan the Go module with govulncheck
+        id: govuln
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release/vulnerability
+          govulncheck -json ./... >"dist/release/vulnerability/govulncheck.json"
+
+      - name: Scan the source tree with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: json
+          output: dist/release/vulnerability/source-filesystem.json
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: false
+          skip-dirs: web/node_modules,web/dist,dist,.git
+          timeout: 15m
+
+      - name: Keep the vulnerability reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-vulnerability
+          path: dist/release/vulnerability
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Fail when govulncheck reports a vulnerability
+        if: steps.govuln.outcome != 'success'
+        run: |
+          echo "::error title=Go vulnerability::govulncheck reported a vulnerability; see the release-vulnerability artifact"
+          exit 1
+
+  validation:
+    name: release-validation
+    needs: [preflight, web, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Download binaries
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-binaries-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download Web bundle
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-web
+          path: web/dist
+
+      - name: Run empty-install, migration, backup/restore and shutdown checks
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          chmod +x dist/linux-amd64/fleetops*
+          make release-verify \
+            VERSION="$VERSION" \
+            RELEASE_BIN_DIR="$PWD/dist/linux-amd64" \
+            RELEASE_WEB_DIR="$PWD/web/dist" \
+            RELEASE_OUT_DIR="$PWD/dist/release" \
+            RELEASE_OLDDB_VERSION=34
+
+      - name: Upload the validation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-validation
+          path: dist/release/validation
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  draft:
+    name: release-draft
+    needs: [preflight, web, binaries, package, image-scan, images, sbom, vulnerability, validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download required-check evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-preflight
+          path: dist/release/preflight
+
+      - name: Download packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-packages
+          path: dist/release
+
+      - name: Download image evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-images
+          path: dist/release/images
+
+      - name: Download SBOMs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-sbom
+          path: dist/release/sbom
+
+      - name: Download vulnerability reports
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-vulnerability
+          path: dist/release/vulnerability
+
+      - name: Download image scan reports
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-image-scan-*
+          path: dist/release/vulnerability
+          merge-multiple: true
+
+      - name: Download the validation report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-validation
+          path: dist/release/validation
+
+      - name: Assemble manifest, notes and checksums
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          CI_RUN_URL: ${{ needs.preflight.outputs.ci_run_url }}
+          SOURCE_DATE_EPOCH: ${{ needs.preflight.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          make release-assemble \
+            VERSION="$VERSION" \
+            COMMIT="$COMMIT" \
+            RELEASE_OUT_DIR="$PWD/dist/release" \
+            RELEASE_CI_RUN_URL="$CI_RUN_URL" \
+            RELEASE_SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
+          echo "### Release artifacts" >>"$GITHUB_STEP_SUMMARY"
+          find dist/release -maxdepth 1 -type f -printf '%f\n' | sort | sed 's/^/- /' >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Attest the release archives
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/release/*.tar.gz
+            dist/release/SHA256SUMS.txt
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            is_draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft)
+            if [ "$is_draft" != "true" ]; then
+              echo "::error title=Release already published::refusing to overwrite $VERSION"
+              exit 1
+            fi
+            gh release delete "$VERSION" --yes
+          fi
+          # Every assembled file is a Release asset, including SHA256SUMS.txt. There is no
+          # duplicate-packaging exclusion to keep: RELEASE-NOTES.md is both the notes document and
+          # a downloadable asset, and SHA256SUMS.txt is checksummed by manifest.json.
+          mapfile -t assets < <(find dist/release -type f | sort)
+          gh release create "$VERSION" "${assets[@]}" \
+            --draft \
+            --verify-tag \
+            --title "FleetOps ${VERSION}" \
+            --notes-file dist/release/RELEASE-NOTES.md
+          echo "draft release $VERSION created; publishing is an owner action" >>"$GITHUB_STEP_SUMMARY"
