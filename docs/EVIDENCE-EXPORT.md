@@ -10,10 +10,10 @@ At-rest decision (accepted in ADR-0009): both ZIP formats are stored in a privat
 
 This document is normative for Issues #44–#49. The normative packaging contract is
 [EVIDENCE-ZIP.md](EVIDENCE-ZIP.md) (#46); the current #47 production wiring still uses an
-issue-local strict container until #48 owns the AES passphrase/delivery path (the gap and its
-reason are recorded in [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md)). The durable job, private temporary
-storage, queue and storage quotas, TTL and cleanup queue are implemented in EVIDENCE-JOBS.md; #49
-owns Legal Hold.
+issue-local strict container, now with the strict attachment/Q294 rules, and AES-256 Web delivery
+is not wired (the gap and its reason are recorded in [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md)). The
+durable job, private temporary storage, queue and storage quotas, TTL and cleanup queue are
+implemented in EVIDENCE-JOBS.md; #49 owns Legal Hold.
 
 ## Evidence model and snapshot
 
@@ -57,8 +57,9 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Each AES ZIP uses an independent 32-character Base64URL CSPRNG password (~192-bit entropy). Display once in Web with copy action; server does not persist plaintext. Lost password requires a new export.
 - ZIP-wide SHA-256 only; no per-file hashes. Web displays/copies the digest and provides an external `.sha256` sidecar. Do not put checksum files inside ZIP.
 - MCP returns expected SHA-256 at task creation and on download; provide a separate hash query.
-- Small packages may be returned through MCP Resource; large packages use authenticated HTTPS. Default threshold 5 MB, configurable and adapted to client response limits.
-- HTTPS supports Range and ETag/If-Range. Revalidate permissions continuously during transfer.
+- The MCP adapter returns a package through an MCP Resource blob up to a configurable 5 MiB limit; a larger package is refused with `quota_exceeded`. The #47 download service retains its authenticated Range/ETag primitive, but this Issue publishes no MCP HTTPS route or static URL.
+- The MCP adapter re-authorizes at stream chunk boundaries and aborts on revocation or expiry.
+- The MCP preauthorization carries an explicit `allow_unscanned` Q294 policy confirmation. An ordinary unscanned binary remains excluded; a confirmed passphrase-protected archive is kept unchanged and marked `Unscanned`.
 - No anonymous public sharing links or FleetOps-hosted external sharing service.
 
 ## Authorization and preauthorization
@@ -74,6 +75,14 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Current user, Agent, resource and export policy permissions are rechecked on every download.
 - Revocation blocks new downloads and terminates active transfers, but does not delete the ZIP.
 - Policy tightening cancels non-compliant queued exports and stops running tasks at safe checkpoints; completed ZIP is retained but blocked if no longer authorized. Loosening applies only to new work.
+
+## MCP delivery (Issue #48)
+
+The MCP decision path is normative in [MCP-EXPORT.md](MCP-EXPORT.md): a preauthorization binds the
+Agent, the frozen scope and the category whitelist; MCP delivers only the strict-redacted ordinary
+ZIP; an accepted package travels through the MCP package resource up to the 5 MiB limit, a larger
+package is refused as `quota_exceeded`, and every response carries the complete-file SHA-256 and
+sidecar.
 
 ## Jobs, storage and lifecycle
 
@@ -93,8 +102,8 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Export metadata and download logs have independent retention settings; security audit follows global audit retention.
 - #28 adds the policy switches `--retention-export-metadata`, `--retention-download-records` and
   `--retention-evidence-artifacts` and records them as `deferred` in the maintenance status. #47 now
-  owns the artifact TTL, the durable cleanup queue and the maintenance hook; #48 owns delivery
-  records and #49 owns Legal Hold. The switches remain configurable intent for the metadata and
+  owns the artifact TTL, the durable download ledger and cleanup queue; #48 records MCP delivery
+  audit events and #49 owns Legal Hold. The switches remain configurable intent for the metadata and
   download-record windows rather than a promise that this build deletes an export row.
 
 ## Legal Hold

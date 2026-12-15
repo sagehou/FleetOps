@@ -15,7 +15,7 @@ A release tag is accepted only when all of the following are true:
 The required-check list is parsed from `ci-required.needs` by
 [`tools/release/required_checks.py`](../tools/release/required_checks.py); the release workflow
 does not keep a second hand-maintained list. If a job is added to the aggregate gate, the next
-release requires it automatically.
+release requires it automatically (for example `mcpexport` after #48 merged).
 
 A green local run or a manually re-run job is not a substitute. The release gate names the Actions
 run it accepted in the summary and in the release manifest.

@@ -166,8 +166,8 @@ type RedactionPreparer interface {
 
 // Packager builds the artifact bytes. #46 owns the normative ZIP implementation; #47 supplies the
 // job context and verifies the returned digest before anything reaches storage. The production
-// wiring currently uses BundlePackager; the #46 builder is the intended replacement once #48 owns
-// passphrase/delivery.
+// wiring currently uses BundlePackager; the #46 builder and AES-256 Web delivery remain unwired.
+// #48 owns only the MCP preauthorization and bounded resource delivery.
 type Packager interface {
 	Build(ctx context.Context, request PackageRequest) (Package, error)
 }

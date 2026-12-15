@@ -253,6 +253,11 @@ func (s *Store) Exports() persistence.ExportRepository {
 	return &exportRepo{r: &repos{store: s}}
 }
 
+// ExportAuthorizations returns the MCP export preauthorization repository (#48).
+func (s *Store) ExportAuthorizations() persistence.ExportAuthorizationRepository {
+	return &exportAuthorizationRepo{r: &repos{store: s}}
+}
+
 // Maintenance returns the bounded retention surface owned by Issue #28.
 func (s *Store) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: &repos{store: s}}
@@ -676,6 +681,9 @@ func (r *repos) EvidenceRedaction() persistence.EvidenceRedactionRepository {
 }
 func (r *repos) Exports() persistence.ExportRepository {
 	return &exportRepo{r: r}
+}
+func (r *repos) ExportAuthorizations() persistence.ExportAuthorizationRepository {
+	return &exportAuthorizationRepo{r: r}
 }
 func (r *repos) Maintenance() persistence.MaintenanceRepository {
 	return &maintenanceRepo{r: r}

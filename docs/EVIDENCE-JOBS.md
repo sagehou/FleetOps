@@ -58,9 +58,9 @@ Why: the Task Engine executes plan-bound work on an Agent (claim by node identit
 approved plan), while an evidence export is generated locally by the Control Plane from a frozen
 snapshot and a redaction run. Binding an export to a synthetic plan/Agent task would add an
 approval-shaped object that has no operation to execute. A synchronous small-package path would
-also need a delivery contract (and, for AES, a passphrase shown exactly once) that #48 owns. Both
-remain a future contract change; this page states the current behavior rather than claiming the
-original split.
+also need a Web delivery contract (and, for AES, a passphrase shown exactly once) that remains
+unwired; #48 owns only the MCP resource path. Both remain a future contract change; this page
+states the current behavior rather than claiming the original split.
 
 ## Persist before acknowledge
 
@@ -209,9 +209,10 @@ artifact from the private directory. It returns:
 - `If-Range` handling: a non-matching validator falls back to the full representation;
 - `Content-Range` and a partial length for a range, and the full length otherwise.
 
-The HTTP adapter (#48) is a thin mapping over this result. There is no static file route and no
-anonymous sharing link. Permission revocation and active-transfer termination are #48's delivery
-rules; this service already re-checks the snapshot scope on every open.
+No HTTP adapter is mounted for this result; #47 exposes only the service primitive. There is no
+static file route and no anonymous sharing link. Permission revocation and active-transfer
+termination are enforced by the MCP resource reader; this service already re-checks the snapshot
+scope on every open.
 
 ## Failure semantics
 
@@ -227,7 +228,7 @@ The stored `failure_code` is stable and separate from the shared problem code an
 | `attachment_invalid` | attachment decision missing or invalid | `validation_failed` |
 | `package_too_large` | actual package over the limit | `payload_too_large` |
 | `packaging_failed` | builder failed | `internal_error` |
-| `packaging_unavailable` | the builder for this format is not wired (AES delivery is #48) | `dependency_unavailable` |
+| `packaging_unavailable` | the builder for this format is not wired (AES Web delivery remains unwired; #48 is MCP-only) | `dependency_unavailable` |
 | `storage_write_failed` | filesystem write/rename failed | `internal_error` |
 | `storage_full` | no space/quota left | `payload_too_large`/`dependency_unavailable` |
 | `artifact_integrity_failed` | SHA-256 disagreement | `internal_error` |
@@ -242,13 +243,14 @@ Cancellation is `cancelled`, not a failure. An unknown outcome is not invented: 
 - **#46** owns the normative ZIP directory layout, README/manifest contents, AES-256 writer and its
   cross-platform compatibility. `internal/evidencepkg` is merged, but this branch does not wire it
   into the Control Plane production path: the production wiring still uses
-  `NewBundlePackager`, a deterministic issue-local strict container. #46's builder enforces the
-  strict profile and, for AES, needs a per-package passphrase shown exactly once; #47 has no
-  delivery route and #48 owns that passphrase/format wiring. The `Packager` port is the integration
-  seam. This is a known gap: do not read the #46 documentation as evidence that #46's builder is
-  executing in this build.
-- **#48** owns MCP preauthorization, AES password display, the 5 MB Resource/HTTPS threshold,
-  download records presentation and active-transfer termination. This service records one
+  `NewBundlePackager`, a deterministic issue-local strict container; it now carries derived
+  documents, admitted attachment bytes and the Q294 confirmed encrypted-archive exception. #46's
+  builder remains the normative layout and is not wired into this production path; AES-256 Web
+  delivery and its one-time passphrase display are also not implemented here. The `Packager` port
+  is the integration seam. This is a known gap: do not read the #46 documentation as evidence that
+  #46's builder is executing in this build.
+- **#48** owns MCP preauthorization, the MCP resource threshold and active-transfer termination.
+  It carries no AES password and publishes no HTTPS delivery route; this service records one
   authorized download row and re-checks authorization per open.
 - **#49** owns Legal Hold placement/release, bulk hold and the 90-day review. This service consults
   the guard before every automatic removal.

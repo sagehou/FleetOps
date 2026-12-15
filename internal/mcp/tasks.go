@@ -211,11 +211,32 @@ func (s *Server) taskGet(ctx context.Context, actor app.Actor, params json.RawMe
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	task, failure := s.loadTask(ctx, actor, request.TaskID, ActionReadTask)
-	if failure != nil {
+	action := ActionReadTask
+	if s.taskService() == nil && s.services.EvidenceExports != nil {
+		action = ActionReadEvidenceExport
+	}
+	if failure := s.requireTaskAction(ctx, actor, request.TaskID, action); failure != nil {
 		return nil, failure
 	}
-	return taskViewFor(task), nil
+	if s.taskService() == nil {
+		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, request.TaskID)
+		if exportErr != nil {
+			return nil, exportTaskFailure(exportErr)
+		}
+		return exportTaskViewFor(job), nil
+	}
+	task, err := s.taskService().GetTask(ctx, actor, request.TaskID)
+	if err == nil {
+		return taskViewFor(task), nil
+	}
+	if s.services.EvidenceExports != nil && isTaskNotFound(err) {
+		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, request.TaskID)
+		if exportErr == nil {
+			return exportTaskViewFor(job), nil
+		}
+		return nil, exportTaskFailure(exportErr)
+	}
+	return nil, s.taskFailure(ctx, actor, err)
 }
 
 // taskCancel implements tasks/cancel through the same service REST uses.
@@ -233,17 +254,41 @@ func (s *Server) taskCancel(ctx context.Context, actor app.Actor, params json.Ra
 		return nil, invalidParams(err.Error())
 	}
 	taskID := request.TaskID
-	if failure := s.requireTaskAction(ctx, actor, taskID, ActionOperateTask); failure != nil {
+	action := ActionOperateTask
+	if s.taskService() == nil && s.services.EvidenceExports != nil {
+		action = ActionCancelEvidenceExport
+	}
+	if failure := s.requireTaskAction(ctx, actor, taskID, action); failure != nil {
 		return nil, failure
 	}
 	reasonCode := strings.TrimSpace(request.ReasonCode)
 	if reasonCode == "" {
 		reasonCode = "mcp_cancel"
 	}
+	if s.taskService() == nil {
+		if _, err := s.services.EvidenceExports.CancelExport(ctx, actor, taskID,
+			reasonCode); err != nil {
+			if isTaskNotCancellable(err) {
+				return taskAckResult{ResultType: resultTypeComplete}, nil
+			}
+			return nil, exportTaskFailure(err)
+		}
+		return taskAckResult{ResultType: resultTypeComplete}, nil
+	}
 	if _, err := s.taskService().CancelTask(ctx, actor, taskID, app.CancellationReason{
 		Code: reasonCode,
 		Note: strings.TrimSpace(request.ReasonNote),
 	}); err != nil {
+		if s.services.EvidenceExports != nil && isTaskNotFound(err) {
+			if _, exportErr := s.services.EvidenceExports.CancelExport(ctx, actor,
+				taskID, reasonCode); exportErr != nil {
+				if isTaskNotCancellable(exportErr) {
+					return taskAckResult{ResultType: resultTypeComplete}, nil
+				}
+				return nil, exportTaskFailure(exportErr)
+			}
+			return taskAckResult{ResultType: resultTypeComplete}, nil
+		}
 		if isTaskNotCancellable(err) {
 			// A terminal task is already settled. SEP-2663 makes cancellation an empty
 			// acknowledgement; the client reads the settled status with tasks/get.
@@ -271,6 +316,20 @@ func (s *Server) taskUpdate(ctx context.Context, actor app.Actor, params json.Ra
 	request, err := parseTaskParams(params)
 	if err != nil {
 		return nil, invalidParams(err.Error())
+	}
+	if s.taskService() == nil {
+		action := ActionReadTask
+		if s.services.EvidenceExports != nil {
+			action = ActionReadEvidenceExport
+		}
+		if failure := s.requireTaskAction(ctx, actor, request.TaskID, action); failure != nil {
+			return nil, failure
+		}
+		if _, exportErr := s.services.EvidenceExports.GetExport(ctx, actor,
+			request.TaskID); exportErr != nil {
+			return nil, exportTaskFailure(exportErr)
+		}
+		return taskAckResult{ResultType: resultTypeComplete}, nil
 	}
 	if _, failure := s.loadTask(ctx, actor, request.TaskID, ActionReadTask); failure != nil {
 		return nil, failure
@@ -302,7 +361,7 @@ func (s *Server) loadTask(ctx context.Context, actor app.Actor, taskID domain.Ta
 
 // requireTaskAction runs the catalogue authorization and the availability checks.
 func (s *Server) requireTaskAction(ctx context.Context, actor app.Actor, taskID domain.TaskID, action Action) *protocolFailure {
-	if s.taskService() == nil {
+	if s.taskService() == nil && s.services.EvidenceExports == nil {
 		problem := newProblem(contract.ErrorCodeDependencyUnavailable, 503, "the Task Engine is not wired in this deployment")
 		problem.Recovery = ptr("contact_owner")
 		return &protocolFailure{status: 503, err: RPCError{Code: codeInternalError, Message: "task service unavailable", Data: problem}}
@@ -372,7 +431,166 @@ func (s *Server) taskFailure(ctx context.Context, actor app.Actor, err error) *p
 // isTaskNotCancellable reports the stable "already settled" refusal.
 func isTaskNotCancellable(err error) bool {
 	var authErr *app.AuthError
-	return errors.As(err, &authErr) && authErr.Code == app.AuthCodeTaskNotCancellable
+	if errors.As(err, &authErr) && authErr.Code == app.AuthCodeTaskNotCancellable {
+		return true
+	}
+	reason, ok := app.ExportFailureReasonOf(err)
+	return ok && reason == app.ExportReasonExportNotCancellable
+}
+
+// isTaskNotFound reports the stable "no task with this id" refusal.
+func isTaskNotFound(err error) bool {
+	var authErr *app.AuthError
+	return errors.As(err, &authErr) && contract.ErrorCode(authErr.Code) == contract.ErrorCodeNotFound
+}
+
+// exportTaskFailure maps an export failure onto the Tasks-extension protocol error.
+func exportTaskFailure(err error) *protocolFailure {
+	result := exportFailureResult(err)
+	status := 500
+	message := "the export task is not available"
+	if result.Problem != nil {
+		if result.Problem.Status > 0 {
+			status = int(result.Problem.Status)
+		}
+		message = result.Problem.Title
+	}
+	return &protocolFailure{
+		status: status,
+		err: RPCError{
+			Code:    codeInvalidParams,
+			Message: message,
+			Data:    result.Problem,
+		},
+	}
+}
+
+// exportTaskViewFor maps one export job onto the Tasks-extension shape.
+//
+// The extension is conceptually a view over the durable Task Engine. The export job is the
+// durable unit #47 owns; the view carries the exact export state in `fleetopsStatus`, so a client
+// can reason about progress before the Task Engine has a matching row.
+func exportTaskViewFor(job app.ExportJob) taskView {
+	status, message, fleetopsStatus := mapExportStatus(job)
+	view := taskView{
+		ResultType:         resultTypeComplete,
+		TaskID:             job.ID,
+		Status:             status,
+		StatusMessage:      message,
+		FleetOpsStatus:     fleetopsStatus,
+		CreatedAt:          formatTaskInstant(job.CreatedAt),
+		LastUpdatedAt:      formatTaskInstant(job.UpdatedAt),
+		PollIntervalMillis: taskPollIntervalMillis,
+		ProgressPercent:    job.ProgressPercent,
+		CurrentStepID:      job.Stage,
+	}
+	if !job.ExpiresAt.IsZero() {
+		millis := job.ExpiresAt.Sub(job.CreatedAt).Milliseconds()
+		if millis < 0 {
+			millis = 0
+		}
+		view.TTLMillis = &millis
+	}
+	view.Steps = exportTaskSteps(job)
+	if status == taskStatusCompleted {
+		result := &taskResultView{
+			Outcome: "succeeded",
+			IsError: false,
+		}
+		switch job.Status {
+		case contract.ExportStatusFailed:
+			result.Outcome = "failed"
+			result.IsError = true
+			result.ExitSummary = map[string]any{"reason": string(job.FailureReason)}
+		case contract.ExportStatusReady:
+			result.CompletedSteps = []string{"snapshot", "redaction", "package"}
+			result.ExitSummary = map[string]any{
+				"export_id":         job.ID,
+				"sha256":            job.SHA256,
+				"size_bytes":        job.SizeBytes,
+				"format":            string(job.Format),
+				"redaction_profile": string(job.RedactionProfile),
+				"delivery":          job.Delivery,
+				"resource_uri":      exportPackageURI(job.ID),
+			}
+		default:
+			// A completed export is ready or failed; an unclassified state keeps the
+			// extension result without inventing a success.
+		}
+		view.Result = result
+	}
+	return view
+}
+
+// mapExportStatus maps the export lifecycle onto the extension's four statuses.
+func mapExportStatus(job app.ExportJob) (status, message, fleetopsStatus string) {
+	switch job.Status {
+	case contract.ExportStatusRequested, contract.ExportStatusQueued:
+		return taskStatusWorking, "queued for export", string(contract.TaskStatusQueued)
+	case contract.ExportStatusPreparing:
+		return taskStatusWorking, "collecting and redacting evidence", string(contract.TaskStatusRunning)
+	case contract.ExportStatusPackaging:
+		return taskStatusWorking, "packaging evidence", string(contract.TaskStatusRunning)
+	case contract.ExportStatusReady:
+		return taskStatusCompleted, "completed", string(contract.TaskStatusSucceeded)
+	case contract.ExportStatusFailed:
+		return taskStatusCompleted, "the export failed; the result carries the reason", string(contract.TaskStatusFailed)
+	case contract.ExportStatusCancelled:
+		return taskStatusCancelled, "cancelled at a safe checkpoint", string(contract.TaskStatusCancelled)
+	case contract.ExportStatusExpired:
+		return taskStatusCancelled, "expired before it was downloaded", string(contract.TaskStatusExpired)
+	case contract.ExportStatusHeld:
+		return taskStatusWorking, "held by a legal hold", string(contract.TaskStatusApproved)
+	default:
+		return taskStatusWorking, "status is not declared by this build", string(contract.TaskStatusUnknown)
+	}
+}
+
+// exportTaskSteps renders the visible export stages.
+func exportTaskSteps(job app.ExportJob) []taskStepView {
+	step := func(id, operation string, status contract.StepStatus, percent float64) taskStepView {
+		return taskStepView{StepID: id, Operation: operation, Status: string(status), ProgressPercent: percent}
+	}
+	authorization := contract.StepStatusSucceeded
+	snapshot := contract.StepStatusPending
+	redaction := contract.StepStatusPending
+	packaging := contract.StepStatusPending
+	switch job.Status {
+	case contract.ExportStatusPreparing:
+		snapshot = contract.StepStatusRunning
+		redaction = contract.StepStatusRunning
+	case contract.ExportStatusPackaging:
+		snapshot = contract.StepStatusSucceeded
+		redaction = contract.StepStatusSucceeded
+		packaging = contract.StepStatusRunning
+	case contract.ExportStatusReady:
+		snapshot = contract.StepStatusSucceeded
+		redaction = contract.StepStatusSucceeded
+		packaging = contract.StepStatusSucceeded
+	case contract.ExportStatusFailed:
+		if job.ProgressPercent >= 60 {
+			snapshot = contract.StepStatusSucceeded
+			redaction = contract.StepStatusSucceeded
+			packaging = contract.StepStatusFailed
+		} else {
+			snapshot = contract.StepStatusFailed
+			redaction = contract.StepStatusSkipped
+			packaging = contract.StepStatusSkipped
+		}
+	case contract.ExportStatusCancelled, contract.ExportStatusExpired:
+		snapshot = contract.StepStatusSkipped
+		redaction = contract.StepStatusSkipped
+		packaging = contract.StepStatusSkipped
+	default:
+		// requested, queued and held leave every stage pending; the authorization step above
+		// still shows that the request was admitted.
+	}
+	return []taskStepView{
+		step("authorization", "evidence.export.authorize", authorization, 100),
+		step("snapshot", "evidence.snapshot", snapshot, 25),
+		step("redaction", "evidence.redaction", redaction, 50),
+		step("package", "evidence.package", packaging, 100),
+	}
 }
 
 // taskView is the Tasks-extension view of one durable task.

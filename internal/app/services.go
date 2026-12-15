@@ -1030,13 +1030,15 @@ type EvidenceRedactionResult struct {
 type EvidenceRedactionRequest struct {
 	// SnapshotID is the frozen evidence the run packages.
 	SnapshotID domain.EvidenceSnapshotID
-	// Format is the delivery format the decisions are derived for. The ordinary ZIP excludes
-	// unscanned files; the AES-256 ZIP admits them only with AllowUnscanned.
+	// Format is the delivery format the decisions are derived for. The ordinary ZIP excludes an
+	// ordinary unscanned file but admits a confirmed passphrase-protected archive unchanged (Q294);
+	// the AES-256 ZIP admits other unscanned files only with AllowUnscanned.
 	Format domain.ExportFormat
 	// Profile is the redaction profile both passes must use.
 	Profile domain.RedactionProfile
-	// AllowUnscanned is the explicit confirmation that lets unscanned attachments into the AES-256
-	// ZIP. It never admits a quarantined one.
+	// AllowUnscanned is the explicit confirmation that carries the Q294 archive exception into the
+	// ordinary ZIP and admits other unscanned files into the AES-256 ZIP. It never admits a
+	// quarantined attachment.
 	AllowUnscanned bool
 	// CollectionPass is the stage-one attestation the caller recorded while collecting. It must be
 	// structurally valid and carry the current rule set version and the requested profile; the
@@ -1296,11 +1298,15 @@ type Services struct {
 	ExportMaintenance ExportMaintenanceService
 	// LegalHold is the Export ID hold, bulk hold and 90-day review surface owned by Issue #49.
 	// It is implemented by the same service that owns the export row and the cleanup queue.
-	LegalHold     LegalHoldService
-	ResourceGraph ResourceGraphService
-	MCP           McpService
-	Health        HealthService
-	Roles         RoleService
+	LegalHold LegalHoldService
+	// EvidenceExports is the MCP evidence-export surface owned by Issue #48. It consumes
+	// EvidenceSnapshots and EvidenceRedaction, and it consumes #47's durable job service as the
+	// storage seam.
+	EvidenceExports EvidenceExportService
+	ResourceGraph   ResourceGraphService
+	MCP             McpService
+	Health          HealthService
+	Roles           RoleService
 	// MCPClientConfigs is the saved MCP client configuration surface owned by Issue #39.
 	MCPClientConfigs MCPClientConfigService
 }

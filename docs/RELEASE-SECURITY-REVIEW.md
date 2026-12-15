@@ -2,7 +2,7 @@
 
 Owner: Issue #29. Scope: the release gate, the release artifacts and the security invariants that
 the shipped features claim. Baseline: `origin/main` at the commit named in the draft release
-manifest (the review was written against `4a83972`, schema 0037).
+manifest (this review was updated after #48 merged as `6f09ce5`, schema 0038).
 
 This is a code-and-evidence review, not an external penetration test. Every conclusion below names
 the required-check job and the test or document that carries the evidence. A test name is the
@@ -140,6 +140,10 @@ either endpoint is out of scope and redacts paths and errors.
 - `impact`: `TestImpactScopeFilteringHidesResourcesAndPaths`.
 - `evidence` / `legalhold`: `TestEvidenceRedactionReadIsForbiddenAndAudited`,
   `TestLegalHoldAuthorizationMFAAndAudit`.
+- `mcpexport`: the #48 preauthorization job covers durable preauthorizations, one-way revocation,
+  revocation blocking a download and a mid-transfer revocation, narrowed-scope refusal, the
+  refused-download `authz.denied` record with a 403 Problem, the Owner/Admin creation rule,
+  catalogue write-quota classification and migration 0038. See [EVIDENCE-EXPORT.md](EVIDENCE-EXPORT.md).
 - `compose`: `TestComposeServiceDeniesOutOfScopeWithAuthzDenied`.
 - Normative detail: [RBAC.md](RBAC.md), [SECURITY-INVARIANTS.md](SECURITY-INVARIANTS.md) identity
   rules 1–9.
@@ -166,6 +170,9 @@ single-use.
   `TestExpiredLeaseReturnsTaskToTheQueue`, `TestCancellationRacesAWithClaim`.
 - `approval`: `TestDryRunExecutionBindsOnePlanOnce`, `TestSubmitBindsTheApprovedPlanExactlyOnce`.
 - `telemetry`: `TestMetricBatchDeduplicatesBatchAndSampleIDs`, `TestDuplicateDeliveryIsDeduplicated`.
+- `mcpexport`: durable export preauthorizations are one-way revocable, a revoked preauthorization
+  blocks a new download and an in-flight transfer, and the export job keeps #47's idempotent job
+  boundary; migration 0038 is the schema evidence.
 - `healthchecks`: `TestHealthchecksPingDeduplicatesAReplayedTransition`.
 - `bootstrap` / `credentials`: concurrent redemption, rotation idempotency and nonce replay.
 - Normative detail: [TASK-ENGINE.md](TASK-ENGINE.md), [TELEMETRY.md](TELEMETRY.md).

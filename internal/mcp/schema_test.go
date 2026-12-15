@@ -57,23 +57,30 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 	t.Parallel()
 
 	dispatched := map[string]bool{
-		ToolListNodes:             true,
-		ToolGetNodeStatus:         true,
-		ToolGetNodeMetrics:        true,
-		ToolListResources:         true,
-		ToolListRelationships:     true,
-		ToolListPolicies:          true,
-		ToolGetPolicy:             true,
-		ToolListDrifts:            true,
-		ToolQueryLogs:             true,
-		ToolListTasks:             true,
-		ToolGetTask:               true,
-		ToolGetPlan:               true,
-		ToolCancelTask:            true,
-		ToolPlanAction:            true,
-		ToolRestartService:        true,
-		ToolRestartContainer:      true,
-		ToolExecuteApprovedAction: true,
+		ToolListNodes:                    true,
+		ToolGetNodeStatus:                true,
+		ToolGetNodeMetrics:               true,
+		ToolListResources:                true,
+		ToolListRelationships:            true,
+		ToolListPolicies:                 true,
+		ToolGetPolicy:                    true,
+		ToolListDrifts:                   true,
+		ToolQueryLogs:                    true,
+		ToolListTasks:                    true,
+		ToolGetTask:                      true,
+		ToolGetPlan:                      true,
+		ToolCancelTask:                   true,
+		ToolPlanAction:                   true,
+		ToolRestartService:               true,
+		ToolRestartContainer:             true,
+		ToolExecuteApprovedAction:        true,
+		ToolCreateExportPreauthorization: true,
+		ToolListExportPreauthorizations:  true,
+		ToolRevokeExportPreauthorization: true,
+		ToolStartEvidenceExport:          true,
+		ToolGetEvidenceExport:            true,
+		ToolCancelEvidenceExport:         true,
+		ToolDownloadEvidenceExport:       true,
 	}
 	names := make([]string, 0, len(dispatched))
 	for _, descriptor := range catalogue() {
@@ -137,6 +144,26 @@ func TestToolAnnotationsMatchTheirEffect(t *testing.T) {
 			}
 			if descriptor.Annotations.IdempotentHint {
 				t.Errorf("%s declares idempotentHint without a caller key", descriptor.Name)
+			}
+		case ToolCreateExportPreauthorization, ToolStartEvidenceExport:
+			if descriptor.FleetOps.Destructive || descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s claims to be destructive although it creates a grant or a job", descriptor.Name)
+			}
+			if descriptor.Annotations.ReadOnlyHint {
+				t.Errorf("%s declares readOnlyHint", descriptor.Name)
+			}
+			if descriptor.Name == ToolStartEvidenceExport && !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s must declare idempotentHint for its caller key", descriptor.Name)
+			}
+		case ToolRevokeExportPreauthorization, ToolCancelEvidenceExport:
+			if !descriptor.FleetOps.Destructive || !descriptor.Annotations.DestructiveHint {
+				t.Errorf("%s must declare the destructive hint", descriptor.Name)
+			}
+			if descriptor.Annotations.ReadOnlyHint {
+				t.Errorf("%s declares readOnlyHint", descriptor.Name)
+			}
+			if !descriptor.Annotations.IdempotentHint {
+				t.Errorf("%s must declare idempotentHint", descriptor.Name)
 			}
 		default:
 			if descriptor.FleetOps.Risk != contract.RiskLevelLow {

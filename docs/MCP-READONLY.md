@@ -98,6 +98,13 @@ Two shape notes, recorded so downstream Issues copy the right one:
 | `fleetops_get_task` | `tasks.read` | `app.TaskService.GetTask` (fallback when the extension is absent) |
 | `fleetops_get_plan` | `plans.read` | `app.PlanService.GetPlan` |
 | `fleetops_cancel_task` | `tasks.operate` | `app.TaskService.CancelTask` (fallback cancellation) |
+| `fleetops_create_export_preauthorization` | `evidence.export` | `app.EvidenceExportService.CreatePreauthorization` (Owner/Admin only) |
+| `fleetops_list_export_preauthorizations` | `evidence.export` | `app.EvidenceExportService.ListPreauthorizations` |
+| `fleetops_revoke_export_preauthorization` | `evidence.export` | `app.EvidenceExportService.RevokePreauthorization` |
+| `fleetops_start_evidence_export` | `evidence.export` | `app.EvidenceExportService.StartExport` (asynchronous) |
+| `fleetops_get_evidence_export` | `evidence.export` | `app.EvidenceExportService.GetExport` |
+| `fleetops_cancel_evidence_export` | `evidence.export` | `app.EvidenceExportService.CancelExport` |
+| `fleetops_download_evidence_export` | `evidence.export` | `app.EvidenceExportService.OpenExport` |
 
 The observation tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`. `fleetops_cancel_task` is mutating:
@@ -107,7 +114,10 @@ planning tools are non-destructive and not idempotent without a caller key;
 Annotations are advisory; the guarantee is the handler set and server-side authorization. The task
 and operation tools are advertised only when the corresponding service is wired. The four
 operation tools are `fleetops_plan_action`, `fleetops_restart_service`,
-`fleetops_restart_container` and `fleetops_execute_approved_action`.
+`fleetops_restart_container` and `fleetops_execute_approved_action`. The seven MCP export tools
+(`fleetops_*export*` and the preauthorization management tools) are documented in
+[MCP-EXPORT.md](MCP-EXPORT.md); they all require `evidence.export`, the four mutating tools declare
+`Mutating: true`, and the preauthorization tools are additionally Owner/Admin-only.
 
 Arguments are validated against the advertised JSON Schema and the declared set. A missing
 required member, an undeclared member, a wrong type or a value outside an enum is rejected

@@ -26,6 +26,7 @@ advertised in the release announcement.
 - [ ] MCP Agent credentials, quotas and client configuration generation
 - [ ] Notifications (Gotify) and Healthchecks.io integration
 - [ ] Evidence snapshot, redaction, scanner/quarantine, ZIP and export jobs (#44–#49)
+- [ ] MCP evidence export preauthorization, authenticated delivery and revocation (#48)
 - [ ] Export ID Legal Hold and 90-day review (#49)
 - [ ] Application-consistent backup, shadow restore drills and DR workflow (#51)
 - [ ] Restic off-host adapter with Local/S3/SSH backends (#50)
