@@ -630,7 +630,7 @@ func TestHealthReportsStorageState(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	store := openStore(t)
+	store := openEmptyStore(t)
 	health, err := store.Health(ctx)
 	if err != nil {
 		t.Fatalf("health before migrate: %v", err)

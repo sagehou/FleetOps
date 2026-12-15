@@ -1682,23 +1682,28 @@ type MetricBatchAck struct {
 // MetricBatchItem is the generated Go form of the `MetricBatchItem` schema.
 // Aggregated rollup for one series in one upload window.
 type MetricBatchItem struct {
+	// Optional low-cardinality dimensions of the rollup. A rollup is keyed by `series_key`
+	// and `labels`, so two label sets for one series are distinct dimensions. At most 32
+	// keys; keys and values are at most 128 characters. High-cardinality or sensitive
+	// values are rejected.
 	// Counter delta over the window.
 	// Counter rate over the window.
 	// Number of state transitions observed in the window.
-	SeriesKey     string     `json:"series_key"`
-	Kind          MetricKind `json:"kind"`
-	Unit          MetricUnit `json:"unit"`
-	WindowStart   Timestamp  `json:"window_start"`
-	WindowEnd     Timestamp  `json:"window_end"`
-	SampleCount   int64      `json:"sample_count"`
-	Min           *float64   `json:"min,omitempty"`
-	Max           *float64   `json:"max,omitempty"`
-	Avg           *float64   `json:"avg,omitempty"`
-	Last          *float64   `json:"last,omitempty"`
-	Delta         *float64   `json:"delta,omitempty"`
-	RatePerSecond *float64   `json:"rate_per_second,omitempty"`
-	StateValue    *string    `json:"state_value,omitempty"`
-	Transitions   *int64     `json:"transitions,omitempty"`
+	SeriesKey     string            `json:"series_key"`
+	Kind          MetricKind        `json:"kind"`
+	Unit          MetricUnit        `json:"unit"`
+	Labels        map[string]string `json:"labels,omitempty"`
+	WindowStart   Timestamp         `json:"window_start"`
+	WindowEnd     Timestamp         `json:"window_end"`
+	SampleCount   int64             `json:"sample_count"`
+	Min           *float64          `json:"min,omitempty"`
+	Max           *float64          `json:"max,omitempty"`
+	Avg           *float64          `json:"avg,omitempty"`
+	Last          *float64          `json:"last,omitempty"`
+	Delta         *float64          `json:"delta,omitempty"`
+	RatePerSecond *float64          `json:"rate_per_second,omitempty"`
+	StateValue    *string           `json:"state_value,omitempty"`
+	Transitions   *int64            `json:"transitions,omitempty"`
 }
 
 // MetricCategory is the generated Go form of the `MetricCategory` enum.

@@ -3,6 +3,8 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
@@ -34,9 +36,12 @@ type MetricBatch struct {
 // transitions. The Agent computes the rollup locally; the Control Plane stores it as evidence
 // rather than re-deriving it from raw samples that normal mode does not send.
 type MetricAggregate struct {
-	SeriesKey     string
-	Kind          MetricKind
-	Unit          MetricUnit
+	SeriesKey string
+	Kind      MetricKind
+	Unit      MetricUnit
+	// Labels are the low-cardinality dimensions of the rollup. An aggregate's identity is
+	// (series key, labels, window); nil and an empty map mean the same unlabelled series.
+	Labels        map[string]string
 	WindowStart   Timestamp
 	WindowEnd     Timestamp
 	SampleCount   int
@@ -53,10 +58,60 @@ type MetricAggregate struct {
 // MaxMetricAggregates is the contract's MetricBatch.aggregates maximum.
 const MaxMetricAggregates = 2000
 
+// Metric label bounds shared by raw samples and aggregate rollups. They are contract values:
+// high-cardinality or over-long dimensions are rejected rather than stored or aggregated.
+const (
+	// MaxMetricLabels bounds one label map.
+	MaxMetricLabels = 32
+	// MaxMetricLabelLength bounds one label key or value.
+	MaxMetricLabelLength = 128
+)
+
+// ValidateMetricLabels enforces the contract's label bounds. Empty and nil maps are valid and
+// mean the series has no dimensions.
+func ValidateMetricLabels(labels map[string]string) error {
+	if len(labels) > MaxMetricLabels {
+		return fmt.Errorf("%d labels, limit is %d", len(labels), MaxMetricLabels)
+	}
+	for key, value := range labels {
+		if key == "" || strings.ContainsRune(key, '\x00') || strings.ContainsRune(value, '\x00') {
+			return fmt.Errorf("label %q is empty or contains an unsupported control byte", key)
+		}
+		if len(key) > MaxMetricLabelLength || len(value) > MaxMetricLabelLength {
+			return fmt.Errorf("label %q or its value exceeds %d characters", key, MaxMetricLabelLength)
+		}
+	}
+	return nil
+}
+
+// MetricDimensionKey returns the canonical identity of one series dimension. The encoding is
+// length-prefixed and sorted, so two different label sets cannot collide and map iteration order
+// never changes the key. A series without labels returns its series key unchanged.
+func MetricDimensionKey(seriesKey string, labels map[string]string) string {
+	if len(labels) == 0 {
+		return seriesKey
+	}
+	names := make([]string, 0, len(labels))
+	for name := range labels {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var builder strings.Builder
+	builder.WriteString(seriesKey)
+	for _, name := range names {
+		value := labels[name]
+		fmt.Fprintf(&builder, "\x00%d:%s=%d:%s", len(name), name, len(value), value)
+	}
+	return builder.String()
+}
+
 // Validate checks the kind-specific aggregate shape.
 func (a MetricAggregate) Validate() error {
 	if a.SeriesKey == "" {
 		return errors.New("aggregate series key is required")
+	}
+	if err := ValidateMetricLabels(a.Labels); err != nil {
+		return fmt.Errorf("aggregate %q labels: %w", a.SeriesKey, err)
 	}
 	if a.Kind == "" || a.Unit == "" {
 		return errors.New("aggregate kind and unit are required")
@@ -118,7 +173,8 @@ func (b MetricBatch) Validate(maxSamples int) error {
 		if err := aggregate.Validate(); err != nil {
 			return fmt.Errorf("aggregate %d: %w", index, err)
 		}
-		key := aggregate.SeriesKey + "\x00" + aggregate.WindowStart.String() + "\x00" + aggregate.WindowEnd.String()
+		key := MetricDimensionKey(aggregate.SeriesKey, aggregate.Labels) + "\x00" +
+			aggregate.WindowStart.String() + "\x00" + aggregate.WindowEnd.String()
 		if _, duplicate := seenAggregates[key]; duplicate {
 			return fmt.Errorf("aggregate %d: duplicate series window %q", index, aggregate.SeriesKey)
 		}

@@ -17,6 +17,7 @@ package render
 import (
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -298,11 +299,14 @@ func (r *Renderer) Metrics(w io.Writer, nodeID string, entries []generated.Metri
 	}
 
 	// Column headings are field names from the contract, so they are stable across locales.
-	fmt.Fprintf(w, "%-34s %-20s %-10s %10s %10s %10s %10s\n",
-		"series_key", "window_start", "unit", "count", "min", "max", "avg")
+	// Labels are shown because two dimensions of one series would otherwise look like
+	// duplicate rows.
+	fmt.Fprintf(w, "%-34s %-28s %-20s %-10s %10s %10s %10s %10s\n",
+		"series_key", "labels", "window_start", "unit", "count", "min", "max", "avg")
 	for _, entry := range entries {
-		fmt.Fprintf(w, "%-34s %-20s %-10s %10d %10s %10s %10s\n",
+		fmt.Fprintf(w, "%-34s %-28s %-20s %-10s %10d %10s %10s %10s\n",
 			entry.SeriesKey,
+			formatLabels(entry.Labels),
 			formatTime(entry.WindowStart),
 			string(entry.Unit),
 			entry.SampleCount,
@@ -311,6 +315,23 @@ func (r *Renderer) Metrics(w io.Writer, nodeID string, entries []generated.Metri
 			formatFloat(entry.Avg),
 		)
 	}
+}
+
+// formatLabels renders labels deterministically as key=value pairs, or a dash when absent.
+func formatLabels(labels map[string]string) string {
+	if len(labels) == 0 {
+		return "-"
+	}
+	names := make([]string, 0, len(labels))
+	for name := range labels {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+"="+labels[name])
+	}
+	return strings.Join(parts, ",")
 }
 
 // formatFloat renders an optional aggregate without inventing a zero.

@@ -336,6 +336,9 @@ func (s MetricSample) Validate() error {
 	if s.Kind == contract.MetricKindState && s.StateValue == "" {
 		return errors.New("state metrics require state_value")
 	}
+	if err := ValidateMetricLabels(s.Labels); err != nil {
+		return fmt.Errorf("sample %q labels: %w", s.SampleID, err)
+	}
 	return nil
 }
 

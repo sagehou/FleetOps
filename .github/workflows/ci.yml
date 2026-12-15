@@ -1426,7 +1426,7 @@ jobs:
             TestApplicationStateContainsNoCredentialSecrets
             TestCLIDisasterRecoveryBackupAndDrillClosedLoop
             TestCLIDisasterRecoveryStatusReadsLatestWorkflow
-            TestMigrationHistoryIsContiguousThrough0035
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/drills/test.log
           failing=0
@@ -1528,6 +1528,46 @@ jobs:
         run: |
           set -o pipefail
           make adaptive-test
+
+      - name: Dimensional metric label aggregation and bounded cardinality
+        # Issue #84 evidence: Counter/State rollups bucket by (series_key, labels), the
+        # 2000-dimension bound drops the oldest window with a log line, label bounds reject
+        # with a stable invalid_params code, migration 0036 preserves old rows, and the
+        # server read path filters by (node, series_key, labels, window_end).
+        shell: bash
+        run: |
+          set -o pipefail
+          make metriclabels-test
+
+      - name: Assert the metric label acceptance tests ran
+        run: |
+          set -euo pipefail
+          required=(
+            TestAggregateLabelledCounterAndStateByDimension
+            TestAggregateCardinalityBoundDropsOldestDimension
+            TestMetricBatchValidatesAggregateLabels
+            TestMetricAggregatesReadBackByDimension
+            TestAgentMetricBatchLabelBoundsReturnStableInvalidParam
+            TestAgentMetricBatchCarriesAggregateLabels
+            TestMetricAggregatesWithLabelsPersistAndReadByDimension
+            TestMetricAggregatesMigrationPreservesUnlabelledRows
+            TestMetricBatchItemLabelsMatchMetricSampleAndStayOptional
+            TestMetricAggregateValidatesLabelBounds
+            TestMetricBatchAggregateIdentityIncludesLabels
+            TestMigrationHistoryIsContiguousThrough0036
+          )
+          log=dist/telemetry/metriclabels.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name}" "$log"; then
+              echo "::error title=Missing metric label test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "all ${#required[@]} metric label acceptance tests ran"
 
       - name: Telemetry coverage summary
         if: always()
@@ -4109,7 +4149,7 @@ jobs:
             TestExportExecutionFreeSpaceIsRechecked
             TestExportStagingKeyIsClearedAfterCleanup
             TestExportCleanupFlagsChangeBackoffAndAttempts
-            TestMigrationHistoryIsContiguousThrough0035
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/exportjobs/test.log
           missing=0
@@ -4205,7 +4245,7 @@ jobs:
             TestLegalHoldAuthorizationMFAAndAudit
             TestLegalHoldGuardFailureFailsClosed
             TestExportLegalHoldSeamSkipsExpiry
-            TestMigrationHistoryIsContiguousThrough0035
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/legalhold/test.log
           missing=0

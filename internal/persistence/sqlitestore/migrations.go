@@ -45,11 +45,12 @@
 //	migrations/disasterrecovery/ 0033_disaster_recovery.sql       (Issue #51)
 //	migrations/exportjobs/ 0034_export_jobs.sql                 (Issue #47)
 //	migrations/legalhold/ 0035_export_legal_hold.sql            (Issue #49)
+//	migrations/adaptive/  0036_metric_aggregate_labels.sql      (Issue #84)
 //
 // 0026, 0027, 0028 and 0029 are contiguous after 0025: #23 took 0026, #42 took 0027, #44 took
 // 0028 and #54 takes 0029. #43 then took 0030, #45 renumbered to 0031 and #55 landed last and took
-// 0032. Issue #51 appended 0033 after #43, #45 and #55 were merged, #47 appended 0034 and #49
-// appended 0035. A build that skipped a number
+// 0032. Issue #51 appended 0033 after #43, #45 and #55 were merged, #47 appended 0034, #49
+// appended 0035 and #84 appended 0036. A build that skipped a number
 // would fail to load, so the branch that lands last renumbers — the same rule the package lock
 // followed at 0022 -> 0024. docs/PERSISTENCE.md records the rule and the history.
 //

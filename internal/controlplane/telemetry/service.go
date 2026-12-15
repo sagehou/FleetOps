@@ -56,9 +56,9 @@ const (
 	// MaxInventoryRelationships is the contract's maximum relationships per snapshot.
 	MaxInventoryRelationships = domain.MaxInventoryRelationships
 	// maxLabelsPerSample bounds low-cardinality dimensions.
-	maxLabelsPerSample = 32
+	maxLabelsPerSample = domain.MaxMetricLabels
 	// maxLabelLength bounds one label key or value.
-	maxLabelLength = 128
+	maxLabelLength = domain.MaxMetricLabelLength
 	// maxSeriesKeyLength is the contract's series key bound.
 	maxSeriesKeyLength = 256
 	// maxFutureSkew is how far ahead of the server clock a reported instant may be.
@@ -647,8 +647,75 @@ func sortDescending(order string) (bool, error) {
 	}
 }
 
+// ValidationError is a rejected report field with stable field-level InvalidParam metadata.
+// It unwraps to ErrInvalidReport, so the problem code remains validation_failed while
+// invalid_params carries the machine-readable name and code.
+type ValidationError struct {
+	Field  string
+	Code   string
+	Detail string
+}
+
+// Error implements error.
+func (e *ValidationError) Error() string { return e.Detail }
+
+// Unwrap keeps errors.Is(err, ErrInvalidReport) true for every validation failure.
+func (e *ValidationError) Unwrap() error { return ErrInvalidReport }
+
+// validateMetricLabelBounds enforces the contract label bounds on one sample or rollup.
+func validateMetricLabelBounds(field string, labels map[string]string) error {
+	if len(labels) > maxLabelsPerSample {
+		return &ValidationError{
+			Field:  field,
+			Code:   "out_of_range",
+			Detail: fmt.Sprintf("%s: %d labels, limit is %d", field, len(labels), maxLabelsPerSample),
+		}
+	}
+	for key, value := range labels {
+		if key == "" {
+			return &ValidationError{
+				Field:  field,
+				Code:   "invalid_format",
+				Detail: fmt.Sprintf("%s: label key is empty", field),
+			}
+		}
+		if strings.ContainsRune(key, '\x00') || strings.ContainsRune(value, '\x00') {
+			return &ValidationError{
+				Field:  field,
+				Code:   "invalid_format",
+				Detail: fmt.Sprintf("%s: label %q contains an unsupported control byte", field, key),
+			}
+		}
+		if len(key) > maxLabelLength || len(value) > maxLabelLength {
+			return &ValidationError{
+				Field:  field,
+				Code:   "out_of_range",
+				Detail: fmt.Sprintf("%s: label %q or its value exceeds %d characters", field, key, maxLabelLength),
+			}
+		}
+	}
+	return nil
+}
+
 // validateMetricBatch applies the contract bounds the domain model does not carry.
 func validateMetricBatch(batch domain.MetricBatch, maxSamples int, now domain.Timestamp) error {
+	if len(batch.Aggregates) > domain.MaxMetricAggregates {
+		return &ValidationError{
+			Field:  "aggregates",
+			Code:   "out_of_range",
+			Detail: fmt.Sprintf("metric batch has %d aggregates, limit is %d", len(batch.Aggregates), domain.MaxMetricAggregates),
+		}
+	}
+	for index, aggregate := range batch.Aggregates {
+		if err := validateMetricLabelBounds(fmt.Sprintf("aggregates[%d].labels", index), aggregate.Labels); err != nil {
+			return err
+		}
+	}
+	for index, sample := range batch.Samples {
+		if err := validateMetricLabelBounds(fmt.Sprintf("samples[%d].labels", index), sample.Labels); err != nil {
+			return err
+		}
+	}
 	if err := batch.Validate(maxSamples); err != nil {
 		return err
 	}
@@ -689,14 +756,6 @@ func validateMetricBatch(batch domain.MetricBatch, maxSamples int, now domain.Ti
 		}
 		if len(sample.StateValue) > 64 {
 			return fmt.Errorf("sample %d: state value exceeds 64 characters", index)
-		}
-		if len(sample.Labels) > maxLabelsPerSample {
-			return fmt.Errorf("sample %d: %d labels, limit is %d", index, len(sample.Labels), maxLabelsPerSample)
-		}
-		for key, value := range sample.Labels {
-			if key == "" || len(key) > maxLabelLength || len(value) > maxLabelLength {
-				return fmt.Errorf("sample %d: label %q is empty or exceeds %d characters", index, key, maxLabelLength)
-			}
 		}
 		if sample.SampledAt.After(now.Add(maxFutureSkew)) {
 			return fmt.Errorf("sample %d: sampled_at is in the future", index)
@@ -914,6 +973,79 @@ func validateInventory(report domain.InventoryReport, maxResources, maxRelations
 		}
 	}
 	return nil
+}
+
+// ListMetricAggregates returns one page of stored rollups for an authorized human caller.
+//
+// The read is always node-scoped and keyed by (node, series_key, labels, window_end). Scope is
+// applied in the storage query before the page is cut, and a node outside the caller's scope is
+// refused rather than silently narrowed. No REST route is invented here: API v1 has no metrics
+// query operation, so this application method is the server-side read path the future route can
+// call once #3 publishes it.
+func (s *Service) ListMetricAggregates(ctx context.Context, actor app.Actor, filter app.MetricAggregateFilter, page app.PageRequest) (app.ListResult[domain.MetricAggregate], error) {
+	if actor.Principal.IsAgent() || actor.Principal.ID == "" {
+		return app.ListResult[domain.MetricAggregate]{}, ErrForbidden
+	}
+	if !actor.Can(domain.PermissionNodesMetricsRead) {
+		return app.ListResult[domain.MetricAggregate]{}, ErrForbidden
+	}
+	scope := actor.NodeScope()
+	if scope.Empty() {
+		return app.ListResult[domain.MetricAggregate]{}, ErrForbidden
+	}
+	if filter.NodeID == "" {
+		return app.ListResult[domain.MetricAggregate]{}, fmt.Errorf("%w: %w", ErrInvalidReport,
+			&ValidationError{Field: "node_id", Code: "missing", Detail: "node_id is required"})
+	}
+	if !scope.Unrestricted && len(scope.GroupIDs) == 0 && !containsNode(scope.NodeIDs, filter.NodeID) {
+		return app.ListResult[domain.MetricAggregate]{}, ErrForbidden
+	}
+	if len(filter.SeriesKey) > maxSeriesKeyLength {
+		return app.ListResult[domain.MetricAggregate]{}, fmt.Errorf("%w: %w", ErrInvalidReport,
+			&ValidationError{Field: "series_key", Code: "out_of_range",
+				Detail: fmt.Sprintf("series_key exceeds %d characters", maxSeriesKeyLength)})
+	}
+	if err := validateMetricLabelBounds("labels", filter.Labels); err != nil {
+		return app.ListResult[domain.MetricAggregate]{}, fmt.Errorf("%w: %w", ErrInvalidReport, err)
+	}
+	if filter.WindowEnd != nil && filter.WindowEnd.IsZero() {
+		return app.ListResult[domain.MetricAggregate]{}, fmt.Errorf("%w: %w", ErrInvalidReport,
+			&ValidationError{Field: "window_end", Code: "invalid_format", Detail: "window_end must not be zero"})
+	}
+	descending, err := sortDescending(page.Order)
+	if err != nil {
+		return app.ListResult[domain.MetricAggregate]{}, err
+	}
+	nodeID := filter.NodeID
+	result, err := s.repository.ListMetricAggregates(ctx, persistence.MetricAggregateFilter{
+		NodeID:              &nodeID,
+		SeriesKey:           filter.SeriesKey,
+		Labels:              filter.Labels,
+		WindowEnd:           filter.WindowEnd,
+		Scoped:              true,
+		Unrestricted:        scope.Unrestricted,
+		AllowedNodeIDs:      scope.NodeIDs,
+		AllowedNodeGroupIDs: scope.GroupIDs,
+	}, persistence.Page{
+		Cursor:     page.Cursor,
+		Limit:      page.Limit,
+		Descending: descending,
+	})
+	if err != nil {
+		return app.ListResult[domain.MetricAggregate]{}, fmt.Errorf("list metric aggregates: %w", err)
+	}
+	limit := page.Limit
+	if limit <= 0 {
+		limit = persistence.DefaultPageLimit
+	}
+	return app.ListResult[domain.MetricAggregate]{
+		Items: result.Items,
+		Page: app.Page{
+			NextCursor: result.NextCursor,
+			HasMore:    result.HasMore,
+			Limit:      limit,
+		},
+	}, nil
 }
 
 // ListResources returns one page of the current resource inventory for an authorized caller.

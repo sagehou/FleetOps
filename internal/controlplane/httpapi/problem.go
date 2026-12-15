@@ -40,9 +40,13 @@ func problem(w http.ResponseWriter, r *http.Request, err error) {
 		Retryable: &retryable,
 	}
 	if authErr.Field != "" {
+		paramCode := authErr.InvalidParamCode
+		if paramCode == "" {
+			paramCode = "invalid_format"
+		}
 		problemBody.InvalidParams = []generated.InvalidParam{{
 			Name: authErr.Field,
-			Code: "invalid_format",
+			Code: paramCode,
 		}}
 	}
 	if authErr.RetryAfter > 0 {

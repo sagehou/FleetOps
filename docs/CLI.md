@@ -225,9 +225,12 @@ GET /api/v1/nodes/{nodeId}/metrics?from=&to=&series=&limit=&cursor=
   200 -> { "items": [MetricBatchItem], "page_info": PageInfo }
 ```
 
-`MetricBatchItem` already exists in `telemetry.yaml`, including `window_start`, `window_end`,
-`sample_count`, `min`/`max`/`avg`, `delta`/`rate_per_second` and `state_value`/`transitions`, so the
-response needs no new schema — only the path, the filters and the authorization rule.
+`MetricBatchItem` already exists in `telemetry.yaml`, including `labels`, `window_start`,
+`window_end`, `sample_count`, `min`/`max`/`avg`, `delta`/`rate_per_second` and
+`state_value`/`transitions`, so the response needs no new schema — only the path, the filters and
+the authorization rule. A rollup's identity is `(node, series_key, labels, window_end)`; the
+proposed query should expose `labels` as an exact dimension filter rather than folding two
+dimensions of one series into one result.
 
 **Owners:** [#3](https://github.com/sagehou/FleetOps/issues/3) defines the operation;
 [#32](https://github.com/sagehou/FleetOps/issues/32) owns the aggregation and downsampling semantics
