@@ -138,9 +138,10 @@ func TestSkillCLIGitHubCheckUpdate(t *testing.T) {
 		_, _ = w.Write(bundle)
 	}))
 	defer server.Close()
-	source := "owner/repo@refs/heads/main"
+	ref := strings.Repeat("1", 40)
+	source := "owner/repo@" + ref
 	args := []string{"--data-dir", dir, "skills", "install", "--repository", "owner/repo",
-		"--ref", "refs/heads/main", "--path", "skill.json", "--sha256", hex.EncodeToString(sum[:]),
+		"--ref", ref, "--path", "skill.json", "--sha256", hex.EncodeToString(sum[:]),
 		"--github-source", source, "--github-base-url", server.URL}
 	var stdout, stderr bytes.Buffer
 	if err := run(args, os.Stdin, &stdout, &stderr); err != nil {
