@@ -284,7 +284,7 @@ func TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation(t *testing.T
 	}
 	result, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
 		TaskID:         "task-1",
-		IdempotencyKey: "inline-attachment-key-01",
+		IdempotencyKey: "export-inline-1",
 		Attachments: []app.EvidenceAttachmentInput{{
 			ID:           "inline-1",
 			Path:         "attachments/notes.txt",
@@ -320,7 +320,7 @@ func TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments(t *testing.T) 
 	}}
 	result, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
 		TaskID:         "task-1",
-		IdempotencyKey: "test-idempotency-key-01",
+		IdempotencyKey: "export-durable-1",
 	})
 	if err != nil {
 		t.Fatalf("start export: %v", err)
