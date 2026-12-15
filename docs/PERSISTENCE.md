@@ -129,6 +129,7 @@ internal/persistence/sqlitestore/migrations/
   exportjobs/    0034_export_jobs.sql
   legalhold/     0035_export_legal_hold.sql
   adaptive/      0036_metric_aggregate_labels.sql
+  mcpclient/     0037_mcp_client_configs.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -190,10 +191,11 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | shipped |
 | 0035 | #49 Legal Hold reminder marker and due-review index | shipped |
 | 0036 | #84 metric aggregate labels, rebuilt primary key/index and `(node, series_key, labels, window_end)` read path | this PR |
-| 0037+ | next feature Issue | append in a new directory |
+| 0037 | #39 MCP client configuration records: one row per (owner, alias) holding the client profile, endpoint, credential reference, permission set and contract revision | this PR |
+| 0038+ | next feature Issue | append in a new directory |
 
 Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035 and Issue #84
-appended 0036. The global sequence is contiguous from 1 to 0036 with no gap-filler files. A build
+appended 0036, and #39 appended 0037. The global sequence is contiguous from 1 to 0037 with no gap-filler files. A build
 that skipped a number would fail to load, so the branch that lands last renumbers, exactly as
 0022 -> 0024 and 0027 -> 0028 were renumbered.
 

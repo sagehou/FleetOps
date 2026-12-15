@@ -42,6 +42,15 @@ var commandTable = []commandEntry{
 	{Usage: "node get <nodeId>", Description: "read one node"},
 	{Usage: "node metrics <nodeId>", Description: "read metric history for one node (contract gap; see docs/CLI.md)"},
 	{Usage: "collection-policy get <nodeId>", Description: "read the effective collection policy of one node"},
+	{Usage: "mcp config generate --profile P --alias A --endpoint URL --contract-version V", Description: "print a paste-ready MCP client entry without writing anything"},
+	{Usage: "mcp config install --profile P --alias A --endpoint URL --contract-version V", Description: "install the entry, preserving other MCP servers and backing up first"},
+	{Usage: "mcp config list", Description: "list the MCP client configurations installed on this machine"},
+	{Usage: "mcp config status --endpoint URL --contract-version V", Description: "report MCP client configurations that a contract change made stale"},
+	{Usage: "mcp config show <alias>", Description: "print the generated entry of one installation"},
+	{Usage: "mcp config update <alias> --endpoint URL --contract-version V", Description: "regenerate one entry against the current contract"},
+	{Usage: "mcp config rollback <alias>", Description: "restore the newest backup of one client configuration"},
+	{Usage: "mcp config rotate <alias> --secret-stdin", Description: "replace the stored credential without rewriting the configuration"},
+	{Usage: "mcp config remove <alias>", Description: "remove the FleetOps entry and its stored credential"},
 	{Usage: "login [--server URL]", Description: "verify and store a credential (token from stdin or FLEETOPS_TOKEN)"},
 	{Usage: "logout", Description: "remove the stored credential"},
 	{Usage: "status", Description: "show resolved server, credential and locale settings"},
@@ -121,6 +130,8 @@ func (a *App) runHelp(args ...string) int {
 		"fleetopsctl nodes list --status active --limit 20",
 		"fleetopsctl node get 5f1c0c4e-... --output json",
 		"fleetopsctl collection-policy get 5f1c0c4e-... --language zh-CN",
+		"fleetopsctl mcp config install --profile codex --alias prod --endpoint https://fleetops.example.com/mcp --contract-version 2026-07-28",
+		"fleetopsctl mcp config status --endpoint https://fleetops.example.com/mcp --contract-version 2026-07-28",
 	} {
 		c.printf("  %s\n", example)
 	}
