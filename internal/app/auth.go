@@ -65,6 +65,9 @@ type AuthError struct {
 	// historical `invalid_format` default so existing field errors do not change.
 	InvalidParamCode string
 	RetryAfter       time.Duration
+	// Cause preserves the typed reason (for example a Skill source sentinel) for server-side
+	// errors.Is checks. It is never rendered or serialized to a client.
+	Cause error
 }
 
 // Error implements error without exposing anything beyond the stable detail.
@@ -74,6 +77,9 @@ func (e *AuthError) Error() string {
 	}
 	return e.Code
 }
+
+// Unwrap exposes the typed cause to errors.Is while keeping Error() free of internal detail.
+func (e *AuthError) Unwrap() error { return e.Cause }
 
 // NewAuthError builds an AuthError with the status implied by the stable code.
 func NewAuthError(code, detail string) *AuthError {

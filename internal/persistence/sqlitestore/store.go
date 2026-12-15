@@ -273,6 +273,11 @@ func (s *Store) SystemdAdmin() persistence.SystemdAdminRepository {
 	return &systemdAdminRepo{r: &repos{store: s}}
 }
 
+// Skills returns the Issue #38 Skill repository bound to this store.
+func (s *Store) Skills() persistence.SkillRepository {
+	return &skillRepo{r: &repos{store: s}}
+}
+
 // WriteTx runs fn inside one write transaction.
 func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, repos persistence.Repositories) error) error {
 	if s == nil || s.db == nil {
@@ -694,6 +699,7 @@ func (r *repos) DisasterRecovery() persistence.DisasterRecoveryRepository {
 func (r *repos) SystemdAdmin() persistence.SystemdAdminRepository {
 	return &systemdAdminRepo{r: r}
 }
+func (r *repos) Skills() persistence.SkillRepository     { return &skillRepo{r: r} }
 func (r *repos) Plans() persistence.PlanRepository       { return &planRepo{r: r} }
 func (r *repos) Packages() persistence.PackageRepository { return &packageRepo{r: r} }
 func (r *repos) Watchtower() persistence.WatchtowerRepository {

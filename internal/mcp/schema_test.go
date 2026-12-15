@@ -74,6 +74,8 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 		ToolRestartService:               true,
 		ToolRestartContainer:             true,
 		ToolExecuteApprovedAction:        true,
+		ToolListSkills:                   true,
+		ToolInvokeSkill:                  true,
 		ToolCreateExportPreauthorization: true,
 		ToolListExportPreauthorizations:  true,
 		ToolRevokeExportPreauthorization: true,

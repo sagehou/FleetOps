@@ -101,13 +101,14 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		// management permission and the instance-wide scope for both reads; this layer asks
 		// for the permission, so a deployment that later narrows policy reads has one place
 		// to change.
-	case ActionCreateExportPreauthorization, ActionListExportPreauthorizations,
+	case ActionListSkills, ActionInvokeSkill,
+		ActionCreateExportPreauthorization, ActionListExportPreauthorizations,
 		ActionRevokeExportPreauthorization, ActionStartEvidenceExport, ActionReadEvidenceExport,
 		ActionCancelEvidenceExport, ActionDownloadEvidenceExport:
-		// Export is a fleet-scoped capability. The service re-checks the preauthorization and
-		// every concrete node/resource on each call; this layer only refuses a caller that holds
-		// no resource scope at all.
-		if actor.NodeScope().Empty() && !actor.HasInstanceScope() {
+		// Skill guidance is instance-level and export is fleet-scoped. The services re-check
+		// declared permissions, the Agent capability ceiling, preauthorizations and every
+		// concrete Resource on each call; this layer only refuses a caller with no scope at all.
+		if !actor.HasInstanceScope() && actor.NodeScope().Empty() {
 			return a.refuse(ctx, actor, target, "scope_not_granted")
 		}
 	default:
@@ -144,6 +145,8 @@ func permissionForAction(action Action) (domain.Permission, bool) {
 		return domain.PermissionResourcesRead, true
 	case ActionQueryLogs:
 		return domain.PermissionLogsRead, true
+	case ActionListSkills, ActionInvokeSkill:
+		return domain.PermissionSkillsRead, true
 	case ActionCreateExportPreauthorization, ActionListExportPreauthorizations,
 		ActionRevokeExportPreauthorization, ActionStartEvidenceExport, ActionReadEvidenceExport,
 		ActionCancelEvidenceExport, ActionDownloadEvidenceExport:

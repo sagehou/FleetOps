@@ -70,6 +70,8 @@ const (
 	PermissionGraphRead         Permission = "graph.read"
 	PermissionLogsRead          Permission = "logs.read"
 	PermissionMCPRead           Permission = "mcp.read"
+	PermissionSkillsRead        Permission = "skills.read"
+	PermissionSkillsManage      Permission = "skills.manage"
 )
 
 // PermissionDefinition describes one permission and the preset roles that hold it.
@@ -122,6 +124,8 @@ var PermissionCatalogue = []PermissionDefinition{
 	{Permission: PermissionGraphRead, Resource: "graph", Action: "read", Description: "Read a relationship only when both endpoints are visible", Presets: []Role{RoleOwner, RoleAdmin, RoleOperator, RoleViewer}},
 	{Permission: PermissionLogsRead, Resource: "logs", Action: "read", Description: "Read node log excerpts inside the granted scope", Presets: []Role{RoleOwner, RoleAdmin, RoleOperator}},
 	{Permission: PermissionMCPRead, Resource: "mcp", Action: "read", Description: "Use the read-only MCP tools and resources", Presets: []Role{RoleOwner, RoleAdmin, RoleOperator, RoleViewer}},
+	{Permission: PermissionSkillsRead, Resource: "skills", Action: "read", Description: "Read and invoke instance-level Skill guidance within the caller's permissions", Presets: []Role{RoleOwner, RoleAdmin, RoleOperator, RoleViewer}},
+	{Permission: PermissionSkillsManage, Resource: "skills", Action: "manage", Description: "Install, update, pin and uninstall instance-level Skills", Presets: []Role{RoleOwner, RoleAdmin}},
 }
 
 // catalogueByPermission is the validated lookup built once at init.
