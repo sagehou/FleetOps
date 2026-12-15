@@ -307,6 +307,7 @@ func scanSkillRevision(row skillScanner) (domain.SkillRevision, error) {
 		return domain.SkillRevision{}, fmt.Errorf("scan skill revision: %w", err)
 	}
 	revision.Source.Kind = domain.SkillSourceKind(sourceKind)
+	revision.Source.SHA256 = revision.ContentSHA256
 	revision.InstalledBy.Kind = domain.PrincipalKind(installedByKind)
 	if err := unmarshalJSON(declaration, &revision.Declaration); err != nil {
 		return domain.SkillRevision{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
