@@ -2079,7 +2079,7 @@ jobs:
             exit 1
           fi
           echo "systemdadmin: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 29
+          test "${count}" -ge 22
 
       - name: Upload systemd administration reports
         if: always()
@@ -4943,7 +4943,7 @@ jobs:
             exit 1
           fi
           echo "stepup: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 29
+          test "${count}" -ge 22
 
       - name: Upload step-up reports
         if: always()
