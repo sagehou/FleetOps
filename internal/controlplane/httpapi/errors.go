@@ -25,7 +25,13 @@ func serviceError(err error) error {
 		errors.Is(err, policy.ErrForbidden):
 		return app.NewAuthError(app.AuthCodePermissionDenied, err.Error())
 	case errors.Is(err, telemetry.ErrInvalidReport), errors.Is(err, policy.ErrInvalidPolicy):
-		return app.NewAuthError(app.AuthCodeValidationFailed, err.Error())
+		authErr := app.NewAuthError(app.AuthCodeValidationFailed, err.Error())
+		var validationErr *telemetry.ValidationError
+		if errors.As(err, &validationErr) {
+			authErr.Field = validationErr.Field
+			authErr.InvalidParamCode = validationErr.Code
+		}
+		return authErr
 	case errors.Is(err, agents.ErrNotFound), errors.Is(err, policy.ErrNotFound), errors.Is(err, policy.ErrNoPolicy):
 		return app.NewAuthError(app.AuthCodeNotFound, err.Error())
 	case errors.Is(err, agents.ErrConflict), errors.Is(err, policy.ErrConflict):

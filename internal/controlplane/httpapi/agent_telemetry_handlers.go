@@ -249,6 +249,7 @@ func domainMetricBatch(batch generated.MetricBatch) domain.MetricBatch {
 			SeriesKey:     aggregate.SeriesKey,
 			Kind:          domain.MetricKind(aggregate.Kind),
 			Unit:          domain.MetricUnit(aggregate.Unit),
+			Labels:        map[string]string{},
 			WindowStart:   aggregate.WindowStart,
 			WindowEnd:     aggregate.WindowEnd,
 			SampleCount:   int(aggregate.SampleCount),
@@ -258,6 +259,9 @@ func domainMetricBatch(batch generated.MetricBatch) domain.MetricBatch {
 			Last:          aggregate.Last,
 			Delta:         aggregate.Delta,
 			RatePerSecond: aggregate.RatePerSecond,
+		}
+		for key, value := range aggregate.Labels {
+			mapped.Labels[key] = value
 		}
 		if aggregate.StateValue != nil {
 			mapped.StateValue = *aggregate.StateValue

@@ -1,4 +1,4 @@
-# Telemetry (Issues #10 and #32)
+# Telemetry (Issues #10, #32 and #84)
 
 This page records what the telemetry path guarantees, the defaults it applies, and which
 parts another Issue owns. The normative sources remain Issue #1, the frozen contract in
@@ -18,9 +18,15 @@ Delivered:
 - `internal/agent/telemetry` (Issue #32) — the adaptive sampling tier state machine, severe
   upload backoff, normal-window aggregation, the rolling median + MAD detector, the
   administrator reset token and policy-derived expiry/joint judgment.
+- `internal/agent/telemetry` (Issue #84) — dimensional Counter/State aggregation keyed by
+  `(series_key, labels)`, the bounded open-window cardinality cap, and optional labels on
+  `MetricBatchItem`.
 - `internal/controlplane/telemetry` (Issue #32) — the baseline-reset entry and the
   aggregate ingestion store. Per-category retention moved to
   `internal/controlplane/maintenance` in Issue #28; the liveness sweeper no longer deletes data.
+- `internal/controlplane/telemetry` and `metric_aggregates` (Issue #84) — aggregate label
+  validation with stable `invalid_params` codes, migration 0036's label column/index and the
+  authorized `(node, series_key, labels, window_end)` read path.
 - `internal/controlplane/telemetry` — application-service ingestion for heartbeats, metric
   batches, events, aggregates and inventory, plus the missing-heartbeat sweep and the
   `Sweeper` that runs it on a fixed cadence.
@@ -47,7 +53,6 @@ Deliberately **not** delivered:
 | Hardware-backed keys, attestation and mTLS client certificates | #30 follow-up (rotation, key history, signed operation authorization and hybrid TLS policy are delivered; see [IDENTITY.md](IDENTITY.md)) |
 | Effective collection-policy sync and category opt-in | Delivered by #11; see [COLLECTION-POLICY.md](COLLECTION-POLICY.md) |
 | Cross-metric analytical queries and a metrics read endpoint | #3 contract follow-up (policy-driven joint judgment and the server aggregate store are delivered; see below) |
-| Dimensional Counter/State aggregation | [#84](https://github.com/sagehou/FleetOps/issues/84) contract follow-up (MetricBatchItem has no labels) |
 | Notification delivery for critical events | #15 — see `docs/NOTIFICATIONS.md` |
 | Task polling and task results | #20 |
 | systemd Service and Timer inventory | Delivered by #18; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md) |
@@ -163,10 +168,15 @@ Detection is local, rolling and dimensioned by series plus labels:
   `TestBaselineResetRequestIsScopedAndDelivered`, `TestSyncerStoresBaselineResetTokenOn304`,
   `TestFetchConfigCapturesBaselineResetOnConditionalResponse` and
   `TestBaselineResetTokenClearsAndRelearns`.
-- **Control Plane aggregate view.** The Control Plane stores per-series rollups in
-  `metric_aggregates`; this is the server-side input for cross-metric analysis and the future
-  read route. This Issue does not invent a metrics read API; the store and its indexes are
-  covered by `TestMetricAggregatesPersistAndDeduplicate`. Cross-metric alerting beyond the
+- **Control Plane aggregate view.** The Control Plane stores per-dimension rollups in
+  `metric_aggregates`; migration `adaptive/0036` adds the `labels` JSON column to the primary
+  key and the `(node_id, series_key, labels, window_end)` read index. `Service.ListMetricAggregates`
+  is the authorized human read path keyed by `(node, series_key, labels, window_end)` with
+  `nodes.metrics.read` and node scope; API v1 still publishes no metrics query route, so no
+  adapter invents one. The store, read-back and migration are covered by
+  `TestMetricAggregatesWithLabelsPersistAndReadByDimension`,
+  `TestMetricAggregatesReadBackByDimension` and
+  `TestMetricAggregatesMigrationPreservesUnlabelledRows`. Cross-metric alerting beyond the
   policy-driven joint judgment requires a contract route and is tracked as a follow-up.
 - **State metrics are not scored.** A state transition is expected behaviour, not a numeric
   outlier; the state value and transition count are preserved by aggregation instead.
@@ -187,16 +197,37 @@ the incident evidence is not summarized away.
 | State | `state_value` (last state) and `transitions` |
 
 An aggregate batch is a normal-tier `MetricBatch` carrying the rollups in `aggregates`. It also
-carries one representative raw sample per aggregated series as `samples`, because the frozen
-schema requires at least one sample; that sample is the last observation of the window. A
-labelled series stays raw: `MetricBatchItem` has no labels field, so folding two disk mounts or
-two interfaces into one series-key rollup would be ambiguous. This is a documented contract
-limitation, not a second identity scheme; a future additive contract field can remove it.
+carries one representative raw sample per aggregated dimension as `samples`, because the frozen
+schema requires at least one sample; that sample is the last observation of the window.
 
-The Control Plane stores each rollup in `metric_aggregates` (migration `adaptive/0020`) inside the same
-transaction as its batch. A replayed batch is recognised by `batch_id` before any aggregate row
-is written, so a retry cannot double-count. The table indexes `(node_id, series_key, window_end)`
-for the future read/analysis route; this Issue does not invent that API.
+The aggregation key is `(series_key, labels)`, and `MetricBatchItem` now carries the optional
+`labels` map additively. Counter and State rollups are bucketed per dimension: two network
+interfaces (`interface=eth0` / `interface=eth1`), two mount-labelled counters or two systemd
+units (`unit=nginx.service` / `unit=certbot.timer`) each get an independent rollup with
+identical label sets merged and different sets separated. Gauge and Histogram behaviour is
+unchanged: a label-free Gauge aggregates as before, while a labelled Gauge (the disk capacity
+metrics) stays a raw sample. Label-free Counter and State series retain the pre-#84 rollup.
+
+The open-window bound (`MaxAggregateSeries`, default 2000) applies to dimension combinations.
+When a new `(series_key, labels)` arrives at the bound, the oldest window is dropped and the
+event is logged with its `series_key`, labels and `window_start`
+(`TestAggregateCardinalityBoundDropsOldestDimension`). The server additionally bounds each
+rollup at 32 labels with keys and values at most 128 characters and each batch at 2000
+aggregates. Over-limit reports are rejected with `422 validation_failed` and a stable
+`invalid_params` entry (`name: aggregates[<n>].labels` or `aggregates`, `code: out_of_range`;
+an empty or control-byte label key uses `invalid_format`), so a client can branch on the
+machine code instead of parsing English detail.
+
+The Control Plane stores each rollup in `metric_aggregates` inside the same transaction as its
+batch. Migration `adaptive/0036` rebuilds the table with `labels` as canonical JSON defaulting
+to `{}` in the primary key `(batch_id, series_key, labels, window_start, window_end)`, copies
+every pre-#84 row with `{}` and recreates the indexes plus
+`metric_aggregates_dimension_idx (node_id, series_key, labels, window_end)`. A replayed batch
+is recognised by `batch_id` before any aggregate row is written, so a retry cannot
+double-count. `ListMetricAggregates` filters on the node, series key, exact label map (a nil
+map means any labels; a non-nil map, including `{}`, matches that exact set) and exact
+`window_end`; this is the server-side read path for the future contract route, not a new
+advertised HTTP API.
 
 ## Per-category retention
 
@@ -344,8 +375,11 @@ The `telemetry` job in `.github/workflows/ci.yml` runs, with the race detector:
 | A permanent rejection retains data instead of faking an acknowledgement | `TestPermanentRejectionIsRetainedWithoutAcknowledging` |
 | Adaptive sampling cadences and severe-anomaly backoff | `TestAdaptiveSamplingTiersUsePolicyCadence`, `TestUploadBackoffRaisesAndRecovers`, `TestSevereAnomalyRearmsUploadBackoff` |
 | Median/MAD cold start, confirmation, recovery and learning pause | `TestMADDetectorColdStartAndConfirmation`, `TestMADDetectorRecoveryThresholdAndLearningPause`, `TestMADDetectorExpiresAndRelearns`, `TestMultiMetricJointWarningEscalates` |
-| Gauge, counter and state aggregation mechanics | `TestAggregateGaugeCounterAndStateWindows`, `TestIngestionAggregatesNormalAndUploadsAnomalyRaw` (label-free routing; labelled Counter/State raw is tracked by #84) |
-| Aggregate persistence and deduplication | `TestMetricAggregatesPersistAndDeduplicate`, `TestMetricBatchValidatesAggregates` |
+| Gauge, counter and state aggregation mechanics and dimensional keying | `TestAggregateGaugeCounterAndStateWindows`, `TestIngestionAggregatesNormalAndUploadsAnomalyRaw`, `TestAggregateLabelledCounterAndStateByDimension` |
+| Bounded dimension cardinality drops the oldest window and logs it | `TestAggregateCardinalityBoundDropsOldestDimension` |
+| Aggregate persistence, deduplication and label read-back | `TestMetricAggregatesPersistAndDeduplicate`, `TestMetricBatchValidatesAggregates`, `TestMetricBatchValidatesAggregateLabels`, `TestMetricAggregatesWithLabelsPersistAndReadByDimension`, `TestMetricAggregatesReadBackByDimension` |
+| Migration 0036 preserves pre-label rows and old data remains readable | `TestMetricAggregatesMigrationPreservesUnlabelledRows` |
+| Aggregate labels cross HTTP and over-limit bounds return a stable invalid_params code | `TestAgentMetricBatchCarriesAggregateLabels`, `TestAgentMetricBatchLabelBoundsReturnStableInvalidParam` |
 | Bounded offline priority and critical-event survival | `TestOutboxPreservesAnomalyRawOverNormalMetrics`, `TestOutboxCriticalEventSurvivesMetricFlood` |
 | High-frequency writes stay within the transaction budget | `TestHighFrequencyMetricWritesStayWithinLatencyTarget` |
 | Administrator baseline reset entry and delivery | `TestBaselineResetRequestIsScopedAndDelivered`, `TestSyncerStoresBaselineResetTokenOn304`, `TestFetchConfigCapturesBaselineResetOnConditionalResponse`, `TestBaselineResetTokenClearsAndRelearns` |

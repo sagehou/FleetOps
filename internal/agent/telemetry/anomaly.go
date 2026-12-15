@@ -357,23 +357,11 @@ func robustScore(value, median, scale float64) float64 {
 	return madConsistencyFactor * math.Abs(value-median) / scale
 }
 
-// seriesDimensionKey builds a stable identity including labels. The raw byte separator cannot
-// appear in a label key or value under the contract, so two different dimension sets cannot
-// collide.
+// seriesDimensionKey builds the canonical identity of a sample including its dimensions. It
+// shares the domain encoding with metric aggregation so the detector and rollup windows cannot
+// disagree about which labelled series is which.
 func seriesDimensionKey(sample generated.MetricSample) string {
-	key := sample.SeriesKey
-	if len(sample.Labels) == 0 {
-		return key
-	}
-	dimensions := make([]string, 0, len(sample.Labels))
-	for name, value := range sample.Labels {
-		dimensions = append(dimensions, name+"="+value)
-	}
-	sort.Strings(dimensions)
-	for _, dimension := range dimensions {
-		key += "\x00" + dimension
-	}
-	return key
+	return domain.MetricDimensionKey(sample.SeriesKey, sample.Labels)
 }
 
 // BaselineSamples reports how many observations a series has learned. Tests use it to prove

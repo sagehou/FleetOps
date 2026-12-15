@@ -14,12 +14,17 @@ import (
 // bundleProperty and bundleSchema describe the minimal component-schema shape the contract
 // tests read. Keeping them at package scope lets helper functions resolve $refs.
 type bundleProperty struct {
-	Ref       string   `json:"$ref"`
-	Type      any      `json:"type"`
-	Pattern   string   `json:"pattern"`
-	Examples  []string `json:"examples"`
-	Default   string   `json:"x-fleetops-default"`
-	Supported []string `json:"x-fleetops-supported-values"`
+	Ref                  string          `json:"$ref"`
+	Type                 any             `json:"type"`
+	Pattern              string          `json:"pattern"`
+	Examples             []string        `json:"examples"`
+	Default              string          `json:"x-fleetops-default"`
+	Supported            []string        `json:"x-fleetops-supported-values"`
+	MinLength            int             `json:"minLength"`
+	MaxLength            int             `json:"maxLength"`
+	MaxProperties        int             `json:"maxProperties"`
+	PropertyNames        *bundleProperty `json:"propertyNames"`
+	AdditionalProperties json.RawMessage `json:"additionalProperties"`
 }
 
 type bundleSchema struct {
@@ -502,5 +507,63 @@ func TestManifestEnumsAreSorted(t *testing.T) {
 	}
 	if !slices.IsSorted(schemas) {
 		t.Fatalf("manifest enums are not sorted: %v", schemas)
+	}
+}
+
+// TestMetricBatchItemLabelsMatchMetricSampleAndStayOptional pins the #84 additive contract:
+// MetricBatchItem has an optional labels map isomorphic to MetricSample.labels with the
+// documented 32-key / 128-character bounds. A client generated from the old contract still
+// validates because labels is absent from required.
+func TestMetricBatchItemLabelsMatchMetricSampleAndStayOptional(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "contracts", "generated", "fleetops.v1.bundle.json"))
+	if err != nil {
+		t.Fatalf("read bundle: %v", err)
+	}
+	var bundle bundleDocument
+	if err := json.Unmarshal(raw, &bundle); err != nil {
+		t.Fatalf("parse bundle: %v", err)
+	}
+	item, ok := bundle.Components.Schemas["MetricBatchItem"]
+	if !ok {
+		t.Fatal("MetricBatchItem schema is missing")
+	}
+	sample, ok := bundle.Components.Schemas["MetricSample"]
+	if !ok {
+		t.Fatal("MetricSample schema is missing")
+	}
+	itemLabels, ok := item.Properties["labels"]
+	if !ok {
+		t.Fatal("MetricBatchItem.labels is missing")
+	}
+	sampleLabels, ok := sample.Properties["labels"]
+	if !ok {
+		t.Fatal("MetricSample.labels is missing")
+	}
+	if contains(item.Required, "labels") {
+		t.Fatalf("MetricBatchItem.labels must be optional; required = %v", item.Required)
+	}
+	if itemLabels.Type != "object" || itemLabels.MaxProperties != 32 {
+		t.Fatalf("MetricBatchItem.labels = type %v maxProperties %d, want object/32",
+			itemLabels.Type, itemLabels.MaxProperties)
+	}
+	if itemLabels.PropertyNames == nil || itemLabels.PropertyNames.Type != "string" ||
+		itemLabels.PropertyNames.MinLength != 1 || itemLabels.PropertyNames.MaxLength != 128 {
+		t.Fatalf("MetricBatchItem.labels propertyNames = %+v, want string 1..128", itemLabels.PropertyNames)
+	}
+	var valueSchema bundleProperty
+	if err := json.Unmarshal(itemLabels.AdditionalProperties, &valueSchema); err != nil {
+		t.Fatalf("decode MetricBatchItem.labels additionalProperties: %v", err)
+	}
+	if valueSchema.Type != "string" || valueSchema.MaxLength != 128 {
+		t.Fatalf("MetricBatchItem.labels values = %+v, want string maxLength 128", valueSchema)
+	}
+	samePropertyNames := itemLabels.PropertyNames != nil && sampleLabels.PropertyNames != nil &&
+		itemLabels.PropertyNames.Type == sampleLabels.PropertyNames.Type &&
+		itemLabels.PropertyNames.MinLength == sampleLabels.PropertyNames.MinLength &&
+		itemLabels.PropertyNames.MaxLength == sampleLabels.PropertyNames.MaxLength
+	if itemLabels.Type != sampleLabels.Type || itemLabels.MaxProperties != sampleLabels.MaxProperties ||
+		!samePropertyNames ||
+		string(itemLabels.AdditionalProperties) != string(sampleLabels.AdditionalProperties) {
+		t.Fatalf("MetricBatchItem.labels is not isomorphic to MetricSample.labels")
 	}
 }

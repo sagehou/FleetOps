@@ -1745,6 +1745,13 @@ export interface MetricBatchItem {
   series_key: string;
   kind: MetricKind;
   unit: MetricUnit;
+  /**
+   * Optional low-cardinality dimensions of the rollup. A rollup is keyed by `series_key`
+   * and `labels`, so two label sets for one series are distinct dimensions. At most 32
+   * keys; keys and values are at most 128 characters. High-cardinality or sensitive
+   * values are rejected.
+   */
+  labels?: Record<string, string> | undefined;
   window_start: Timestamp;
   window_end: Timestamp;
   sample_count: number;

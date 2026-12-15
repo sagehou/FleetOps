@@ -341,11 +341,178 @@ func TestAggregateGaugeCounterAndStateWindows(t *testing.T) {
 	if stateItem.Transitions == nil || *stateItem.Transitions != 1 {
 		t.Fatalf("state transitions = %v, want 1", stateItem.Transitions)
 	}
+	if stateItem.Labels != nil {
+		t.Fatalf("unlabelled state item carries labels %v, want nil", stateItem.Labels)
+	}
+}
+
+// TestAggregateLabelledCounterAndStateByDimension proves the aggregation key is
+// (series_key, labels): the same label set merges, different sets bucket separately, and the
+// emitted rollup carries its labels. A labelled gauge remains raw, preserving Gauge behaviour.
+func TestAggregateLabelledCounterAndStateByDimension(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	manager := &Manager{
+		config: Config{
+			MaxBufferedSamples: 100,
+			MaxBufferedBytes:   1 << 20,
+			MaxAggregateSeries: 100,
+		},
+		logger:     testLogger(),
+		aggregates: make(map[string]*metricAccumulator),
+		adaptive:   newAdaptiveStateMachine(adaptiveTestRevision(), 3, func() time.Time { return now }),
+	}
+	labelledCounter := func(interfaceName string, value float64, at time.Time) generated.MetricSample {
+		sample := counterSample("system.network.received_bytes", value, at)
+		sample.SampleID = "counter-" + interfaceName + "-" + at.Format("150405")
+		sample.Labels = map[string]string{"interface": interfaceName}
+		return sample
+	}
+	labelledState := func(unit, state string, at time.Time) generated.MetricSample {
+		sample := stateSample("systemd.unit.active_state", state, at)
+		sample.SampleID = "state-" + unit + "-" + at.Format("150405")
+		sample.Labels = map[string]string{"unit": unit}
+		return sample
+	}
+	labelledGauge := gaugeSample("system.disk.used_bytes", 10, now)
+	labelledGauge.SampleID = "gauge-mount"
+	labelledGauge.Labels = map[string]string{"mount": "/"}
+	mountCounter := func(value float64, at time.Time) generated.MetricSample {
+		sample := counterSample("system.disk.read_bytes", value, at)
+		sample.SampleID = "mount-counter-" + at.Format("150405")
+		sample.Labels = map[string]string{"mount": "/"}
+		return sample
+	}
+
+	manager.ingestSamples([]generated.MetricSample{
+		labelledCounter("eth0", 100, now),
+		labelledCounter("eth0", 150, now.Add(60*time.Second)),
+		labelledCounter("eth1", 10, now),
+		labelledCounter("eth1", 30, now.Add(60*time.Second)),
+		labelledState("nginx.service", "active", now),
+		labelledState("nginx.service", "failed", now.Add(60*time.Second)),
+		labelledState("certbot.timer", "active", now),
+		labelledState("certbot.timer", "active", now.Add(60*time.Second)),
+		mountCounter(1000, now),
+		mountCounter(1005, now.Add(60*time.Second)),
+		labelledGauge,
+	})
+
+	if len(manager.aggregates) != 5 {
+		t.Fatalf("open dimension windows = %d, want 5 (two interfaces, one mount and two units)", len(manager.aggregates))
+	}
+	if len(manager.pending) != 1 {
+		t.Fatalf("raw pending = %d, want the labelled gauge only", len(manager.pending))
+	}
+	if manager.pending[0].Sample.Labels["mount"] != "/" {
+		t.Fatalf("raw gauge lost its labels: %+v", manager.pending[0].Sample.Labels)
+	}
+
+	eth0 := manager.aggregates[domain.MetricDimensionKey("system.network.received_bytes", map[string]string{"interface": "eth0"})]
+	if eth0 == nil {
+		t.Fatal("eth0 counter window is missing")
+	}
+	eth0Item := eth0.item()
+	if eth0Item.Labels["interface"] != "eth0" || eth0Item.SampleCount != 2 ||
+		eth0Item.Delta == nil || *eth0Item.Delta != 50 {
+		t.Fatalf("eth0 counter item = %+v, want labels interface=eth0 count=2 delta=50", eth0Item)
+	}
+	eth1 := manager.aggregates[domain.MetricDimensionKey("system.network.received_bytes", map[string]string{"interface": "eth1"})]
+	if eth1 == nil {
+		t.Fatal("eth1 counter window is missing")
+	}
+	eth1Item := eth1.item()
+	if eth1Item.Labels["interface"] != "eth1" || eth1Item.Delta == nil || *eth1Item.Delta != 20 {
+		t.Fatalf("eth1 counter item = %+v, want labels interface=eth1 delta=20", eth1Item)
+	}
+
+	nginx := manager.aggregates[domain.MetricDimensionKey("systemd.unit.active_state", map[string]string{"unit": "nginx.service"})]
+	if nginx == nil {
+		t.Fatal("nginx state window is missing")
+	}
+	nginxItem := nginx.item()
+	if nginxItem.Labels["unit"] != "nginx.service" ||
+		nginxItem.StateValue == nil || *nginxItem.StateValue != "failed" ||
+		nginxItem.Transitions == nil || *nginxItem.Transitions != 1 ||
+		nginxItem.SampleCount != 2 {
+		t.Fatalf("nginx state item = %+v, want labels unit=nginx.service state=failed transitions=1", nginxItem)
+	}
+	certbot := manager.aggregates[domain.MetricDimensionKey("systemd.unit.active_state", map[string]string{"unit": "certbot.timer"})]
+	if certbot == nil {
+		t.Fatal("certbot state window is missing")
+	}
+	certbotItem := certbot.item()
+	if certbotItem.Labels["unit"] != "certbot.timer" ||
+		certbotItem.StateValue == nil || *certbotItem.StateValue != "active" ||
+		certbotItem.Transitions == nil || *certbotItem.Transitions != 0 {
+		t.Fatalf("certbot state item = %+v, want labels unit=certbot.timer state=active transitions=0", certbotItem)
+	}
+	mount := manager.aggregates[domain.MetricDimensionKey("system.disk.read_bytes", map[string]string{"mount": "/"})]
+	if mount == nil {
+		t.Fatal("mount-labelled counter window is missing")
+	}
+	mountItem := mount.item()
+	if mountItem.Labels["mount"] != "/" || mountItem.Delta == nil || *mountItem.Delta != 5 ||
+		mountItem.SampleCount != 2 {
+		t.Fatalf("mount counter item = %+v, want labels mount=/ count=2 delta=5", mountItem)
+	}
+}
+
+// TestAggregateCardinalityBoundDropsOldestDimension proves the open-window bound applies to
+// dimension combinations: the 2001st (series_key, labels) combination drops the oldest window
+// and records the drop, so high-cardinality input cannot grow memory without bound.
+func TestAggregateCardinalityBoundDropsOldestDimension(t *testing.T) {
+	t.Parallel()
+
+	now := testTime()
+	var logs bytes.Buffer
+	manager := &Manager{
+		config: Config{
+			MaxBufferedSamples: 5000,
+			MaxBufferedBytes:   8 << 20,
+			MaxAggregateSeries: defaultMaxAggregateSeries,
+		},
+		logger:     slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		aggregates: make(map[string]*metricAccumulator),
+		adaptive:   newAdaptiveStateMachine(adaptiveTestRevision(), 3, func() time.Time { return now }),
+	}
+	samples := make([]generated.MetricSample, 0, defaultMaxAggregateSeries+1)
+	for index := 0; index <= defaultMaxAggregateSeries; index++ {
+		sample := counterSample("system.network.received_bytes", float64(index), now.Add(time.Duration(index)*time.Second))
+		sample.SampleID = "dimension-" + string(rune('0'+index%10)) + "-" + time.Duration(index).String()
+		sample.Labels = map[string]string{"interface": "eth" + time.Duration(index).String()}
+		samples = append(samples, sample)
+	}
+	manager.ingestSamples(samples)
+
+	if len(manager.aggregates) != defaultMaxAggregateSeries {
+		t.Fatalf("open dimension windows = %d, want the bound %d", len(manager.aggregates), defaultMaxAggregateSeries)
+	}
+	firstKey := domain.MetricDimensionKey("system.network.received_bytes", map[string]string{"interface": "eth0s"})
+	if _, ok := manager.aggregates[firstKey]; ok {
+		t.Fatal("the oldest dimension window survived past the cardinality bound")
+	}
+	lastKey := domain.MetricDimensionKey("system.network.received_bytes",
+		map[string]string{"interface": "eth" + time.Duration(defaultMaxAggregateSeries).String()})
+	if _, ok := manager.aggregates[lastKey]; !ok {
+		t.Fatal("the newest dimension window was not retained at the cardinality bound")
+	}
+	if len(manager.pending) != 0 {
+		t.Fatalf("raw pending = %d, want 0 when the bound trims windows instead of bypassing aggregation", len(manager.pending))
+	}
+	if !strings.Contains(logs.String(), "dropped the oldest window") {
+		t.Fatalf("cardinality bound did not log the dropped window: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "eth0s") {
+		t.Fatalf("cardinality log does not identify the dropped dimension: %s", logs.String())
+	}
 }
 
 // TestIngestionAggregatesNormalAndUploadsAnomalyRaw proves the routing decision: normal
-// label-free series open one window, anomaly samples stay raw, and labelled series are always
-// raw because the contract's rollup has no labels.
+// label-free series open one window, anomaly samples stay raw, and a labelled gauge stays raw
+// because Gauge aggregation keeps its original behaviour. Labelled Counter and State series
+// open dimensional windows (covered by TestAggregateLabelledCounterAndStateByDimension).
 func TestIngestionAggregatesNormalAndUploadsAnomalyRaw(t *testing.T) {
 	t.Parallel()
 

@@ -10236,6 +10236,11 @@
           "labels": {
             "type": "object",
             "description": "Low-cardinality dimensions. High-cardinality or sensitive values are rejected.",
+            "maxProperties": 32,
+            "propertyNames": {
+              "minLength": 1,
+              "maxLength": 128
+            },
             "additionalProperties": {
               "type": "string",
               "maxLength": 128
@@ -10271,6 +10276,19 @@
           },
           "unit": {
             "$ref": "#/components/schemas/MetricUnit"
+          },
+          "labels": {
+            "type": "object",
+            "description": "Optional low-cardinality dimensions of the rollup. A rollup is keyed by `series_key`\nand `labels`, so two label sets for one series are distinct dimensions. At most 32\nkeys; keys and values are at most 128 characters. High-cardinality or sensitive\nvalues are rejected.\n",
+            "maxProperties": 32,
+            "propertyNames": {
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 128
+            }
           },
           "window_start": {
             "$ref": "#/components/schemas/Timestamp"
