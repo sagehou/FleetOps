@@ -74,6 +74,8 @@ func TestEveryDeclaredToolHasADispatchCase(t *testing.T) {
 		ToolRestartService:        true,
 		ToolRestartContainer:      true,
 		ToolExecuteApprovedAction: true,
+		ToolListSkills:            true,
+		ToolInvokeSkill:           true,
 	}
 	names := make([]string, 0, len(dispatched))
 	for _, descriptor := range catalogue() {

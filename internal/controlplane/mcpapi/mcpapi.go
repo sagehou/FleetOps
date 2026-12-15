@@ -44,6 +44,9 @@ type Config struct {
 	// Operations executes the controlled-operation pipeline. Nil leaves those tools failing
 	// closed with dependency_unavailable rather than bypassing the plan pipeline.
 	Operations app.OperationService
+	// Skills is the instance-level Skill guidance surface. Nil keeps the Skill tools hidden;
+	// MCP remains fully usable without it.
+	Skills app.SkillService
 	// Sessions authenticates a browser session cookie.
 	Sessions mcphttp.SessionAuthenticator
 	// AgentAuth authenticates a signed Agent request.
@@ -99,6 +102,7 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 			Drift:         cfg.Drift,
 			Logs:          cfg.Logs,
 			Plans:         cfg.Plans,
+			Skills:        cfg.Skills,
 		},
 		Authorizer:  &mcp.PermissionAuthorizer{Denials: cfg.Denials},
 		RateLimiter: cfg.RateLimiter,

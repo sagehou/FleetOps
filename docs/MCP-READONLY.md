@@ -98,6 +98,8 @@ Two shape notes, recorded so downstream Issues copy the right one:
 | `fleetops_get_task` | `tasks.read` | `app.TaskService.GetTask` (fallback when the extension is absent) |
 | `fleetops_get_plan` | `plans.read` | `app.PlanService.GetPlan` |
 | `fleetops_cancel_task` | `tasks.operate` | `app.TaskService.CancelTask` (fallback cancellation) |
+| `fleetops_list_skills` | `skills.list` | `app.SkillService.ListSkills` |
+| `fleetops_invoke_skill` | `skills.invoke` | `app.SkillService.InvokeSkill` (current-scope dynamic context) |
 
 The observation tools are annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`. `fleetops_cancel_task` is mutating:
@@ -105,8 +107,9 @@ The observation tools are annotated `readOnlyHint: true`, `destructiveHint: fals
 planning tools are non-destructive and not idempotent without a caller key;
 `fleetops_execute_approved_action` is destructive and idempotent (one plan binds at most one task).
 Annotations are advisory; the guarantee is the handler set and server-side authorization. The task
-and operation tools are advertised only when the corresponding service is wired. The four
-operation tools are `fleetops_plan_action`, `fleetops_restart_service`,
+and operation tools are advertised only when the corresponding service is wired. The two Skill
+tools are advertised only when the Skill service is wired; the invoke path re-authorizes declared
+permissions, the Agent capability ceiling and every dynamic Resource. The four operation tools are `fleetops_plan_action`, `fleetops_restart_service`,
 `fleetops_restart_container` and `fleetops_execute_approved_action`.
 
 Arguments are validated against the advertised JSON Schema and the declared set. A missing

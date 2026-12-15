@@ -1426,7 +1426,7 @@ jobs:
             TestApplicationStateContainsNoCredentialSecrets
             TestCLIDisasterRecoveryBackupAndDrillClosedLoop
             TestCLIDisasterRecoveryStatusReadsLatestWorkflow
-            TestMigrationHistoryIsContiguousThrough0035
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/drills/test.log
           failing=0
@@ -4109,7 +4109,7 @@ jobs:
             TestExportExecutionFreeSpaceIsRechecked
             TestExportStagingKeyIsClearedAfterCleanup
             TestExportCleanupFlagsChangeBackoffAndAttempts
-            TestMigrationHistoryIsContiguousThrough0035
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/exportjobs/test.log
           missing=0
@@ -4205,7 +4205,7 @@ jobs:
             TestLegalHoldAuthorizationMFAAndAudit
             TestLegalHoldGuardFailureFailsClosed
             TestExportLegalHoldSeamSkipsExpiry
-            TestMigrationHistoryIsContiguousThrough0035
+            TestMigrationHistoryIsContiguousThrough0036
           )
           log=dist/legalhold/test.log
           missing=0
@@ -4232,6 +4232,104 @@ jobs:
         with:
           name: legalhold-reports
           path: dist/legalhold/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Instance-level Skill core, GitHub distribution and MCP adaptation (Issue #38).
+  # ---------------------------------------------------------------------------
+  skills:
+    name: skills
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/skills
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "source=configured GitHub source via httptest and loopback HTTP"
+            echo "storage=private temporary directory under a test-owned data dir"
+          } | tee dist/skills/build-metadata.txt
+
+      - name: Skill declaration, source, install, uninstall and MCP tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make skills-verify 2>&1 | tee dist/skills/verify.log
+
+      - name: Skill core coverage summary
+        if: always()
+        run: |
+          if [ -s dist/skills/coverage.out ]; then
+            {
+              echo '### Skill core coverage'
+              echo '```text'
+              go tool cover -func=dist/skills/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        run: |
+          set -euo pipefail
+          required=(
+            TestSkillDeclarationValidationRejectsEmbeddedScripts
+            TestSkillSourceVerificationRefusesMismatchAndUntrustedSource
+            TestSkillGitHubInstallVersionLockAndUpdateCheck
+            TestSkillPermissionNonEscalationAndAgentCeiling
+            TestSkillAtomicInstallRollsBackOnFailure
+            TestSkillUninstallDoesNotAffectRunningTask
+            TestSkillAuditRecordsWhoSkillVersionSourceHashResult
+            TestSkillDynamicContextFiltersByCurrentPermissions
+            TestSkillInstallFromBundleSupportsWebAndCLIClients
+            TestSkillUnauthorizedReturns403AndAuthzDenied
+            TestSkillClientPackagesStayConsistentAcrossClients
+            TestSkillClientDetectionAndCustomPath
+            TestSkillMCPToolsFollowPermissionsAndRateClass
+            TestMCPRemainsUsableWithoutSkillInstalled
+            TestMigrationHistoryIsContiguousThrough0036
+          )
+          log=dist/skills/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name} " "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^skills: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/skills/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the Skill acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran (gate verified ${count})"
+
+      - name: Upload Skill reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skills-reports
+          path: dist/skills/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -5022,6 +5120,7 @@ jobs:
       - exportjobs
       - zip
       - legalhold
+      - skills
       - helper
       - bootstrap
       - identity
@@ -5073,6 +5172,7 @@ jobs:
         exportjobs=${{ needs.exportjobs.result }}
         zip=${{ needs.zip.result }}
         legalhold=${{ needs.legalhold.result }}
+        skills=${{ needs.skills.result }}
         helper=${{ needs.helper.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}

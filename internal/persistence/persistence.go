@@ -173,6 +173,9 @@ type Repositories interface {
 	// decision and the exact content of an approved drop-in revision. It is separate from the
 	// resource inventory because a decision must survive every later observation.
 	SystemdAdmin() SystemdAdminRepository
+	// Skills is the additive instance-level Skill surface owned by Issue #38. It stores
+	// declarative declarations, immutable revisions and per-target installation locks.
+	Skills() SkillRepository
 }
 
 // AuditEventFilter is a declared audit list filter.

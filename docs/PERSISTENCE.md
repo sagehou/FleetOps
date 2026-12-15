@@ -186,13 +186,24 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0032 | #55 safe Compose snapshot projection and immutable dry-run restore plans | shipped |
 | 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | shipped |
 | 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | shipped |
-| 0035 | #49 Legal Hold reminder marker and due-review index | this PR |
-| 0036+ | next feature Issue | append in a new directory |
+| 0035 | #49 Legal Hold reminder marker and due-review index | shipped |
+| 0036 | #38 instance-level Skill identity, immutable revisions and per-target install locks | this PR |
+| 0037+ | next feature Issue | append in a new directory |
 
-Issue #47 appended 0034 after #51, #45 and #55 were merged, and Issue #49 appended 0035. The global
-sequence is contiguous from 1 to 0035 with no gap-filler files. A build that skipped a number would
-fail to load, so the branch that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were
-renumbered.
+Issue #47 appended 0034 after #51, #45 and #55 were merged, Issue #49 appended 0035 and Issue #38
+appended 0036. The global sequence is contiguous from 1 to 0036 with no gap-filler files. A build that
+skipped a number would fail to load, so the branch that lands last renumbers, exactly as 0022 -> 0024
+and 0027 -> 0028 were renumbered.
+
+### Skills (Issue #38)
+
+`0036_skills.sql` adds the instance-level Skill core. `skills` holds the stable name and template
+kind; `skill_revisions` stores each verified declaration and its source provenance as an immutable
+snapshot; `skill_installs` holds one row per scope/project target with the independent version lock
+and pin state. The creation revision is retained when an install is uninstalled, so a task that
+already bound a version can still explain that version while new invocations stop. The tables are
+additive and reference nothing outside the Skill aggregate; the audit chain records who installed,
+updated, uninstalled or invoked a Skill, with the declaration digest and result.
 
 ### Legal Hold (Issue #49)
 

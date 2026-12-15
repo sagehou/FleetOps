@@ -129,6 +129,10 @@ func summarize(payload any) string {
 		return fmt.Sprintf("plan %s is %s (%s); approval required=%t", value.PlanID, value.Status, value.Risk, value.RequiresApproval)
 	case operationTaskView:
 		return fmt.Sprintf("task %s is %s for plan %s", value.TaskID, value.Status, optionalPlanID(value.PlanID))
+	case skillListView:
+		return fmt.Sprintf("%d Skill(s) returned; has_more=%t", len(value.Items), value.Page.HasMore)
+	case skillInvocationView:
+		return fmt.Sprintf("Skill %s version %s rendered; untrusted_context=%t", value.Name, value.Version, value.Untrusted)
 	default:
 		return "ok"
 	}

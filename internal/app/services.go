@@ -1193,9 +1193,12 @@ type Services struct {
 	// It is implemented by the same service that owns the export row and the cleanup queue.
 	LegalHold     LegalHoldService
 	ResourceGraph ResourceGraphService
-	MCP           McpService
-	Health        HealthService
-	Roles         RoleService
+	// Skills is the instance-level declarative Skill core owned by Issue #38. It is optional:
+	// MCP remains fully usable when no Skill service is wired.
+	Skills SkillService
+	MCP    McpService
+	Health HealthService
+	Roles  RoleService
 }
 
 // ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).

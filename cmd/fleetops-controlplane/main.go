@@ -58,6 +58,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/mcp"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+	controlskills "github.com/sagehou/FleetOps/internal/skills"
 )
 
 const serviceName = "fleetops-controlplane"
@@ -81,6 +82,9 @@ func run(args []string, stdout io.Writer) error {
 	versionFormat := fs.String("version-format", i18n.FormatJSON, "version report format: json or human")
 	listen := fs.String("listen", ":8080", "HTTP listen address")
 	dataDir := fs.String("data-dir", "/var/lib/fleetops", "data directory for the database, backups and setup token")
+	skillsInstallRoot := fs.String("skills-install-root", "", "root directory for instance Skill versions (default: <data-dir>/skills)")
+	skillsGitHubBaseURL := fs.String("skills-github-base-url", controlskills.DefaultGitHubBaseURL, "fixed raw-content base URL for Skill distribution")
+	skillsGitHubSources := fs.String("skills-github-sources", "", "comma-separated trusted GitHub Skill sources in owner/repository@ref form")
 	webDir := fs.String("web-dir", "", "built Web application directory (default: ./web/dist when present)")
 	publicOrigin := fs.String("public-origin", "", "browser-visible origin; set it behind a reverse proxy so session binding is stable")
 	secureCookies := fs.Bool("secure-cookies", true, "set Secure on cookies; disable only for plain-HTTP development")
@@ -1047,6 +1051,22 @@ func run(args []string, stdout io.Writer) error {
 	if rotationSink != nil && *mcpClientSecretRotationCheck > 0 {
 		go runCredentialRotationLoop(ctx, credentialService, *mcpClientSecretRotationCheck, logger)
 	}
+	skillsRoot := strings.TrimSpace(*skillsInstallRoot)
+	if skillsRoot == "" {
+		skillsRoot = filepath.Join(absoluteDataDir, "skills")
+	}
+	trustedSkillSources, err := controlskills.ParseGitHubTrustedSources(*skillsGitHubSources)
+	if err != nil {
+		return fmt.Errorf("parse trusted skill sources: %w", err)
+	}
+	skillService, err := controlskills.New(controlskills.Config{
+		Store: store, AuditTx: auditService, Denials: service, InstallRoot: skillsRoot,
+		GitHub: controlskills.GitHubConfig{BaseURL: *skillsGitHubBaseURL, Trusted: trustedSkillSources},
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build skill service: %w", err)
+	}
 	rateLimiter, err := ratelimit.New(ratelimit.Config{
 		Preset:      ratelimit.Preset(*mcpRatePreset),
 		Read:        ratelimit.Limits{PerMinute: *mcpRateReadRPM, Burst: *mcpRateReadBurst},
@@ -1071,6 +1091,7 @@ func run(args []string, stdout io.Writer) error {
 		Plans:          taskService,
 		TaskEvents:     taskEvents,
 		Operations:     operationsService,
+		Skills:         skillService,
 		Sessions:       service,
 		AgentAuth:      agentService,
 		BearerAuth:     credentialService,
@@ -1121,6 +1142,7 @@ func run(args []string, stdout io.Writer) error {
 		Exports:           exportService,
 		LegalHold:         exportService,
 		ExportMaintenance: exportService,
+		Skills:            skillService,
 	}
 	if applicationServices.Packages == nil {
 		return errors.New("package update service is not wired into the application services")

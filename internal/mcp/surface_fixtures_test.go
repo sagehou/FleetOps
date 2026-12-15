@@ -392,6 +392,8 @@ func allSurfaceActions() map[mcp.Action][]string {
 		mcp.ActionRestartService:    {"*"},
 		mcp.ActionRestartContainer:  {"*"},
 		mcp.ActionExecuteOperation:  {"*"},
+		mcp.ActionListSkills:        {"*"},
+		mcp.ActionInvokeSkill:       {"*"},
 	}
 }
 

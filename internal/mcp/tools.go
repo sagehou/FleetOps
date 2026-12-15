@@ -245,7 +245,7 @@ func catalogue() []toolDescriptor {
 			Mutating: ptr(true),
 		},
 	}
-	return append(readTools, operationCatalogue()...)
+	return append(append(readTools, operationCatalogue()...), skillCatalogue()...)
 }
 
 // readOnlyAnnotations returns the annotation set shared by every read-only tool.
@@ -463,6 +463,8 @@ func (s *Server) toolAvailable(descriptor toolDescriptor, actor app.Actor) bool 
 		return s.services.Logs != nil
 	case ToolGetPlan:
 		return s.services.Plans != nil
+	case ToolListSkills, ToolInvokeSkill:
+		return s.services.Skills != nil
 	default:
 		return true
 	}
@@ -598,6 +600,10 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 		return s.toolRestartContainer(ctx, actor, arguments)
 	case ToolExecuteApprovedAction:
 		return s.toolExecuteApprovedAction(ctx, actor, arguments)
+	case ToolListSkills:
+		return s.toolListSkills(ctx, actor, arguments)
+	case ToolInvokeSkill:
+		return s.toolInvokeSkill(ctx, actor, arguments)
 	default:
 		// Unreachable while the catalogue and this switch are in sync; a conformance test
 		// asserts that they are.
@@ -628,6 +634,8 @@ var declaredArguments = map[string][]string{
 	ToolRestartService:        {"node_id", "unit_name", "idempotency_key"},
 	ToolRestartContainer:      {"node_id", "container_id", "idempotency_key"},
 	ToolExecuteApprovedAction: {"plan_id", "plan_fingerprint", "idempotency_key"},
+	ToolListSkills:            {"limit", "cursor"},
+	ToolInvokeSkill:           {"name", "scope", "scope_key", "parameters"},
 }
 
 // rejectUnknownArguments refuses an argument the tool does not declare.

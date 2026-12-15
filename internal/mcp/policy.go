@@ -101,6 +101,13 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 		// management permission and the instance-wide scope for both reads; this layer asks
 		// for the permission, so a deployment that later narrows policy reads has one place
 		// to change.
+	case ActionListSkills, ActionInvokeSkill:
+		// Skill guidance is instance-level. The Skill service re-authorizes the declared
+		// permissions, the Agent capability ceiling and every dynamic Resource on each call,
+		// so this layer only answers the catalogue permission and basic scope question.
+		if !actor.HasInstanceScope() && actor.NodeScope().Empty() {
+			return a.refuse(ctx, actor, target, "scope_not_granted")
+		}
 	default:
 		return a.refuse(ctx, actor, target, "unknown_action")
 	}
@@ -135,6 +142,8 @@ func permissionForAction(action Action) (domain.Permission, bool) {
 		return domain.PermissionResourcesRead, true
 	case ActionQueryLogs:
 		return domain.PermissionLogsRead, true
+	case ActionListSkills, ActionInvokeSkill:
+		return domain.PermissionSkillsRead, true
 	default:
 		return "", false
 	}
