@@ -57,13 +57,13 @@ func (s *Service) NotifyLegalHoldReview(ctx context.Context, export domain.Expor
 	case domain.NotificationAttemptDelivered, domain.NotificationAttemptDuplicate:
 		return nil
 	case domain.NotificationAttemptRetryableFailure:
-		return fmt.Errorf("Legal Hold review reminder is retryable: %s",
+		return fmt.Errorf("legal hold review reminder is retryable: %s",
 			sanitizeErrorCode(delivery.ErrorCode))
 	case domain.NotificationAttemptPermanentFailure:
-		return fmt.Errorf("Legal Hold review reminder was rejected: %s",
+		return fmt.Errorf("legal hold review reminder was rejected: %s",
 			sanitizeErrorCode(delivery.ErrorCode))
 	default:
-		return errors.New("Legal Hold review reminder returned an undeclared delivery outcome")
+		return errors.New("legal hold review reminder returned an undeclared delivery outcome")
 	}
 }
 

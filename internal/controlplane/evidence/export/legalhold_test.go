@@ -96,11 +96,6 @@ func (n *holdTestNotifier) NotifyLegalHoldReview(_ context.Context, export domai
 	return n.err
 }
 
-func (n *holdTestNotifier) failed() bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.err != nil
-}
 
 // TestLegalHoldBlocksCleanupQueueAndPreservesArtifact proves a hold placed before the cleanup
 // pass keeps the ZIP, the cleanup row and the metadata.

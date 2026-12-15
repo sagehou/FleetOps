@@ -374,7 +374,7 @@ func (s *Service) requireHoldStepUp(ctx context.Context, actor app.Actor, now do
 // loadHoldExport reads one export and re-authorizes its scope.
 func (s *Service) loadHoldExport(ctx context.Context, actor app.Actor,
 	id domain.ExportID) (domain.Export, error) {
-	if strings.TrimSpace(string(id)) == "" {
+	if strings.TrimSpace(id) == "" {
 		return domain.Export{}, validationError("export_id", "an Export ID is required")
 	}
 	export, err := s.store.Exports().GetExport(ctx, id)
@@ -404,7 +404,7 @@ func (s *Service) loadHoldExport(ctx context.Context, actor app.Actor,
 		if scope.Type != contract.ScopeTypeNode {
 			continue
 		}
-		node, nodeErr := s.store.Nodes().GetNode(ctx, domain.NodeID(scope.ID))
+		node, nodeErr := s.store.Nodes().GetNode(ctx, scope.ID)
 		if nodeErr != nil {
 			s.recordDenial(ctx, actor, "scope_not_granted")
 			return domain.Export{}, permissionDenied(
@@ -449,7 +449,7 @@ func dedupeExportIDs(ids []domain.ExportID) []domain.ExportID {
 	seen := make(map[domain.ExportID]struct{}, len(ids))
 	out := make([]domain.ExportID, 0, len(ids))
 	for _, id := range ids {
-		id = domain.ExportID(strings.TrimSpace(string(id)))
+		id = strings.TrimSpace(id)
 		if id == "" {
 			continue
 		}

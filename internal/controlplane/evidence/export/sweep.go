@@ -410,8 +410,8 @@ func (s *Service) cleanupFailure(ctx context.Context, job persistence.ExportClea
 					"export_id": job.ExportID, "attempts": job.Attempts, "error_code": code,
 				})
 		})
-		notifyErr := s.notifyCleanupFailure(ctx, job.ExportID, job.Attempts, code)
-		return errors.Join(auditErr, notifyErr)
+		s.notifyCleanupFailure(ctx, job.ExportID, job.Attempts, code)
+		return auditErr
 	}
 	return nil
 }
@@ -432,20 +432,21 @@ func (s *Service) cleanupBackoff(attempts int) time.Duration {
 }
 
 // notifyCleanupFailure reports a sustained cleanup failure to the optional admin port.
+//
+// A notifier outage is logged here rather than returned: the cleanup row and the audit event are
+// already durable, and a failed admin push must not make a correctly recorded cleanup look failed.
 func (s *Service) notifyCleanupFailure(ctx context.Context, exportID domain.ExportID,
-	attempts int, code string) error {
+	attempts int, code string) {
 	if s.notifier == nil {
 		s.logger.Warn("export cleanup failed permanently",
 			slog.String("export_id", exportID), slog.Int("attempts", attempts),
 			slog.String("error_code", code))
-		return nil
+		return
 	}
 	if err := s.notifier.NotifyCleanupFailure(ctx, exportID, attempts, code); err != nil {
 		s.logger.Warn("export cleanup notification failed",
 			slog.String("export_id", exportID), slog.String("error", err.Error()))
-		return nil
 	}
-	return nil
 }
 
 // isHeld reports whether an export is protected from automatic cleanup.
