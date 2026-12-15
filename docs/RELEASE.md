@@ -70,6 +70,11 @@ must be deleted or superseded by a new patch version before retrying.
 | `SHA256SUMS.txt` | SHA-256 for every release file except itself |
 | `RELEASE-NOTES.md` | [RELEASE-NOTES.md](RELEASE-NOTES.md) plus tag/commit/run metadata |
 
+Every row above is a GitHub Release asset, including `SHA256SUMS.txt`. The draft job uploads all
+assembled files as assets with `gh release create`; nothing is excluded to avoid a duplicate,
+because there is no duplicate to exclude. `gh release download v1.0.0 --pattern 'SHA256SUMS.txt'`
+downloads it, and `sha256sum -c SHA256SUMS.txt` verifies the other assets.
+
 The GitHub Release is created with `--draft`. **Publishing the draft is the owner's action.** The
 workflow deliberately has no `gh release edit --draft=false` step.
 

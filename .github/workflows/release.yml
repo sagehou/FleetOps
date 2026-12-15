@@ -421,6 +421,12 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # `provenance: mode=max` and `sbom: true` on docker/build-push-action mint a build
+      # provenance and SBOM attestation through the Sigstore OIDC path. Without `id-token: write`
+      # the attestation step fails before the manifest is pushed; `attestations: write` is granted
+      # for the same reason.
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -812,7 +818,10 @@ jobs:
             fi
             gh release delete "$VERSION" --yes
           fi
-          mapfile -t assets < <(find dist/release -type f ! -name 'SHA256SUMS.txt' | sort)
+          # Every assembled file is a Release asset, including SHA256SUMS.txt. There is no
+          # duplicate-packaging exclusion to keep: RELEASE-NOTES.md is both the notes document and
+          # a downloadable asset, and SHA256SUMS.txt is checksummed by manifest.json.
+          mapfile -t assets < <(find dist/release -type f | sort)
           gh release create "$VERSION" "${assets[@]}" \
             --draft \
             --verify-tag \
