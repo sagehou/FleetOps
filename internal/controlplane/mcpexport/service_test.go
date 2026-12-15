@@ -436,7 +436,7 @@ func TestExpiredExportIsRefusedOnGetAndOpen(t *testing.T) {
 	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonExportExpired) {
 		t.Fatalf("denial reasons = %v", h.denials.reasons)
 	}
-	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied, time.Second) {
+	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied) {
 		t.Fatal("the expired download did not record authz.denied")
 	}
 }
@@ -508,7 +508,7 @@ func TestDownloadRequiresEveryResourcePermission(t *testing.T) {
 	if len(h.denials.reasons) == 0 {
 		t.Fatal("the refused download did not record a denial")
 	}
-	if !h.audit.waitForAction(domain.AuditActionEvidenceExportDenied, time.Second) {
+	if !h.audit.waitForAction(domain.AuditActionEvidenceExportDenied) {
 		t.Fatal("the refused download did not write an audit event")
 	}
 }
@@ -573,7 +573,7 @@ func TestDownloadRevocationMidTransferStopsTheStream(t *testing.T) {
 	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonPreauthorizationRevoked) {
 		t.Fatalf("denial reasons = %v", h.denials.reasons)
 	}
-	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied, time.Second) {
+	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied) {
 		t.Fatal("the mid-transfer revocation did not write authz.denied")
 	}
 }
@@ -733,10 +733,10 @@ func TestDownloadRefusalRecordsAuthzDeniedAndForbidden(t *testing.T) {
 	if !found {
 		t.Fatalf("denial reasons = %v", h.denials.reasons)
 	}
-	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied, time.Second) {
+	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied) {
 		t.Fatal("the refused download did not write authz.denied")
 	}
-	if !h.audit.waitForAction(domain.AuditActionEvidenceExportDenied, time.Second) {
+	if !h.audit.waitForAction(domain.AuditActionEvidenceExportDenied) {
 		t.Fatal("the refused download did not write the export denial event")
 	}
 }
@@ -1131,8 +1131,8 @@ func (f *fakeAuditService) ListAuditEvents(_ context.Context, _ app.Actor, _ app
 	return app.ListResult[domain.AuditEvent]{}, errors.New("not used")
 }
 
-func (f *fakeAuditService) waitForAction(action string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+func (f *fakeAuditService) waitForAction(action string) bool {
+	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if f.hasAction(action) {
 			return true

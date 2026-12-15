@@ -1281,6 +1281,8 @@ func mapDownloadError(err error) error {
 			return app.NewExportFailure(app.ExportReasonExportNotReady, err)
 		case contract.ErrorCodeNotFound:
 			return app.NewExportFailure(app.ExportReasonExportNotFound, err)
+		default:
+			return mapDurableError(err)
 		}
 	}
 	return mapDurableError(err)
