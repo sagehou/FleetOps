@@ -463,7 +463,7 @@ func (s *Service) DeleteExport(ctx context.Context, actor app.Actor, id domain.E
 		s.recordDenial(ctx, actor, "not_export_owner")
 		return domain.Export{}, permissionDenied("the caller cannot delete this export")
 	}
-	if export.Hold.Active || export.Status() == contract.ExportStatusHeld {
+	if export.Hold.Active {
 		return domain.Export{}, app.NewAuthError(app.AuthCodePreconditionFailed,
 			"an export under Legal Hold is not deleted")
 	}

@@ -15,7 +15,7 @@ import (
 // exportAuthorizationRepo implements the MCP export preauthorization surface of Issue #48.
 //
 // The table stores one frozen grant. The repository never updates scope, expiry, grantee or the
-// category whitelist: the only accepted mutation is the one-way revocation, and migration 0034
+// category whitelist: the only accepted mutation is the one-way revocation, and migration 0036
 // enforces that with a trigger. Expiry is derived by the domain model, so reading a grant never
 // rewrites it just because the clock moved.
 type exportAuthorizationRepo struct {
@@ -25,9 +25,9 @@ type exportAuthorizationRepo struct {
 var _ persistence.ExportAuthorizationRepository = (*exportAuthorizationRepo)(nil)
 
 const exportAuthorizationColumns = `
-	id, grantee_kind, grantee_id, owning_user_id, scope_json, categories_json, format, note,
-	created_by_kind, created_by_id, created_at, expires_at, revoked_at, revoked_by_kind,
-	revoked_by_id, revoke_reason`
+	id, grantee_kind, grantee_id, owning_user_id, scope_json, categories_json, format,
+	allow_unscanned, note, created_by_kind, created_by_id, created_at, expires_at, revoked_at,
+	revoked_by_kind, revoked_by_id, revoke_reason`
 
 // CreatePreauthorization stores one frozen grant.
 func (e *exportAuthorizationRepo) CreatePreauthorization(ctx context.Context,
@@ -51,13 +51,13 @@ func (e *exportAuthorizationRepo) CreatePreauthorization(ctx context.Context,
 	return e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO evidence_export_preauthorizations (
-	id, grantee_kind, grantee_id, owning_user_id, scope_json, categories_json, format, note,
-	created_by_kind, created_by_id, created_at, expires_at, revoked_at, revoked_by_kind,
-	revoked_by_id, revoke_reason
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	id, grantee_kind, grantee_id, owning_user_id, scope_json, categories_json, format,
+	allow_unscanned, note, created_by_kind, created_by_id, created_at, expires_at, revoked_at,
+	revoked_by_kind, revoked_by_id, revoke_reason
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			grant.ID, grant.GranteeKind, grant.GranteeID, nullableUserID(grant.OwningUserID),
-			string(scopeJSON), string(categoriesJSON), grant.Format, grant.Note,
-			grant.CreatedBy.Kind, grant.CreatedBy.ID, formatTime(grant.CreatedAt),
+			string(scopeJSON), string(categoriesJSON), grant.Format, boolToInt(grant.AllowUnscanned),
+			grant.Note, grant.CreatedBy.Kind, grant.CreatedBy.ID, formatTime(grant.CreatedAt),
 			formatTime(grant.ExpiresAt), formatTimePtr(grant.RevokedAt),
 			nullableText(revokedByKind), nullableText(revokedByID), nullableText(grant.RevokeReason),
 		); err != nil {
@@ -279,6 +279,7 @@ func scanExportAuthorization(scanner interface{ Scan(...any) error }) (domain.Ex
 		scopeJSON      string
 		categoriesJSON string
 		format         string
+		allowUnscanned int
 		createdByKind  string
 		createdAt      string
 		expiresAt      string
@@ -289,8 +290,8 @@ func scanExportAuthorization(scanner interface{ Scan(...any) error }) (domain.Ex
 	)
 	if err := scanner.Scan(
 		&grant.ID, &granteeKind, &grant.GranteeID, &owningUserID, &scopeJSON, &categoriesJSON,
-		&format, &grant.Note, &createdByKind, &grant.CreatedBy.ID, &createdAt, &expiresAt,
-		&revokedAt, &revokedByKind, &revokedByID, &revokeReason,
+		&format, &allowUnscanned, &grant.Note, &createdByKind, &grant.CreatedBy.ID, &createdAt,
+		&expiresAt, &revokedAt, &revokedByKind, &revokedByID, &revokeReason,
 	); err != nil {
 		return domain.ExportPreauthorization{}, err
 	}
@@ -322,6 +323,7 @@ func scanExportAuthorization(scanner interface{ Scan(...any) error }) (domain.Ex
 		grant.Categories = append(grant.Categories, domain.EvidenceKind(category))
 	}
 	grant.Format = domain.ExportFormat(format)
+	grant.AllowUnscanned = allowUnscanned == 1
 	var err error
 	if grant.CreatedAt, err = parseTime(createdAt); err != nil {
 		return domain.ExportPreauthorization{}, fmt.Errorf("%w: export preauthorization created_at: %w",

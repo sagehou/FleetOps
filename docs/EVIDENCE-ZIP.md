@@ -15,7 +15,7 @@ The redaction passes, the attachment allowlist and the ClamAV scan are
 | #45 | Runs both redaction passes, validates and scans attachments, and freezes one `EvidenceRedactionRun`. |
 | **#46 (this page)** | Decides only **how** the derived copy is packaged: archive layout, AES-256, the strict-redacted gate, `manifest.json`, `README.txt`, SHA-256 and the sidecar. |
 | #47 | Export identity, scheduling, temporary storage, quotas, cleanup and the durable export row. |
-| #48 | Authenticated delivery, Range/ETag, the MCP preauthorization and download surface. |
+| #48 | MCP preauthorization and bounded resource delivery; #47 retains the authenticated Range/ETag service primitive, but no HTTP route is published by #48. |
 | #49 | Legal Hold. |
 
 Packaging is a pure format library (`internal/evidencepkg`). It adds no migration and no table:

@@ -1,4 +1,4 @@
--- 0035_export_preauthorizations.sql
+-- 0036_export_preauthorizations.sql
 --
 -- Issue #48: durable MCP evidence-export preauthorizations.
 --
@@ -12,11 +12,12 @@
 --   1. The format is fixed to the strict-redacted ordinary ZIP. The AES-256 format's one-time
 --      passphrase cannot travel through an MCP tool result, so an AES grant cannot be represented
 --      at rest.
---   2. The five fixed core categories are always present. The category JSON is re-validated by the
+--   2. The four fixed core categories are always present. The category JSON is re-validated by the
 --      domain model on read, but the CHECK here keeps a direct SQL writer from storing an empty or
 --      obviously invalid whitelist.
 --   3. Revocation is one-way and terminal. The update trigger permits exactly the transition from
---      an unrevoked row to a revoked row; a later edit of the scope, expiry or grantee is refused.
+--      an unrevoked row to a revoked row; a later edit of the scope, expiry, grantee or Q294
+--      confirmation is refused.
 --
 -- Expiry is not a stored status. It is derived from expires_at by the domain model, so a clock
 -- passing the instant cannot leave a stale "active" row in the database.
@@ -37,6 +38,10 @@ CREATE TABLE evidence_export_preauthorizations (
 		CHECK (json_valid(categories_json) AND json_type(categories_json) = 'array'
 			AND json_array_length(categories_json) > 0),
 	format           TEXT NOT NULL CHECK (format = 'strict_redacted_zip'),
+	-- Q294 policy confirmation: an Owner/Admin may permit passphrase-protected archives to travel
+	-- unchanged and marked Unscanned. Ordinary unscanned binary attachments remain excluded from
+	-- the ordinary ZIP regardless of this flag.
+	allow_unscanned  INTEGER NOT NULL DEFAULT 0 CHECK (allow_unscanned IN (0, 1)),
 	note             TEXT NOT NULL DEFAULT '',
 	created_by_kind  TEXT NOT NULL CHECK (created_by_kind IN ('user', 'agent', 'service')),
 	created_by_id    TEXT NOT NULL,
@@ -90,6 +95,7 @@ WHEN NOT (OLD.revoked_at IS NULL
 	AND NEW.scope_json = OLD.scope_json
 	AND NEW.categories_json = OLD.categories_json
 	AND NEW.format = OLD.format
+	AND NEW.allow_unscanned = OLD.allow_unscanned
 	AND NEW.note = OLD.note
 	AND NEW.created_by_kind = OLD.created_by_kind
 	AND NEW.created_by_id = OLD.created_by_id

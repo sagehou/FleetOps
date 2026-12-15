@@ -166,8 +166,8 @@ type RedactionPreparer interface {
 
 // Packager builds the artifact bytes. #46 owns the normative ZIP implementation; #47 supplies the
 // job context and verifies the returned digest before anything reaches storage. The production
-// wiring currently uses BundlePackager; the #46 builder is the intended replacement once #48 owns
-// passphrase/delivery.
+// wiring currently uses BundlePackager; the #46 builder and AES-256 Web delivery remain unwired.
+// #48 owns only the MCP preauthorization and bounded resource delivery.
 type Packager interface {
 	Build(ctx context.Context, request PackageRequest) (Package, error)
 }
@@ -217,6 +217,28 @@ type LegalHoldGuard interface {
 	Held(ctx context.Context, export domain.Export) (bool, error)
 }
 
+// ActiveHoldGuard is the production #49 guard. It reads the hold that the hold service wrote in
+// the same row the cleanup pass just loaded, so a cleanup decision and the hold transition cannot
+// disagree about which version of the export they saw.
+type ActiveHoldGuard struct{}
+
+// NewActiveHoldGuard returns the production guard.
+func NewActiveHoldGuard() ActiveHoldGuard { return ActiveHoldGuard{} }
+
+// Held reports whether the export carries an active Legal Hold.
+func (ActiveHoldGuard) Held(_ context.Context, export domain.Export) (bool, error) {
+	return export.Hold.Active, nil
+}
+
+// LegalHoldNotifier is the #15 notification seam for the 90-day review reminder.
+//
+// The notification pipeline is the only component allowed to talk to Gotify, so the export service
+// renders nothing and stores no credential. A failed reminder is returned to the sweep and retried
+// on the next pass; the reminder itself never changes the hold.
+type LegalHoldNotifier interface {
+	NotifyLegalHoldReview(ctx context.Context, export domain.Export) error
+}
+
 // Config wires the service.
 type Config struct {
 	Store     persistence.Store
@@ -253,6 +275,11 @@ type Config struct {
 	CleanupBatch       int
 	Notifier           AdminNotifier
 	LegalHold          LegalHoldGuard
+	// HoldNotifier delivers the 90-day review reminder through the #15 pipeline. Nil disables
+	// reminders; the hold itself and the cleanup guard still work.
+	HoldNotifier LegalHoldNotifier
+	// ReviewInterval is the Legal Hold review cadence. Zero uses DefaultLegalHoldReviewInterval.
+	ReviewInterval time.Duration
 }
 
 // Service owns the export queue, its private storage and the cleanup scheduler.
@@ -280,8 +307,10 @@ type Service struct {
 	cleanupMaxAttempts int
 	cleanupBatch       int
 
-	notifier  AdminNotifier
-	legalHold LegalHoldGuard
+	notifier       AdminNotifier
+	legalHold      LegalHoldGuard
+	holdNotify     LegalHoldNotifier
+	reviewInterval time.Duration
 
 	workerInterval time.Duration
 	sweepInterval  time.Duration
@@ -296,6 +325,8 @@ type Service struct {
 var (
 	_ app.ExportJobService         = (*Service)(nil)
 	_ app.ExportMaintenanceService = (*Service)(nil)
+	_ app.LegalHoldService         = (*Service)(nil)
+	_ app.EvidenceService          = (*Service)(nil)
 )
 
 // New validates the configuration and prepares the private storage directory.
@@ -378,6 +409,13 @@ func New(config Config) (*Service, error) {
 	if cleanupBatch < 1 || cleanupBatch > 500 {
 		return nil, errors.New("export: cleanup batch is outside [1, 500]")
 	}
+	reviewInterval := config.ReviewInterval
+	if reviewInterval == 0 {
+		reviewInterval = domain.DefaultLegalHoldReviewInterval
+	}
+	if reviewInterval < 24*time.Hour || reviewInterval > 3650*24*time.Hour {
+		return nil, errors.New("export: Legal Hold review interval is outside [24h, 3650d]")
+	}
 	limits := config.Limits.Normalize()
 	if err := limits.Validate(); err != nil {
 		return nil, fmt.Errorf("export: %w", err)
@@ -421,6 +459,8 @@ func New(config Config) (*Service, error) {
 		cleanupBatch:       cleanupBatch,
 		notifier:           config.Notifier,
 		legalHold:          config.LegalHold,
+		holdNotify:         config.HoldNotifier,
+		reviewInterval:     reviewInterval,
 		workerInterval:     config.WorkerInterval,
 		sweepInterval:      config.SweepInterval,
 	}, nil

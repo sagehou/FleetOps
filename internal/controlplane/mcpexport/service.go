@@ -55,8 +55,9 @@ type Config struct {
 	// expanded into a redacted log document before packaging; when nil the reference remains
 	// metadata only.
 	Logs LogReader
-	// Attachments optionally supplies attachment bytes for the snapshot. The MCP surface has no
-	// attachment-upload tool, so a deployment that has no attachment store can leave this nil.
+	// Attachments optionally supplies additional attachment bytes for the snapshot. The MCP start
+	// input can also carry inline attachments, so a deployment with no attachment store can leave
+	// this nil.
 	Attachments AttachmentSource
 	// Agents, Users, Nodes and NodeGroups validate grants and resolve scope coverage.
 	Agents     AgentReader
@@ -253,6 +254,7 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed, err.Error())
 	}
+	grant.AllowUnscanned = input.AllowUnscanned
 	if err := s.grants.CreatePreauthorization(ctx, *grant); err != nil {
 		if errors.Is(err, persistence.ErrConflict) {
 			return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeConflict,
@@ -397,16 +399,19 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 		format = contract.ExportFormatStrictRedactedZip
 	}
 	if format != contract.ExportFormatStrictRedactedZip {
-		return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
-			app.ExportReasonFormatNotSupported,
+		failure := app.NewExportFailure(app.ExportReasonFormatNotSupported,
 			fmt.Errorf("MCP delivers only %s", contract.ExportFormatStrictRedactedZip))
+		s.recordExportDenial(ctx, actor, grant.ID, failure)
+		return app.IdempotentResult[app.ExportJob]{}, failure
 	}
 	categories, err := s.requestedCategories(input.Categories, grant)
 	if err != nil {
+		s.recordExportDenial(ctx, actor, grant.ID, err)
 		return app.IdempotentResult[app.ExportJob]{}, err
 	}
 	task, err := s.jobsTask(ctx, input.TaskID)
 	if err != nil {
+		s.recordExportDenial(ctx, actor, grant.ID, err)
 		return app.IdempotentResult[app.ExportJob]{}, err
 	}
 	for _, target := range task.Targets {
@@ -434,13 +439,15 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 		return app.IdempotentResult[app.ExportJob]{}, failure
 	}
 	if snapshot.TaskID != task.ID {
-		return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
-			app.ExportReasonRedactionIncomplete,
+		failure := app.NewExportFailure(app.ExportReasonRedactionIncomplete,
 			fmt.Errorf("the snapshot names task %q but the export covers %q", snapshot.TaskID, task.ID))
+		s.recordExportDenial(ctx, actor, grant.ID, failure)
+		return app.IdempotentResult[app.ExportJob]{}, failure
 	}
 	if err := snapshot.Verify(); err != nil {
-		return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
-			app.ExportReasonRedactionIncomplete, err)
+		failure := app.NewExportFailure(app.ExportReasonRedactionIncomplete, err)
+		s.recordExportDenial(ctx, actor, grant.ID, failure)
+		return app.IdempotentResult[app.ExportJob]{}, failure
 	}
 	documents, err := s.buildDocuments(ctx, actor, snapshot, categories)
 	if err != nil {
@@ -452,6 +459,7 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 		s.recordExportDenial(ctx, actor, grant.ID, err)
 		return app.IdempotentResult[app.ExportJob]{}, err
 	}
+	attachments = append(attachments, normalizeInlineAttachments(input.Attachments)...)
 	if key == "" {
 		key, err = s.newID()
 		if err != nil {
@@ -462,7 +470,7 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 		SnapshotID:     snapshot.ID,
 		Format:         contract.ExportFormatStrictRedactedZip,
 		Profile:        contract.RedactionProfileStrict,
-		AllowUnscanned: false,
+		AllowUnscanned: grant.AllowUnscanned,
 		IdempotencyKey: key,
 		Documents:      documents,
 		Attachments:    attachments,
@@ -516,37 +524,58 @@ func (s *Service) CancelExport(ctx context.Context, actor app.Actor, id domain.E
 // OpenExport re-authorizes, reads and verifies the strict ZIP with chunk-boundary revocation.
 func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 	id domain.ExportID) (app.ExportArtifact, error) {
+	if err := s.requireExportPermission(actor); err != nil {
+		s.recordDownloadDenial(ctx, actor, nil, err)
+		return app.ExportArtifact{}, err
+	}
 	export, err := s.jobs.GetExport(ctx, actor, id)
 	if err != nil {
-		return app.ExportArtifact{}, mapDurableError(err)
+		failure := mapDurableError(err)
+		s.recordDownloadDenial(ctx, actor, nil, failure)
+		return app.ExportArtifact{}, failure
 	}
 	now := s.now()
-	if export.Status() == contract.ExportStatusReady && !now.Before(export.ExpiresAt) {
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportExpired,
+	if export.DeletedAt != nil {
+		failure := app.NewExportFailure(app.ExportReasonExportNotFound,
+			errors.New("the export artifact is no longer available"))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
+	}
+	if export.ArtifactDeletedAt != nil {
+		failure := app.NewExportFailure(app.ExportReasonExportExpired,
+			errors.New("the export artifact was removed after its retention window"))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
+	}
+	if export.Status() == contract.ExportStatusExpired ||
+		((export.Status() == contract.ExportStatusReady || export.Status() == contract.ExportStatusHeld) &&
+			!now.Before(export.ExpiresAt)) {
+		failure := app.NewExportFailure(app.ExportReasonExportExpired,
 			errors.New("the export package passed its retention window"))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
 	}
 	switch export.Status() {
 	case contract.ExportStatusReady, contract.ExportStatusHeld:
-	case contract.ExportStatusExpired:
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportExpired,
-			errors.New("the export package passed its retention window"))
 	case contract.ExportStatusFailed:
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportNotReady,
+		failure := app.NewExportFailure(app.ExportReasonExportNotReady,
 			errors.New("the export failed and produced no package"))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
 	case contract.ExportStatusCancelled:
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportNotReady,
+		failure := app.NewExportFailure(app.ExportReasonExportNotReady,
 			errors.New("the export was cancelled and produced no package"))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
 	default:
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportNotReady,
+		failure := app.NewExportFailure(app.ExportReasonExportNotReady,
 			errors.New("the export is still being prepared"))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
 	}
 	if export.Integrity == nil {
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonIntegrity,
+		failure := app.NewExportFailure(app.ExportReasonIntegrity,
 			errors.New("the export has no package integrity record"))
-	}
-	if export.Integrity.SizeBytes > s.threshold {
-		failure := app.NewExportFailure(app.ExportReasonQuotaExceeded,
-			fmt.Errorf("the package is %d bytes and the MCP resource limit is %d", export.Integrity.SizeBytes, s.threshold))
 		s.denyDownload(ctx, actor, export, failure)
 		return app.ExportArtifact{}, failure
 	}
@@ -554,9 +583,15 @@ func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 		s.denyDownload(ctx, actor, export, err)
 		return app.ExportArtifact{}, err
 	}
+	if export.Integrity.SizeBytes > s.threshold {
+		failure := app.NewExportFailure(app.ExportReasonQuotaExceeded,
+			fmt.Errorf("the package is %d bytes and the MCP resource limit is %d", export.Integrity.SizeBytes, s.threshold))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
+	}
 	download, err := s.jobs.OpenDownload(ctx, actor, export.ID, app.ExportDownloadRequest{})
 	if err != nil {
-		failure := mapDurableError(err)
+		failure := mapDownloadError(err)
 		s.denyDownload(ctx, actor, export, failure)
 		return app.ExportArtifact{}, failure
 	}
@@ -574,6 +609,15 @@ func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 	buffer := bytes.NewBuffer(make([]byte, 0, capacity))
 	chunk := make([]byte, 64*1024)
 	for {
+		now = s.now()
+		if export.Status() == contract.ExportStatusExpired ||
+			((export.Status() == contract.ExportStatusReady || export.Status() == contract.ExportStatusHeld) &&
+				!now.Before(export.ExpiresAt)) {
+			failure := app.NewExportFailure(app.ExportReasonExportExpired,
+				errors.New("the export package passed its retention window"))
+			s.denyDownload(ctx, actor, export, failure)
+			return app.ExportArtifact{}, failure
+		}
 		if err := s.authorizeExportDownload(ctx, actor, export); err != nil {
 			s.denyDownload(ctx, actor, export, err)
 			return app.ExportArtifact{}, err
@@ -602,14 +646,15 @@ func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 		digest = digestHex(data)
 	}
 	if digestHex(data) != digest {
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonIntegrity,
+		failure := app.NewExportFailure(app.ExportReasonIntegrity,
 			errors.New("the package bytes do not match the recorded digest"))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
 	}
 	name := download.FileName
 	if name == "" {
 		name = export.ID + ".zip"
 	}
-	now = s.now()
 	if err := s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportDownloaded,
 		contract.AuditOutcomeSuccess, export.Scope, map[string]any{
 			"export_id":         export.ID,
@@ -624,7 +669,6 @@ func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 		}); err != nil {
 		return app.ExportArtifact{}, err
 	}
-	_ = now
 	return app.ExportArtifact{
 		ExportID:         export.ID,
 		SHA256:           digest,
@@ -903,7 +947,10 @@ func (s *Service) grantForExport(ctx context.Context, actor app.Actor,
 // exportJobView projects Issue #47's durable row onto the MCP view.
 func (s *Service) exportJobView(export domain.Export, now domain.Timestamp) app.ExportJob {
 	status := export.Status()
-	if status == contract.ExportStatusReady && !now.Before(export.ExpiresAt) {
+	if export.DeletedAt != nil || export.ArtifactDeletedAt != nil {
+		status = contract.ExportStatusExpired
+	} else if (status == contract.ExportStatusReady || status == contract.ExportStatusHeld) &&
+		!export.Hold.Active && !now.Before(export.ExpiresAt) {
 		status = contract.ExportStatusExpired
 	}
 	view := app.ExportJob{
@@ -925,13 +972,18 @@ func (s *Service) exportJobView(export domain.Export, now domain.Timestamp) app.
 		RedactionProfile: export.Redaction.Profile,
 		Delivery:         "",
 	}
+	if status == contract.ExportStatusExpired && view.FailureReason == "" {
+		view.FailureReason = app.ExportReasonExportExpired
+	}
 	if export.SnapshotID != nil {
 		view.SnapshotID = *export.SnapshotID
 	}
 	if export.RedactionRunID != nil {
 		view.RedactionRunID = *export.RedactionRunID
 	}
-	if status == contract.ExportStatusReady && export.Integrity != nil {
+	if status == contract.ExportStatusReady && export.Integrity != nil &&
+		export.DeletedAt == nil && export.ArtifactDeletedAt == nil &&
+		now.Before(export.ExpiresAt) {
 		view.SHA256 = export.Integrity.SHA256
 		view.SizeBytes = export.Integrity.SizeBytes
 		view.ArchiveName = export.ID + ".zip"
@@ -956,18 +1008,68 @@ func (s *Service) buildAttachments(ctx context.Context, actor app.Actor,
 	return attachments, nil
 }
 
+// normalizeInlineAttachments gives inline MCP attachments a stable, non-empty identity. #47 and
+// #45 still validate every path, declared type, size and scan decision, so this only fills the
+// fields the transport omits.
+func normalizeInlineAttachments(attachments []app.EvidenceAttachmentInput) []app.EvidenceAttachmentInput {
+	out := make([]app.EvidenceAttachmentInput, 0, len(attachments))
+	for index, attachment := range attachments {
+		if strings.TrimSpace(attachment.ID) == "" {
+			attachment.ID = fmt.Sprintf("mcp-att-%04d", index+1)
+		}
+		if attachment.SizeBytes == 0 {
+			attachment.SizeBytes = int64(len(attachment.Content))
+		}
+		if attachment.Kind == "" {
+			attachment.Kind = "regular"
+		}
+		out = append(out, attachment)
+	}
+	return out
+}
+
 // denyDownload records a refusal with the shared denial audit and the stable reason.
 func (s *Service) denyDownload(ctx context.Context, actor app.Actor, export domain.Export, err error) {
-	reason, _ := app.ExportFailureReasonOf(err)
-	if reason == "" {
-		reason = app.ExportReasonInternal
+	s.recordDownloadDenial(ctx, actor, &export, err)
+}
+
+// recordDownloadDenial records the shared authz.denied event and the export-specific denial
+// event. It is used even when the export row could not be read, so a refused lookup is not an
+// unaudited refusal.
+func (s *Service) recordDownloadDenial(ctx context.Context, actor app.Actor, export *domain.Export, err error) {
+	reason, ok := app.ExportFailureReasonOf(err)
+	if !ok || reason == "" {
+		reason = denialReasonForError(err)
 	}
 	s.recordDenial(ctx, actor, string(reason))
+	detail := map[string]any{"reason": string(reason)}
+	var targets []domain.ResourceScope
+	if export != nil {
+		if export.ID != "" {
+			detail["export_id"] = export.ID
+		}
+		targets = export.Scope
+	}
 	_ = s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportDenied,
-		contract.AuditOutcomeDenied, export.Scope, map[string]any{
-			"export_id": export.ID,
-			"reason":    string(reason),
-		})
+		contract.AuditOutcomeDenied, targets, detail)
+}
+
+// denialReasonForError maps a non-ExportFailure refusal onto a stable denial reason.
+func denialReasonForError(err error) app.ExportFailureReason {
+	var authErr *app.AuthError
+	if errors.As(err, &authErr) {
+		switch authErr.Code {
+		case app.AuthCodeUnauthenticated:
+			return app.ExportReasonPreauthorizationRequired
+		case app.AuthCodePermissionDenied:
+			return app.ExportReasonPreauthorizationRequired
+		case app.AuthCodeNotFound:
+			return app.ExportReasonExportNotFound
+		default:
+			return app.ExportReasonInternal
+		}
+	}
+	return app.ExportReasonInternal
 }
 
 // recordDenial writes a redacted authz.denied event.
@@ -1165,6 +1267,23 @@ func mapCollectionError(err error) error {
 		return app.NewExportFailure(app.ExportReasonRedactionIncomplete, err)
 	}
 	return app.NewExportFailure(app.ExportReasonInternal, err)
+}
+
+// mapDownloadError maps the open-download precondition and conflict onto the retention vocabulary
+// rather than the cancellation vocabulary mapDurableError uses for other job operations.
+func mapDownloadError(err error) error {
+	var authErr *app.AuthError
+	if errors.As(err, &authErr) {
+		switch contract.ErrorCode(authErr.Code) {
+		case contract.ErrorCodePreconditionFailed:
+			return app.NewExportFailure(app.ExportReasonExportExpired, err)
+		case contract.ErrorCodeConflict:
+			return app.NewExportFailure(app.ExportReasonExportNotReady, err)
+		case contract.ErrorCodeNotFound:
+			return app.NewExportFailure(app.ExportReasonExportNotFound, err)
+		}
+	}
+	return mapDurableError(err)
 }
 
 // mapDurableError maps Issue #47's application errors onto stable export reasons.

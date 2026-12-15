@@ -16,7 +16,7 @@ func TestExportPreauthorizationAddsCoreCategoriesAndDerivesStatus(t *testing.T) 
 
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	owner := domain.UserID("user-owner")
-	grant, err := domain.NewExportPreauthorization(domain.ExportPreauthorizationRequest{
+	request := domain.ExportPreauthorizationRequest{
 		ID:           "11111111-1111-4111-8111-111111111111",
 		Grantee:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-1"},
 		OwningUserID: &owner,
@@ -24,7 +24,9 @@ func TestExportPreauthorizationAddsCoreCategoriesAndDerivesStatus(t *testing.T) 
 		Categories:   []domain.EvidenceKind{domain.EvidenceKindLogFragment},
 		CreatedBy:    domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-owner"},
 		ExpiresAt:    now.Add(90 * 24 * time.Hour),
-	}, now)
+	}
+	request.AllowUnscanned = true
+	grant, err := domain.NewExportPreauthorization(request, now)
 	if err != nil {
 		t.Fatalf("NewExportPreauthorization: %v", err)
 	}
@@ -41,6 +43,9 @@ func TestExportPreauthorizationAddsCoreCategoriesAndDerivesStatus(t *testing.T) 
 	}
 	if !grant.CoversScope([]domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "n1"}}) {
 		t.Error("an instance-scoped grant must cover a node target")
+	}
+	if !grant.AllowUnscanned {
+		t.Error("the explicit Q294 policy confirmation was not frozen")
 	}
 }
 

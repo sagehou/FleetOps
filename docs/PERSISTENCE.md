@@ -127,7 +127,8 @@ internal/persistence/sqlitestore/migrations/
   compose/       0032_compose_config.sql
   disasterrecovery/ 0033_disaster_recovery.sql
   exportjobs/    0034_export_jobs.sql
-  mcpexport/     0035_export_preauthorizations.sql
+  legalhold/     0035_export_legal_hold.sql
+  mcpexport/     0036_export_preauthorizations.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -187,13 +188,31 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0032 | #55 safe Compose snapshot projection and immutable dry-run restore plans | shipped |
 | 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | shipped |
 | 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | shipped |
-| 0035 | #48 durable MCP evidence-export preauthorizations | this PR |
-| 0036+ | next feature Issue | append in a new directory |
+| 0035 | #49 Legal Hold reminder marker and due-review index | shipped |
+| 0036 | #48 durable MCP evidence-export preauthorizations | this PR |
+| 0037+ | next feature Issue | append in a new directory |
 
-Issue #47 appended 0034 after #51, #45 and #55 were merged; Issue #48 then appended 0035 after #47
-merged first. The global sequence is contiguous from 1 to 0035 with no gap-filler files. A build
-that skipped a number would fail to load, so the branch that lands last renumbers, exactly as
-0022 -> 0024 and 0027 -> 0028 were renumbered.
+Issue #47 appended 0034 after #51, #45 and #55 were merged. Issue #49 then appended 0035; Issue
+#48 follows with 0036 because #49 landed first. The global sequence is contiguous from 1 to 0036
+with no gap-filler files. A build that skipped a number would fail to load, so the branch that
+lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+
+### Legal Hold (Issue #49)
+
+`0035_export_legal_hold.sql` is additive on the #47 export row. It adds
+`hold_last_review_reminded_at` and a partial index on `hold_next_review_at` for active holds. There
+is no separate hold table: the Export ID is the hold identity, and `0034` already carries the holder,
+reason, placement instant and next review instant. The marker exists so a 30-second sweep reminds a
+cycle once instead of on every pass; it is cleared when a review decision resets the cycle.
+
+### MCP evidence-export preauthorizations (Issue #48)
+
+`0036_export_preauthorizations.sql` creates the durable grant that lets one Agent export evidence
+without a per-export human confirmation. The row freezes the grantee, owning user, scope, category
+whitelist, strict-only format, creator and expiry. It also records `allow_unscanned`, the explicit
+Owner/Admin policy confirmation for the Q294 passphrase-protected-archive exception. The update
+trigger permits only the one-way revocation transition; DELETE is refused. Package bytes and job
+rows stay in #47's tables.
 
 ### Evidence export jobs (Issue #47)
 

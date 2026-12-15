@@ -26,6 +26,10 @@ import (
 // management is additionally hidden from Agents and non-Owner/Admin humans; the service enforces
 // the same rule again, so hiding is not authorization.
 
+// maxMCPAttachmentBase64Length bounds the encoded value the schema accepts. The decoded bytes
+// are still validated by #45's 50 MiB per-file limit; the MCP request body limit is separate.
+const maxMCPAttachmentBase64Length = ((50 << 20) + 2) / 3 * 4
+
 // Tool names of the MCP evidence-export surface.
 const (
 	// ToolCreateExportPreauthorization issues one Owner/Admin grant.
@@ -218,6 +222,8 @@ func createExportPreauthorizationSchema() map[string]any {
 				"maximum":     3650,
 				"description": "Grant lifetime in days. Prefer 30, 90, 180 or 365; a custom value is allowed.",
 			},
+			// Q294 policy confirmation; ordinary unscanned binaries remain excluded.
+			"allow_unscanned": map[string]any{"type": "boolean", "description": "Explicit Q294 policy confirmation: permit a passphrase-protected archive to travel unchanged and marked Unscanned. Ordinary unscanned binary attachments remain excluded."},
 			"note": map[string]any{
 				"type":      "string",
 				"maxLength": 512,
@@ -303,6 +309,8 @@ func startEvidenceExportSchema() map[string]any {
 					"enum": categories,
 				},
 			},
+			// Inline attachment bytes are re-validated and scanned by #45 before packaging.
+			"attachments": map[string]any{"type": "array", "maxItems": 200, "description": "Optional inline attachment bytes. Every item is re-validated and scanned by #45; ordinary unscanned binaries are excluded, while a confirmed encrypted archive follows Q294.", "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"path", "declared_type", "content_base64"}, "properties": map[string]any{"path": map[string]any{"type": "string", "minLength": 1, "maxLength": 512, "description": "Package-relative attachment path, never a host path."}, "declared_type": map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Declared type from the attachment allowlist; #45 verifies the bytes and extension."}, "content_base64": map[string]any{"type": "string", "minLength": 1, "maxLength": maxMCPAttachmentBase64Length, "description": "Base64-encoded attachment bytes, bounded by the per-file attachment limit."}}}},
 			"format": map[string]any{
 				"type": "string",
 				"enum": []string{
@@ -367,6 +375,8 @@ type exportPreauthorizationView struct {
 	RevokedAt    *time.Time        `json:"revoked_at,omitempty"`
 	RevokedBy    *principalView    `json:"revoked_by,omitempty"`
 	RevokeReason string            `json:"revoke_reason,omitempty"`
+
+	AllowUnscanned bool `json:"allow_unscanned"`
 }
 
 // exportScopeView is one scope entry.
@@ -441,6 +451,10 @@ func (s *Server) toolCreateExportPreauthorization(ctx context.Context, actor app
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
+	allowUnscanned, hasAllowUnscanned, err := optionalBoolArgument("allow_unscanned", arguments)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
 	note, hasNote, err := optionalStringArgument("note", arguments)
 	if err != nil {
 		return nil, invalidParams(err.Error())
@@ -455,6 +469,9 @@ func (s *Server) toolCreateExportPreauthorization(ctx context.Context, actor app
 	}
 	if hasValidity {
 		input.ValidityDays = validity
+	}
+	if hasAllowUnscanned {
+		input.AllowUnscanned = allowUnscanned
 	}
 	if hasNote {
 		input.Note = note
@@ -546,6 +563,10 @@ func (s *Server) toolStartEvidenceExport(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
+	attachments, err := exportAttachmentsArgument(arguments)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
 	format := contract.ExportFormatStrictRedactedZip
 	formatRaw, hasFormat, err := optionalStringArgument("format", arguments)
 	if err != nil {
@@ -570,6 +591,7 @@ func (s *Server) toolStartEvidenceExport(ctx context.Context, actor app.Actor,
 		Categories:     categories,
 		Format:         format,
 		IdempotencyKey: idempotencyKey,
+		Attachments:    attachments,
 	})
 	if err != nil {
 		return exportFailureResult(err), nil
@@ -645,6 +667,7 @@ func exportPreauthorizationViewFor(grant domain.ExportPreauthorization, now time
 		CreatedAt:  grant.CreatedAt.UTC(),
 		ExpiresAt:  grant.ExpiresAt.UTC(),
 	}
+	view.AllowUnscanned = grant.AllowUnscanned
 	for _, entry := range grant.Scope {
 		view.Scope = append(view.Scope, exportScopeView{Type: string(entry.Type), ID: entry.ID})
 	}
@@ -683,7 +706,7 @@ func exportJobViewFor(job app.ExportJob) exportJobView {
 	for _, entry := range job.Scope {
 		view.Scope = append(view.Scope, exportScopeView{Type: string(entry.Type), ID: entry.ID})
 	}
-	if job.Status == contract.ExportStatusReady {
+	if job.Status == contract.ExportStatusReady && job.Delivery == string(app.ExportDeliveryResource) {
 		view.ResourceURI = exportPackageURI(job.ID)
 	}
 	return view
@@ -703,6 +726,54 @@ func exportDownloadViewFor(artifact app.ExportArtifact) exportDownloadView {
 	}
 	view.ResourceURI = exportPackageURI(artifact.ExportID)
 	return view
+}
+
+// exportAttachmentsArgument decodes the optional inline attachment array. The declared type and
+// extension are validated by #45; this layer only enforces the JSON shape, the encoded bound and
+// the base64 decoding so a malformed transport value is an invalid-argument error, not a job.
+func exportAttachmentsArgument(arguments map[string]any) ([]app.EvidenceAttachmentInput, error) {
+	raw, ok := arguments["attachments"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New("attachments must be an array")
+	}
+	attachments := make([]app.EvidenceAttachmentInput, 0, len(items))
+	for index, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			return nil, errors.New("attachment entries must be objects")
+		}
+		path, ok := object["path"].(string)
+		if !ok || path == "" {
+			return nil, errors.New("each attachment requires a non-empty path")
+		}
+		declaredType, ok := object["declared_type"].(string)
+		if !ok || declaredType == "" {
+			return nil, errors.New("each attachment requires a non-empty declared_type")
+		}
+		encoded, ok := object["content_base64"].(string)
+		if !ok || encoded == "" {
+			return nil, errors.New("each attachment requires content_base64")
+		}
+		if len(encoded) > maxMCPAttachmentBase64Length {
+			return nil, errors.New("an attachment exceeds the encoded size bound")
+		}
+		content, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, fmt.Errorf("attachment %d content_base64 is invalid", index+1)
+		}
+		if len(content) == 0 {
+			return nil, fmt.Errorf("attachment %d content is empty", index+1)
+		}
+		if int64(len(content)) > 50<<20 {
+			return nil, fmt.Errorf("attachment %d exceeds the per-file size bound", index+1)
+		}
+		attachments = append(attachments, app.EvidenceAttachmentInput{ID: fmt.Sprintf("mcp-att-%04d", index+1), Path: path, DeclaredType: declaredType, SizeBytes: int64(len(content)), Content: content, Kind: "regular"})
+	}
+	return attachments, nil
 }
 
 // exportScopeArgument reads the optional scope array.

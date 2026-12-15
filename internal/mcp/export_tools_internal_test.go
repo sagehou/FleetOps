@@ -20,10 +20,16 @@ import (
 // exportTestExports is a minimal app.EvidenceExportService double.
 type exportTestExports struct {
 	app.EvidenceExportService
+	create func(context.Context, app.Actor, app.ExportPreauthorizationInput) (domain.ExportPreauthorization, error)
 	start  func(context.Context, app.Actor, app.ExportStartInput) (app.IdempotentResult[app.ExportJob], error)
 	get    func(context.Context, app.Actor, domain.ExportID) (app.ExportJob, error)
 	cancel func(context.Context, app.Actor, domain.ExportID, string) (app.ExportJob, error)
 	open   func(context.Context, app.Actor, domain.ExportID) (app.ExportArtifact, error)
+}
+
+func (f *exportTestExports) CreatePreauthorization(ctx context.Context, actor app.Actor,
+	input app.ExportPreauthorizationInput) (domain.ExportPreauthorization, error) {
+	return f.create(ctx, actor, input)
 }
 
 func (f *exportTestExports) StartExport(ctx context.Context, actor app.Actor,
@@ -151,6 +157,91 @@ func TestExportToolsDeclareMutationAndWriteQuota(t *testing.T) {
 		if _, ok := lookupTool(name); !ok {
 			t.Errorf("read tool %s is not in the catalogue", name)
 		}
+	}
+}
+
+// TestExportStartPassesInlineAttachments proves the start tool decodes the bounded attachment
+// payload and hands the bytes to the service for #45 validation and packaging.
+func TestExportStartPassesInlineAttachments(t *testing.T) {
+	t.Parallel()
+	var captured app.ExportStartInput
+	exports := &exportTestExports{
+		start: func(_ context.Context, _ app.Actor, input app.ExportStartInput) (app.IdempotentResult[app.ExportJob], error) {
+			captured = input
+			return app.IdempotentResult[app.ExportJob]{Value: exportTestJob()}, nil
+		},
+	}
+	server := exportTestServer(t, exports)
+	reply := server.Handle(context.Background(), exportTestToolCall(exportTestActor(),
+		ToolStartEvidenceExport, map[string]any{
+			"task_id": "task-1",
+			"attachments": []any{map[string]any{
+				"path": "attachments/notes.txt", "declared_type": "text/plain",
+				"content_base64": "aW5saW5lIGF0dGFjaG1lbnQ=",
+			}},
+		}))
+	if reply.Status != 200 {
+		t.Fatalf("status = %d (%+v)", reply.Status, reply.Body)
+	}
+	if len(captured.Attachments) != 1 || captured.Attachments[0].Path != "attachments/notes.txt" ||
+		string(captured.Attachments[0].Content) != "inline attachment" {
+		t.Fatalf("captured attachments = %+v", captured.Attachments)
+	}
+	if captured.Attachments[0].ID == "" || captured.Attachments[0].Kind != "regular" {
+		t.Fatalf("decoded attachment identity = %+v", captured.Attachments[0])
+	}
+}
+
+// TestExportPreauthorizationPassesUnscannedPolicy proves the Q294 policy confirmation travels
+// from the Owner/Admin tool into the grant request.
+func TestExportPreauthorizationPassesUnscannedPolicy(t *testing.T) {
+	t.Parallel()
+	captured := false
+	exports := &exportTestExports{
+		create: func(_ context.Context, _ app.Actor,
+			input app.ExportPreauthorizationInput) (domain.ExportPreauthorization, error) {
+			captured = input.AllowUnscanned
+			return domain.ExportPreauthorization{ID: "grant-1", AllowUnscanned: input.AllowUnscanned}, nil
+		},
+	}
+	server := exportTestServer(t, exports)
+	reply := server.Handle(context.Background(), exportTestToolCall(exportTestActor(),
+		ToolCreateExportPreauthorization, map[string]any{
+			"agent_id": "agent-1", "allow_unscanned": true,
+		}))
+	if reply.Status != 200 {
+		t.Fatalf("status = %d (%+v)", reply.Status, reply.Body)
+	}
+	if !captured {
+		t.Fatal("allow_unscanned did not reach the preauthorization input")
+	}
+}
+
+// TestExportDownloadRefusalSurfacesForbiddenProblem proves a refused package download is a 403
+// Problem with the stable reason, not a malformed success or a dead link.
+func TestExportDownloadRefusalSurfacesForbiddenProblem(t *testing.T) {
+	t.Parallel()
+	exports := &exportTestExports{
+		open: func(context.Context, app.Actor, domain.ExportID) (app.ExportArtifact, error) {
+			return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonScopeNotCovered,
+				errors.New("the export is outside the caller's scope"))
+		},
+	}
+	server := exportTestServer(t, exports)
+	reply := server.Handle(context.Background(), exportTestToolCall(exportTestActor(),
+		ToolDownloadEvidenceExport, map[string]any{"export_id": "export-1"}))
+	if reply.Status != 200 {
+		t.Fatalf("status = %d (%+v)", reply.Status, reply.Body)
+	}
+	result, ok := reply.Body.Result.(toolResult)
+	if !ok || !result.IsError || result.Problem == nil {
+		t.Fatalf("result = %+v", reply.Body.Result)
+	}
+	if result.Problem.Status != 403 || string(result.Problem.Code) != string(contract.ErrorCodePermissionDenied) {
+		t.Fatalf("problem = %+v, want 403 permission_denied", result.Problem)
+	}
+	if result.Reason != string(app.ExportReasonScopeNotCovered) {
+		t.Fatalf("reason = %q", result.Reason)
 	}
 }
 

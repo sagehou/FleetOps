@@ -159,7 +159,11 @@ type ExportPreauthorizationInput struct {
 	Categories   []domain.EvidenceKind
 	ExpiresAt    domain.Timestamp
 	ValidityDays int
-	Note         string
+	// AllowUnscanned is the Owner/Admin Q294 policy confirmation. It permits a
+	// passphrase-protected archive to travel unchanged and marked Unscanned; ordinary unscanned
+	// binary attachments remain excluded from the ordinary ZIP.
+	AllowUnscanned bool
+	Note           string
 }
 
 // ExportPreauthorizationFilter narrows a grant list.
@@ -174,6 +178,10 @@ type ExportStartInput struct {
 	Categories     []domain.EvidenceKind
 	Format         domain.ExportFormat
 	IdempotencyKey string
+	// Attachments are optional inline attachment bytes supplied by the MCP caller. Each is
+	// re-validated and scanned by #45 before it may enter the package; an ordinary unscanned
+	// binary is excluded, while a confirmed passphrase-protected archive follows Q294.
+	Attachments []EvidenceAttachmentInput
 }
 
 // ExportJob is the adapter-facing view of one asynchronous export.

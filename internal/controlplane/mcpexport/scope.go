@@ -48,11 +48,11 @@ type NodeReader interface {
 	GetNode(ctx context.Context, id domain.NodeID) (domain.Node, error)
 }
 
-// AttachmentSource supplies the attachment bytes an adapter wants packaged with a snapshot.
+// AttachmentSource supplies additional attachment bytes an adapter wants packaged with a snapshot.
 //
-// The MCP surface has no attachment-upload tool, so the production wiring may leave this nil.
-// A deployment that has an evidence attachment store can supply it without changing the export
-// rules: #47 re-validates, scans and redacts every attachment before packaging.
+// The MCP start input can carry inline attachments directly; this seam remains for a deployment
+// with an evidence attachment store. #47 re-validates, scans and redacts every attachment before
+// packaging, so the source cannot bypass the #45 rules.
 type AttachmentSource interface {
 	Attachments(ctx context.Context, actor app.Actor, snapshot domain.EvidenceSnapshot) ([]app.EvidenceAttachmentInput, error)
 }

@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify mcpexport-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify legalhold-verify mcpexport-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -770,7 +770,7 @@ restic-verify: restic-test restic-test-repeat restic-coverage ## Run the restic 
 
 DRILLS_DIR ?= $(DIST_DIR)/drills
 DRILLS_PACKAGES := ./internal/controlplane/disasterrecovery/... ./cmd/fleetopsctl/... ./internal/persistence/sqlitestore/...
-DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0035
+DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0036
 
 .PHONY: drills-test
 drills-test: ## Run batch availability, shadow drill, workflow and retention tests
@@ -1273,7 +1273,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 
 EXPORTJOBS_DIR ?= $(DIST_DIR)/exportjobs
 EXPORTJOBS_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/controlplane/maintenance/... ./internal/persistence/sqlitestore/... ./internal/domain/... ./cmd/fleetops-controlplane
-EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0035
+EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0036
 EXPORTJOBS_REPEAT_RUN ?= TestExportDuplicateIdempotencyKey|TestExportJobStateMachine|TestExportTTL|TestExportCleanupRetries|TestExportArtifactSHA256|TestExportConcurrency|TestExportFairQueue|TestExportOrphanScanRemovesInterruptedTemporaryFile|TestExportStagingKeyIsClearedAfterCleanup
 
 .PHONY: exportjobs-test
@@ -1330,6 +1330,7 @@ exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ##
 		TestExportStagingVerifiesDigestsAndPermissions \
 		TestExportStorageRefusesPathEscape \
 		TestBundlePackagerIsDeterministicAndRejectsAES \
+		TestBundlePackagerCarriesDocumentsAttachmentsAndQ294Archive \
 		TestExportCleanupFailureDoesNotBlockRetentionCategories \
 		TestExportOrphanScanRemovesInterruptedTemporaryFile \
 		TestExportAgentDeleteIsDeniedAndAudited \
@@ -1338,11 +1339,70 @@ exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ##
 		TestExportExecutionFreeSpaceIsRechecked \
 		TestExportStagingKeyIsClearedAfterCleanup \
 		TestExportCleanupFlagsChangeBackoffAndAttempts \
-		TestMigrationHistoryIsContiguousThrough0035; do \
+		TestMigrationHistoryIsContiguousThrough0036; do \
 		grep -q -- "--- PASS: $$test" $(EXPORTJOBS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
 	echo "exportjobs: $$count named acceptance tests ran and passed"
+
+## --- Export ID Legal Hold, bulk hold and the 90-day review (Issue #49) ------
+#
+# The hold gate covers the lifecycle rule on an existing Export ID, the Owner/Admin role and
+# resource-scope checks, fresh MFA on release, bulk idempotency and per-item refusal, the 90-day
+# reminder through the #15 notification seam, the audit chain entries, the hold-versus-deletion
+# race and the fail-closed guard. It runs against a real SQLite store and a private temporary
+# directory; no VPS, external storage or notification service is involved.
+
+LEGALHOLD_DIR ?= $(DIST_DIR)/legalhold
+LEGALHOLD_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/domain/... ./internal/controlplane/notify/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane
+LEGALHOLD_TEST_RUN ?= TestLegalHold|TestExportLegalHoldSeam|TestMigrationHistoryIsContiguousThrough0036
+LEGALHOLD_REPEAT_RUN ?= TestLegalHoldDeletionRaceIsAtomic|TestLegalHoldBatchIsIdempotentAndScoped|TestLegalHoldReviewReminderAndResultsAreAudited|TestLegalHoldReleaseRestoresTTLCleanup
+
+.PHONY: legalhold-test
+legalhold-test: ## Run Legal Hold, bulk hold, review reminder and race tests
+	mkdir -p $(LEGALHOLD_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(LEGALHOLD_DIR)/coverage.out \
+		-run '$(LEGALHOLD_TEST_RUN)' \
+		$(LEGALHOLD_PACKAGES) 2>&1 | tee $(LEGALHOLD_DIR)/test.log
+
+.PHONY: legalhold-test-repeat
+legalhold-test-repeat: ## Re-run the hold/delete race, bulk and review cases to catch flakiness
+	mkdir -p $(LEGALHOLD_DIR)
+	$(GO) test -race -v -count=3 -timeout 20m \
+		-run '$(LEGALHOLD_REPEAT_RUN)' \
+		$(LEGALHOLD_PACKAGES) 2>&1 | tee $(LEGALHOLD_DIR)/repeat.log
+
+.PHONY: legalhold-coverage
+legalhold-coverage: ## Report Legal Hold coverage from the last run
+	@if [ -s $(LEGALHOLD_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(LEGALHOLD_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make legalhold-test first"; exit 1; \
+	fi
+
+.PHONY: legalhold-verify
+legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run the Legal Hold gate and assert named evidence
+	@count=0; for test in \
+		TestLegalHoldLifecycle \
+		TestLegalHoldReleaseIsGuarded \
+		TestLegalHoldReleaseBeforeLifetimeStaysHeld \
+		TestLegalHoldReviewContinueResetsClock \
+		TestLegalHoldCanProtectAnExpiredPackage \
+		TestLegalHoldBlocksCleanupQueueAndPreservesArtifact \
+		TestLegalHoldReleaseRestoresTTLCleanup \
+		TestLegalHoldBatchIsIdempotentAndScoped \
+		TestLegalHoldReviewReminderAndResultsAreAudited \
+		TestLegalHoldDeletionRaceIsAtomic \
+		TestLegalHoldAuthorizationMFAAndAudit \
+		TestLegalHoldGuardFailureFailsClosed \
+		TestExportLegalHoldSeamSkipsExpiry \
+		TestMigrationHistoryIsContiguousThrough0036; do \
+		grep -q -- "--- PASS: $$test" $(LEGALHOLD_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "legalhold: $$count named acceptance tests ran and passed"
 
 ## --- Evidence ZIP packaging (Issue #46) -------------------------------------
 #
@@ -1428,14 +1488,17 @@ zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate a
 # The export gate covers the durable preauthorization model and its SQLite repository, the
 # Owner/Admin and scope rules, the AES refusal, the all-or-nothing task scope, the asynchronous job
 # lifecycle through #47's durable service, cancellation, revocation blocking downloads and a
-# mid-transfer revocation, the narrowed-scope refusal, expiry, stable failure codes, documents and
-# attachments at the durable enqueue seam, complete-file SHA-256 and sidecar, the catalogue
-# mutation/rate classification, the MCP resource blob/oversize refusal and the Tasks fallback. Every test uses temporary directories, in-memory fakes and the real SQLite driver;
-# no VPS, credential, real ClamAV daemon or manual step is involved.
+# mid-transfer revocation, the narrowed-scope refusal, expiry on query/open/cleaned artifacts,
+# refused downloads recording authz.denied with a 403 Problem, the four named failure codes,
+# documents and inline attachment bytes at the durable enqueue seam, the Q294 policy and
+# encrypted-archive exception, complete-file SHA-256 and sidecar, the catalogue mutation/rate
+# classification, the MCP resource blob/oversize refusal and the Tasks fallback. Every test uses
+# temporary directories, in-memory fakes and the real SQLite driver; no VPS, credential, real
+# ClamAV daemon or manual step is involved.
 
 MCPEXPORT_DIR ?= $(DIST_DIR)/mcpexport
 MCPEXPORT_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/mcp/... ./internal/controlplane/mcpexport/... ./internal/persistence/sqlitestore/...
-MCPEXPORT_TEST_RUN ?= TestExport|TestStartExport|TestGetExport|TestExpiredExport|TestOpenExport|TestDownload|TestRevocationBlocks|TestCancelExport|TestSameUserAgent|TestMigrationHistoryIsContiguousThrough0035
+MCPEXPORT_TEST_RUN ?= TestExport|TestStartExport|TestGetExport|TestExpiredExport|TestOpenExport|TestDownload|TestDeletedExport|TestRevocationBlocks|TestCancelExport|TestSameUserAgent|TestMigrationHistoryIsContiguousThrough0036
 
 .PHONY: mcpexport-test
 mcpexport-test: ## Run MCP evidence-export preauthorization, durable job and delivery tests
@@ -1450,7 +1513,7 @@ mcpexport-test: ## Run MCP evidence-export preauthorization, durable job and del
 mcpexport-test-repeat: ## Re-run the cancellation, revocation and delivery tests under the race detector
 	mkdir -p $(MCPEXPORT_DIR)
 	$(GO) test -race -v -count=3 -timeout 15m \
-		-run 'TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments' \
+		-run 'TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestDownloadRefusalRecordsAuthzDeniedAndForbidden|TestDownloadExpiryMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments|TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation' \
 		$(MCPEXPORT_PACKAGES) 2>&1 | tee $(MCPEXPORT_DIR)/repeat.log
 
 .PHONY: mcpexport-coverage
@@ -1473,12 +1536,16 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestStartExportRequiresAnActivePreauthorization \
 		TestStartExportRejectsAESBeforeCreatingAJob \
 		TestStartExportRejectsTaskOutsideTheGrant \
-		TestStartExportRejectsACategoryOutsideTheGrant \
+		TestStartExportMapsCategoryNotAllowed \
+		TestStartExportMapsScannerUnavailable \
+		TestStartExportMapsRedactionIncomplete \
+		TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation \
 		TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments \
-		TestStartExportMapsQuotaRefusal \
+		TestStartExportMapsQuotaExceeded \
 		TestGetExportMapsDurableJob \
 		TestGetExportMapsStableFailureCodes \
 		TestExpiredExportIsRefusedOnGetAndOpen \
+		TestOpenExportRefusesOversizePackage \
 		TestOpenExportDeliversStrictZipWithDigest \
 		TestDownloadRequiresEveryResourcePermission \
 		TestRevocationBlocksDownloadButKeepsProgressRead \
@@ -1486,13 +1553,21 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestCancelExportMapsDurableState \
 		TestSameUserAgentSharesThePackage \
 		TestGetExportRefusesAMissingPreauthorization \
+		TestOpenExportRefusesExpiredHeldExport \
+		TestOpenExportRefusesCleanedArtifact \
+		TestDeletedExportHidesDigestAndRefusesDownload \
+		TestDownloadRefusalRecordsAuthzDeniedAndForbidden \
+		TestDownloadExpiryMidTransferStopsTheStream \
 		TestExportToolsDeclareMutationAndWriteQuota \
+		TestExportStartPassesInlineAttachments \
+		TestExportPreauthorizationPassesUnscannedPolicy \
+		TestExportDownloadRefusalSurfacesForbiddenProblem \
 		TestExportStartSurfacesStableFormatReason \
 		TestExportDownloadReturnsDigestSidecarAndResourceLink \
 		TestExportPackageResourceReturnsBlobAndRefusesOversize \
 		TestExportTaskFallsBackToTheExportJob \
 		TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller \
-		TestMigrationHistoryIsContiguousThrough0035; do \
+		TestMigrationHistoryIsContiguousThrough0036; do \
 		grep -q -- "--- PASS: $$test" $(MCPEXPORT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \

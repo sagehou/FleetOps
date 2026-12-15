@@ -29,6 +29,13 @@ func (c *fixedClock) Now() domain.Timestamp {
 	return c.now
 }
 
+// Advance moves the deterministic clock without sleeping.
+func (c *fixedClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // testHarness bundles the service and its fakes.
 type testHarness struct {
 	service     *Service
@@ -53,6 +60,7 @@ type testHarness struct {
 func newTestHarness(t *testing.T) *testHarness {
 	t.Helper()
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	audit := &fakeAuditService{}
 	h := &testHarness{
 		clock:       &fixedClock{now: now},
 		tasks:       newFakeTasks(t, now, "task-1", "n1"),
@@ -61,8 +69,8 @@ func newTestHarness(t *testing.T) *testHarness {
 		nodes:       newFakeNodes("n1", "n2"),
 		groups:      &fakeGroups{},
 		grants:      &fakeGrantRepo{items: map[string]domain.ExportPreauthorization{}},
-		audit:       &fakeAuditService{},
-		denials:     &fakeDenials{},
+		audit:       audit,
+		denials:     &fakeDenials{audit: audit},
 		jobs:        &fakeJobs{export: exportFixture(t, now, contract.ExportStatusQueued)},
 		snapshots:   &fakeSnapshots{snapshot: snapshotFixture(t, now)},
 		logs:        &fakeLogs{},
@@ -203,7 +211,7 @@ func TestStartExportRejectsTaskOutsideTheGrant(t *testing.T) {
 	}
 }
 
-func TestStartExportRejectsACategoryOutsideTheGrant(t *testing.T) {
+func TestStartExportMapsCategoryNotAllowed(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
 	grant, err := h.service.CreatePreauthorization(context.Background(), h.ownerActor(),
@@ -225,6 +233,77 @@ func TestStartExportRejectsACategoryOutsideTheGrant(t *testing.T) {
 	reason, _ := app.ExportFailureReasonOf(err)
 	if reason != app.ExportReasonCategoryNotAllowed {
 		t.Fatalf("reason = %q (%v), want category_not_allowed", reason, err)
+	}
+}
+
+func TestStartExportMapsScannerUnavailable(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	h.snapshots.collectErr = app.NewAuthError(app.AuthCodeDependencyUnavailable, "scanner down")
+	_, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{TaskID: "task-1"})
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonScannerUnavailable {
+		t.Fatalf("reason = %q (%v), want scanner_unavailable", reason, err)
+	}
+	if h.jobs.enqueueCount != 0 {
+		t.Fatalf("enqueue count = %d, want 0", h.jobs.enqueueCount)
+	}
+	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonScannerUnavailable) {
+		t.Fatalf("denial reasons = %v", h.denials.reasons)
+	}
+}
+
+func TestStartExportMapsRedactionIncomplete(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	h.snapshots.collectErr = app.NewAuthError(app.AuthCodeValidationFailed, "redaction failed")
+	_, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{TaskID: "task-1"})
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonRedactionIncomplete {
+		t.Fatalf("reason = %q (%v), want redaction_incomplete", reason, err)
+	}
+	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonRedactionIncomplete) {
+		t.Fatalf("denial reasons = %v", h.denials.reasons)
+	}
+}
+
+func TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	if _, err := h.service.CreatePreauthorization(context.Background(), h.ownerActor(),
+		app.ExportPreauthorizationInput{
+			AgentID:        "agent-1",
+			Scope:          []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "n1"}},
+			Categories:     []domain.EvidenceKind{domain.EvidenceKindLogFragment},
+			ValidityDays:   90,
+			AllowUnscanned: true,
+		}); err != nil {
+		t.Fatalf("create preauthorization: %v", err)
+	}
+	result, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
+		TaskID:         "task-1",
+		IdempotencyKey: "inline-attachment-key-01",
+		Attachments:    []app.EvidenceAttachmentInput{{
+			ID:           "inline-1",
+			Path:         "attachments/notes.txt",
+			DeclaredType: "text/plain",
+			Content:      []byte("inline attachment"),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("start export: %v", err)
+	}
+	if result.Replayed {
+		t.Fatal("first start reported a replay")
+	}
+	if !h.jobs.request.AllowUnscanned {
+		t.Fatal("the preauthorization Q294 confirmation was not carried into the durable request")
+	}
+	if len(h.jobs.request.Attachments) != 1 ||
+		string(h.jobs.request.Attachments[0].Content) != "inline attachment" {
+		t.Fatalf("request attachments = %+v", h.jobs.request.Attachments)
 	}
 }
 
@@ -272,7 +351,7 @@ func TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments(t *testing.T) 
 	}
 }
 
-func TestStartExportMapsQuotaRefusal(t *testing.T) {
+func TestStartExportMapsQuotaExceeded(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
 	h.grantAgent(t)
@@ -346,10 +425,36 @@ func TestExpiredExportIsRefusedOnGetAndOpen(t *testing.T) {
 	if job.Status != contract.ExportStatusExpired {
 		t.Fatalf("status = %q, want expired", job.Status)
 	}
+	if job.SHA256 != "" || job.SizeBytes != 0 || job.Sidecar != nil || job.Delivery != "" {
+		t.Fatalf("an expired query exposed package material: %+v", job)
+	}
 	_, err = h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
 	reason, _ := app.ExportFailureReasonOf(err)
 	if reason != app.ExportReasonExportExpired {
 		t.Fatalf("reason = %q (%v), want export_expired", reason, err)
+	}
+	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonExportExpired) {
+		t.Fatalf("denial reasons = %v", h.denials.reasons)
+	}
+	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied, time.Second) {
+		t.Fatal("the expired download did not record authz.denied")
+	}
+}
+
+func TestOpenExportRefusesOversizePackage(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	export.Integrity = &domain.PackageIntegrity{SHA256: digestHex([]byte("oversize")), SizeBytes: 2048}
+	h.jobs.export = export
+	_, err := h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonQuotaExceeded {
+		t.Fatalf("reason = %q (%v), want quota_exceeded", reason, err)
+	}
+	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonQuotaExceeded) {
+		t.Fatalf("denial reasons = %v", h.denials.reasons)
 	}
 }
 
@@ -465,6 +570,12 @@ func TestDownloadRevocationMidTransferStopsTheStream(t *testing.T) {
 	if !reader.closed {
 		t.Fatal("the export stream was not closed after the revocation")
 	}
+	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonPreauthorizationRevoked) {
+		t.Fatalf("denial reasons = %v", h.denials.reasons)
+	}
+	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied, time.Second) {
+		t.Fatal("the mid-transfer revocation did not write authz.denied")
+	}
 }
 
 func TestCancelExportMapsDurableState(t *testing.T) {
@@ -516,6 +627,149 @@ func TestGetExportRefusesAMissingPreauthorization(t *testing.T) {
 	reason, _ := app.ExportFailureReasonOf(err)
 	if reason != app.ExportReasonPreauthorizationRequired {
 		t.Fatalf("reason = %q (%v), want preauthorization_required", reason, err)
+	}
+}
+
+func TestOpenExportRefusesExpiredHeldExport(t *testing.T) {
+	t.Parallel()
+	for _, active := range []bool{false, true} {
+		t.Run(fmt.Sprintf("active_hold_%v", active), func(t *testing.T) {
+			h := newTestHarness(t)
+			h.grantAgent(t)
+			export := exportFixture(t, h.now, contract.ExportStatusHeld)
+			export.ExpiresAt = h.now.Add(-time.Minute)
+			export.Hold.Active = active
+			h.jobs.export = export
+			h.jobs.open = downloadFixture(export)
+			view, err := h.service.GetExport(context.Background(), h.agentActor(), "export-1")
+			if err != nil {
+				t.Fatalf("get export: %v", err)
+			}
+			if active && view.Status != contract.ExportStatusHeld {
+				t.Fatalf("active hold status = %q, want held", view.Status)
+			}
+			if !active && view.Status != contract.ExportStatusExpired {
+				t.Fatalf("released hold status = %q, want expired", view.Status)
+			}
+			if view.SHA256 != "" || view.Delivery != "" {
+				t.Fatalf("expired held query exposed package material: %+v", view)
+			}
+			_, err = h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+			reason, _ := app.ExportFailureReasonOf(err)
+			if reason != app.ExportReasonExportExpired {
+				t.Fatalf("reason = %q (%v), want export_expired", reason, err)
+			}
+		})
+	}
+}
+
+func TestOpenExportRefusesCleanedArtifact(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	export := exportFixture(t, h.now, contract.ExportStatusExpired)
+	deleted := h.now
+	export.ArtifactDeletedAt = &deleted
+	h.jobs.export = export
+	view, err := h.service.GetExport(context.Background(), h.agentActor(), "export-1")
+	if err != nil {
+		t.Fatalf("get export: %v", err)
+	}
+	if view.Status != contract.ExportStatusExpired || view.SHA256 != "" || view.Delivery != "" {
+		t.Fatalf("cleaned export view = %+v", view)
+	}
+	_, err = h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonExportExpired {
+		t.Fatalf("reason = %q (%v), want export_expired", reason, err)
+	}
+}
+
+func TestDeletedExportHidesDigestAndRefusesDownload(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	deleted := h.now
+	export.DeletedAt = &deleted
+	h.jobs.export = export
+	h.jobs.open = downloadFixture(export)
+	view, err := h.service.GetExport(context.Background(), h.agentActor(), "export-1")
+	if err != nil {
+		t.Fatalf("get export: %v", err)
+	}
+	if view.SHA256 != "" || view.Delivery != "" || view.Sidecar != nil {
+		t.Fatalf("a deleted export query exposed package material: %+v", view)
+	}
+	_, err = h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonExportNotFound {
+		t.Fatalf("reason = %q (%v), want export_not_found", reason, err)
+	}
+}
+
+func TestDownloadRefusalRecordsAuthzDeniedAndForbidden(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	export.Scope = []domain.ResourceScope{
+		{Type: contract.ScopeTypeNode, ID: "n1"},
+		{Type: contract.ScopeTypeNode, ID: "n2"},
+	}
+	h.jobs.export = export
+	h.jobs.open = downloadFixture(export)
+	_, err := h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	var failure *app.ExportFailure
+	if !errors.As(err, &failure) || failure.Code() != contract.ErrorCodePermissionDenied {
+		t.Fatalf("download refusal = %v, want permission_denied", err)
+	}
+	found := false
+	for _, reason := range h.denials.reasons {
+		if reason == string(app.ExportReasonScopeNotCovered) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("denial reasons = %v", h.denials.reasons)
+	}
+	if !h.audit.waitForAction(domain.AuditActionAuthorizationDenied, time.Second) {
+		t.Fatal("the refused download did not write authz.denied")
+	}
+	if !h.audit.waitForAction(domain.AuditActionEvidenceExportDenied, time.Second) {
+		t.Fatal("the refused download did not write the export denial event")
+	}
+}
+
+func TestDownloadExpiryMidTransferStopsTheStream(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	first := []byte("first-")
+	rest := []byte("second")
+	digest := digestHex(append(append([]byte(nil), first...), rest...))
+	export.ExpiresAt = h.now.Add(time.Second)
+	export.Integrity = &domain.PackageIntegrity{SHA256: digest, SizeBytes: int64(len(first) + len(rest))}
+	h.jobs.export = export
+	allowRest := make(chan struct{})
+	reader := &chunkReader{first: first, rest: rest, firstRead: make(chan struct{}), allowRest: allowRest}
+	h.jobs.open = app.ExportDownload{
+		Reader: reader, ContentLength: int64(len(first) + len(rest)), SHA256: digest,
+		Format: contract.ExportFormatStrictRedactedZip, FileName: "fleetops-export-export-1.zip",
+	}
+	go func() {
+		<-reader.firstRead
+		h.clock.Advance(2 * time.Second)
+		close(allowRest)
+	}()
+	_, err := h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonExportExpired {
+		t.Fatalf("reason = %q (%v), want export_expired", reason, err)
+	}
+	if !reader.closed {
+		t.Fatal("the export stream was not closed after expiry")
 	}
 }
 
@@ -631,15 +885,25 @@ func (f *fakeJobs) VerifyArtifact(context.Context, app.Actor, domain.ExportID) (
 }
 
 // fakeSnapshots returns one frozen snapshot.
-type fakeSnapshots struct{ snapshot domain.EvidenceSnapshot }
+type fakeSnapshots struct {
+	snapshot   domain.EvidenceSnapshot
+	collectErr error
+	verifyErr  error
+}
 
 func (f *fakeSnapshots) Collect(context.Context, app.Actor,
 	app.EvidenceCollectRequest) (domain.EvidenceSnapshot, error) {
+	if f.collectErr != nil {
+		return domain.EvidenceSnapshot{}, f.collectErr
+	}
 	return f.snapshot, nil
 }
 
 func (f *fakeSnapshots) Get(context.Context, app.Actor,
 	domain.EvidenceSnapshotID) (domain.EvidenceSnapshot, error) {
+	if f.collectErr != nil {
+		return domain.EvidenceSnapshot{}, f.collectErr
+	}
 	return f.snapshot, nil
 }
 
@@ -650,6 +914,12 @@ func (f *fakeSnapshots) List(context.Context, app.Actor, app.EvidenceSnapshotFil
 
 func (f *fakeSnapshots) Verify(context.Context, app.Actor,
 	domain.EvidenceSnapshotID) (domain.EvidenceSnapshot, error) {
+	if f.verifyErr != nil {
+		return domain.EvidenceSnapshot{}, f.verifyErr
+	}
+	if f.collectErr != nil {
+		return domain.EvidenceSnapshot{}, f.collectErr
+	}
 	return f.snapshot, nil
 }
 
@@ -886,14 +1156,25 @@ func (f *fakeAuditService) hasAction(action string) bool {
 type fakeDenials struct {
 	mu      sync.Mutex
 	reasons []string
+	audit   *fakeAuditService
 }
 
-func (f *fakeDenials) RecordDenial(_ context.Context, _ app.Actor, _ []domain.ResourceScope,
-	reason string) error {
+func (f *fakeDenials) RecordDenial(ctx context.Context, actor app.Actor,
+	_ []domain.ResourceScope, reason string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.reasons = append(f.reasons, reason)
-	return nil
+	audit := f.audit
+	f.mu.Unlock()
+	if audit == nil {
+		return nil
+	}
+	_, err := audit.Record(ctx, domain.AuditEvent{
+		Action:  domain.AuditActionAuthorizationDenied,
+		Outcome: contract.AuditOutcomeDenied,
+		Actor:   domain.AuditActor{Principal: actor.Principal, PrincipalKind: actor.Principal.Kind},
+		Detail:  map[string]any{"reason": reason},
+	})
+	return err
 }
 
 // taskFixture builds one task with a single node target.

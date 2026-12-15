@@ -11,16 +11,18 @@ does not carry the AES-256 package or its one-time passphrase through MCP.
 | --- | --- | --- |
 | Frozen evidence snapshot | #44 | Consumes `EvidenceSnapshotService.Collect`; never invents evidence. |
 | Two-stage redaction and quarantine | #45 | Consumes `EvidenceRedactionService.PrepareRedaction` with the strict profile. |
-| ZIP layout, manifest and whole-file digest | #46 | Consumes `evidencepkg.Build`; only `strict_redacted_zip` is accepted. |
+| ZIP layout, manifest and whole-file digest | #46 | `evidencepkg.Build` is the normative strict layout; this build still packages through #47's `BundlePackager`, which now carries derived documents, admitted attachments and the Q294 unscanned-archive exception. The remaining #46-builder wiring gap is recorded in [EVIDENCE-JOBS.md](EVIDENCE-JOBS.md). |
 | Durable export jobs, temporary storage, quotas, cleanup | #47 | Consumes `ExportJobService.Enqueue`, `GetExport`, `CancelExport` and `OpenDownload`; the MCP adapter keeps no job store of its own. |
-| Legal Hold | #49 | Records an empty hold in the #46 manifest; a future hold check can refuse cleanup without changing this surface. |
+| Legal Hold | #49 | Reads the hold state #47 records in the export row and manifest; #47's cleanup queue owns the hold-aware deletion decision. |
 
 The seam is explicit:
 
 - `StartExport` freezes the #44 snapshot, expands permitted log-fragment references through the
-  bounded #19 log reader, adds any adapter-supplied attachment bytes, and calls #47's
-  `ExportJobService.Enqueue` with the strict profile. #47 owns redaction, packaging, storage,
-  quotas, restart recovery and cleanup.
+  bounded #19 log reader, merges inline MCP attachment bytes with any adapter-supplied
+  `AttachmentSource`, and calls #47's `ExportJobService.Enqueue` with the strict profile. #47 owns
+  redaction, packaging, storage, quotas, restart recovery and cleanup. The MCP request body is
+  bounded by `--mcp-max-body-bytes` (default 1 MiB), so inline attachment bytes are useful for a
+  small attachment and the per-file 50 MiB limit is the maximum the schema advertises.
 - The MCP adapter never keeps a second job map. A restart reads the same durable export row through
   #47, and every start consumes #47's queue/storage quotas.
 - Delivery reads #47's verified artifact through `OpenDownload`; there is no static path or second
@@ -34,7 +36,8 @@ A preauthorization is a durable grant to one Agent. It freezes:
 - the resource scope, which must be inside the Agent's effective scope at creation;
 - the evidence-category whitelist, which always contains the fixed core categories;
 - the format, always `strict_redacted_zip`;
-- the expiry instant and an optional operator note.
+- the expiry instant, an optional operator note and the explicit `allow_unscanned` Q294 policy
+  confirmation.
 
 The Owner may grant over the whole instance. An Admin may grant only inside their own effective
 scope. An Agent cannot create, list or revoke a grant, even if it somehow holds
@@ -49,7 +52,9 @@ already produced keeps its own retention window and is not deleted by revocation
 Issue #48 rule that cleanup is a lifetime decision, not a revocation side effect.
 
 The category whitelist is closed. A request may narrow it but cannot add a category outside the
-grant, and `NormalizeExportCategories` re-adds the four core kinds
+grant. `allow_unscanned` is the Owner/Admin confirmation that a passphrase-protected archive may
+travel unchanged and be marked `Unscanned`; it never admits an ordinary unscanned binary, because
+#45 still excludes that file from the ordinary ZIP. `NormalizeExportCategories` re-adds the four core kinds
 (`node_status`, `task_record`, `approval_record`, `audit_chain_position`) to every grant and every
 request. A task without a plan simply does not produce the conditional approval item; the grant
 still carries the category.
@@ -67,8 +72,9 @@ still carries the category.
   grant is active and the sibling's current scope covers every resource.
 - A permission reduction or an Agent revocation takes effect at the next checkpoint and at the next
   download. An in-flight build checks the grant and re-resolves the Agent before every packaging
-  checkpoint. A download is a single request: the bytes are re-verified and re-authorized before
-  they are returned, not served from a static path.
+  checkpoint. The MCP resource stream re-authorizes at every chunk boundary and stops on
+  revocation or expiry; the bytes are re-verified before they are returned, not served from a
+  static path.
 - The package is never re-scoped after packaging. If the scope is narrowed, the whole package
   becomes unavailable rather than disclosing the part that still matches.
 
@@ -105,7 +111,7 @@ the complete ZIP.
 | `fleetops_create_export_preauthorization` | write | `evidence.export` | Owner/Admin only; Agent grantee, scope, categories, validity. |
 | `fleetops_list_export_preauthorizations` | read | `evidence.export` | Owner sees all; Admin sees grants inside its scope. |
 | `fleetops_revoke_export_preauthorization` | write | `evidence.export` | One-way revocation with a reason. |
-| `fleetops_start_evidence_export` | write | `evidence.export` | Asynchronous; returns an Export ID; only strict-redacted ZIP. |
+| `fleetops_start_evidence_export` | write | `evidence.export` | Asynchronous; returns an Export ID; only strict-redacted ZIP; optional inline attachments. |
 | `fleetops_get_evidence_export` | read | `evidence.export` | Progress, status, digest, MCP resource URI. |
 | `fleetops_cancel_evidence_export` | write | `evidence.export` | Cooperative stop at the next checkpoint. |
 | `fleetops_download_evidence_export` | read | `evidence.export` | Re-authorizes and returns the MCP resource URI and checksum. |
@@ -177,15 +183,16 @@ or download records `authz.denied` with the stable reason and never includes evi
 
 ## Persistence
 
-Migration `0035_export_preauthorizations.sql` creates one additive table:
+Migration `0036_export_preauthorizations.sql` creates one additive table:
 
 - the frozen grantee, owning user, scope JSON and category JSON;
-- the fixed strict format, created-by and expiry;
+- the fixed strict format, created-by, expiry and the `allow_unscanned` Q294 policy confirmation;
 - the one-way revocation triple.
 
-A trigger permits only the revocation transition and refuses DELETE. The table has no package bytes
-and no job rows; #47 owns those. The migration directory is `migrations/mcpexport/`. #47's
-`0034_export_jobs.sql` merged first, so this branch took the next contiguous version, 0035.
+A trigger permits only the revocation transition and refuses DELETE; `allow_unscanned` is frozen
+after creation. The table has no package bytes and no job rows; #47 owns those. The migration
+directory is `migrations/mcpexport/`. #47's `0034_export_jobs.sql` and #49's
+`0035_export_legal_hold.sql` landed first, so this branch took the next contiguous version, 0036.
 
 ## CI
 
@@ -193,9 +200,10 @@ and no job rows; #47 owns those. The migration directory is `migrations/mcpexpor
 every named acceptance test:
 preauthorization core/expiry/revocation, Owner/Admin and scope rules, AES refusal before job
 creation, task scope all-or-nothing, category narrowing, durable enqueue with log documents and
-attachment bytes, cancellation, revocation blocking downloads and a mid-transfer revocation,
-narrowed-scope refusal, expiry on read/open, all four extra failure codes, complete-file digest and
-sidecar, catalogue mutation/write-quota classification, stable `format_not_supported`, MCP resource
+inline attachment bytes, the Q294 policy confirmation, cancellation, revocation blocking downloads
+and a mid-transfer revocation, narrowed-scope refusal, expiry on read/open, all four extra failure
+codes, a refused download's `authz.denied` plus 403 Problem, complete-file digest and sidecar,
+catalogue mutation/write-quota classification, stable `format_not_supported`, MCP resource
 blob/oversize refusal, the Tasks fallback, the underprivileged catalogue refusal and migration
 contiguity.
 
@@ -205,14 +213,20 @@ manual step is involved.
 
 ## Known gaps and seams
 
-- Expiry is enforced by #47's sweep and by the MCP adapter on every get/open; the Owner/Admin
-  reminder before expiry is **not implemented**. Issue #48's reminder acceptance item is therefore
-  not satisfied by this PR; the #15 notification pipeline owns delivery and no local reminder loop
-  is claimed.
+- Expiry is enforced by #47's sweep and by the MCP adapter on every get/open, and the resource
+  stream rechecks expiry at chunk boundaries. The Owner/Admin reminder before expiry is **not
+  implemented**; the #15 notification pipeline owns delivery and no local reminder loop or
+  scheduler is claimed. Issue #48's reminder acceptance item is therefore explicitly unmet in this
+  PR.
 - Legal Hold (#49) is outside this surface. #47's cleanup owns a hold-aware deletion decision; MCP
   only reads the resulting export state.
-- The MCP surface has no attachment-upload tool. A deployment with an evidence attachment store can
-  wire `AttachmentSource`; without it, an MCP export carries snapshot metadata and expanded log
-  fragments but no attachment bytes.
+- `start_evidence_export` accepts inline base64 attachments, bounded by the MCP request-body limit.
+  A deployment with an evidence attachment store can additionally wire `AttachmentSource`; without
+  either source, an MCP export carries snapshot metadata and expanded log fragments but no
+  attachment bytes. An ordinary unscanned binary is excluded; a confirmed passphrase-protected
+  archive is kept unchanged and marked `Unscanned`.
+- The normative #46 `evidencepkg.Build` is still not wired into the production #47 packager; the
+  issue-local `BundlePackager` now implements the strict attachment/Q294 rules. This is a known
+  integration gap, not a claim that #46 is executing in this build.
 - A package above the MCP resource limit is refused with `quota_exceeded`. It is not transferred by
-  a second HTTPS route in this Issue.
+  a second HTTPS route in this Issue; no download URL is published.

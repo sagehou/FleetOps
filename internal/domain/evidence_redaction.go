@@ -879,8 +879,9 @@ type EvidenceRedactionRun struct {
 	SnapshotID EvidenceSnapshotID
 	TaskID     TaskID
 	Format     ExportFormat
-	// AllowUnscanned records the explicit confirmation that lets unscanned files into the AES-256
-	// ZIP. It never admits a quarantined attachment.
+	// AllowUnscanned records the explicit confirmation that lets a passphrase-protected archive
+	// into the strict ZIP unchanged as Unscanned (Q294), or an unscanned file into the AES-256 ZIP.
+	// It never admits a quarantined attachment or an ordinary unscanned binary into the strict ZIP.
 	AllowUnscanned   bool
 	Redaction        EvidenceRedaction
 	Documents        []RedactedDocumentRecord

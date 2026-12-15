@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
@@ -92,6 +93,34 @@ type LegalHold struct {
 	HeldBy       *Principal
 	Reason       string
 	NextReviewAt *Timestamp
+	// LastReviewRemindedAt records when the current review cycle was reminded. It is written by
+	// the maintenance sweep, not by an operator action.
+	LastReviewRemindedAt *Timestamp
+}
+
+// DefaultLegalHoldReviewInterval is the documented review cadence. The interval is configurable,
+// but a hold is never released by the reminder itself: only a recorded review decision ends it.
+const DefaultLegalHoldReviewInterval = 90 * 24 * time.Hour
+
+// LegalHoldReviewDecision is the recorded outcome of one 90-day review.
+type LegalHoldReviewDecision string
+
+// Declared review decisions.
+const (
+	// LegalHoldReviewContinue keeps the hold and schedules the next reminder.
+	LegalHoldReviewContinue LegalHoldReviewDecision = "continue"
+	// LegalHoldReviewRelease ends the hold after a recorded decision.
+	LegalHoldReviewRelease LegalHoldReviewDecision = "release"
+)
+
+// IsKnownLegalHoldReviewDecision reports whether the value is declared.
+func IsKnownLegalHoldReviewDecision(decision LegalHoldReviewDecision) bool {
+	switch decision {
+	case LegalHoldReviewContinue, LegalHoldReviewRelease:
+		return true
+	default:
+		return false
+	}
 }
 
 // sha256HexPattern constrains a manifest digest to the exact documented shape.
@@ -183,11 +212,19 @@ func (e *Export) ApplyTrigger(trigger string, now Timestamp) error {
 	return nil
 }
 
-// ApplyLegalHold places a hold on a ready export.
-//
-// Hold is allowed only while the package still exists, because a hold cannot resurrect a
-// cleaned-up ZIP; it preserves what is already there.
+// ApplyLegalHold places a hold on a ready export with the documented 90-day review cadence.
 func (e *Export) ApplyLegalHold(heldBy Principal, reason string, now Timestamp) error {
+	return e.ApplyLegalHoldWithReview(heldBy, reason, now, DefaultLegalHoldReviewInterval)
+}
+
+// ApplyLegalHoldWithReview places a hold and schedules the first review.
+//
+// A hold may be placed while the package is ready, or while an expired package still has bytes
+// left to preserve. The latter keeps the lifecycle state `expired`: placing a hold protects the
+// remaining artifact and metadata, it does not resurrect the export. A hold that outlived its
+// release on a package whose lifetime has not elapsed can be re-applied without a lifecycle move.
+func (e *Export) ApplyLegalHoldWithReview(heldBy Principal, reason string,
+	now Timestamp, reviewInterval time.Duration) error {
 	if e == nil {
 		return errors.New("export is nil")
 	}
@@ -197,24 +234,41 @@ func (e *Export) ApplyLegalHold(heldBy Principal, reason string, now Timestamp) 
 	if reason == "" {
 		return errors.New("legal hold requires a reason")
 	}
+	if reviewInterval <= 0 {
+		return errors.New("legal hold requires a positive review interval")
+	}
 	if e.Hold.Active {
 		return errors.New("export is already under legal hold")
 	}
-	if err := e.ApplyTrigger("legal_hold_applied", now); err != nil {
-		return err
+	if e.DeletedAt != nil || e.ArtifactDeletedAt != nil {
+		return errors.New("a deleted export cannot be placed under legal hold")
+	}
+	switch e.status {
+	case contract.ExportStatusReady:
+		if err := e.ApplyTrigger("legal_hold_applied", now); err != nil {
+			return err
+		}
+	case contract.ExportStatusExpired, contract.ExportStatusHeld:
+		// `expired` is terminal and a released hold keeps `held` until its lifetime elapses.
+		// Recording the hold metadata is the guard the cleanup queue reads, so no lifecycle
+		// trigger is applied here.
+	default:
+		return transitionError("ExportLifecycle", e.status, "legal_hold_applied")
 	}
 	held := now
-	review := now.Add(90 * 24 * 3600 * 1e9)
+	review := now.Add(reviewInterval)
 	actor := heldBy
-	e.Hold = LegalHold{Active: true, HeldAt: &held, HeldBy: &actor, Reason: reason, NextReviewAt: &review}
+	e.Hold = LegalHold{Active: true, HeldAt: &held, HeldBy: &actor, Reason: reason,
+		NextReviewAt: &review}
 	return nil
 }
 
 // ReleaseLegalHold clears a hold.
 //
-// The export stays at `expired`: the guarded transition only records that the hold no longer
-// protects the package, and the durable cleanup queue then removes it. This is why `expired`
-// can remain in the terminal set without making the hold unreleasable.
+// A held package whose lifetime is still running stays `held` (with no active hold) until the
+// ordinary TTL expires it. A package whose lifetime already elapsed moves to `expired`, and an
+// already-expired package keeps that state through the declared guarded transition. In every
+// case the durable cleanup queue is what finally removes the bytes.
 func (e *Export) ReleaseLegalHold(releasedBy Principal, reason string, now Timestamp) error {
 	if e == nil {
 		return errors.New("export is nil")
@@ -225,20 +279,92 @@ func (e *Export) ReleaseLegalHold(releasedBy Principal, reason string, now Times
 	if reason == "" {
 		return errors.New("releasing a legal hold requires a reason")
 	}
-	if !e.Hold.Active || e.status != contract.ExportStatusExpired {
-		return transitionError("ExportLifecycle", e.status, "released")
+	if !e.Hold.Active {
+		return errors.New("the export is not under legal hold")
 	}
-	if _, _, ok := contract.ExportLifecycleGuardedTarget(e.status, "released"); !ok {
+	switch e.status {
+	case contract.ExportStatusHeld:
+		trigger := "legal_hold_released"
+		if !e.ExpiresAt.After(now) {
+			trigger = "legal_hold_released_and_lifetime_elapsed"
+		}
+		if err := e.ApplyTrigger(trigger, now); err != nil {
+			return err
+		}
+	case contract.ExportStatusExpired:
+		if _, _, ok := contract.ExportLifecycleGuardedTarget(e.status, "released"); !ok {
+			return transitionError("ExportLifecycle", e.status, "released")
+		}
+	default:
 		return transitionError("ExportLifecycle", e.status, "released")
 	}
 	e.Hold.Active = false
-	e.Hold.Reason = reason
-	releasedAt := now
-	e.Hold.HeldAt = &releasedAt
-	// The state itself does not change: `released` is a guarded self-transition that clears the
-	// hold precondition, and the remaining lifecycle work is asynchronous cleanup.
-	e.status = contract.ExportStatusExpired
+	e.Hold.NextReviewAt = nil
+	e.Hold.LastReviewRemindedAt = nil
 	return nil
+}
+
+// ReviewLegalHold records one 90-day review decision.
+//
+// Continuing is an explicit acknowledgement and schedules the next reminder; it never releases
+// the hold. Releasing delegates to ReleaseLegalHold so the same lifecycle and cleanup rules apply.
+func (e *Export) ReviewLegalHold(reviewer Principal, decision LegalHoldReviewDecision,
+	reason string, now Timestamp, nextReview time.Duration) error {
+	if e == nil {
+		return errors.New("export is nil")
+	}
+	if !reviewer.IsHuman() {
+		return errors.New("a legal hold review requires a human principal")
+	}
+	if !IsKnownLegalHoldReviewDecision(decision) {
+		return fmt.Errorf("undeclared legal hold review decision %q", decision)
+	}
+	if reason == "" {
+		return errors.New("a legal hold review requires a reason")
+	}
+	if !e.Hold.Active {
+		return errors.New("the export is not under legal hold")
+	}
+	if e.status != contract.ExportStatusHeld && e.status != contract.ExportStatusExpired {
+		return transitionError("ExportLifecycle", e.status, "legal_hold_reviewed")
+	}
+	if decision == LegalHoldReviewRelease {
+		return e.ReleaseLegalHold(reviewer, reason, now)
+	}
+	if nextReview <= 0 {
+		return errors.New("a legal hold review requires a positive review interval")
+	}
+	if e.status == contract.ExportStatusHeld {
+		if err := e.ApplyTrigger("legal_hold_reviewed", now); err != nil {
+			return err
+		}
+	}
+	next := now.Add(nextReview)
+	e.Hold.NextReviewAt = &next
+	e.Hold.LastReviewRemindedAt = nil
+	return nil
+}
+
+// MarkLegalHoldReminder records that the review reminder for the current cycle was sent.
+//
+// It is separate from the review decision: sending a reminder must not reset the review clock.
+func (e *Export) MarkLegalHoldReminder(now Timestamp) {
+	if e == nil || !e.Hold.Active {
+		return
+	}
+	reminded := now
+	e.Hold.LastReviewRemindedAt = &reminded
+}
+
+// LegalHoldReviewDue reports whether the current hold cycle needs a reminder at the instant.
+func (e *Export) LegalHoldReviewDue(now Timestamp) bool {
+	if e == nil || !e.Hold.Active || e.Hold.NextReviewAt == nil {
+		return false
+	}
+	if e.Hold.NextReviewAt.After(now) {
+		return false
+	}
+	return e.Hold.LastReviewRemindedAt == nil || e.Hold.LastReviewRemindedAt.Before(*e.Hold.NextReviewAt)
 }
 
 // ValidatePackage checks the integrity record before an export may be marked ready.

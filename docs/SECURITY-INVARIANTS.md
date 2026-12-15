@@ -40,7 +40,7 @@ These invariants apply to every interface: Web, REST, MCP, CLI, Agent, backgroun
 10. An external anchor failure leaves the local audit record and checkpoint durable; it is reported, not silently ignored.
 11. Partial optional evidence is allowed only with explicit missing source/reason/time metadata.
 12. ZIP SHA-256 verifies package bytes against the supplied digest; it is not a digital signature and does not prove signer identity.
-13. Unscanned ordinary binary attachments are excluded from MCP/normal ZIP; password-protected archives are the explicit exception and are included unchanged with Unscanned status after policy confirmation.
+13. Unscanned ordinary binary attachments are excluded from MCP/normal ZIP; password-protected archives are the explicit exception and are included unchanged with Unscanned status after the preauthorization `allow_unscanned` policy confirmation.
 14. Malware-positive attachments are quarantined and never exported, and a detection names the
     signature database that flagged it. Release requires an updated signature database, a clean
     rescan of the quarantined bytes (verified against their recorded digest, performed by the

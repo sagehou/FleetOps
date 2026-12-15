@@ -127,6 +127,10 @@ type ExportPreauthorization struct {
 	Categories []EvidenceKind
 	// Format is always strict_redacted_zip.
 	Format ExportFormat
+	// AllowUnscanned is the Owner/Admin policy confirmation for the Q294 exception: a
+	// passphrase-protected archive may travel unchanged in the ordinary ZIP and is marked
+	// Unscanned. It never admits an ordinary unscanned binary attachment.
+	AllowUnscanned bool
 	// Note is a safe operator reason, never untrusted content.
 	Note      string
 	CreatedBy Principal
@@ -145,9 +149,11 @@ type ExportPreauthorizationRequest struct {
 	OwningUserID *UserID
 	Scope        []ResourceScope
 	Categories   []EvidenceKind
-	Note         string
-	CreatedBy    Principal
-	ExpiresAt    Timestamp
+	// AllowUnscanned is the explicit Owner/Admin Q294 policy confirmation.
+	AllowUnscanned bool
+	Note           string
+	CreatedBy      Principal
+	ExpiresAt      Timestamp
 }
 
 // MaxExportPreauthorizationNote bounds the operator note.
@@ -207,6 +213,7 @@ func NewExportPreauthorization(request ExportPreauthorizationRequest,
 		CreatedAt:    now.UTC(),
 		ExpiresAt:    request.ExpiresAt.UTC(),
 	}
+	grant.AllowUnscanned = request.AllowUnscanned
 	if err := grant.Validate(); err != nil {
 		return nil, err
 	}

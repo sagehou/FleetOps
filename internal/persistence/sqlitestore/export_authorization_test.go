@@ -23,7 +23,7 @@ func TestExportAuthorizationPersistsAndRevokes(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	owner := domain.UserID("user-owner")
-	grant, err := domain.NewExportPreauthorization(domain.ExportPreauthorizationRequest{
+	request := domain.ExportPreauthorizationRequest{
 		ID:           "11111111-1111-4111-8111-111111111111",
 		Grantee:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-1"},
 		OwningUserID: &owner,
@@ -32,7 +32,9 @@ func TestExportAuthorizationPersistsAndRevokes(t *testing.T) {
 		Note:         "nightly incident packet",
 		CreatedBy:    domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-owner"},
 		ExpiresAt:    now.Add(90 * 24 * time.Hour),
-	}, now)
+	}
+	request.AllowUnscanned = true
+	grant, err := domain.NewExportPreauthorization(request, now)
 	if err != nil {
 		t.Fatalf("NewExportPreauthorization: %v", err)
 	}
@@ -52,6 +54,9 @@ func TestExportAuthorizationPersistsAndRevokes(t *testing.T) {
 	}
 	if !stored.AllowsCategory(domain.EvidenceKindTaskRecord) {
 		t.Fatal("the core category was not persisted")
+	}
+	if !stored.AllowUnscanned {
+		t.Fatal("the explicit Q294 policy confirmation was not persisted")
 	}
 
 	active, err := store.ExportAuthorizations().GetActivePreauthorization(ctx,
