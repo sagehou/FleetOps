@@ -24,7 +24,7 @@ func ParseBundle(data []byte) (domain.SkillDeclaration, error) {
 	}
 	var raw any
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return domain.SkillDeclaration{}, fmt.Errorf("%w: the bundle is not valid JSON: %v", domain.ErrSkillDeclaration, err)
+		return domain.SkillDeclaration{}, fmt.Errorf("%w: the bundle is not valid JSON: %w", domain.ErrSkillDeclaration, err)
 	}
 	if err := rejectForbiddenSkillFields(raw); err != nil {
 		return domain.SkillDeclaration{}, err
@@ -33,7 +33,7 @@ func ParseBundle(data []byte) (domain.SkillDeclaration, error) {
 	decoder.DisallowUnknownFields()
 	var declaration domain.SkillDeclaration
 	if err := decoder.Decode(&declaration); err != nil {
-		return domain.SkillDeclaration{}, fmt.Errorf("%w: %v", domain.ErrSkillDeclaration, err)
+		return domain.SkillDeclaration{}, fmt.Errorf("%w: %w", domain.ErrSkillDeclaration, err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {

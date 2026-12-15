@@ -137,12 +137,12 @@ func (i *Installer) Apply(options InstallOptions) (InstallOutcome, error) {
 		return InstallOutcome{}, err
 	}
 	if err := syncDir(base); err != nil {
-		i.rollbackOutcome(outcome)
+		_ = i.rollbackOutcome(outcome)
 		return InstallOutcome{}, err
 	}
 	if i.CommitHook != nil {
 		if err := i.CommitHook(); err != nil {
-			i.rollbackOutcome(outcome)
+			_ = i.rollbackOutcome(outcome)
 			return InstallOutcome{}, fmt.Errorf("skill install commit failed: %w", err)
 		}
 	}

@@ -69,7 +69,7 @@ func NewSourceResolver(config GitHubConfig) (*SourceResolver, error) {
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, errors.New("skill source base URL must not carry user information, a query or a fragment")
 	}
-	if parsed.Scheme != "https" && !(config.AllowLoopbackHTTP && parsed.Scheme == "http") {
+	if parsed.Scheme != "https" && (!config.AllowLoopbackHTTP || parsed.Scheme != "http") {
 		return nil, errors.New("skill source base URL must use https")
 	}
 	if parsed.Scheme == "http" && !isLoopbackHost(parsed.Hostname()) {
@@ -174,13 +174,13 @@ func (r *SourceResolver) Fetch(ctx context.Context, source domain.SkillSource) (
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return FetchedBundle{}, fmt.Errorf("%w: build request: %v", domain.ErrSkillSourceUnavailable, err)
+		return FetchedBundle{}, fmt.Errorf("%w: build request: %w", domain.ErrSkillSourceUnavailable, err)
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "fleetops-skill-source/1")
 	response, err := r.client.Do(request)
 	if err != nil {
-		return FetchedBundle{}, fmt.Errorf("%w: %v", domain.ErrSkillSourceUnavailable, err)
+		return FetchedBundle{}, fmt.Errorf("%w: %w", domain.ErrSkillSourceUnavailable, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
@@ -188,7 +188,7 @@ func (r *SourceResolver) Fetch(ctx context.Context, source domain.SkillSource) (
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, r.maxBytes+1))
 	if err != nil {
-		return FetchedBundle{}, fmt.Errorf("%w: read body: %v", domain.ErrSkillSourceUnavailable, err)
+		return FetchedBundle{}, fmt.Errorf("%w: read body: %w", domain.ErrSkillSourceUnavailable, err)
 	}
 	if int64(len(body)) > r.maxBytes {
 		return FetchedBundle{}, fmt.Errorf("%w: the fetched declaration exceeds %d bytes", domain.ErrSkillDeclaration, r.maxBytes)

@@ -195,12 +195,9 @@ func (s *Server) toolInvokeSkill(ctx context.Context, actor app.Actor, arguments
 	contextViews := make([]skillContextView, 0, len(invocation.Context))
 	for _, resource := range invocation.Context {
 		view := skillContextView{
-			ID: string(resource.ID), Kind: string(resource.Kind), DisplayName: resource.DisplayName,
+			ID: resource.ID, Kind: string(resource.Kind), DisplayName: resource.DisplayName,
 		}
-		if resource.NodeID != nil {
-			nodeID := string(*resource.NodeID)
-			view.NodeID = &nodeID
-		}
+		view.NodeID = resource.NodeID
 		contextViews = append(contextViews, view)
 	}
 	return boundedResult(skillInvocationView{

@@ -91,7 +91,7 @@ func TestSkillGitHubInstallVersionLockAndUpdateCheck(t *testing.T) {
 	versionTwo := skillBundle(t, skillTestDeclaration("2.0.0"))
 	var mu sync.Mutex
 	current := versionOne
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		payload := current
 		mu.Unlock()
@@ -203,7 +203,7 @@ func TestSkillPermissionNonEscalationAndAgentCeiling(t *testing.T) {
 		t.Fatal("permission escalation did not record authz.denied")
 	}
 
-	h.installBundle(t, owner, skillTestDeclaration("1.0.0"), false)
+	h.installBundle(t, owner, skillTestDeclaration("1.0.0"))
 	ownerID := owner.Principal.ID
 	missingPermission := app.Actor{
 		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-missing"},
@@ -253,7 +253,7 @@ func TestSkillAtomicInstallRollsBackOnFailure(t *testing.T) {
 
 	h := newSkillHarness(t, GitHubConfig{})
 	owner := skillOwnerActor()
-	h.installBundle(t, owner, skillTestDeclaration("1.0.0"), false)
+	h.installBundle(t, owner, skillTestDeclaration("1.0.0"))
 	pointerPath := filepath.Join(skillBaseDirectory(h, "node-triage"), "current.json")
 	before, err := os.ReadFile(pointerPath)
 	if err != nil {
@@ -294,7 +294,7 @@ func TestSkillUninstallDoesNotAffectRunningTask(t *testing.T) {
 
 	h := newSkillHarness(t, GitHubConfig{})
 	owner := skillOwnerActor()
-	view := h.installBundle(t, owner, skillTestDeclaration("1.0.0"), false)
+	view := h.installBundle(t, owner, skillTestDeclaration("1.0.0"))
 	taskID := h.createRunningSkillTask(t, "node-triage")
 	result, err := h.service.UninstallSkill(h.ctx, owner, "node-triage", app.SkillFilter{})
 	if err != nil {
@@ -339,7 +339,7 @@ func TestSkillAuditRecordsWhoSkillVersionSourceHashResult(t *testing.T) {
 	h := newSkillHarness(t, GitHubConfig{})
 	owner := skillOwnerActor()
 	versionOne := skillTestDeclaration("1.0.0")
-	h.installBundle(t, owner, versionOne, false)
+	h.installBundle(t, owner, versionOne)
 	h.updateBundle(t, owner, skillTestDeclaration("2.0.0"), nil)
 	if _, err := h.service.InvokeSkill(h.ctx, owner, app.SkillInvokeInput{
 		Name: "node-triage", Scope: domain.SkillInstallScopeGlobal, Parameters: map[string]string{"node_id": "node-x"},
@@ -403,7 +403,7 @@ func TestSkillDynamicContextFiltersByCurrentPermissions(t *testing.T) {
 	declaration.Parameters = nil
 	declaration.Context = &domain.SkillContextSpec{ResourceKinds: []domain.ResourceKind{contract.ResourceKindSystemdUnit}}
 	declaration.Files = map[string]string{"SKILL.md": "# Context\n\nReview the listed units.\n"}
-	h.installBundle(t, owner, declaration, false)
+	h.installBundle(t, owner, declaration)
 
 	instanceView, err := h.service.InvokeSkill(h.ctx, owner, app.SkillInvokeInput{
 		Name: "node-triage", Scope: domain.SkillInstallScopeGlobal,
@@ -447,7 +447,7 @@ func TestSkillInstallFromBundleSupportsWebAndCLIClients(t *testing.T) {
 
 	h := newSkillHarness(t, GitHubConfig{})
 	owner := skillOwnerActor()
-	h.installBundle(t, owner, skillTestDeclaration("1.0.0"), false)
+	h.installBundle(t, owner, skillTestDeclaration("1.0.0"))
 	download, err := h.service.DownloadSkill(h.ctx, owner, "node-triage", app.SkillFilter{})
 	if err != nil {
 		t.Fatalf("download skill: %v", err)

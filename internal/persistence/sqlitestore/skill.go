@@ -28,7 +28,7 @@ const skillInstallColumns = `id, skill_id, skill_name, scope, scope_key, install
 // CreateSkill inserts one Skill identity.
 func (r *skillRepo) CreateSkill(ctx context.Context, skill domain.Skill) error {
 	if err := skill.Validate(); err != nil {
-		return fmt.Errorf("%w: %v", persistence.ErrInvalidRecord, err)
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	return r.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO skills (`+skillColumns+`)
@@ -42,7 +42,7 @@ func (r *skillRepo) CreateSkill(ctx context.Context, skill domain.Skill) error {
 // UpdateSkill updates the mutable identity metadata.
 func (r *skillRepo) UpdateSkill(ctx context.Context, skill domain.Skill) error {
 	if err := skill.Validate(); err != nil {
-		return fmt.Errorf("%w: %v", persistence.ErrInvalidRecord, err)
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	return r.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		result, err := tx.ExecContext(ctx, `UPDATE skills
@@ -108,7 +108,7 @@ func (r *skillRepo) readSkill(ctx context.Context, query string, args ...any) (d
 // CreateSkillRevision appends one immutable revision.
 func (r *skillRepo) CreateSkillRevision(ctx context.Context, revision domain.SkillRevision) error {
 	if err := revision.Validate(); err != nil {
-		return fmt.Errorf("%w: %v", persistence.ErrInvalidRecord, err)
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	declaration, err := marshalJSON(revision.Declaration, "{}")
 	if err != nil {
@@ -172,7 +172,7 @@ func (r *skillRepo) readSkillRevision(ctx context.Context, query string, args ..
 // UpsertSkillInstall inserts or replaces the row for one scope/target.
 func (r *skillRepo) UpsertSkillInstall(ctx context.Context, install domain.SkillInstall) error {
 	if err := install.Validate(); err != nil {
-		return fmt.Errorf("%w: %v", persistence.ErrInvalidRecord, err)
+		return fmt.Errorf("%w: %w", persistence.ErrInvalidRecord, err)
 	}
 	return r.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO skill_installs (`+skillInstallColumns+`)
@@ -284,7 +284,7 @@ func scanSkill(row skillScanner) (domain.Skill, error) {
 	skill.CreatedAt = parsedCreated
 	skill.UpdatedAt = parsedUpdated
 	if err := skill.Validate(); err != nil {
-		return domain.Skill{}, fmt.Errorf("%w: %v", persistence.ErrCorrupt, err)
+		return domain.Skill{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
 	}
 	return skill, nil
 }
@@ -317,7 +317,7 @@ func scanSkillRevision(row skillScanner) (domain.SkillRevision, error) {
 	}
 	revision.InstalledAt = parsedInstalled
 	if err := revision.Validate(); err != nil {
-		return domain.SkillRevision{}, fmt.Errorf("%w: %v", persistence.ErrCorrupt, err)
+		return domain.SkillRevision{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
 	}
 	return revision, nil
 }
@@ -353,7 +353,7 @@ func scanSkillInstall(row skillScanner) (domain.SkillInstall, error) {
 	install.InstalledAt = parsedInstalled
 	install.UpdatedAt = parsedUpdated
 	if err := install.Validate(); err != nil {
-		return domain.SkillInstall{}, fmt.Errorf("%w: %v", persistence.ErrCorrupt, err)
+		return domain.SkillInstall{}, fmt.Errorf("%w: %w", persistence.ErrCorrupt, err)
 	}
 	return install, nil
 }

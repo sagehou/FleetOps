@@ -151,12 +151,12 @@ func skillBundleSource(data []byte) domain.SkillSource {
 	return domain.SkillSource{Kind: domain.SkillSourceBundle, SHA256: SHA256Hex(data)}
 }
 
-func (h *skillHarness) installBundle(t *testing.T, actor app.Actor, declaration domain.SkillDeclaration, pinned bool) app.SkillInstallView {
+func (h *skillHarness) installBundle(t *testing.T, actor app.Actor, declaration domain.SkillDeclaration) app.SkillInstallView {
 	t.Helper()
 	data := skillBundle(t, declaration)
 	view, err := h.service.InstallSkill(h.ctx, actor, app.SkillInstallInput{
 		Source: skillBundleSource(data), Bundle: data, ExpectedSHA256: SHA256Hex(data),
-		Scope: domain.SkillInstallScopeGlobal, Pinned: pinned,
+		Scope: domain.SkillInstallScopeGlobal,
 	})
 	if err != nil {
 		t.Fatalf("install skill: %v", err)

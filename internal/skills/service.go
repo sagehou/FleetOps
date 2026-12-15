@@ -975,10 +975,7 @@ func (s *Service) hasLiveTask(ctx context.Context, name string) bool {
 			}
 		}
 	}
-	if page.HasMore {
-		return true
-	}
-	return false
+	return page.HasMore
 }
 
 func normalizeSkillFilter(filter app.SkillFilter) (domain.SkillInstallScope, string, error) {
