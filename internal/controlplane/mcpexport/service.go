@@ -57,9 +57,9 @@ type Config struct {
 	// attachment-upload tool, so a deployment that has no attachment store can leave this nil.
 	Attachments AttachmentSource
 	// Agents, Users, Nodes and NodeGroups validate grants and resolve scope coverage.
-	Agents AgentReader
-	Users UserReader
-	Nodes NodeReader
+	Agents     AgentReader
+	Users      UserReader
+	Nodes      NodeReader
 	NodeGroups NodeGroupReader
 	// Grants persists preauthorizations.
 	Grants persistence.ExportAuthorizationRepository
@@ -453,13 +453,13 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 		}
 	}
 	result, err := s.jobs.Enqueue(ctx, actor, app.ExportRequest{
-		SnapshotID:          snapshot.ID,
-		Format:              contract.ExportFormatStrictRedactedZip,
-		Profile:             contract.RedactionProfileStrict,
-		AllowUnscanned:      false,
-		IdempotencyKey:      key,
-		Documents:           documents,
-		Attachments:         attachments,
+		SnapshotID:     snapshot.ID,
+		Format:         contract.ExportFormatStrictRedactedZip,
+		Profile:        contract.RedactionProfileStrict,
+		AllowUnscanned: false,
+		IdempotencyKey: key,
+		Documents:      documents,
+		Attachments:    attachments,
 	})
 	if err != nil {
 		failure := mapDurableError(err)

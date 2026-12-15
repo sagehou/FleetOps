@@ -71,20 +71,20 @@ func newTestHarness(t *testing.T) *testHarness {
 	}
 	h.jobs.open = downloadFixture(h.jobs.export)
 	service, err := New(Config{
-		Jobs:       h.jobs,
-		Tasks:      h.tasks,
-		Agents:     h.agents,
-		Users:      h.users,
-		Nodes:      h.nodes,
-		NodeGroups: h.groups,
-		Grants:     h.grants,
-		Snapshots:  h.snapshots,
-		Logs:       h.logs,
-		Attachments: h.attachments,
-		Auditor:    h.audit,
-		Denials:    h.denials,
-		Clock:      h.clock,
-		NewID:      h.newID,
+		Jobs:              h.jobs,
+		Tasks:             h.tasks,
+		Agents:            h.agents,
+		Users:             h.users,
+		Nodes:             h.nodes,
+		NodeGroups:        h.groups,
+		Grants:            h.grants,
+		Snapshots:         h.snapshots,
+		Logs:              h.logs,
+		Attachments:       h.attachments,
+		Auditor:           h.audit,
+		Denials:           h.denials,
+		Clock:             h.clock,
+		NewID:             h.newID,
 		ResourceThreshold: 1024,
 		ResolveActor: func(_ context.Context, actor app.Actor) (app.Actor, error) {
 			if actor.Principal.IsAgent() {
@@ -695,7 +695,9 @@ func (f *fakeTasks) GetTask(_ context.Context, id domain.TaskID) (domain.Task, e
 	return task, nil
 }
 
-type fakeAgents struct{ agents map[domain.AgentIdentityID]domain.AgentIdentity }
+type fakeAgents struct {
+	agents map[domain.AgentIdentityID]domain.AgentIdentity
+}
 
 func newFakeAgents(t *testing.T, id, owner, node string) *fakeAgents {
 	t.Helper()
@@ -718,7 +720,9 @@ func (f *fakeAgents) GetAgentIdentity(_ context.Context,
 	return agent, nil
 }
 
-type fakeUsers struct{ users map[domain.UserID]persistence.UserAccount }
+type fakeUsers struct {
+	users map[domain.UserID]persistence.UserAccount
+}
 
 func newFakeUsers(ids ...domain.UserID) *fakeUsers {
 	users := make(map[domain.UserID]persistence.UserAccount, len(ids))
@@ -925,8 +929,8 @@ func snapshotFixture(t *testing.T, now time.Time) domain.EvidenceSnapshot {
 			Collector:   "control_plane",
 			CollectedAt: now.Add(-time.Hour),
 			NodeStatus: &domain.NodeStatusEvidenceReference{
-				NodeID: "n1",
-				Status: contract.NodeStatusActive,
+				NodeID:    "n1",
+				Status:    contract.NodeStatusActive,
 				ClockSync: domain.ClockSyncState{Synchronized: true, Confidence: "high"},
 			},
 		},
@@ -1026,4 +1030,3 @@ func containsPrefix(values []string, prefix string) bool {
 	}
 	return false
 }
-
