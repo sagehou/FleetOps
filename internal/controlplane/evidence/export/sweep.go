@@ -39,6 +39,9 @@ func (s *Service) SweepExports(ctx context.Context, now domain.Timestamp) (app.E
 	if err := s.processCleanup(ctx, now, &report); err != nil {
 		errs = append(errs, err)
 	}
+	if err := s.sweepHoldReviews(ctx, now, &report); err != nil {
+		errs = append(errs, err)
+	}
 	if err := s.scanOrphans(ctx, now, &report); err != nil {
 		errs = append(errs, err)
 	}
@@ -169,7 +172,8 @@ func (s *Service) expireReady(ctx context.Context, now domain.Timestamp,
 			errs = append(errs, err)
 			continue
 		}
-		if current.Status() != contract.ExportStatusReady {
+		if current.Status() != contract.ExportStatusReady &&
+			current.Status() != contract.ExportStatusHeld {
 			continue
 		}
 		held, holdErr := s.isHeld(ctx, current)
@@ -180,13 +184,14 @@ func (s *Service) expireReady(ctx context.Context, now domain.Timestamp,
 		if held {
 			continue
 		}
+		previous := current.Status()
 		graceUntil := now.Add(s.downloadGrace)
 		if err := current.Expire(now, graceUntil); err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-			if err := repos.Exports().UpdateExport(ctx, current, contract.ExportStatusReady,
+			if err := repos.Exports().UpdateExport(ctx, current, previous,
 				current.Attempt, current.LeaseOwner, now); err != nil {
 				return err
 			}
@@ -210,6 +215,16 @@ func (s *Service) expireReady(ctx context.Context, now domain.Timestamp,
 		report.Expired++
 	}
 	return errors.Join(errs...)
+}
+
+// sweepHoldReviews records the review reminder counts in the sweep report.
+func (s *Service) sweepHoldReviews(ctx context.Context, now domain.Timestamp,
+	report *app.ExportSweepReport) error {
+	reviews, err := s.SweepLegalHoldReviews(ctx, now)
+	report.HoldReviewsDue = reviews.Due
+	report.HoldRemindersSent = reviews.Reminded
+	report.HoldRemindersFailed = reviews.Failed
+	return err
 }
 
 // processCleanup performs one bounded batch of durable cleanup retries.
@@ -242,29 +257,7 @@ func (s *Service) runCleanup(ctx context.Context, job persistence.ExportCleanupJ
 		return err
 	}
 	if job.Kind == persistence.ExportCleanupArtifact {
-		held, holdErr := s.isHeld(ctx, current)
-		if holdErr != nil {
-			return holdErr
-		}
-		if held {
-			return s.retryCleanup(ctx, job, now, "legal_hold", false, report)
-		}
-		if current.ArtifactDeletedAt != nil || current.StorageKey == "" {
-			return s.completeArtifactCleanup(ctx, job, current, now)
-		}
-		if current.Status() == contract.ExportStatusReady && current.DeletedAt == nil {
-			// The artifact is still live and not due yet. Put the job back without treating the
-			// hold as a failure.
-			return s.retryCleanup(ctx, job, now, "not_due", false, report)
-		}
-		if err := s.storage.DeleteArtifact(current.StorageKey); err != nil {
-			return s.cleanupFailure(ctx, job, now, "artifact_delete_failed", report)
-		}
-		if err := s.completeArtifactCleanup(ctx, job, current, now); err != nil {
-			return err
-		}
-		report.ArtifactsDeleted++
-		return nil
+		return s.removeArtifact(ctx, job, now, report)
 	}
 	if err := s.storage.DeleteStaging(job.ExportID); err != nil {
 		return s.cleanupFailure(ctx, job, now, "staging_delete_failed", report)
@@ -285,47 +278,112 @@ func (s *Service) runCleanup(ctx context.Context, job persistence.ExportCleanupJ
 	return nil
 }
 
-// completeArtifactCleanup marks one artifact removed and the cleanup job done.
-func (s *Service) completeArtifactCleanup(ctx context.Context, job persistence.ExportCleanupJob,
-	current domain.Export, now domain.Timestamp) error {
-	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		if current.ArtifactDeletedAt == nil {
-			current.MarkArtifactDeleted(now)
-			if err := repos.Exports().UpdateExport(ctx, current, current.Status(),
-				current.Attempt, current.LeaseOwner, now); err != nil {
-				return err
-			}
-			if err := s.recordAuditTx(ctx, repos, systemExportActor(),
-				domain.AuditActionEvidenceExportArtifactDeleted, contract.AuditOutcomeSuccess,
-				current, map[string]any{
-					"export_id": current.ID,
-					"sha256":    integritySHA(current),
-				}); err != nil {
-				return err
-			}
-		}
-		return repos.Exports().CompleteExportCleanup(ctx, job.ID, now)
-	})
-	if err != nil {
-		return err
-	}
-	return nil
+// Artifact-removal decisions that are not failures. They return the job to the queue without
+// consuming an attempt; a Legal Hold may last months and must not exhaust the failure budget.
+var (
+	errArtifactHeld   = errors.New("export artifact is under legal hold")
+	errArtifactNotDue = errors.New("export artifact is not due")
+)
+
+// artifactDeleteError carries one real filesystem deletion failure out of the transaction.
+type artifactDeleteError struct {
+	cause error
 }
 
-// retryCleanup returns a job to the queue without counting it as a hard failure.
-func (s *Service) retryCleanup(ctx context.Context, job persistence.ExportCleanupJob,
-	now domain.Timestamp, code string, terminal bool, report *app.ExportSweepReport) error {
-	next := now.Add(s.cleanupMaxDelay)
-	if terminal {
-		report.CleanupFailed++
-	} else {
-		report.CleanupRetried++
-	}
-	if err := s.store.Exports().FailExportCleanup(ctx, job.ID, code, next, terminal, now); err != nil {
+// Error implements error.
+func (e *artifactDeleteError) Error() string { return "export artifact deletion failed" }
+
+// Unwrap exposes the storage failure.
+func (e *artifactDeleteError) Unwrap() error { return e.cause }
+
+// removeArtifact re-checks Legal Hold and deletes one package inside a single write transaction.
+//
+// The write transaction is what makes the hold/delete race atomic: a hold transition and this
+// deletion both need the same row, so SQLite serializes them. Whichever commits first wins. When
+// the hold wins, the transaction performs no deletion and the job is deferred. When the deletion
+// wins, a later hold attempt sees artifact_deleted_at and is refused instead of claiming to
+// protect bytes that are already gone. File deletion happens inside that transaction; it is one
+// local unlink, bounded and non-blocking compared with the evidence lifetime it protects.
+func (s *Service) removeArtifact(ctx context.Context, job persistence.ExportCleanupJob,
+	now domain.Timestamp, report *app.ExportSweepReport) error {
+	deleted := false
+	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		current, err := repos.Exports().GetExport(ctx, job.ExportID)
+		if err != nil {
+			if errors.Is(err, persistence.ErrNotFound) {
+				// The export metadata is never deleted by this build, but a row removed by an
+				// operator must not leave the cleanup queue stuck forever.
+				return repos.Exports().CompleteExportCleanup(ctx, job.ID, now)
+			}
+			return err
+		}
+		held, holdErr := s.isHeld(ctx, current)
+		if holdErr != nil {
+			return holdErr
+		}
+		if held {
+			return errArtifactHeld
+		}
+		if current.ArtifactDeletedAt != nil || current.StorageKey == "" {
+			return repos.Exports().CompleteExportCleanup(ctx, job.ID, now)
+		}
+		if current.Status() == contract.ExportStatusReady && current.DeletedAt == nil {
+			// The artifact is still live and not due yet. Put the job back without treating the
+			// hold as a failure.
+			return errArtifactNotDue
+		}
+		if err := s.storage.DeleteArtifact(current.StorageKey); err != nil {
+			return &artifactDeleteError{cause: err}
+		}
+		current.MarkArtifactDeleted(now)
+		if err := repos.Exports().UpdateExport(ctx, current, current.Status(),
+			current.Attempt, current.LeaseOwner, now); err != nil {
+			return err
+		}
+		if err := s.recordAuditTx(ctx, repos, systemExportActor(),
+			domain.AuditActionEvidenceExportArtifactDeleted, contract.AuditOutcomeSuccess,
+			current, map[string]any{
+				"export_id": current.ID,
+				"sha256":    integritySHA(current),
+			}); err != nil {
+			return err
+		}
+		if err := repos.Exports().CompleteExportCleanup(ctx, job.ID, now); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	switch {
+	case err == nil:
+		if deleted {
+			report.ArtifactsDeleted++
+		}
+		return nil
+	case errors.Is(err, errArtifactHeld):
+		return s.deferCleanup(ctx, job, now, "legal_hold", report)
+	case errors.Is(err, errArtifactNotDue):
+		return s.deferCleanup(ctx, job, now, "not_due", report)
+	default:
+		var deleteErr *artifactDeleteError
+		if errors.As(err, &deleteErr) {
+			return s.cleanupFailure(ctx, job, now, "artifact_delete_failed", report)
+		}
 		return err
 	}
-	if terminal {
-		return s.notifyCleanupFailure(ctx, job.ExportID, job.Attempts, code)
+}
+
+// deferCleanup returns a job to the queue without consuming a deletion attempt.
+func (s *Service) deferCleanup(ctx context.Context, job persistence.ExportCleanupJob,
+	now domain.Timestamp, code string, report *app.ExportSweepReport) error {
+	next := now.Add(s.cleanupMaxDelay)
+	report.CleanupRetried++
+	if err := s.store.Exports().DeferExportCleanup(ctx, job.ID, code, next, now); err != nil {
+		return err
+	}
+	if code == "legal_hold" {
+		s.logger.Info("export cleanup deferred by Legal Hold",
+			slog.String("export_id", job.ExportID), slog.Time("next_attempt", next))
 	}
 	return nil
 }
@@ -396,12 +454,13 @@ func (s *Service) isHeld(ctx context.Context, export domain.Export) (bool, error
 		held, err := s.legalHold.Held(ctx, export)
 		if err != nil {
 			// A guard we cannot read must fail closed: deleting evidence because the hold
-			// lookup failed is the one outcome that cannot be repaired.
+			// lookup failed is the one outcome that cannot be repaired. The caller turns this
+			// into a retry, never into a completed cleanup.
 			return true, fmt.Errorf("export: read Legal Hold state: %w", err)
 		}
 		return held, nil
 	}
-	return export.Hold.Active || export.Status() == contract.ExportStatusHeld, nil
+	return ActiveHoldGuard{}.Held(ctx, export)
 }
 
 // scanOrphans removes old files that no live export references.

@@ -103,3 +103,4 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Hold is indefinite until explicitly released; send a review reminder every 90 days. Bulk hold is supported; each Export has independent hold state.
 - Owner may release any hold. Admin may release only within their management scope. Release requires fresh MFA and a reason.
 - Hold preserves the ZIP, Export metadata and related audit only; it does not extend underlying log/monitoring retention.
+- The implementation, bulk rules, review decisions and cleanup race are documented in [LEGAL-HOLD.md](LEGAL-HOLD.md).

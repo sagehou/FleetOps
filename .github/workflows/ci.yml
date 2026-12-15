@@ -1426,7 +1426,7 @@ jobs:
             TestApplicationStateContainsNoCredentialSecrets
             TestCLIDisasterRecoveryBackupAndDrillClosedLoop
             TestCLIDisasterRecoveryStatusReadsLatestWorkflow
-            TestMigrationHistoryIsContiguousThrough0034
+            TestMigrationHistoryIsContiguousThrough0035
           )
           log=dist/drills/test.log
           failing=0
@@ -4109,7 +4109,7 @@ jobs:
             TestExportExecutionFreeSpaceIsRechecked
             TestExportStagingKeyIsClearedAfterCleanup
             TestExportCleanupFlagsChangeBackoffAndAttempts
-            TestMigrationHistoryIsContiguousThrough0034
+            TestMigrationHistoryIsContiguousThrough0035
           )
           log=dist/exportjobs/test.log
           missing=0
@@ -4136,6 +4136,102 @@ jobs:
         with:
           name: exportjobs-reports
           path: dist/exportjobs/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
+  # Export ID Legal Hold, bulk hold and the 90-day review (Issue #49).
+  # ---------------------------------------------------------------------------
+  legalhold:
+    name: legalhold
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/legalhold
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "storage=private temporary directory under a test-owned data dir"
+          } | tee dist/legalhold/build-metadata.txt
+
+      - name: Legal Hold, bulk hold, review and race tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make legalhold-verify 2>&1 | tee dist/legalhold/verify.log
+
+      - name: Legal Hold coverage summary
+        if: always()
+        run: |
+          if [ -s dist/legalhold/coverage.out ]; then
+            {
+              echo '### Legal Hold coverage'
+              echo '```text'
+              go tool cover -func=dist/legalhold/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        run: |
+          set -euo pipefail
+          required=(
+            TestLegalHoldLifecycle
+            TestLegalHoldReleaseIsGuarded
+            TestLegalHoldReleaseBeforeLifetimeStaysHeld
+            TestLegalHoldReviewContinueResetsClock
+            TestLegalHoldCanProtectAnExpiredPackage
+            TestLegalHoldBlocksCleanupQueueAndPreservesArtifact
+            TestLegalHoldReleaseRestoresTTLCleanup
+            TestLegalHoldBatchIsIdempotentAndScoped
+            TestLegalHoldReviewReminderAndResultsAreAudited
+            TestLegalHoldDeletionRaceIsAtomic
+            TestLegalHoldAuthorizationMFAAndAudit
+            TestLegalHoldGuardFailureFailsClosed
+            TestExportLegalHoldSeamSkipsExpiry
+            TestMigrationHistoryIsContiguousThrough0035
+          )
+          log=dist/legalhold/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name} " "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^legalhold: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/legalhold/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the Legal Hold acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran (gate verified ${count})"
+
+      - name: Upload Legal Hold reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: legalhold-reports
+          path: dist/legalhold/
           if-no-files-found: warn
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -4925,6 +5021,7 @@ jobs:
       - redaction
       - exportjobs
       - zip
+      - legalhold
       - helper
       - bootstrap
       - identity
@@ -4975,6 +5072,7 @@ jobs:
         redaction=${{ needs.redaction.result }}
         exportjobs=${{ needs.exportjobs.result }}
         zip=${{ needs.zip.result }}
+        legalhold=${{ needs.legalhold.result }}
         helper=${{ needs.helper.result }}
         bootstrap=${{ needs.bootstrap.result }}
         identity=${{ needs.identity.result }}

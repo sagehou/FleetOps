@@ -104,6 +104,11 @@ type ExportSweepReport struct {
 	CleanupRetried   int
 	CleanupFailed    int
 	OrphansDeleted   int
+	// Legal Hold review counts (Issue #49). A reminder is reported separately from a cleanup
+	// retry so an operator can tell a held package from a broken one.
+	HoldReviewsDue      int
+	HoldRemindersSent   int
+	HoldRemindersFailed int
 }
 
 // ExportMaintenanceService is the narrow scheduler entry point.

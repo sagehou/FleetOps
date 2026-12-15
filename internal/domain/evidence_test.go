@@ -203,6 +203,74 @@ func TestLegalHoldReleaseIsGuarded(t *testing.T) {
 	}
 }
 
+// TestLegalHoldReleaseBeforeLifetimeStaysHeld proves a released hold does not become a package
+// that bypasses the ordinary TTL: the export remains held until the lifetime elapses.
+func TestLegalHoldReleaseBeforeLifetimeStaysHeld(t *testing.T) {
+	export := newReadyExport(t)
+	owner := userPrincipal(t)
+	if err := export.ApplyLegalHold(owner, "litigation hold", fixedNow); err != nil {
+		t.Fatalf("ApplyLegalHold: %v", err)
+	}
+	if err := export.ReleaseLegalHold(owner, "hold lifted early", fixedNow); err != nil {
+		t.Fatalf("ReleaseLegalHold: %v", err)
+	}
+	if export.Hold.Active || export.Status() != contract.ExportStatusHeld {
+		t.Fatalf("early release = %q active=%v, want held inactive", export.Status(), export.Hold.Active)
+	}
+	later := fixedNow.Add(2 * time.Hour)
+	if err := export.Expire(later, later.Add(time.Minute)); err != nil {
+		t.Fatalf("Expire after early release: %v", err)
+	}
+	if export.Status() != contract.ExportStatusExpired {
+		t.Fatalf("released hold was not expired: %q", export.Status())
+	}
+}
+
+// TestLegalHoldReviewContinueResetsClock proves a review is an acknowledgement, not a release.
+func TestLegalHoldReviewContinueResetsClock(t *testing.T) {
+	export := newReadyExport(t)
+	owner := userPrincipal(t)
+	if err := export.ApplyLegalHold(owner, "litigation hold", fixedNow); err != nil {
+		t.Fatalf("ApplyLegalHold: %v", err)
+	}
+	first := *export.Hold.NextReviewAt
+	reviewed := first.Add(time.Hour)
+	if err := export.ReviewLegalHold(owner, domain.LegalHoldReviewContinue,
+		"still in litigation", reviewed, domain.DefaultLegalHoldReviewInterval); err != nil {
+		t.Fatalf("ReviewLegalHold: %v", err)
+	}
+	if export.Hold.Active != true || export.Status() != contract.ExportStatusHeld {
+		t.Fatalf("continue review changed the hold: %+v", export.Hold)
+	}
+	if export.Hold.NextReviewAt == nil || !export.Hold.NextReviewAt.Equal(
+		reviewed.Add(domain.DefaultLegalHoldReviewInterval)) {
+		t.Fatalf("continue review did not reset the review clock: %v", export.Hold.NextReviewAt)
+	}
+}
+
+// TestLegalHoldCanProtectAnExpiredPackage proves a hold may be placed after the TTL elapsed, so
+// the cleanup queue cannot race an expiring package without a guard.
+func TestLegalHoldCanProtectAnExpiredPackage(t *testing.T) {
+	export := newReadyExport(t)
+	owner := userPrincipal(t)
+	if err := export.Expire(fixedNow, fixedNow.Add(time.Minute)); err != nil {
+		t.Fatalf("Expire: %v", err)
+	}
+	if err := export.ApplyLegalHoldWithReview(owner, "late litigation hold",
+		fixedNow, domain.DefaultLegalHoldReviewInterval); err != nil {
+		t.Fatalf("ApplyLegalHoldWithReview on expired export: %v", err)
+	}
+	if export.Status() != contract.ExportStatusExpired || !export.Hold.Active {
+		t.Fatalf("late hold = %q active=%v, want expired active", export.Status(), export.Hold.Active)
+	}
+	if err := export.ReleaseLegalHold(owner, "late hold lifted", fixedNow); err != nil {
+		t.Fatalf("ReleaseLegalHold on expired hold: %v", err)
+	}
+	if export.Hold.Active || export.Status() != contract.ExportStatusExpired {
+		t.Fatalf("released expired hold = %q active=%v", export.Status(), export.Hold.Active)
+	}
+}
+
 // TestSubscriptionLeaseIsNotASession pins the distinction the contract relies on.
 func TestSubscriptionLeaseIsNotASession(t *testing.T) {
 	lease, err := domain.NewSubscriptionLease("lease-1", "agent-1",

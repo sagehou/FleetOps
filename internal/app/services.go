@@ -1189,6 +1189,9 @@ type Services struct {
 	Exports ExportJobService
 	// ExportMaintenance is the scheduler entry point implemented by the export service.
 	ExportMaintenance ExportMaintenanceService
+	// LegalHold is the Export ID hold, bulk hold and 90-day review surface owned by Issue #49.
+	// It is implemented by the same service that owns the export row and the cleanup queue.
+	LegalHold LegalHoldService
 	ResourceGraph     ResourceGraphService
 	MCP               McpService
 	Health            HealthService

@@ -34,7 +34,8 @@ const exportColumns = `
 	redaction_run_id, allow_unscanned, attempt, progress, failure_code, failure_detail,
 	storage_key, staging_key, reserved_bytes, started_at, finished_at, cancel_requested_at,
 	cancel_reason, download_grace_until, artifact_deleted_at, idempotency_key, request_hash,
-	creator_authorization, lease_owner, lease_expires_at, scope_instance, updated_at`
+	creator_authorization, lease_owner, lease_expires_at, scope_instance, updated_at,
+	hold_last_review_reminded_at`
 
 // CreateExport inserts one admitted export and its scope index.
 func (e *exportRepo) CreateExport(ctx context.Context, export domain.Export) error {
@@ -64,8 +65,9 @@ INSERT INTO exports (
 	redaction_run_id, allow_unscanned, attempt, progress, failure_code, failure_detail,
 	storage_key, staging_key, reserved_bytes, started_at, finished_at, cancel_requested_at,
 	cancel_reason, download_grace_until, artifact_deleted_at, idempotency_key, request_hash,
-	creator_authorization, lease_owner, lease_expires_at, scope_instance, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	creator_authorization, lease_owner, lease_expires_at, scope_instance, updated_at,
+	hold_last_review_reminded_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			export.ID, string(export.Format), string(export.Status()), nullStringPtr(export.TaskID),
 			nullStringPtr(export.PlanID), scope, formatTime(export.CutoffAt),
 			string(export.Redaction.Profile), rules, export.Redaction.RedactedFieldCount,
@@ -86,6 +88,7 @@ INSERT INTO exports (
 			formatTimePtr(export.ArtifactDeletedAt), export.IdempotencyKey, export.RequestHash,
 			authorization, export.LeaseOwner, formatTimePtr(export.LeaseExpiresAt),
 			boolToInt(domain.HasInstanceScope(export.Scope)), formatTime(export.CreatedAt),
+			formatTimePtr(export.Hold.LastReviewRemindedAt),
 		)
 		if err != nil {
 			return fmt.Errorf("create export: %w", err)
@@ -160,7 +163,8 @@ UPDATE exports SET
 	staging_key = ?, reserved_bytes = ?, started_at = ?, finished_at = ?,
 	cancel_requested_at = ?, cancel_reason = ?, download_grace_until = ?,
 	artifact_deleted_at = ?, idempotency_key = ?, request_hash = ?, creator_authorization = ?,
-	lease_owner = ?, lease_expires_at = ?, scope_instance = ?, updated_at = ?
+	lease_owner = ?, lease_expires_at = ?, scope_instance = ?, updated_at = ?,
+	hold_last_review_reminded_at = ?
 WHERE id = ? AND status = ? AND attempt = ? AND lease_owner = ?`,
 			string(export.Status()), nullStringPtr(export.TaskID), nullStringPtr(export.PlanID),
 			scope, formatTime(export.CutoffAt), formatTime(export.ExpiresAt),
@@ -181,7 +185,8 @@ WHERE id = ? AND status = ? AND attempt = ? AND lease_owner = ?`,
 			formatTimePtr(export.DownloadGraceUntil), formatTimePtr(export.ArtifactDeletedAt),
 			export.IdempotencyKey, export.RequestHash, authorization, export.LeaseOwner,
 			formatTimePtr(export.LeaseExpiresAt), boolToInt(domain.HasInstanceScope(export.Scope)),
-			formatTime(now), export.ID, string(expectedStatus), expectedAttempt, expectedLeaseOwner,
+			formatTime(now), formatTimePtr(export.Hold.LastReviewRemindedAt),
+			export.ID, string(expectedStatus), expectedAttempt, expectedLeaseOwner,
 		)
 		if err != nil {
 			return fmt.Errorf("update export: %w", err)
@@ -314,6 +319,7 @@ func scanExport(scanner interface{ Scan(...any) error }) (domain.Export, error) 
 		startedAt, finishedAt, cancelRequestedAt                     sql.NullString
 		downloadGraceUntil, artifactDeletedAt                        sql.NullString
 		leaseExpiresAt                                               sql.NullString
+		holdLastReview                                               sql.NullString
 	)
 	if err := scanner.Scan(
 		&id, &format, &status, &taskID, &planID, &scope, &cutoffAt, &redactionProfile, &rules,
@@ -325,6 +331,7 @@ func scanExport(scanner interface{ Scan(...any) error }) (domain.Export, error) 
 		&storageKey, &stagingKey, &reservedBytes, &startedAt, &finishedAt, &cancelRequestedAt,
 		&cancelReason, &downloadGraceUntil, &artifactDeletedAt, &idempotencyKey, &requestHash,
 		&authorization, &leaseOwner, &leaseExpiresAt, &scopeInstance, &updatedAt,
+		&holdLastReview,
 	); err != nil {
 		return domain.Export{}, err
 	}
@@ -408,6 +415,7 @@ func scanExport(scanner interface{ Scan(...any) error }) (domain.Export, error) 
 		export.Hold.Reason = holdReason
 		export.Hold.HeldAt = nilTime(holdHeldAt)
 		export.Hold.NextReviewAt = nilTime(holdNextReview)
+		export.Hold.LastReviewRemindedAt = nilTime(holdLastReview)
 		if holdHeldByKind.Valid && holdHeldByID.Valid {
 			heldBy, holdErr := domain.NewPrincipal(
 				domain.PrincipalKind(holdHeldByKind.String), holdHeldByID.String)
@@ -739,18 +747,120 @@ ORDER BY lease_expires_at ASC LIMIT ?`, formatTime(now), limit)
 	return scanExportRows(rows)
 }
 
-// ListDueExpiredExports returns ready packages past their lifetime.
+// ListDueExpiredExports returns ready packages past their lifetime and held packages whose hold
+// was released before the lifetime elapsed, so the ordinary TTL still applies to them.
 func (e *exportRepo) ListDueExpiredExports(ctx context.Context,
 	now domain.Timestamp, limit int) ([]domain.Export, error) {
 	limit = exportLimit(limit)
 	rows, err := e.r.read().QueryContext(ctx, `SELECT `+exportColumns+`
-FROM exports WHERE status = 'ready' AND expires_at <= ?
+FROM exports
+WHERE expires_at <= ? AND (status = 'ready' OR (status = 'held' AND hold_active = 0))
 ORDER BY expires_at ASC LIMIT ?`, formatTime(now), limit)
 	if err != nil {
 		return nil, fmt.Errorf("list due export expiries: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	return scanExportRows(rows)
+}
+
+// UpdateExportHold writes only the Legal Hold guard and its review clock.
+//
+// The compare-and-set covers the lifecycle status, the previous hold flag and the previous review
+// instant, so a second release, a stale reminder or a hold that races a deletion cannot commit a
+// stale value. A package whose artifact was already removed (or logically deleted) is refused when
+// the caller is placing a hold: a hold cannot resurrect bytes that no longer exist.
+func (e *exportRepo) UpdateExportHold(ctx context.Context, export domain.Export,
+	expectedStatus domain.ExportStatus, expectedHoldActive bool,
+	expectedNextReview *domain.Timestamp, requireArtifact bool, now domain.Timestamp) error {
+	if now.IsZero() {
+		return fmt.Errorf("%w: an export hold update requires an instant", persistence.ErrInvalidRecord)
+	}
+	if !contract.ExportLifecycleIsKnown(expectedStatus) ||
+		!contract.ExportLifecycleIsKnown(export.Status()) {
+		return fmt.Errorf("%w: undeclared export status in hold update", persistence.ErrInvalidRecord)
+	}
+	if export.Hold.Active {
+		if export.Hold.HeldAt == nil || export.Hold.HeldBy == nil ||
+			export.Hold.Reason == "" || export.Hold.NextReviewAt == nil {
+			return fmt.Errorf("%w: an active hold requires who, when, why and a review instant",
+				persistence.ErrInvalidRecord)
+		}
+		if !export.Hold.HeldBy.IsHuman() {
+			return fmt.Errorf("%w: a legal hold requires a human principal",
+				persistence.ErrInvalidRecord)
+		}
+	}
+	err := e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, execErr := tx.ExecContext(ctx, `
+UPDATE exports SET
+	status = ?, hold_active = ?, hold_held_at = ?, hold_held_by_kind = ?, hold_held_by_id = ?,
+	hold_reason = ?, hold_next_review_at = ?, hold_last_review_reminded_at = ?, updated_at = ?
+WHERE id = ? AND status = ? AND hold_active = ?
+	AND ((? IS NULL AND hold_next_review_at IS NULL) OR hold_next_review_at = ?)
+	AND (? = 0 OR (deleted_at IS NULL AND artifact_deleted_at IS NULL))`,
+			string(export.Status()), boolToInt(export.Hold.Active),
+			formatTimePtr(export.Hold.HeldAt), exportHoldByKind(export.Hold),
+			exportHoldByID(export.Hold), export.Hold.Reason,
+			formatTimePtr(export.Hold.NextReviewAt),
+			formatTimePtr(export.Hold.LastReviewRemindedAt), formatTime(now),
+			export.ID, string(expectedStatus), boolToInt(expectedHoldActive),
+			formatTimePtr(expectedNextReview), formatTimePtr(expectedNextReview),
+			boolToInt(requireArtifact))
+		if execErr != nil {
+			return fmt.Errorf("update export legal hold: %w", execErr)
+		}
+		changed, rowsErr := result.RowsAffected()
+		if rowsErr != nil {
+			return fmt.Errorf("read export hold update result: %w", rowsErr)
+		}
+		if changed == 0 {
+			return persistence.ErrConflict
+		}
+		return nil
+	})
+	return err
+}
+
+// ListDueHoldReviews returns active holds whose 90-day review is due and not yet reminded.
+func (e *exportRepo) ListDueHoldReviews(ctx context.Context,
+	now domain.Timestamp, limit int) ([]domain.Export, error) {
+	limit = exportLimit(limit)
+	rows, err := e.r.read().QueryContext(ctx, `SELECT `+exportColumns+`
+FROM exports
+WHERE hold_active = 1 AND hold_next_review_at IS NOT NULL AND hold_next_review_at <= ?
+  AND (hold_last_review_reminded_at IS NULL OR hold_last_review_reminded_at < hold_next_review_at)
+ORDER BY hold_next_review_at ASC, id ASC LIMIT ?`, formatTime(now), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list due legal hold reviews: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanExportRows(rows)
+}
+
+// MarkExportHoldReminded records one reminder for the current review cycle.
+func (e *exportRepo) MarkExportHoldReminded(ctx context.Context, id domain.ExportID,
+	expectedNextReview domain.Timestamp, now domain.Timestamp) error {
+	if expectedNextReview.IsZero() || now.IsZero() {
+		return fmt.Errorf("%w: a hold reminder requires an instant", persistence.ErrInvalidRecord)
+	}
+	err := e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, execErr := tx.ExecContext(ctx, `
+UPDATE exports SET hold_last_review_reminded_at = ?, updated_at = ?
+WHERE id = ? AND hold_active = 1 AND hold_next_review_at = ?`,
+			formatTime(now), formatTime(now), id, formatTime(expectedNextReview))
+		if execErr != nil {
+			return fmt.Errorf("mark export hold reminded: %w", execErr)
+		}
+		changed, rowsErr := result.RowsAffected()
+		if rowsErr != nil {
+			return fmt.Errorf("read hold reminder result: %w", rowsErr)
+		}
+		if changed == 0 {
+			return persistence.ErrConflict
+		}
+		return nil
+	})
+	return err
 }
 
 // scanExportRows reads a result set of exportColumns.
@@ -1085,6 +1195,36 @@ WHERE id = ?`, state, formatTime(next), code, formatTime(now), id)
 		changed, rowsErr := result.RowsAffected()
 		if rowsErr != nil {
 			return fmt.Errorf("read cleanup failure result: %w", rowsErr)
+		}
+		if changed == 0 {
+			return persistence.ErrNotFound
+		}
+		return nil
+	})
+	return err
+}
+
+// DeferExportCleanup returns a claimed job to the queue without consuming an attempt.
+//
+// It is the Legal Hold and not-yet-due path: the row stays pending and keeps its history, so a
+// hold that lasts months cannot exhaust the bounded deletion-failure budget.
+func (e *exportRepo) DeferExportCleanup(ctx context.Context, id string, code string,
+	next domain.Timestamp, now domain.Timestamp) error {
+	if next.IsZero() || now.IsZero() {
+		return fmt.Errorf("%w: a cleanup deferral requires an instant", persistence.ErrInvalidRecord)
+	}
+	err := e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, execErr := tx.ExecContext(ctx, `
+UPDATE export_cleanup_queue
+SET state = 'pending', next_attempt_at = ?, lease_owner = '', lease_expires_at = NULL,
+	last_error_code = ?, updated_at = ?
+WHERE id = ?`, formatTime(next), code, formatTime(now), id)
+		if execErr != nil {
+			return fmt.Errorf("defer export cleanup: %w", execErr)
+		}
+		changed, rowsErr := result.RowsAffected()
+		if rowsErr != nil {
+			return fmt.Errorf("read cleanup deferral result: %w", rowsErr)
 		}
 		if changed == 0 {
 			return persistence.ErrNotFound

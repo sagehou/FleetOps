@@ -167,8 +167,14 @@ The cleanup queue is a table, not a timer:
 - after `--export-cleanup-max-attempts` (default 10) the row is `failed`, an
   `evidence.export_cleanup_failed` audit record is written and the optional admin notification port
   is called;
-- a held export is never auto-cleaned. The `LegalHoldGuard` port is the #49 seam; the default guard
-  reads `Hold.Active`/`held`.
+- a held export is never auto-cleaned. The `LegalHoldGuard` port is the #49 seam and the production
+  build wires `NewActiveHoldGuard()`; a guard lookup error fails closed.
+- the hold check and the artifact unlink happen inside one write transaction, so a concurrent hold
+  and deletion serialize. If the hold wins, the cleanup job is deferred without consuming an
+  attempt; if deletion wins, a later hold attempt is refused because the artifact is gone.
+- a released hold returns the package to the ordinary TTL: either the cleanup queue is rescheduled
+  immediately (lifetime already elapsed) or the next expiry sweep moves the released `held` row to
+  `expired`. See [LEGAL-HOLD.md](LEGAL-HOLD.md).
 
 The orphan scan removes only unreferenced files older than the orphan grace (default 1h). It is a
 safety net for a crash between a filesystem write and a database update; it never removes a file a
@@ -268,6 +274,7 @@ Cancellation is `cancelled`, not a failure. An unknown outcome is not invented: 
 | `--export-sweep-interval` / `--export-cleanup-batch` | `30s` / `50` |
 | `--export-cleanup-base-delay` / `--export-cleanup-max-delay` | `30s` / `1h` |
 | `--export-cleanup-max-attempts` | `10` |
+| `--export-hold-review-interval` | `2160h` (90 days) |
 
 ## Testing and CI
 
