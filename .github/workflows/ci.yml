@@ -1424,7 +1424,7 @@ jobs:
             TestApplicationStateContainsNoCredentialSecrets
             TestCLIDisasterRecoveryBackupAndDrillClosedLoop
             TestCLIDisasterRecoveryStatusReadsLatestWorkflow
-            TestMigrationHistoryIsContiguousThrough0033
+            TestMigrationHistoryIsContiguousThrough0034
           )
           log=dist/drills/test.log
           failing=0
