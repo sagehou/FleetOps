@@ -136,6 +136,9 @@ type ExportPreauthorization struct {
 	CreatedBy Principal
 	CreatedAt Timestamp
 	ExpiresAt Timestamp
+	// ExpiryRemindedAt is the one-shot marker written after the Owner/Admin expiry reminder was
+	// accepted by the notification port. It is never rewritten and never extends ExpiresAt.
+	ExpiryRemindedAt *Timestamp
 	// RevokedAt is set exactly once. A revoked grant is never reactivated.
 	RevokedAt    *Timestamp
 	RevokedBy    *Principal
@@ -272,6 +275,12 @@ func (p ExportPreauthorization) Validate() error {
 	if len(p.Note) > MaxExportPreauthorizationNote {
 		return errors.New("the export preauthorization note exceeds its bound")
 	}
+	if p.ExpiryRemindedAt != nil {
+		if p.ExpiryRemindedAt.IsZero() || p.ExpiryRemindedAt.Before(p.CreatedAt) ||
+			!p.ExpiryRemindedAt.Before(p.ExpiresAt) {
+			return errors.New("an export preauthorization expiry reminder must land before expiry")
+		}
+	}
 	if p.RevokedAt != nil {
 		if p.RevokedAt.IsZero() || p.RevokedAt.Before(p.CreatedAt) {
 			return errors.New("an export preauthorization revocation instant is invalid")
@@ -289,6 +298,9 @@ func (p ExportPreauthorization) Validate() error {
 		}
 	} else if p.RevokedBy != nil || strings.TrimSpace(p.RevokeReason) != "" {
 		return errors.New("an export preauthorization carries revocation fields without a revocation instant")
+	}
+	if p.ExpiryRemindedAt != nil && p.RevokedAt != nil && p.ExpiryRemindedAt.After(*p.RevokedAt) {
+		return errors.New("an export preauthorization expiry reminder cannot land after revocation")
 	}
 	return nil
 }
@@ -434,4 +446,7 @@ const (
 	AuditActionEvidenceExportCompleted = "evidence.export_completed"
 	// AuditActionEvidenceExportDenied records a refused start or download.
 	AuditActionEvidenceExportDenied = "evidence.export_denied"
+	// AuditActionEvidenceExportPreauthorizationExpiryReminded records the one-shot expiry
+	// reminder sent to the Owner/Admin notification channel before the grant expires.
+	AuditActionEvidenceExportPreauthorizationExpiryReminded = "evidence.export_preauthorization_expiry_reminded"
 )

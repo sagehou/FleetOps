@@ -51,6 +51,16 @@ Revocation is one-way and immediate. A revoked grant refuses new starts and new 
 already produced keeps its own retention window and is not deleted by revocation. This matches the
 Issue #48 rule that cleanup is a lifetime decision, not a revocation side effect.
 
+Before a grant expires, the Control Plane sends one Owner/Admin reminder through the #15
+notification pipeline. The default reminder window is seven days and the background cadence is
+fifteen minutes (`--mcp-export-reminder-window`, `--mcp-export-reminder-interval`; a zero interval
+disables background reminders). The notification reuses the reviewed notification catalogs, locale
+resolution and sender adapter, carries only the preauthorization id, Agent id, owning-user id and
+expiry instant, and is recorded with the one-shot `expiry_reminded_at` marker plus the
+`evidence.export_preauthorization_expiry_reminded` audit action. A retryable notifier failure leaves
+the marker unset so the next pass retries; a second pass after the marker is set does nothing. The
+reminder never extends, revokes or otherwise changes the grant.
+
 The category whitelist is closed. A request may narrow it but cannot add a category outside the
 grant. `allow_unscanned` is the Owner/Admin confirmation that a passphrase-protected archive may
 travel unchanged and be marked `Unscanned`; it never admits an ordinary unscanned binary, because
@@ -204,8 +214,8 @@ inline attachment bytes, the Q294 policy confirmation, cancellation, revocation 
 and a mid-transfer revocation, narrowed-scope refusal, expiry on read/open, all four extra failure
 codes, a refused download's `authz.denied` plus 403 Problem, complete-file digest and sidecar,
 catalogue mutation/write-quota classification, stable `format_not_supported`, MCP resource
-blob/oversize refusal, the Tasks fallback, the underprivileged catalogue refusal and migration
-contiguity.
+blob/oversize refusal, the Tasks fallback, the underprivileged catalogue refusal, the pre-expiry
+reminder (before-window silence, one-shot send, audit and marker) and migration contiguity.
 
 The `mcpexport` GitHub Actions job is a required check in `ci-required`. It uses only temporary
 directories, in-process fakes and the real SQLite driver; no VPS, credential, real ClamAV daemon or
@@ -214,10 +224,9 @@ manual step is involved.
 ## Known gaps and seams
 
 - Expiry is enforced by #47's sweep and by the MCP adapter on every get/open, and the resource
-  stream rechecks expiry at chunk boundaries. The Owner/Admin reminder before expiry is **not
-  implemented**; the #15 notification pipeline owns delivery and no local reminder loop or
-  scheduler is claimed. Issue #48's reminder acceptance item is therefore explicitly unmet in this
-  PR.
+  stream rechecks expiry at chunk boundaries. The Owner/Admin pre-expiry reminder is delivered
+  through the #15 notification pipeline with a one-shot marker, audit event and retryable sender
+  semantics; no node-scoped notification queue row is invented for this instance-scoped grant.
 - Legal Hold (#49) is outside this surface. #47's cleanup owns a hold-aware deletion decision; MCP
   only reads the resulting export state.
 - `start_evidence_export` accepts inline base64 attachments, bounded by the MCP request-body limit.

@@ -37,6 +37,17 @@ type ExportAuthorizationRepository interface {
 	// with ErrConflict and an absent grant with ErrNotFound.
 	RevokePreauthorization(ctx context.Context, id string, revokedAt domain.Timestamp,
 		revokedBy domain.Principal, reason string) (domain.ExportPreauthorization, error)
+
+	// ListPreauthorizationsDueForExpiryReminder returns active grants whose expiry is after now
+	// and no later than before, whose one-shot reminder marker is still unset. It never returns
+	// revoked, expired or already-reminded grants.
+	ListPreauthorizationsDueForExpiryReminder(ctx context.Context, now, before domain.Timestamp,
+		limit int) ([]domain.ExportPreauthorization, error)
+
+	// MarkPreauthorizationReminded records the one-shot marker with a compare-and-set on the
+	// expiry instant. An absent, revoked, expired or already-reminded grant is ErrConflict.
+	MarkPreauthorizationReminded(ctx context.Context, id string,
+		expectedExpiresAt, remindedAt domain.Timestamp) error
 }
 
 // ExportAuthorizationFilter narrows a preauthorization list.

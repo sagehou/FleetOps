@@ -1593,8 +1593,9 @@ zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate a
 # mid-transfer revocation, the narrowed-scope refusal, expiry on query/open/cleaned artifacts,
 # refused downloads recording authz.denied with a 403 Problem, the four named failure codes,
 # documents and inline attachment bytes at the durable enqueue seam, the Q294 policy and
-# encrypted-archive exception, complete-file SHA-256 and sidecar, the catalogue mutation/rate
-# classification, the MCP resource blob/oversize refusal and the Tasks fallback. Every test uses
+# encrypted-archive exception, the pre-expiry Owner/Admin reminder (window, one-shot, audit),
+# complete-file SHA-256 and sidecar, the catalogue mutation/rate classification, the MCP resource
+# blob/oversize refusal and the Tasks fallback. Every test uses
 # temporary directories, in-memory fakes and the real SQLite driver; no VPS, credential, real
 # ClamAV daemon or manual step is involved.
 
@@ -1634,6 +1635,8 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestExportPreauthorizationRejectsAnUnknownCategory \
 		TestExportAuthorizationPersistsAndRevokes \
 		TestExportAuthorizationExpiryIsDerived \
+		TestExportAuthorizationExpiryReminderIsOnce \
+		TestExportPreauthorizationExpiryReminderSendsOnceBeforeExpiry \
 		TestStartExportRequiresAnActivePreauthorization \
 		TestStartExportRejectsAESBeforeCreatingAJob \
 		TestStartExportRejectsTaskOutsideTheGrant \
@@ -1668,6 +1671,8 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestExportPackageResourceReturnsBlobAndRefusesOversize \
 		TestExportTaskFallsBackToTheExportJob \
 		TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller \
+		TestMigrationHistoryIsContiguousThrough0036 \
+		TestMigrationHistoryIsContiguousThrough0037 \
 		TestMigrationHistoryIsContiguousThrough0038; do \
 		grep -q -- "--- PASS: $$test" $(MCPEXPORT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \

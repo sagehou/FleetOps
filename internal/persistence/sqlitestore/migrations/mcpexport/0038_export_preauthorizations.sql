@@ -15,9 +15,9 @@
 --   2. The four fixed core categories are always present. The category JSON is re-validated by the
 --      domain model on read, but the CHECK here keeps a direct SQL writer from storing an empty or
 --      obviously invalid whitelist.
---   3. Revocation is one-way and terminal. The update trigger permits exactly the transition from
---      an unrevoked row to a revoked row; a later edit of the scope, expiry, grantee or Q294
---      confirmation is refused.
+--   3. Revocation is one-way and terminal, and the expiry reminder marker is one-shot. The update
+--      trigger permits exactly the transition from an unrevoked row to a revoked row, or from an
+--      unreminded active row to a reminded row; every other edit is refused.
 --
 -- Expiry is not a stored status. It is derived from expires_at by the domain model, so a clock
 -- passing the instant cannot leave a stale "active" row in the database.
@@ -47,6 +47,7 @@ CREATE TABLE evidence_export_preauthorizations (
 	created_by_id    TEXT NOT NULL,
 	created_at       TEXT NOT NULL,
 	expires_at       TEXT NOT NULL,
+	expiry_reminded_at TEXT,
 	revoked_at       TEXT,
 	revoked_by_kind  TEXT CHECK (revoked_by_kind IS NULL OR revoked_by_kind IN ('user', 'agent', 'service')),
 	revoked_by_id    TEXT,
@@ -61,6 +62,9 @@ CREATE TABLE evidence_export_preauthorizations (
 	CHECK (length(created_at) >= 20 AND substr(created_at, -1) = 'Z'),
 	CHECK (length(expires_at) >= 20 AND substr(expires_at, -1) = 'Z'),
 	CHECK (expires_at > created_at),
+	CHECK (expiry_reminded_at IS NULL OR
+		(length(expiry_reminded_at) >= 20 AND substr(expiry_reminded_at, -1) = 'Z'
+			AND expiry_reminded_at >= created_at AND expiry_reminded_at < expires_at)),
 	-- Revocation fields are all present or all absent.
 	CHECK ((revoked_at IS NULL AND revoked_by_kind IS NULL AND revoked_by_id IS NULL
 			AND revoke_reason IS NULL)
@@ -83,29 +87,54 @@ CREATE INDEX evidence_export_preauthorizations_created_idx
 CREATE INDEX evidence_export_preauthorizations_revoked_idx
 	ON evidence_export_preauthorizations (revoked_at, created_at DESC);
 
--- Revocation is the only legal mutation. It updates the revocation triple and nothing else.
+-- Revocation and the one-shot expiry reminder marker are the only legal mutations. Everything
+-- frozen at creation is compared explicitly, so a later edit is refused.
 CREATE TRIGGER evidence_export_preauthorizations_revoke_only
 BEFORE UPDATE ON evidence_export_preauthorizations
-WHEN NOT (OLD.revoked_at IS NULL
-	AND NEW.revoked_at IS NOT NULL
-	AND NEW.id = OLD.id
-	AND NEW.grantee_kind = OLD.grantee_kind
-	AND NEW.grantee_id = OLD.grantee_id
-	AND NEW.owning_user_id IS OLD.owning_user_id
-	AND NEW.scope_json = OLD.scope_json
-	AND NEW.categories_json = OLD.categories_json
-	AND NEW.format = OLD.format
-	AND NEW.allow_unscanned = OLD.allow_unscanned
-	AND NEW.note = OLD.note
-	AND NEW.created_by_kind = OLD.created_by_kind
-	AND NEW.created_by_id = OLD.created_by_id
-	AND NEW.created_at = OLD.created_at
-	AND NEW.expires_at = OLD.expires_at
-	AND NEW.revoked_by_kind IS NOT NULL
-	AND NEW.revoked_by_id IS NOT NULL
-	AND NEW.revoke_reason IS NOT NULL)
+WHEN NOT (
+	(OLD.revoked_at IS NULL
+		AND NEW.revoked_at IS NOT NULL
+		AND NEW.id = OLD.id
+		AND NEW.grantee_kind = OLD.grantee_kind
+		AND NEW.grantee_id = OLD.grantee_id
+		AND NEW.owning_user_id IS OLD.owning_user_id
+		AND NEW.scope_json = OLD.scope_json
+		AND NEW.categories_json = OLD.categories_json
+		AND NEW.format = OLD.format
+		AND NEW.allow_unscanned = OLD.allow_unscanned
+		AND NEW.note = OLD.note
+		AND NEW.created_by_kind = OLD.created_by_kind
+		AND NEW.created_by_id = OLD.created_by_id
+		AND NEW.created_at = OLD.created_at
+		AND NEW.expires_at = OLD.expires_at
+		AND NEW.expiry_reminded_at IS OLD.expiry_reminded_at
+		AND NEW.revoked_by_kind IS NOT NULL
+		AND NEW.revoked_by_id IS NOT NULL
+		AND NEW.revoke_reason IS NOT NULL)
+	OR
+	(OLD.revoked_at IS NULL
+		AND NEW.revoked_at IS NULL
+		AND OLD.expiry_reminded_at IS NULL
+		AND NEW.expiry_reminded_at IS NOT NULL
+		AND NEW.id = OLD.id
+		AND NEW.grantee_kind = OLD.grantee_kind
+		AND NEW.grantee_id = OLD.grantee_id
+		AND NEW.owning_user_id IS OLD.owning_user_id
+		AND NEW.scope_json = OLD.scope_json
+		AND NEW.categories_json = OLD.categories_json
+		AND NEW.format = OLD.format
+		AND NEW.allow_unscanned = OLD.allow_unscanned
+		AND NEW.note = OLD.note
+		AND NEW.created_by_kind = OLD.created_by_kind
+		AND NEW.created_by_id = OLD.created_by_id
+		AND NEW.created_at = OLD.created_at
+		AND NEW.expires_at = OLD.expires_at
+		AND NEW.revoked_by_kind IS NULL
+		AND NEW.revoked_by_id IS NULL
+		AND NEW.revoke_reason IS NULL)
+)
 BEGIN
-	SELECT RAISE(ABORT, 'export preauthorizations are revoke-only: update refused');
+	SELECT RAISE(ABORT, 'export preauthorizations are transition-only: update refused');
 END;
 
 CREATE TRIGGER evidence_export_preauthorizations_no_delete

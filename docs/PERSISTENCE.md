@@ -193,7 +193,7 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0035 | #49 Legal Hold reminder marker and due-review index | shipped |
 | 0036 | #84 metric aggregate labels, rebuilt primary key/index and `(node, series_key, labels, window_end)` read path | shipped |
 | 0037 | #39 MCP client configuration records: one row per (owner, alias) holding the client profile, endpoint, credential reference, permission set and contract revision | shipped |
-| 0038 | #48 durable MCP evidence-export preauthorizations | this PR |
+| 0038 | #48 durable MCP evidence-export preauthorizations, Q294 policy and one-shot expiry reminder marker | this PR |
 | 0039+ | next feature Issue | append in a new directory |
 
 Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036,
@@ -228,9 +228,10 @@ cycle once instead of on every pass; it is cleared when a review decision resets
 `0038_export_preauthorizations.sql` creates the durable grant that lets one Agent export evidence
 without a per-export human confirmation. The row freezes the grantee, owning user, scope, category
 whitelist, strict-only format, creator and expiry. It also records `allow_unscanned`, the explicit
-Owner/Admin policy confirmation for the Q294 passphrase-protected-archive exception. The update
-trigger permits only the one-way revocation transition; DELETE is refused. Package bytes and job
-rows stay in #47's tables.
+Owner/Admin policy confirmation for the Q294 passphrase-protected-archive exception and the one-shot
+`expiry_reminded_at` marker for the pre-expiry reminder. The update trigger permits only the one-way
+revocation transition and the unreminded-to-reminded transition; DELETE is refused. Package bytes
+and job rows stay in #47's tables.
 
 ### Evidence export jobs (Issue #47)
 

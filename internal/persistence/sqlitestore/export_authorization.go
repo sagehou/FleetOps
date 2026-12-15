@@ -26,8 +26,8 @@ var _ persistence.ExportAuthorizationRepository = (*exportAuthorizationRepo)(nil
 
 const exportAuthorizationColumns = `
 	id, grantee_kind, grantee_id, owning_user_id, scope_json, categories_json, format,
-	allow_unscanned, note, created_by_kind, created_by_id, created_at, expires_at, revoked_at,
-	revoked_by_kind, revoked_by_id, revoke_reason`
+	allow_unscanned, note, created_by_kind, created_by_id, created_at, expires_at,
+	expiry_reminded_at, revoked_at, revoked_by_kind, revoked_by_id, revoke_reason`
 
 // CreatePreauthorization stores one frozen grant.
 func (e *exportAuthorizationRepo) CreatePreauthorization(ctx context.Context,
@@ -52,13 +52,13 @@ func (e *exportAuthorizationRepo) CreatePreauthorization(ctx context.Context,
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO evidence_export_preauthorizations (
 	id, grantee_kind, grantee_id, owning_user_id, scope_json, categories_json, format,
-	allow_unscanned, note, created_by_kind, created_by_id, created_at, expires_at, revoked_at,
-	revoked_by_kind, revoked_by_id, revoke_reason
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	allow_unscanned, note, created_by_kind, created_by_id, created_at, expires_at,
+	expiry_reminded_at, revoked_at, revoked_by_kind, revoked_by_id, revoke_reason
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			grant.ID, grant.GranteeKind, grant.GranteeID, nullableUserID(grant.OwningUserID),
 			string(scopeJSON), string(categoriesJSON), grant.Format, boolToInt(grant.AllowUnscanned),
 			grant.Note, grant.CreatedBy.Kind, grant.CreatedBy.ID, formatTime(grant.CreatedAt),
-			formatTime(grant.ExpiresAt), formatTimePtr(grant.RevokedAt),
+			formatTime(grant.ExpiresAt), formatTimePtr(grant.ExpiryRemindedAt), formatTimePtr(grant.RevokedAt),
 			nullableText(revokedByKind), nullableText(revokedByID), nullableText(grant.RevokeReason),
 		); err != nil {
 			return fmt.Errorf("create export preauthorization: %w", mapError(err))
@@ -245,6 +245,74 @@ UPDATE evidence_export_preauthorizations
 	return revoked, nil
 }
 
+// ListPreauthorizationsDueForExpiryReminder returns active grants inside the reminder window.
+func (e *exportAuthorizationRepo) ListPreauthorizationsDueForExpiryReminder(ctx context.Context,
+	now, before domain.Timestamp, limit int) ([]domain.ExportPreauthorization, error) {
+	if now.IsZero() || before.IsZero() || !before.After(now) {
+		return nil, fmt.Errorf("%w: a reminder window requires a positive interval",
+			persistence.ErrInvalidRecord)
+	}
+	if limit <= 0 {
+		limit = persistence.DefaultPageLimit
+	}
+	rows, err := e.r.read().QueryContext(ctx, `
+SELECT `+exportAuthorizationColumns+`
+  FROM evidence_export_preauthorizations
+ WHERE revoked_at IS NULL
+   AND expiry_reminded_at IS NULL
+   AND expires_at > ?
+   AND expires_at <= ?
+ ORDER BY expires_at ASC, id ASC
+ LIMIT ?`, formatTime(now), formatTime(before), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list export preauthorizations due for reminder: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]domain.ExportPreauthorization, 0, limit)
+	for rows.Next() {
+		grant, scanErr := scanExportAuthorization(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, grant)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate export preauthorizations due for reminder: %w", err)
+	}
+	return items, nil
+}
+
+// MarkPreauthorizationReminded writes the one-shot expiry marker with a compare-and-set on the
+// frozen expiry instant. It never changes scope, expiry, revocation or Q294 policy.
+func (e *exportAuthorizationRepo) MarkPreauthorizationReminded(ctx context.Context, id string,
+	expectedExpiresAt, remindedAt domain.Timestamp) error {
+	if strings.TrimSpace(id) == "" || expectedExpiresAt.IsZero() || remindedAt.IsZero() {
+		return fmt.Errorf("%w: a preauthorization id and instants are required",
+			persistence.ErrInvalidRecord)
+	}
+	return e.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx, `
+UPDATE evidence_export_preauthorizations
+   SET expiry_reminded_at = ?
+ WHERE id = ?
+   AND revoked_at IS NULL
+   AND expiry_reminded_at IS NULL
+   AND expires_at = ?`,
+			formatTime(remindedAt), id, formatTime(expectedExpiresAt))
+		if err != nil {
+			return fmt.Errorf("mark export preauthorization reminded: %w", mapError(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("read export preauthorization reminder result: %w", err)
+		}
+		if affected == 0 {
+			return persistence.ErrConflict
+		}
+		return nil
+	})
+}
+
 // exportScopeJSON is the stored scope shape. Field names are lower_snake_case so a direct SQL
 // reader can inspect the document without a second mapping.
 type storedExportScope struct {
@@ -273,25 +341,26 @@ func exportCategoriesJSON(categories []domain.EvidenceKind) []string {
 // scanExportAuthorization reads one row and re-validates it through the domain model.
 func scanExportAuthorization(scanner interface{ Scan(...any) error }) (domain.ExportPreauthorization, error) {
 	var (
-		grant          domain.ExportPreauthorization
-		granteeKind    string
-		owningUserID   sql.NullString
-		scopeJSON      string
-		categoriesJSON string
-		format         string
-		allowUnscanned int
-		createdByKind  string
-		createdAt      string
-		expiresAt      string
-		revokedAt      sql.NullString
-		revokedByKind  sql.NullString
-		revokedByID    sql.NullString
-		revokeReason   sql.NullString
+		grant            domain.ExportPreauthorization
+		granteeKind      string
+		owningUserID     sql.NullString
+		scopeJSON        string
+		categoriesJSON   string
+		format           string
+		allowUnscanned   int
+		createdByKind    string
+		createdAt        string
+		expiresAt        string
+		expiryRemindedAt sql.NullString
+		revokedAt        sql.NullString
+		revokedByKind    sql.NullString
+		revokedByID      sql.NullString
+		revokeReason     sql.NullString
 	)
 	if err := scanner.Scan(
 		&grant.ID, &granteeKind, &grant.GranteeID, &owningUserID, &scopeJSON, &categoriesJSON,
 		&format, &allowUnscanned, &grant.Note, &createdByKind, &grant.CreatedBy.ID, &createdAt,
-		&expiresAt, &revokedAt, &revokedByKind, &revokedByID, &revokeReason,
+		&expiresAt, &expiryRemindedAt, &revokedAt, &revokedByKind, &revokedByID, &revokeReason,
 	); err != nil {
 		return domain.ExportPreauthorization{}, err
 	}
@@ -332,6 +401,14 @@ func scanExportAuthorization(scanner interface{ Scan(...any) error }) (domain.Ex
 	if grant.ExpiresAt, err = parseTime(expiresAt); err != nil {
 		return domain.ExportPreauthorization{}, fmt.Errorf("%w: export preauthorization expires_at: %w",
 			persistence.ErrCorrupt, err)
+	}
+	if expiryRemindedAt.Valid {
+		instant, err := parseTime(expiryRemindedAt.String)
+		if err != nil {
+			return domain.ExportPreauthorization{}, fmt.Errorf("%w: export preauthorization expiry_reminded_at: %w",
+				persistence.ErrCorrupt, err)
+		}
+		grant.ExpiryRemindedAt = &instant
 	}
 	if revokedAt.Valid {
 		instant, err := parseTime(revokedAt.String)

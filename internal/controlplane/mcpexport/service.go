@@ -41,6 +41,10 @@ const MaxValidityDays = 3650
 // MinValidityDays is one day. Zero is not a grant duration.
 const MinValidityDays = 1
 
+// DefaultExpiryReminderWindow is how long before a preauthorization expires its Owner/Admin
+// reminder may be emitted.
+const DefaultExpiryReminderWindow = 7 * 24 * time.Hour
+
 // Config wires the export service.
 type Config struct {
 	// Jobs is Issue #47's durable export-job service. It is required: the MCP adapter never
@@ -70,6 +74,12 @@ type Config struct {
 	Auditor app.AuditService
 	// Denials records authz.denied events for refused starts and downloads.
 	Denials app.DenialRecorder
+	// ExpiryNotifier is the #15 notification seam for the pre-expiry reminder. When nil, a due
+	// reminder is counted and logged but no notification or marker is written.
+	ExpiryNotifier app.ExportPreauthorizationExpiryNotifier
+	// ReminderWindow is how long before expiry the reminder may be emitted. Zero uses
+	// DefaultExpiryReminderWindow.
+	ReminderWindow time.Duration
 	// Clock supplies instants. Nil uses UTC system time.
 	Clock domain.Clock
 	// NewID overrides identifier generation in tests.
@@ -84,24 +94,26 @@ type Config struct {
 
 // Service implements app.EvidenceExportService.
 type Service struct {
-	jobs        app.ExportJobService
-	snapshots   app.EvidenceSnapshotService
-	taskReader  TaskReader
-	logs        LogReader
-	attachments AttachmentSource
-	agents      AgentReader
-	users       UserReader
-	nodes       NodeReader
-	groups      NodeGroupReader
-	grants      persistence.ExportAuthorizationRepository
-	auditor     app.AuditService
-	denials     app.DenialRecorder
-	clock       domain.Clock
-	newID       func() (string, error)
-	threshold   int64
-	resolve     func(ctx context.Context, actor app.Actor) (app.Actor, error)
-	logger      *slog.Logger
-	coverage    scopeCoverage
+	jobs           app.ExportJobService
+	snapshots      app.EvidenceSnapshotService
+	taskReader     TaskReader
+	logs           LogReader
+	attachments    AttachmentSource
+	agents         AgentReader
+	users          UserReader
+	nodes          NodeReader
+	groups         NodeGroupReader
+	grants         persistence.ExportAuthorizationRepository
+	auditor        app.AuditService
+	denials        app.DenialRecorder
+	expiryNotify   app.ExportPreauthorizationExpiryNotifier
+	reminderWindow time.Duration
+	clock          domain.Clock
+	newID          func() (string, error)
+	threshold      int64
+	resolve        func(ctx context.Context, actor app.Actor) (app.Actor, error)
+	logger         *slog.Logger
+	coverage       scopeCoverage
 }
 
 var _ app.EvidenceExportService = (*Service)(nil)
@@ -127,6 +139,12 @@ func New(config Config) (*Service, error) {
 		return nil, errors.New("mcpexport: a preauthorization repository is required")
 	case config.Auditor == nil:
 		return nil, errors.New("mcpexport: an audit service is required")
+	case config.ReminderWindow < 0:
+		return nil, errors.New("mcpexport: the reminder window must not be negative")
+	}
+	reminderWindow := config.ReminderWindow
+	if reminderWindow == 0 {
+		reminderWindow = DefaultExpiryReminderWindow
 	}
 	clock := config.Clock
 	if clock == nil {
@@ -145,23 +163,25 @@ func New(config Config) (*Service, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	service := &Service{
-		jobs:        config.Jobs,
-		snapshots:   config.Snapshots,
-		taskReader:  config.Tasks,
-		logs:        config.Logs,
-		attachments: config.Attachments,
-		agents:      config.Agents,
-		users:       config.Users,
-		nodes:       config.Nodes,
-		groups:      config.NodeGroups,
-		grants:      config.Grants,
-		auditor:     config.Auditor,
-		denials:     config.Denials,
-		clock:       clock,
-		newID:       newID,
-		threshold:   threshold,
-		resolve:     config.ResolveActor,
-		logger:      logger,
+		jobs:           config.Jobs,
+		snapshots:      config.Snapshots,
+		taskReader:     config.Tasks,
+		logs:           config.Logs,
+		attachments:    config.Attachments,
+		agents:         config.Agents,
+		users:          config.Users,
+		nodes:          config.Nodes,
+		groups:         config.NodeGroups,
+		grants:         config.Grants,
+		auditor:        config.Auditor,
+		denials:        config.Denials,
+		expiryNotify:   config.ExpiryNotifier,
+		reminderWindow: reminderWindow,
+		clock:          clock,
+		newID:          newID,
+		threshold:      threshold,
+		resolve:        config.ResolveActor,
+		logger:         logger,
 	}
 	service.coverage = scopeCoverage{nodes: config.Nodes, groups: config.NodeGroups}
 	return service, nil
@@ -364,6 +384,75 @@ func (s *Service) RevokePreauthorization(ctx context.Context, actor app.Actor, i
 		return domain.ExportPreauthorization{}, err
 	}
 	return revoked, nil
+}
+
+// SweepPreauthorizationReminders sends one Owner/Admin reminder for every active grant inside
+// the reminder window. The marker is written only after the notification port accepts the
+// message, so a temporary notifier outage is retried on the next sweep; a second pass after the
+// marker is set does nothing. The reminder never extends, revokes or otherwise changes the grant.
+func (s *Service) SweepPreauthorizationReminders(ctx context.Context,
+	now domain.Timestamp) (app.ExportPreauthorizationReminderReport, error) {
+	var report app.ExportPreauthorizationReminderReport
+	if now.IsZero() {
+		now = s.now()
+	}
+	now = now.UTC()
+	before := now.Add(s.reminderWindow)
+	due, err := s.grants.ListPreauthorizationsDueForExpiryReminder(ctx, now, before, 100)
+	if err != nil {
+		return report, fmt.Errorf("list export preauthorizations due for reminder: %w", err)
+	}
+	report.Due = len(due)
+	if len(due) == 0 {
+		return report, nil
+	}
+	if s.expiryNotify == nil {
+		s.logger.Warn("export preauthorization reminder is due but no notification pipeline is configured",
+			slog.Int("preauthorizations", len(due)))
+		return report, nil
+	}
+	for _, grant := range due {
+		if !grant.ActiveAt(now) || !grant.ExpiresAt.After(now) ||
+			grant.ExpiresAt.After(before) || grant.ExpiryRemindedAt != nil {
+			continue
+		}
+		if err := s.expiryNotify.NotifyExportPreauthorizationExpiry(ctx, grant); err != nil {
+			report.Failed++
+			s.logger.Warn("export preauthorization expiry reminder failed",
+				slog.String("preauthorization_id", grant.ID), slog.String("error", err.Error()))
+			continue
+		}
+		if err := s.grants.MarkPreauthorizationReminded(ctx, grant.ID, grant.ExpiresAt, now); err != nil {
+			if errors.Is(err, persistence.ErrConflict) {
+				continue
+			}
+			report.Failed++
+			s.logger.Warn("export preauthorization reminder marker could not be recorded",
+				slog.String("preauthorization_id", grant.ID), slog.String("error", err.Error()))
+			continue
+		}
+		grant.ExpiryRemindedAt = &now
+		owner := ""
+		if grant.OwningUserID != nil {
+			owner = string(*grant.OwningUserID)
+		}
+		if err := s.recordEvent(ctx, preauthorizationReminderActor(),
+			domain.AuditActionEvidenceExportPreauthorizationExpiryReminded,
+			contract.AuditOutcomeSuccess, grant.Scope, map[string]any{
+				"preauthorization_id": grant.ID,
+				"agent_id":            grant.GranteeID,
+				"owning_user_id":      owner,
+				"expires_at":          grant.ExpiresAt.UTC().Format(time.RFC3339),
+				"reminded_at":         now.UTC().Format(time.RFC3339),
+			}); err != nil {
+			report.Failed++
+			s.logger.Warn("export preauthorization reminder audit failed",
+				slog.String("preauthorization_id", grant.ID), slog.String("error", err.Error()))
+			continue
+		}
+		report.Reminded++
+	}
+	return report, nil
 }
 
 // StartExport validates the MCP policy and enqueues Issue #47's durable job.
@@ -1095,6 +1184,18 @@ func (s *Service) recordExportDenial(ctx context.Context, actor app.Actor, grant
 			"preauthorization_id": grantID,
 			"reason":              string(reason),
 		})
+}
+
+// preauthorizationReminderActor is the internal service principal used for a background expiry
+// reminder audit event.
+func preauthorizationReminderActor() app.Actor {
+	return app.Actor{
+		Principal: domain.Principal{
+			Kind: contract.PrincipalKindService,
+			ID:   "export-preauthorization-reminder",
+		},
+		Transport: domain.TransportInternal,
+	}
 }
 
 // recordEvent appends one audit event through the shared audit service.

@@ -240,6 +240,21 @@ const (
 	ExportDeliveryResource ExportDeliveryMethod = "mcp_resource"
 )
 
+// ExportPreauthorizationExpiryNotifier is the #15 notification seam for the preauthorization
+// expiry reminder. It reuses the reviewed notification catalogs, locale resolution and sender.
+type ExportPreauthorizationExpiryNotifier interface {
+	NotifyExportPreauthorizationExpiry(ctx context.Context,
+		grant domain.ExportPreauthorization) error
+}
+
+// ExportPreauthorizationReminderReport is what one preauthorization reminder sweep did. It is a
+// count report, never content.
+type ExportPreauthorizationReminderReport struct {
+	Due      int
+	Reminded int
+	Failed   int
+}
+
 // EvidenceExportService is the MCP evidence-export surface.
 //
 // Every method authorizes server-side from the current actor and the current grant. A nil service
@@ -265,4 +280,7 @@ type EvidenceExportService interface {
 		reason string) (ExportJob, error)
 	// OpenExport re-authorizes and returns a verified package for delivery.
 	OpenExport(ctx context.Context, actor Actor, id domain.ExportID) (ExportArtifact, error)
+	// SweepPreauthorizationReminders sends due Owner/Admin expiry reminders through the
+	// notification port. A reminder never extends or revokes the grant.
+	SweepPreauthorizationReminders(ctx context.Context, now domain.Timestamp) (ExportPreauthorizationReminderReport, error)
 }

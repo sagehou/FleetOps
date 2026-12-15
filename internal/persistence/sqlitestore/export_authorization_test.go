@@ -144,3 +144,81 @@ func TestExportAuthorizationExpiryIsDerived(t *testing.T) {
 		t.Fatalf("expired list = %+v", page)
 	}
 }
+
+// TestExportAuthorizationExpiryReminderIsOnce proves the due-list only returns active grants in
+// the reminder window and the marker is a one-shot compare-and-set that does not disturb
+// revocation.
+func TestExportAuthorizationExpiryReminderIsOnce(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate store: %v", err)
+	}
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	owner := domain.UserID("user-owner")
+	grant, err := domain.NewExportPreauthorization(domain.ExportPreauthorizationRequest{
+		ID:           "44444444-4444-4444-8444-444444444444",
+		Grantee:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: "agent-4"},
+		OwningUserID: &owner,
+		Scope:        []domain.ResourceScope{domain.InstanceScope()},
+		CreatedBy:    domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-owner"},
+		ExpiresAt:    now.Add(30 * 24 * time.Hour),
+	}, now)
+	if err != nil {
+		t.Fatalf("NewExportPreauthorization: %v", err)
+	}
+	if err := store.ExportAuthorizations().CreatePreauthorization(ctx, *grant); err != nil {
+		t.Fatalf("CreatePreauthorization: %v", err)
+	}
+	early, err := store.ExportAuthorizations().ListPreauthorizationsDueForExpiryReminder(
+		ctx, now, now.Add(7*24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("early due list: %v", err)
+	}
+	if len(early) != 0 {
+		t.Fatalf("early due list = %+v, want none", early)
+	}
+	dueAt := now.Add(23 * 24 * time.Hour)
+	due, err := store.ExportAuthorizations().ListPreauthorizationsDueForExpiryReminder(
+		ctx, dueAt, dueAt.Add(7*24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("due list: %v", err)
+	}
+	if len(due) != 1 || due[0].ID != grant.ID {
+		t.Fatalf("due list = %+v", due)
+	}
+	if err := store.ExportAuthorizations().MarkPreauthorizationReminded(
+		ctx, grant.ID, grant.ExpiresAt, dueAt); err != nil {
+		t.Fatalf("MarkPreauthorizationReminded: %v", err)
+	}
+	stored, err := store.ExportAuthorizations().GetPreauthorization(ctx, grant.ID)
+	if err != nil {
+		t.Fatalf("GetPreauthorization: %v", err)
+	}
+	if stored.ExpiryRemindedAt == nil || !stored.ExpiryRemindedAt.Equal(dueAt) {
+		t.Fatalf("reminder marker = %v, want %v", stored.ExpiryRemindedAt, dueAt)
+	}
+	again, err := store.ExportAuthorizations().ListPreauthorizationsDueForExpiryReminder(
+		ctx, dueAt.Add(time.Hour), dueAt.Add(8*24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("second due list: %v", err)
+	}
+	if len(again) != 0 {
+		t.Fatalf("already-reminded list = %+v, want none", again)
+	}
+	if err := store.ExportAuthorizations().MarkPreauthorizationReminded(
+		ctx, grant.ID, grant.ExpiresAt, dueAt.Add(time.Hour)); !errors.Is(err, persistence.ErrConflict) {
+		t.Fatalf("second reminder marker = %v, want conflict", err)
+	}
+	revoked, err := store.ExportAuthorizations().RevokePreauthorization(ctx, grant.ID,
+		dueAt.Add(2*time.Hour), domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-owner"},
+		"renewed out of band")
+	if err != nil {
+		t.Fatalf("revoke after reminder: %v", err)
+	}
+	if revoked.ExpiryRemindedAt == nil || !revoked.ExpiryRemindedAt.Equal(dueAt) {
+		t.Fatalf("revocation lost the reminder marker: %+v", revoked)
+	}
+}

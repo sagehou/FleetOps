@@ -52,6 +52,7 @@ type testHarness struct {
 	snapshots   *fakeSnapshots
 	logs        *fakeLogs
 	attachments *fakeAttachments
+	notifier    *fakePreauthExpiryNotifier
 	now         time.Time
 	idMu        sync.Mutex
 	nextID      int
@@ -75,6 +76,7 @@ func newTestHarness(t *testing.T) *testHarness {
 		snapshots:   &fakeSnapshots{snapshot: snapshotFixture(t, now)},
 		logs:        &fakeLogs{},
 		attachments: &fakeAttachments{},
+		notifier:    &fakePreauthExpiryNotifier{},
 		now:         now,
 	}
 	h.jobs.open = downloadFixture(h.jobs.export)
@@ -91,6 +93,7 @@ func newTestHarness(t *testing.T) *testHarness {
 		Attachments:       h.attachments,
 		Auditor:           h.audit,
 		Denials:           h.denials,
+		ExpiryNotifier:    h.notifier,
 		Clock:             h.clock,
 		NewID:             h.newID,
 		ResourceThreshold: 1024,
@@ -156,6 +159,61 @@ func (h *testHarness) grantAgent(t *testing.T) domain.ExportPreauthorization {
 		t.Fatalf("create preauthorization: %v", err)
 	}
 	return grant
+}
+
+func TestExportPreauthorizationExpiryReminderSendsOnceBeforeExpiry(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	grant := h.grantAgent(t)
+	// 90-day grant: eight days before expiry is outside the seven-day reminder window.
+	h.clock.Advance(82 * 24 * time.Hour)
+	report, err := h.service.SweepPreauthorizationReminders(context.Background(), h.clock.Now())
+	if err != nil {
+		t.Fatalf("early reminder sweep: %v", err)
+	}
+	if report.Due != 0 || report.Reminded != 0 || h.notifier.callCount() != 0 {
+		t.Fatalf("early reminder = %+v, calls=%d", report, h.notifier.callCount())
+	}
+	if h.audit.hasAction(domain.AuditActionEvidenceExportPreauthorizationExpiryReminded) {
+		t.Fatal("an early sweep wrote a reminder audit event")
+	}
+	// Six days and twenty-three hours before expiry is inside the reminder window.
+	h.clock.Advance(25 * time.Hour)
+	report, err = h.service.SweepPreauthorizationReminders(context.Background(), h.clock.Now())
+	if err != nil {
+		t.Fatalf("due reminder sweep: %v", err)
+	}
+	if report.Due != 1 || report.Reminded != 1 || report.Failed != 0 {
+		t.Fatalf("due reminder = %+v", report)
+	}
+	if calls := h.notifier.calls(); len(calls) != 1 || calls[0].ID != grant.ID {
+		t.Fatalf("reminder calls = %+v", calls)
+	}
+	events := h.audit.eventsForAction(domain.AuditActionEvidenceExportPreauthorizationExpiryReminded)
+	if len(events) != 1 {
+		t.Fatalf("reminder audit events = %d, want 1", len(events))
+	}
+	if events[0].Detail["preauthorization_id"] != grant.ID ||
+		events[0].Detail["agent_id"] != "agent-1" ||
+		events[0].Detail["owning_user_id"] != "user-owner" {
+		t.Fatalf("reminder audit detail = %+v", events[0].Detail)
+	}
+	stored := h.grants.items[grant.ID]
+	if stored.ExpiryRemindedAt == nil || !stored.ExpiryRemindedAt.Equal(h.clock.Now()) {
+		t.Fatalf("reminder marker = %v, want %v", stored.ExpiryRemindedAt, h.clock.Now())
+	}
+	// A second sweep, even after time passes, must not send a second reminder for this grant.
+	h.clock.Advance(time.Hour)
+	report, err = h.service.SweepPreauthorizationReminders(context.Background(), h.clock.Now())
+	if err != nil {
+		t.Fatalf("second reminder sweep: %v", err)
+	}
+	if report.Due != 0 || report.Reminded != 0 || h.notifier.callCount() != 1 {
+		t.Fatalf("second reminder = %+v, calls=%d", report, h.notifier.callCount())
+	}
+	if got := len(h.audit.eventsForAction(domain.AuditActionEvidenceExportPreauthorizationExpiryReminded)); got != 1 {
+		t.Fatalf("reminder audit events after second sweep = %d, want 1", got)
+	}
 }
 
 func TestStartExportRequiresAnActivePreauthorization(t *testing.T) {
@@ -1114,6 +1172,65 @@ func (f *fakeGrantRepo) RevokePreauthorization(_ context.Context, id string, now
 	return grant, nil
 }
 
+func (f *fakeGrantRepo) ListPreauthorizationsDueForExpiryReminder(_ context.Context,
+	now, before domain.Timestamp, limit int) ([]domain.ExportPreauthorization, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	items := make([]domain.ExportPreauthorization, 0)
+	for _, grant := range f.items {
+		if grant.RevokedAt != nil || grant.ExpiryRemindedAt != nil ||
+			!grant.ExpiresAt.After(now) || grant.ExpiresAt.After(before) {
+			continue
+		}
+		items = append(items, grant)
+	}
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
+
+func (f *fakeGrantRepo) MarkPreauthorizationReminded(_ context.Context, id string,
+	expectedExpiresAt, remindedAt domain.Timestamp) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	grant, ok := f.items[id]
+	if !ok || grant.RevokedAt != nil || grant.ExpiryRemindedAt != nil ||
+		!grant.ExpiresAt.Equal(expectedExpiresAt) {
+		return persistence.ErrConflict
+	}
+	marker := remindedAt
+	grant.ExpiryRemindedAt = &marker
+	f.items[id] = grant
+	return nil
+}
+
+// fakePreauthExpiryNotifier records expiry reminder calls.
+type fakePreauthExpiryNotifier struct {
+	mu    sync.Mutex
+	calls []domain.ExportPreauthorization
+}
+
+func (f *fakePreauthExpiryNotifier) NotifyExportPreauthorizationExpiry(_ context.Context,
+	grant domain.ExportPreauthorization) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, grant)
+	return nil
+}
+
+func (f *fakePreauthExpiryNotifier) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func (f *fakePreauthExpiryNotifier) calls() []domain.ExportPreauthorization {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]domain.ExportPreauthorization(nil), f.calls...)
+}
+
 type fakeAuditService struct {
 	mu     sync.Mutex
 	events []domain.AuditEvent
@@ -1140,6 +1257,18 @@ func (f *fakeAuditService) waitForAction(action string) bool {
 		time.Sleep(time.Millisecond)
 	}
 	return false
+}
+
+func (f *fakeAuditService) eventsForAction(action string) []domain.AuditEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]domain.AuditEvent, 0)
+	for _, event := range f.events {
+		if event.Action == action {
+			out = append(out, event)
+		}
+	}
+	return out
 }
 
 func (f *fakeAuditService) hasAction(action string) bool {
