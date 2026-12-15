@@ -241,7 +241,7 @@ func TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments(t *testing.T) 
 	}}
 	result, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
 		TaskID:         "task-1",
-		IdempotencyKey: "idem-12345678",
+		IdempotencyKey: "test-idempotency-key-01",
 	})
 	if err != nil {
 		t.Fatalf("start export: %v", err)
