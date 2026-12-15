@@ -467,9 +467,9 @@ func exportTaskFailure(err error) *protocolFailure {
 
 // exportTaskViewFor maps one export job onto the Tasks-extension shape.
 //
-// The extension is conceptually a view over the durable Task Engine. Until #47 lands the export
-// job is the durable unit this surface can offer; the view carries the exact export state in
-// `fleetopsStatus`, so a client that knows #47 is not merged can still reason about it.
+// The extension is conceptually a view over the durable Task Engine. The export job is the
+// durable unit #47 owns; the view carries the exact export state in `fleetopsStatus`, so a client
+// can reason about progress before the Task Engine has a matching row.
 func exportTaskViewFor(job app.ExportJob) taskView {
 	status, message, fleetopsStatus := mapExportStatus(job)
 	view := taskView{
@@ -512,7 +512,6 @@ func exportTaskViewFor(job app.ExportJob) taskView {
 				"redaction_profile": string(job.RedactionProfile),
 				"delivery":          job.Delivery,
 				"resource_uri":      exportPackageURI(job.ID),
-				"download_url":      job.DownloadURL,
 			}
 		default:
 			// A completed export is ready or failed; an unclassified state keeps the

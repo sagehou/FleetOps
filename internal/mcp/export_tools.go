@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -18,7 +17,8 @@ import (
 //
 // The tools are adapters over app.EvidenceExportService. They never package synchronously: start
 // returns an Export ID, get reports progress, cancel requests a checkpoint stop, and download
-// returns a small MCP resource reference or an authenticated HTTPS link. The ZIP itself is read
+// returns a bounded MCP resource reference. A package above the MCP resource limit is refused
+// with quota_exceeded rather than publishing a URL that no handler serves. The ZIP is read
 // through `fleetops://exports/{exportId}/package`, so a multi-megabyte archive never becomes a
 // model-visible tool payload.
 //
@@ -144,10 +144,10 @@ func exportCatalogue() []toolDescriptor {
 			Name:   ToolDownloadEvidenceExport,
 			Action: ActionDownloadEvidenceExport,
 			Title:  "Open an evidence export package",
-			Description: "Re-authorize a completed export and return its delivery reference. A ZIP " +
-				"at or below the configured MCP resource threshold is read through " +
-				"fleetops://exports/{exportId}/package; a larger ZIP is delivered by an authenticated " +
-				"HTTPS link. The complete-file SHA-256 and sidecar are always returned; per-file " +
+			Description: "Re-authorize a completed export and return its delivery reference. The " +
+				"strict-redacted ZIP is read through fleetops://exports/{exportId}/package when it " +
+				"is within the configured MCP resource limit; a larger package is refused as " +
+				"quota_exceeded. The complete-file SHA-256 and sidecar are always returned; per-file " +
 				"hashes are never produced.",
 			InputSchema: exportIDSchema(),
 			Annotations: readOnlyAnnotations("Open an evidence export package"),
@@ -399,7 +399,6 @@ type exportJobView struct {
 	RedactionProfile string            `json:"redaction_profile,omitempty"`
 	Delivery         string            `json:"delivery,omitempty"`
 	ResourceURI      string            `json:"resource_uri,omitempty"`
-	DownloadURL      string            `json:"download_url,omitempty"`
 	CreatedAt        time.Time         `json:"created_at"`
 	ExpiresAt        time.Time         `json:"expires_at"`
 }
@@ -413,7 +412,6 @@ type exportDownloadView struct {
 	Sidecar          string          `json:"sidecar"`
 	Delivery         string          `json:"delivery"`
 	ResourceURI      string          `json:"resource_uri,omitempty"`
-	DownloadURL      string          `json:"download_url,omitempty"`
 	RedactionProfile string          `json:"redaction_profile"`
 }
 
@@ -679,7 +677,6 @@ func exportJobViewFor(job app.ExportJob) exportJobView {
 		Sidecar:          string(job.Sidecar),
 		RedactionProfile: string(job.RedactionProfile),
 		Delivery:         job.Delivery,
-		DownloadURL:      job.DownloadURL,
 		CreatedAt:        job.CreatedAt.UTC(),
 		ExpiresAt:        job.ExpiresAt.UTC(),
 	}
@@ -692,8 +689,8 @@ func exportJobViewFor(job app.ExportJob) exportJobView {
 	return view
 }
 
-// exportDownloadViewFor projects one delivery reference. The ZIP bytes are deliberately absent:
-// a small package is read through the MCP resource, and a large one through HTTPS.
+// exportDownloadViewFor projects one delivery reference. The ZIP bytes are deliberately absent;
+// the package is read through the same MCP resource every time.
 func exportDownloadViewFor(artifact app.ExportArtifact) exportDownloadView {
 	view := exportDownloadView{
 		ExportID:         artifact.ExportID,
@@ -702,12 +699,9 @@ func exportDownloadViewFor(artifact app.ExportArtifact) exportDownloadView {
 		ArchiveName:      artifact.ArchiveName,
 		Sidecar:          string(artifact.Sidecar),
 		Delivery:         artifact.Delivery,
-		DownloadURL:      artifact.DownloadURL,
 		RedactionProfile: string(artifact.RedactionProfile),
 	}
-	if artifact.Delivery == string(app.ExportDeliveryResource) {
-		view.ResourceURI = exportPackageURI(artifact.ExportID)
-	}
+	view.ResourceURI = exportPackageURI(artifact.ExportID)
 	return view
 }
 
@@ -851,33 +845,3 @@ func exportRecovery(reason app.ExportFailureReason) string {
 	}
 }
 
-// exportResourceEnvelope is the large-package delivery descriptor returned by resources/read.
-type exportResourceEnvelope struct {
-	ExportID    domain.ExportID `json:"export_id"`
-	Delivery    string          `json:"delivery"`
-	DownloadURL string          `json:"download_url"`
-	SHA256      string          `json:"sha256"`
-	SizeBytes   int64           `json:"size_bytes"`
-	Sidecar     string          `json:"sidecar"`
-}
-
-// exportPackageBlob encodes a small package for a resource content block.
-func exportPackageBlob(data []byte) string {
-	return base64.StdEncoding.EncodeToString(data)
-}
-
-// exportPackageEnvelopeJSON renders the large-package descriptor.
-func exportPackageEnvelopeJSON(artifact app.ExportArtifact) []byte {
-	payload, err := json.Marshal(exportResourceEnvelope{
-		ExportID:    artifact.ExportID,
-		Delivery:    artifact.Delivery,
-		DownloadURL: artifact.DownloadURL,
-		SHA256:      artifact.SHA256,
-		SizeBytes:   artifact.SizeBytes,
-		Sidecar:     string(artifact.Sidecar),
-	})
-	if err != nil {
-		return []byte(`{"delivery":"https"}`)
-	}
-	return payload
-}

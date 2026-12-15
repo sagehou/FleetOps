@@ -23,6 +23,11 @@ type TaskReader interface {
 	GetTask(ctx context.Context, id domain.TaskID) (domain.Task, error)
 }
 
+// LogReader reads one bounded, already-redacted log excerpt for a snapshot fragment.
+type LogReader interface {
+	Query(ctx context.Context, actor app.Actor, nodeID domain.NodeID, input app.LogQueryInput) (domain.LogResult, error)
+}
+
 // AuditReader reads the audit chain interval a snapshot recorded.
 type AuditReader interface {
 	GetAuditEvent(ctx context.Context, sequence int64) (domain.AuditEvent, error)
@@ -41,6 +46,15 @@ type UserReader interface {
 // NodeReader reads one node so a group-scoped grant can be evaluated against the node's group.
 type NodeReader interface {
 	GetNode(ctx context.Context, id domain.NodeID) (domain.Node, error)
+}
+
+// AttachmentSource supplies the attachment bytes an adapter wants packaged with a snapshot.
+//
+// The MCP surface has no attachment-upload tool, so the production wiring may leave this nil.
+// A deployment that has an evidence attachment store can supply it without changing the export
+// rules: #47 re-validates, scans and redacts every attachment before packaging.
+type AttachmentSource interface {
+	Attachments(ctx context.Context, actor app.Actor, snapshot domain.EvidenceSnapshot) ([]app.EvidenceAttachmentInput, error)
 }
 
 // NodeGroupReader expands nested node groups for scope coverage.

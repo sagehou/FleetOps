@@ -815,9 +815,9 @@ func (s *Server) readPlanResource(ctx context.Context, actor app.Actor, ref reso
 
 // readExportPackage serves `fleetops://exports/{exportId}/package`.
 //
-// The service re-authorizes the download on every read. A small package travels as one base64
-// blob; a large one returns a JSON delivery descriptor pointing at the authenticated HTTPS route.
-// Neither form is cached: a revocation must take effect on the next read.
+// The service re-authorizes the download on every read and refuses a package above the MCP
+// resource limit. The accepted ZIP travels as one base64 blob. It is never cached: a revocation
+// must take effect on the next read, and the service also re-checks between streamed chunks.
 func (s *Server) readExportPackage(ctx context.Context, actor app.Actor,
 	ref resourceRef) (any, *protocolFailure) {
 	if s.services.EvidenceExports == nil {
@@ -827,26 +827,14 @@ func (s *Server) readExportPackage(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return nil, exportResourceFailure(err)
 	}
-	if artifact.Delivery == string(app.ExportDeliveryResource) {
-		return readResourceResult{
-			ResultType: resultTypeComplete,
-			TTLMillis:  0,
-			CacheScope: cacheScopePrivate,
-			Contents: []resourceContentsWire{{
-				URI:      ref.canonicalURI(),
-				MimeType: "application/zip",
-				Blob:     exportPackageBlob(artifact.Data),
-			}},
-		}, nil
-	}
 	return readResourceResult{
 		ResultType: resultTypeComplete,
 		TTLMillis:  0,
 		CacheScope: cacheScopePrivate,
 		Contents: []resourceContentsWire{{
 			URI:      ref.canonicalURI(),
-			MimeType: resourceMimeJSON,
-			Text:     string(exportPackageEnvelopeJSON(artifact)),
+			MimeType: "application/zip",
+			Blob:     exportPackageBlob(artifact.Data),
 		}},
 	}, nil
 }

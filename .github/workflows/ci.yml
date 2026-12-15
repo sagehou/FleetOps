@@ -816,7 +816,7 @@ jobs:
           cache: true
           cache-dependency-path: go.mod
 
-      - name: MCP export preauthorization, job, delivery and packager tests
+      - name: MCP export preauthorization, durable job and delivery tests
         shell: bash
         run: |
           set -o pipefail
@@ -835,7 +835,7 @@ jobs:
             exit 1
           fi
           echo "mcpexport: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 22
+          test "${count}" -ge 29
 
       - name: MCP export coverage summary
         if: always()
@@ -2079,7 +2079,7 @@ jobs:
             exit 1
           fi
           echo "systemdadmin: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 22
+          test "${count}" -ge 29
 
       - name: Upload systemd administration reports
         if: always()
@@ -4943,7 +4943,7 @@ jobs:
             exit 1
           fi
           echo "stepup: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 22
+          test "${count}" -ge 29
 
       - name: Upload step-up reports
         if: always()

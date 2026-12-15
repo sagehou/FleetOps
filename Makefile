@@ -1427,18 +1427,18 @@ zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate a
 #
 # The export gate covers the durable preauthorization model and its SQLite repository, the
 # Owner/Admin and scope rules, the AES refusal, the all-or-nothing task scope, the asynchronous job
-# lifecycle, cancellation at a checkpoint, revocation blocking downloads, the narrowed-scope
-# download refusal, stable failure reasons, the real strict ZIP with complete-file SHA-256 and
-# sidecar, the catalogue mutation/rate classification, the MCP resource blob/HTTPS threshold and the
-# Tasks fallback. Every test uses temporary directories, in-memory fakes and the real SQLite driver;
+# lifecycle through #47's durable service, cancellation, revocation blocking downloads and a
+# mid-transfer revocation, the narrowed-scope refusal, expiry, stable failure codes, documents and
+# attachments at the durable enqueue seam, complete-file SHA-256 and sidecar, the catalogue
+# mutation/rate classification, the MCP resource blob/oversize refusal and the Tasks fallback. Every test uses temporary directories, in-memory fakes and the real SQLite driver;
 # no VPS, credential, real ClamAV daemon or manual step is involved.
 
 MCPEXPORT_DIR ?= $(DIST_DIR)/mcpexport
 MCPEXPORT_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/mcp/... ./internal/controlplane/mcpexport/... ./internal/persistence/sqlitestore/...
-MCPEXPORT_TEST_RUN ?= TestExport|TestStartExport|TestCancelExport|TestRevocationBlocks|TestDownloadRequires|TestPackagerFailure|TestSnapshotPackager|TestMigrationHistoryIsContiguousThrough0035
+MCPEXPORT_TEST_RUN ?= TestExport|TestStartExport|TestGetExport|TestExpiredExport|TestOpenExport|TestDownload|TestRevocationBlocks|TestCancelExport|TestSameUserAgent|TestMigrationHistoryIsContiguousThrough0035
 
 .PHONY: mcpexport-test
-mcpexport-test: ## Run MCP evidence-export preauthorization, job, delivery and packager tests
+mcpexport-test: ## Run MCP evidence-export preauthorization, durable job and delivery tests
 	mkdir -p $(MCPEXPORT_DIR)
 	# -v is part of the contract with the CI step that asserts every named test ran.
 	$(GO) test -race -count=1 -v -covermode=atomic \
@@ -1450,7 +1450,7 @@ mcpexport-test: ## Run MCP evidence-export preauthorization, job, delivery and p
 mcpexport-test-repeat: ## Re-run the cancellation, revocation and delivery tests under the race detector
 	mkdir -p $(MCPEXPORT_DIR)
 	$(GO) test -race -v -count=3 -timeout 15m \
-		-run 'TestCancelExportStopsAtCheckpoint|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestExportRunsAsynchronouslyAndDeliversStrictZip' \
+		-run 'TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments' \
 		$(MCPEXPORT_PACKAGES) 2>&1 | tee $(MCPEXPORT_DIR)/repeat.log
 
 .PHONY: mcpexport-coverage
@@ -1473,16 +1473,23 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestStartExportRequiresAnActivePreauthorization \
 		TestStartExportRejectsAESBeforeCreatingAJob \
 		TestStartExportRejectsTaskOutsideTheGrant \
-		TestExportRunsAsynchronouslyAndDeliversStrictZip \
-		TestCancelExportStopsAtCheckpoint \
-		TestRevocationBlocksDownloadButKeepsProgressRead \
+		TestStartExportRejectsACategoryOutsideTheGrant \
+		TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments \
+		TestStartExportMapsQuotaRefusal \
+		TestGetExportMapsDurableJob \
+		TestGetExportMapsStableFailureCodes \
+		TestExpiredExportIsRefusedOnGetAndOpen \
+		TestOpenExportDeliversStrictZipWithDigest \
 		TestDownloadRequiresEveryResourcePermission \
-		TestPackagerFailureIsStableAndAudited \
-		TestSnapshotPackagerBuildsStrictZipWithWholeFileDigest \
+		TestRevocationBlocksDownloadButKeepsProgressRead \
+		TestDownloadRevocationMidTransferStopsTheStream \
+		TestCancelExportMapsDurableState \
+		TestSameUserAgentSharesThePackage \
+		TestGetExportRefusesAMissingPreauthorization \
 		TestExportToolsDeclareMutationAndWriteQuota \
 		TestExportStartSurfacesStableFormatReason \
 		TestExportDownloadReturnsDigestSidecarAndResourceLink \
-		TestExportPackageResourceSelectsBlobOrHTTPS \
+		TestExportPackageResourceReturnsBlobAndRefusesOversize \
 		TestExportTaskFallsBackToTheExportJob \
 		TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller \
 		TestMigrationHistoryIsContiguousThrough0035; do \

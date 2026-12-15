@@ -1,34 +1,24 @@
 // Package mcpexport implements the MCP evidence-export surface of Issue #48.
 //
-// The package owns three things and deliberately not a fourth:
+// The package owns the preauthorization policy, the MCP projection and the delivery boundary.
+// Durable jobs, quota, temporary storage and cleanup are delegated to Issue #47's
+// app.ExportJobService: the adapter never keeps a second job store, so a restart loses no accepted
+// export and the same quotas apply to Web and MCP callers.
 //
-//   - preauthorization: a durable, scope-frozen, category-whitelisted grant to one Agent, with
-//     one-way revocation and a recorded expiry;
-//   - orchestration: start returns before packaging, progress is queryable, and cancellation is
-//     cooperative at checkpoints;
-//   - delivery policy: only the strict-redacted ordinary ZIP is produced, the complete-file
-//     SHA-256 and sidecar travel with it, and the small/large threshold selects MCP resource
-//     delivery or an authenticated HTTPS link.
-//
-// It does not own durable export-job storage, temporary-directory quotas or cleanup. Issue #47
-// owns those; SnapshotPackager and the job state are the seam, and docs/MCP-EXPORT.md records the
-// boundary so a later worker can replace the in-memory store without changing an MCP handler or a
-// preauthorization rule.
+// The adapter always starts a strict-redacted ordinary ZIP. The AES-256 format and its one-time
+// passphrase never enter an MCP tool result. A package is delivered as an MCP resource blob with a
+// bounded size; a package larger than the configured bound is refused with quota_exceeded rather
+// than publishing a URL that no handler serves.
 package mcpexport
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
@@ -39,66 +29,51 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
-// Defaults for the MCP export surface.
-const (
-	// DefaultResourceThreshold is the documented MCP resource/HTTPS cutoff.
-	DefaultResourceThreshold int64 = 5 * 1024 * 1024
-	// DefaultRetention is the default lifetime of a prepared package. Issue #47 owns the
-	// configurable production policy; this value keeps the seam honest and bounded.
-	DefaultRetention = 24 * time.Hour
-	// DefaultValidityDays is the preauthorization validity when a caller names none.
-	DefaultValidityDays = 90
-	// MaxValidityDays bounds a custom preauthorization duration at ten years, which is long
-	// enough for any documented policy and short enough to avoid an accidental open-ended grant.
-	MaxValidityDays = 3650
-	// MinValidityDays is one day. Zero is not a grant duration.
-	MinValidityDays = 1
-)
+// DefaultResourceThreshold is the largest package the MCP resource path returns.
+const DefaultResourceThreshold int64 = 5 * 1024 * 1024
+
+// DefaultValidityDays is the preauthorization validity when a caller names none.
+const DefaultValidityDays = 90
+
+// MaxValidityDays bounds a custom preauthorization duration at ten years.
+const MaxValidityDays = 3650
+
+// MinValidityDays is one day. Zero is not a grant duration.
+const MinValidityDays = 1
 
 // Config wires the export service.
-//
-// The narrow readers are the repositories the service actually uses. Production passes the SQLite
-// repositories; a test can pass a small fake without implementing the whole persistence contract.
 type Config struct {
-	// Tasks reads the evidence task a job covers.
-	Tasks TaskReader
-	// Audit reads the audit interval a frozen snapshot names.
-	Audit AuditReader
-	// Agents validates a grant's Agent and refreshes an Agent actor before a checkpoint.
-	Agents AgentReader
-	// Users validates the owning account of an Agent grant.
-	Users UserReader
-	// Nodes and NodeGroups resolve node-group membership for scope coverage.
-	Nodes      NodeReader
-	NodeGroups NodeGroupReader
-	// Grants stores the durable preauthorizations.
-	Grants persistence.ExportAuthorizationRepository
-	// Snapshots and Redaction are the #44/#45 gates the packager consumes.
+	// Jobs is Issue #47's durable export-job service. It is required: the MCP adapter never
+	// keeps a parallel job store, so restart, quota, cleanup and Range semantics stay in one place.
+	Jobs app.ExportJobService
+	// Snapshots is the #44 snapshot source. It is required because every export is bound to a
+	// frozen snapshot.
 	Snapshots app.EvidenceSnapshotService
-	Redaction app.EvidenceRedactionService
-	// Auditor records every grant change, start, completion, failure, cancellation and download.
+	// Logs is the #19 bounded log reader. When wired, a snapshot log-fragment reference is
+	// expanded into a redacted log document before packaging; when nil the reference remains
+	// metadata only.
+	Logs LogReader
+	// Attachments optionally supplies attachment bytes for the snapshot. The MCP surface has no
+	// attachment-upload tool, so a deployment that has no attachment store can leave this nil.
+	Attachments AttachmentSource
+	// Agents, Users, Nodes and NodeGroups validate grants and resolve scope coverage.
+	Agents AgentReader
+	Users UserReader
+	Nodes NodeReader
+	NodeGroups NodeGroupReader
+	// Grants persists preauthorizations.
+	Grants persistence.ExportAuthorizationRepository
+	// Auditor records grant, job and download events.
 	Auditor app.AuditService
-	// Denials records an authz.denied event for a refused call, when configured.
+	// Denials records authz.denied events for refused starts and downloads.
 	Denials app.DenialRecorder
-	// Clock supplies all instants. Nil uses UTC system time.
+	// Clock supplies instants. Nil uses UTC system time.
 	Clock domain.Clock
 	// NewID overrides identifier generation in tests.
 	NewID func() (string, error)
-	// WorkDir is the private directory holding package bytes. It is created 0700 and files are
-	// written 0600. Empty uses a directory under the system temporary directory.
-	WorkDir string
-	// PublicOrigin is used to build the HTTPS download link. Empty leaves a relative path.
-	PublicOrigin string
-	// ResourceThreshold is the largest ZIP returned through an MCP resource. Zero uses 5 MiB.
+	// ResourceThreshold is the largest ZIP returned through the MCP resource. Zero uses 5 MiB.
 	ResourceThreshold int64
-	// Retention is the prepared-package lifetime. Zero uses 24 hours.
-	Retention time.Duration
-	// Packager builds the ZIP. Nil uses SnapshotPackager over the configured #44/#45 services.
-	Packager Packager
-	// ResolveActor re-reads an Agent's current permissions and scopes. It is called before every
-	// packaging checkpoint and before every download, so a revoked Agent or narrowed grant stops
-	// work without waiting for a new MCP request. A nil resolver still re-reads the grant and the
-	// Agent identity, but trusts the actor's permission snapshot for the request's lifetime.
+	// ResolveActor re-reads an Agent's current permissions and scopes at each checkpoint.
 	ResolveActor func(ctx context.Context, actor app.Actor) (app.Actor, error)
 	// Logger receives operational lines without evidence content.
 	Logger *slog.Logger
@@ -106,26 +81,23 @@ type Config struct {
 
 // Service implements app.EvidenceExportService.
 type Service struct {
-	tasks        TaskReader
-	agents       AgentReader
-	users        UserReader
-	grants       persistence.ExportAuthorizationRepository
-	auditor      app.AuditService
-	denials      app.DenialRecorder
-	clock        domain.Clock
-	newID        func() (string, error)
-	workDir      string
-	publicOrigin string
-	threshold    int64
-	retention    time.Duration
-	packager     Packager
-	resolve      func(ctx context.Context, actor app.Actor) (app.Actor, error)
-	logger       *slog.Logger
-	coverage     scopeCoverage
-
-	mu          sync.Mutex
-	jobs        map[domain.ExportID]*jobState
-	idempotency map[string]domain.ExportID
+	jobs        app.ExportJobService
+	snapshots   app.EvidenceSnapshotService
+	logs        LogReader
+	attachments AttachmentSource
+	agents      AgentReader
+	users       UserReader
+	nodes       NodeReader
+	groups      NodeGroupReader
+	grants      persistence.ExportAuthorizationRepository
+	auditor     app.AuditService
+	denials     app.DenialRecorder
+	clock       domain.Clock
+	newID       func() (string, error)
+	threshold   int64
+	resolve     func(ctx context.Context, actor app.Actor) (app.Actor, error)
+	logger      *slog.Logger
+	coverage    scopeCoverage
 }
 
 var _ app.EvidenceExportService = (*Service)(nil)
@@ -133,8 +105,10 @@ var _ app.EvidenceExportService = (*Service)(nil)
 // New validates and builds the export service.
 func New(config Config) (*Service, error) {
 	switch {
-	case config.Tasks == nil:
-		return nil, errors.New("mcpexport: a task reader is required")
+	case config.Jobs == nil:
+		return nil, errors.New("mcpexport: a durable export-job service is required")
+	case config.Snapshots == nil:
+		return nil, errors.New("mcpexport: an evidence snapshot service is required")
 	case config.Agents == nil:
 		return nil, errors.New("mcpexport: an Agent reader is required")
 	case config.Users == nil:
@@ -145,10 +119,6 @@ func New(config Config) (*Service, error) {
 		return nil, errors.New("mcpexport: a node-group reader is required")
 	case config.Grants == nil:
 		return nil, errors.New("mcpexport: a preauthorization repository is required")
-	case config.Snapshots == nil:
-		return nil, errors.New("mcpexport: an evidence snapshot service is required")
-	case config.Redaction == nil:
-		return nil, errors.New("mcpexport: an evidence redaction service is required")
 	case config.Auditor == nil:
 		return nil, errors.New("mcpexport: an audit service is required")
 	}
@@ -160,57 +130,33 @@ func New(config Config) (*Service, error) {
 	if newID == nil {
 		newID = idgen.UUID
 	}
-	workDir := strings.TrimSpace(config.WorkDir)
-	if workDir == "" {
-		workDir = filepath.Join(os.TempDir(), "fleetops-mcp-exports")
-	}
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
-		return nil, fmt.Errorf("mcpexport: create work directory: %w", err)
-	}
-	if err := os.Chmod(workDir, 0o700); err != nil {
-		return nil, fmt.Errorf("mcpexport: protect work directory: %w", err)
-	}
 	threshold := config.ResourceThreshold
 	if threshold <= 0 {
 		threshold = DefaultResourceThreshold
-	}
-	retention := config.Retention
-	if retention <= 0 {
-		retention = DefaultRetention
 	}
 	logger := config.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	service := &Service{
-		tasks:        config.Tasks,
-		agents:       config.Agents,
-		users:        config.Users,
-		grants:       config.Grants,
-		auditor:      config.Auditor,
-		denials:      config.Denials,
-		clock:        clock,
-		newID:        newID,
-		workDir:      workDir,
-		publicOrigin: strings.TrimRight(config.PublicOrigin, "/"),
-		threshold:    threshold,
-		retention:    retention,
-		packager:     config.Packager,
-		resolve:      config.ResolveActor,
-		logger:       logger,
-		jobs:         make(map[domain.ExportID]*jobState),
-		idempotency:  make(map[string]domain.ExportID),
+		jobs:        config.Jobs,
+		snapshots:   config.Snapshots,
+		logs:        config.Logs,
+		attachments: config.Attachments,
+		agents:      config.Agents,
+		users:       config.Users,
+		nodes:       config.Nodes,
+		groups:      config.NodeGroups,
+		grants:      config.Grants,
+		auditor:     config.Auditor,
+		denials:     config.Denials,
+		clock:       clock,
+		newID:       newID,
+		threshold:   threshold,
+		resolve:     config.ResolveActor,
+		logger:      logger,
 	}
 	service.coverage = scopeCoverage{nodes: config.Nodes, groups: config.NodeGroups}
-	if service.packager == nil {
-		service.packager = &SnapshotPackager{
-			Tasks:     config.Tasks,
-			Audit:     config.Audit,
-			Snapshots: config.Snapshots,
-			Redaction: config.Redaction,
-			Clock:     clock,
-		}
-	}
 	return service, nil
 }
 
@@ -256,7 +202,6 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the Agent's owning user is not active")
 	}
-
 	scope := append([]domain.ResourceScope(nil), input.Scope...)
 	if len(scope) == 0 {
 		scope = append([]domain.ResourceScope(nil), agent.EffectiveScope...)
@@ -269,8 +214,6 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 		return domain.ExportPreauthorization{}, err
 	}
 	if actor.Role != domain.RoleOwner {
-		// An Admin may only issue grants inside their own administration scope. Owner is checked
-		// above by the role requirement; an Owner without an instance scope still needs coverage.
 		if err := s.coverage.requireScopeEntries(ctx, actor.Scopes, scope); err != nil {
 			s.recordDenial(ctx, actor, "export_preauthorization_scope_not_granted")
 			return domain.ExportPreauthorization{}, err
@@ -281,7 +224,6 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 			return domain.ExportPreauthorization{}, err
 		}
 	}
-
 	now := s.now()
 	expires, err := grantExpiry(now, input.ExpiresAt, input.ValidityDays)
 	if err != nil {
@@ -303,8 +245,7 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 		ExpiresAt:    expires,
 	}, now)
 	if err != nil {
-		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed,
-			err.Error())
+		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed, err.Error())
 	}
 	if err := s.grants.CreatePreauthorization(ctx, *grant); err != nil {
 		if errors.Is(err, persistence.ErrConflict) {
@@ -417,7 +358,7 @@ func (s *Service) RevokePreauthorization(ctx context.Context, actor app.Actor, i
 	return revoked, nil
 }
 
-// StartExport admits one asynchronous export.
+// StartExport validates the MCP policy and enqueues Issue #47's durable job.
 func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 	input app.ExportStartInput) (app.IdempotentResult[app.ExportJob], error) {
 	if err := s.requireExportPermission(actor); err != nil {
@@ -434,8 +375,8 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 		return app.IdempotentResult[app.ExportJob]{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"a task id is required")
 	}
-	if key := strings.TrimSpace(input.IdempotencyKey); key != "" &&
-		(len(key) < 8 || len(key) > 128) {
+	key := strings.TrimSpace(input.IdempotencyKey)
+	if key != "" && (len(key) < 8 || len(key) > 128) {
 		return app.IdempotentResult[app.ExportJob]{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the idempotency key must be between 8 and 128 characters")
 	}
@@ -450,8 +391,6 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 		format = contract.ExportFormatStrictRedactedZip
 	}
 	if format != contract.ExportFormatStrictRedactedZip {
-		// AES is never delivered through MCP. It is refused before a job exists so there is no
-		// window in which a caller could poll a package that must never be produced.
 		return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
 			app.ExportReasonFormatNotSupported,
 			fmt.Errorf("MCP delivers only %s", contract.ExportFormatStrictRedactedZip))
@@ -460,123 +399,92 @@ func (s *Service) StartExport(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return app.IdempotentResult[app.ExportJob]{}, err
 	}
-	task, err := s.tasks.GetTask(ctx, input.TaskID)
+	task, err := s.jobsTask(ctx, input.TaskID)
 	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) {
-			return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
-				app.ExportReasonTaskNotFound, err)
-		}
-		return app.IdempotentResult[app.ExportJob]{}, fmt.Errorf("read export task: %w", err)
-	}
-	if len(task.Targets) == 0 {
-		return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
-			app.ExportReasonScopeNotCovered, errors.New("the task has no target scope"))
+		return app.IdempotentResult[app.ExportJob]{}, err
 	}
 	for _, target := range task.Targets {
 		if !s.coverage.scopesCover(ctx, grant.Scope, []domain.ResourceScope{target}) {
-			s.recordExportDenial(ctx, actor, grant.ID, app.NewExportFailure(
-				app.ExportReasonScopeNotCovered,
-				fmt.Errorf("task target %s:%s is outside the preauthorization", target.Type, target.ID)))
-			return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
-				app.ExportReasonScopeNotCovered,
+			failure := app.NewExportFailure(app.ExportReasonScopeNotCovered,
 				fmt.Errorf("task target %s:%s is outside the preauthorization", target.Type, target.ID))
+			s.recordExportDenial(ctx, actor, grant.ID, failure)
+			return app.IdempotentResult[app.ExportJob]{}, failure
 		}
 		if !s.coverage.scopesCover(ctx, actor.Scopes, []domain.ResourceScope{target}) {
-			s.recordExportDenial(ctx, actor, grant.ID, app.NewExportFailure(
-				app.ExportReasonScopeNotCovered,
-				fmt.Errorf("task target %s:%s is outside the caller's current scope", target.Type, target.ID)))
-			return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
-				app.ExportReasonScopeNotCovered,
+			failure := app.NewExportFailure(app.ExportReasonScopeNotCovered,
 				fmt.Errorf("task target %s:%s is outside the caller's current scope", target.Type, target.ID))
+			s.recordExportDenial(ctx, actor, grant.ID, failure)
+			return app.IdempotentResult[app.ExportJob]{}, failure
 		}
 	}
-
-	idempotencyKey := exportIdempotencyKey(actor, input.IdempotencyKey)
-	if idempotencyKey != "" {
-		if existing, found := s.jobByIdempotency(idempotencyKey); found {
-			return app.IdempotentResult[app.ExportJob]{
-				Value:    s.exportView(existing),
-				Replayed: true,
-			}, nil
-		}
-	}
-
-	id, err := s.newID()
+	snapshot, err := s.snapshots.Collect(ctx, actor, app.EvidenceCollectRequest{
+		TaskID:   task.ID,
+		Scope:    append([]domain.ResourceScope(nil), task.Targets...),
+		CutoffAt: now,
+	})
 	if err != nil {
-		return app.IdempotentResult[app.ExportJob]{}, fmt.Errorf("generate export id: %w", err)
+		failure := mapCollectionError(err)
+		s.recordExportDenial(ctx, actor, grant.ID, failure)
+		return app.IdempotentResult[app.ExportJob]{}, failure
 	}
-	export, err := domain.NewExport(id, contract.ExportFormatStrictRedactedZip,
-		task.Targets, now, actor.Principal, now)
+	if snapshot.TaskID != task.ID {
+		return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
+			app.ExportReasonRedactionIncomplete,
+			fmt.Errorf("the snapshot names task %q but the export covers %q", snapshot.TaskID, task.ID))
+	}
+	if err := snapshot.Verify(); err != nil {
+		return app.IdempotentResult[app.ExportJob]{}, app.NewExportFailure(
+			app.ExportReasonRedactionIncomplete, err)
+	}
+	documents, err := s.buildDocuments(ctx, actor, snapshot, categories)
 	if err != nil {
-		return app.IdempotentResult[app.ExportJob]{}, app.NewAuthError(
-			app.AuthCodeValidationFailed, err.Error())
-	}
-	export.ExpiresAt = now.Add(s.retention)
-	if err := export.ApplyTrigger("admitted", now); err != nil {
-		return app.IdempotentResult[app.ExportJob]{}, fmt.Errorf("admit export: %w", err)
-	}
-	var agentID *domain.AgentIdentityID
-	if actor.Principal.IsAgent() {
-		agent := actor.Principal.ID
-		agentID = &agent
-	}
-	export.CreatedByAgentID = agentID
-	job := &jobState{
-		id:       export.ID,
-		grantID:  grant.ID,
-		taskID:   task.ID,
-		export:   export,
-		actor:    actor,
-		grant:    grant,
-		category: categories,
-		stage:    "queued",
-	}
-	s.mu.Lock()
-	s.jobs[job.id] = job
-	if idempotencyKey != "" {
-		s.idempotency[idempotencyKey] = job.id
-	}
-	s.mu.Unlock()
-
-	if err := s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportStarted,
-		contract.AuditOutcomeSuccess, export.Scope, map[string]any{
-			"export_id":           export.ID,
-			"task_id":             task.ID,
-			"preauthorization_id": grant.ID,
-			"format":              string(export.Format),
-			"categories":          categoryStrings(categories),
-			"scope":               scopesString(export.Scope),
-		}); err != nil {
-		s.failJob(job, err)
+		s.recordExportDenial(ctx, actor, grant.ID, err)
 		return app.IdempotentResult[app.ExportJob]{}, err
 	}
-	go s.runJob(job)
-	return app.IdempotentResult[app.ExportJob]{Value: s.exportView(job)}, nil
+	attachments, err := s.buildAttachments(ctx, actor, snapshot)
+	if err != nil {
+		s.recordExportDenial(ctx, actor, grant.ID, err)
+		return app.IdempotentResult[app.ExportJob]{}, err
+	}
+	if key == "" {
+		key, err = s.newID()
+		if err != nil {
+			return app.IdempotentResult[app.ExportJob]{}, fmt.Errorf("generate export idempotency key: %w", err)
+		}
+	}
+	result, err := s.jobs.Enqueue(ctx, actor, app.ExportRequest{
+		SnapshotID:          snapshot.ID,
+		Format:              contract.ExportFormatStrictRedactedZip,
+		Profile:             contract.RedactionProfileStrict,
+		AllowUnscanned:      false,
+		IdempotencyKey:      key,
+		Documents:           documents,
+		Attachments:         attachments,
+	})
+	if err != nil {
+		failure := mapDurableError(err)
+		s.recordExportDenial(ctx, actor, grant.ID, failure)
+		return app.IdempotentResult[app.ExportJob]{}, failure
+	}
+	return app.IdempotentResult[app.ExportJob]{
+		Value:    s.exportJobView(result.Export, s.now()),
+		Replayed: result.Replayed,
+	}, nil
 }
 
-// GetExport returns current progress or the terminal result.
+// GetExport returns one durable export after #47's own authorization.
 func (s *Service) GetExport(ctx context.Context, actor app.Actor,
 	id domain.ExportID) (app.ExportJob, error) {
-	job, err := s.job(id)
+	export, err := s.jobs.GetExport(ctx, actor, id)
 	if err != nil {
-		return app.ExportJob{}, err
+		return app.ExportJob{}, mapDurableError(err)
 	}
-	if err := s.authorizeRead(ctx, actor, job); err != nil {
-		return app.ExportJob{}, err
-	}
-	return s.exportView(job), nil
+	return s.exportJobView(export, s.now()), nil
 }
 
-// CancelExport requests a cooperative stop.
+// CancelExport requests a cooperative stop through Issue #47.
 func (s *Service) CancelExport(ctx context.Context, actor app.Actor, id domain.ExportID,
 	reason string) (app.ExportJob, error) {
-	job, err := s.job(id)
-	if err != nil {
-		return app.ExportJob{}, err
-	}
-	if err := s.authorizeRead(ctx, actor, job); err != nil {
-		return app.ExportJob{}, err
-	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		reason = "mcp_cancel"
@@ -585,34 +493,34 @@ func (s *Service) CancelExport(ctx context.Context, actor app.Actor, id domain.E
 		return app.ExportJob{}, app.NewAuthError(app.AuthCodeValidationFailed,
 			"the cancellation reason exceeds 128 characters")
 	}
-	if err := s.cancelJob(job, reason); err != nil {
-		return app.ExportJob{}, err
+	export, err := s.jobs.CancelExport(ctx, actor, id, reason)
+	if err != nil {
+		return app.ExportJob{}, mapDurableError(err)
 	}
 	if err := s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportCancelled,
-		contract.AuditOutcomeSuccess, job.export.Scope, map[string]any{
-			"export_id": job.id,
+		contract.AuditOutcomeSuccess, export.Scope, map[string]any{
+			"export_id": export.ID,
 			"reason":    reason,
 		}); err != nil {
 		return app.ExportJob{}, err
 	}
-	return s.exportView(job), nil
+	return s.exportJobView(export, s.now()), nil
 }
 
-// OpenExport re-authorizes and returns a verified package.
+// OpenExport re-authorizes, reads and verifies the strict ZIP with chunk-boundary revocation.
 func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 	id domain.ExportID) (app.ExportArtifact, error) {
-	job, err := s.job(id)
+	export, err := s.jobs.GetExport(ctx, actor, id)
 	if err != nil {
-		return app.ExportArtifact{}, err
+		return app.ExportArtifact{}, mapDurableError(err)
 	}
-	if err := s.authorizeDownload(ctx, actor, job); err != nil {
-		return app.ExportArtifact{}, err
+	now := s.now()
+	if export.Status() == contract.ExportStatusReady && !now.Before(export.ExpiresAt) {
+		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportExpired,
+			errors.New("the export package passed its retention window"))
 	}
-	job.mu.Lock()
-	status := job.export.Status()
-	job.mu.Unlock()
-	switch status {
-	case contract.ExportStatusReady:
+	switch export.Status() {
+	case contract.ExportStatusReady, contract.ExportStatusHeld:
 	case contract.ExportStatusExpired:
 		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportExpired,
 			errors.New("the export package passed its retention window"))
@@ -626,69 +534,120 @@ func (s *Service) OpenExport(ctx context.Context, actor app.Actor,
 		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportNotReady,
 			errors.New("the export is still being prepared"))
 	}
-	artifact, path, sidecarPath, ok := job.artifactSnapshot()
-	if !ok || path == "" {
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonExportNotReady,
-			errors.New("the export has no package"))
+	if export.Integrity == nil {
+		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonIntegrity,
+			errors.New("the export has no package integrity record"))
 	}
-	data, err := os.ReadFile(path)
+	if export.Integrity.SizeBytes > s.threshold {
+		failure := app.NewExportFailure(app.ExportReasonQuotaExceeded,
+			fmt.Errorf("the package is %d bytes and the MCP resource limit is %d", export.Integrity.SizeBytes, s.threshold))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
+	}
+	if _, err := s.authorizeExportDownload(ctx, actor, export); err != nil {
+		s.denyDownload(ctx, actor, export, err)
+		return app.ExportArtifact{}, err
+	}
+	download, err := s.jobs.OpenDownload(ctx, actor, export.ID, app.ExportDownloadRequest{})
 	if err != nil {
+		failure := mapDurableError(err)
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
+	}
+	defer func() { _ = download.Reader.Close() }()
+	if download.ContentLength > s.threshold {
+		failure := app.NewExportFailure(app.ExportReasonQuotaExceeded,
+			fmt.Errorf("the package is %d bytes and the MCP resource limit is %d", download.ContentLength, s.threshold))
+		s.denyDownload(ctx, actor, export, failure)
+		return app.ExportArtifact{}, failure
+	}
+	capacity := int(download.ContentLength)
+	if capacity < 0 {
+		capacity = 0
+	}
+	buffer := bytes.NewBuffer(make([]byte, 0, capacity))
+	chunk := make([]byte, 64*1024)
+	for {
+		if _, err := s.authorizeExportDownload(ctx, actor, export); err != nil {
+			s.denyDownload(ctx, actor, export, err)
+			return app.ExportArtifact{}, err
+		}
+		read, readErr := download.Reader.Read(chunk)
+		if read > 0 {
+			if int64(buffer.Len()+read) > s.threshold {
+				failure := app.NewExportFailure(app.ExportReasonQuotaExceeded,
+					errors.New("the package exceeds the MCP resource limit"))
+				s.denyDownload(ctx, actor, export, failure)
+				return app.ExportArtifact{}, failure
+			}
+			_, _ = buffer.Write(chunk[:read])
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonInternal,
+				fmt.Errorf("read export package: %w", readErr))
+		}
+	}
+	data := buffer.Bytes()
+	digest := download.SHA256
+	if digest == "" {
+		digest = digestHex(data)
+	}
+	if digestHex(data) != digest {
 		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonIntegrity,
-			fmt.Errorf("read export package: %w", err))
+			errors.New("the package bytes do not match the recorded digest"))
 	}
-	if int64(len(data)) != artifact.SizeBytes || digestHex(data) != artifact.SHA256 {
-		job.fail(app.ExportReasonIntegrity)
-		s.recordExportFailure(ctx, actor, job.id, app.ExportReasonIntegrity)
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonIntegrity,
-			errors.New("the packaged bytes do not match the recorded digest"))
+	name := download.FileName
+	if name == "" {
+		name = export.ID + ".zip"
 	}
-	sidecar, err := os.ReadFile(sidecarPath)
-	if err != nil {
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonIntegrity,
-			fmt.Errorf("read export sidecar: %w", err))
-	}
-	expectedSidecar := evidencepkg.SidecarText(artifact.ArchiveName, artifact.SHA256)
-	if !bytes.Equal(sidecar, expectedSidecar) {
-		job.fail(app.ExportReasonIntegrity)
-		s.recordExportFailure(ctx, actor, job.id, app.ExportReasonIntegrity)
-		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonIntegrity,
-			errors.New("the sidecar does not match the complete-file digest"))
-	}
-	now := s.now()
-	job.mu.Lock()
-	job.export.DownloadCount++
-	job.export.LastDownloadedAt = &now
-	job.mu.Unlock()
-	artifact.Data = data
-	artifact.Sidecar = sidecar
-	if artifact.SizeBytes <= s.threshold {
-		artifact.Delivery = string(app.ExportDeliveryResource)
-	} else {
-		artifact.Delivery = string(app.ExportDeliveryHTTPS)
-	}
-	artifact.DownloadURL = s.downloadURL(job.id)
+	now = s.now()
 	if err := s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportDownloaded,
-		contract.AuditOutcomeSuccess, job.export.Scope, map[string]any{
-			"export_id":         job.id,
-			"created_agent_id":  job.createdAgentID(),
+		contract.AuditOutcomeSuccess, export.Scope, map[string]any{
+			"export_id":         export.ID,
+			"created_agent_id":  createdAgentID(export),
 			"download_agent_id": actualAgentID(actor),
-			"format":            string(job.export.Format),
-			"sha256":            artifact.SHA256,
-			"size_bytes":        artifact.SizeBytes,
-			"redaction_profile": string(artifact.RedactionProfile),
+			"format":            string(export.Format),
+			"sha256":            digest,
+			"size_bytes":        int64(len(data)),
+			"redaction_profile": string(export.Redaction.Profile),
 			"result":            "delivered",
-			"delivery":          artifact.Delivery,
+			"delivery":          string(app.ExportDeliveryResource),
 		}); err != nil {
 		return app.ExportArtifact{}, err
 	}
-	return artifact, nil
+	_ = now
+	return app.ExportArtifact{
+		ExportID:         export.ID,
+		SHA256:           digest,
+		SizeBytes:        int64(len(data)),
+		ArchiveName:      name,
+		Sidecar:          evidencepkg.SidecarText(name, digest),
+		Data:             data,
+		Delivery:         string(app.ExportDeliveryResource),
+		RedactionProfile: export.Redaction.Profile,
+	}, nil
+}
+
+// jobsTask validates and reads the task the export covers.
+func (s *Service) jobsTask(ctx context.Context, id domain.TaskID) (domain.Task, error) {
+	task, err := s.jobsTaskReader().GetTask(ctx, id)
+	if err != nil {
+		if errors.Is(err, persistence.ErrNotFound) {
+			return domain.Task{}, app.NewExportFailure(app.ExportReasonTaskNotFound, err)
+		}
+		return domain.Task{}, fmt.Errorf("read export task: %w", err)
+	}
+	if len(task.Targets) == 0 {
+		return domain.Task{}, app.NewExportFailure(app.ExportReasonScopeNotCovered,
+			errors.New("the task has no target scope"))
+	}
+	return task, nil
 }
 
 // requireAdministrator checks the Owner/Admin grant-management rule.
-//
-// A custom role that happens to hold evidence.export is not enough: the baseline names Owner and
-// Admin as the only roles that may configure an Agent's preauthorization. The role is read from
-// the authenticated actor, never from the request.
 func (s *Service) requireAdministrator(actor app.Actor) error {
 	if actor.Principal.Kind != contract.PrincipalKindUser ||
 		(actor.Role != domain.RoleOwner && actor.Role != domain.RoleAdmin) {
@@ -769,8 +728,6 @@ func (s *Service) activeGrant(ctx context.Context, actor app.Actor,
 				app.ExportReasonPreauthorizationExpired,
 				errors.New("the export preauthorization expired"))
 		default:
-			// Active would contradict GetActivePreauthorization; an unclassified state is
-			// treated as no usable grant rather than guessed.
 		}
 	}
 	return domain.ExportPreauthorization{}, app.NewExportFailure(
@@ -852,101 +809,6 @@ func categoryStrings(categories []domain.EvidenceKind) []string {
 	return out
 }
 
-// exportIdempotencyKey scopes a replayed request to one principal.
-func exportIdempotencyKey(actor app.Actor, key string) string {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return ""
-	}
-	return string(actor.Principal.Kind) + ":" + actor.Principal.ID + ":" + key
-}
-
-// job looks up one export by id.
-func (s *Service) job(id domain.ExportID) (*jobState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	job, ok := s.jobs[id]
-	if !ok {
-		return nil, app.NewExportFailure(app.ExportReasonExportNotFound,
-			errors.New("the export was not found"))
-	}
-	return job, nil
-}
-
-// jobByIdempotency returns an existing job for a replay key.
-func (s *Service) jobByIdempotency(key string) (*jobState, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id, ok := s.idempotency[key]
-	if !ok {
-		return nil, false
-	}
-	job, ok := s.jobs[id]
-	return job, ok
-}
-
-// exportView projects one job for an adapter.
-func (s *Service) exportView(job *jobState) app.ExportJob {
-	view := job.snapshot(s.threshold)
-	if view.Status != contract.ExportStatusReady {
-		view.Delivery = ""
-		view.DownloadURL = ""
-		return view
-	}
-	view.DownloadURL = s.downloadURL(job.id)
-	return view
-}
-
-// authorizeRead checks the caller may observe an export in this process.
-func (s *Service) authorizeRead(ctx context.Context, actor app.Actor, job *jobState) error {
-	refreshed, err := s.refreshActor(ctx, actor)
-	if err != nil {
-		return app.NewExportFailure(app.ExportReasonExportNotFound, err)
-	}
-	if !actorSharesGrant(refreshed, job.grant) || !refreshed.Can(domain.PermissionEvidenceExport) {
-		return app.NewExportFailure(app.ExportReasonExportNotFound,
-			errors.New("the export is not visible to this caller"))
-	}
-	if !s.coverage.scopesCover(ctx, refreshed.Scopes, job.export.Scope) {
-		return app.NewExportFailure(app.ExportReasonScopeNotCovered,
-			errors.New("the export scope is outside the caller's current scope"))
-	}
-	return nil
-}
-
-// authorizeDownload re-checks the active grant and every resource permission.
-func (s *Service) authorizeDownload(ctx context.Context, actor app.Actor, job *jobState) error {
-	refreshed, err := s.refreshActor(ctx, actor)
-	if err != nil {
-		return app.NewExportFailure(app.ExportReasonPreauthorizationRequired, err)
-	}
-	if !actorSharesGrant(refreshed, job.grant) || !refreshed.Can(domain.PermissionEvidenceExport) {
-		return app.NewExportFailure(app.ExportReasonExportNotFound,
-			errors.New("the export is not visible to this caller"))
-	}
-	if !s.coverage.scopesCover(ctx, refreshed.Scopes, job.export.Scope) {
-		return app.NewExportFailure(app.ExportReasonScopeNotCovered,
-			errors.New("the export scope is outside the caller's current scope"))
-	}
-	grant, err := s.grants.GetPreauthorization(ctx, job.grantID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) {
-			return app.NewExportFailure(app.ExportReasonPreauthorizationRequired, err)
-		}
-		return fmt.Errorf("read download preauthorization: %w", err)
-	}
-	switch grant.StatusAt(s.now()) {
-	case domain.ExportPreauthorizationActive:
-		return nil
-	case domain.ExportPreauthorizationRevoked:
-		return app.NewExportFailure(app.ExportReasonPreauthorizationRevoked,
-			errors.New("the export preauthorization was revoked"))
-	default:
-		return app.NewExportFailure(app.ExportReasonPreauthorizationExpired,
-			errors.New("the export preauthorization expired"))
-	}
-}
-
 // actorSharesGrant reports whether the actor is the grantee, its owning user, or another Agent of
 // that user. Same-user Agents share a package, but every one of them still passes the scope check.
 func actorSharesGrant(actor app.Actor, grant domain.ExportPreauthorization) bool {
@@ -967,280 +829,140 @@ func actorSharesGrant(actor app.Actor, grant domain.ExportPreauthorization) bool
 	return false
 }
 
-// runJob executes one export asynchronously.
-func (s *Service) runJob(job *jobState) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	job.setCancel(cancel)
-	if job.isCancelRequested() {
-		_ = s.cancelJob(job, job.cancellationReason())
-		return
-	}
-	if err := s.transition(job, "scheduling_started", "preparing", 5); err != nil {
-		s.failJob(job, err)
-		return
-	}
-	refreshed, err := s.checkJobAuthorization(ctx, job)
+// authorizeExportDownload re-checks the active grant, ownership and every resource scope.
+func (s *Service) authorizeExportDownload(ctx context.Context, actor app.Actor,
+	export domain.Export) (domain.ExportPreauthorization, error) {
+	refreshed, err := s.refreshActor(ctx, actor)
 	if err != nil {
-		s.failJob(job, err)
-		return
+		return domain.ExportPreauthorization{}, app.NewExportFailure(
+			app.ExportReasonPreauthorizationRequired, err)
 	}
-	job.actor = refreshed
-	artifact, err := s.packager.Build(ctx, BuildSpec{
-		JobID:      job.id,
-		Actor:      refreshed,
-		TaskID:     job.taskID,
-		Scope:      append([]domain.ResourceScope(nil), job.export.Scope...),
-		Categories: append([]domain.EvidenceKind(nil), job.category...),
-	}, func(percent int, stage string) error {
-		if job.isCancelRequested() {
-			return app.NewExportFailure(app.ExportReasonCancelled, context.Canceled)
-		}
-		if _, err := s.checkJobAuthorization(ctx, job); err != nil {
-			return err
-		}
-		job.setProgress(float64(percent), stage)
-		return nil
-	})
+	grant, err := s.grantForExport(ctx, refreshed, export)
 	if err != nil {
-		s.failJob(job, err)
-		return
+		return domain.ExportPreauthorization{}, err
 	}
-	if job.isCancelRequested() {
-		_ = s.cancelJob(job, job.cancellationReason())
-		return
+	if !actorSharesGrant(refreshed, grant) || !refreshed.Can(domain.PermissionEvidenceExport) {
+		return domain.ExportPreauthorization{}, app.NewExportFailure(
+			app.ExportReasonExportNotFound, errors.New("the export is not visible to this caller"))
 	}
-	if err := s.transition(job, "snapshot_frozen", "packaging", 95); err != nil {
-		s.failJob(job, err)
-		return
-	}
-	path, sidecarPath, err := s.storeArtifact(job.id, artifact)
-	if err != nil {
-		s.failJob(job, err)
-		return
-	}
-	job.setArtifact(artifact, path, sidecarPath)
-	if err := s.transition(job, "package_sealed", "ready", 100); err != nil {
-		s.failJob(job, err)
-		return
-	}
-	_ = s.recordEvent(ctx, job.actor, domain.AuditActionEvidenceExportCompleted,
-		contract.AuditOutcomeSuccess, job.export.Scope, map[string]any{
-			"export_id":         job.id,
-			"task_id":           job.taskID,
-			"created_agent_id":  job.createdAgentID(),
-			"format":            string(job.export.Format),
-			"sha256":            artifact.SHA256,
-			"size_bytes":        artifact.SizeBytes,
-			"redaction_profile": string(artifact.RedactionProfile),
-			"result":            "ready",
-		})
-}
-
-// checkJobAuthorization re-reads the actor and the grant before a packaging checkpoint.
-func (s *Service) checkJobAuthorization(ctx context.Context,
-	job *jobState) (app.Actor, error) {
-	refreshed, err := s.refreshActor(ctx, job.actor)
-	if err != nil {
-		return app.Actor{}, app.NewExportFailure(app.ExportReasonPreauthorizationRequired, err)
-	}
-	grant, err := s.grants.GetPreauthorization(ctx, job.grantID)
-	if err != nil {
-		if errors.Is(err, persistence.ErrNotFound) {
-			return app.Actor{}, app.NewExportFailure(app.ExportReasonPreauthorizationRequired, err)
-		}
-		return app.Actor{}, fmt.Errorf("read export preauthorization: %w", err)
-	}
-	switch grant.StatusAt(s.now()) {
-	case domain.ExportPreauthorizationRevoked:
-		return app.Actor{}, app.NewExportFailure(app.ExportReasonPreauthorizationRevoked,
-			errors.New("the export preauthorization was revoked"))
-	case domain.ExportPreauthorizationExpired:
-		return app.Actor{}, app.NewExportFailure(app.ExportReasonPreauthorizationExpired,
-			errors.New("the export preauthorization expired"))
-	default:
-		// Active is the only state that continues; an unclassified value fails closed below.
-	}
-	if !refreshed.Can(domain.PermissionEvidenceExport) {
-		return app.Actor{}, app.NewExportFailure(app.ExportReasonPreauthorizationRequired,
-			errors.New("the caller no longer holds evidence.export"))
-	}
-	if !s.coverage.scopesCover(ctx, refreshed.Scopes, job.export.Scope) {
-		return app.Actor{}, app.NewExportFailure(app.ExportReasonScopeNotCovered,
+	if !s.coverage.scopesCover(ctx, refreshed.Scopes, export.Scope) {
+		return domain.ExportPreauthorization{}, app.NewExportFailure(
+			app.ExportReasonScopeNotCovered,
 			errors.New("the export scope is outside the caller's current scope"))
 	}
-	return refreshed, nil
+	return grant, nil
 }
 
-// transition applies one documented export trigger and records the checkpoint.
-func (s *Service) transition(job *jobState, trigger, stage string, progress float64) error {
-	job.mu.Lock()
-	defer job.mu.Unlock()
-	if job.isTerminalLocked() {
-		return app.NewExportFailure(app.ExportReasonExportNotCancellable,
-			errors.New("the export is already terminal"))
+// grantForExport resolves the grant that authorized the export.
+func (s *Service) grantForExport(ctx context.Context, actor app.Actor,
+	export domain.Export) (domain.ExportPreauthorization, error) {
+	now := s.now()
+	kind := export.CreatedBy.Kind
+	id := export.CreatedBy.ID
+	if export.CreatedByAgentID != nil {
+		kind = contract.PrincipalKindAgent
+		id = *export.CreatedByAgentID
 	}
-	if err := job.export.ApplyTrigger(trigger, s.now()); err != nil {
-		return fmt.Errorf("advance export %s: %w", job.id, err)
+	grant, err := s.grants.GetActivePreauthorization(ctx, kind, id, now)
+	if err == nil {
+		if !s.coverage.scopesCover(ctx, grant.Scope, export.Scope) {
+			return domain.ExportPreauthorization{}, app.NewExportFailure(
+				app.ExportReasonScopeNotCovered,
+				errors.New("the export scope is outside the preauthorization"))
+		}
+		return grant, nil
 	}
-	if progress >= job.progress {
-		job.progress = progress
+	if !errors.Is(err, persistence.ErrNotFound) {
+		return domain.ExportPreauthorization{}, fmt.Errorf("read export preauthorization: %w", err)
 	}
-	if stage != "" {
-		job.stage = stage
+	latest, latestErr := s.latestGrant(ctx, kind, id)
+	if latestErr == nil {
+		switch latest.StatusAt(now) {
+		case domain.ExportPreauthorizationRevoked:
+			return domain.ExportPreauthorization{}, app.NewExportFailure(
+				app.ExportReasonPreauthorizationRevoked,
+				errors.New("the export preauthorization was revoked"))
+		case domain.ExportPreauthorizationExpired:
+			return domain.ExportPreauthorization{}, app.NewExportFailure(
+				app.ExportReasonPreauthorizationExpired,
+				errors.New("the export preauthorization expired"))
+		default:
+		}
 	}
-	return nil
+	_ = actor
+	return domain.ExportPreauthorization{}, app.NewExportFailure(
+		app.ExportReasonPreauthorizationRequired,
+		errors.New("no active export preauthorization exists for this export"))
 }
 
-// isTerminalLocked reports whether the export reached a terminal state. The caller holds job.mu.
-func (j *jobState) isTerminalLocked() bool {
-	return j.export.Status() == contract.ExportStatusReady || j.export.IsTerminal()
+// exportJobView projects Issue #47's durable row onto the MCP view.
+func (s *Service) exportJobView(export domain.Export, now domain.Timestamp) app.ExportJob {
+	status := export.Status()
+	if status == contract.ExportStatusReady && !now.Before(export.ExpiresAt) {
+		status = contract.ExportStatusExpired
+	}
+	view := app.ExportJob{
+		ID:               export.ID,
+		EvidenceTaskID:   taskIDValue(export.TaskID),
+		Status:           status,
+		Format:           export.Format,
+		Scope:            append([]domain.ResourceScope(nil), export.Scope...),
+		Categories:       nil,
+		ProgressPercent:  float64(export.Progress),
+		Stage:            exportStage(status),
+		FailureReason:    mapFailureCode(export.FailureCode),
+		CreatedAt:        export.CreatedAt,
+		UpdatedAt:        exportUpdatedAt(&export),
+		ExpiresAt:        export.ExpiresAt,
+		CreatedBy:        export.CreatedBy,
+		CreatedByAgentID: copyAgentID(export.CreatedByAgentID),
+		DownloadCount:    export.DownloadCount,
+		RedactionProfile: export.Redaction.Profile,
+		Delivery:         "",
+	}
+	if export.SnapshotID != nil {
+		view.SnapshotID = *export.SnapshotID
+	}
+	if export.RedactionRunID != nil {
+		view.RedactionRunID = *export.RedactionRunID
+	}
+	if status == contract.ExportStatusReady && export.Integrity != nil {
+		view.SHA256 = export.Integrity.SHA256
+		view.SizeBytes = export.Integrity.SizeBytes
+		view.ArchiveName = export.ID + ".zip"
+		view.Sidecar = evidencepkg.SidecarText(view.ArchiveName, view.SHA256)
+		if view.SizeBytes <= s.threshold {
+			view.Delivery = string(app.ExportDeliveryResource)
+		}
+	}
+	return view
 }
 
-// failJob records a terminal failure at the correct lifecycle edge.
-func (s *Service) failJob(job *jobState, err error) {
-	reason, ok := app.ExportFailureReasonOf(err)
-	if !ok {
+// buildAttachments asks the optional attachment source for the snapshot's bytes.
+func (s *Service) buildAttachments(ctx context.Context, actor app.Actor,
+	snapshot domain.EvidenceSnapshot) ([]app.EvidenceAttachmentInput, error) {
+	if s.attachments == nil {
+		return nil, nil
+	}
+	attachments, err := s.attachments.Attachments(ctx, actor, snapshot)
+	if err != nil {
+		return nil, app.NewExportFailure(app.ExportReasonRedactionIncomplete, err)
+	}
+	return attachments, nil
+}
+
+// denyDownload records a refusal with the shared denial audit and the stable reason.
+func (s *Service) denyDownload(ctx context.Context, actor app.Actor, export domain.Export, err error) {
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason == "" {
 		reason = app.ExportReasonInternal
 	}
-	if reason == app.ExportReasonCancelled || job.isCancelRequested() {
-		_ = s.cancelJob(job, job.cancellationReason())
-		return
-	}
-	job.fail(reason)
-	job.mu.Lock()
-	status := job.export.Status()
-	job.mu.Unlock()
-	var trigger string
-	switch status {
-	case contract.ExportStatusRequested:
-		trigger = "core_evidence_incomplete"
-	case contract.ExportStatusQueued:
-		// A queued export has no direct failed edge; start it, then fail at the snapshot edge.
-		if transitionErr := s.transition(job, "scheduling_started", "preparing", job.progress); transitionErr != nil {
-			s.logger.Warn("export failure transition rejected",
-				slog.String("export_id", job.id), slog.String("error", transitionErr.Error()))
-		}
-		trigger = "snapshot_failed"
-	case contract.ExportStatusPreparing:
-		trigger = "snapshot_failed"
-	case contract.ExportStatusPackaging:
-		trigger = "packaging_failed"
-	default:
-		return
-	}
-	if err := s.transition(job, trigger, "failed", job.progress); err != nil {
-		s.logger.Warn("export failure transition rejected",
-			slog.String("export_id", job.id), slog.String("error", err.Error()))
-	}
-	s.recordExportFailure(context.Background(), job.actor, job.id, reason)
-}
-
-// cancelJob applies the cooperative cancellation edge.
-func (s *Service) cancelJob(job *jobState, reason string) error {
-	if strings.TrimSpace(reason) == "" {
-		reason = "mcp_cancel"
-	}
-	job.mu.Lock()
-	defer job.mu.Unlock()
-	if job.isTerminalLocked() && job.export.Status() != contract.ExportStatusCancelled {
-		return app.NewExportFailure(app.ExportReasonExportNotCancellable,
-			errors.New("the export already reached a terminal state"))
-	}
-	if job.export.Status() == contract.ExportStatusCancelled {
-		return nil
-	}
-	job.cancelRequested = true
-	job.cancelReason = reason
-	if job.cancel != nil {
-		job.cancel()
-	}
-	var trigger string
-	switch job.export.Status() {
-	case contract.ExportStatusRequested, contract.ExportStatusQueued:
-		trigger = "cancelled_before_start"
-	case contract.ExportStatusPreparing, contract.ExportStatusPackaging:
-		trigger = "cancelled_at_checkpoint"
-	default:
-		return app.NewExportFailure(app.ExportReasonExportNotCancellable,
-			errors.New("the export cannot be cancelled in its current state"))
-	}
-	if err := job.export.ApplyTrigger(trigger, s.now()); err != nil {
-		return fmt.Errorf("cancel export %s: %w", job.id, err)
-	}
-	job.failure = app.ExportReasonCancelled
-	job.stage = "cancelled"
-	return nil
-}
-
-// storeArtifact writes the package and sidecar with private permissions.
-func (s *Service) storeArtifact(id domain.ExportID,
-	artifact app.ExportArtifact) (string, string, error) {
-	path := filepath.Join(s.workDir, id+".zip")
-	if err := writePrivateFile(path, artifact.Data); err != nil {
-		return "", "", app.NewExportFailure(app.ExportReasonInternal, err)
-	}
-	sidecarPath := path + ".sha256"
-	if err := writePrivateFile(sidecarPath, artifact.Sidecar); err != nil {
-		_ = os.Remove(path)
-		return "", "", app.NewExportFailure(app.ExportReasonInternal, err)
-	}
-	return path, sidecarPath, nil
-}
-
-// writePrivateFile writes one file with 0600 permissions.
-func writePrivateFile(path string, data []byte) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("open export file: %w", err)
-	}
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		_ = os.Remove(path)
-		return fmt.Errorf("write export file: %w", err)
-	}
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
-		_ = os.Remove(path)
-		return fmt.Errorf("protect export file: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
-		return fmt.Errorf("close export file: %w", err)
-	}
-	return nil
-}
-
-// downloadURL builds the authenticated HTTPS link. Issue #47 mounts the route; this method only
-// publishes the stable path, so the MCP surface never serves a static directory.
-func (s *Service) downloadURL(id domain.ExportID) string {
-	path := "/api/v1/evidence/exports/" + url.PathEscape(id) + "/download"
-	if s.publicOrigin == "" {
-		return path
-	}
-	return s.publicOrigin + path
-}
-
-// digestHex renders the lowercase hex SHA-256 of a payload.
-func digestHex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-// createdAgentID returns the Agent that created the job, or an empty string.
-func (j *jobState) createdAgentID() string {
-	if j.export.CreatedByAgentID == nil {
-		return ""
-	}
-	return *j.export.CreatedByAgentID
-}
-
-// actualAgentID returns the Agent that made the current call, or an empty string.
-func actualAgentID(actor app.Actor) string {
-	if actor.Principal.Kind == contract.PrincipalKindAgent {
-		return actor.Principal.ID
-	}
-	return ""
+	s.recordDenial(ctx, actor, string(reason))
+	_ = s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportDenied,
+		contract.AuditOutcomeDenied, export.Scope, map[string]any{
+			"export_id": export.ID,
+			"reason":    string(reason),
+		})
 }
 
 // recordDenial writes a redacted authz.denied event.
@@ -1265,17 +987,6 @@ func (s *Service) recordExportDenial(ctx context.Context, actor app.Actor, grant
 		contract.AuditOutcomeDenied, nil, map[string]any{
 			"preauthorization_id": grantID,
 			"reason":              string(reason),
-		})
-}
-
-// recordExportFailure audits a terminal failure.
-func (s *Service) recordExportFailure(ctx context.Context, actor app.Actor,
-	id domain.ExportID, reason app.ExportFailureReason) {
-	_ = s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportFailed,
-		contract.AuditOutcomeFailure, nil, map[string]any{
-			"export_id": id,
-			"reason":    string(reason),
-			"result":    "failed",
 		})
 }
 
@@ -1322,4 +1033,163 @@ func (s *Service) recordEvent(ctx context.Context, actor app.Actor, action strin
 		return fmt.Errorf("append export audit event %s: %w", action, err)
 	}
 	return nil
+}
+
+// createdAgentID returns the Agent that created the job, or an empty string.
+func createdAgentID(export domain.Export) string {
+	if export.CreatedByAgentID == nil {
+		return ""
+	}
+	return *export.CreatedByAgentID
+}
+
+// actualAgentID returns the Agent that made the current call, or an empty string.
+func actualAgentID(actor app.Actor) string {
+	if actor.Principal.Kind == contract.PrincipalKindAgent {
+		return actor.Principal.ID
+	}
+	return ""
+}
+
+// exportUpdatedAt returns the newest recorded lifecycle instant.
+func exportUpdatedAt(export *domain.Export) domain.Timestamp {
+	updated := export.CreatedAt
+	if export.StartedAt != nil {
+		updated = *export.StartedAt
+	}
+	if export.ReadyAt != nil {
+		updated = *export.ReadyAt
+	}
+	if export.FinishedAt != nil {
+		updated = *export.FinishedAt
+	}
+	return updated
+}
+
+// taskIDValue dereferences an optional task identity.
+func taskIDValue(value *domain.TaskID) domain.TaskID {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+// copyAgentID copies an optional Agent identity.
+func copyAgentID(value *domain.AgentIdentityID) *domain.AgentIdentityID {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+// exportStage projects the lifecycle onto the stable display stage.
+func exportStage(status domain.ExportStatus) string {
+	switch status {
+	case contract.ExportStatusRequested:
+		return "requested"
+	case contract.ExportStatusQueued:
+		return "queued"
+	case contract.ExportStatusPreparing:
+		return "preparing"
+	case contract.ExportStatusPackaging:
+		return "packaging"
+	case contract.ExportStatusReady:
+		return "ready"
+	case contract.ExportStatusExpired:
+		return "expired"
+	case contract.ExportStatusFailed:
+		return "failed"
+	case contract.ExportStatusCancelled:
+		return "cancelled"
+	case contract.ExportStatusHeld:
+		return "held"
+	default:
+		return "unknown"
+	}
+}
+
+// mapFailureCode maps Issue #47's stable job codes onto the MCP failure vocabulary.
+func mapFailureCode(code string) app.ExportFailureReason {
+	switch domain.ExportFailureCode(code) {
+	case domain.ExportFailureScanner:
+		return app.ExportReasonScannerUnavailable
+	case domain.ExportFailureRedaction, domain.ExportFailureSnapshot, domain.ExportFailureAttachment:
+		return app.ExportReasonRedactionIncomplete
+	case domain.ExportFailureQuota, domain.ExportFailurePackageTooBig, domain.ExportFailureStorageFull:
+		return app.ExportReasonQuotaExceeded
+	case domain.ExportFailurePermission:
+		return app.ExportReasonPreauthorizationRevoked
+	case domain.ExportFailureIntegrity:
+		return app.ExportReasonIntegrity
+	case "":
+		return ""
+	default:
+		return app.ExportReasonInternal
+	}
+}
+
+// mapCollectionError maps #44/#45 collection errors onto stable export reasons.
+func mapCollectionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var failure *app.ExportFailure
+	if errors.As(err, &failure) {
+		return err
+	}
+	var authErr *app.AuthError
+	if errors.As(err, &authErr) {
+		switch contract.ErrorCode(authErr.Code) {
+		case contract.ErrorCodeNotFound:
+			return app.NewExportFailure(app.ExportReasonTaskNotFound, err)
+		case contract.ErrorCodePermissionDenied:
+			return app.NewExportFailure(app.ExportReasonScopeNotCovered, err)
+		case contract.ErrorCodeDependencyUnavailable:
+			return app.NewExportFailure(app.ExportReasonScannerUnavailable, err)
+		case contract.ErrorCodePayloadTooLarge:
+			return app.NewExportFailure(app.ExportReasonQuotaExceeded, err)
+		default:
+			return app.NewExportFailure(app.ExportReasonRedactionIncomplete, err)
+		}
+	}
+	if errors.Is(err, domain.ErrScanUnavailable) {
+		return app.NewExportFailure(app.ExportReasonScannerUnavailable, err)
+	}
+	if errors.Is(err, domain.ErrRedactionInvalid) || errors.Is(err, domain.ErrRedactionIntegrity) {
+		return app.NewExportFailure(app.ExportReasonRedactionIncomplete, err)
+	}
+	return app.NewExportFailure(app.ExportReasonInternal, err)
+}
+
+// mapDurableError maps Issue #47's application errors onto stable export reasons.
+func mapDurableError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var failure *app.ExportFailure
+	if errors.As(err, &failure) {
+		return err
+	}
+	var authErr *app.AuthError
+	if errors.As(err, &authErr) {
+		switch contract.ErrorCode(authErr.Code) {
+		case contract.ErrorCodeNotFound:
+			return app.NewExportFailure(app.ExportReasonExportNotFound, err)
+		case contract.ErrorCodePermissionDenied:
+			return app.NewExportFailure(app.ExportReasonScopeNotCovered, err)
+		case contract.ErrorCodePayloadTooLarge, contract.ErrorCodeRateLimited:
+			return app.NewExportFailure(app.ExportReasonQuotaExceeded, err)
+		case contract.ErrorCodeDependencyUnavailable:
+			return app.NewExportFailure(app.ExportReasonScannerUnavailable, err)
+		case contract.ErrorCodeValidationFailed:
+			return app.NewExportFailure(app.ExportReasonRedactionIncomplete, err)
+		case contract.ErrorCodeTaskNotCancellable, contract.ErrorCodeConflict,
+			contract.ErrorCodeStateTransitionRejected, contract.ErrorCodePreconditionFailed:
+			return app.NewExportFailure(app.ExportReasonExportNotCancellable, err)
+		default:
+			return app.NewExportFailure(app.ExportReasonInternal, err)
+		}
+	}
+	return app.NewExportFailure(app.ExportReasonInternal, err)
 }

@@ -12,20 +12,19 @@ does not carry the AES-256 package or its one-time passphrase through MCP.
 | Frozen evidence snapshot | #44 | Consumes `EvidenceSnapshotService.Collect`; never invents evidence. |
 | Two-stage redaction and quarantine | #45 | Consumes `EvidenceRedactionService.PrepareRedaction` with the strict profile. |
 | ZIP layout, manifest and whole-file digest | #46 | Consumes `evidencepkg.Build`; only `strict_redacted_zip` is accepted. |
-| Durable export jobs, temporary storage, quotas, cleanup, Range downloads | #47 | #47 now ships the durable job service. This adapter keeps its own orchestrator seam so the MCP preauthorization rules are testable in isolation; wiring the seam to #47's `ExportJobService` is a follow-up. |
+| Durable export jobs, temporary storage, quotas, cleanup | #47 | Consumes `ExportJobService.Enqueue`, `GetExport`, `CancelExport` and `OpenDownload`; the MCP adapter keeps no job store of its own. |
 | Legal Hold | #49 | Records an empty hold in the #46 manifest; a future hold check can refuse cleanup without changing this surface. |
 
 The seam is explicit:
 
-- `mcpexport.Packager` is the only packaging entry point. A #47 worker can implement it with durable
-  job storage and attachment/log-fragment inputs, and the MCP handlers, preauthorization rules and
-  delivery view stay unchanged.
-- `Service` owns the asynchronous state used by the MCP tests. Its jobs are not durable across a
-  restart; #47's durable store exists in this tree but is not yet bound to this adapter. This is a
-  known gap, not presented as a #47 implementation.
-- The HTTPS link is `GET /api/v1/evidence/exports/{exportId}/download`. #47 owns the authenticated
-  download implementation; this Issue publishes the stable path and checksum and never maps a
-  static directory.
+- `StartExport` freezes the #44 snapshot, expands permitted log-fragment references through the
+  bounded #19 log reader, adds any adapter-supplied attachment bytes, and calls #47's
+  `ExportJobService.Enqueue` with the strict profile. #47 owns redaction, packaging, storage,
+  quotas, restart recovery and cleanup.
+- The MCP adapter never keeps a second job map. A restart reads the same durable export row through
+  #47, and every start consumes #47's queue/storage quotas.
+- Delivery reads #47's verified artifact through `OpenDownload`; there is no static path or second
+  download route in this Issue.
 
 ## Preauthorization
 
@@ -81,21 +80,19 @@ ordinary ZIP is not application-encrypted at rest; the private directory is a st
 encryption, and the disk-encryption state is reported as Enabled/Disabled/Unknown by the deployment
 rather than claimed by the export.
 
-The package bytes live in a private temporary directory:
+The package bytes live in #47's private temporary storage:
 
-- directory mode `0700`;
-- package and sidecar files mode `0600`;
-- the filename is derived from the Export ID, never from a display name or a caller path;
-- no static URL or directory mapping is exposed;
-- the default lifetime is 24 hours; #47 owns the configurable production cleanup.
+- #47 owns the directory/file modes, the filename derivation and the configurable cleanup;
+- no static URL or directory mapping is exposed by the MCP adapter;
+- the default lifetime is #47's retention window, and #47's sweep performs the deletion.
 
-Delivery is selected by the configured threshold (default 5 MiB):
+Delivery is one bounded MCP resource (`fleetops://exports/{exportId}/package`):
 
-- **At or below the threshold:** `fleetops://exports/{exportId}/package` via `resources/read`
-  returns the ZIP as a base64 `blob` content block.
-- **Above the threshold:** the resource returns a JSON delivery descriptor with the authenticated
-  HTTPS URL, size and SHA-256. `fleetops_download_evidence_export` returns the same digest, sidecar
-  and delivery reference without inlining the archive.
+- **At or below the configured MCP resource threshold (default 5 MiB):** `resources/read` returns
+  the ZIP as a base64 `blob` content block.
+- **Above the threshold:** `OpenExport` refuses with `quota_exceeded`; the adapter never publishes a
+  URL that no handler serves. `fleetops_download_evidence_export` returns the digest, sidecar and
+  resource URI only for an accepted package.
 
 Every download response carries the complete-file SHA-256 and the exact `.sha256` sidecar. There are
 no per-file hashes and no checksum file inside the archive: #46 defines integrity as one digest over
@@ -109,9 +106,9 @@ the complete ZIP.
 | `fleetops_list_export_preauthorizations` | read | `evidence.export` | Owner sees all; Admin sees grants inside its scope. |
 | `fleetops_revoke_export_preauthorization` | write | `evidence.export` | One-way revocation with a reason. |
 | `fleetops_start_evidence_export` | write | `evidence.export` | Asynchronous; returns an Export ID; only strict-redacted ZIP. |
-| `fleetops_get_evidence_export` | read | `evidence.export` | Progress, status, digest, delivery reference. |
+| `fleetops_get_evidence_export` | read | `evidence.export` | Progress, status, digest, MCP resource URI. |
 | `fleetops_cancel_evidence_export` | write | `evidence.export` | Cooperative stop at the next checkpoint. |
-| `fleetops_download_evidence_export` | read | `evidence.export` | Re-authorizes and returns the delivery reference and checksum. |
+| `fleetops_download_evidence_export` | read | `evidence.export` | Re-authorizes and returns the MCP resource URI and checksum. |
 
 All four mutating tools declare `Mutating: true`, so the #37 router charges them as write quota. The
 read tools declare `Mutating: false`. Unknown, invisible or undeclared tools are charged as writes,
@@ -137,10 +134,8 @@ the progress percentage, the current stage and the stable failure reason. Cancel
 - a `ready` package is not cancellable; it is left to expire.
 
 The MCP Tasks extension (`tasks/get`, `tasks/cancel`, `tasks/update`) accepts an export ID. When the
-Task Engine has no matching task, the core reads the MCP export job and maps it onto the same
-extension view. The exact export state is also carried in `fleetopsStatus`. Once the MCP adapter is
-bound to #47's durable `ExportJobService`, that service is the source of truth and this fallback
-stops being selected naturally.
+Task Engine has no matching task, the core reads #47's durable export row and maps it onto the same
+extension view. The exact export state is also carried in `fleetopsStatus`.
 
 ## Failure reasons
 
@@ -197,11 +192,12 @@ and no job rows; #47 owns those. The migration directory is `migrations/mcpexpor
 `make mcpexport-verify` runs the domain, storage and MCP tests under the race detector and asserts
 every named acceptance test:
 preauthorization core/expiry/revocation, Owner/Admin and scope rules, AES refusal before job
-creation, task scope all-or-nothing, asynchronous progress, cancellation at a checkpoint, revocation
-blocking downloads while preserving progress reads, narrowed-scope download refusal, stable packager
-failure, a real strict ZIP with complete-file digest and sidecar, catalogue mutation/write-quota
-classification, stable `format_not_supported`, download digest/resource link, 5 MiB blob/HTTPS
-selection, the Tasks fallback, the underprivileged catalogue refusal and migration contiguity.
+creation, task scope all-or-nothing, category narrowing, durable enqueue with log documents and
+attachment bytes, cancellation, revocation blocking downloads and a mid-transfer revocation,
+narrowed-scope refusal, expiry on read/open, all four extra failure codes, complete-file digest and
+sidecar, catalogue mutation/write-quota classification, stable `format_not_supported`, MCP resource
+blob/oversize refusal, the Tasks fallback, the underprivileged catalogue refusal and migration
+contiguity.
 
 The `mcpexport` GitHub Actions job is a required check in `ci-required`. It uses only temporary
 directories, in-process fakes and the real SQLite driver; no VPS, credential, real ClamAV daemon or
@@ -209,20 +205,14 @@ manual step is involved.
 
 ## Known gaps and seams
 
-- Export jobs and package files are process-local and lost on restart because the MCP adapter is
-  not yet bound to #47's durable service. The 24-hour retention is enforced only for the lifetime
-  of the process. #47's service is present in this tree and is the intended replacement.
-- The authenticated HTTPS download route is owned by #47. The package resource is the complete
-  delivery path for a package below the MCP threshold in this adapter.
-- Attachment and log-fragment content is not added by this Issue. The packager consumes the frozen
-  snapshot's metadata document; a #47 worker that adds attachment bytes must still call #45 and #46
-  before returning a package.
-- Legal Hold (#49) is recorded as inactive by this packager. A hold-aware cleanup belongs to #49.
-- The MCP adapter's job record is not yet bound to #47's durable `ExportJobService`; the
-  preauthorization record itself is durable and every start/download revalidates it.
-- Expiry is enforced at every start, checkpoint and download, but the Owner/Admin reminder
-  delivery is a #15 notification seam and is not mounted by this Issue. A grant past its expiry
-  authorizes nothing even though no reminder was sent.
-- A download is re-authorized before its bytes are read. Terminating an already-streaming transfer
-  at the instant of revocation belongs to #47's authenticated Range handler; this Issue does not
-  serve a static path or a second streaming implementation.
+- Expiry is enforced by #47's sweep and by the MCP adapter on every get/open; the Owner/Admin
+  reminder before expiry is **not implemented**. Issue #48's reminder acceptance item is therefore
+  not satisfied by this PR; the #15 notification pipeline owns delivery and no local reminder loop
+  is claimed.
+- Legal Hold (#49) is outside this surface. #47's cleanup owns a hold-aware deletion decision; MCP
+  only reads the resulting export state.
+- The MCP surface has no attachment-upload tool. A deployment with an evidence attachment store can
+  wire `AttachmentSource`; without it, an MCP export carries snapshot metadata and expanded log
+  fragments but no attachment bytes.
+- A package above the MCP resource limit is refused with `quota_exceeded`. It is not transferred by
+  a second HTTPS route in this Issue.

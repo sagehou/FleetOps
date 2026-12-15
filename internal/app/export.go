@@ -206,7 +206,6 @@ type ExportJob struct {
 	SnapshotID       domain.EvidenceSnapshotID
 	RedactionRunID   string
 	Delivery         string
-	DownloadURL      string
 }
 
 // ExportArtifact is one verified package opened for delivery.
@@ -221,7 +220,6 @@ type ExportArtifact struct {
 	Sidecar          []byte
 	Data             []byte
 	Delivery         string
-	DownloadURL      string
 	RedactionProfile domain.RedactionProfile
 }
 
@@ -232,8 +230,6 @@ type ExportDeliveryMethod string
 const (
 	// ExportDeliveryResource means the ZIP is small enough to return through MCP resources/read.
 	ExportDeliveryResource ExportDeliveryMethod = "mcp_resource"
-	// ExportDeliveryHTTPS means the ZIP is delivered by an authenticated HTTPS download.
-	ExportDeliveryHTTPS ExportDeliveryMethod = "https"
 )
 
 // EvidenceExportService is the MCP evidence-export surface.

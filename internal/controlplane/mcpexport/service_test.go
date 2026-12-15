@@ -1,9 +1,12 @@
 package mcpexport
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,13 +14,8 @@ import (
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
-	"github.com/sagehou/FleetOps/internal/evidencepkg"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
-
-// This file owns the MCP export service tests. The storage, snapshot and redaction services are
-// replaced by narrow in-memory fakes so the tests exercise the exported rules: preauthorization,
-// frozen scope, asynchronous progress, cancellation, delivery and the stable failure reasons.
 
 // fixedClock is one deterministic instant source.
 type fixedClock struct {
@@ -33,59 +31,64 @@ func (c *fixedClock) Now() domain.Timestamp {
 
 // testHarness bundles the service and its fakes.
 type testHarness struct {
-	service  *Service
-	clock    *fixedClock
-	tasks    *fakeTasks
-	agents   *fakeAgents
-	users    *fakeUsers
-	nodes    *fakeNodes
-	groups   *fakeGroups
-	grants   *fakeGrantRepo
-	audit    *fakeAuditService
-	denials  *fakeDenials
-	packager *fakePackager
-	now      time.Time
-	idMu     sync.Mutex
-	nextID   int
+	service     *Service
+	clock       *fixedClock
+	tasks       *fakeTasks
+	agents      *fakeAgents
+	users       *fakeUsers
+	nodes       *fakeNodes
+	groups      *fakeGroups
+	grants      *fakeGrantRepo
+	audit       *fakeAuditService
+	denials     *fakeDenials
+	jobs        *fakeJobs
+	snapshots   *fakeSnapshots
+	logs        *fakeLogs
+	attachments *fakeAttachments
+	now         time.Time
+	idMu        sync.Mutex
+	nextID      int
 }
 
-// newTestHarness builds a service with one active Agent on node n1.
 func newTestHarness(t *testing.T) *testHarness {
 	t.Helper()
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	h := &testHarness{
-		clock:    &fixedClock{now: now},
-		tasks:    newFakeTasks(t, now, "task-1", "n1"),
-		agents:   newFakeAgents(t, now, "agent-1", "user-owner", "n1"),
-		users:    newFakeUsers("user-owner"),
-		nodes:    newFakeNodes("n1", "n2"),
-		groups:   &fakeGroups{},
-		grants:   &fakeGrantRepo{items: map[string]domain.ExportPreauthorization{}},
-		audit:    &fakeAuditService{},
-		denials:  &fakeDenials{},
-		packager: &fakePackager{},
-		now:      now,
+		clock:       &fixedClock{now: now},
+		tasks:       newFakeTasks(t, now, "task-1", "n1"),
+		agents:      newFakeAgents(t, "agent-1", "user-owner", "n1"),
+		users:       newFakeUsers("user-owner"),
+		nodes:       newFakeNodes("n1", "n2"),
+		groups:      &fakeGroups{},
+		grants:      &fakeGrantRepo{items: map[string]domain.ExportPreauthorization{}},
+		audit:       &fakeAuditService{},
+		denials:     &fakeDenials{},
+		jobs:        &fakeJobs{export: exportFixture(t, now, contract.ExportStatusQueued)},
+		snapshots:   &fakeSnapshots{snapshot: snapshotFixture(t, now)},
+		logs:        &fakeLogs{},
+		attachments: &fakeAttachments{},
+		now:         now,
 	}
+	h.jobs.open = downloadFixture(h.jobs.export)
 	service, err := New(Config{
+		Jobs:       h.jobs,
 		Tasks:      h.tasks,
-		Audit:      &fakeAuditReader{},
 		Agents:     h.agents,
 		Users:      h.users,
 		Nodes:      h.nodes,
 		NodeGroups: h.groups,
 		Grants:     h.grants,
-		Snapshots:  &stubSnapshots{},
-		Redaction:  &stubRedaction{},
+		Snapshots:  h.snapshots,
+		Logs:       h.logs,
+		Attachments: h.attachments,
 		Auditor:    h.audit,
 		Denials:    h.denials,
 		Clock:      h.clock,
 		NewID:      h.newID,
-		WorkDir:    t.TempDir(),
-		Packager:   h.packager,
+		ResourceThreshold: 1024,
 		ResolveActor: func(_ context.Context, actor app.Actor) (app.Actor, error) {
 			if actor.Principal.IsAgent() {
-				agent, err := h.agents.GetAgentIdentity(context.Background(),
-					actor.Principal.ID)
+				agent, err := h.agents.GetAgentIdentity(context.Background(), actor.Principal.ID)
 				if err != nil {
 					return app.Actor{}, err
 				}
@@ -103,7 +106,6 @@ func newTestHarness(t *testing.T) *testHarness {
 	return h
 }
 
-// newID returns a deterministic 36-character UUID-shaped identifier.
 func (h *testHarness) newID() (string, error) {
 	h.idMu.Lock()
 	defer h.idMu.Unlock()
@@ -111,7 +113,6 @@ func (h *testHarness) newID() (string, error) {
 	return fmt.Sprintf("%08d-0000-4000-8000-%012d", h.nextID, h.nextID), nil
 }
 
-// ownerActor is an Owner with instance scope.
 func (h *testHarness) ownerActor() app.Actor {
 	return app.Actor{
 		Principal:   domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-owner"},
@@ -122,7 +123,6 @@ func (h *testHarness) ownerActor() app.Actor {
 	}
 }
 
-// agentActor is the active Agent on n1.
 func (h *testHarness) agentActor() app.Actor {
 	owner := domain.UserID("user-owner")
 	return app.Actor{
@@ -135,7 +135,6 @@ func (h *testHarness) agentActor() app.Actor {
 	}
 }
 
-// grantAgent issues a grant covering n1.
 func (h *testHarness) grantAgent(t *testing.T) domain.ExportPreauthorization {
 	t.Helper()
 	grant, err := h.service.CreatePreauthorization(context.Background(), h.ownerActor(),
@@ -151,14 +150,11 @@ func (h *testHarness) grantAgent(t *testing.T) domain.ExportPreauthorization {
 	return grant
 }
 
-// TestStartExportRequiresAnActivePreauthorization proves an Agent cannot export on RBAC alone.
 func TestStartExportRequiresAnActivePreauthorization(t *testing.T) {
 	t.Parallel()
-
 	h := newTestHarness(t)
 	_, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
 		TaskID: "task-1",
-		Format: contract.ExportFormatStrictRedactedZip,
 	})
 	reason, ok := app.ExportFailureReasonOf(err)
 	if !ok || reason != app.ExportReasonPreauthorizationRequired {
@@ -167,320 +163,531 @@ func TestStartExportRequiresAnActivePreauthorization(t *testing.T) {
 	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonPreauthorizationRequired) {
 		t.Fatalf("denial reasons = %v", h.denials.reasons)
 	}
+	if h.jobs.enqueueCount != 0 {
+		t.Fatalf("enqueue count = %d, want 0", h.jobs.enqueueCount)
+	}
 }
 
-// TestStartExportRejectsAESBeforeCreatingAJob pins the "AES never travels through MCP" rule.
 func TestStartExportRejectsAESBeforeCreatingAJob(t *testing.T) {
 	t.Parallel()
-
 	h := newTestHarness(t)
 	h.grantAgent(t)
 	_, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
 		TaskID: "task-1",
 		Format: contract.ExportFormatAES256Zip,
 	})
-	reason, ok := app.ExportFailureReasonOf(err)
-	if !ok || reason != app.ExportReasonFormatNotSupported {
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonFormatNotSupported {
 		t.Fatalf("reason = %q (%v), want format_not_supported", reason, err)
 	}
-	if len(h.service.jobs) != 0 {
-		t.Fatalf("an AES refusal created %d job(s)", len(h.service.jobs))
+	if h.jobs.enqueueCount != 0 {
+		t.Fatalf("enqueue count = %d, want 0", h.jobs.enqueueCount)
 	}
 }
 
-// TestStartExportRejectsTaskOutsideTheGrant proves the scope check is all-or-nothing.
 func TestStartExportRejectsTaskOutsideTheGrant(t *testing.T) {
 	t.Parallel()
-
 	h := newTestHarness(t)
 	h.grantAgent(t)
-	h.tasks.tasks["task-2"] = testTask(t, h.now, "task-2", "n2")
+	task := taskFixture(t, h.now, "task-2", "n2")
+	h.tasks.tasks[task.ID] = task
 	_, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
 		TaskID: "task-2",
-		Format: contract.ExportFormatStrictRedactedZip,
 	})
-	reason, ok := app.ExportFailureReasonOf(err)
-	if !ok || reason != app.ExportReasonScopeNotCovered {
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonScopeNotCovered {
 		t.Fatalf("reason = %q (%v), want scope_not_covered", reason, err)
+	}
+	if h.jobs.enqueueCount != 0 {
+		t.Fatalf("enqueue count = %d, want 0", h.jobs.enqueueCount)
 	}
 }
 
-// TestExportRunsAsynchronouslyAndDeliversStrictZip proves start returns before packaging, progress
-// is observable, the job is strict, and the complete-file digest and sidecar are delivered.
-func TestExportRunsAsynchronouslyAndDeliversStrictZip(t *testing.T) {
+func TestStartExportRejectsACategoryOutsideTheGrant(t *testing.T) {
 	t.Parallel()
-
 	h := newTestHarness(t)
-	grant := h.grantAgent(t)
-	h.packager.block = true
-	h.packager.started = make(chan struct{})
-	h.packager.release = make(chan struct{})
-	h.packager.result = app.ExportArtifact{
-		Data:             []byte("synthetic strict zip bytes"),
-		ArchiveName:      "export.zip",
-		RedactionProfile: contract.RedactionProfileStrict,
+	grant, err := h.service.CreatePreauthorization(context.Background(), h.ownerActor(),
+		app.ExportPreauthorizationInput{
+			AgentID:      "agent-1",
+			Scope:        []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "n1"}},
+			ValidityDays: 90,
+		})
+	if err != nil {
+		t.Fatalf("create preauthorization: %v", err)
 	}
-	startedAt := time.Now()
+	if grant.AllowsCategory(domain.EvidenceKindLogFragment) {
+		t.Fatal("test grant unexpectedly allows log fragments")
+	}
+	_, err = h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
+		TaskID:     "task-1",
+		Categories: []domain.EvidenceKind{domain.EvidenceKindLogFragment},
+	})
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonCategoryNotAllowed {
+		t.Fatalf("reason = %q (%v), want category_not_allowed", reason, err)
+	}
+}
+
+func TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	h.attachments.items = []app.EvidenceAttachmentInput{{
+		ID:           "att-1",
+		Path:         "attachments/notes.txt",
+		DeclaredType: "text/plain",
+		Kind:         "regular",
+		Content:      []byte("attachment-content"),
+	}}
 	result, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
-		TaskID: "task-1",
-		Format: contract.ExportFormatStrictRedactedZip,
+		TaskID:         "task-1",
+		IdempotencyKey: "idem-12345678",
 	})
 	if err != nil {
-		t.Fatalf("StartExport: %v", err)
+		t.Fatalf("start export: %v", err)
 	}
 	if result.Replayed {
-		t.Fatal("the first start must not be a replay")
+		t.Fatal("first start reported a replay")
 	}
-	if time.Since(startedAt) > time.Second {
-		t.Fatal("start blocked on packaging")
+	if h.jobs.enqueueCount != 1 {
+		t.Fatalf("enqueue count = %d, want 1", h.jobs.enqueueCount)
 	}
-	if result.Value.Status == contract.ExportStatusReady {
-		t.Fatalf("start completed the package synchronously")
+	request := h.jobs.request
+	if request.Format != contract.ExportFormatStrictRedactedZip ||
+		request.Profile != contract.RedactionProfileStrict || request.AllowUnscanned {
+		t.Fatalf("request format/profile = %q/%q/%v", request.Format, request.Profile, request.AllowUnscanned)
 	}
-	if result.Value.Format != contract.ExportFormatStrictRedactedZip {
-		t.Fatalf("initial format = %q, want strict_redacted_zip", result.Value.Format)
+	names := make([]string, 0, len(request.Documents))
+	for _, document := range request.Documents {
+		names = append(names, document.Name)
 	}
-	<-h.packager.started
-	close(h.packager.release)
+	if !containsString(names, "metadata/snapshot.json") {
+		t.Fatalf("documents = %v, want metadata/snapshot.json", names)
+	}
+	if !containsPrefix(names, "logs/") {
+		t.Fatalf("documents = %v, want a log document", names)
+	}
+	if len(request.Attachments) != 1 || string(request.Attachments[0].Content) != "attachment-content" {
+		t.Fatalf("attachments = %+v", request.Attachments)
+	}
+}
 
-	job := h.waitForStatus(t, result.Value.ID, contract.ExportStatusReady)
-	if job.Format != contract.ExportFormatStrictRedactedZip {
-		t.Fatalf("format = %q, want strict_redacted_zip", job.Format)
+func TestStartExportMapsQuotaRefusal(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.grantAgent(t)
+	h.jobs.enqueueErr = app.NewAuthError(app.AuthCodePayloadTooLarge, "the export queue is full")
+	_, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{TaskID: "task-1"})
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonQuotaExceeded {
+		t.Fatalf("reason = %q (%v), want quota_exceeded", reason, err)
 	}
-	if job.SHA256 != digestHex([]byte("synthetic strict zip bytes")) {
-		t.Fatalf("sha256 = %q", job.SHA256)
+}
+
+func TestGetExportMapsDurableJob(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	h.jobs.export = exportFixture(t, h.now, contract.ExportStatusReady)
+	job, err := h.service.GetExport(context.Background(), h.agentActor(), "export-1")
+	if err != nil {
+		t.Fatalf("get export: %v", err)
 	}
-	if job.SizeBytes != int64(len("synthetic strict zip bytes")) {
-		t.Fatalf("size = %d", job.SizeBytes)
-	}
-	expectedSidecar := evidencepkg.SidecarText("export.zip", digestHex([]byte("synthetic strict zip bytes")))
-	if string(job.Sidecar) != string(expectedSidecar) {
-		t.Fatalf("sidecar = %q, want %q", job.Sidecar, expectedSidecar)
+	if job.Status != contract.ExportStatusReady || job.SHA256 == "" || job.SizeBytes == 0 {
+		t.Fatalf("job = %+v", job)
 	}
 	if job.Delivery != string(app.ExportDeliveryResource) {
 		t.Fatalf("delivery = %q, want mcp_resource", job.Delivery)
 	}
-	if job.GrantID != grant.ID {
-		t.Fatalf("grant id = %q, want %q", job.GrantID, grant.ID)
-	}
-
-	artifact, err := h.service.OpenExport(context.Background(), h.agentActor(), result.Value.ID)
-	if err != nil {
-		t.Fatalf("OpenExport: %v", err)
-	}
-	if string(artifact.Data) != "synthetic strict zip bytes" {
-		t.Fatalf("artifact data = %q", artifact.Data)
-	}
-	if artifact.SHA256 != job.SHA256 || string(artifact.Sidecar) != string(expectedSidecar) {
-		t.Fatalf("artifact digest/sidecar = %q/%q", artifact.SHA256, artifact.Sidecar)
-	}
-	if artifact.RedactionProfile != contract.RedactionProfileStrict {
-		t.Fatalf("redaction profile = %q", artifact.RedactionProfile)
-	}
-
-	updated, err := h.service.GetExport(context.Background(), h.agentActor(), result.Value.ID)
-	if err != nil {
-		t.Fatalf("GetExport after download: %v", err)
-	}
-	if updated.DownloadCount != 1 {
-		t.Fatalf("download count = %d, want 1", updated.DownloadCount)
-	}
-	if !h.audit.waitForAction(domain.AuditActionEvidenceExportCompleted, time.Second) ||
-		!h.audit.waitForAction(domain.AuditActionEvidenceExportDownloaded, time.Second) {
-		t.Fatalf("audit actions = %v", h.audit.actions())
+	if len(job.Sidecar) == 0 {
+		t.Fatal("the ready view has no sidecar")
 	}
 }
 
-// TestCancelExportStopsAtCheckpoint proves cancellation is cooperative and produces no package.
-func TestCancelExportStopsAtCheckpoint(t *testing.T) {
+func TestGetExportMapsStableFailureCodes(t *testing.T) {
 	t.Parallel()
+	h := newTestHarness(t)
+	cases := []struct {
+		code   domain.ExportFailureCode
+		reason app.ExportFailureReason
+	}{
+		{domain.ExportFailureScanner, app.ExportReasonScannerUnavailable},
+		{domain.ExportFailureRedaction, app.ExportReasonRedactionIncomplete},
+		{domain.ExportFailureQuota, app.ExportReasonQuotaExceeded},
+		{domain.ExportFailurePermission, app.ExportReasonPreauthorizationRevoked},
+		{domain.ExportFailureIntegrity, app.ExportReasonIntegrity},
+	}
+	for _, testCase := range cases {
+		testCase := testCase
+		t.Run(string(testCase.code), func(t *testing.T) {
+			export := exportFixture(t, h.now, contract.ExportStatusFailed)
+			export.FailureCode = string(testCase.code)
+			h.jobs.export = export
+			job, err := h.service.GetExport(context.Background(), h.agentActor(), "export-1")
+			if err != nil {
+				t.Fatalf("get export: %v", err)
+			}
+			if job.FailureReason != testCase.reason {
+				t.Fatalf("reason = %q, want %q", job.FailureReason, testCase.reason)
+			}
+		})
+	}
+}
 
+func TestExpiredExportIsRefusedOnGetAndOpen(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	export.ExpiresAt = h.now.Add(-time.Minute)
+	h.jobs.export = export
+	h.jobs.open = downloadFixture(export)
+	job, err := h.service.GetExport(context.Background(), h.agentActor(), "export-1")
+	if err != nil {
+		t.Fatalf("get export: %v", err)
+	}
+	if job.Status != contract.ExportStatusExpired {
+		t.Fatalf("status = %q, want expired", job.Status)
+	}
+	_, err = h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonExportExpired {
+		t.Fatalf("reason = %q (%v), want export_expired", reason, err)
+	}
+}
+
+func TestOpenExportDeliversStrictZipWithDigest(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	data := []byte("strict-zip-bytes")
+	digest := digestHex(data)
+	export.Integrity = &domain.PackageIntegrity{SHA256: digest, SizeBytes: int64(len(data))}
+	h.jobs.export = export
+	h.jobs.open = app.ExportDownload{
+		Reader:        io.NopCloser(bytes.NewReader(data)),
+		ContentLength: int64(len(data)),
+		SHA256:        digest,
+		Format:        contract.ExportFormatStrictRedactedZip,
+		FileName:      "fleetops-export-export-1.zip",
+	}
+	artifact, err := h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	if err != nil {
+		t.Fatalf("open export: %v", err)
+	}
+	if artifact.SHA256 != digest || !bytes.Equal(artifact.Data, data) {
+		t.Fatalf("artifact = %+v", artifact)
+	}
+	if artifact.Delivery != string(app.ExportDeliveryResource) {
+		t.Fatalf("delivery = %q", artifact.Delivery)
+	}
+	if !strings.HasPrefix(string(artifact.Sidecar), digest+"  ") {
+		t.Fatalf("sidecar = %q", artifact.Sidecar)
+	}
+}
+
+func TestDownloadRequiresEveryResourcePermission(t *testing.T) {
+	t.Parallel()
 	h := newTestHarness(t)
 	h.grantAgent(t)
-	h.packager.block = true
-	h.packager.started = make(chan struct{})
-	h.packager.release = make(chan struct{})
-	h.packager.waitForCancel = true
-	start, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
-		TaskID: "task-1",
-		Format: contract.ExportFormatStrictRedactedZip,
-	})
-	if err != nil {
-		t.Fatalf("StartExport: %v", err)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	export.Scope = []domain.ResourceScope{
+		{Type: contract.ScopeTypeNode, ID: "n1"},
+		{Type: contract.ScopeTypeNode, ID: "n2"},
 	}
-	<-h.packager.started
-	job, err := h.service.CancelExport(context.Background(), h.agentActor(), start.Value.ID, "operator stop")
+	h.jobs.export = export
+	h.jobs.open = downloadFixture(export)
+	_, err := h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonScopeNotCovered {
+		t.Fatalf("reason = %q (%v), want scope_not_covered", reason, err)
+	}
+	if len(h.denials.reasons) == 0 {
+		t.Fatal("the refused download did not record a denial")
+	}
+	if !h.audit.waitForAction(domain.AuditActionEvidenceExportDenied, time.Second) {
+		t.Fatal("the refused download did not write an audit event")
+	}
+}
+
+func TestRevocationBlocksDownloadButKeepsProgressRead(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	grant := h.grantAgent(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	h.jobs.export = export
+	h.jobs.open = downloadFixture(export)
+	if _, err := h.service.RevokePreauthorization(context.Background(), h.ownerActor(), grant.ID, "test"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if _, err := h.service.GetExport(context.Background(), h.agentActor(), "export-1"); err != nil {
+		t.Fatalf("progress read after revoke: %v", err)
+	}
+	_, err := h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonPreauthorizationRevoked {
+		t.Fatalf("reason = %q (%v), want preauthorization_revoked", reason, err)
+	}
+	if len(h.denials.reasons) == 0 || h.denials.reasons[0] != string(app.ExportReasonPreauthorizationRevoked) {
+		t.Fatalf("denials = %v", h.denials.reasons)
+	}
+}
+
+func TestDownloadRevocationMidTransferStopsTheStream(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	grant := h.grantAgent(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	first := []byte("first-")
+	rest := []byte("second")
+	digest := digestHex(append(append([]byte(nil), first...), rest...))
+	export.Integrity = &domain.PackageIntegrity{SHA256: digest, SizeBytes: int64(len(first) + len(rest))}
+	h.jobs.export = export
+	allowRest := make(chan struct{})
+	reader := &chunkReader{first: first, rest: rest, firstRead: make(chan struct{}), allowRest: allowRest}
+	h.jobs.open = app.ExportDownload{
+		Reader:        reader,
+		ContentLength: int64(len(first) + len(rest)),
+		SHA256:        digest,
+		Format:        contract.ExportFormatStrictRedactedZip,
+		FileName:      "fleetops-export-export-1.zip",
+	}
+	go func() {
+		<-reader.firstRead
+		if _, err := h.service.RevokePreauthorization(context.Background(), h.ownerActor(), grant.ID, "mid-transfer"); err != nil {
+			t.Errorf("revoke mid-transfer: %v", err)
+		}
+		close(allowRest)
+	}()
+	_, err := h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonPreauthorizationRevoked {
+		t.Fatalf("reason = %q (%v), want preauthorization_revoked", reason, err)
+	}
+	if !reader.closed {
+		t.Fatal("the export stream was not closed after the revocation")
+	}
+}
+
+func TestCancelExportMapsDurableState(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	export := exportFixture(t, h.now, contract.ExportStatusCancelled)
+	h.jobs.cancel = export
+	job, err := h.service.CancelExport(context.Background(), h.agentActor(), "export-1", "operator request")
 	if err != nil {
-		t.Fatalf("CancelExport: %v", err)
+		t.Fatalf("cancel export: %v", err)
 	}
 	if job.Status != contract.ExportStatusCancelled {
 		t.Fatalf("status = %q, want cancelled", job.Status)
 	}
-	time.Sleep(20 * time.Millisecond)
-	if _, err := h.service.OpenExport(context.Background(), h.agentActor(), start.Value.ID); err == nil {
-		t.Fatal("a cancelled export must not deliver a package")
+	if !h.audit.hasAction(domain.AuditActionEvidenceExportCancelled) {
+		t.Fatal("cancellation was not audited")
 	}
 }
 
-// TestRevocationBlocksDownloadButKeepsProgressRead proves revocation is immediate for downloads
-// while the creator can still observe the settled metadata.
-func TestRevocationBlocksDownloadButKeepsProgressRead(t *testing.T) {
+func TestSameUserAgentSharesThePackage(t *testing.T) {
 	t.Parallel()
-
-	h := newTestHarness(t)
-	grant := h.grantAgent(t)
-	h.packager.result = app.ExportArtifact{
-		Data:             []byte("package"),
-		Sidecar:          []byte("sidecar"),
-		ArchiveName:      "export.zip",
-		RedactionProfile: contract.RedactionProfileStrict,
-	}
-	start, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
-		TaskID: "task-1",
-		Format: contract.ExportFormatStrictRedactedZip,
-	})
-	if err != nil {
-		t.Fatalf("StartExport: %v", err)
-	}
-	h.waitForStatus(t, start.Value.ID, contract.ExportStatusReady)
-	if _, err := h.service.RevokePreauthorization(context.Background(), h.ownerActor(), grant.ID,
-		"incident closed"); err != nil {
-		t.Fatalf("RevokePreauthorization: %v", err)
-	}
-	if _, err := h.service.GetExport(context.Background(), h.agentActor(), start.Value.ID); err != nil {
-		t.Fatalf("progress read after revocation: %v", err)
-	}
-	_, err = h.service.OpenExport(context.Background(), h.agentActor(), start.Value.ID)
-	reason, ok := app.ExportFailureReasonOf(err)
-	if !ok || reason != app.ExportReasonPreauthorizationRevoked {
-		t.Fatalf("download reason = %q (%v), want preauthorization_revoked", reason, err)
-	}
-}
-
-// TestDownloadRequiresEveryResourcePermission proves a narrowed Agent scope blocks the whole
-// package rather than delivering the part it still covers.
-func TestDownloadRequiresEveryResourcePermission(t *testing.T) {
-	t.Parallel()
-
-	h := newTestHarness(t)
-	h.tasks.tasks["task-2"] = testTask(t, h.now, "task-2", "n1", "n2")
-	agent := h.agents.agents["agent-1"]
-	agent.EffectiveScope = []domain.ResourceScope{
-		{Type: contract.ScopeTypeNode, ID: "n1"},
-		{Type: contract.ScopeTypeNode, ID: "n2"},
-	}
-	h.agents.agents["agent-1"] = agent
-	if _, err := h.service.CreatePreauthorization(context.Background(), h.ownerActor(),
-		app.ExportPreauthorizationInput{
-			AgentID: "agent-1",
-			Scope: []domain.ResourceScope{
-				{Type: contract.ScopeTypeNode, ID: "n1"},
-				{Type: contract.ScopeTypeNode, ID: "n2"},
-			},
-			ValidityDays: 90,
-		}); err != nil {
-		t.Fatalf("create preauthorization: %v", err)
-	}
-	h.packager.result = app.ExportArtifact{
-		Data:             []byte("package"),
-		Sidecar:          []byte("sidecar"),
-		ArchiveName:      "export.zip",
-		RedactionProfile: contract.RedactionProfileStrict,
-	}
-	start, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
-		TaskID: "task-2",
-		Format: contract.ExportFormatStrictRedactedZip,
-	})
-	if err != nil {
-		t.Fatalf("StartExport: %v", err)
-	}
-	h.waitForStatus(t, start.Value.ID, contract.ExportStatusReady)
-
-	agent.EffectiveScope = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "n1"}}
-	h.agents.agents["agent-1"] = agent
-	_, err = h.service.OpenExport(context.Background(), h.agentActor(), start.Value.ID)
-	reason, ok := app.ExportFailureReasonOf(err)
-	if !ok || reason != app.ExportReasonScopeNotCovered {
-		t.Fatalf("download reason = %q (%v), want scope_not_covered", reason, err)
-	}
-}
-
-// TestPackagerFailureIsStableAndAudited proves a redaction refusal reaches the caller unchanged.
-func TestPackagerFailureIsStableAndAudited(t *testing.T) {
-	t.Parallel()
-
 	h := newTestHarness(t)
 	h.grantAgent(t)
-	h.packager.err = app.NewExportFailure(app.ExportReasonNoDeliverableEntries,
-		errors.New("nothing to deliver"))
-	start, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
-		TaskID: "task-1",
-		Format: contract.ExportFormatStrictRedactedZip,
-	})
+	second := h.agents.agents["agent-1"]
+	second.ID = "agent-2"
+	second.DisplayName = "agent-2"
+	h.agents.agents["agent-2"] = second
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	h.jobs.export = export
+	h.jobs.open = downloadFixture(export)
+	actor := h.agentActor()
+	actor.Principal.ID = "agent-2"
+	artifact, err := h.service.OpenExport(context.Background(), actor, "export-1")
 	if err != nil {
-		t.Fatalf("StartExport: %v", err)
+		t.Fatalf("same-user Agent download: %v", err)
 	}
-	job := h.waitForStatus(t, start.Value.ID, contract.ExportStatusFailed)
-	if job.FailureReason != app.ExportReasonNoDeliverableEntries {
-		t.Fatalf("failure reason = %q", job.FailureReason)
-	}
-	if !h.audit.waitForAction(domain.AuditActionEvidenceExportFailed, time.Second) {
-		t.Fatalf("audit actions = %v", h.audit.actions())
+	if artifact.ExportID != "export-1" {
+		t.Fatalf("artifact = %+v", artifact)
 	}
 }
 
-// waitForStatus polls the service until the job reaches the expected status.
-func (h *testHarness) waitForStatus(t *testing.T, id domain.ExportID,
-	status domain.ExportStatus) app.ExportJob {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		job, err := h.service.GetExport(context.Background(), h.agentActor(), id)
-		if err != nil {
-			t.Fatalf("GetExport(%s): %v", id, err)
+func TestGetExportRefusesAMissingPreauthorization(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	export := exportFixture(t, h.now, contract.ExportStatusReady)
+	h.jobs.export = export
+	h.jobs.open = downloadFixture(export)
+	_, err := h.service.OpenExport(context.Background(), h.agentActor(), "export-1")
+	reason, _ := app.ExportFailureReasonOf(err)
+	if reason != app.ExportReasonPreauthorizationRequired {
+		t.Fatalf("reason = %q (%v), want preauthorization_required", reason, err)
+	}
+}
+
+// chunkReader returns one chunk, signals the test, then blocks until the next Read is called.
+// The service re-authorizes before the second Read, so a mid-transfer revocation never consumes
+// the rest of the package.
+type chunkReader struct {
+	mu        sync.Mutex
+	first     []byte
+	rest      []byte
+	firstRead chan struct{}
+	allowRest chan struct{}
+	signalled bool
+	closed    bool
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.signalled && len(r.first) > 0 {
+		n := copy(p, r.first)
+		r.first = r.first[n:]
+		r.signalled = true
+		close(r.firstRead)
+		return n, nil
+	}
+	if len(r.rest) > 0 {
+		if r.allowRest != nil {
+			<-r.allowRest
 		}
-		if job.Status == status {
-			return job
-		}
-		time.Sleep(5 * time.Millisecond)
+		n := copy(p, r.rest)
+		r.rest = r.rest[n:]
+		return n, nil
 	}
-	job, _ := h.service.GetExport(context.Background(), h.agentActor(), id)
-	t.Fatalf("export %s did not reach %q; last status %q (%s)", id, status, job.Status, job.FailureReason)
-	return app.ExportJob{}
+	return 0, io.EOF
 }
 
-// testTask builds one evidence task with node targets.
-func testTask(t *testing.T, now time.Time, id string, nodes ...string) domain.Task {
-	t.Helper()
-	createdBy, err := domain.NewPrincipal(contract.PrincipalKindUser, "user-owner")
-	if err != nil {
-		t.Fatalf("principal: %v", err)
-	}
-	task, err := domain.NewTask(id, "evidence.export", contract.RiskLevelLow, createdBy, now)
-	if err != nil {
-		t.Fatalf("task: %v", err)
-	}
-	for _, node := range nodes {
-		task.Targets = append(task.Targets, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: node})
-	}
-	return *task
+func (r *chunkReader) Close() error {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	return nil
 }
 
-// fakeTasks is a read-only task source.
-type fakeTasks struct {
-	mu    sync.Mutex
-	tasks map[domain.TaskID]domain.Task
+// fakeJobs implements #47's durable export-job service for the adapter tests.
+type fakeJobs struct {
+	mu           sync.Mutex
+	request      app.ExportRequest
+	enqueueCount int
+	enqueueErr   error
+	export       domain.Export
+	getErr       error
+	cancel       domain.Export
+	cancelErr    error
+	open         app.ExportDownload
+	openErr      error
 }
+
+func (f *fakeJobs) Enqueue(_ context.Context, _ app.Actor, request app.ExportRequest) (app.ExportJobResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.request = request
+	f.enqueueCount++
+	if f.enqueueErr != nil {
+		return app.ExportJobResult{}, f.enqueueErr
+	}
+	return app.ExportJobResult{Export: f.export}, nil
+}
+
+func (f *fakeJobs) GetExport(context.Context, app.Actor, domain.ExportID) (domain.Export, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		return domain.Export{}, f.getErr
+	}
+	return f.export, nil
+}
+
+func (f *fakeJobs) ListExports(context.Context, app.Actor, app.ExportFilter,
+	app.PageRequest) (app.ListResult[domain.Export], error) {
+	return app.ListResult[domain.Export]{}, errors.New("not used")
+}
+
+func (f *fakeJobs) ReadManifest(context.Context, app.Actor, domain.ExportID) (domain.EvidenceManifest, error) {
+	return domain.EvidenceManifest{}, errors.New("not used")
+}
+
+func (f *fakeJobs) CancelExport(context.Context, app.Actor, domain.ExportID, string) (domain.Export, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cancelErr != nil {
+		return domain.Export{}, f.cancelErr
+	}
+	return f.cancel, nil
+}
+
+func (f *fakeJobs) DeleteExport(context.Context, app.Actor, domain.ExportID, string) (domain.Export, error) {
+	return domain.Export{}, errors.New("not used")
+}
+
+func (f *fakeJobs) OpenDownload(context.Context, app.Actor, domain.ExportID,
+	app.ExportDownloadRequest) (app.ExportDownload, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.openErr != nil {
+		return app.ExportDownload{}, f.openErr
+	}
+	return f.open, nil
+}
+
+func (f *fakeJobs) VerifyArtifact(context.Context, app.Actor, domain.ExportID) (domain.Export, error) {
+	return domain.Export{}, errors.New("not used")
+}
+
+// fakeSnapshots returns one frozen snapshot.
+type fakeSnapshots struct{ snapshot domain.EvidenceSnapshot }
+
+func (f *fakeSnapshots) Collect(context.Context, app.Actor,
+	app.EvidenceCollectRequest) (domain.EvidenceSnapshot, error) {
+	return f.snapshot, nil
+}
+
+func (f *fakeSnapshots) Get(context.Context, app.Actor,
+	domain.EvidenceSnapshotID) (domain.EvidenceSnapshot, error) {
+	return f.snapshot, nil
+}
+
+func (f *fakeSnapshots) List(context.Context, app.Actor, app.EvidenceSnapshotFilter,
+	app.PageRequest) (app.ListResult[domain.EvidenceSnapshot], error) {
+	return app.ListResult[domain.EvidenceSnapshot]{}, errors.New("not used")
+}
+
+func (f *fakeSnapshots) Verify(context.Context, app.Actor,
+	domain.EvidenceSnapshotID) (domain.EvidenceSnapshot, error) {
+	return f.snapshot, nil
+}
+
+// fakeLogs returns one bounded log line.
+type fakeLogs struct{}
+
+func (f *fakeLogs) Query(_ context.Context, _ app.Actor, node domain.NodeID,
+	_ app.LogQueryInput) (domain.LogResult, error) {
+	return domain.LogResult{
+		NodeID: node,
+		Source: contract.LogSourceKindJournal,
+		Lines: []domain.LogLine{{
+			Timestamp: domain.Timestamp(time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)),
+			Stream:    contract.LogStreamNameStdout,
+			Message:   "export log line",
+		}},
+	}, nil
+}
+
+// fakeAttachments returns one attachment supplied by an adapter.
+type fakeAttachments struct{ items []app.EvidenceAttachmentInput }
+
+func (f *fakeAttachments) Attachments(context.Context, app.Actor,
+	domain.EvidenceSnapshot) ([]app.EvidenceAttachmentInput, error) {
+	return f.items, nil
+}
+
+// The remaining fakes mirror the narrow persistence ports; they are intentionally small because
+// the service only reads through these methods.
+type fakeTasks struct{ tasks map[domain.TaskID]domain.Task }
 
 func newFakeTasks(t *testing.T, now time.Time, id, node string) *fakeTasks {
 	t.Helper()
-	task := testTask(t, now, id, node)
-	return &fakeTasks{tasks: map[domain.TaskID]domain.Task{id: task}}
+	task := taskFixture(t, now, domain.TaskID(id), domain.NodeID(node))
+	return &fakeTasks{tasks: map[domain.TaskID]domain.Task{task.ID: task}}
 }
 
 func (f *fakeTasks) GetTask(_ context.Context, id domain.TaskID) (domain.Task, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	task, ok := f.tasks[id]
 	if !ok {
 		return domain.Task{}, persistence.ErrNotFound
@@ -488,25 +695,18 @@ func (f *fakeTasks) GetTask(_ context.Context, id domain.TaskID) (domain.Task, e
 	return task, nil
 }
 
-// fakeAgents is a read-only Agent source.
-type fakeAgents struct {
-	agents map[domain.AgentIdentityID]domain.AgentIdentity
-}
+type fakeAgents struct{ agents map[domain.AgentIdentityID]domain.AgentIdentity }
 
-func newFakeAgents(t *testing.T, now time.Time, id, owner, node string) *fakeAgents {
+func newFakeAgents(t *testing.T, id, owner, node string) *fakeAgents {
 	t.Helper()
-	agent, err := domain.HydrateAgentIdentity(id,
-		contract.AgentIdentityStatusActive, node, "fingerprint",
-		contract.AgentKeyAlgorithmMLDsaX65)
+	agent, err := domain.HydrateAgentIdentity(id, contract.AgentIdentityStatusActive, node,
+		"fingerprint", contract.AgentKeyAlgorithmMLDsaX65)
 	if err != nil {
-		t.Fatalf("agent: %v", err)
+		t.Fatalf("hydrate agent: %v", err)
 	}
+	agent.DisplayName = id
 	agent.OwningUserID = owner
-	agent.EffectiveScope = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: node}}
-	agent.CreatedAt = now
-	return &fakeAgents{agents: map[domain.AgentIdentityID]domain.AgentIdentity{
-		id: *agent,
-	}}
+	return &fakeAgents{agents: map[domain.AgentIdentityID]domain.AgentIdentity{agent.ID: *agent}}
 }
 
 func (f *fakeAgents) GetAgentIdentity(_ context.Context,
@@ -518,10 +718,7 @@ func (f *fakeAgents) GetAgentIdentity(_ context.Context,
 	return agent, nil
 }
 
-// fakeUsers is a read-only account source.
-type fakeUsers struct {
-	users map[domain.UserID]persistence.UserAccount
-}
+type fakeUsers struct{ users map[domain.UserID]persistence.UserAccount }
 
 func newFakeUsers(ids ...domain.UserID) *fakeUsers {
 	users := make(map[domain.UserID]persistence.UserAccount, len(ids))
@@ -539,10 +736,7 @@ func (f *fakeUsers) GetUser(_ context.Context, id domain.UserID) (persistence.Us
 	return user, nil
 }
 
-// fakeNodes is a read-only node source.
-type fakeNodes struct {
-	nodes map[domain.NodeID]domain.Node
-}
+type fakeNodes struct{ nodes map[domain.NodeID]domain.Node }
 
 func newFakeNodes(ids ...domain.NodeID) *fakeNodes {
 	nodes := make(map[domain.NodeID]domain.Node, len(ids))
@@ -561,15 +755,12 @@ func (f *fakeNodes) GetNode(_ context.Context, id domain.NodeID) (domain.Node, e
 	return node, nil
 }
 
-// fakeGroups expands no nested groups in these tests.
 type fakeGroups struct{}
 
-func (fakeGroups) ListDescendantGroupIDs(_ context.Context,
-	id domain.NodeGroupID) ([]domain.NodeGroupID, error) {
-	return []domain.NodeGroupID{id}, nil
+func (f *fakeGroups) ListDescendantGroupIDs(context.Context, domain.NodeGroupID) ([]domain.NodeGroupID, error) {
+	return nil, nil
 }
 
-// fakeGrantRepo is an in-memory preauthorization repository with the same one-way revocation rule.
 type fakeGrantRepo struct {
 	mu    sync.Mutex
 	items map[string]domain.ExportPreauthorization
@@ -601,34 +792,25 @@ func (f *fakeGrantRepo) GetActivePreauthorization(_ context.Context, kind domain
 	id string, now domain.Timestamp) (domain.ExportPreauthorization, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var newest domain.ExportPreauthorization
-	found := false
 	for _, grant := range f.items {
-		if grant.GranteeKind != kind || grant.GranteeID != id || !grant.ActiveAt(now) {
-			continue
-		}
-		if !found || grant.CreatedAt.After(newest.CreatedAt) {
-			newest = grant
-			found = true
+		if grant.GranteeKind == kind && grant.GranteeID == id &&
+			grant.StatusAt(now) == domain.ExportPreauthorizationActive {
+			return grant, nil
 		}
 	}
-	if !found {
-		return domain.ExportPreauthorization{}, persistence.ErrNotFound
-	}
-	return newest, nil
+	return domain.ExportPreauthorization{}, persistence.ErrNotFound
 }
 
 func (f *fakeGrantRepo) ListPreauthorizations(_ context.Context,
-	filter persistence.ExportAuthorizationFilter,
-	page persistence.Page) (persistence.ExportAuthorizationPage, error) {
+	filter persistence.ExportAuthorizationFilter, _ persistence.Page) (persistence.ExportAuthorizationPage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	items := make([]domain.ExportPreauthorization, 0, len(f.items))
+	items := make([]domain.ExportPreauthorization, 0)
 	for _, grant := range f.items {
-		if filter.GranteeID != "" && grant.GranteeID != filter.GranteeID {
+		if filter.GranteeKind != nil && grant.GranteeKind != *filter.GranteeKind {
 			continue
 		}
-		if filter.GranteeKind != nil && grant.GranteeKind != *filter.GranteeKind {
+		if filter.GranteeID != "" && grant.GranteeID != filter.GranteeID {
 			continue
 		}
 		if filter.Status != nil && grant.StatusAt(filter.Now) != *filter.Status {
@@ -636,39 +818,27 @@ func (f *fakeGrantRepo) ListPreauthorizations(_ context.Context,
 		}
 		items = append(items, grant)
 	}
-	if page.Limit > 0 && len(items) > page.Limit {
-		items = items[:page.Limit]
-	}
 	return persistence.ExportAuthorizationPage{Items: items}, nil
 }
 
-func (f *fakeGrantRepo) RevokePreauthorization(_ context.Context, id string,
-	revokedAt domain.Timestamp, revokedBy domain.Principal,
-	reason string) (domain.ExportPreauthorization, error) {
+func (f *fakeGrantRepo) RevokePreauthorization(_ context.Context, id string, now domain.Timestamp,
+	by domain.Principal, reason string) (domain.ExportPreauthorization, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	grant, ok := f.items[id]
 	if !ok {
 		return domain.ExportPreauthorization{}, persistence.ErrNotFound
 	}
-	if err := grant.Revoke(revokedBy, reason, revokedAt); err != nil {
-		if grant.RevokedAt != nil {
-			return domain.ExportPreauthorization{}, persistence.ErrConflict
-		}
-		return domain.ExportPreauthorization{}, persistence.ErrInvalidRecord
+	if grant.RevokedAt != nil {
+		return domain.ExportPreauthorization{}, persistence.ErrConflict
 	}
+	grant.RevokedAt = &now
+	grant.RevokedBy = &by
+	grant.RevokeReason = reason
 	f.items[id] = grant
 	return grant, nil
 }
 
-// fakeAuditReader returns no audit events; the packager tests do not use it.
-type fakeAuditReader struct{}
-
-func (fakeAuditReader) GetAuditEvent(_ context.Context, _ int64) (domain.AuditEvent, error) {
-	return domain.AuditEvent{}, persistence.ErrNotFound
-}
-
-// fakeAuditService captures the events the service appends.
 type fakeAuditService struct {
 	mu     sync.Mutex
 	events []domain.AuditEvent
@@ -677,14 +847,13 @@ type fakeAuditService struct {
 func (f *fakeAuditService) Record(_ context.Context, event domain.AuditEvent) (domain.AuditEvent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	event.Sequence = int64(len(f.events) + 1)
 	f.events = append(f.events, event)
 	return event, nil
 }
 
 func (f *fakeAuditService) ListAuditEvents(_ context.Context, _ app.Actor, _ app.AuditFilter,
 	_ app.PageRequest) (app.ListResult[domain.AuditEvent], error) {
-	return app.ListResult[domain.AuditEvent]{}, nil
+	return app.ListResult[domain.AuditEvent]{}, errors.New("not used")
 }
 
 func (f *fakeAuditService) waitForAction(action string, timeout time.Duration) bool {
@@ -695,7 +864,7 @@ func (f *fakeAuditService) waitForAction(action string, timeout time.Duration) b
 		}
 		time.Sleep(time.Millisecond)
 	}
-	return f.hasAction(action)
+	return false
 }
 
 func (f *fakeAuditService) hasAction(action string) bool {
@@ -709,120 +878,152 @@ func (f *fakeAuditService) hasAction(action string) bool {
 	return false
 }
 
-func (f *fakeAuditService) actions() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]string, 0, len(f.events))
-	for _, event := range f.events {
-		out = append(out, event.Action)
-	}
-	return out
-}
-
-// fakeDenials captures authz.denied reasons.
 type fakeDenials struct {
+	mu      sync.Mutex
 	reasons []string
 }
 
 func (f *fakeDenials) RecordDenial(_ context.Context, _ app.Actor, _ []domain.ResourceScope,
 	reason string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.reasons = append(f.reasons, reason)
 	return nil
 }
 
-// fakePackager returns a synthetic package and can block for cancellation tests.
-type fakePackager struct {
-	mu            sync.Mutex
-	block         bool
-	waitForCancel bool
-	started       chan struct{}
-	release       chan struct{}
-	result        app.ExportArtifact
-	err           error
-	once          sync.Once
-}
-
-func (f *fakePackager) Build(ctx context.Context, spec BuildSpec,
-	progress ProgressFunc) (app.ExportArtifact, error) {
-	if f.started != nil {
-		f.once.Do(func() { close(f.started) })
-	}
-	if progress != nil {
-		if err := progress(30, "redacting"); err != nil {
-			return app.ExportArtifact{}, err
-		}
-	}
-	if f.block {
-		if f.waitForCancel {
-			<-ctx.Done()
-			return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonCancelled, ctx.Err())
-		}
-		<-f.release
-	}
-	f.mu.Lock()
-	err := f.err
-	artifact := f.result
-	f.mu.Unlock()
+// taskFixture builds one task with a single node target.
+func taskFixture(t *testing.T, now time.Time, id domain.TaskID, node domain.NodeID) domain.Task {
+	t.Helper()
+	principal, err := domain.NewPrincipal(contract.PrincipalKindUser, "user-owner")
 	if err != nil {
-		return app.ExportArtifact{}, err
+		t.Fatalf("principal: %v", err)
 	}
-	if artifact.Data == nil {
-		artifact.Data = []byte("package")
+	task, err := domain.NewTask(id, "evidence.export", contract.RiskLevelLow, principal, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("task: %v", err)
 	}
-	if artifact.SHA256 == "" {
-		artifact.SHA256 = digestHex(artifact.Data)
-	}
-	if artifact.SizeBytes == 0 {
-		artifact.SizeBytes = int64(len(artifact.Data))
-	}
-	if artifact.ArchiveName == "" {
-		artifact.ArchiveName = spec.JobID + ".zip"
-	}
-	if artifact.Sidecar == nil {
-		artifact.Sidecar = evidencepkg.SidecarText(artifact.ArchiveName, artifact.SHA256)
-	}
-	if artifact.RedactionProfile == "" {
-		artifact.RedactionProfile = contract.RedactionProfileStrict
-	}
-	artifact.ExportID = spec.JobID
-	return artifact, nil
+	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: node}}
+	return *task
 }
 
-// stubSnapshots satisfies the port without being used by a fake packager.
-type stubSnapshots struct{}
+// snapshotFixture builds one frozen snapshot with a log fragment.
+func snapshotFixture(t *testing.T, now time.Time) domain.EvidenceSnapshot {
+	t.Helper()
+	nodeID := domain.NodeID("n1")
+	taskID := domain.TaskID("task-1")
+	principal, err := domain.NewPrincipal(contract.PrincipalKindUser, "user-owner")
+	if err != nil {
+		t.Fatalf("principal: %v", err)
+	}
+	items := []domain.EvidenceItem{
+		{
+			ID:          "item-node",
+			Kind:        domain.EvidenceKindNodeStatus,
+			Subject:     domain.EvidenceSubject{NodeID: &nodeID},
+			Source:      domain.EvidenceSourceControlPlane,
+			SourceID:    "n1",
+			Collector:   "control_plane",
+			CollectedAt: now.Add(-time.Hour),
+			NodeStatus: &domain.NodeStatusEvidenceReference{
+				NodeID: "n1",
+				Status: contract.NodeStatusActive,
+				ClockSync: domain.ClockSyncState{Synchronized: true, Confidence: "high"},
+			},
+		},
+		{
+			ID:          "item-log",
+			Kind:        domain.EvidenceKindLogFragment,
+			Subject:     domain.EvidenceSubject{NodeID: &nodeID},
+			Source:      domain.EvidenceSourceControlPlane,
+			SourceID:    "log-1",
+			Collector:   "control_plane",
+			CollectedAt: now.Add(-time.Hour),
+			LogFragment: &domain.LogFragmentReference{
+				NodeID:    nodeID,
+				Source:    "journal",
+				Target:    "fleetops.service",
+				From:      now.Add(-2 * time.Hour),
+				To:        now.Add(-time.Hour),
+				LineCount: 10,
+			},
+		},
+	}
+	snapshot, err := domain.NewEvidenceSnapshot(domain.EvidenceSnapshotRequest{
+		ID:        "88888888-8888-4888-8888-888888888888",
+		TaskID:    taskID,
+		Scope:     []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "n1"}},
+		CutoffAt:  now.Add(-time.Minute),
+		CreatedBy: principal,
+		Items:     items,
+		AuditChain: domain.AuditChainPosition{
+			FirstSequence: 1,
+			LastSequence:  1,
+			EventCount:    1,
+		},
+	}, now)
+	if err != nil {
+		t.Fatalf("NewEvidenceSnapshot: %v", err)
+	}
+	return *snapshot
+}
 
-func (stubSnapshots) Collect(context.Context, app.Actor, app.EvidenceCollectRequest) (domain.EvidenceSnapshot, error) {
-	return domain.EvidenceSnapshot{}, errors.New("not used")
-}
-func (stubSnapshots) Get(context.Context, app.Actor, domain.EvidenceSnapshotID) (domain.EvidenceSnapshot, error) {
-	return domain.EvidenceSnapshot{}, errors.New("not used")
-}
-func (stubSnapshots) List(context.Context, app.Actor, app.EvidenceSnapshotFilter,
-	app.PageRequest) (app.ListResult[domain.EvidenceSnapshot], error) {
-	return app.ListResult[domain.EvidenceSnapshot]{}, errors.New("not used")
-}
-func (stubSnapshots) Verify(context.Context, app.Actor, domain.EvidenceSnapshotID) (domain.EvidenceSnapshot, error) {
-	return domain.EvidenceSnapshot{}, errors.New("not used")
+// exportFixture builds one durable export row in the requested lifecycle state.
+func exportFixture(t *testing.T, now time.Time, status contract.ExportStatus) domain.Export {
+	t.Helper()
+	export, err := domain.HydrateExport("export-1", status, contract.ExportFormatStrictRedactedZip)
+	if err != nil {
+		t.Fatalf("hydrate export: %v", err)
+	}
+	export.TaskID = ptrTaskID("task-1")
+	export.Scope = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "n1"}}
+	export.CreatedAt = now
+	export.ExpiresAt = now.Add(24 * time.Hour)
+	export.CreatedBy = domain.Principal{Kind: contract.PrincipalKindUser, ID: "user-owner"}
+	agent := domain.AgentIdentityID("agent-1")
+	export.CreatedByAgentID = &agent
+	snapshot := domain.EvidenceSnapshotID("88888888-8888-4888-8888-888888888888")
+	export.SnapshotID = &snapshot
+	run := "redaction-run-1"
+	export.RedactionRunID = &run
+	export.Redaction.Profile = contract.RedactionProfileStrict
+	export.Progress = 100
+	export.Integrity = &domain.PackageIntegrity{
+		SHA256:    digestHex([]byte("strict-zip-bytes")),
+		SizeBytes: int64(len("strict-zip-bytes")),
+	}
+	return *export
 }
 
-// stubRedaction satisfies the port without being used by a fake packager.
-type stubRedaction struct{}
+func ptrTaskID(id domain.TaskID) *domain.TaskID { return &id }
 
-func (stubRedaction) PrepareRedaction(context.Context, app.Actor,
-	app.EvidenceRedactionRequest) (app.EvidenceRedactionResult, error) {
-	return app.EvidenceRedactionResult{}, errors.New("not used")
+// downloadFixture builds a complete download of the export fixture's bytes.
+func downloadFixture(export domain.Export) app.ExportDownload {
+	data := []byte("strict-zip-bytes")
+	digest := digestHex(data)
+	return app.ExportDownload{
+		Reader:        io.NopCloser(bytes.NewReader(data)),
+		ContentLength: int64(len(data)),
+		SHA256:        digest,
+		Format:        contract.ExportFormatStrictRedactedZip,
+		FileName:      "fleetops-export-" + string(export.ID) + ".zip",
+	}
 }
-func (stubRedaction) GetRedactionRun(context.Context, app.Actor, string) (domain.EvidenceRedactionRun, error) {
-	return domain.EvidenceRedactionRun{}, errors.New("not used")
+
+func containsString(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
 }
-func (stubRedaction) PreviewRedaction(context.Context, app.Actor, string) (domain.RedactionPreview, error) {
-	return domain.RedactionPreview{}, errors.New("not used")
+
+func containsPrefix(values []string, prefix string) bool {
+	for _, value := range values {
+		if strings.HasPrefix(value, prefix) {
+			return true
+		}
+	}
+	return false
 }
-func (stubRedaction) ListQuarantine(context.Context, app.Actor, app.QuarantineFilter,
-	app.PageRequest) (app.ListResult[domain.QuarantineEntry], error) {
-	return app.ListResult[domain.QuarantineEntry]{}, errors.New("not used")
-}
-func (stubRedaction) ReleaseQuarantine(context.Context, app.Actor,
-	app.QuarantineReleaseRequest) (domain.QuarantineRelease, error) {
-	return domain.QuarantineRelease{}, errors.New("not used")
-}
+

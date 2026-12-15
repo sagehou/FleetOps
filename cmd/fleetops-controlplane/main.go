@@ -1009,23 +1009,21 @@ func run(args []string, stdout io.Writer) error {
 		go runCredentialRotationLoop(ctx, credentialService, *mcpClientSecretRotationCheck, logger)
 	}
 
-	// The MCP export service consumes the #44/#45 gates and keeps the preauthorization record in
-	// the Control Plane database. Package bytes live in a private work directory; #47 owns the
-	// durable job store, quotas and cleanup that will replace the in-memory seam.
+	// The MCP export service consumes the #44 snapshot, #45 redaction and #47 durable job
+	// services. It keeps only the preauthorization policy and the MCP projection; quotas,
+	// temporary storage, restart recovery and cleanup stay in #47.
 	mcpExportService, err := mcpexport.New(mcpexport.Config{
-		Tasks:        store.Tasks(),
-		Audit:        store.Audit(),
-		Agents:       store.Agents(),
-		Users:        store.Users(),
-		Nodes:        store.Nodes(),
-		NodeGroups:   store.NodeGroups(),
-		Grants:       store.ExportAuthorizations(),
-		Snapshots:    evidenceService,
-		Redaction:    evidenceService,
-		Auditor:      auditService,
-		Denials:      service,
-		WorkDir:      filepath.Join(*dataDir, "exports"),
-		PublicOrigin: *publicOrigin,
+		Jobs:       exportService,
+		Tasks:      store.Tasks(),
+		Agents:     store.Agents(),
+		Users:      store.Users(),
+		Nodes:      store.Nodes(),
+		NodeGroups: store.NodeGroups(),
+		Grants:     store.ExportAuthorizations(),
+		Snapshots:  evidenceService,
+		Logs:       logService,
+		Auditor:    auditService,
+		Denials:    service,
 		ResolveActor: func(ctx context.Context, actor app.Actor) (app.Actor, error) {
 			if actor.Principal.Kind == contract.PrincipalKindAgent {
 				return agentService.ResolveAgentActor(ctx, actor.Principal.ID)

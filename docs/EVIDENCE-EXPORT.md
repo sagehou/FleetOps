@@ -57,8 +57,8 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Each AES ZIP uses an independent 32-character Base64URL CSPRNG password (~192-bit entropy). Display once in Web with copy action; server does not persist plaintext. Lost password requires a new export.
 - ZIP-wide SHA-256 only; no per-file hashes. Web displays/copies the digest and provides an external `.sha256` sidecar. Do not put checksum files inside ZIP.
 - MCP returns expected SHA-256 at task creation and on download; provide a separate hash query.
-- Small packages may be returned through MCP Resource; large packages use authenticated HTTPS. Default threshold 5 MB, configurable and adapted to client response limits.
-- HTTPS supports Range and ETag/If-Range. Revalidate permissions continuously during transfer.
+- The MCP adapter returns a package through an MCP Resource blob up to a configurable 5 MiB limit; a larger package is refused with `quota_exceeded`. #47's authenticated HTTPS download remains the Web delivery path.
+- The MCP adapter re-authorizes at stream chunk boundaries and aborts on revocation or expiry.
 - No anonymous public sharing links or FleetOps-hosted external sharing service.
 
 ## Authorization and preauthorization
@@ -79,8 +79,9 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 
 The MCP decision path is normative in [MCP-EXPORT.md](MCP-EXPORT.md): a preauthorization binds the
 Agent, the frozen scope and the category whitelist; MCP delivers only the strict-redacted ordinary
-ZIP; small packages travel through the MCP package resource and large ones through the authenticated
-HTTPS route; and every response carries the complete-file SHA-256 and sidecar.
+ZIP; an accepted package travels through the MCP package resource up to the 5 MiB limit, a larger
+package is refused as `quota_exceeded`, and every response carries the complete-file SHA-256 and
+sidecar.
 
 ## Jobs, storage and lifecycle
 

@@ -104,7 +104,6 @@ func exportTestJob() app.ExportJob {
 		DownloadCount:    0,
 		RedactionProfile: contract.RedactionProfileStrict,
 		Delivery:         string(app.ExportDeliveryResource),
-		DownloadURL:      "/api/v1/evidence/exports/export-1/download",
 	}
 }
 
@@ -241,8 +240,10 @@ func TestExportDownloadReturnsDigestSidecarAndResourceLink(t *testing.T) {
 	}
 }
 
-// TestExportPackageResourceSelectsBlobOrHTTPS proves the 5 MiB threshold and both delivery forms.
-func TestExportPackageResourceSelectsBlobOrHTTPS(t *testing.T) {
+// TestExportPackageResourceReturnsBlobAndRefusesOversize proves the MCP resource is the only
+// delivery form: an accepted package is a base64 blob, and a refused package is a stable error,
+// never a dead HTTPS link.
+func TestExportPackageResourceReturnsBlobAndRefusesOversize(t *testing.T) {
 	t.Parallel()
 
 	small := app.ExportArtifact{
@@ -270,35 +271,23 @@ func TestExportPackageResourceSelectsBlobOrHTTPS(t *testing.T) {
 	if !ok || len(smallResult.Contents) != 1 || smallResult.Contents[0].Blob == "" {
 		t.Fatalf("small resource result = %+v", reply.Body.Result)
 	}
+	if smallResult.Contents[0].Text != "" {
+		t.Fatalf("accepted package returned a JSON delivery descriptor: %q", smallResult.Contents[0].Text)
+	}
 
-	large := small
-	large.Delivery = string(app.ExportDeliveryHTTPS)
-	large.DownloadURL = "https://fleetops.example/api/v1/evidence/exports/export-1/download"
-	large.SizeBytes = 6 * 1024 * 1024
-	large.Data = nil
 	exports.open = func(context.Context, app.Actor, domain.ExportID) (app.ExportArtifact, error) {
-		return large, nil
+		return app.ExportArtifact{}, app.NewExportFailure(app.ExportReasonQuotaExceeded,
+			errors.New("package exceeds the MCP resource limit"))
 	}
 	reply = server.Handle(context.Background(), exportTestResourceCall(exportTestActor(),
 		"fleetops://exports/export-1/package"))
-	if reply.Status != 200 {
-		t.Fatalf("large status = %d (%+v)", reply.Status, reply.Body)
-	}
-	largeResult, ok := reply.Body.Result.(readResourceResult)
-	if !ok || len(largeResult.Contents) != 1 || largeResult.Contents[0].Text == "" {
-		t.Fatalf("large resource result = %+v", reply.Body.Result)
-	}
-	var envelope exportResourceEnvelope
-	if err := json.Unmarshal([]byte(largeResult.Contents[0].Text), &envelope); err != nil {
-		t.Fatalf("decode large envelope: %v", err)
-	}
-	if envelope.DownloadURL != large.DownloadURL || envelope.SHA256 != large.SHA256 {
-		t.Fatalf("large envelope = %+v", envelope)
+	if reply.Status == 200 {
+		t.Fatalf("oversize package was accepted: %+v", reply.Body.Result)
 	}
 }
 
-// TestExportTaskFallsBackToTheExportJob proves the Tasks extension can address an export ID while
-// #47's durable export-task integration is not merged.
+// TestExportTaskFallsBackToTheExportJob proves the Tasks extension can address an export ID when
+// the Task Engine has no row for it.
 func TestExportTaskFallsBackToTheExportJob(t *testing.T) {
 	t.Parallel()
 

@@ -1,0 +1,31 @@
+name: Format patch (temporary)
+on:
+  push:
+    branches:
+      - agent/48-mcp-export
+permissions:
+  contents: read
+jobs:
+  gofmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt changed Go files
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(git merge-base origin/main HEAD)
+          files=$(git diff --name-only "$base" HEAD -- '*.go' | tr '\n' ' ')
+          gofmt -w $files
+          git diff > gofmt.patch
+          wc -c gofmt.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gofmt-patch
+          path: gofmt.patch
+          retention-days: 1
