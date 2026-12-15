@@ -18,6 +18,7 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl login` | `GET /api/v1/profile` (verification only) | `Profile` |
 | `fleetopsctl logout` | — local credential removal | — |
 | `fleetopsctl status` | — reported local state | — |
+| `fleetopsctl mcp config ...` | — local MCP client configuration (#39), see [MCP-CLIENT-CONFIG.md](MCP-CLIENT-CONFIG.md) | — |
 
 `node collection-policy <nodeId>` and `nodes get <nodeId>` are accepted as synonyms.
 
@@ -39,6 +40,14 @@ not localize it; scripts can read stable field names.
 | `maintenance vacuum` | rewrite the file to reclaim free pages |
 | `maintenance backup [--retain N] [--skip-restore-verify]` | produce and verify one snapshot now |
 | `maintenance verify-restore --backup <path>` | restore a snapshot into the isolated workspace and report the ledger and row counts |
+
+`fleetopsctl mcp config <generate|install|list|show|status|update|rollback|rotate|remove>` manages the
+MCP client configuration files on the operator's machine. It calls no REST operation: it renders the
+same template the Web Console shows, merges only the FleetOps entry into the client file, stores the
+credential in a 0700/0600 keystore and records the installation in a 0600 state file. The credential
+is never accepted on the command line; use `--secret-stdin` or a 0600 `--secret-file`. See
+[MCP-CLIENT-CONFIG.md](MCP-CLIENT-CONFIG.md) for the profiles, merge/backup/rollback rules and the
+freshness comparison.
 
 These commands must run as the same non-root service user that owns the data directory; the
 filesystem permission is their authorization. They are local recovery commands, not an RBAC API:
@@ -287,6 +296,10 @@ What runs today:
 - `cli-integration` in `.github/workflows/ci.yml` builds the real binaries and asserts the transport
   exit code, locale-aware help, locale-identical JSON and the version documents.
 - Cross-build: `fleetopsctl` is built for `linux/amd64` and `linux/arm64` and executed under QEMU.
+- MCP client configuration: `internal/cli/command/mcp_test.go` covers template generation, install
+  with a piped credential, the argv refusal, stale-status reporting, update refusal over a hand
+  edit, rollback and removal; the `mcpclient` job in `.github/workflows/ci.yml` runs them together
+  with the generator and server-side tests.
 
 What does **not** run yet, and why:
 

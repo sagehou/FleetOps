@@ -46,6 +46,10 @@ type Environment struct {
 	CredentialStore creds.Store
 	// ConfigPath is the resolved settings file path.
 	ConfigPath string
+	// HomeDir is the home directory used for local MCP client paths. Empty asks the process.
+	HomeDir string
+	// GOOS selects the platform-specific default paths. Empty means linux.
+	GOOS string
 	// CredentialStream is where `login` reads a piped credential; nil means os.Stdin.
 	//
 	// It is an explicit field rather than a package variable so a test can supply a pipe without
@@ -151,6 +155,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.runNode(ctx, global, commandArgs)
 	case "collection-policy":
 		return a.runCollectionPolicy(ctx, global, commandArgs)
+	case "mcp":
+		return a.runMCP(ctx, global, commandArgs)
 	}
 
 	return a.unknownCommand(global, command)

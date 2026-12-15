@@ -1341,6 +1341,87 @@ legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run
 	done; \
 	echo "legalhold: $$count named acceptance tests ran and passed"
 
+## --- MCP client configuration (Issue #39) -----------------------------------
+#
+# The gate covers the client-side generator, merger, keystore, state file and freshness
+# comparison, the server-side record service and its provisional REST adapter, and the CLI
+# commands. Everything runs against temporary directories and a throwaway SQLite database: no
+# client application, OS keychain, secret-manager service, network or VPS is involved.
+#
+# The named list below is the acceptance evidence. It asserts that a template never contains a
+# credential, that merging preserves every foreign MCP server, that a backup precedes every write,
+# that a keystore failure fails closed, that another account's record is refused with 403, and that
+# the Web and CLI render the same entry.
+
+MCPCLIENT_DIR ?= $(DIST_DIR)/mcpclient
+MCPCLIENT_PACKAGES := ./internal/mcpclient/... ./internal/controlplane/mcpclientcfg/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/... ./internal/cli/command/...
+MCPCLIENT_TEST_RUN ?= TestProfileCatalogue|TestGeneratedEntry|TestGenerateRejects|TestGenerateValidates|TestMergePreserves|TestMergeIsIdempotent|TestUnparseableConfig|TestInstallBacksUp|TestKeyStoreFailure|TestStateFileAndSecrets|TestUpdateRefuses|TestUpdateRegenerates|TestRollbackRestores|TestRemoveDeletes|TestMultipleAliases|TestForeignEntry|TestRotationAndRevocation|TestFreshnessReports|TestUpsertRenders|TestListIsOwnerScoped|TestCrossUserAccess|TestUnauthorizedPrincipals|TestUpdateReportsStaleness|TestUpsertRejects|TestGetMissingRecord|TestProfilesMatches|TestWebAndCLI|TestEndpointDefaults|TestDeleteIsOwnerScoped|TestRecordIsStored|TestMCPClientConfig|TestMCPGenerate|TestMCPInstall|TestMCPStatus|TestMCPUpdate|TestMCPRemove|TestMigrationHistoryIsContiguous
+MCPCLIENT_REPEAT_RUN ?= TestMergeIsIdempotent|TestKeyStoreFailureFailsClosed|TestUpdateRefusesToOverwriteAUserEdit|TestCrossUserAccessIsForbiddenAndAudited|TestMultipleAliasesAndCustomPathsAreIndependent|TestMCPInstallWritesProtectedFiles
+
+.PHONY: mcpclient-test
+mcpclient-test: ## Run MCP client configuration generator, merge, keystore and authorization tests
+	mkdir -p $(MCPCLIENT_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(MCPCLIENT_DIR)/coverage.out \
+		-run '$(MCPCLIENT_TEST_RUN)' \
+		$(MCPCLIENT_PACKAGES) 2>&1 | tee $(MCPCLIENT_DIR)/test.log
+
+.PHONY: mcpclient-test-repeat
+mcpclient-test-repeat: ## Re-run the idempotence, fail-closed and authorization cases to catch flakiness
+	mkdir -p $(MCPCLIENT_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run '$(MCPCLIENT_REPEAT_RUN)' \
+		$(MCPCLIENT_PACKAGES) 2>&1 | tee $(MCPCLIENT_DIR)/repeat.log
+
+.PHONY: mcpclient-coverage
+mcpclient-coverage: ## Report MCP client configuration coverage from the last run
+	@if [ -s $(MCPCLIENT_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(MCPCLIENT_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make mcpclient-test first"; exit 1; \
+	fi
+
+.PHONY: mcpclient-verify
+mcpclient-verify: mcpclient-test mcpclient-test-repeat mcpclient-coverage ## Run the MCP client configuration gate and assert named evidence
+	@count=0; for test in \
+		TestProfileCatalogueRendersEverySupportedClient \
+		TestGeneratedEntryNeverCarriesASecretValue \
+		TestGenerateRejectsSecretLookingReferences \
+		TestMergePreservesExistingUserMCPServers \
+		TestMergeIsIdempotent \
+		TestUnparseableConfigIsRefused \
+		TestInstallBacksUpAndPreservesForeignServers \
+		TestKeyStoreFailureFailsClosed \
+		TestStateFileAndSecretsAreProtected \
+		TestUpdateRefusesToOverwriteAUserEdit \
+		TestUpdateRegeneratesAgainstNewContract \
+		TestRollbackRestoresThePreviousConfiguration \
+		TestRemoveDeletesOnlyTheFleetOpsEntry \
+		TestMultipleAliasesAndCustomPathsAreIndependent \
+		TestForeignEntryRequiresForce \
+		TestRotationAndRevocationKeepTheConfigurationStable \
+		TestFreshnessReportsTheReasonAnInstallationIsStale \
+		TestUpsertRendersEverySupportedProfileWithoutSecrets \
+		TestListIsOwnerScoped \
+		TestCrossUserAccessIsForbiddenAndAudited \
+		TestUnauthorizedPrincipalsAreRefused \
+		TestUpdateReportsStalenessAndReupsertBecomesCurrent \
+		TestWebAndCLIShareOneGeneration \
+		TestMCPClientConfigListReturnsASecretFreeTemplate \
+		TestMCPClientConfigHandlerWritesPermissionDenied \
+		TestMCPGeneratePrintsAPasteReadyEntry \
+		TestMCPInstallWritesProtectedFilesAndKeepsTheSecretOutOfTheConfiguration \
+		TestMCPInstallRefusesASecretOnTheCommandLine \
+		TestMCPStatusReportsStaleContract \
+		TestMCPUpdateAndRollbackRestoreThePreviousFile \
+		TestMCPRemoveDeletesTheEntryAndTheCredential \
+		TestMigrationHistoryIsContiguousThrough0036; do \
+		grep -q -- "--- PASS: $$test" $(MCPCLIENT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "mcpclient: $$count named acceptance tests ran and passed"
+
 ## --- Evidence ZIP packaging (Issue #46) -------------------------------------
 #
 # The packaging gate covers both delivery formats and their shared layout: the WinZip AES-256

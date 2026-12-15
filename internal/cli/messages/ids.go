@@ -98,6 +98,20 @@ const (
 	MsgStatusLoggedOut           i18n.MessageID = "cli.status.loggedOut"
 	MsgStatusCredentialElsewhere i18n.MessageID = "cli.status.credentialElsewhere"
 
+	// MCP client configuration (Issue #39).
+	MsgMCPAlias        i18n.MessageID = "cli.mcp.alias"
+	MsgMCPProfile      i18n.MessageID = "cli.mcp.profile"
+	MsgMCPPath         i18n.MessageID = "cli.mcp.path"
+	MsgMCPState        i18n.MessageID = "cli.mcp.state"
+	MsgMCPVersion      i18n.MessageID = "cli.mcp.version"
+	MsgMCPInstalled    i18n.MessageID = "cli.mcp.installed"
+	MsgMCPUpdated      i18n.MessageID = "cli.mcp.updated"
+	MsgMCPRemoved      i18n.MessageID = "cli.mcp.removed"
+	MsgMCPRolledBack   i18n.MessageID = "cli.mcp.rolledBack"
+	MsgMCPSecretStored i18n.MessageID = "cli.mcp.secretStored"
+	MsgMCPBackup       i18n.MessageID = "cli.mcp.backup"
+	MsgMCPEmpty        i18n.MessageID = "cli.mcp.empty"
+
 	// Errors. Every message prints the stable machine code verbatim; these strings only add
 	// a readable sentence around it.
 	MsgErrorTitle           i18n.MessageID = "cli.error.title"
