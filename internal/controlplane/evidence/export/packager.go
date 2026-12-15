@@ -149,7 +149,7 @@ func (p *BundlePackager) Build(ctx context.Context, request PackageRequest) (Pac
 			SidecarSHA256Available: true,
 			RangeRequestsSupported: true,
 		},
-		Hold:            request.Export.Hold,
+		Hold: request.Export.Hold,
 	}
 	manifest.MissingEvidence = append(manifestMissing(request.Snapshot),
 		missingAttachmentEvidence(request.Run, request.GeneratedAt)...)

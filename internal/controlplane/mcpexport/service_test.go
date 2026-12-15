@@ -285,7 +285,7 @@ func TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation(t *testing.T
 	result, err := h.service.StartExport(context.Background(), h.agentActor(), app.ExportStartInput{
 		TaskID:         "task-1",
 		IdempotencyKey: "inline-attachment-key-01",
-		Attachments:    []app.EvidenceAttachmentInput{{
+		Attachments: []app.EvidenceAttachmentInput{{
 			ID:           "inline-1",
 			Path:         "attachments/notes.txt",
 			DeclaredType: "text/plain",
