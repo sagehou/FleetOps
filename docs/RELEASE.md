@@ -64,6 +64,7 @@ must be deleted or superseded by a new patch version before retrying.
 | `sbom/*.spdx.json` | binary and image SBOMs (SPDX JSON) |
 | `vulnerability/*.json` | `govulncheck`, Trivy filesystem and per-image Trivy reports |
 | `validation/validation-report.json` | the runtime checks above, with schema versions and outcomes |
+| `preflight/` | the parsed required-check list, the accepted CI run and every job result |
 | `manifest.json` | version, commit, source link, accepted CI run, image digests and every artifact digest |
 | `SHA256SUMS.txt` | SHA-256 for every release file except itself |
 | `RELEASE-NOTES.md` | [RELEASE-NOTES.md](RELEASE-NOTES.md) plus tag/commit/run metadata |
