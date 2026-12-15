@@ -4276,6 +4276,127 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # MCP client configuration (Issue #39): the paste-ready template for every supported
+  # client, secret-free generation, merge that preserves foreign servers, backup and
+  # rollback, the fail-closed keystore, multi-instance aliases, freshness, the server-side
+  # record service with its 403 cross-account rule and denial audit, and the provisional
+  # REST adapter and CLI commands.
+  #
+  # Every case runs against temporary directories and a throwaway SQLite database. No
+  # client application, OS keychain, secret-manager service or network is involved.
+  # ---------------------------------------------------------------------------
+  mcpclient:
+    name: mcpclient
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Record runner metadata
+        run: |
+          mkdir -p dist/mcpclient
+          {
+            echo "go=$(go version)"
+            echo "commit=${GITHUB_SHA}"
+            echo "runner=$(uname -srm)"
+            echo "storage=private temporary directory under the test-owned data dir"
+          } | tee dist/mcpclient/build-metadata.txt
+
+      - name: MCP client configuration, merge, keystore and authorization tests
+        shell: bash
+        run: |
+          set -o pipefail
+          make mcpclient-verify 2>&1 | tee dist/mcpclient/verify.log
+
+      - name: MCP client configuration coverage summary
+        if: always()
+        run: |
+          if [ -s dist/mcpclient/coverage.out ]; then
+            {
+              echo '### MCP client configuration coverage'
+              echo '```text'
+              go tool cover -func=dist/mcpclient/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Assert every named acceptance test ran
+        run: |
+          set -euo pipefail
+          required=(
+            TestProfileCatalogueRendersEverySupportedClient
+            TestGeneratedEntryNeverCarriesASecretValue
+            TestGenerateRejectsSecretLookingReferences
+            TestMergePreservesExistingUserMCPServers
+            TestMergeIsIdempotent
+            TestUnparseableConfigIsRefused
+            TestInstallBacksUpAndPreservesForeignServers
+            TestKeyStoreFailureFailsClosed
+            TestStateFileAndSecretsAreProtected
+            TestUpdateRefusesToOverwriteAUserEdit
+            TestUpdateRegeneratesAgainstNewContract
+            TestRollbackRestoresThePreviousConfiguration
+            TestRemoveDeletesOnlyTheFleetOpsEntry
+            TestMultipleAliasesAndCustomPathsAreIndependent
+            TestForeignEntryRequiresForce
+            TestRotationAndRevocationKeepTheConfigurationStable
+            TestFreshnessReportsTheReasonAnInstallationIsStale
+            TestUpsertRendersEverySupportedProfileWithoutSecrets
+            TestListIsOwnerScoped
+            TestCrossUserAccessIsForbiddenAndAudited
+            TestUnauthorizedPrincipalsAreRefused
+            TestUpdateReportsStalenessAndReupsertBecomesCurrent
+            TestWebAndCLIShareOneGeneration
+            TestMCPClientConfigListReturnsASecretFreeTemplate
+            TestMCPClientConfigHandlerWritesPermissionDenied
+            TestMCPGeneratePrintsAPasteReadyEntry
+            TestMCPInstallWritesProtectedFilesAndKeepsTheSecretOutOfTheConfiguration
+            TestMCPInstallRefusesASecretOnTheCommandLine
+            TestMCPStatusReportsStaleContract
+            TestMCPUpdateAndRollbackRestoreThePreviousFile
+            TestMCPRemoveDeletesTheEntryAndTheCredential
+            TestMigrationHistoryIsContiguousThrough0036
+          )
+          log=dist/mcpclient/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name} " "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^mcpclient: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/mcpclient/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the MCP client configuration acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "all ${#required[@]} named acceptance tests ran (gate verified ${count})"
+
+      - name: Upload MCP client configuration reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcpclient-reports
+          path: dist/mcpclient/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Instance-level Skill core, GitHub distribution and MCP adaptation (Issue #38).
   # ---------------------------------------------------------------------------
   skills:
@@ -4343,7 +4464,7 @@ jobs:
             TestSkillClientDetectionAndCustomPath
             TestSkillMCPToolsFollowPermissionsAndRateClass
             TestMCPRemainsUsableWithoutSkillInstalled
-            TestMigrationHistoryIsContiguousThrough0037
+            TestMigrationHistoryIsContiguousThrough0038
           )
           log=dist/skills/test.log
           missing=0
@@ -5160,6 +5281,7 @@ jobs:
       - exportjobs
       - zip
       - legalhold
+      - mcpclient
       - skills
       - helper
       - bootstrap
@@ -5212,6 +5334,7 @@ jobs:
         exportjobs=${{ needs.exportjobs.result }}
         zip=${{ needs.zip.result }}
         legalhold=${{ needs.legalhold.result }}
+        mcpclient=${{ needs.mcpclient.result }}
         skills=${{ needs.skills.result }}
         helper=${{ needs.helper.result }}
         bootstrap=${{ needs.bootstrap.result }}

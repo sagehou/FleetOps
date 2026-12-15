@@ -7,12 +7,14 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
-// TestMigrationHistoryIsContiguousThrough0037 proves the embedded global migration history has
-// no gap and ends at the #38 Skill migration.
+// TestMigrationHistoryIsContiguousThrough0036 proves the embedded global migration history has no
+// gap and includes the #49 Legal Hold and #84 metric aggregate labels migrations.
 //
 // The loader rejects a build whose version sequence is not contiguous from 1, so a renumbered
-// collision or a forgotten gap-filler would fail here instead of at the first database open.
-func TestMigrationHistoryIsContiguousThrough0037(t *testing.T) {
+// collision or a forgotten gap-filler would fail here instead of at the first database open. This
+// assertion is also the #49 gate's named evidence, so it stays valid as later Issues append
+// migrations: it checks that history through 0036 exists rather than that nothing came after it.
+func TestMigrationHistoryIsContiguousThrough0036(t *testing.T) {
 	set, err := sqlitestore.Migrations()
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
@@ -31,21 +33,17 @@ func TestMigrationHistoryIsContiguousThrough0037(t *testing.T) {
 	if latest := set.Latest(); latest != int64(len(migrations)) {
 		t.Fatalf("Latest() = %d, want %d", latest, len(migrations))
 	}
-	if latest := set.Latest(); latest != 37 {
-		t.Fatalf("latest migration version = %d, want 37", latest)
+	if latest := set.Latest(); latest < 36 {
+		t.Fatalf("latest migration version = %d, want at least 36", latest)
 	}
 	foundLegalHold := false
 	foundMetricLabels := false
-	foundSkills := false
 	for _, migration := range migrations {
 		if migration.Version == 35 && strings.Contains(migration.Source, "legalhold") {
 			foundLegalHold = true
 		}
 		if migration.Version == 36 && strings.Contains(migration.Source, "metric_aggregate_labels") {
 			foundMetricLabels = true
-		}
-		if migration.Version == 37 && strings.Contains(migration.Source, "skills") {
-			foundSkills = true
 		}
 	}
 	if !foundLegalHold {
@@ -54,7 +52,48 @@ func TestMigrationHistoryIsContiguousThrough0037(t *testing.T) {
 	if !foundMetricLabels {
 		t.Fatal("the 0036 metric aggregate labels migration is not in the embedded history")
 	}
-	if !foundSkills {
-		t.Fatal("the 0037 Skill migration is not in the embedded history")
+}
+
+// TestMigrationHistoryIsContiguousThrough0037 proves the #39 MCP client configuration migration is
+// present after the #84 metric aggregate labels migration and that the sequence has no gap.
+func TestMigrationHistoryIsContiguousThrough0037(t *testing.T) {
+	set, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load embedded migrations: %v", err)
+	}
+	migrations := set.Migrations()
+	if latest := set.Latest(); latest < 37 {
+		t.Fatalf("latest migration version = %d, want at least 37", latest)
+	}
+	found := false
+	for _, migration := range migrations {
+		if migration.Version == 37 && strings.Contains(migration.Source, "mcp_client_configs") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the 0037 MCP client configuration migration is not in the embedded history")
+	}
+}
+
+// TestMigrationHistoryIsContiguousThrough0038 proves the #38 Skill migration is present after the
+// #39 MCP client configuration migration and that the sequence has no gap.
+func TestMigrationHistoryIsContiguousThrough0038(t *testing.T) {
+	set, err := sqlitestore.Migrations()
+	if err != nil {
+		t.Fatalf("load embedded migrations: %v", err)
+	}
+	migrations := set.Migrations()
+	if latest := set.Latest(); latest < 38 {
+		t.Fatalf("latest migration version = %d, want at least 38", latest)
+	}
+	found := false
+	for _, migration := range migrations {
+		if migration.Version == 38 && strings.Contains(migration.Source, "skills") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the 0038 Skill migration is not in the embedded history")
 	}
 }

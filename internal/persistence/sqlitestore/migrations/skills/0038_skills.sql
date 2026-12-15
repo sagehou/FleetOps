@@ -1,4 +1,4 @@
--- 0037_skills.sql
+-- 0038_skills.sql
 --
 -- Issue #38: instance-level Skill core, GitHub distribution and installation provenance.
 --

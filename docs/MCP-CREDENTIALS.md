@@ -151,7 +151,9 @@ store and an ADR, which the baseline does not currently permit.
 - `StaticToken` for a deployment that chooses the static profile.
 - `FileStore` (0700 directory, 0600 atomic files, symlink and permission checks), `EnvStore`
   (read-only injection) and `MemoryStore` (tests). An OS-keystore adapter is injected through the
-  same `SecretStore` port; #39 owns client packaging.
+  same `SecretStore` port; #39 owns client packaging and implements the protected-file default,
+  the generation/merge/backup/rollback of the client's configuration file and the update
+  management; see [MCP-CLIENT-CONFIG.md](MCP-CLIENT-CONFIG.md).
 
 Client errors carry a status and a stable server code but never the client secret or a response
 body. The token endpoint's error description is deliberately not echoed.
