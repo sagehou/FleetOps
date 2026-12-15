@@ -820,7 +820,7 @@ jobs:
           fi
           # Every assembled file is a Release asset, including SHA256SUMS.txt. There is no
           # duplicate-packaging exclusion to keep: RELEASE-NOTES.md is both the notes document and
-          # a downloadable asset, and SHA256SUMS.txt is checksummed by manifest.json.
+          # a downloadable asset, and manifest.json is checksummed by SHA256SUMS.txt.
           mapfile -t assets < <(find dist/release -type f | sort)
           gh release create "$VERSION" "${assets[@]}" \
             --draft \
