@@ -49,6 +49,8 @@ type Config struct {
 	// Snapshots is the #44 snapshot source. It is required because every export is bound to a
 	// frozen snapshot.
 	Snapshots app.EvidenceSnapshotService
+	// Tasks reads the task whose targets the snapshot must cover.
+	Tasks TaskReader
 	// Logs is the #19 bounded log reader. When wired, a snapshot log-fragment reference is
 	// expanded into a redacted log document before packaging; when nil the reference remains
 	// metadata only.
@@ -83,6 +85,7 @@ type Config struct {
 type Service struct {
 	jobs        app.ExportJobService
 	snapshots   app.EvidenceSnapshotService
+	taskReader  TaskReader
 	logs        LogReader
 	attachments AttachmentSource
 	agents      AgentReader
@@ -109,6 +112,8 @@ func New(config Config) (*Service, error) {
 		return nil, errors.New("mcpexport: a durable export-job service is required")
 	case config.Snapshots == nil:
 		return nil, errors.New("mcpexport: an evidence snapshot service is required")
+	case config.Tasks == nil:
+		return nil, errors.New("mcpexport: a task reader is required")
 	case config.Agents == nil:
 		return nil, errors.New("mcpexport: an Agent reader is required")
 	case config.Users == nil:
@@ -141,6 +146,7 @@ func New(config Config) (*Service, error) {
 	service := &Service{
 		jobs:        config.Jobs,
 		snapshots:   config.Snapshots,
+		taskReader:  config.Tasks,
 		logs:        config.Logs,
 		attachments: config.Attachments,
 		agents:      config.Agents,
