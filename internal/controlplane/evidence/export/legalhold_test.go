@@ -366,12 +366,12 @@ func TestLegalHoldDeletionRaceIsAtomic(t *testing.T) {
 		sweepDone := make(chan struct{})
 		go func() {
 			defer close(applyDone)
-			applyErr = h.service.ApplyLegalHold(context.Background(), holdOwner(h),
+			_, applyErr = h.service.ApplyLegalHold(context.Background(), holdOwner(h),
 				ready.ID, "race hold")
 		}()
 		go func() {
 			defer close(sweepDone)
-			sweepErr = h.service.SweepExports(context.Background(), h.clock.Now())
+			_, sweepErr = h.service.SweepExports(context.Background(), h.clock.Now())
 		}()
 		<-applyDone
 		<-sweepDone

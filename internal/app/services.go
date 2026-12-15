@@ -1191,11 +1191,11 @@ type Services struct {
 	ExportMaintenance ExportMaintenanceService
 	// LegalHold is the Export ID hold, bulk hold and 90-day review surface owned by Issue #49.
 	// It is implemented by the same service that owns the export row and the cleanup queue.
-	LegalHold LegalHoldService
-	ResourceGraph     ResourceGraphService
-	MCP               McpService
-	Health            HealthService
-	Roles             RoleService
+	LegalHold     LegalHoldService
+	ResourceGraph ResourceGraphService
+	MCP           McpService
+	Health        HealthService
+	Roles         RoleService
 }
 
 // ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).
