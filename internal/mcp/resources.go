@@ -35,6 +35,7 @@ const (
 	resourceAuthorityTasks    = "tasks"
 	resourceAuthorityPolicies = "policies"
 	resourceAuthorityPlans    = "plans"
+	resourceAuthorityExports  = "exports"
 
 	// Node-scoped sub-resources. They are path segments, not query parameters, so a URI
 	// remains one identity: a query string would let two spellings address the same object.
@@ -73,6 +74,7 @@ const (
 	resourceKindTask   resourceKind = resourceAuthorityTasks
 	resourceKindPolicy resourceKind = resourceAuthorityPolicies
 	resourceKindPlan   resourceKind = resourceAuthorityPlans
+	resourceKindExport resourceKind = resourceAuthorityExports
 )
 
 // resourceRef is what a resource URI addresses.
@@ -106,6 +108,8 @@ func (r resourceRef) canonicalURI() string {
 		return resourceScheme + "://" + resourceAuthorityPolicies + "/" + url.PathEscape(r.ID)
 	case resourceKindPlan:
 		return resourceScheme + "://" + resourceAuthorityPlans + "/" + url.PathEscape(r.ID)
+	case resourceKindExport:
+		return resourceScheme + "://" + resourceAuthorityExports + "/" + url.PathEscape(r.ID) + "/package"
 	default:
 		base := nodeURI(r.NodeID)
 		if r.NodeID == "" {
@@ -161,7 +165,8 @@ func parseResourceURI(raw string) (resourceRef, error) {
 	}
 	authority := parsed.Host
 	if authority != resourceAuthorityNodes && authority != resourceAuthorityTasks &&
-		authority != resourceAuthorityPolicies && authority != resourceAuthorityPlans {
+		authority != resourceAuthorityPolicies && authority != resourceAuthorityPlans &&
+		authority != resourceAuthorityExports {
 		return resourceRef{}, fmt.Errorf("resource URI authority is not declared")
 	}
 
@@ -224,6 +229,11 @@ func parseResourceURI(raw string) (resourceRef, error) {
 			return resourceRef{}, fmt.Errorf("policy resource URI must name exactly one policy")
 		}
 		return resourceRef{Kind: resourceKindPolicy, ID: segments[0]}, nil
+	case resourceAuthorityExports:
+		if len(segments) != 2 || segments[1] != "package" {
+			return resourceRef{}, fmt.Errorf("export resource URI must name one export and its package")
+		}
+		return resourceRef{Kind: resourceKindExport, ID: segments[0]}, nil
 	default:
 		if len(segments) != 1 {
 			return resourceRef{}, fmt.Errorf("plan resource URI must name exactly one plan")
@@ -276,7 +286,10 @@ type readResourceResult struct {
 type resourceContentsWire struct {
 	URI      string `json:"uri"`
 	MimeType string `json:"mimeType,omitempty"`
-	Text     string `json:"text"`
+	Text     string `json:"text,omitempty"`
+	// Blob is the base64 form MCP uses for binary resource contents. A text resource uses Text;
+	// an export package uses Blob when it is inside the configured MCP resource threshold.
+	Blob string `json:"blob,omitempty"`
 }
 
 // listResources returns the concrete resources this caller may read.
@@ -424,6 +437,18 @@ func resourceTemplates() []resourceTemplate {
 			Action:    ActionReadPlan,
 			Available: func(s *Server, _ app.Actor) bool { return s.services.Plans != nil },
 		},
+		{
+			Template: resourceTemplateWire{
+				URITemplate: resourceScheme + "://" + resourceAuthorityExports + "/{exportId}/package",
+				Name:        "export_package",
+				Description: "The strict-redacted ordinary ZIP of one completed evidence export.",
+				MimeType:    "application/zip",
+			},
+			Action: ActionDownloadEvidenceExport,
+			Available: func(s *Server, _ app.Actor) bool {
+				return s.services.EvidenceExports != nil
+			},
+		},
 	}
 }
 
@@ -527,6 +552,8 @@ func (s *Server) readResource(ctx context.Context, actor app.Actor, uri string, 
 		return s.readPolicyResource(ctx, actor, ref, mode)
 	case ref.Kind == resourceKindPlan:
 		return s.readPlanResource(ctx, actor, ref, mode)
+	case ref.Kind == resourceKindExport:
+		return s.readExportPackage(ctx, actor, ref)
 	default:
 		return nil, unknownResource(uri, "resource is not available to this caller")
 	}
@@ -784,6 +811,65 @@ func (s *Server) readPlanResource(ctx context.Context, actor app.Actor, ref reso
 		}
 		return body, nil
 	})
+}
+
+// readExportPackage serves `fleetops://exports/{exportId}/package`.
+//
+// The service re-authorizes the download on every read. A small package travels as one base64
+// blob; a large one returns a JSON delivery descriptor pointing at the authenticated HTTPS route.
+// Neither form is cached: a revocation must take effect on the next read.
+func (s *Server) readExportPackage(ctx context.Context, actor app.Actor,
+	ref resourceRef) (any, *protocolFailure) {
+	if s.services.EvidenceExports == nil {
+		return nil, unknownResource(ref.canonicalURI(), "resource is not available in this deployment")
+	}
+	artifact, err := s.services.EvidenceExports.OpenExport(ctx, actor, domain.ExportID(ref.ID))
+	if err != nil {
+		return nil, exportResourceFailure(err)
+	}
+	if artifact.Delivery == string(app.ExportDeliveryResource) {
+		return readResourceResult{
+			ResultType: resultTypeComplete,
+			TTLMillis:  0,
+			CacheScope: cacheScopePrivate,
+			Contents: []resourceContentsWire{{
+				URI:      ref.canonicalURI(),
+				MimeType: "application/zip",
+				Blob:     exportPackageBlob(artifact.Data),
+			}},
+		}, nil
+	}
+	return readResourceResult{
+		ResultType: resultTypeComplete,
+		TTLMillis:  0,
+		CacheScope: cacheScopePrivate,
+		Contents: []resourceContentsWire{{
+			URI:      ref.canonicalURI(),
+			MimeType: resourceMimeJSON,
+			Text:     string(exportPackageEnvelopeJSON(artifact)),
+		}},
+	}, nil
+}
+
+// exportResourceFailure turns a stable export failure into a protocol error with the same Problem.
+func exportResourceFailure(err error) *protocolFailure {
+	result := exportFailureResult(err)
+	status := 500
+	if result.Problem != nil && result.Problem.Status > 0 {
+		status = int(result.Problem.Status)
+	}
+	message := "the export package is not available"
+	if result.Problem != nil {
+		message = result.Problem.Title
+	}
+	return &protocolFailure{
+		status: status,
+		err: RPCError{
+			Code:    codeInvalidParams,
+			Message: message,
+			Data:    result.Problem,
+		},
+	}
 }
 
 // unknownResource builds the rejection for a resource that cannot be read by this caller.

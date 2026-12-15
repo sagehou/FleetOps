@@ -40,6 +40,7 @@ import (
 	controllogs "github.com/sagehou/FleetOps/internal/controlplane/logs"
 	"github.com/sagehou/FleetOps/internal/controlplane/maintenance"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcpexport"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
@@ -52,6 +53,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/telemetry"
 	controlwatchtower "github.com/sagehou/FleetOps/internal/controlplane/watchtower"
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/i18n"
 	"github.com/sagehou/FleetOps/internal/identity"
 	"github.com/sagehou/FleetOps/internal/logging"
@@ -1006,6 +1008,36 @@ func run(args []string, stdout io.Writer) error {
 	if rotationSink != nil && *mcpClientSecretRotationCheck > 0 {
 		go runCredentialRotationLoop(ctx, credentialService, *mcpClientSecretRotationCheck, logger)
 	}
+
+	// The MCP export service consumes the #44/#45 gates and keeps the preauthorization record in
+	// the Control Plane database. Package bytes live in a private work directory; #47 owns the
+	// durable job store, quotas and cleanup that will replace the in-memory seam.
+	mcpExportService, err := mcpexport.New(mcpexport.Config{
+		Tasks:        store.Tasks(),
+		Audit:        store.Audit(),
+		Agents:       store.Agents(),
+		Users:        store.Users(),
+		Nodes:        store.Nodes(),
+		NodeGroups:   store.NodeGroups(),
+		Grants:       store.ExportAuthorizations(),
+		Snapshots:    evidenceService,
+		Redaction:    evidenceService,
+		Auditor:      auditService,
+		Denials:      service,
+		WorkDir:      filepath.Join(*dataDir, "exports"),
+		PublicOrigin: *publicOrigin,
+		ResolveActor: func(ctx context.Context, actor app.Actor) (app.Actor, error) {
+			if actor.Principal.Kind == contract.PrincipalKindAgent {
+				return agentService.ResolveAgentActor(ctx, actor.Principal.ID)
+			}
+			return actor, nil
+		},
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build MCP export service: %w", err)
+	}
+
 	rateLimiter, err := ratelimit.New(ratelimit.Config{
 		Preset:      ratelimit.Preset(*mcpRatePreset),
 		Read:        ratelimit.Limits{PerMinute: *mcpRateReadRPM, Burst: *mcpRateReadBurst},
@@ -1030,6 +1062,7 @@ func run(args []string, stdout io.Writer) error {
 		Plans:          taskService,
 		TaskEvents:     taskEvents,
 		Operations:     operationsService,
+		Exports:        mcpExportService,
 		Sessions:       service,
 		AgentAuth:      agentService,
 		BearerAuth:     credentialService,
@@ -1108,6 +1141,7 @@ func run(args []string, stdout io.Writer) error {
 		EvidenceRedaction: evidenceService,
 		Exports:           exportService,
 		ExportMaintenance: exportService,
+		EvidenceExports:   mcpExportService,
 	}
 	if applicationServices.Packages == nil {
 		return errors.New("package update service is not wired into the application services")

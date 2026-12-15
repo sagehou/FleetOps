@@ -127,6 +127,7 @@ internal/persistence/sqlitestore/migrations/
   compose/       0032_compose_config.sql
   disasterrecovery/ 0033_disaster_recovery.sql
   exportjobs/    0034_export_jobs.sql
+  mcpexport/     0035_export_preauthorizations.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -185,12 +186,14 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0031 | #45 two-stage redaction runs, attachment decisions, quarantine and appended releases | shipped |
 | 0032 | #55 safe Compose snapshot projection and immutable dry-run restore plans | shipped |
 | 0033 | #51 disaster-recovery batches, members, drills and workflow checkpoints | shipped |
-| 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | this PR |
-| 0035+ | next feature Issue | append in a new directory |
+| 0034 | #47 durable export jobs, scope index, attempt ledger, download ledger and cleanup queue | shipped |
+| 0035 | #48 durable MCP evidence-export preauthorizations | this PR |
+| 0036+ | next feature Issue | append in a new directory |
 
-Issue #47 appended 0034 after #51, #45 and #55 were merged, so the global sequence is contiguous from
-1 to 0034 with no gap-filler files. A build that skipped a number would fail to load, so the branch
-that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+Issue #47 appended 0034 after #51, #45 and #55 were merged; Issue #48 then appended 0035 after #47
+merged first. The global sequence is contiguous from 1 to 0035 with no gap-filler files. A build
+that skipped a number would fail to load, so the branch that lands last renumbers, exactly as
+0022 -> 0024 and 0027 -> 0028 were renumbered.
 
 ### Evidence export jobs (Issue #47)
 

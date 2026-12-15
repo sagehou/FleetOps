@@ -44,6 +44,8 @@ type Config struct {
 	// Operations executes the controlled-operation pipeline. Nil leaves those tools failing
 	// closed with dependency_unavailable rather than bypassing the plan pipeline.
 	Operations app.OperationService
+	// Exports is the MCP evidence-export surface (#48). Nil hides every export tool.
+	Exports app.EvidenceExportService
 	// Sessions authenticates a browser session cookie.
 	Sessions mcphttp.SessionAuthenticator
 	// AgentAuth authenticates a signed Agent request.
@@ -90,15 +92,16 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 	}
 	core, err := mcp.NewServer(mcp.Config{
 		Services: app.Services{
-			Nodes:         cfg.Nodes,
-			Tasks:         cfg.Tasks,
-			Operations:    cfg.Operations,
-			Telemetry:     cfg.Telemetry,
-			ResourceGraph: cfg.ResourceGraph,
-			Policies:      cfg.Policies,
-			Drift:         cfg.Drift,
-			Logs:          cfg.Logs,
-			Plans:         cfg.Plans,
+			Nodes:           cfg.Nodes,
+			Tasks:           cfg.Tasks,
+			Operations:      cfg.Operations,
+			Telemetry:       cfg.Telemetry,
+			ResourceGraph:   cfg.ResourceGraph,
+			Policies:        cfg.Policies,
+			Drift:           cfg.Drift,
+			Logs:            cfg.Logs,
+			Plans:           cfg.Plans,
+			EvidenceExports: cfg.Exports,
 		},
 		Authorizer:  &mcp.PermissionAuthorizer{Denials: cfg.Denials},
 		RateLimiter: cfg.RateLimiter,

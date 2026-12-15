@@ -75,6 +75,13 @@ At-rest decision: FleetOps uses private temporary storage (0700/0600) and relies
 - Revocation blocks new downloads and terminates active transfers, but does not delete the ZIP.
 - Policy tightening cancels non-compliant queued exports and stops running tasks at safe checkpoints; completed ZIP is retained but blocked if no longer authorized. Loosening applies only to new work.
 
+## MCP delivery (Issue #48)
+
+The MCP decision path is normative in [MCP-EXPORT.md](MCP-EXPORT.md): a preauthorization binds the
+Agent, the frozen scope and the category whitelist; MCP delivers only the strict-redacted ordinary
+ZIP; small packages travel through the MCP package resource and large ones through the authenticated
+HTTPS route; and every response carries the complete-file SHA-256 and sidecar.
+
 ## Jobs, storage and lifecycle
 
 - Every export accepted by this build is asynchronous: it is persisted first and executed by the

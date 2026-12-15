@@ -312,7 +312,9 @@ type discoverParams struct {
 }
 
 // tasksAvailable reports whether this deployment wired the Task Engine.
-func (s *Server) tasksAvailable() bool { return s.services.Tasks != nil }
+func (s *Server) tasksAvailable() bool {
+	return s.services.Tasks != nil || s.services.EvidenceExports != nil
+}
 
 // discover answers `server/discover`, the stateless replacement for the removed initialize
 // handshake.

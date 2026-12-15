@@ -1189,10 +1189,14 @@ type Services struct {
 	Exports ExportJobService
 	// ExportMaintenance is the scheduler entry point implemented by the export service.
 	ExportMaintenance ExportMaintenanceService
-	ResourceGraph     ResourceGraphService
-	MCP               McpService
-	Health            HealthService
-	Roles             RoleService
+	// EvidenceExports is the MCP evidence-export surface owned by Issue #48. It consumes
+	// EvidenceSnapshots and EvidenceRedaction, and it consumes #47's durable job service as the
+	// storage seam.
+	EvidenceExports EvidenceExportService
+	ResourceGraph   ResourceGraphService
+	MCP             McpService
+	Health          HealthService
+	Roles           RoleService
 }
 
 // ResourceGraphService owns the typed Resource Graph read and adjudication surface (#40).

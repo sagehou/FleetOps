@@ -44,7 +44,7 @@ help: ## Show available targets
 ## --- aggregate gates -------------------------------------------------------
 
 .PHONY: verify
-verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
+verify: go-verify web-verify i18n-validate contracts-verify contracts-test contracts-typecheck-ts persistence-verify maintenance-verify restic-verify drills-verify telemetry-verify adaptive-verify docker-verify systemd-verify systemdadmin-verify resourcegraph-verify impact-verify drift-verify evidence-verify redaction-verify zip-verify packages-verify watchtower-verify logs-verify notifications-verify healthchecks-verify bootstrap-verify identity-verify audit-verify rbac-verify mcp-verify tasks-verify mcptasks-verify mcpsurface-verify mcpexport-verify ops-verify approval-verify dryrun-verify stepup-verify credentials-verify ## Run every Go, Web, i18n, contract, persistence, maintenance, restic, disaster-recovery drill, systemd administration, telemetry, adaptive, Docker discovery, systemd, Resource Graph, dependency/impact, configuration drift, evidence snapshot, two-stage redaction, evidence ZIP packaging, package update, watchtower, logs, notification, Healthchecks, identity, audit, RBAC, MCP, Task Engine, MCP Tasks, MCP surface, controlled-operation, approval, Dry Run, step-up/override/reconciliation and credential gate
 
 .PHONY: ci
 ci: verify cross-build contracts-lint integration ## Run everything the pull request workflow runs
@@ -770,7 +770,7 @@ restic-verify: restic-test restic-test-repeat restic-coverage ## Run the restic 
 
 DRILLS_DIR ?= $(DIST_DIR)/drills
 DRILLS_PACKAGES := ./internal/controlplane/disasterrecovery/... ./cmd/fleetopsctl/... ./internal/persistence/sqlitestore/...
-DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0034
+DRILLS_TEST_PATTERN := TestBatchMissingMemberIsUnavailable|TestShadowDrillClosedLoop|TestRestoreDoesNotOverwriteProduction|TestChecksumFailureHasStableCode|TestWorkflowStopsOnStepFailureAndKeepsEvidence|TestWorkflowBackupEngineUnavailableIsDistinct|TestBatchListIsReadable|TestPruneKeepsLastN|TestApplicationStateContainsNoCredentialSecrets|TestCLIDisasterRecovery|TestMigrationHistoryIsContiguousThrough0035
 
 .PHONY: drills-test
 drills-test: ## Run batch availability, shadow drill, workflow and retention tests
@@ -1273,7 +1273,7 @@ redaction-verify: redaction-test redaction-test-repeat redaction-coverage ## Run
 
 EXPORTJOBS_DIR ?= $(DIST_DIR)/exportjobs
 EXPORTJOBS_PACKAGES := ./internal/controlplane/evidence/export/... ./internal/controlplane/maintenance/... ./internal/persistence/sqlitestore/... ./internal/domain/... ./cmd/fleetops-controlplane
-EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0034
+EXPORTJOBS_TEST_RUN ?= TestExport|TestBundlePackager|TestMigrationHistoryIsContiguousThrough0035
 EXPORTJOBS_REPEAT_RUN ?= TestExportDuplicateIdempotencyKey|TestExportJobStateMachine|TestExportTTL|TestExportCleanupRetries|TestExportArtifactSHA256|TestExportConcurrency|TestExportFairQueue|TestExportOrphanScanRemovesInterruptedTemporaryFile|TestExportStagingKeyIsClearedAfterCleanup
 
 .PHONY: exportjobs-test
@@ -1338,7 +1338,7 @@ exportjobs-verify: exportjobs-test exportjobs-test-repeat exportjobs-coverage ##
 		TestExportExecutionFreeSpaceIsRechecked \
 		TestExportStagingKeyIsClearedAfterCleanup \
 		TestExportCleanupFlagsChangeBackoffAndAttempts \
-		TestMigrationHistoryIsContiguousThrough0034; do \
+		TestMigrationHistoryIsContiguousThrough0035; do \
 		grep -q -- "--- PASS: $$test" $(EXPORTJOBS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \
@@ -1422,6 +1422,74 @@ zip-verify: zip-test zip-test-repeat zip-coverage ## Run the evidence ZIP gate a
 		count=$$((count + 1)); \
 	done; \
 	echo "zip: $$count named acceptance tests ran and passed"
+
+## --- MCP evidence export (Issue #48) ---------------------------------------
+#
+# The export gate covers the durable preauthorization model and its SQLite repository, the
+# Owner/Admin and scope rules, the AES refusal, the all-or-nothing task scope, the asynchronous job
+# lifecycle, cancellation at a checkpoint, revocation blocking downloads, the narrowed-scope
+# download refusal, stable failure reasons, the real strict ZIP with complete-file SHA-256 and
+# sidecar, the catalogue mutation/rate classification, the MCP resource blob/HTTPS threshold and the
+# Tasks fallback. Every test uses temporary directories, in-memory fakes and the real SQLite driver;
+# no VPS, credential, real ClamAV daemon or manual step is involved.
+
+MCPEXPORT_DIR ?= $(DIST_DIR)/mcpexport
+MCPEXPORT_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/mcp/... ./internal/controlplane/mcpexport/... ./internal/persistence/sqlitestore/...
+MCPEXPORT_TEST_RUN ?= TestExport|TestStartExport|TestCancelExport|TestRevocationBlocks|TestDownloadRequires|TestPackagerFailure|TestSnapshotPackager|TestMigrationHistoryIsContiguousThrough0035
+
+.PHONY: mcpexport-test
+mcpexport-test: ## Run MCP evidence-export preauthorization, job, delivery and packager tests
+	mkdir -p $(MCPEXPORT_DIR)
+	# -v is part of the contract with the CI step that asserts every named test ran.
+	$(GO) test -race -count=1 -v -covermode=atomic \
+		-coverprofile=$(MCPEXPORT_DIR)/coverage.out \
+		-run '$(MCPEXPORT_TEST_RUN)' \
+		$(MCPEXPORT_PACKAGES) 2>&1 | tee $(MCPEXPORT_DIR)/test.log
+
+.PHONY: mcpexport-test-repeat
+mcpexport-test-repeat: ## Re-run the cancellation, revocation and delivery tests under the race detector
+	mkdir -p $(MCPEXPORT_DIR)
+	$(GO) test -race -v -count=3 -timeout 15m \
+		-run 'TestCancelExportStopsAtCheckpoint|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestExportRunsAsynchronouslyAndDeliversStrictZip' \
+		$(MCPEXPORT_PACKAGES) 2>&1 | tee $(MCPEXPORT_DIR)/repeat.log
+
+.PHONY: mcpexport-coverage
+mcpexport-coverage: ## Report MCP export coverage from the last run
+	@if [ -s $(MCPEXPORT_DIR)/coverage.out ]; then \
+		$(GO) tool cover -func=$(MCPEXPORT_DIR)/coverage.out | tail -n 1; \
+	else \
+		echo "no coverage profile; run make mcpexport-test first"; exit 1; \
+	fi
+
+.PHONY: mcpexport-verify
+mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run the MCP export gate and assert named evidence
+	@count=0; for test in \
+		TestExportPreauthorizationAddsCoreCategoriesAndDerivesStatus \
+		TestExportPreauthorizationRefusesAESAndMissingOwner \
+		TestExportPreauthorizationRevokeIsTerminal \
+		TestExportPreauthorizationRejectsAnUnknownCategory \
+		TestExportAuthorizationPersistsAndRevokes \
+		TestExportAuthorizationExpiryIsDerived \
+		TestStartExportRequiresAnActivePreauthorization \
+		TestStartExportRejectsAESBeforeCreatingAJob \
+		TestStartExportRejectsTaskOutsideTheGrant \
+		TestExportRunsAsynchronouslyAndDeliversStrictZip \
+		TestCancelExportStopsAtCheckpoint \
+		TestRevocationBlocksDownloadButKeepsProgressRead \
+		TestDownloadRequiresEveryResourcePermission \
+		TestPackagerFailureIsStableAndAudited \
+		TestSnapshotPackagerBuildsStrictZipWithWholeFileDigest \
+		TestExportToolsDeclareMutationAndWriteQuota \
+		TestExportStartSurfacesStableFormatReason \
+		TestExportDownloadReturnsDigestSidecarAndResourceLink \
+		TestExportPackageResourceSelectsBlobOrHTTPS \
+		TestExportTaskFallsBackToTheExportJob \
+		TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller \
+		TestMigrationHistoryIsContiguousThrough0035; do \
+		grep -q -- "--- PASS: $$test" $(MCPEXPORT_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+		count=$$((count + 1)); \
+	done; \
+	echo "mcpexport: $$count named acceptance tests ran and passed"
 
 ## --- Package update detection and planning (Issue #24) --------------------
 #

@@ -157,6 +157,9 @@ type Repositories interface {
 	// attempt ledger, the package metadata that survives cleanup, and the cleanup queue. It is
 	// additive; the frozen `exports` table is extended by migration 0034 rather than duplicated.
 	Exports() ExportRepository
+	// ExportAuthorizations is the additive surface owned by Issue #48: the durable MCP export
+	// preauthorizations. It stores no package and no export job; #47 owns those.
+	ExportAuthorizations() ExportAuthorizationRepository
 	// Maintenance is the bounded retention surface owned by Issue #28. It is separate from
 	// every aggregate repository because retention is the only path allowed to bulk-delete
 	// another module's history, and a single reviewable interface is easier to audit than a
