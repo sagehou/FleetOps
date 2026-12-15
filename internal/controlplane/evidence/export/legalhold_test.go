@@ -304,7 +304,7 @@ func TestLegalHoldReviewReminderAndResultsAreAudited(t *testing.T) {
 	if got := len(auditActions(t, h, domain.AuditActionEvidenceLegalHoldReviewed)); got != 1 {
 		t.Fatalf("continue review audit = %d", got)
 	}
-	if h.clock.Now().Before(*continued.Hold.NextReviewAt) {
+	if !continued.Hold.NextReviewAt.After(h.clock.Now()) {
 		t.Fatalf("continue review did not schedule the next reminder")
 	}
 
