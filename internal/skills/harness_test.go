@@ -205,7 +205,7 @@ func (h *skillHarness) seedResource(t *testing.T, id string, kind domain.Resourc
 	}
 }
 
-func (h *skillHarness) createRunningSkillTask(t *testing.T, name string) domain.TaskID {
+func (h *skillHarness) createRunningTask(t *testing.T) domain.TaskID {
 	t.Helper()
 	taskID := skillTestID()
 	task, err := domain.NewTask(taskID, "skill.review", contract.RiskLevelLow,
@@ -213,7 +213,7 @@ func (h *skillHarness) createRunningSkillTask(t *testing.T, name string) domain.
 	if err != nil {
 		t.Fatalf("build task: %v", err)
 	}
-	task.Targets = []domain.ResourceScope{domain.SkillResourceScope(name)}
+	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeResource, ID: "task-fixture"}}
 	deadline := h.clock.Now().Add(time.Hour)
 	task.ExpiresAt = &deadline
 	for _, trigger := range []string{"approval_not_required", "agent_claimed", "execution_started"} {

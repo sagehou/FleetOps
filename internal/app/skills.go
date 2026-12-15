@@ -26,14 +26,17 @@ type SkillService interface {
 	// CheckSkillUpdate reports whether the configured source has a newer declaration without
 	// changing the installation.
 	CheckSkillUpdate(ctx context.Context, actor Actor, name string, filter SkillFilter) (SkillUpdateCheck, error)
-	// UninstallSkill detaches an installation. Running tasks that already bound the Skill keep
-	// their version snapshot and are never modified by the uninstall.
+	// UninstallSkill detaches an installation and removes its package bytes without touching
+	// task rows. Tasks do not bind Skill versions in this Issue; new invocations stop immediately.
 	UninstallSkill(ctx context.Context, actor Actor, name string, filter SkillFilter) (SkillUninstallResult, error)
 	// InvokeSkill renders the declarative guidance with validated parameters and the subset of
 	// dynamic Resource context the caller may currently read.
 	InvokeSkill(ctx context.Context, actor Actor, input SkillInvokeInput) (domain.SkillInvocation, error)
 	// DownloadSkill returns the canonical bundle bytes a Web or CLI client can install later.
 	DownloadSkill(ctx context.Context, actor Actor, name string, filter SkillFilter) (SkillDownload, error)
+	// ClientPackage renders the declarative package for one supported client. Web downloads it
+	// and the CLI writes it into the selected local client directory.
+	ClientPackage(ctx context.Context, actor Actor, name string, filter SkillFilter, client string) (SkillClientPackage, error)
 }
 
 // SkillFilter selects one installation scope. An empty Scope defaults to the global scope.
@@ -98,11 +101,9 @@ type SkillUpdateResult struct {
 	PreviousVersion string
 }
 
-// SkillUninstallResult reports whether package bytes were retained for running tasks.
+// SkillUninstallResult reports the uninstalled Skill view.
 type SkillUninstallResult struct {
-	Skill            SkillInstallView
-	DeferredCleanup  bool
-	RetainedVersions []string
+	Skill SkillInstallView
 }
 
 // SkillInvokeInput is one Skill invocation request.
@@ -122,4 +123,13 @@ type SkillDownload struct {
 	BundleSHA256  string
 	Filename      string
 	Bytes         []byte
+}
+
+// SkillClientPackage is one rendered client directory. The files are relative to the package
+// directory and contain no credential.
+type SkillClientPackage struct {
+	Client  string
+	Name    string
+	Version string
+	Files   map[string]string
 }

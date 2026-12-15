@@ -273,6 +273,19 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("PUT /api/v1/users/{userId}/mcp/client-configs/{alias}", s.mutating(s.handleUpsertMCPClientConfig))
 		s.mux.HandleFunc("DELETE /api/v1/users/{userId}/mcp/client-configs/{alias}", s.mutating(s.handleDeleteMCPClientConfig))
 	}
+	if s.cfg.Services.Skills != nil {
+		// Provisional Skill routes: the frozen contract publishes no Skill surface yet, so the
+		// payloads follow the established generated conventions. Authorization, source
+		// verification, atomic install and audit live entirely in the application service.
+		s.mux.HandleFunc("GET /api/v1/skills", s.authenticated(s.handleListSkills))
+		s.mux.HandleFunc("POST /api/v1/skills", s.mutating(s.handleInstallSkill))
+		s.mux.HandleFunc("GET /api/v1/skills/{name}", s.authenticated(s.handleGetSkill))
+		s.mux.HandleFunc("PATCH /api/v1/skills/{name}", s.mutating(s.handleUpdateSkill))
+		s.mux.HandleFunc("DELETE /api/v1/skills/{name}", s.mutating(s.handleUninstallSkill))
+		s.mux.HandleFunc("POST /api/v1/skills/{name}/check-update", s.authenticated(s.handleCheckSkillUpdate))
+		s.mux.HandleFunc("GET /api/v1/skills/{name}/download", s.authenticated(s.handleDownloadSkill))
+		s.mux.HandleFunc("GET /api/v1/skills/{name}/client-package", s.authenticated(s.handleSkillClientPackage))
+	}
 	if s.cfg.Tasks != nil {
 		s.mux.HandleFunc("GET /api/v1/tasks", s.authenticated(s.handleListTasks))
 		s.mux.HandleFunc("GET /api/v1/tasks/{taskId}", s.authenticated(s.handleGetTask))

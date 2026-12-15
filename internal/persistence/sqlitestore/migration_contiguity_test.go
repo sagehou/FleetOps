@@ -76,24 +76,24 @@ func TestMigrationHistoryIsContiguousThrough0037(t *testing.T) {
 	}
 }
 
-// TestMigrationHistoryIsContiguousThrough0038 proves the #38 Skill migration is present after the
-// #39 MCP client configuration migration and that the sequence has no gap.
-func TestMigrationHistoryIsContiguousThrough0038(t *testing.T) {
+// TestMigrationHistoryIsContiguousThrough0039 proves the #38 Skill migration is present after the
+// #48 MCP export preauthorization migration and that the sequence has no gap.
+func TestMigrationHistoryIsContiguousThrough0039(t *testing.T) {
 	set, err := sqlitestore.Migrations()
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
 	migrations := set.Migrations()
-	if latest := set.Latest(); latest < 38 {
-		t.Fatalf("latest migration version = %d, want at least 38", latest)
+	if latest := set.Latest(); latest < 39 {
+		t.Fatalf("latest migration version = %d, want at least 39", latest)
 	}
 	found := false
 	for _, migration := range migrations {
-		if migration.Version == 38 && strings.Contains(migration.Source, "skills") {
+		if migration.Version == 39 && strings.Contains(migration.Source, "skills") {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("the 0038 Skill migration is not in the embedded history")
+		t.Fatal("the 0039 Skill migration is not in the embedded history")
 	}
 }

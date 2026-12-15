@@ -19,6 +19,7 @@ Owner: Issue [#13](https://github.com/sagehou/FleetOps/issues/13).
 | `fleetopsctl logout` | — local credential removal | — |
 | `fleetopsctl status` | — reported local state | — |
 | `fleetopsctl mcp config ...` | — local MCP client configuration (#39), see [MCP-CLIENT-CONFIG.md](MCP-CLIENT-CONFIG.md) | — |
+| `fleetopsctl --data-dir <dir> skills ...` | — local Skill management (#38), calls the same `SkillService` as the Web routes | — |
 
 `node collection-policy <nodeId>` and `nodes get <nodeId>` are accepted as synonyms.
 
@@ -40,6 +41,16 @@ not localize it; scripts can read stable field names.
 | `maintenance vacuum` | rewrite the file to reclaim free pages |
 | `maintenance backup [--retain N] [--skip-restore-verify]` | produce and verify one snapshot now |
 | `maintenance verify-restore --backup <path>` | restore a snapshot into the isolated workspace and report the ledger and row counts |
+
+`fleetopsctl --data-dir <dir> skills <command>` is the local Skill entry point. It opens the
+Control Plane database and calls the same `SkillService` the Web HTTP routes use, so source
+verification, `skills.manage`, instance scope, atomic install and the hash-chained audit are the
+same code. It runs as the service user and records `"fleetopsctl-local"` as the actor; unlike the
+maintenance commands below, every successful or refused Skill mutation appends an audit event.
+Commands are `list`, `get`, `install`, `update`, `uninstall`, `check-update`, `download` and
+`clients`. `install`/`update` accept either `--bundle-file` or `--repository`, `--ref`, `--path`
+and `--sha256`; adding `--client codex|hermes|openhands|custom` renders and atomically writes the
+local client package, while `clients` only detects directories and never installs.
 
 `fleetopsctl mcp config <generate|install|list|show|status|update|rollback|rotate|remove>` manages the
 MCP client configuration files on the operator's machine. It calls no REST operation: it renders the

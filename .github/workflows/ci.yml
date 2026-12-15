@@ -4458,13 +4458,19 @@ jobs:
             TestSkillUninstallDoesNotAffectRunningTask
             TestSkillAuditRecordsWhoSkillVersionSourceHashResult
             TestSkillDynamicContextFiltersByCurrentPermissions
-            TestSkillInstallFromBundleSupportsWebAndCLIClients
+            TestSkillDownloadAndReinstallBundle
+            TestSkillHTTPRoutesAreMounted
+            TestSkillHTTPInstallFromBundle
+            TestSkillHTTPClientPackage
+            TestSkillHTTPPermissionDenied
+            TestSkillCLIInstallFromBundleWritesClientPackage
+            TestSkillCLIGitHubCheckUpdate
             TestSkillUnauthorizedReturns403AndAuthzDenied
             TestSkillClientPackagesStayConsistentAcrossClients
             TestSkillClientDetectionAndCustomPath
             TestSkillMCPToolsFollowPermissionsAndRateClass
             TestMCPRemainsUsableWithoutSkillInstalled
-            TestMigrationHistoryIsContiguousThrough0038
+            TestMigrationHistoryIsContiguousThrough0039
           )
           log=dist/skills/test.log
           missing=0

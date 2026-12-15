@@ -1346,14 +1346,14 @@ legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run
 # The Skill gate covers the declarative declaration schema and embedded-script/secret refusal,
 # configured GitHub source verification (hash mismatch, untrusted repository and unavailable
 # source are distinct refusals), the independent version lock and update check, permission and
-# Agent-capability non-escalation, atomic replace with rollback, uninstall safety around a
-# running task, audit completeness, current-scope dynamic context filtering and the MCP tools.
+# Agent-capability non-escalation, atomic replace with rollback, uninstall without task writes,
+# audit completeness, current-scope dynamic context filtering and the MCP tools.
 # GitHub is injected with httptest and a loopback client; no real network, VPS or credential is
 # involved.
 
 SKILLS_DIR ?= $(DIST_DIR)/skills
-SKILLS_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/skills/... ./internal/mcp/... ./internal/controlplane/mcpapi/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane
-SKILLS_TEST_RUN ?= TestSkill|TestMCPRemainsUsableWithoutSkillInstalled|TestMigrationHistoryIsContiguousThrough0038
+SKILLS_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/skills/... ./internal/mcp/... ./internal/controlplane/mcpapi/... ./internal/controlplane/httpapi/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane ./cmd/fleetopsctl
+SKILLS_TEST_RUN ?= TestSkill|TestMCPRemainsUsableWithoutSkillInstalled|TestMigrationHistoryIsContiguousThrough0039
 SKILLS_REPEAT_RUN ?= TestSkillAtomicInstallRollsBackOnFailure|TestSkillUninstallDoesNotAffectRunningTask|TestSkillGitHubInstallVersionLockAndUpdateCheck|TestSkillDynamicContextFiltersByCurrentPermissions
 
 .PHONY: skills-test
@@ -1391,13 +1391,19 @@ skills-verify: skills-test skills-test-repeat skills-coverage ## Run the Skill c
 		TestSkillUninstallDoesNotAffectRunningTask \
 		TestSkillAuditRecordsWhoSkillVersionSourceHashResult \
 		TestSkillDynamicContextFiltersByCurrentPermissions \
-		TestSkillInstallFromBundleSupportsWebAndCLIClients \
+		TestSkillDownloadAndReinstallBundle \
+		TestSkillHTTPRoutesAreMounted \
+		TestSkillHTTPInstallFromBundle \
+		TestSkillHTTPClientPackage \
+		TestSkillHTTPPermissionDenied \
+		TestSkillCLIInstallFromBundleWritesClientPackage \
+		TestSkillCLIGitHubCheckUpdate \
 		TestSkillUnauthorizedReturns403AndAuthzDenied \
 		TestSkillClientPackagesStayConsistentAcrossClients \
 		TestSkillClientDetectionAndCustomPath \
 		TestSkillMCPToolsFollowPermissionsAndRateClass \
 		TestMCPRemainsUsableWithoutSkillInstalled \
-		TestMigrationHistoryIsContiguousThrough0038; do \
+		TestMigrationHistoryIsContiguousThrough0039; do \
 		grep -q -- "--- PASS: $$test" $(SKILLS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
 	done; \

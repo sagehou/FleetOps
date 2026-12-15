@@ -538,7 +538,6 @@ func (s *Service) UninstallSkill(ctx context.Context, actor app.Actor, name stri
 			skillDetail(name, "", domain.SkillSource{}, "refused"), "not_found")
 		return app.SkillUninstallResult{}, mapSkillPersistenceError(err)
 	}
-	keepVersions := s.hasLiveTask(ctx, name)
 	outcome, err := s.installer.Detach(view.Install.InstallPath)
 	if err != nil {
 		s.recordSkillRefusal(ctx, actor, domain.AuditActionSkillUninstallRefused, name, domain.AuditOutcomeFailure,
@@ -552,7 +551,6 @@ func (s *Service) UninstallSkill(ctx context.Context, actor app.Actor, name stri
 	detail := skillDetail(name, view.Install.Version, view.Revision.Source, "uninstalled")
 	detail["scope"] = string(scope)
 	detail["scope_key"] = scopeKey
-	detail["deferred_cleanup"] = keepVersions
 	txErr := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := repos.Skills().UpsertSkillInstall(ctx, install); err != nil {
 			return err
@@ -565,16 +563,11 @@ func (s *Service) UninstallSkill(ctx context.Context, actor app.Actor, name stri
 		}
 		return app.SkillUninstallResult{}, txErr
 	}
-	if err := s.installer.CompleteUninstall(outcome, keepVersions); err != nil {
+	if err := s.installer.CompleteUninstall(outcome, false); err != nil {
 		s.logger.Warn("clean up skill installation", "error", err)
-		keepVersions = true
 	}
 	view.Install = install
-	result := app.SkillUninstallResult{Skill: view, DeferredCleanup: keepVersions}
-	if keepVersions {
-		result.RetainedVersions = []string{versionDirectoryName(install.Version, install.ContentSHA256)}
-	}
-	return result, nil
+	return app.SkillUninstallResult{Skill: view}, nil
 }
 
 // InvokeSkill renders one declaration with validated parameters and current-resource context.
@@ -653,6 +646,40 @@ func (s *Service) InvokeSkill(ctx context.Context, actor app.Actor, input app.Sk
 		Name: view.Skill.Name, Version: view.Install.Version, Source: view.Revision.Source,
 		ContentSHA256: view.Install.ContentSHA256, Content: content, Parameters: parameters,
 		Context: contextResources, InvokedAt: now,
+	}, nil
+}
+
+// ClientPackage renders the package for one selected client. The CLI writes the returned files
+// into its local client directory; Web serves the same files as a download.
+func (s *Service) ClientPackage(ctx context.Context, actor app.Actor, name string, filter app.SkillFilter, client string) (app.SkillClientPackage, error) {
+	if err := s.authorizeRead(actor); err != nil {
+		s.recordDenial(ctx, actor, name, "skill_permission_not_granted")
+		return app.SkillClientPackage{}, err
+	}
+	kind := ClientKind(client)
+	if err := ValidateClient(kind); err != nil {
+		return app.SkillClientPackage{}, mapSkillError(err)
+	}
+	scope, scopeKey, err := normalizeSkillFilter(filter)
+	if err != nil {
+		return app.SkillClientPackage{}, err
+	}
+	view, err := s.loadActive(ctx, name, scope, scopeKey)
+	if err != nil {
+		return app.SkillClientPackage{}, mapSkillPersistenceError(err)
+	}
+	packages, err := BuildClientPackages(view.Revision.Declaration, []ClientKind{kind})
+	if err != nil {
+		return app.SkillClientPackage{}, mapSkillError(err)
+	}
+	selected := packages[0]
+	files := make(map[string]string, len(selected.Files))
+	for path, content := range selected.Files {
+		files[path] = content
+	}
+	return app.SkillClientPackage{
+		Client: string(selected.Client), Name: view.Skill.Name,
+		Version: view.Install.Version, Files: files,
 	}, nil
 }
 
@@ -916,7 +943,7 @@ func (s *Service) recordDenial(ctx context.Context, actor app.Actor, name, reaso
 	}
 	target := make([]domain.ResourceScope, 0, 1)
 	if name != "" {
-		target = append(target, domain.SkillResourceScope(name))
+		target = append(target, skillAuditScope(name))
 	}
 	if err := s.denials.RecordDenial(ctx, actor, target, reason); err != nil {
 		s.logger.Warn("record skill authorization denial", "error", err)
@@ -950,32 +977,15 @@ func (s *Service) appendAudit(ctx context.Context, repos persistence.Repositorie
 		Detail:      detail,
 	}
 	if name != "" {
-		event.Target = []domain.ResourceScope{domain.SkillResourceScope(name)}
+		event.Target = []domain.ResourceScope{skillAuditScope(name)}
 	}
 	_, err = s.audit.RecordTx(ctx, repos, event)
 	return err
 }
 
-func (s *Service) hasLiveTask(ctx context.Context, name string) bool {
-	statuses := make([]contract.TaskStatus, 0, len(contract.TaskStatusValues))
-	for _, status := range contract.TaskStatusValues {
-		if !contract.TaskLifecycleIsTerminal(status) {
-			statuses = append(statuses, status)
-		}
-	}
-	page, err := s.store.Tasks().ListTasks(ctx, persistence.TaskFilter{Statuses: statuses}, persistence.Page{Limit: 200})
-	if err != nil {
-		s.logger.Warn("inspect running tasks before skill uninstall", "error", err)
-		return true
-	}
-	for _, task := range page.Items {
-		for _, target := range task.Targets {
-			if domain.IsSkillResourceScope(target, name) {
-				return true
-			}
-		}
-	}
-	return page.HasMore
+// skillAuditScope is the audit target of a Skill operation; it is not a task binding.
+func skillAuditScope(name string) domain.ResourceScope {
+	return domain.ResourceScope{Type: contract.ScopeTypeResource, ID: "skill:" + name}
 }
 
 func normalizeSkillFilter(filter app.SkillFilter) (domain.SkillInstallScope, string, error) {

@@ -47,7 +47,7 @@
 //	migrations/legalhold/ 0035_export_legal_hold.sql            (Issue #49)
 //	migrations/adaptive/  0036_metric_aggregate_labels.sql      (Issue #84)
 //	migrations/mcpclient/ 0037_mcp_client_configs.sql            (Issue #39)
-//	migrations/skills/    0038_skills.sql                       (Issue #38)
+//	migrations/skills/    0039_skills.sql                       (Issue #38)
 //
 // 0026, 0027, 0028 and 0029 are contiguous after 0025: #23 took 0026, #42 took 0027, #44 took
 // 0028 and #54 takes 0029. #43 then took 0030, #45 renumbered to 0031 and #55 landed last and took

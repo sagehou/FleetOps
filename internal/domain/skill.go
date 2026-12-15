@@ -661,17 +661,6 @@ func LooksLikeSecret(text string) bool {
 		credentialBearerPat.MatchString(text)
 }
 
-// SkillResourceScope is the stable Resource scope a task carries when it is bound to a Skill.
-// Uninstall consults it to decide whether package bytes may be cleaned up immediately.
-func SkillResourceScope(name string) ResourceScope {
-	return ResourceScope{Type: contract.ScopeTypeResource, ID: "skill:" + name}
-}
-
-// IsSkillResourceScope reports whether a scope is the binding for the named Skill.
-func IsSkillResourceScope(scope ResourceScope, name string) bool {
-	return scope.Type == contract.ScopeTypeResource && scope.ID == "skill:"+name
-}
-
 // Validate checks the stored Skill identity.
 func (s Skill) Validate() error {
 	if !isLowerUUID(s.ID) {

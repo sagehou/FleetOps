@@ -112,10 +112,15 @@ Failure classes are distinct and are refused, not partially applied:
 | Fetched content does not match the expected SHA-256 | `precondition_failed` with reason `hash_mismatch` |
 | Unknown/forbidden declaration field, malformed JSON, embedded script or secret | `validation_failed` with a specific reason |
 
-Web and CLI use the same verified path: a download produces a canonical bundle; the client submits
-that bundle through the same validation, permission and atomic-install code. A bundle install may
-carry an expected bundle SHA-256; the declaration's recorded provenance digest is preserved for a
-GitHub-origin download so update comparison still works.
+Web and CLI use the same verified path. The Control Plane mounts `GET/POST /api/v1/skills`,
+`GET/PATCH/DELETE /api/v1/skills/{name}`, `POST /api/v1/skills/{name}/check-update`,
+`GET /api/v1/skills/{name}/download` and `GET /api/v1/skills/{name}/client-package`. The local
+`fleetopsctl skills install|update|uninstall|check-update|download|list|clients` command opens the
+same store and calls the same `SkillService`, so `skills.manage`, scope checks, source verification
+and audit are not reimplemented in either adapter. A download produces a canonical bundle; the
+client submits that bundle through the same validation, permission and atomic-install code. A
+bundle install may carry an expected bundle SHA-256; the declaration's recorded provenance digest
+is preserved for a GitHub-origin download so update comparison still works.
 
 ## Version lock, pin and update check
 
@@ -139,11 +144,13 @@ operator-selected installation.
 
 Client package adapters (`codex`, `hermes`, `openhands`, custom) render the same declarative
 `SKILL.md` and canonical `skill.json`; only the client metadata filename (`codex.json`,
-`hermes.json`, `openhands.json`, `skill-package.json`) differs. Detection checks the supported
-user-level client directories and returns the detected set for explicit selection; detection is
-advisory and never installs by itself. The generic package also works with an arbitrary custom
-path. Connection aliases, instance selection and target switching are supplied by the installer
-layer (#39); a connection entry may name a keystore entry, and no adapter writes a credential.
+`hermes.json`, `openhands.json`, `skill-package.json`) differs. The HTTP client-package route and
+`fleetopsctl skills install/update --client ...` both call `BuildClientPackages`. The CLI resolves
+the local directory through `ResolveClientInstallPath` and publishes it atomically with
+`WriteClientPackage`; `fleetopsctl skills clients` uses `DetectClients` and never installs by
+itself. The generic package also works with an arbitrary custom path. Skill packages carry no
+connection entry or credential: connection aliases and instance switching remain the MCP client
+configuration surface owned by #39, and Skill does not add itself to that alias list.
 
 ## Permission boundary
 
@@ -183,13 +190,11 @@ a backup until the database transaction commits. If the database write fails or 
 fails, the previous pointer is restored and a newly created version directory is removed. Staging
 directories are cleaned on failure.
 
-Uninstall detaches the live pointer (restoring it if the database write fails) and marks the
-installation row uninstalled. Running tasks are never modified: a task that already bound the Skill
-version keeps its immutable revision and its version bytes while any non-terminal task targets the
-Skill. New invocations stop immediately because there is no active installation. When no live task
-references the Skill, uninstall removes the package bytes immediately; the immutable revision and
-audit history remain. Post-task garbage collection for a deferred uninstall belongs to the
-installer/maintenance layer and is not part of this Issue.
+Uninstall detaches the live pointer (restoring it if the database write fails), marks the
+installation row uninstalled and removes the package bytes. It never writes a task row. Tasks do
+not bind Skill versions in this Issue: there is no task-side Skill resource scope, and the
+uninstall path does not scan the task table. New invocations stop immediately because there is no
+active installation; the immutable revision and audit history remain.
 
 ## Audit
 
@@ -200,7 +205,7 @@ append-only audit chain:
 |---|---|
 | `skill.installed` | a first installation commits |
 | `skill.updated` | an update commits, including the previous version |
-| `skill.uninstalled` | an uninstall commits, including whether cleanup was deferred |
+| `skill.uninstalled` | an uninstall commits |
 | `skill.invoked` | a render succeeds |
 | `skill.install_refused` | an install is refused (including source, hash and declaration failures) |
 | `skill.update_refused` | an update is refused (including a pinned lock) |
@@ -240,4 +245,7 @@ explicitly untrusted context projection.
 - No credential is stored in a Skill file, client package, audit detail or log. Connection aliases
   reference a keystore entry name instead.
 - Web/CLI UI placement, client connection aliases and multi-instance target switching are owned by
-  the client/installer layer (#39); this page defines the verified core they consume.
+  the client/installer layer (#39); this page defines the verified core they consume. Skill does
+  not extend #39's alias catalogue.
+- Task-to-Skill version binding is not implemented in this Issue. No task row is written or read by
+  install, update or uninstall, and there is no deferred-cleanup branch.

@@ -287,30 +287,28 @@ func TestSkillAtomicInstallRollsBackOnFailure(t *testing.T) {
 	}
 }
 
-// TestSkillUninstallDoesNotAffectRunningTask proves uninstall detaches new use while a live task
-// keeps its version snapshot.
+// TestSkillUninstallDoesNotAffectRunningTask proves uninstall removes the Skill package without
+// touching task rows. Tasks do not bind Skill versions in this Issue; the running task here is a
+// guard that uninstall never performs a task write.
 func TestSkillUninstallDoesNotAffectRunningTask(t *testing.T) {
 	t.Parallel()
 
 	h := newSkillHarness(t, GitHubConfig{})
 	owner := skillOwnerActor()
 	view := h.installBundle(t, owner, skillTestDeclaration("1.0.0"))
-	taskID := h.createRunningSkillTask(t, "node-triage")
+	taskID := h.createRunningTask(t)
 	result, err := h.service.UninstallSkill(h.ctx, owner, "node-triage", app.SkillFilter{})
 	if err != nil {
 		t.Fatalf("uninstall: %v", err)
 	}
-	if !result.DeferredCleanup {
-		t.Fatal("uninstall did not defer cleanup for the running task")
-	}
-	if len(result.RetainedVersions) != 1 {
-		t.Fatalf("retained versions = %v", result.RetainedVersions)
+	if result.Skill.Install.Status != domain.SkillInstallStatusUninstalled {
+		t.Fatalf("uninstall status = %s", result.Skill.Install.Status)
 	}
 	if _, err := os.Stat(filepath.Join(skillBaseDirectory(h, "node-triage"), "current.json")); !os.IsNotExist(err) {
 		t.Fatalf("live pointer survived uninstall: %v", err)
 	}
-	if _, err := os.Stat(skillVersionDirectory(h, "node-triage", view.Install.Version, view.Install.ContentSHA256)); err != nil {
-		t.Fatalf("retained version directory is missing: %v", err)
+	if _, err := os.Stat(skillVersionDirectory(h, "node-triage", view.Install.Version, view.Install.ContentSHA256)); !os.IsNotExist(err) {
+		t.Fatalf("version directory survived uninstall: %v", err)
 	}
 	task, err := h.store.Tasks().GetTask(h.ctx, taskID)
 	if err != nil {
@@ -440,9 +438,10 @@ func TestSkillDynamicContextFiltersByCurrentPermissions(t *testing.T) {
 	}
 }
 
-// TestSkillInstallFromBundleSupportsWebAndCLIClients covers the download and bundle-upload path
-// used by the Web and CLI adapters.
-func TestSkillInstallFromBundleSupportsWebAndCLIClients(t *testing.T) {
+// TestSkillDownloadAndReinstallBundle covers the service-level download and bundle-upload path.
+// The real Web and CLI adapters are covered by TestSkillHTTPInstallFromBundle and
+// TestSkillCLIInstallFromBundleWritesClientPackage.
+func TestSkillDownloadAndReinstallBundle(t *testing.T) {
 	t.Parallel()
 
 	h := newSkillHarness(t, GitHubConfig{})
