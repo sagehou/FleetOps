@@ -79,7 +79,7 @@ These issues must share one Resource Graph, Plan and Approval contract. Do not b
 - #45 two-stage redaction, attachment validation, recursive scanning, optional ClamAV and quarantine.
 - #46 AES-256 ZIP, strict-redacted ordinary ZIP, README/Manifest and ZIP-wide SHA-256.
 - #47 export task lifecycle, private temporary storage, queues, quotas, cleanup, deletion and retention.
-- #48 MCP preauthorization, strict ZIP delivery, Resource/HTTPS and live policy enforcement.
+- #48 MCP preauthorization, strict ZIP delivery, bounded MCP Resource delivery (oversize refused; no MCP HTTPS route in this build) and live policy enforcement.
 - #49 Legal Hold by Export ID.
 
 At-rest decision is fixed: private temporary directory (0700/0600), production host/volume encryption, no second application-encryption layer or KMS. Ordinary Strict ZIP is not application-encrypted at rest. MCP never receives the AES ZIP password.

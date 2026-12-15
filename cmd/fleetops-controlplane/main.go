@@ -41,6 +41,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/maintenance"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpapi"
 	controlmcpclientcfg "github.com/sagehou/FleetOps/internal/controlplane/mcpclientcfg"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcpexport"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/controlplane/notify"
@@ -182,6 +183,8 @@ func run(args []string, stdout io.Writer) error {
 	exportCleanupMaxDelay := fs.Duration("export-cleanup-max-delay", controlexport.DefaultCleanupMaxDelay, "cap of the exponential export-cleanup retry delay (base-24h)")
 	exportCleanupMaxAttempts := fs.Int("export-cleanup-max-attempts", controlexport.DefaultCleanupMaxAttempts, "attempts before an export-cleanup failure is terminal (1-100)")
 	exportHoldReviewInterval := fs.Duration("export-hold-review-interval", domain.DefaultLegalHoldReviewInterval, "Legal Hold review cadence (24h-3650d)")
+	mcpExportReminderWindow := fs.Duration("mcp-export-reminder-window", mcpexport.DefaultExpiryReminderWindow, "how long before an MCP export preauthorization expires to remind the Owner/Admin")
+	mcpExportReminderInterval := fs.Duration("mcp-export-reminder-interval", 15*time.Minute, "MCP export preauthorization expiry reminder cadence (0 disables background reminders)")
 	mcpMaxBodyBytes := fs.Int64("mcp-max-body-bytes", 1<<20, "maximum MCP request body size in bytes")
 	mcpAllowedOrigins := fs.String("mcp-allowed-origins", "", "comma-separated additional browser origins accepted by the MCP endpoint")
 	mcpAllowedHosts := fs.String("mcp-allowed-hosts", "", "comma-separated Host values accepted by the MCP endpoint (IP literals and localhost are accepted by default)")
@@ -408,6 +411,12 @@ func run(args []string, stdout io.Writer) error {
 	}
 	if *exportHoldReviewInterval < 24*time.Hour || *exportHoldReviewInterval > 3650*24*time.Hour {
 		return fmt.Errorf("export Legal Hold review interval is outside [24h, 3650d]: %s", *exportHoldReviewInterval)
+	}
+	if *mcpExportReminderInterval < 0 {
+		return errors.New("MCP export preauthorization reminder interval must not be negative")
+	}
+	if *mcpExportReminderWindow <= 0 || *mcpExportReminderWindow > 90*24*time.Hour {
+		return fmt.Errorf("MCP export preauthorization reminder window is outside (0, 90d]: %s", *mcpExportReminderWindow)
 	}
 	if *mcpMaxBodyBytes <= 0 {
 		return fmt.Errorf("MCP maximum body size must be positive, got %d", *mcpMaxBodyBytes)
@@ -827,15 +836,18 @@ func run(args []string, stdout io.Writer) error {
 	}
 
 	var holdNotifier controlexport.LegalHoldNotifier
+	var exportPreauthorizationNotifier app.ExportPreauthorizationExpiryNotifier
 	if notificationService != nil {
 		holdNotifier = notificationService
+		exportPreauthorizationNotifier = notificationService
 	}
 
 	// The export service owns the durable queue, the private staging/artifact directory, the
 	// queue and storage quotas and the retryable cleanup queue. It consumes the frozen #44
 	// snapshot and the #45 preparation pass, so it is built after the evidence service. Packaging
-	// currently uses the issue-local strict container; #46's evidencepkg is merged but not wired
-	// because #48 owns the AES passphrase/delivery path (see docs/EVIDENCE-JOBS.md).
+	// still uses the issue-local strict container; #46's evidencepkg and AES-256 Web delivery
+	// remain unwired. #48 is the MCP resource path and never carries an AES passphrase (see
+	// docs/EVIDENCE-JOBS.md).
 	exportService, err := controlexport.New(controlexport.Config{
 		Store:              store,
 		AuditTx:            auditService,
@@ -1092,6 +1104,40 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("build skill service: %w", err)
 	}
+
+	// The MCP export service consumes the #44 snapshot, #45 redaction and #47 durable job
+	// services. It keeps only the preauthorization policy and the MCP projection; quotas,
+	// temporary storage, restart recovery and cleanup stay in #47.
+	mcpExportService, err := mcpexport.New(mcpexport.Config{
+		Jobs:           exportService,
+		Tasks:          store.Tasks(),
+		Agents:         store.Agents(),
+		Users:          store.Users(),
+		Nodes:          store.Nodes(),
+		NodeGroups:     store.NodeGroups(),
+		Grants:         store.ExportAuthorizations(),
+		Snapshots:      evidenceService,
+		Logs:           logService,
+		Auditor:        auditService,
+		Denials:        service,
+		ExpiryNotifier: exportPreauthorizationNotifier,
+		ReminderWindow: *mcpExportReminderWindow,
+		ResolveActor: func(ctx context.Context, actor app.Actor) (app.Actor, error) {
+			if actor.Principal.Kind == contract.PrincipalKindAgent {
+				return agentService.ResolveAgentActor(ctx, actor.Principal.ID)
+			}
+			return actor, nil
+		},
+		Logger: logger,
+	})
+	if err != nil {
+		return fmt.Errorf("build MCP export service: %w", err)
+	}
+	if exportPreauthorizationNotifier != nil && *mcpExportReminderInterval > 0 {
+		go runExportPreauthorizationReminderLoop(ctx, mcpExportService,
+			*mcpExportReminderInterval, logger)
+	}
+
 	rateLimiter, err := ratelimit.New(ratelimit.Config{
 		Preset:      ratelimit.Preset(*mcpRatePreset),
 		Read:        ratelimit.Limits{PerMinute: *mcpRateReadRPM, Burst: *mcpRateReadBurst},
@@ -1117,6 +1163,7 @@ func run(args []string, stdout io.Writer) error {
 		TaskEvents:     taskEvents,
 		Operations:     operationsService,
 		Skills:         skillService,
+		Exports:        mcpExportService,
 		Sessions:       service,
 		AgentAuth:      agentService,
 		BearerAuth:     credentialService,
@@ -1168,6 +1215,7 @@ func run(args []string, stdout io.Writer) error {
 		LegalHold:         exportService,
 		ExportMaintenance: exportService,
 		Skills:            skillService,
+		EvidenceExports:   mcpExportService,
 		MCPClientConfigs:  mcpClientConfigService,
 	}
 	if applicationServices.Packages == nil {
@@ -1256,6 +1304,35 @@ func runCredentialRotationLoop(ctx context.Context, service *credentials.Service
 			if rotated > 0 {
 				logger.Info("credentials rotated automatically", "count", rotated)
 			}
+		}
+	}
+}
+
+// runExportPreauthorizationReminderLoop emits due preauthorization expiry reminders until the
+// process stops. The first pass runs immediately so a short-lived grant is not missed while
+// waiting for the first ticker interval.
+func runExportPreauthorizationReminderLoop(ctx context.Context, service *mcpexport.Service,
+	interval time.Duration, logger *slog.Logger) {
+	run := func(now time.Time) {
+		report, err := service.SweepPreauthorizationReminders(ctx, now.UTC())
+		if err != nil {
+			logger.Warn("export preauthorization reminder pass failed", "error", err)
+			return
+		}
+		if report.Reminded > 0 || report.Failed > 0 {
+			logger.Info("export preauthorization expiry reminders emitted",
+				"reminded", report.Reminded, "failed", report.Failed, "due", report.Due)
+		}
+	}
+	run(time.Now())
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			run(now)
 		}
 	}
 }

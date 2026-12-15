@@ -66,6 +66,11 @@ const (
 	// the #15 renderer and sender directly rather than the node episode queue.
 	msgTitleLegalHoldReview messageID = "notify.legal_hold.review_title"
 	msgBodyLegalHoldReview  messageID = "notify.legal_hold.review_body"
+
+	// MCP export preauthorization expiry reminder. It is instance-scoped (an Agent grant has no
+	// node), so it also uses the #15 renderer and sender directly.
+	msgTitleExportPreauthExpiry messageID = "notify.export_preauthorization.expiry_title"
+	msgBodyExportPreauthExpiry  messageID = "notify.export_preauthorization.expiry_body"
 )
 
 // eventLabelMessages maps each routed contract event type onto its catalog label.
@@ -168,6 +173,9 @@ var catalogs = map[string]*catalog{
 
 			msgTitleLegalHoldReview: "FleetOps Legal Hold review due",
 			msgBodyLegalHoldReview:  "Export {export} is under Legal Hold and its review is due at {due}. Responsible holder: {holder}. The review does not release the hold automatically.",
+
+			msgTitleExportPreauthExpiry: "FleetOps MCP export preauthorization expiring soon",
+			msgBodyExportPreauthExpiry:  "MCP export preauthorization {preauthorization} for Agent {agent} (owning user {owner}) expires at {due}. New exports and downloads are refused after expiry; renew or revoke it before then.",
 		},
 	},
 	"zh-CN": {
@@ -210,6 +218,9 @@ var catalogs = map[string]*catalog{
 
 			msgTitleLegalHoldReview: "FleetOps 法律保全需要复核",
 			msgBodyLegalHoldReview:  "导出 {export} 处于法律保全状态，复核时间 {due}。责任保全人：{holder}。复核本身不会自动解除保全。",
+
+			msgTitleExportPreauthExpiry: "FleetOps MCP 导出预授权即将到期",
+			msgBodyExportPreauthExpiry:  "Agent {agent}（属主 {owner}）的 MCP 导出预授权 {preauthorization} 将于 {due} 到期。到期后新的导出和下载会被拒绝，请在此之前续期或撤销。",
 		},
 	},
 }

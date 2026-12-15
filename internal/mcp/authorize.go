@@ -85,6 +85,20 @@ const (
 	ActionListSkills Action = "skills.list"
 	// ActionInvokeSkill asks whether one Skill may be rendered for the caller.
 	ActionInvokeSkill Action = "skills.invoke"
+
+	// MCP evidence-export actions (Issue #48). They all require evidence.export; the service
+	// re-checks the active preauthorization, the frozen scope and the category whitelist on every
+	// call, so this catalogue decision is visibility rather than authorization.
+	//
+	// Preauthorization management is additionally Owner/Admin-only and is enforced in the
+	// application service, not by hiding the tool.
+	ActionCreateExportPreauthorization Action = "evidence.export_preauthorization.create"
+	ActionListExportPreauthorizations  Action = "evidence.export_preauthorization.list"
+	ActionRevokeExportPreauthorization Action = "evidence.export_preauthorization.revoke"
+	ActionStartEvidenceExport          Action = "evidence.export.start"
+	ActionReadEvidenceExport           Action = "evidence.export.read"
+	ActionCancelEvidenceExport         Action = "evidence.export.cancel"
+	ActionDownloadEvidenceExport       Action = "evidence.export.download"
 )
 
 // Target identifies what a decision is about.

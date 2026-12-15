@@ -32,6 +32,19 @@ condition = "AND"
 paths = ['''^internal/harness/integration/cases_mcp_test\.go$''']
 regexes = ['''^mcp-operation-(plan|execute)-1$''']
 
+# The MCP export tests once carried two synthetic idempotency labels that the generic-api-key
+# rule mistook for credentials. They are test-only values in one file, and the pre-fix commits are
+# in this branch's history, so the exact values are suppressed by path and value. A real key in the
+# same file is still reported.
+[[allowlists]]
+description = "Synthetic MCP export idempotency labels"
+condition = "AND"
+paths = ['''^internal/controlplane/mcpexport/service_test\.go$''']
+regexes = [
+    '''^idem-12345678$''',
+    '''^test-idempotency-key-01$''',
+]
+
 # The Healthchecks tests need a distinctive synthetic API key to prove the Secret-file value
 # never reaches SQLite, a log line, a view or a ping URL. This is a test fixture, not a
 # credential. The suppression is path- and value-scoped, so a real key in the same file is still

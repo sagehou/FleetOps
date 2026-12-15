@@ -245,7 +245,7 @@ func catalogue() []toolDescriptor {
 			Mutating: ptr(true),
 		},
 	}
-	return append(append(readTools, operationCatalogue()...), skillCatalogue()...)
+	return append(append(append(readTools, operationCatalogue()...), skillCatalogue()...), exportCatalogue()...)
 }
 
 // readOnlyAnnotations returns the annotation set shared by every read-only tool.
@@ -441,15 +441,27 @@ func (s *Server) toolAvailable(descriptor toolDescriptor, actor app.Actor) bool 
 	if actor.Principal.IsAgent() {
 		switch descriptor.Name {
 		case ToolListResources, ToolListRelationships, ToolListDrifts, ToolQueryLogs,
-			ToolListPolicies, ToolGetPolicy:
+			ToolListPolicies, ToolGetPolicy, ToolCreateExportPreauthorization,
+			ToolListExportPreauthorizations, ToolRevokeExportPreauthorization:
 			// These services deliberately treat discovery output as human-readable only
 			// (#10/#18/#40). Hiding the tool from an Agent is the honest catalogue answer;
 			// the service still enforces the same rule if the name is called directly.
 			return false
 		}
 	}
+	if actor.Principal.IsHuman() {
+		switch descriptor.Name {
+		case ToolCreateExportPreauthorization, ToolListExportPreauthorizations,
+			ToolRevokeExportPreauthorization:
+			if actor.Role != domain.RoleOwner && actor.Role != domain.RoleAdmin {
+				return false
+			}
+		}
+	}
 	switch descriptor.Name {
-	case ToolGetTask, ToolCancelTask, ToolListTasks:
+	case ToolGetTask, ToolCancelTask:
+		return s.services.Tasks != nil || s.services.EvidenceExports != nil
+	case ToolListTasks:
 		return s.services.Tasks != nil
 	case ToolListResources:
 		return s.services.Telemetry != nil
@@ -465,6 +477,10 @@ func (s *Server) toolAvailable(descriptor toolDescriptor, actor app.Actor) bool 
 		return s.services.Plans != nil
 	case ToolListSkills, ToolInvokeSkill:
 		return s.services.Skills != nil
+	case ToolCreateExportPreauthorization, ToolListExportPreauthorizations,
+		ToolRevokeExportPreauthorization, ToolStartEvidenceExport, ToolGetEvidenceExport,
+		ToolCancelEvidenceExport, ToolDownloadEvidenceExport:
+		return s.services.EvidenceExports != nil
 	default:
 		return true
 	}
@@ -592,6 +608,20 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 		return s.toolGetPlan(ctx, actor, arguments)
 	case ToolCancelTask:
 		return s.toolCancelTask(ctx, actor, arguments)
+	case ToolCreateExportPreauthorization:
+		return s.toolCreateExportPreauthorization(ctx, actor, arguments)
+	case ToolListExportPreauthorizations:
+		return s.toolListExportPreauthorizations(ctx, actor, arguments)
+	case ToolRevokeExportPreauthorization:
+		return s.toolRevokeExportPreauthorization(ctx, actor, arguments)
+	case ToolStartEvidenceExport:
+		return s.toolStartEvidenceExport(ctx, actor, arguments)
+	case ToolGetEvidenceExport:
+		return s.toolGetEvidenceExport(ctx, actor, arguments)
+	case ToolCancelEvidenceExport:
+		return s.toolCancelEvidenceExport(ctx, actor, arguments)
+	case ToolDownloadEvidenceExport:
+		return s.toolDownloadEvidenceExport(ctx, actor, arguments)
 	case ToolPlanAction:
 		return s.toolPlanAction(ctx, actor, arguments)
 	case ToolRestartService:
@@ -617,25 +647,32 @@ func (s *Server) callTool(ctx context.Context, actor app.Actor, name string, par
 // It mirrors the `properties` of the advertised `inputSchema`; a conformance test asserts the
 // two agree, so a schema and its handler cannot drift into accepting different arguments.
 var declaredArguments = map[string][]string{
-	ToolListNodes:             {"status", "node_group_id", "query", "limit", "cursor"},
-	ToolGetNodeStatus:         {"node_id"},
-	ToolGetNodeMetrics:        {"node_id", "from", "to", "categories", "limit"},
-	ToolListResources:         {"node_id", "kinds", "limit", "cursor"},
-	ToolListRelationships:     {"types", "sources", "visibilities", "node_id", "from_resource_id", "to_resource_id", "include_removed", "limit", "cursor"},
-	ToolListPolicies:          {"scope", "scope_id", "limit", "cursor"},
-	ToolGetPolicy:             {"policy_id"},
-	ToolListDrifts:            {"node_id", "kinds", "states", "classifications", "resource_key", "limit", "cursor"},
-	ToolQueryLogs:             {"node_id", "source", "target", "source_id", "lines", "since", "until", "max_bytes"},
-	ToolListTasks:             {"status", "node_id", "from", "to", "limit", "cursor"},
-	ToolGetTask:               {"task_id"},
-	ToolGetPlan:               {"plan_id"},
-	ToolCancelTask:            {"task_id", "reason_code", "reason_note"},
-	ToolPlanAction:            {"operation", "node_id", "targets", "idempotency_key"},
-	ToolRestartService:        {"node_id", "unit_name", "idempotency_key"},
-	ToolRestartContainer:      {"node_id", "container_id", "idempotency_key"},
-	ToolExecuteApprovedAction: {"plan_id", "plan_fingerprint", "idempotency_key"},
-	ToolListSkills:            {"limit", "cursor"},
-	ToolInvokeSkill:           {"name", "scope", "scope_key", "parameters"},
+	ToolListNodes:                    {"status", "node_group_id", "query", "limit", "cursor"},
+	ToolGetNodeStatus:                {"node_id"},
+	ToolGetNodeMetrics:               {"node_id", "from", "to", "categories", "limit"},
+	ToolListResources:                {"node_id", "kinds", "limit", "cursor"},
+	ToolListRelationships:            {"types", "sources", "visibilities", "node_id", "from_resource_id", "to_resource_id", "include_removed", "limit", "cursor"},
+	ToolListPolicies:                 {"scope", "scope_id", "limit", "cursor"},
+	ToolGetPolicy:                    {"policy_id"},
+	ToolListDrifts:                   {"node_id", "kinds", "states", "classifications", "resource_key", "limit", "cursor"},
+	ToolQueryLogs:                    {"node_id", "source", "target", "source_id", "lines", "since", "until", "max_bytes"},
+	ToolListTasks:                    {"status", "node_id", "from", "to", "limit", "cursor"},
+	ToolGetTask:                      {"task_id"},
+	ToolGetPlan:                      {"plan_id"},
+	ToolCancelTask:                   {"task_id", "reason_code", "reason_note"},
+	ToolCreateExportPreauthorization: {"agent_id", "scope", "categories", "expires_at", "validity_days", "allow_unscanned", "note"},
+	ToolListExportPreauthorizations:  {"agent_id", "status", "limit", "cursor"},
+	ToolRevokeExportPreauthorization: {"preauthorization_id", "reason"},
+	ToolStartEvidenceExport:          {"task_id", "categories", "attachments", "format", "idempotency_key"},
+	ToolGetEvidenceExport:            {"export_id"},
+	ToolCancelEvidenceExport:         {"export_id", "reason"},
+	ToolDownloadEvidenceExport:       {"export_id"},
+	ToolPlanAction:                   {"operation", "node_id", "targets", "idempotency_key"},
+	ToolRestartService:               {"node_id", "unit_name", "idempotency_key"},
+	ToolRestartContainer:             {"node_id", "container_id", "idempotency_key"},
+	ToolExecuteApprovedAction:        {"plan_id", "plan_fingerprint", "idempotency_key"},
+	ToolListSkills:                   {"limit", "cursor"},
+	ToolInvokeSkill:                  {"name", "scope", "scope_key", "parameters"},
 }
 
 // rejectUnknownArguments refuses an argument the tool does not declare.
@@ -863,19 +900,37 @@ func (s *Server) toolGetTask(ctx context.Context, actor app.Actor, arguments map
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	if s.taskService() == nil {
+	if s.taskService() == nil && s.services.EvidenceExports == nil {
 		return failureResult(contract.ErrorCodeDependencyUnavailable,
 			"the Task Engine is not wired in this deployment", "contact_owner"), nil
 	}
-	decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: ActionReadTask, TaskID: &taskID})
+	readAction := ActionReadTask
+	if s.taskService() == nil && s.services.EvidenceExports != nil {
+		readAction = ActionReadEvidenceExport
+	}
+	decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: readAction, TaskID: &taskID})
 	if err != nil {
 		return nil, internalFailure()
 	}
 	if !decision.Allowed {
 		return deniedResult(), nil
 	}
+	if s.taskService() == nil {
+		job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, taskID)
+		if exportErr != nil {
+			return exportFailureResult(exportErr), nil
+		}
+		return boundedResult(exportTaskViewFor(job)), nil
+	}
 	task, err := s.taskService().GetTask(ctx, actor, taskID)
 	if err != nil {
+		if s.services.EvidenceExports != nil && isTaskNotFound(err) {
+			job, exportErr := s.services.EvidenceExports.GetExport(ctx, actor, taskID)
+			if exportErr == nil {
+				return boundedResult(exportTaskViewFor(job)), nil
+			}
+			return exportFailureResult(exportErr), nil
+		}
 		return s.taskServiceFailure(ctx, actor, err), nil
 	}
 	return boundedResult(taskViewFor(task)), nil
@@ -887,11 +942,15 @@ func (s *Server) toolCancelTask(ctx context.Context, actor app.Actor, arguments 
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	if s.taskService() == nil {
+	if s.taskService() == nil && s.services.EvidenceExports == nil {
 		return failureResult(contract.ErrorCodeDependencyUnavailable,
 			"the Task Engine is not wired in this deployment", "contact_owner"), nil
 	}
-	decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: ActionOperateTask, TaskID: &taskID})
+	operateAction := ActionOperateTask
+	if s.taskService() == nil && s.services.EvidenceExports != nil {
+		operateAction = ActionCancelEvidenceExport
+	}
+	decision, err := s.authorizer.Authorize(ctx, actor, Target{Action: operateAction, TaskID: &taskID})
 	if err != nil {
 		return nil, internalFailure()
 	}
@@ -909,11 +968,33 @@ func (s *Server) toolCancelTask(ctx context.Context, actor app.Actor, arguments 
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
+	if s.taskService() == nil {
+		job, exportErr := s.services.EvidenceExports.CancelExport(ctx, actor,
+			taskID, reasonCode)
+		if exportErr != nil {
+			if isTaskNotCancellable(exportErr) {
+				return s.exportTaskResult(ctx, actor, taskID), nil
+			}
+			return exportFailureResult(exportErr), nil
+		}
+		return boundedResult(exportTaskViewFor(job)), nil
+	}
 	result, err := s.taskService().CancelTask(ctx, actor, taskID, app.CancellationReason{
 		Code: reasonCode,
 		Note: reasonNote,
 	})
 	if err != nil {
+		if s.services.EvidenceExports != nil && isTaskNotFound(err) {
+			job, exportErr := s.services.EvidenceExports.CancelExport(ctx, actor,
+				taskID, reasonCode)
+			if exportErr != nil {
+				if isTaskNotCancellable(exportErr) {
+					return s.exportTaskResult(ctx, actor, taskID), nil
+				}
+				return exportFailureResult(exportErr), nil
+			}
+			return boundedResult(exportTaskViewFor(job)), nil
+		}
 		if isTaskNotCancellable(err) {
 			task, getErr := s.taskService().GetTask(ctx, actor, taskID)
 			if getErr == nil {
@@ -926,6 +1007,15 @@ func (s *Server) toolCancelTask(ctx context.Context, actor app.Actor, arguments 
 	// service commits, so the next read cannot serve the pre-cancellation view.
 	s.InvalidateResource(taskURI(taskID))
 	return boundedResult(taskViewFor(result.Task)), nil
+}
+
+// exportTaskResult reads a settled export after a no-op cancellation acknowledgement.
+func (s *Server) exportTaskResult(ctx context.Context, actor app.Actor, taskID domain.TaskID) any {
+	job, err := s.services.EvidenceExports.GetExport(ctx, actor, taskID)
+	if err != nil {
+		return exportFailureResult(err)
+	}
+	return boundedResult(exportTaskViewFor(job))
 }
 
 // taskServiceFailure records a task-scope denial and returns the shared tool error result.

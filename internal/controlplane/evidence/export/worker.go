@@ -510,6 +510,14 @@ func acceptedAttachments(staged []appAttachment,
 		}
 		switch decision.Status {
 		case contract.ManifestEntryStatusIncluded, contract.ManifestEntryStatusRedacted:
+		case contract.ManifestEntryStatusUnscanned:
+			// Q294 is the only unscanned entry the ordinary ZIP may carry: a
+			// passphrase-protected archive that the Owner/Admin explicitly confirmed. Ordinary
+			// unscanned binaries remain excluded by #45's decision and never reach this branch.
+			if !run.AllowUnscanned || decision.Scan.Archive == nil ||
+				!decision.Scan.Archive.Encrypted {
+				continue
+			}
 		default:
 			continue
 		}

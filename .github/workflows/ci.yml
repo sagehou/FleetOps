@@ -791,6 +791,132 @@ jobs:
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   # ---------------------------------------------------------------------------
+  # MCP evidence export (Issue #48): durable preauthorizations, Owner/Admin and
+  # scope rules, the strict-only format, asynchronous progress, cancellation,
+  # revocation blocking downloads, stable failure reasons, the real strict ZIP
+  # with complete-file SHA-256 and sidecar, inline attachments/Q294, refused
+  # downloads with authz.denied and 403, expiry/retention, the 5 MiB resource
+  # limit and oversize refusal, and the Tasks fallback. No HTTPS URL is
+  # published. Uses temporary directories, fakes and the real SQLite driver;
+  # no VPS, credential or real ClamAV daemon is involved.
+  # ---------------------------------------------------------------------------
+  mcpexport:
+    name: mcpexport
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: MCP export preauthorization, durable job and delivery tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p dist/mcpexport
+          make mcpexport-verify 2>&1 | tee dist/mcpexport/verify.log
+
+      - name: Assert every named acceptance test ran
+        # The Makefile asserts each name; re-read the required list and the count so a
+        # shortened list is visible in the job log and cannot quietly shrink the gate.
+        run: |
+          set -euo pipefail
+          required=(
+            TestExportPreauthorizationAddsCoreCategoriesAndDerivesStatus
+            TestExportPreauthorizationRefusesAESAndMissingOwner
+            TestExportPreauthorizationRevokeIsTerminal
+            TestExportPreauthorizationRejectsAnUnknownCategory
+            TestExportAuthorizationPersistsAndRevokes
+            TestExportAuthorizationExpiryIsDerived
+            TestExportAuthorizationExpiryReminderIsOnce
+            TestExportPreauthorizationExpiryReminderSendsOnceBeforeExpiry
+            TestStartExportRequiresAnActivePreauthorization
+            TestStartExportRejectsAESBeforeCreatingAJob
+            TestStartExportRejectsTaskOutsideTheGrant
+            TestStartExportMapsCategoryNotAllowed
+            TestStartExportMapsScannerUnavailable
+            TestStartExportMapsRedactionIncomplete
+            TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation
+            TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments
+            TestStartExportMapsQuotaExceeded
+            TestGetExportMapsDurableJob
+            TestGetExportMapsStableFailureCodes
+            TestExpiredExportIsRefusedOnGetAndOpen
+            TestOpenExportRefusesOversizePackage
+            TestOpenExportDeliversStrictZipWithDigest
+            TestDownloadRequiresEveryResourcePermission
+            TestRevocationBlocksDownloadButKeepsProgressRead
+            TestDownloadRevocationMidTransferStopsTheStream
+            TestCancelExportMapsDurableState
+            TestSameUserAgentSharesThePackage
+            TestGetExportRefusesAMissingPreauthorization
+            TestOpenExportRefusesExpiredHeldExport
+            TestOpenExportRefusesCleanedArtifact
+            TestDeletedExportHidesDigestAndRefusesDownload
+            TestDownloadRefusalRecordsAuthzDeniedAndForbidden
+            TestDownloadExpiryMidTransferStopsTheStream
+            TestExportToolsDeclareMutationAndWriteQuota
+            TestExportStartPassesInlineAttachments
+            TestExportPreauthorizationPassesUnscannedPolicy
+            TestExportDownloadRefusalSurfacesForbiddenProblem
+            TestExportStartSurfacesStableFormatReason
+            TestExportDownloadReturnsDigestSidecarAndResourceLink
+            TestExportPackageResourceReturnsBlobAndRefusesOversize
+            TestExportTaskFallsBackToTheExportJob
+            TestExportCatalogueIsHiddenFromAnUnderprivilegedCaller
+            TestMigrationHistoryIsContiguousThrough0038
+          )
+          log=dist/mcpexport/test.log
+          missing=0
+          for name in "${required[@]}"; do
+            if ! grep -q -- "--- PASS: ${name} " "$log"; then
+              echo "::error title=Missing acceptance test::${name} did not run or does not exist"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          count=$(sed -n 's/^mcpexport: \([0-9]\{1,\}\) named acceptance tests ran and passed$/\1/p' \
+            dist/mcpexport/verify.log | tail -n 1)
+          if [ -z "${count}" ]; then
+            echo "the acceptance list did not report a verified count" >&2
+            exit 1
+          fi
+          echo "mcpexport: ${count} named acceptance tests ran and passed"
+          test "${count}" -ge 43
+
+      - name: MCP export coverage summary
+        if: always()
+        run: |
+          if [ -s dist/mcpexport/coverage.out ]; then
+            {
+              echo '### MCP export coverage'
+              echo '```text'
+              go tool cover -func=dist/mcpexport/coverage.out | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload MCP export reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcpexport-reports
+          path: dist/mcpexport/
+          if-no-files-found: warn
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+  # ---------------------------------------------------------------------------
   # Approval (Issue #25): risk grading, immutable plan fingerprints, fresh-MFA
   # decisions, self-approval authority, fingerprint binding, expiry, rejection,
   # revocation and the audit trail.
@@ -1426,7 +1552,7 @@ jobs:
             TestApplicationStateContainsNoCredentialSecrets
             TestCLIDisasterRecoveryBackupAndDrillClosedLoop
             TestCLIDisasterRecoveryStatusReadsLatestWorkflow
-            TestMigrationHistoryIsContiguousThrough0036
+            TestMigrationHistoryIsContiguousThrough0038
           )
           log=dist/drills/test.log
           failing=0
@@ -1554,7 +1680,7 @@ jobs:
             TestMetricBatchItemLabelsMatchMetricSampleAndStayOptional
             TestMetricAggregateValidatesLabelBounds
             TestMetricBatchAggregateIdentityIncludesLabels
-            TestMigrationHistoryIsContiguousThrough0036
+            TestMigrationHistoryIsContiguousThrough0038
           )
           log=dist/telemetry/metriclabels.log
           missing=0
@@ -4141,6 +4267,7 @@ jobs:
             TestExportStagingVerifiesDigestsAndPermissions
             TestExportStorageRefusesPathEscape
             TestBundlePackagerIsDeterministicAndRejectsAES
+            TestBundlePackagerCarriesDocumentsAttachmentsAndQ294Archive
             TestExportCleanupFailureDoesNotBlockRetentionCategories
             TestExportOrphanScanRemovesInterruptedTemporaryFile
             TestExportAgentDeleteIsDeniedAndAudited
@@ -4149,7 +4276,7 @@ jobs:
             TestExportExecutionFreeSpaceIsRechecked
             TestExportStagingKeyIsClearedAfterCleanup
             TestExportCleanupFlagsChangeBackoffAndAttempts
-            TestMigrationHistoryIsContiguousThrough0036
+            TestMigrationHistoryIsContiguousThrough0038
           )
           log=dist/exportjobs/test.log
           missing=0
@@ -4245,7 +4372,7 @@ jobs:
             TestLegalHoldAuthorizationMFAAndAudit
             TestLegalHoldGuardFailureFailsClosed
             TestExportLegalHoldSeamSkipsExpiry
-            TestMigrationHistoryIsContiguousThrough0036
+            TestMigrationHistoryIsContiguousThrough0038
           )
           log=dist/legalhold/test.log
           missing=0
@@ -5295,6 +5422,7 @@ jobs:
       - tasks
       - mcptasks
       - mcpsurface
+      - mcpexport
       - approval
       - ops
       - web
@@ -5348,6 +5476,7 @@ jobs:
         tasks=${{ needs.tasks.result }}
         mcptasks=${{ needs.mcptasks.result }}
         mcpsurface=${{ needs.mcpsurface.result }}
+        mcpexport=${{ needs.mcpexport.result }}
         approval=${{ needs.approval.result }}
         ops=${{ needs.ops.result }}
         web=${{ needs.web.result }}
