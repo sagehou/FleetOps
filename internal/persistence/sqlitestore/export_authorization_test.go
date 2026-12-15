@@ -18,6 +18,9 @@ func TestExportAuthorizationPersistsAndRevokes(t *testing.T) {
 
 	ctx := context.Background()
 	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate store: %v", err)
+	}
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	owner := domain.UserID("user-owner")
 	grant, err := domain.NewExportPreauthorization(domain.ExportPreauthorizationRequest{
@@ -100,6 +103,9 @@ func TestExportAuthorizationExpiryIsDerived(t *testing.T) {
 
 	ctx := context.Background()
 	store := openStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate store: %v", err)
+	}
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	owner := domain.UserID("user-owner")
 	grant, err := domain.NewExportPreauthorization(domain.ExportPreauthorizationRequest{

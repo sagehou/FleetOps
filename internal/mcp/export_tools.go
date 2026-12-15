@@ -375,12 +375,6 @@ type exportScopeView struct {
 	ID   string `json:"id,omitempty"`
 }
 
-// principalView is a safe principal projection.
-type principalView struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-}
-
 // exportPreauthorizationListView is one page of grants.
 type exportPreauthorizationListView struct {
 	Items []exportPreauthorizationView `json:"items"`
@@ -661,7 +655,7 @@ func exportPreauthorizationViewFor(grant domain.ExportPreauthorization, now time
 		view.RevokedAt = &revokedAt
 	}
 	if grant.RevokedBy != nil {
-		view.RevokedBy = &principalView{Kind: string(grant.RevokedBy.Kind), ID: grant.RevokedBy.ID}
+		view.RevokedBy = &principalView{Kind: grant.RevokedBy.Kind, ID: grant.RevokedBy.ID}
 	}
 	view.RevokeReason = grant.RevokeReason
 	return view

@@ -474,7 +474,7 @@ func exportTaskViewFor(job app.ExportJob) taskView {
 	status, message, fleetopsStatus := mapExportStatus(job)
 	view := taskView{
 		ResultType:         resultTypeComplete,
-		TaskID:             domain.TaskID(job.ExportID),
+		TaskID:             domain.TaskID(job.ID),
 		Status:             status,
 		StatusMessage:      message,
 		FleetOpsStatus:     fleetopsStatus,
@@ -505,13 +505,13 @@ func exportTaskViewFor(job app.ExportJob) taskView {
 		case contract.ExportStatusReady:
 			result.CompletedSteps = []string{"snapshot", "redaction", "package"}
 			result.ExitSummary = map[string]any{
-				"export_id":         job.ExportID,
+				"export_id":         job.ID,
 				"sha256":            job.SHA256,
 				"size_bytes":        job.SizeBytes,
 				"format":            string(job.Format),
 				"redaction_profile": string(job.RedactionProfile),
 				"delivery":          job.Delivery,
-				"resource_uri":      exportPackageURI(job.ExportID),
+				"resource_uri":      exportPackageURI(job.ID),
 				"download_url":      job.DownloadURL,
 			}
 		default:

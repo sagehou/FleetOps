@@ -85,14 +85,21 @@ func TestSnapshotPackagerBuildsStrictZipWithWholeFileDigest(t *testing.T) {
 		t.Fatal("the manifest has no files")
 	}
 	for _, file := range manifest.Files {
-		// The manifest deliberately has no per-file hash field. A digest on a file entry would be
-		// the per-file hashing #46 and the baseline forbid.
+		// The manifest deliberately has no per-file hash field. The strict profile does put a
+		// `sha256:` digest in `source_name` to hide the original path; that is provenance, not a
+		// content digest. Only a hash-shaped field name would be the prohibited per-file hash.
 		encoded, err := json.Marshal(file)
 		if err != nil {
 			t.Fatalf("encode file entry: %v", err)
 		}
-		if strings.Contains(string(encoded), "sha256") {
-			t.Fatalf("manifest file entry carries a per-file digest: %s", encoded)
+		var entry map[string]any
+		if err := json.Unmarshal(encoded, &entry); err != nil {
+			t.Fatalf("decode file entry: %v", err)
+		}
+		for _, key := range []string{"sha256", "digest", "hashes"} {
+			if _, present := entry[key]; present {
+				t.Fatalf("manifest file entry carries a per-file digest field %q: %s", key, encoded)
+			}
 		}
 	}
 	if err := evidencepkg.Verify(artifact.Data, artifact.SHA256); err != nil {

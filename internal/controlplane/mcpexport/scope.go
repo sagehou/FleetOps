@@ -9,6 +9,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
 // Narrow read ports used by the export service.

@@ -688,7 +688,7 @@ func (f *fakeAuditService) Record(_ context.Context, event domain.AuditEvent) (d
 	return event, nil
 }
 
-func (f *fakeAuditService) ListAuditEvents(_ context.Context, _ app.AuditFilter,
+func (f *fakeAuditService) ListAuditEvents(_ context.Context, _ app.Actor, _ app.AuditFilter,
 	_ app.PageRequest) (app.ListResult[domain.AuditEvent], error) {
 	return app.ListResult[domain.AuditEvent]{}, nil
 }

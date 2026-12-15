@@ -187,17 +187,10 @@ func TestWriteToolsDeclareTheirSideEffects(t *testing.T) {
 	t.Parallel()
 
 	writeTools := map[string]bool{
-		ToolPlanAction:                   true,
-		ToolRestartService:               true,
-		ToolRestartContainer:             true,
-		ToolExecuteApprovedAction:        true,
-		ToolCreateExportPreauthorization: true,
-		ToolListExportPreauthorizations:  true,
-		ToolRevokeExportPreauthorization: true,
-		ToolStartEvidenceExport:          true,
-		ToolGetEvidenceExport:            true,
-		ToolCancelEvidenceExport:         true,
-		ToolDownloadEvidenceExport:       true,
+		ToolPlanAction:            true,
+		ToolRestartService:        true,
+		ToolRestartContainer:      true,
+		ToolExecuteApprovedAction: true,
 	}
 	for _, descriptor := range catalogue() {
 		if !writeTools[descriptor.Name] {

@@ -53,7 +53,7 @@ func (j *jobState) snapshot(threshold int64) app.ExportJob {
 		Stage:            j.stage,
 		FailureReason:    j.failure,
 		CreatedAt:        j.export.CreatedAt,
-		UpdatedAt:        j.export.UpdatedAt,
+		UpdatedAt:        exportUpdatedAt(j.export),
 		ExpiresAt:        j.export.ExpiresAt,
 		CreatedBy:        j.export.CreatedBy,
 		CreatedByAgentID: copyAgentID(j.export.CreatedByAgentID),
@@ -73,6 +73,21 @@ func (j *jobState) snapshot(threshold int64) app.ExportJob {
 	}
 	view.DownloadURL = "" // filled by the service, which knows the configured origin.
 	return view
+}
+
+// exportUpdatedAt returns the newest recorded lifecycle instant.
+func exportUpdatedAt(export *domain.Export) domain.Timestamp {
+	updated := export.CreatedAt
+	if export.StartedAt != nil {
+		updated = *export.StartedAt
+	}
+	if export.ReadyAt != nil {
+		updated = *export.ReadyAt
+	}
+	if export.FinishedAt != nil {
+		updated = *export.FinishedAt
+	}
+	return updated
 }
 
 // setProgress records a checkpoint.
