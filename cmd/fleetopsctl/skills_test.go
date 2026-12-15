@@ -48,7 +48,7 @@ func skillCLIDeclaration(version string) domain.SkillDeclaration {
 	}
 }
 
-func writeSkillBundle(t *testing.T, dir, version string) (string, string) {
+func writeSkillBundle(t *testing.T, dir, version string) string {
 	t.Helper()
 	bundle, err := controlskills.EncodeBundle(skillCLIDeclaration(version))
 	if err != nil {
@@ -58,15 +58,14 @@ func writeSkillBundle(t *testing.T, dir, version string) (string, string) {
 	if err := os.WriteFile(path, bundle, 0o600); err != nil {
 		t.Fatalf("write bundle: %v", err)
 	}
-	sum := sha256.Sum256(bundle)
-	return path, hex.EncodeToString(sum[:])
+	return path
 }
 
 // TestSkillCLIInstallFromBundleWritesClientPackage drives the real local CLI dispatch, service,
 // audit and client-package writer rather than calling the service directly.
 func TestSkillCLIInstallFromBundleWritesClientPackage(t *testing.T) {
 	dir := newSkillCLIStore(t)
-	bundlePath, _ := writeSkillBundle(t, dir, "1.0.0")
+	bundlePath := writeSkillBundle(t, dir, "1.0.0")
 	home := t.TempDir()
 	target := filepath.Join(home, ".codex", "skills", "node-triage")
 	var stdout, stderr bytes.Buffer
@@ -82,7 +81,7 @@ func TestSkillCLIInstallFromBundleWritesClientPackage(t *testing.T) {
 		t.Fatalf("install output = %s", stdout.String())
 	}
 
-	updatePath, _ := writeSkillBundle(t, dir, "2.0.0")
+	updatePath := writeSkillBundle(t, dir, "2.0.0")
 	stdout.Reset()
 	if err := run([]string{"--data-dir", dir, "skills", "update", "--name", "node-triage",
 		"--bundle-file", updatePath, "--unpin", "--client", "codex", "--client-path", target, "--home", home,
