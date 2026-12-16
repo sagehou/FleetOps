@@ -67,13 +67,16 @@ must be deleted or superseded by a new patch version before retrying.
 | `validation/validation-report.json` | the runtime checks above, with schema versions and outcomes |
 | `preflight/` | the parsed required-check list, the accepted CI run and every job result |
 | `manifest.json` | version, commit, source link, accepted CI run, image digests and every artifact digest |
-| `SHA256SUMS.txt` | SHA-256 for every release file except itself |
+| `SHA256SUMS.txt` | SHA-256 for every release file except itself, named exactly as the flat Release asset (`sbom/x.spdx.json` is uploaded and listed as `x.spdx.json`) |
 | `RELEASE-NOTES.md` | [RELEASE-NOTES.md](RELEASE-NOTES.md) plus tag/commit/run metadata |
 
 Every row above is a GitHub Release asset, including `SHA256SUMS.txt`. The draft job uploads all
 assembled files as assets with `gh release create`; nothing is excluded to avoid a duplicate,
-because there is no duplicate to exclude. `gh release download v1.0.0 --pattern 'SHA256SUMS.txt'`
-downloads it, and `sha256sum -c SHA256SUMS.txt` verifies the other assets.
+because there is no duplicate to exclude. Release assets are flat, so a nested file such as
+`sbom/agent.spdx.json` is uploaded — and listed in the checksum file — as `agent.spdx.json`; the
+assembly refuses to proceed if two files would collide on one asset name.
+`gh release download v1.0.0 --pattern 'SHA256SUMS.txt'` downloads it, and once the assets are in
+one directory, `sha256sum -c SHA256SUMS.txt` verifies them by those flat names.
 
 The GitHub Release is created with `--draft`. **Publishing the draft is the owner's action.** The
 workflow deliberately has no `gh release edit --draft=false` step.
@@ -89,8 +92,8 @@ The release owner should:
 3. Verify the checksums and attestations:
 
    ```sh
-   gh release download v1.0.0 --pattern 'SHA256SUMS.txt'
-   sha256sum -c SHA256SUMS.txt
+   gh release download v1.0.0 -D fleetops-release
+   cd fleetops-release && sha256sum -c SHA256SUMS.txt
    gh attestation verify fleetops-controlplane_v1.0.0_linux_amd64.tar.gz \
      --repo sagehou/FleetOps
    docker buildx imagetools inspect ghcr.io/sagehou/fleetops-controlplane:v1.0.0

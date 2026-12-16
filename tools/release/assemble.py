@@ -100,8 +100,7 @@ def main() -> None:
         f"# FleetOps {version}\n\n"
         f"- Source commit: `{commit}`\n"
         f"- Required-check run: {ci_run_url}\n"
-        f"- Tag: `{version}`\n"
-        f"- This release is created as a **draft**. Publishing is an owner action.\n\n"
+        f"- Tag: `{version}`\n\n"
         "---\n\n"
     )
     template = pathlib.Path("docs/RELEASE-NOTES.md")
@@ -124,12 +123,25 @@ def main() -> None:
     }
 
     excluded = {"manifest.json", "SHA256SUMS.txt"}
+    # GitHub Release assets are flat: a nested file such as sbom/x.spdx.json is uploaded
+    # as x.spdx.json. Record both the asset name GitHub will show and the path inside the
+    # assembled directory, and refuse a collision instead of silently overwriting one.
+    asset_names: dict[str, str] = {}
     for path in sorted(release_dir.rglob("*")):
         if not path.is_file() or path.name in excluded:
             continue
         relative = path.relative_to(release_dir).as_posix()
+        previous = asset_names.get(path.name)
+        if previous is not None and previous != relative:
+            fail(f"release assets would collide on {path.name!r}: {previous} and {relative}")
+        asset_names[path.name] = relative
         manifest["artifacts"].append(
-            {"path": relative, "size_bytes": path.stat().st_size, "sha256": digest(path)}
+            {
+                "asset": path.name,
+                "path": relative,
+                "size_bytes": path.stat().st_size,
+                "sha256": digest(path),
+            }
         )
 
     manifest_path = release_dir / "manifest.json"
@@ -138,17 +150,21 @@ def main() -> None:
     checksum_paths = sorted(
         path for path in release_dir.rglob("*") if path.is_file() and path.name != "SHA256SUMS.txt"
     )
+    # Name each file exactly as the GitHub Release asset it becomes, so
+    # `gh release download <tag>` followed by `sha256sum -c SHA256SUMS.txt` verifies the
+    # downloaded files. The assembled directory keeps its layout for readability only.
     checksum_lines = [
-        f"{digest(path)}  {path.relative_to(release_dir).as_posix()}" for path in checksum_paths
+        f"{digest(path)}  {path.name}" for path in checksum_paths
     ]
     checksum_path = release_dir / "SHA256SUMS.txt"
     checksum_path.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
 
-    for line in checksum_lines:
-        expected, _, relative = line.partition("  ")
-        actual = digest(release_dir / relative)
-        if actual != expected:
-            fail(f"checksum verification failed for {relative}")
+    for path in checksum_paths:
+        expected = digest(path)
+        line = next(line for line in checksum_lines if line.endswith(f"  {path.name}"))
+        actual, _, name = line.partition("  ")
+        if name != path.name or actual != expected:
+            fail(f"checksum verification failed for {path.name}")
 
     print(f"assembled {len(manifest['artifacts']) + 2} release files in {release_dir}")
     print(f"manifest: {manifest_path}")
