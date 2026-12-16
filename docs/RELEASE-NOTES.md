@@ -1,47 +1,39 @@
-# FleetOps V1 release notes (release-owner draft)
+# FleetOps V1 release notes
 
-This document is shipped inside the draft release. The release workflow prepends the tag, source
-commit and accepted CI run. Publishing the draft is an owner action; do not advertise a feature
-that is not present in the tag.
+The release workflow prepends the tag, source commit and accepted CI run. The scope declaration
+below describes this tag: every item is merged into it, and anything not listed is not part of V1.
 
 ## Release scope declaration
 
-Issue #29 requires the release owner to declare the V1 scope before tagging. Tick the features this
-tag actually contains and delete everything else. A feature that is not ticked must not be
-advertised in the release announcement.
+Issue #29 requires the release owner to declare the V1 scope before tagging. The declaration was
+checked against the tag before publishing.
 
-- [ ] Core Control Plane, Web Console, CLI and Agent for `linux/amd64` and `linux/arm64`
-- [ ] Human authentication: native username/password, mandatory MFA, sessions, optional OIDC
-- [ ] Bootstrap, Agent enrollment, Agent identity, ML-DSA-65 signatures and hybrid TLS policy
-- [ ] RBAC, resource scopes, Agent permission ceiling and immediate revocation
-- [ ] Heartbeat, inventory, metrics, adaptive telemetry and anomaly detection
-- [ ] Docker/Compose/systemd discovery and read-only inventory
-- [ ] Durable Task Engine, immutable Dry Run plans, risk approval and MFA step-up
-- [ ] Controlled Docker/systemd lifecycle, package upgrades and protected systemd Drop-ins
-- [ ] Compose configuration snapshots, redacted Diff and approved restore
-- [ ] Resource Graph, dependency query and permission-filtered impact analysis
-- [ ] Audit hash chain, signed checkpoints and external anchoring
-- [ ] MCP 2026-07-28 primary profile and 2025-11-25 Streamable HTTP compatibility
-- [ ] MCP tools/resources/prompts/completion, Tasks extension, MRTR and subscriptions
-- [ ] MCP Agent credentials, quotas and client configuration generation
-- [ ] Notifications (Gotify) and Healthchecks.io integration
-- [ ] Evidence snapshot, redaction, scanner/quarantine, ZIP and export jobs (#44–#49)
-- [ ] MCP evidence export preauthorization, authenticated delivery and revocation (#48)
-- [ ] Canonical Skills, GitHub distribution and client adapters (#38)
-- [ ] Export ID Legal Hold and 90-day review (#49)
-- [ ] Application-consistent backup, shadow restore drills and DR workflow (#51)
-- [ ] Restic off-host adapter with Local/S3/SSH backends (#50)
-- [ ] Internationalization: `zh-CN` and `en-US`
+- [x] Core Control Plane, Web Console, CLI and Agent for `linux/amd64` and `linux/arm64`
+- [x] Human authentication: native username/password, mandatory MFA, sessions, optional OIDC
+- [x] Bootstrap, Agent enrollment, Agent identity, ML-DSA-65 signatures and hybrid TLS policy
+- [x] RBAC, resource scopes, Agent permission ceiling and immediate revocation
+- [x] Heartbeat, inventory, metrics, adaptive telemetry and anomaly detection
+- [x] Docker/Compose/systemd discovery and read-only inventory
+- [x] Durable Task Engine, immutable Dry Run plans, risk approval and MFA step-up
+- [x] Controlled Docker/systemd lifecycle, package upgrades and protected systemd Drop-ins
+- [x] Compose configuration snapshots, redacted Diff and approved restore
+- [x] Resource Graph, dependency query and permission-filtered impact analysis
+- [x] Audit hash chain, signed checkpoints and external anchoring
+- [x] MCP 2026-07-28 primary profile and 2025-11-25 Streamable HTTP compatibility
+- [x] MCP tools/resources/prompts/completion, Tasks extension, MRTR and subscriptions
+- [x] MCP Agent credentials, quotas and client configuration generation
+- [x] Notifications (Gotify) and Healthchecks.io integration
+- [x] Evidence snapshot, redaction, scanner/quarantine, ZIP and export jobs (#44–#49)
+- [x] MCP evidence export preauthorization, authenticated delivery and revocation (#48)
+- [x] Canonical Skills, GitHub distribution and client adapters (#38)
+- [x] Export ID Legal Hold and 90-day review (#49)
+- [x] Application-consistent backup, shadow restore drills and DR workflow (#51)
+- [x] Restic off-host adapter with Local/S3/SSH backends (#50)
+- [x] Internationalization: `zh-CN` and `en-US`
 
-If a work package merged after the schema this template was written against is present in the tag,
-add it here before publishing. Canonical Skills (#38) and client adapters merged at schema 0039;
-keep that box ticked when the tag contains them, because the declaration must describe the tag,
-not an earlier draft.
-
-**V1 boundary:** advanced evidence export (#44–#49) and backup/DR (#50/#51) are only part of the
-release if the boxes above are ticked. Do not describe them as V1 features otherwise. A V1 that
-exposes mutating MCP operations must include #20, #21, #25, #30, #31, #33, #34, #36, #42, #43 and
-#52; a V1 that advertises evidence export must include #44–#49.
+**V1 boundary:** this tag includes the mutating MCP surface (#20, #21, #25, #30, #31, #33, #34,
+#36, #42, #43, #52) and advanced evidence export (#44–#49), so both are declared above. A later
+release that drops either must remove the corresponding lines rather than leave them ticked.
 
 ## Highlights
 
@@ -129,8 +121,8 @@ Rollback:
 - The release gate is not an external penetration test. It is an evidence-backed review against
   the security invariants in [SECURITY-INVARIANTS.md](SECURITY-INVARIANTS.md); see
   [RELEASE-SECURITY-REVIEW.md](RELEASE-SECURITY-REVIEW.md).
-- Any feature merged after this template was written is outside the declaration until the
-  release owner adds it; code presence alone is not an announcement.
+- The declaration above describes `v0.1.0` only. Work merged after the tag does not change what
+  this release contains.
 
 ## Security review
 

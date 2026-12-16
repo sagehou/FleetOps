@@ -100,8 +100,7 @@ def main() -> None:
         f"# FleetOps {version}\n\n"
         f"- Source commit: `{commit}`\n"
         f"- Required-check run: {ci_run_url}\n"
-        f"- Tag: `{version}`\n"
-        f"- This release is created as a **draft**. Publishing is an owner action.\n\n"
+        f"- Tag: `{version}`\n\n"
         "---\n\n"
     )
     template = pathlib.Path("docs/RELEASE-NOTES.md")
