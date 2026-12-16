@@ -822,8 +822,13 @@ jobs:
           # duplicate-packaging exclusion to keep: RELEASE-NOTES.md is both the notes document and
           # a downloadable asset, and manifest.json is checksummed by SHA256SUMS.txt.
           mapfile -t assets < <(find dist/release -type f | sort)
+          # Explicitly bind the release to the tag. Without --tag, `gh release create`
+          # makes an untagged release that points at main (its html_url is
+          # /releases/tag/untagged-...), so the release page and the download entry
+          # would not follow the tag. --verify-tag then also checks the tag exists.
           gh release create "$VERSION" "${assets[@]}" \
             --draft \
+            --tag "$VERSION" \
             --verify-tag \
             --title "FleetOps ${VERSION}" \
             --notes-file dist/release/RELEASE-NOTES.md
