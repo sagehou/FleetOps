@@ -333,7 +333,23 @@ python3 - "$work/agent-check.json" <<'PY' || fail agent-check "agent report is n
 import json
 import sys
 
-report = json.load(open(sys.argv[1], encoding="utf-8"))
+# agent -check writes its structured log stream first and the health report as the
+# final JSON object on stdout, the same shape the integration harness reads. Take
+# the last JSON object rather than loading the whole file.
+report = None
+for line in reversed(open(sys.argv[1], encoding="utf-8").read().splitlines()):
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        candidate = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    if isinstance(candidate, dict) and "State" in candidate:
+        report = candidate
+        break
+if report is None:
+    raise SystemExit("agent -check produced no health report")
 if report.get("State") != "ok":
     raise SystemExit(f"agent state {report.get('State')!r}")
 if not report.get("Version"):
