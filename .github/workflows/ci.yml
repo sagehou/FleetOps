@@ -4087,8 +4087,17 @@ jobs:
 
       - name: Install cross-platform ZIP extractors
         run: |
+          # Hosted runner images ship third-party apt sources (e.g. the Microsoft
+          # prod feed) that can start returning 403 or "no longer signed" and then
+          # make `apt-get update` fail for every repository, which is unrelated to
+          # this job. Drop those entries before updating so the gate stays
+          # deterministic; p7zip-full and unzip both come from Ubuntu.
+          sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null \
+            | xargs -r sudo rm -f
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends p7zip-full unzip
+          # Fail loudly here rather than deep inside a test if the AES extractor is missing.
+          command -v 7z || command -v 7za
 
       - name: Record runner and extractor metadata
         run: |
