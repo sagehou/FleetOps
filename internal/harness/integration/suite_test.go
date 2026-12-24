@@ -327,6 +327,10 @@ func publishCoverage() []string {
 	}
 
 	var problems []string
+	const submissionCase = "e2e/duplicate-plan-submission-returns-original-task"
+	if outcomes[submissionCase] != fixtures.OutcomePassed {
+		problems = append(problems, submissionCase+" must run and pass")
+	}
 	for _, id := range coverage.Covered {
 		if !passedCase(entries, outcomes, id) {
 			problems = append(problems, fmt.Sprintf(

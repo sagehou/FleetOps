@@ -489,8 +489,10 @@ func TestSubmitBindsTheApprovedPlanExactlyOnce(t *testing.T) {
 		t.Fatalf("duplicate submission created a second task: %s vs %s", second.Value.ID, first.Value.ID)
 	}
 	// A mismatched fingerprint is a distinct refusal, not a replay.
-	if _, err := h.engine.SubmitTask(context.Background(), operator(), testPlanID, "sha256:other", ""); err == nil {
-		t.Fatalf("a mismatched fingerprint must be refused")
+	_, err = h.engine.SubmitTask(context.Background(), operator(), testPlanID, "sha256:other", "")
+	var authErr *app.AuthError
+	if !errors.As(err, &authErr) || authErr.Code != app.AuthCodePlanFingerprintMismatch {
+		t.Fatalf("expected a fingerprint mismatch, got %v", err)
 	}
 	// An unapproved plan is refused as not executable.
 	h.insertPlan(t, testSecondPlan, "proposed", "")
@@ -504,6 +506,70 @@ func TestSubmitBindsTheApprovedPlanExactlyOnce(t *testing.T) {
 	}
 	if events[len(events)-1].Action != domain.AuditActionTaskCreated {
 		t.Fatalf("audit action = %q, want %q", events[len(events)-1].Action, domain.AuditActionTaskCreated)
+	}
+}
+
+func TestSubmitRequiresCurrentPermissionAndAllTargets(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	h.insertPlan(t, testPlanID, "approved", `[{"scope_type":"node","scope_id":"`+testNodeID+
+		`"},{"scope_type":"node","scope_id":"`+testOtherNodeID+`"}]`)
+	fp := h.planFingerprint(t, testPlanID)
+	partial := operator()
+	partial.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}}
+	viewer := operator()
+	viewer.Role = domain.RoleViewer
+	checkDenied := func() {
+		t.Helper()
+		for _, actor := range []app.Actor{partial, viewer} {
+			for _, key := range []string{"original-key", "another-key", ""} {
+				result, err := h.engine.SubmitTask(ctx, actor, testPlanID, fp, key)
+				if !isPermissionDenied(err) || result.Replayed || result.Value.ID != "" {
+					t.Fatalf("expected denial without task for %s, key %q, got %v, replay=%t, id=%q",
+						actor.Role, key, err, result.Replayed, result.Value.ID)
+				}
+			}
+		}
+	}
+	checkDenied()
+	first, err := h.engine.SubmitTask(ctx, operator(), testPlanID, fp, "original-key")
+	if err != nil || first.Replayed {
+		t.Fatalf("authorized first submission: replay=%t, err=%v", first.Replayed, err)
+	}
+	checkDenied()
+}
+
+func TestConcurrentSubmissionsBindOneTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	fp := h.planFingerprint(t, testPlanID)
+	const callers = 4
+	var results [callers]app.IdempotentResult[domain.Task]
+	var errs [callers]error
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() {
+			<-start
+			results[i], errs[i] = h.engine.SubmitTask(context.Background(), operator(), testPlanID, fp, "shared-key")
+		})
+	}
+	close(start)
+	wg.Wait()
+	created := 0
+	for i, result := range results {
+		if errs[i] != nil || result.Value.ID == "" || result.Value.ID != results[0].Value.ID {
+			t.Fatalf("submission %d: id=%q, want %q, err=%v", i, result.Value.ID, results[0].Value.ID, errs[i])
+		}
+		if !result.Replayed {
+			created++
+		}
+	}
+	events := h.auditEvents(t, results[0].Value.ID)
+	if created != 1 || len(events) != 1 || events[0].Action != domain.AuditActionTaskCreated {
+		t.Fatalf("expected one creation and its audit, got %d creations and %d events", created, len(events))
 	}
 }
 
