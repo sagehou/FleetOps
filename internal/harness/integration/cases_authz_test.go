@@ -2,11 +2,13 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/agents"
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -92,10 +94,8 @@ func TestUnknownExecutionResultIsReconciled(t *testing.T) {
 
 // TestRevocationCancelsPendingTasks covers identity invariant 8.
 //
-// It runs the composed path against a real migrated SQLite database, the real audit chain and the
-// real Task Engine: a task an Agent has leased is stopped the moment its grant is revoked, and a
-// pending task is cancelled outright. The remaining #31 half is the account edit that triggers the
-// call; the engine half is what this case asserts.
+// Revoke the Agent through its application service with both a live claim
+// and a backlog larger than one page. Account changes have a separate entry point.
 func TestRevocationCancelsPendingTasks(t *testing.T) {
 	c := newCase(t, "revocation-cancels-pending", "e2e", "#31", "identity.8",
 		"a permission revocation immediately cancels pending tasks")
@@ -231,10 +231,35 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 	}
 	c.Step("task %s is leased to the Agent", taskID)
 
-	// The permission is revoked while the Agent holds the lease.
-	cancelled, err := engine.CancelOnPermissionRevocation(ctx, agentID, "permission_revoked")
-	c.NoError(err, "apply the revocation")
-	c.Require(cancelled == 1, "revocation must stop the held task, stopped %d", cancelled)
+	const pending = persistence.MaxPageLimit + 1
+	err = store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		for i := range pending {
+			id := fmt.Sprintf("aaaa0000-0000-4000-8000-%012d", i)
+			task, err := domain.HydrateTask(id, contract.TaskStatusApproved, plan.TaskType, plan.Risk, operator.Principal)
+			if err != nil {
+				return err
+			}
+			expires := instant.Add(time.Hour)
+			task.CreatedAt, task.UpdatedAt, task.ExpiresAt = instant, instant, &expires
+			task.Targets = planTargets
+			if err := repos.Tasks().CreateTask(ctx, *task); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	c.NoError(err, "seed pending tasks at the same instant")
+	identities, err := agents.New(agents.Config{Store: store, TaskRevoker: engine})
+	c.NoError(err, "build Agent service")
+	revoked, err := identities.RevokeAgent(ctx, operator, agentID, "permission_revoked", "")
+	c.NoError(err, "revoke Agent")
+	c.Require(revoked.Value.Status() == contract.AgentIdentityStatusRevoked, "identity must be revoked")
+	var stopped int
+	err = store.Database().Reader().QueryRowContext(ctx,
+		`SELECT count(*) FROM tasks WHERE status = 'cancelled' AND cancellation_requested_at IS NOT NULL`).Scan(&stopped)
+	c.NoError(err, "count committed cancellations")
+	c.Require(stopped == pending+1, "expected one claim and %d approvals to stop, got %d", pending, stopped)
+	c.Step("Agent revocation cancelled one held task and all %d pending tasks", pending)
 
 	stored, err := engine.GetTask(ctx, operator, taskID)
 	c.NoError(err, "read the task back")
@@ -244,7 +269,7 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		"a revocation must record when the stop was requested")
 	c.Step("revoked work stopped at %s", stored.Status())
 
-	// The revocation is idempotent: a replayed account edit must not double-count.
+	// A second pass must find no remaining eligible work.
 	again, err := engine.CancelOnPermissionRevocation(ctx, agentID, "permission_revoked")
 	c.NoError(err, "replay the revocation")
 	c.Require(again == 0, "a replayed revocation must be a no-op, stopped %d", again)

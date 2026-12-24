@@ -279,6 +279,9 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestPreviousAttemptUnknownClosesAReissuedTask \
 		TestRevokingAnAgentCancelsItsApprovedTask \
 		TestRevokingAnAgentCancelsItsClaimedTask \
+		TestAgentRevocationDrainsEveryApprovedPage \
+		TestAgentRevocationDrainsLeasesAcrossPages \
+		TestAgentRevocationRollsBackAndReplaysAfterRestart \
 		TestRevokingAnAgentStopsItsRunningTask \
 		TestTaskRoutesAreMountedAndReachTheEngine \
 		TestAcceptedTaskSurvivesCredentialExpiry; do \
