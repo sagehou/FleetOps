@@ -1878,55 +1878,57 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 	if agent.RevokedAt != nil {
 		createdBefore = *agent.RevokedAt
 	}
-	cancelled := 0
-	changed := make([]domain.Task, 0, 4)
-	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		leased, err := repos.Tasks().ListTasks(ctx, persistence.TaskFilter{
-			Statuses: []domain.TaskStatus{
-				contract.TaskStatusClaimed,
-				contract.TaskStatusRunning,
-			},
-			AgentID: &agentID,
-		}, persistence.Page{Limit: persistence.MaxPageLimit})
-		if err != nil {
-			return err
-		}
-		for _, task := range leased.Items {
-			if task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != agentID {
-				continue
-			}
-			if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
-				return err
-			}
-			changed = append(changed, task)
-			cancelled++
-		}
-
-		approved, err := repos.Tasks().ListTasks(ctx, persistence.TaskFilter{
+	filters := []persistence.TaskFilter{
+		{
+			Statuses: []domain.TaskStatus{contract.TaskStatusClaimed, contract.TaskStatusRunning},
+			AgentID:  &agentID,
+		},
+		{
 			Statuses: []domain.TaskStatus{contract.TaskStatusApproved},
 			NodeID:   &nodeID,
 			To:       &createdBefore,
-		}, persistence.Page{Limit: persistence.MaxPageLimit})
-		if err != nil {
-			return err
-		}
-		for _, task := range approved.Items {
-			if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
-				return err
+		},
+	}
+	var changed []domain.Task
+	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		// SQLite may replay the whole callback on contention. Only observations
+		// from the committed attempt may escape the transaction.
+		changed = nil
+		for _, filter := range filters {
+			// Every transition removes its row from this filter. Read the first
+			// remaining page in this transaction, even when timestamps tie.
+			for {
+				page, err := repos.Tasks().ListTasks(ctx, filter, persistence.Page{Limit: persistence.MaxPageLimit})
+				if err != nil {
+					return err
+				}
+				if page.HasMore && len(page.Items) == 0 {
+					return errors.New("task revocation made no progress")
+				}
+				for _, task := range page.Items {
+					if filter.AgentID != nil && (task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != agentID) {
+						return errors.New("task lease owner does not match the revoked Agent")
+					}
+					if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
+						return err
+					}
+					changed = append(changed, task)
+				}
+				if !page.HasMore {
+					break
+				}
 			}
-			changed = append(changed, task)
-			cancelled++
 		}
 		return nil
 	})
 	if err != nil {
-		return cancelled, mapStoreError(err)
+		return 0, mapStoreError(err)
 	}
 	for _, task := range changed {
 		s.publish(task)
 		s.observe(ctx, task)
 	}
-	return cancelled, nil
+	return len(changed), nil
 }
 
 // revokePending applies the permission-revocation trigger to one task.
@@ -1935,9 +1937,6 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 // has not started, so it is cancelled in one step, while a running task moves to `cancelling` and
 // waits for the Agent to confirm the stop at a safe checkpoint.
 func (s *Service) revokePending(ctx context.Context, repos persistence.Repositories, task *domain.Task, now domain.Timestamp, reason string) error {
-	if task.IsTerminal() {
-		return nil
-	}
 	previous := task.Status()
 	if err := task.ApplyTrigger("permission_revoked", now); err != nil {
 		return err

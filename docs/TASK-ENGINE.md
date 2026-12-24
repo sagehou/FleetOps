@@ -373,6 +373,15 @@ node is cancelled too: enrollment allows one active identity per node, so no oth
 claim it and leaving it would only strand it until the TTL. Approved tasks targeting a node group or
 the whole instance are left claimable by another node's Agent.
 
+The identity and key revocation commit first. The Task Engine then drains both
+eligible sets in one write transaction. Each transition removes its row from the
+selection, so reading the first remaining page also handles tied creation times.
+State and audit roll back together on failure, with zero committed transitions
+reported and no task change notifications. Retrying the explicit revocation after
+a restart uses the stored revocation time and leaves later approvals untouched.
+The write lock lasts for this transaction. Page size bounds each read, while
+post-commit notifications require memory proportional to the number of changes.
+
 ## Operational limits
 
 | Limit | Value | Why |
