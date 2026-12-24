@@ -320,7 +320,7 @@ func (s *Service) ListTasks(ctx context.Context, actor app.Actor, filter app.Tas
 	}
 	scope := actor.NodeScope()
 	limit := clampPageLimit(page.Limit)
-	stored, err := s.store.Tasks().ListTasks(ctx, persistence.TaskFilter{
+	query := persistence.TaskFilter{
 		Statuses:        filter.Statuses,
 		NodeID:          filter.NodeID,
 		From:            filter.From,
@@ -329,7 +329,15 @@ func (s *Service) ListTasks(ctx context.Context, actor app.Actor, filter app.Tas
 		Unrestricted:    scope.Unrestricted,
 		AllowedNodeIDs:  scope.NodeIDs,
 		AllowedGroupIDs: scope.GroupIDs,
-	}, persistence.Page{Cursor: page.Cursor, Limit: limit, Descending: strings.EqualFold(page.Order, "desc")})
+	}
+	if actor.Principal.Kind == contract.PrincipalKindAgent {
+		now := s.Now()
+		query.AgentID = &actor.Principal.ID
+		query.LeaseActiveAt = &now
+	}
+	stored, err := s.store.Tasks().ListTasks(ctx, query, persistence.Page{
+		Cursor: page.Cursor, Limit: limit, Descending: strings.EqualFold(page.Order, "desc"),
+	})
 	if err != nil {
 		return app.ListResult[domain.Task]{}, mapStoreError(err)
 	}
@@ -365,13 +373,14 @@ func (s *Service) GetTask(ctx context.Context, actor app.Actor, id domain.TaskID
 // may not see.
 func (s *Service) authorizeTask(ctx context.Context, actor app.Actor, task domain.Task) error {
 	if actor.Principal.Kind == contract.PrincipalKindAgent {
-		// An Agent sees only the tasks it holds. This is a separate rule from the human scope
-		// check because an Agent's lease is what grants it the task content; a revoked lease
-		// (expiry) removes the visibility.
-		if task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != actor.Principal.ID {
+		// Ownership is necessary in addition to scope. An expired lease may still
+		// have an owner recorded until the next sweep.
+		if task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != actor.Principal.ID ||
+			task.LeaseExpiresAt == nil || !task.LeaseExpiresAt.After(s.Now()) ||
+			(task.Status() != contract.TaskStatusClaimed && task.Status() != contract.TaskStatusRunning &&
+				task.Status() != contract.TaskStatusCancelling) {
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the task is not leased to this Agent")
 		}
-		return nil
 	}
 	if actor.HasInstanceScope() {
 		return nil

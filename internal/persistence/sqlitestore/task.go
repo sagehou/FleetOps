@@ -281,6 +281,10 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 		builder.WriteString(` AND t.claimed_by_agent_id = ?`)
 		args = append(args, *filter.AgentID)
 	}
+	if filter.LeaseActiveAt != nil {
+		builder.WriteString(" AND t.status IN ('claimed', 'running', 'cancelling') AND t.lease_expires_at > ?")
+		args = append(args, formatTime(*filter.LeaseActiveAt))
+	}
 	if filter.From != nil {
 		builder.WriteString(` AND t.created_at >= ?`)
 		args = append(args, formatTime(*filter.From))
@@ -289,7 +293,9 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 		builder.WriteString(` AND t.created_at <= ?`)
 		args = append(args, formatTime(*filter.To))
 	}
-	applyTaskScope(&builder, &args, filter)
+	if err := applyTaskScope(&builder, &args, filter); err != nil {
+		return persistence.TaskPage{}, err
+	}
 	if cursorKey != "" {
 		builder.WriteString(` AND t.created_at ` + comparison + ` ?`)
 		args = append(args, cursorKey)
@@ -326,39 +332,47 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 	return result, nil
 }
 
-// applyTaskScope narrows the query to the caller's authorized nodes before the page is cut.
-//
-// An unscoped filter is the storage layer's internal "no caller scope" query; the application
-// service always sets Scoped, so a forgotten scope cannot silently widen a list.
-func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.TaskFilter) {
-	switch {
-	case !filter.Scoped, filter.Unrestricted:
-		// The caller's scope is instance-wide (or the caller deliberately asked for the
-		// unscoped query); nothing to narrow.
-		return
-	case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0:
-		builder.WriteString(` AND 1 = 0`)
-		return
+// applyTaskScope mirrors authorizeTask before LIMIT. A narrow caller must cover
+// every target. Missing resources, unknown kinds and NULL comparisons all deny.
+func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.TaskFilter) error {
+	if !filter.Scoped || filter.Unrestricted {
+		return nil
 	}
-	clauses := make([]string, 0, 2)
-	if len(filter.AllowedNodeIDs) > 0 {
-		clauses = append(clauses, `json_extract(target.value, '$.scope_id') IN (`+placeholders(len(filter.AllowedNodeIDs))+`)`)
-		for _, id := range filter.AllowedNodeIDs {
-			*args = append(*args, id)
-		}
+	if len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0 {
+		builder.WriteString(" AND 1 = 0")
+		return nil
 	}
-	if len(filter.AllowedGroupIDs) > 0 {
-		// A group scope covers a task targeting any node in the group, so the node membership is
-		// resolved in SQL. Nested-group expansion is done by the authentication service before
-		// the filter is built, so a parent grant is already represented by its descendants.
-		clauses = append(clauses, `json_extract(target.value, '$.scope_id') IN (
-			SELECT id FROM nodes WHERE node_group_id IN (`+placeholders(len(filter.AllowedGroupIDs))+`))`)
-		for _, id := range filter.AllowedGroupIDs {
-			*args = append(*args, id)
-		}
+
+	// Bind each grant set once, independent of the number of targets. Nested
+	// groups have already been expanded by the authentication service.
+	groups, err := marshalJSON(filter.AllowedGroupIDs, "[]")
+	if err != nil {
+		return err
 	}
-	builder.WriteString(` AND EXISTS (SELECT 1 FROM json_each(t.targets) AS target
-		WHERE json_extract(target.value, '$.scope_type') = 'node' AND (` + strings.Join(clauses, " OR ") + `))`)
+	nodes, err := marshalJSON(filter.AllowedNodeIDs, "[]")
+	if err != nil {
+		return err
+	}
+	builder.WriteString(` AND json_array_length(t.targets) > 0 AND NOT EXISTS (
+		WITH granted_groups(id) AS (SELECT value FROM json_each(?)),
+		     granted_nodes(id) AS (
+		         SELECT value FROM json_each(?)
+		         UNION SELECT id FROM nodes WHERE node_group_id IN (SELECT id FROM granted_groups)
+		     )
+		SELECT 1 FROM json_each(t.targets) AS target
+		WHERE CASE json_extract(target.value, '$.scope_type')
+			WHEN 'node' THEN json_extract(target.value, '$.scope_id') IN (SELECT id FROM granted_nodes)
+			WHEN 'node_group' THEN json_extract(target.value, '$.scope_id') IN (SELECT id FROM granted_groups)
+			WHEN 'resource' THEN EXISTS (
+				SELECT 1 FROM resources r JOIN nodes n ON n.id = r.node_id
+				WHERE r.id = json_extract(target.value, '$.scope_id')
+				  AND n.id IN (SELECT id FROM granted_nodes)
+			)
+			ELSE 0
+		END IS NOT TRUE
+	)`)
+	*args = append(*args, groups, nodes)
+	return nil
 }
 
 // ClaimCandidates returns the oldest approved, unexpired tasks.

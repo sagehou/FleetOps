@@ -127,6 +127,9 @@ type TaskFilter struct {
 	To       *domain.Timestamp
 	// AgentID restricts the list to tasks leased by one Agent.
 	AgentID *domain.AgentIdentityID
+	// LeaseActiveAt limits Agent reads to live leases. Internal revocation also
+	// needs expired, unswept rows and leaves this unset.
+	LeaseActiveAt *domain.Timestamp
 	// Scoped marks the authorization set as authoritative.
 	Scoped          bool
 	Unrestricted    bool
