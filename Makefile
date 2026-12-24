@@ -258,6 +258,8 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestLateResultFromSupersededAttemptIsRefused \
 		TestDuplicateResultIsIdempotent \
 		TestUnknownOutcomeCannotBeOverwrittenByAResult \
+		TestTaskReadScopeMatchesEveryTarget \
+		TestAgentTaskReadsRequireLiveOwnedLeaseAndScope \
 		TestTaskListScopeIsAppliedBeforePaging \
 		TestTaskCancellationLedgerIsAppendOnly \
 		TestTaskStateSurvivesReopen \
@@ -2724,6 +2726,7 @@ integration: go-build ## Run the integration harness suite into $(HARNESS_ARTIFA
 	FLEETOPS_HARNESS_BINARIES=$(GOBIN_DIR) \
 		$(GO) test -count=1 -timeout $(HARNESS_TIMEOUT) -v ./internal/harness/integration/... \
 		| tee "$$artifacts/harness-gotest.log"
+	grep -q -- "--- PASS: TestTaskReadScopeBeforePagination " "$${FLEETOPS_HARNESS_ARTIFACTS:-$(HARNESS_ARTIFACTS)}/harness-gotest.log"
 
 .PHONY: harness-verify
 harness-verify: ## Run the harness unit tests (the suite runs under `integration`)
