@@ -2193,6 +2193,13 @@ healthchecks-test: ## Run Healthchecks binding, ping, retry, isolation and secre
 		-coverprofile=$(HEALTHCHECK_DIR)/coverage.out \
 		$(HEALTHCHECK_PACKAGES) 2>&1 | tee $(HEALTHCHECK_DIR)/test.log
 
+	for name in TestHealthchecksInsertAuditRollback TestHealthchecksStopAuditRollback \
+		TestHealthchecksThresholdAuditRollback TestHealthchecksLateWorkAfterUnbind \
+		TestHealthchecksOverlappingDelivery TestHealthchecksAutomaticPauseFailure \
+		TestHealthchecksOrphanRequiresConfirmedAbsence; do
+		grep -Fq -- "--- PASS: $$name (" $(HEALTHCHECK_DIR)/test.log || { echo "Missing pass: $$name"; exit 1; }
+	done
+
 .PHONY: healthchecks-test-repeat
 healthchecks-test-repeat: ## Re-run the deduplication, retry and transition-timing tests
 	mkdir -p $(HEALTHCHECK_DIR)

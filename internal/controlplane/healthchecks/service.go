@@ -39,9 +39,9 @@ type API interface {
 	DefaultPingURL(checkUUID string) string
 }
 
-// AuditRecorder appends one audit event.
+// AuditRecorder appends an event in the caller's local transaction.
 type AuditRecorder interface {
-	Record(ctx context.Context, event domain.AuditEvent) (domain.AuditEvent, error)
+	RecordTx(ctx context.Context, repos persistence.Repositories, event domain.AuditEvent) (domain.AuditEvent, error)
 }
 
 // Config configures the healthcheck service.
@@ -150,7 +150,7 @@ func (s *Service) CreateCheck(ctx context.Context, actor app.Actor, input domain
 	if input.PeriodSeconds < 0 || input.GraceSeconds < 0 {
 		return domain.HealthcheckBinding{}, fmt.Errorf("%w: period and grace must not be negative", ErrInvalid)
 	}
-	if err := s.authorizeNode(ctx, actor, input.NodeID, true); err != nil {
+	if err := authorizeNode(ctx, s.store, actor, input.NodeID, true); err != nil {
 		return domain.HealthcheckBinding{}, err
 	}
 	existing, err := s.store.Healthchecks().GetBindingForNodeTask(ctx, input.NodeID, input.TaskType)
@@ -223,14 +223,9 @@ func (s *Service) CreateCheck(ctx context.Context, actor app.Actor, input domain
 		s.pauseOrphan(ctx, check.UUID)
 		return domain.HealthcheckBinding{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	if err := s.store.Healthchecks().CreateBinding(ctx, binding); err != nil {
+	if err := s.insertBinding(ctx, actor, binding, domain.AuditActionHealthcheckCheckCreated, "create"); err != nil {
 		s.pauseOrphan(ctx, check.UUID)
-		return domain.HealthcheckBinding{}, mapHealthcheckStoreError(err)
-	}
-	if err := s.auditBinding(ctx, actor, domain.AuditActionHealthcheckCheckCreated, binding, map[string]any{
-		"operation": "create",
-	}); err != nil {
-		return binding, err
+		return domain.HealthcheckBinding{}, err
 	}
 	return binding, nil
 }
@@ -247,7 +242,7 @@ func (s *Service) BindCheck(ctx context.Context, actor app.Actor, input domain.H
 	if err := domain.ValidateHealthcheckCheckUUID(input.CheckUUID); err != nil {
 		return domain.HealthcheckBinding{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	if err := s.authorizeNode(ctx, actor, input.NodeID, true); err != nil {
+	if err := authorizeNode(ctx, s.store, actor, input.NodeID, true); err != nil {
 		return domain.HealthcheckBinding{}, err
 	}
 	if existing, err := s.store.Healthchecks().FindLiveBindingByCheck(ctx, input.CheckUUID); err == nil {
@@ -303,15 +298,22 @@ func (s *Service) BindCheck(ctx context.Context, actor app.Actor, input domain.H
 	if err := binding.Validate(); err != nil {
 		return domain.HealthcheckBinding{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	if err := s.store.Healthchecks().CreateBinding(ctx, binding); err != nil {
-		return domain.HealthcheckBinding{}, mapHealthcheckStoreError(err)
-	}
-	if err := s.auditBinding(ctx, actor, domain.AuditActionHealthcheckCheckBound, binding, map[string]any{
-		"operation": "bind",
-	}); err != nil {
-		return binding, err
+	if err := s.insertBinding(ctx, actor, binding, domain.AuditActionHealthcheckCheckBound, "bind"); err != nil {
+		return domain.HealthcheckBinding{}, err
 	}
 	return binding, nil
+}
+
+func (s *Service) insertBinding(ctx context.Context, actor app.Actor, binding domain.HealthcheckBinding, action, operation string) error {
+	return s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := authorizeNode(ctx, repos, actor, binding.NodeID, true); err != nil {
+			return err
+		}
+		if err := repos.Healthchecks().CreateBinding(ctx, binding); err != nil {
+			return mapHealthcheckStoreError(err)
+		}
+		return s.auditBinding(ctx, repos, actor, action, binding, map[string]any{"operation": operation})
+	})
 }
 
 // Pause pauses a binding and its remote check.
@@ -333,25 +335,10 @@ func (s *Service) Pause(ctx context.Context, actor app.Actor, bindingID string) 
 	if err := s.api.PauseCheck(ctx, binding.CheckUUID); err != nil {
 		return domain.HealthcheckBinding{}, mapHealthcheckAPIError(err)
 	}
-	now := s.Now()
-	binding.State = domain.HealthcheckBindingPaused
-	binding.UpdatedAt = now
-	binding.LastErrorCode = ""
-	binding.LastError = ""
-	if err := s.store.Healthchecks().UpdateBinding(ctx, binding); err != nil {
-		return domain.HealthcheckBinding{}, mapHealthcheckStoreError(err)
-	}
-	if _, err := s.store.Healthchecks().ExpirePingsForBinding(ctx, binding.ID, now,
-		domain.HealthcheckReasonBindingPaused); err != nil {
-		return binding, fmt.Errorf("cancel pending healthcheck pings: %w", err)
-	}
-	if err := s.auditBinding(ctx, actor, domain.AuditActionHealthcheckCheckPaused, binding, map[string]any{
-		"operation": "pause",
-		"reason":    "operator_request",
-	}); err != nil {
-		return binding, err
-	}
-	return binding, nil
+	paused, _, err := s.stopBinding(ctx, binding.ID, bindingStop{
+		actor: actor, now: s.Now(), target: domain.HealthcheckBindingPaused,
+	})
+	return paused, err
 }
 
 // Unbind releases a binding without deleting the remote check.
@@ -367,41 +354,101 @@ func (s *Service) Unbind(ctx context.Context, actor app.Actor, bindingID string)
 	if binding.State == domain.HealthcheckBindingUnbound {
 		return binding, nil
 	}
-	var (
-		remoteErr     error
-		remoteCode    string
-		remoteMessage string
-	)
+	var remoteErr error
 	if binding.Mode == domain.HealthcheckManaged {
 		remoteErr = s.api.PauseCheck(ctx, binding.CheckUUID)
-		if remoteErr != nil {
-			remoteCode = healthcheckAPIErrorCode(remoteErr)
-			remoteMessage = sanitizeHealthcheckError(remoteErr)
-			s.logger.Warn("healthcheck remained active after unbind",
-				slog.String("binding_id", binding.ID),
-				slog.String("error_code", remoteCode))
+	}
+	unbound, changed, err := s.stopBinding(ctx, binding.ID, bindingStop{
+		actor: actor, now: s.Now(), target: domain.HealthcheckBindingUnbound, remoteErr: remoteErr,
+	})
+	if changed && remoteErr != nil {
+		s.logger.Warn("healthcheck remote pause failed during unbind",
+			slog.String("binding_id", binding.ID),
+			slog.String("error_code", unbound.LastErrorCode))
+	}
+	return unbound, err
+}
+
+type bindingStop struct {
+	actor     app.Actor
+	now       domain.Timestamp
+	target    domain.HealthcheckBindingState
+	automatic bool
+	remoteErr error
+}
+
+// stopBinding reloads mutable fields after the remote call. A late result must never
+// overwrite a newer delivery or move an unbound row back to paused.
+func (s *Service) stopBinding(ctx context.Context, id string, stop bindingStop) (domain.HealthcheckBinding, bool, error) {
+	var current domain.HealthcheckBinding
+	changed := false
+	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		repo := repos.Healthchecks()
+		var err error
+		changed = false
+		current, err = repo.GetBinding(ctx, id)
+		if err != nil {
+			return mapHealthcheckStoreError(err)
 		}
+		if stop.automatic {
+			node, err := repos.Nodes().GetNode(ctx, current.NodeID)
+			if err != nil {
+				return err
+			}
+			if current.State != domain.HealthcheckBindingActive ||
+				(node.Status() != contract.NodeStatusDisabled && node.Status() != contract.NodeStatusRetired) {
+				return nil
+			}
+		} else if err := authorizeNode(ctx, repos, stop.actor, current.NodeID, true); err != nil {
+			return err
+		}
+		if current.State == stop.target {
+			return nil
+		}
+		if current.State == domain.HealthcheckBindingUnbound {
+			return ErrConflict
+		}
+		current.UpdatedAt = stop.now
+		current.LastErrorCode = ""
+		current.LastError = ""
+		if stop.remoteErr != nil {
+			current.LastErrorCode = healthcheckAPIErrorCode(stop.remoteErr)
+			current.LastError = sanitizeHealthcheckError(stop.remoteErr)
+			if stop.target == domain.HealthcheckBindingPaused {
+				// A failed automatic pause is a diagnostic, not a state transition.
+				return repo.UpdateBinding(ctx, current)
+			}
+		}
+
+		action := domain.AuditActionHealthcheckCheckPaused
+		reason := domain.HealthcheckReasonBindingPaused
+		detail := map[string]any{"operation": "pause", "reason": "operator_request"}
+		if stop.target == domain.HealthcheckBindingUnbound {
+			action = domain.AuditActionHealthcheckCheckUnbound
+			reason = domain.HealthcheckReasonBindingUnbound
+			detail = map[string]any{"operation": "unbind"}
+			if current.Mode == domain.HealthcheckManaged {
+				detail["remote_pause_ok"] = stop.remoteErr == nil
+				detail["remote_error_code"] = current.LastErrorCode
+			}
+		}
+		if stop.automatic {
+			detail = map[string]any{"operation": "node_disable", "reason": "node_disabled"}
+		}
+		current.State = stop.target
+		if err := repo.UpdateBinding(ctx, current); err != nil {
+			return mapHealthcheckStoreError(err)
+		}
+		if _, err := repo.ExpirePingsForBinding(ctx, id, stop.now, reason); err != nil {
+			return fmt.Errorf("cancel pending healthcheck pings: %w", err)
+		}
+		changed = true
+		return s.auditBinding(ctx, repos, stop.actor, action, current, detail)
+	})
+	if err != nil {
+		return domain.HealthcheckBinding{}, false, err
 	}
-	now := s.Now()
-	binding.State = domain.HealthcheckBindingUnbound
-	binding.UpdatedAt = now
-	binding.LastErrorCode = remoteCode
-	binding.LastError = remoteMessage
-	if err := s.store.Healthchecks().UpdateBinding(ctx, binding); err != nil {
-		return domain.HealthcheckBinding{}, mapHealthcheckStoreError(err)
-	}
-	if _, err := s.store.Healthchecks().ExpirePingsForBinding(ctx, binding.ID, now,
-		domain.HealthcheckReasonBindingUnbound); err != nil {
-		return binding, fmt.Errorf("cancel pending healthcheck pings: %w", err)
-	}
-	if err := s.auditBinding(ctx, actor, domain.AuditActionHealthcheckCheckUnbound, binding, map[string]any{
-		"operation":         "unbind",
-		"remote_pause_ok":   remoteErr == nil,
-		"remote_error_code": remoteCode,
-	}); err != nil {
-		return binding, err
-	}
-	return binding, nil
+	return current, changed, nil
 }
 
 // ListBindings returns the bindings visible to the caller.
@@ -412,7 +459,7 @@ func (s *Service) ListBindings(ctx context.Context, actor app.Actor, nodeID *dom
 	filter := domain.HealthcheckBindingFilter{}
 	switch {
 	case nodeID != nil:
-		if err := s.authorizeNode(ctx, actor, *nodeID, false); err != nil {
+		if err := authorizeNode(ctx, s.store, actor, *nodeID, false); err != nil {
 			return nil, err
 		}
 		filter.NodeID = nodeID
@@ -442,7 +489,7 @@ func (s *Service) ListPings(ctx context.Context, actor app.Actor, bindingID stri
 	if err != nil {
 		return nil, mapHealthcheckStoreError(err)
 	}
-	if err := s.authorizeNode(ctx, actor, binding.NodeID, false); err != nil {
+	if err := authorizeNode(ctx, s.store, actor, binding.NodeID, false); err != nil {
 		return nil, err
 	}
 	if limit <= 0 || limit > 200 {
@@ -526,7 +573,19 @@ func (s *Service) TaskTransitioned(ctx context.Context, transition domain.TaskTr
 	ping.NextAttemptAt = &now
 	ping.CreatedAt = now
 	ping.UpdatedAt = now
-	inserted, err := s.store.Healthchecks().EnqueuePing(ctx, ping, s.queue.MaxPending)
+	var inserted bool
+	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		inserted = false
+		current, err := repos.Healthchecks().GetBinding(ctx, binding.ID)
+		if err != nil {
+			return err
+		}
+		if current.State != domain.HealthcheckBindingActive {
+			return nil
+		}
+		inserted, err = repos.Healthchecks().EnqueuePing(ctx, ping, s.queue.MaxPending)
+		return err
+	})
 	if err != nil {
 		s.logger.Warn("healthcheck ping enqueue failed",
 			slog.String("task_id", transition.TaskID),
@@ -534,7 +593,7 @@ func (s *Service) TaskTransitioned(ctx context.Context, transition domain.TaskTr
 		return
 	}
 	if !inserted {
-		s.logger.Debug("healthcheck ping already queued",
+		s.logger.Debug("healthcheck ping duplicate or binding stopped",
 			slog.String("task_id", transition.TaskID),
 			slog.String("kind", string(kind)))
 	}
@@ -617,43 +676,31 @@ func (s *Service) reconcileDisabledNodes(ctx context.Context, now domain.Timesta
 	}
 	result.checked = len(bindings)
 	for _, binding := range bindings {
+		stop := bindingStop{actor: healthcheckSystemActor(), now: now, automatic: true}
 		switch binding.Mode {
 		case domain.HealthcheckManaged:
-			if err := s.api.PauseCheck(ctx, binding.CheckUUID); err != nil {
-				binding.LastErrorCode = healthcheckAPIErrorCode(err)
-				binding.LastError = sanitizeHealthcheckError(err)
-				binding.UpdatedAt = now
-				if updateErr := s.store.Healthchecks().UpdateBinding(ctx, binding); updateErr != nil {
-					return result, fmt.Errorf("record healthcheck pause failure: %w", updateErr)
-				}
-				s.logger.Warn("healthcheck pause on disabled node failed",
-					slog.String("binding_id", binding.ID),
-					slog.String("error_code", binding.LastErrorCode))
-				continue
-			}
-			binding.State = domain.HealthcheckBindingPaused
-			binding.UpdatedAt = now
-			binding.LastErrorCode = ""
-			binding.LastError = ""
-			if err := s.store.Healthchecks().UpdateBinding(ctx, binding); err != nil {
-				return result, fmt.Errorf("pause healthcheck binding: %w", err)
-			}
-			result.paused++
-			s.recordSystemBindingAudit(ctx, domain.AuditActionHealthcheckCheckPaused, binding, "node_disabled")
+			stop.target = domain.HealthcheckBindingPaused
+			stop.remoteErr = s.api.PauseCheck(ctx, binding.CheckUUID)
 		case domain.HealthcheckLinked:
-			binding.State = domain.HealthcheckBindingUnbound
-			binding.UpdatedAt = now
-			if err := s.store.Healthchecks().UpdateBinding(ctx, binding); err != nil {
-				return result, fmt.Errorf("unbind healthcheck binding: %w", err)
-			}
-			if _, err := s.store.Healthchecks().ExpirePingsForBinding(ctx, binding.ID, now,
-				domain.HealthcheckReasonBindingUnbound); err != nil {
-				return result, fmt.Errorf("cancel pending healthcheck pings: %w", err)
-			}
-			result.unbound++
-			s.recordSystemBindingAudit(ctx, domain.AuditActionHealthcheckCheckUnbound, binding, "node_disabled")
+			stop.target = domain.HealthcheckBindingUnbound
 		default:
 			return result, fmt.Errorf("%w: undeclared management mode %q", persistence.ErrInvalidRecord, binding.Mode)
+		}
+		current, changed, err := s.stopBinding(ctx, binding.ID, stop)
+		if err != nil {
+			return result, fmt.Errorf("reconcile healthcheck binding: %w", err)
+		}
+		if stop.remoteErr != nil {
+			s.logger.Warn("healthcheck pause on disabled node failed",
+				slog.String("binding_id", binding.ID),
+				slog.String("error_code", healthcheckAPIErrorCode(stop.remoteErr)))
+		}
+		if changed {
+			if current.State == domain.HealthcheckBindingPaused {
+				result.paused++
+			} else {
+				result.unbound++
+			}
 		}
 	}
 	return result, nil
@@ -720,49 +767,79 @@ func (s *Service) deliverPing(ctx context.Context, ping domain.HealthcheckPing, 
 		return "", false, false, fmt.Errorf("undeclared healthcheck outcome %q", outcome)
 	}
 
-	recorded, err := s.store.Healthchecks().RecordPingAttempt(ctx, persistence.HealthcheckPingUpdate{
-		Ping:             updated,
-		ExpectedAttempts: ping.Attempts,
-	})
-	if err != nil {
+	recorded, alerted, err := s.recordDelivery(ctx, updated, outcome)
+	if err != nil || !recorded {
 		return "", false, false, err
 	}
-	if !recorded {
-		return "", false, false, nil
-	}
-
-	alerted := false
-	previousFailures := binding.ConsecutiveFailures
-	binding.UpdatedAt = now
-	binding.LastPingAt = &now
-	binding.LastPingKind = ping.Kind
-	binding.LastPingOutcome = outcome
-	binding.LastStatusCode = result.StatusCode
-	binding.LastLatencyMS = updated.LatencyMS
-	binding.LastErrorCode = updated.LastErrorCode
-	binding.LastError = updated.LastError
-	switch {
-	case outcome == domain.HealthcheckAttemptDelivered:
-		binding.ConsecutiveFailures = 0
-		if previousFailures >= s.queue.FailureThreshold {
-			alerted = true
-			s.recordPingAlert(ctx, binding, domain.AuditActionHealthcheckPingRecovered, previousFailures)
-		}
-	case updated.State == domain.HealthcheckPingFailed:
-		binding.ConsecutiveFailures++
-		if previousFailures < s.queue.FailureThreshold &&
-			binding.ConsecutiveFailures >= s.queue.FailureThreshold {
-			alerted = true
-			s.recordPingAlert(ctx, binding, domain.AuditActionHealthcheckPingFailed, previousFailures)
-		}
-	default:
-		// A scheduled retry is observable on the ping row but does not increase the
-		// consecutive-failure counter: only a terminal outcome means the check-in was lost.
-	}
-	if err := s.store.Healthchecks().UpdateBinding(ctx, binding); err != nil {
-		return "", false, false, fmt.Errorf("record healthcheck delivery on binding: %w", err)
-	}
 	return updated.State, true, alerted, nil
+}
+
+// recordDelivery counts only attempts that win the pending-row comparison. The binding
+// counter and an optional threshold event must commit with that same attempt.
+func (s *Service) recordDelivery(ctx context.Context, ping domain.HealthcheckPing, outcome domain.HealthcheckAttemptOutcome) (bool, bool, error) {
+	var recorded bool
+	var action string
+	var binding domain.HealthcheckBinding
+	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		repo := repos.Healthchecks()
+		var err error
+		recorded, action = false, ""
+		binding, err = repo.GetBinding(ctx, ping.BindingID)
+		if err != nil {
+			return err
+		}
+		if binding.State != domain.HealthcheckBindingActive {
+			return nil
+		}
+		recorded, err = repo.RecordPingAttempt(ctx, persistence.HealthcheckPingUpdate{
+			Ping:             ping,
+			ExpectedAttempts: ping.Attempts - 1,
+		})
+		if err != nil || !recorded {
+			return err
+		}
+		previous := binding.ConsecutiveFailures
+		binding.UpdatedAt = ping.UpdatedAt
+		binding.LastPingAt = &ping.UpdatedAt
+		binding.LastPingKind = ping.Kind
+		binding.LastPingOutcome = outcome
+		binding.LastStatusCode = ping.StatusCode
+		binding.LastLatencyMS = ping.LatencyMS
+		binding.LastErrorCode = ping.LastErrorCode
+		binding.LastError = ping.LastError
+		if outcome == domain.HealthcheckAttemptDelivered {
+			binding.ConsecutiveFailures = 0
+			if previous >= s.queue.FailureThreshold {
+				action = domain.AuditActionHealthcheckPingRecovered
+			}
+		} else if ping.State == domain.HealthcheckPingFailed {
+			binding.ConsecutiveFailures++
+			if binding.ConsecutiveFailures == s.queue.FailureThreshold {
+				action = domain.AuditActionHealthcheckPingFailed
+			}
+		}
+		if err := repo.UpdateBinding(ctx, binding); err != nil {
+			return fmt.Errorf("record healthcheck delivery on binding: %w", err)
+		}
+		if action != "" {
+			return s.recordPingAlert(ctx, repos, binding, action, previous)
+		}
+		return nil
+	})
+	if err != nil {
+		return false, false, err
+	}
+	if action != "" {
+		level := slog.LevelWarn
+		if action == domain.AuditActionHealthcheckPingRecovered {
+			level = slog.LevelInfo
+		}
+		s.logger.Log(ctx, level, "healthcheck failure threshold state changed",
+			slog.String("binding_id", binding.ID),
+			slog.String("action", action),
+			slog.Int("consecutive_failures", binding.ConsecutiveFailures))
+	}
+	return recorded, action != "", nil
 }
 
 // expirePing cancels one due ping whose binding no longer accepts check-ins.
@@ -834,14 +911,14 @@ func (s *Service) bindingForWrite(ctx context.Context, actor app.Actor, bindingI
 	if err != nil {
 		return domain.HealthcheckBinding{}, mapHealthcheckStoreError(err)
 	}
-	if err := s.authorizeNode(ctx, actor, binding.NodeID, true); err != nil {
+	if err := authorizeNode(ctx, s.store, actor, binding.NodeID, true); err != nil {
 		return domain.HealthcheckBinding{}, err
 	}
 	return binding, nil
 }
 
 // authorizeNode enforces the node permission and the caller's node/group scope.
-func (s *Service) authorizeNode(ctx context.Context, actor app.Actor, nodeID domain.NodeID, write bool) error {
+func authorizeNode(ctx context.Context, repos persistence.Repositories, actor app.Actor, nodeID domain.NodeID, write bool) error {
 	if actor.Principal.ID == "" || !actor.Principal.IsHuman() {
 		return ErrForbidden
 	}
@@ -852,7 +929,7 @@ func (s *Service) authorizeNode(ctx context.Context, actor app.Actor, nodeID dom
 	if !actor.Can(permission) {
 		return ErrForbidden
 	}
-	node, err := s.store.Nodes().GetNode(ctx, nodeID)
+	node, err := repos.Nodes().GetNode(ctx, nodeID)
 	if errors.Is(err, persistence.ErrNotFound) {
 		return ErrNotFound
 	}
@@ -890,7 +967,7 @@ func (s *Service) allowedNodeIDs(ctx context.Context, actor app.Actor) ([]domain
 }
 
 // auditBinding appends one binding mutation.
-func (s *Service) auditBinding(ctx context.Context, actor app.Actor, action string, binding domain.HealthcheckBinding, detail map[string]any) error {
+func (s *Service) auditBinding(ctx context.Context, repos persistence.Repositories, actor app.Actor, action string, binding domain.HealthcheckBinding, detail map[string]any) error {
 	payload := map[string]any{
 		"binding_id":      binding.ID,
 		"node_id":         binding.NodeID,
@@ -910,34 +987,18 @@ func (s *Service) auditBinding(ctx context.Context, actor app.Actor, action stri
 		Sensitivity: contract.SensitivityInternal,
 		Detail:      payload,
 	}
-	if _, err := s.audit.Record(ctx, event); err != nil {
+	if _, err := s.audit.RecordTx(ctx, repos, event); err != nil {
 		return fmt.Errorf("healthchecks: record audit: %w", err)
 	}
 	return nil
 }
 
-// recordSystemBindingAudit records a reconciliation change. A failure is logged rather than
-// aborting the pass: the local state change is already committed and other bindings must still be
-// reconciled.
-func (s *Service) recordSystemBindingAudit(ctx context.Context, action string, binding domain.HealthcheckBinding, reason string) {
-	if err := s.auditBinding(ctx, healthcheckSystemActor(), action, binding, map[string]any{
-		"operation": "node_disable",
-		"reason":    reason,
-	}); err != nil {
-		s.logger.Warn("healthcheck reconciliation audit failed",
-			slog.String("binding_id", binding.ID),
-			slog.String("error", err.Error()))
-	}
-}
-
 // recordPingAlert records the threshold crossing exactly once: on the transition from below the
 // threshold to at-or-above it, and on recovery from at-or-above it.
-func (s *Service) recordPingAlert(ctx context.Context, binding domain.HealthcheckBinding, action string, previousFailures int) {
+func (s *Service) recordPingAlert(ctx context.Context, repos persistence.Repositories, binding domain.HealthcheckBinding, action string, previousFailures int) error {
 	outcome := contract.AuditOutcomeFailure
-	level := slog.LevelWarn
 	if action == domain.AuditActionHealthcheckPingRecovered {
 		outcome = contract.AuditOutcomeSuccess
-		level = slog.LevelInfo
 	}
 	event := domain.AuditEvent{
 		Action:      action,
@@ -956,26 +1017,24 @@ func (s *Service) recordPingAlert(ctx context.Context, binding domain.Healthchec
 			"error_code":           binding.LastErrorCode,
 		},
 	}
-	if _, err := s.audit.Record(ctx, event); err != nil {
-		s.logger.Error("healthcheck alert audit failed",
-			slog.String("binding_id", binding.ID),
-			slog.String("error", err.Error()))
+	if _, err := s.audit.RecordTx(ctx, repos, event); err != nil {
+		return fmt.Errorf("record healthcheck alert: %w", err)
 	}
-	s.logger.Log(ctx, level, "healthcheck failure threshold state changed",
-		slog.String("binding_id", binding.ID),
-		slog.String("action", action),
-		slog.Int("consecutive_failures", binding.ConsecutiveFailures))
+	return nil
 }
 
 // pauseOrphan pauses a remotely created check whose local binding could not be stored.
 func (s *Service) pauseOrphan(ctx context.Context, checkUUID string) {
 	// A uuid that already has a live binding is not this caller's orphan: pausing it would
 	// modify someone else's check. Only a check with no live binding is safe to compensate.
-	if _, err := s.store.Healthchecks().FindLiveBindingByCheck(ctx, checkUUID); err == nil {
-		return
-	}
 	pauseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if _, err := s.store.Healthchecks().FindLiveBindingByCheck(pauseCtx, checkUUID); !errors.Is(err, persistence.ErrNotFound) {
+		if err != nil {
+			s.logger.Warn("healthcheck orphan lookup failed")
+		}
+		return
+	}
 	if err := s.api.PauseCheck(pauseCtx, checkUUID); err != nil {
 		s.logger.Warn("healthcheck orphan could not be paused",
 			slog.String("error_code", healthcheckAPIErrorCode(err)))
