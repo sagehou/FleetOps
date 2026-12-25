@@ -72,7 +72,9 @@ stores. Only `e2e/cross-module-vertical-slice` supplies evidence for `persistenc
 After enrollment and again after both processes restart and reconnect, the case opens
 fresh read-only connections to the existing `fleetops.db` and `agent-state.db` files.
 It checks that they are distinct regular files by file identity, that each uses WAL
-and that neither contains the other component's selected table. It reads the enrolled
+and that the two sets of application table names are disjoint. The comparison ignores
+ASCII case and excludes SQLite's reserved `sqlite_` prefix. A future deliberate reuse
+of a table name requires review of this assertion. The case reads the enrolled
 Agent's heartbeat on the Control Plane and matches that identity to accepted revision 1
 on the Agent. This covers the supervised deployment with separate local data directories.
 Deployment safeguards against operator misconfiguration and backup recovery require

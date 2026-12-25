@@ -28,12 +28,13 @@ func verifyProductDatabases(ctx context.Context, controlPath, agentPath, agentID
 	if !control.Mode().IsRegular() || !agent.Mode().IsRegular() || os.SameFile(control, agent) {
 		return fmt.Errorf("expected two distinct regular database files")
 	}
+	tables := make(map[string]bool)
 	for _, check := range []struct {
-		name, path, peerTable, query string
+		name, path, query string
 	}{
-		{"Control Plane", controlPath, "agent_config_revision",
+		{"Control Plane", controlPath,
 			`SELECT EXISTS(SELECT 1 FROM agent_heartbeats WHERE agent_id = ?)`},
-		{"Agent", agentPath, "agent_heartbeats",
+		{"Agent", agentPath,
 			`SELECT EXISTS(SELECT 1 FROM agent_identity i JOIN agent_config_revision r USING (singleton)
 			 WHERE i.singleton = 1 AND i.agent_identity_id = ? AND r.revision = 1)`},
 	} {
@@ -50,12 +51,8 @@ func verifyProductDatabases(ctx context.Context, controlPath, agentPath, agentID
 		if !strings.EqualFold(mode, "wal") {
 			return fmt.Errorf("%s database is not in WAL mode", check.name)
 		}
-		peer, err := probe.count(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name = ? COLLATE NOCASE`, check.peerTable)
-		if err != nil {
+		if err := checkTableOwnership(ctx, probe.db, tables); err != nil {
 			return fmt.Errorf("inspect %s schema: %w", check.name, err)
-		}
-		if peer != 0 {
-			return fmt.Errorf("%s contains peer table %s", check.name, check.peerTable)
 		}
 		present, err := probe.scalarInt(ctx, check.query, agentID)
 		if err != nil {
@@ -66,6 +63,28 @@ func verifyProductDatabases(ctx context.Context, controlPath, agentPath, agentID
 		}
 	}
 	return nil
+}
+
+// The two product schemas currently have disjoint table names. SQLite's
+// internal tables (for example sqlite_sequence) can occur in both files.
+func checkTableOwnership(ctx context.Context, db *sql.DB, seen map[string]bool) error {
+	rows, err := db.QueryContext(ctx, `SELECT lower(name) FROM sqlite_schema
+		WHERE type = 'table' AND lower(name) NOT GLOB 'sqlite_*'`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if seen[name] {
+			return fmt.Errorf("application table present in both databases")
+		}
+		seen[name] = true
+	}
+	return rows.Err()
 }
 
 // A passing store double or a vertical slice without both observations must
@@ -112,9 +131,11 @@ func TestProductDatabaseIsolation(t *testing.T) {
 		}
 	}
 	execute(control, `PRAGMA journal_mode=WAL;
+		CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT);
 		CREATE TABLE agent_heartbeats(agent_id TEXT);
 		INSERT INTO agent_heartbeats VALUES ('enrolled')`)
 	execute(agent, `PRAGMA journal_mode=WAL;
+		CREATE TABLE agent_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT);
 		CREATE TABLE agent_identity(singleton INTEGER, agent_identity_id TEXT);
 		CREATE TABLE agent_config_revision(singleton INTEGER, revision INTEGER);
 		INSERT INTO agent_identity VALUES (1, 'enrolled');
@@ -141,12 +162,14 @@ func TestProductDatabaseIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	reject(alias, "distinct regular")
-	execute(agent, "CREATE TABLE Agent_Heartbeats(id TEXT)")
-	reject(agent, "Agent contains peer table")
-	execute(agent, "DROP TABLE Agent_Heartbeats")
-	execute(control, "CREATE TABLE agent_config_revision(id TEXT)")
-	reject(agent, "Control Plane contains peer table")
-	execute(control, "DROP TABLE agent_config_revision")
+	for _, tc := range []struct{ path, table string }{
+		{agent, "Agent_Heartbeats"}, {control, "agent_config_revision"},
+		{agent, "tasks"}, {control, "agent_outbox"},
+	} {
+		execute(tc.path, "CREATE TABLE "+tc.table+"(id TEXT)")
+		reject(agent, "application table present in both databases")
+		execute(tc.path, "DROP TABLE "+tc.table)
+	}
 	execute(agent, "UPDATE agent_config_revision SET revision = 2")
 	reject(agent, "Agent has no expected state")
 	execute(agent, "UPDATE agent_config_revision SET revision = 1")

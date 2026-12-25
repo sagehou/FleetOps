@@ -488,7 +488,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		if err := verifyProductDatabases(ctx, controlPath, agentPath, agentID); err != nil {
 			fail("persistence.4 %s: %v", phase, err)
 		}
-		const evidence = "distinct WAL files, enrolled heartbeat and local revision 1, no peer tables"
+		const evidence = "distinct WAL files, enrolled heartbeat and local revision 1, disjoint application tables"
 		report.step("persistence.4 "+phase, evidence, started)
 		c.Step("persistence.4 %s: %s", phase, evidence)
 		c.Detail("persistence.4."+phase, "passed")
