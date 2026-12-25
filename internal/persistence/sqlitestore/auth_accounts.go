@@ -546,7 +546,7 @@ func (a *authRepo) DeleteRecoveryCodes(ctx context.Context, userID string) error
 
 const sessionColumns = `id, user_id, token_hash, csrf_secret, created_at, last_seen_at, mfa_at,
 	idle_expires_at, absolute_expires_at, revoked_at, revoke_reason, bound_origin, instance_id,
-	user_agent, source_ip_hash`
+	user_agent, source_ip_hash, mfa_method`
 
 func scanSession(row rowScanner) (persistence.SessionRecord, error) {
 	var (
@@ -554,16 +554,18 @@ func scanSession(row rowScanner) (persistence.SessionRecord, error) {
 		createdAt  string
 		lastSeen   string
 		mfaAt      string
+		method     sql.NullString
 		idleExpiry string
 		absExpiry  string
 		revokedAt  sql.NullString
 	)
 	err := row.Scan(&record.ID, &record.UserID, &record.TokenHash, &record.CSRFSecret,
 		&createdAt, &lastSeen, &mfaAt, &idleExpiry, &absExpiry, &revokedAt,
-		&record.RevokeReason, &record.BoundOrigin, &record.InstanceID, &record.UserAgent, &record.SourceIPHash)
+		&record.RevokeReason, &record.BoundOrigin, &record.InstanceID, &record.UserAgent, &record.SourceIPHash, &method)
 	if err != nil {
 		return persistence.SessionRecord{}, err
 	}
+	record.MFAMethod = domain.MFAMethod(method.String)
 	if record.CreatedAt, err = parseTime(createdAt); err != nil {
 		return persistence.SessionRecord{}, err
 	}
@@ -592,15 +594,18 @@ func (a *authRepo) InsertSession(ctx context.Context, session persistence.Sessio
 	if session.BoundOrigin == "" || session.InstanceID == "" {
 		return fmt.Errorf("%w: session must be bound to an origin and instance", persistence.ErrInvalidRecord)
 	}
+	if session.MFAMethod != "" && session.MFAMethod != domain.MFAMethodTOTP && session.MFAMethod != domain.MFAMethodRecoveryCode {
+		return fmt.Errorf("%w: unknown session MFA method", persistence.ErrInvalidRecord)
+	}
 	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO sessions (`+sessionColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`,
 			session.ID, session.UserID, session.TokenHash, session.CSRFSecret,
 			formatTime(session.CreatedAt), formatTime(session.LastSeenAt), formatTime(session.MFAAt),
 			formatTime(session.IdleExpiresAt), formatTime(session.AbsoluteExpiresAt),
 			formatTimePtr(session.RevokedAt), session.RevokeReason, session.BoundOrigin,
-			session.InstanceID, session.UserAgent, session.SourceIPHash)
+			session.InstanceID, session.UserAgent, session.SourceIPHash, session.MFAMethod)
 		return err
 	})
 }

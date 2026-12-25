@@ -77,8 +77,17 @@ part of a normal installation and requires filesystem access to the data volume.
 - Every cookie-authenticated mutation requires `X-CSRF-Token`, derived with HMAC from a
   server-side per-session secret. Cross-site requests are also rejected from the `Origin` /
   `Referer` / `Sec-Fetch-Site` checks; the two checks are independent.
-- A password change verifies the current credential, revokes every session of the account, rotates
-  the current session and stores the new Argon2id hash in the same transaction.
+- Successful local verification records the method (`totp` or `recovery_code`) and verification
+  instant on the session in the same transaction. Initial enrollment records TOTP. A session
+  created before migration 0040 or through trusted IdP MFA alone has no verified local method.
+  IdP login still records callback time. It cannot establish the time of provider reauthentication.
+- A password change verifies the current credential. Under the writer lock it checks that the
+  credential is unchanged and that the original session is still active and belongs to this user,
+  origin and instance. The credential update, revocation of all prior sessions and issuance of the
+  replacement commit together. The new session inherits only the original row's MFA method and
+  instant. This cannot refresh stale MFA or borrow another session's newer evidence.
+- The local method is internal to the server. The REST approval adapter still needs to match
+  the request method against this record before clients can rely on the method in approval audit.
 - Deactivation revokes every session, every owned Agent identity and every resource scope in one
   transaction; re-enabling the account requires an administrator to reauthorize it. Administrator
   resets revoke every session immediately. There is no grace period.
