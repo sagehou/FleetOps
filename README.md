@@ -36,6 +36,13 @@ FleetOps is a self-hosted Control Plane for managing Linux VPS fleets, inventory
 12. Follow [Implementation plan](docs/IMPLEMENTATION-PLAN.md) and [Parallel work plan](docs/PARALLEL-WORK.md).
 13. Track execution in [Issue #56](https://github.com/sagehou/FleetOps/issues/56).
 
+## Delivery review
+
+The [v0.1.0 review](FLEETOPS-DELIVERY-REVIEW.zh-CN.md) traces 55 original issues to evidence and
+remaining gaps. The [execution plan](FLEETOPS-EXECUTION-PLAN.zh-CN.md) maps the 22 published
+claims to acceptance criteria and tracks follow-up PRs separately from the released version.
+Both documents are in Simplified Chinese.
+
 ## Shared contracts
 
 `api/openapi/` is the canonical REST contract and `internal/app` is the only business-rule
