@@ -49,15 +49,11 @@ func TestBaselineTopology(t *testing.T) {
 	c.Pass()
 }
 
-// TestSeparateDatabases proves the Control Plane and the Agent never share a
-// live datastore file (persistence invariant 4).
+// TestSeparateDatabases checks the fault-injection doubles. Only the vertical
+// slice inspects the product databases for persistence.4.
 func TestSeparateDatabases(t *testing.T) {
 	c := newCase(t, "agent-and-controlplane-separate-databases", "topology", "#4", "",
 		"the topology wires separate datastore handles and one cannot observe the other's writes")
-
-	// This asserts a wiring property of the harness, which exists today. It is not
-	// evidence about the product's driver: the store is a test double and the
-	// product invariant persistence.4 stays pending until #4 lands.
 
 	ctx, cancel := timeoutContext(t, 60*time.Second)
 	defer cancel()

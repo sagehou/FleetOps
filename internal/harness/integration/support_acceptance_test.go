@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,7 +135,12 @@ type sqliteProbe struct {
 }
 
 func newSQLiteProbe(path string) (*sqliteProbe, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	return openExistingProbe(path, "rw")
+}
+
+func openExistingProbe(path, mode string) (*sqliteProbe, error) {
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=" + mode + "&_pragma=busy_timeout(5000)"}
+	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
