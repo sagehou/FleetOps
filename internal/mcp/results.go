@@ -29,6 +29,7 @@ import (
 // rather than spelled inline at every rejection.
 const (
 	invalidParamMissing          = "missing"
+	invalidParamFormat           = "invalid_format"
 	invalidParamUnsupportedValue = "unsupported_value"
 )
 
@@ -225,6 +226,11 @@ func serviceFailure(err error) any {
 		// here is what keeps an authorization denial from being reported as a server
 		// failure: REST and MCP must tell one client error table the same thing.
 		code := contract.ErrorCode(authErr.Code)
+		if code == contract.ErrorCodeValidationFailed && authErr.Field == "cursor" {
+			result := failureResult(code, safeDetail(code), "refresh_cursor")
+			result.Problem.InvalidParams = []generated.InvalidParam{{Name: "cursor", Code: invalidParamFormat}}
+			return result
+		}
 		return failureResult(code, safeDetail(code), recoveryForCode(code))
 	case errors.As(err, &coded):
 		code := coded.Code()

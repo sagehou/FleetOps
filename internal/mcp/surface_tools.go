@@ -296,6 +296,7 @@ func listTasksSchema() map[string]any {
 			},
 			"cursor": map[string]any{
 				"type":      "string",
+				"minLength": 1,
 				"maxLength": 512,
 			},
 		},

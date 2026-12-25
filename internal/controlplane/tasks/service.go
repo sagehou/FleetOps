@@ -207,6 +207,7 @@ type Service struct {
 	logger      *slog.Logger
 	events      EventSink
 	transitions domain.TaskTransitionObserver
+	cursors     taskCursors
 }
 
 var (
@@ -320,6 +321,18 @@ func (s *Service) ListTasks(ctx context.Context, actor app.Actor, filter app.Tas
 	}
 	scope := actor.NodeScope()
 	limit := clampPageLimit(page.Limit)
+	descending := strings.EqualFold(page.Order, "desc")
+	if page.Order != "" && !descending && !strings.EqualFold(page.Order, "asc") {
+		return app.ListResult[domain.Task]{}, validationError("order", "invalid task sort order")
+	}
+	binding, err := taskCursorBinding(actor, filter, descending)
+	if err != nil {
+		return app.ListResult[domain.Task]{}, err
+	}
+	key, err := s.cursors.resolve(page.Cursor, binding, s.Now())
+	if err != nil {
+		return app.ListResult[domain.Task]{}, err
+	}
 	query := persistence.TaskFilter{
 		Statuses:        filter.Statuses,
 		NodeID:          filter.NodeID,
@@ -336,15 +349,22 @@ func (s *Service) ListTasks(ctx context.Context, actor app.Actor, filter app.Tas
 		query.LeaseActiveAt = &now
 	}
 	stored, err := s.store.Tasks().ListTasks(ctx, query, persistence.Page{
-		Cursor: page.Cursor, Limit: limit, Descending: strings.EqualFold(page.Order, "desc"),
+		Cursor: key, Limit: limit, Descending: descending,
 	})
+	if errors.Is(err, persistence.ErrEmptyPage) {
+		return app.ListResult[domain.Task]{}, invalidTaskCursor()
+	}
 	if err != nil {
 		return app.ListResult[domain.Task]{}, mapStoreError(err)
+	}
+	next, err := s.cursors.issue(stored.NextCursor, binding, s.Now())
+	if err != nil {
+		return app.ListResult[domain.Task]{}, err
 	}
 	return app.ListResult[domain.Task]{
 		Items: stored.Items,
 		Page: app.Page{
-			NextCursor: stored.NextCursor,
+			NextCursor: next,
 			HasMore:    stored.HasMore,
 			Limit:      limit,
 		},
