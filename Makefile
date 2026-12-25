@@ -2195,6 +2195,7 @@ healthchecks-test: ## Run Healthchecks binding, ping, retry, isolation and secre
 
 	for name in TestHealthchecksInsertAuditRollback TestHealthchecksStopAuditRollback \
 		TestHealthchecksThresholdAuditRollback TestHealthchecksLateWorkAfterUnbind \
+		TestHealthchecksLateBindingConflict TestHealthchecksDisabledNodeCannotEvictPendingWork \
 		TestHealthchecksOverlappingDelivery TestHealthchecksAutomaticPauseFailure \
 		TestHealthchecksOrphanRequiresConfirmedAbsence; do
 		grep -Fq -- "--- PASS: $$name (" $(HEALTHCHECK_DIR)/test.log || { echo "Missing pass: $$name"; exit 1; }

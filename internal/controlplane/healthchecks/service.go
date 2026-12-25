@@ -305,15 +305,24 @@ func (s *Service) BindCheck(ctx context.Context, actor app.Actor, input domain.H
 }
 
 func (s *Service) insertBinding(ctx context.Context, actor app.Actor, binding domain.HealthcheckBinding, action, operation string) error {
-	return s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	var insertErr error
+	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		insertErr = nil
 		if err := authorizeNode(ctx, repos, actor, binding.NodeID, true); err != nil {
 			return err
 		}
-		if err := repos.Healthchecks().CreateBinding(ctx, binding); err != nil {
-			return mapHealthcheckStoreError(err)
+		insertErr = repos.Healthchecks().CreateBinding(ctx, binding)
+		if insertErr != nil {
+			return insertErr
 		}
 		return s.auditBinding(ctx, repos, actor, action, binding, map[string]any{"operation": operation})
 	})
+	// Only the outer transaction translates driver constraints. An audit conflict
+	// is not evidence that another request bound the same check.
+	if insertErr != nil && err != nil {
+		return mapHealthcheckStoreError(err)
+	}
+	return err
 }
 
 // Pause pauses a binding and its remote check.
@@ -581,6 +590,15 @@ func (s *Service) TaskTransitioned(ctx context.Context, transition domain.TaskTr
 			return err
 		}
 		if current.State != domain.HealthcheckBindingActive {
+			return nil
+		}
+		// A failed remote pause leaves the binding active. Ineligible pings must
+		// not evict another node's pending work from the bounded queue.
+		node, err := repos.Nodes().GetNode(ctx, current.NodeID)
+		if err != nil {
+			return err
+		}
+		if node.Status() == contract.NodeStatusDisabled || node.Status() == contract.NodeStatusRetired {
 			return nil
 		}
 		inserted, err = repos.Healthchecks().EnqueuePing(ctx, ping, s.queue.MaxPending)

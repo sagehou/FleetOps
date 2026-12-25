@@ -52,7 +52,10 @@ Creating a managed check calls `POST /api/v3/checks/`. Binding an existing check
 Each binding transition commits its audit event and any pending queue cancellations in the same
 SQLite transaction. The service checks the current binding again after a remote call. A late pause
 cannot reactivate an unbound row. The observer checks that the original binding is still active
-inside the enqueue transaction. Reconciliation also checks that the node is still disabled or retired.
+inside the enqueue transaction. It rejects new work on disabled or retired nodes before any
+queue eviction, including when an automatic pause failed. Reconciliation also checks that the
+node is still disabled or retired. Concurrent inserts that lose a live binding uniqueness
+race return the same conflict as a sequential duplicate.
 
 All remote calls run outside the write transaction. After a failed local create, the service tries
 to pause the newly created check only if a lookup confirms no live binding for its UUID. A failed
@@ -200,6 +203,8 @@ deduplication/retry/transition cases, and asserts each named test ran:
 | A failing pass does not lose or mis-deliver queued work | `TestHealthchecksProcessIsolatesAnExternalOutageFromTheQueue` |
 | Post-append failure, reopen and retry | `TestHealthchecksInsertAuditRollback`, `TestHealthchecksStopAuditRollback`, `TestHealthchecksThresholdAuditRollback` |
 | Overlapping workers and stale results | `TestHealthchecksLateWorkAfterUnbind`, `TestHealthchecksOverlappingDelivery` |
+| Concurrent managed and linked inserts | `TestHealthchecksLateBindingConflict` |
+| A late event on a disabled node cannot evict pending work | `TestHealthchecksDisabledNodeCannotEvictPendingWork` |
 | Failed automatic pause and unavailable orphan lookup | `TestHealthchecksAutomaticPauseFailure`, `TestHealthchecksOrphanRequiresConfirmedAbsence` |
 | Additive, contiguous migration | `TestHealthcheckMigrationIsAdditiveAndContiguous` |
 
@@ -213,6 +218,9 @@ deduplication/retry/transition cases, and asserts each named test ran:
 - A remote pause or create can succeed even if local persistence fails. Check remote state before
   repeating an uncertain operation. A lost create response can leave the UUID unknown. There is
   no durable remote operation reconciliation yet. No local transaction can undo a remote call.
+  An operator pause already in flight can still affect a linked check after local unbind.
+  A node re-enabled during an automatic pause may need its remote status reconciled. A ping
+  already in flight can resume a remote check configured for automatic resume.
 - A remote pause that fails leaves a managed binding active; the failure is stored and retried on
   the next pass. It is never silently treated as paused.
 - An unbind is local and authoritative. For a managed check the remote pause is best effort; if it

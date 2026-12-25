@@ -130,29 +130,45 @@ func TestHealthchecksInsertAuditRollback(t *testing.T) {
 	f.verify(t, 1)
 }
 
+func (f *transactionFixture) disableNode(t *testing.T, binding domain.HealthcheckBinding) {
+	t.Helper()
+	node, err := f.store.Nodes().GetNode(t.Context(), binding.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.ApplyTrigger("operator_disabled", f.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Nodes().UpdateNodeStatus(t.Context(), node); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHealthchecksStopAuditRollback(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
-		node      domain.NodeID
 		unbind    bool
 		automatic bool
 	}{
-		{"pause", testNodeID, false, false},
-		{"unbind", testNodeID, true, false},
-		{"disable-managed", testNode2ID, false, true},
-		{"disable-linked", testNode2ID, true, true},
+		{"pause", false, false},
+		{"unbind", true, false},
+		{"disable-managed", false, true},
+		{"disable-linked", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTransactionFixture(t)
 			var binding domain.HealthcheckBinding
 			if tc.automatic && tc.unbind {
 				f.api.seedCheck(domain.HealthcheckCheck{UUID: "existing", Name: "existing", Status: "up"})
-				binding = f.bindExisting(t, tc.node, "systemd.restart", "existing")
+				binding = f.bindExisting(t, testNodeID, "systemd.restart", "existing")
 			} else {
-				binding = f.createManaged(t, tc.node, "systemd.restart")
+				binding = f.createManaged(t, testNodeID, "systemd.restart")
 			}
 			enqueue(t, f.fixture, binding, "queued")
+			if tc.automatic {
+				f.disableNode(t, binding)
+			}
 			pings := f.pingsFor(t, binding.ID)
 			if len(pings) != 1 || pings[0].State != domain.HealthcheckPingPending {
 				t.Fatal("missing pending ping")
@@ -394,8 +410,9 @@ func TestHealthchecksOverlappingDelivery(t *testing.T) {
 func TestHealthchecksAutomaticPauseFailure(t *testing.T) {
 	t.Parallel()
 	f := newTransactionFixture(t)
-	binding := f.createManaged(t, testNode2ID, "systemd.restart")
+	binding := f.createManaged(t, testNodeID, "systemd.restart")
 	enqueue(t, f.fixture, binding, "disabled")
+	f.disableNode(t, binding)
 	f.api.setPauseError(&healthchecks.APIError{Operation: "pause", Code: "server_error", Retryable: true, Err: errors.New("503")})
 	result, err := f.service.Process(t.Context(), testNow)
 	if err != nil || result.Paused != 0 || len(f.api.recordedPings()) != 0 {
@@ -435,4 +452,85 @@ func TestHealthchecksOrphanRequiresConfirmedAbsence(t *testing.T) {
 	if !errors.Is(err, persistence.ErrClosed) || len(f.api.createdChecks()) != 1 || len(f.api.pauseCalls()) != 0 {
 		t.Fatalf("lookup failure must prevent remote compensation, err = %v", err)
 	}
+}
+
+func TestHealthchecksLateBindingConflict(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"managed", "linked"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			f := newTransactionFixture(t)
+			worker, ready, release := f.delayedWorker(t)
+			f.api.seedCheck(domain.HealthcheckCheck{UUID: "existing", Name: "existing", Status: "up"})
+			done := make(chan error, 1)
+			go func() {
+				var row domain.HealthcheckBinding
+				var err error
+				if mode == "managed" {
+					row, err = worker.CreateCheck(ctx, operatorActor(), domain.HealthcheckCreateInput{
+						NodeID: testNodeID, TaskType: "systemd.restart", CheckName: "late", PeriodSeconds: 60, GraceSeconds: 30,
+					})
+				} else {
+					row, err = worker.BindCheck(ctx, operatorActor(), domain.HealthcheckBindInput{
+						NodeID: testNodeID, TaskType: "package.upgrade", CheckUUID: "existing",
+					})
+				}
+				if row.ID != "" {
+					err = errors.New("losing request returned a binding")
+				}
+				done <- err
+			}()
+			// The delayed worker has passed both the preflight and remote calls.
+			ready()
+			var winner domain.HealthcheckBinding
+			if mode == "managed" {
+				winner = f.createManaged(t, testNodeID, "systemd.restart")
+			} else {
+				winner = f.bindExisting(t, testNodeID, "systemd.restart", "existing")
+			}
+			release()
+			if err := <-done; !errors.Is(err, healthchecks.ErrConflict) {
+				t.Fatalf("concurrent insert = %v, want binding conflict", err)
+			}
+			f.reopen(t)
+			rows, err := f.service.ListBindings(ctx, operatorActor(), nil)
+			if err != nil || len(rows) != 1 || rows[0].ID != winner.ID || rows[0].State != domain.HealthcheckBindingActive {
+				t.Fatal("concurrent request changed the winning binding")
+			}
+			calls := f.api.pauseCalls()
+			if mode == "managed" {
+				if len(calls) != 1 || calls[0] != "check-1" || winner.CheckUUID != "check-2" {
+					t.Fatal("only the losing managed check should be paused")
+				}
+			} else if len(calls) != 0 {
+				t.Fatal("a linked check was paused on conflict")
+			}
+			f.verify(t, 1)
+		})
+	}
+}
+
+func TestHealthchecksDisabledNodeCannotEvictPendingWork(t *testing.T) {
+	t.Parallel()
+	f := newTransactionFixture(t)
+	f.config.Queue.MaxPending = 1
+	f.reopen(t)
+	disabled := f.createManaged(t, testNode2ID, "systemd.restart")
+	active := f.createManaged(t, testNodeID, "systemd.restart")
+	f.api.setPauseError(&healthchecks.APIError{Operation: "pause", Code: "server_error", Retryable: true})
+	if _, err := f.service.Process(t.Context(), testNow); err != nil {
+		t.Fatal(err)
+	}
+	enqueue(t, f.fixture, active, "keep")
+	enqueue(t, f.fixture, disabled, "late")
+	if len(f.pingsFor(t, disabled.ID)) != 0 {
+		t.Fatal("disabled node queued a check-in after a failed remote pause")
+	}
+	f.disableNode(t, active)
+	enqueue(t, f.fixture, active, "after-disable")
+	pings := f.pingsFor(t, active.ID)
+	if len(pings) != 1 || pings[0].TaskID != "keep" || pings[0].State != domain.HealthcheckPingPending {
+		t.Fatal("late check-in evicted existing work")
+	}
+	f.verify(t, 2)
 }
