@@ -76,7 +76,7 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Identity and authorization",
 			Summary: "Permission reductions apply immediately; pending tasks are canceled.",
 			Issue:   "#31",
-			Cases:   []string{"e2e/revocation-cancels-pending"},
+			Cases:   []string{"e2e/revocation-cancels-pending", "e2e/disable-user-stops-tasks"},
 		},
 		{
 			ID:      "execution.5",

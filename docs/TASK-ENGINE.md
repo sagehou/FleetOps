@@ -382,6 +382,28 @@ a restart uses the stored revocation time and leaves later approvals untouched.
 The write lock lasts for this transaction. Page size bounds each read, while
 post-commit notifications require memory proportional to the number of changes.
 
+### Account deactivation
+
+The administrative user PATCH stages task changes inside the account transaction
+before bulk Agent revocation. The creator can be the user or any Agent owned by
+that user. Their work and all work leased to their Agents are affected regardless
+of target. Other creators' unclaimed work is affected only if a direct node target
+belongs to an identity being revoked in this transaction. Previously revoked
+identities do not select replacement work by node. A group or instance alone
+does not identify a particular executor.
+
+Queued tasks use `cancelled_before_start`. Awaiting approval, approved and claimed
+tasks use `permission_revoked` to reach cancelled. Running work moves only to
+cancelling. Unknown outcomes, existing stop requests and terminal records stay
+unchanged. The audit reason is `owner_disabled`. Submission and new lease writes
+recheck the principal under the same SQLite writer lock. Natural credential
+expiry does not invoke this operation.
+
+All pages, account changes and audits commit together. Only the committed
+attempt publishes events and calls observers. The lock and notification memory
+costs above apply to the whole edit. A revoked Agent may be unable to confirm a
+safe stop. Keep such outcomes subject to lease expiry and reconciliation.
+
 ## Operational limits
 
 | Limit | Value | Why |

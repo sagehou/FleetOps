@@ -533,6 +533,9 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 		return app.IdempotentResult[domain.Task]{}, buildErr
 	}
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := requireActivePrincipal(ctx, repos, actor.Principal); err != nil {
+			return err
+		}
 		if createErr := repos.Tasks().CreateTask(ctx, *task); createErr != nil {
 			return createErr
 		}
@@ -967,11 +970,40 @@ func (s *Service) attachPlanBinding(ctx context.Context, task *domain.Task) erro
 	return nil
 }
 
+// Recheck the authenticated identity under the same write lock as the insert
+// or lease. Either the disable sees the new work or this writer sees the disable.
+func requireActivePrincipal(ctx context.Context, repos persistence.Repositories, principal domain.Principal) error {
+	var active bool
+	var err error
+	switch principal.Kind {
+	case contract.PrincipalKindService:
+		return nil
+	case contract.PrincipalKindUser:
+		var user persistence.UserAccount
+		user, err = repos.Users().GetUser(ctx, principal.ID)
+		active = user.Status == persistence.UserStatusActive
+	case contract.PrincipalKindAgent:
+		var agent domain.AgentIdentity
+		agent, err = repos.Agents().GetAgentIdentity(ctx, principal.ID)
+		active = agent.IsActive()
+	}
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+		return err
+	}
+	if err != nil || !active {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "the principal is not active")
+	}
+	return nil
+}
+
 // grantClaim takes the lease and records the transition.
 func (s *Service) grantClaim(ctx context.Context, actor app.Actor, task domain.Task, claimContext *domain.ClaimContext, now domain.Timestamp) (domain.Task, error) {
 	leaseExpires := now.Add(s.lease)
 	var granted domain.Task
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := requireActivePrincipal(ctx, repos, actor.Principal); err != nil {
+			return err
+		}
 		grant, err := repos.Tasks().GrantClaim(ctx, persistence.TaskClaimRequest{
 			AgentID:        claimContext.AgentID,
 			Now:            now,
@@ -1891,44 +1923,70 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 	}
 	var changed []domain.Task
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		// SQLite may replay the whole callback on contention. Only observations
-		// from the committed attempt may escape the transaction.
-		changed = nil
-		for _, filter := range filters {
-			// Every transition removes its row from this filter. Read the first
-			// remaining page in this transaction, even when timestamps tie.
-			for {
-				page, err := repos.Tasks().ListTasks(ctx, filter, persistence.Page{Limit: persistence.MaxPageLimit})
-				if err != nil {
-					return err
-				}
-				if page.HasMore && len(page.Items) == 0 {
-					return errors.New("task revocation made no progress")
-				}
-				for _, task := range page.Items {
-					if filter.AgentID != nil && (task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != agentID) {
-						return errors.New("task lease owner does not match the revoked Agent")
-					}
-					if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
-						return err
-					}
-					changed = append(changed, task)
-				}
-				if !page.HasMore {
-					break
-				}
-			}
-		}
-		return nil
+		var drainErr error
+		changed, drainErr = s.revokeTasksTx(ctx, repos, filters, now, reason)
+		return drainErr
 	})
 	if err != nil {
 		return 0, mapStoreError(err)
 	}
+	s.notifyRevocations(ctx, changed)
+	return len(changed), nil
+}
+
+// RevokeUserTasksTx participates in the account write transaction. The caller
+// must still have the pre-revocation Agent set and run the returned notification
+// only after a successful commit, discarding it on rollback or retry.
+func (s *Service) RevokeUserTasksTx(ctx context.Context, repos persistence.Repositories, id domain.UserID, now domain.Timestamp) (int, func(), error) {
+	filter := persistence.TaskFilter{
+		DisablingUserID: &id,
+		Statuses: []domain.TaskStatus{
+			contract.TaskStatusQueued, contract.TaskStatusAwaitingApproval,
+			contract.TaskStatusApproved, contract.TaskStatusClaimed, contract.TaskStatusRunning,
+		},
+	}
+	changed, err := s.revokeTasksTx(ctx, repos, []persistence.TaskFilter{filter}, now, "owner_disabled")
+	if err != nil {
+		return 0, nil, err
+	}
+	return len(changed), func() { s.notifyRevocations(ctx, changed) }, nil
+}
+
+func (s *Service) notifyRevocations(ctx context.Context, changed []domain.Task) {
 	for _, task := range changed {
 		s.publish(task)
 		s.observe(ctx, task)
 	}
-	return len(changed), nil
+}
+
+func (s *Service) revokeTasksTx(ctx context.Context, repos persistence.Repositories, filters []persistence.TaskFilter, now domain.Timestamp, reason string) ([]domain.Task, error) {
+	var changed []domain.Task
+	for _, filter := range filters {
+		// Every transition removes its row from this filter. Read the first
+		// remaining page in this transaction, even when timestamps tie.
+		for {
+			page, err := repos.Tasks().ListTasks(ctx, filter, persistence.Page{Limit: persistence.MaxPageLimit})
+			if err != nil {
+				return nil, err
+			}
+			if page.HasMore && len(page.Items) == 0 {
+				return nil, errors.New("task revocation made no progress")
+			}
+			for _, task := range page.Items {
+				if filter.AgentID != nil && (task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != *filter.AgentID) {
+					return nil, errors.New("task lease owner does not match the revoked Agent")
+				}
+				if err := s.revokePending(ctx, repos, &task, now, reason); err != nil {
+					return nil, err
+				}
+				changed = append(changed, task)
+			}
+			if !page.HasMore {
+				break
+			}
+		}
+	}
+	return changed, nil
 }
 
 // revokePending applies the permission-revocation trigger to one task.
@@ -1938,7 +1996,11 @@ func (s *Service) CancelOnPermissionRevocation(ctx context.Context, agentID doma
 // waits for the Agent to confirm the stop at a safe checkpoint.
 func (s *Service) revokePending(ctx context.Context, repos persistence.Repositories, task *domain.Task, now domain.Timestamp, reason string) error {
 	previous := task.Status()
-	if err := task.ApplyTrigger("permission_revoked", now); err != nil {
+	trigger := "permission_revoked"
+	if previous == contract.TaskStatusQueued {
+		trigger = "cancelled_before_start"
+	}
+	if err := task.ApplyTrigger(trigger, now); err != nil {
 		return err
 	}
 	requested := now
@@ -1946,7 +2008,7 @@ func (s *Service) revokePending(ctx context.Context, repos persistence.Repositor
 	if err := repos.Tasks().SetTaskState(ctx, *task, previous); err != nil {
 		return err
 	}
-	return s.recordTransition(ctx, repos, task, previous, "permission_revoked", reason)
+	return s.recordTransition(ctx, repos, task, previous, trigger, reason)
 }
 
 // ---------------------------------------------------------------------------
