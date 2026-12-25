@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -295,13 +296,15 @@ func (a delayedAPI) Ping(ctx context.Context, url string, kind domain.Healthchec
 func (f *transactionFixture) delayedWorker(t *testing.T) (*healthchecks.Service, func(), func()) {
 	t.Helper()
 	ready, release := make(chan struct{}), make(chan struct{})
-	wait := func() {
+	// Only stop the first call. An insert conflict can also call PauseCheck
+	// during compensation, after the competing worker has already committed.
+	wait := sync.OnceFunc(func() {
 		close(ready)
 		select {
 		case <-release:
 		case <-t.Context().Done():
 		}
-	}
+	})
 	config := f.config
 	config.API = delayedAPI{API: f.api, wait: wait}
 	config.NewID = func() (string, error) {
