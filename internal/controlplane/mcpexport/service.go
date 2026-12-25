@@ -45,6 +45,18 @@ const MinValidityDays = 1
 // reminder may be emitted.
 const DefaultExpiryReminderWindow = 7 * 24 * time.Hour
 
+// GrantStore supplies the same grant database for reads and transactional changes.
+type GrantStore interface {
+	ExportAuthorizations() persistence.ExportAuthorizationRepository
+	WriteTx(context.Context, func(context.Context, persistence.Repositories) error) error
+}
+
+// Auditor supports standalone events and events bound to the grant writer.
+type Auditor interface {
+	Record(context.Context, domain.AuditEvent) (domain.AuditEvent, error)
+	RecordTx(context.Context, persistence.Repositories, domain.AuditEvent) (domain.AuditEvent, error)
+}
+
 // Config wires the export service.
 type Config struct {
 	// Jobs is Issue #47's durable export-job service. It is required: the MCP adapter never
@@ -69,9 +81,9 @@ type Config struct {
 	Nodes      NodeReader
 	NodeGroups NodeGroupReader
 	// Grants persists preauthorizations.
-	Grants persistence.ExportAuthorizationRepository
+	Grants GrantStore
 	// Auditor records grant, job and download events.
-	Auditor app.AuditService
+	Auditor Auditor
 	// Denials records authz.denied events for refused starts and downloads.
 	Denials app.DenialRecorder
 	// ExpiryNotifier is the #15 notification seam for the pre-expiry reminder. When nil, a due
@@ -103,8 +115,8 @@ type Service struct {
 	users          UserReader
 	nodes          NodeReader
 	groups         NodeGroupReader
-	grants         persistence.ExportAuthorizationRepository
-	auditor        app.AuditService
+	grants         GrantStore
+	auditor        Auditor
 	denials        app.DenialRecorder
 	expiryNotify   app.ExportPreauthorizationExpiryNotifier
 	reminderWindow time.Duration
@@ -135,7 +147,7 @@ func New(config Config) (*Service, error) {
 		return nil, errors.New("mcpexport: a node reader is required")
 	case config.NodeGroups == nil:
 		return nil, errors.New("mcpexport: a node-group reader is required")
-	case config.Grants == nil:
+	case config.Grants == nil || config.Grants.ExportAuthorizations() == nil:
 		return nil, errors.New("mcpexport: a preauthorization repository is required")
 	case config.Auditor == nil:
 		return nil, errors.New("mcpexport: an audit service is required")
@@ -275,23 +287,23 @@ func (s *Service) CreatePreauthorization(ctx context.Context, actor app.Actor,
 		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed, err.Error())
 	}
 	grant.AllowUnscanned = input.AllowUnscanned
-	if err := s.grants.CreatePreauthorization(ctx, *grant); err != nil {
-		if errors.Is(err, persistence.ErrConflict) {
-			return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeConflict,
-				"the export preauthorization already exists")
+	err = s.grants.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := repos.ExportAuthorizations().CreatePreauthorization(ctx, *grant); err != nil {
+			if errors.Is(err, persistence.ErrConflict) {
+				return app.NewAuthError(app.AuthCodeConflict, "the export preauthorization already exists")
+			}
+			return fmt.Errorf("store export preauthorization: %w", err)
 		}
-		return domain.ExportPreauthorization{}, fmt.Errorf("store export preauthorization: %w", err)
-	}
-	if err := s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportPreauthorized,
-		contract.AuditOutcomeSuccess, grant.Scope, map[string]any{
-			"preauthorization_id": grant.ID,
-			"agent_id":            grant.GranteeID,
-			"owning_user_id":      agent.OwningUserID,
-			"expires_at":          grant.ExpiresAt.UTC().Format(time.RFC3339),
-			"categories":          categoryStrings(grant.Categories),
-			"format":              string(grant.Format),
-			"scope":               scopesString(grant.Scope),
-		}); err != nil {
+		return s.recordGrantEvent(ctx, repos, actor, domain.AuditActionEvidenceExportPreauthorized, *grant,
+			map[string]any{
+				"owning_user_id": agent.OwningUserID,
+				"expires_at":     grant.ExpiresAt.UTC().Format(time.RFC3339),
+				"categories":     categoryStrings(grant.Categories),
+				"format":         string(grant.Format),
+				"scope":          scopesString(grant.Scope),
+			})
+	})
+	if err != nil {
 		return domain.ExportPreauthorization{}, err
 	}
 	return *grant, nil
@@ -315,7 +327,7 @@ func (s *Service) ListPreauthorizations(ctx context.Context, actor app.Actor,
 	if filter.Status != nil {
 		storeFilter.Status = filter.Status
 	}
-	result, err := s.grants.ListPreauthorizations(ctx, storeFilter, persistence.Page{
+	result, err := s.grants.ExportAuthorizations().ListPreauthorizations(ctx, storeFilter, persistence.Page{
 		Cursor: page.Cursor,
 		Limit:  page.Limit,
 	})
@@ -349,7 +361,7 @@ func (s *Service) RevokePreauthorization(ctx context.Context, actor app.Actor, i
 		s.recordDenial(ctx, actor, "export_preauthorization_not_permitted")
 		return domain.ExportPreauthorization{}, err
 	}
-	grant, err := s.grants.GetPreauthorization(ctx, strings.TrimSpace(id))
+	grant, err := s.grants.ExportAuthorizations().GetPreauthorization(ctx, strings.TrimSpace(id))
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
 			return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeNotFound,
@@ -362,25 +374,26 @@ func (s *Service) RevokePreauthorization(ctx context.Context, actor app.Actor, i
 		return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the export preauthorization is outside the caller's administration scope")
 	}
-	revoked, err := s.grants.RevokePreauthorization(ctx, grant.ID, s.now(), actor.Principal, reason)
+	var revoked domain.ExportPreauthorization
+	err = s.grants.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		updated, err := repos.ExportAuthorizations().RevokePreauthorization(ctx, grant.ID, s.now(), actor.Principal, reason)
+		if err != nil {
+			if errors.Is(err, persistence.ErrConflict) {
+				return app.NewAuthError(app.AuthCodeConflict, "the export preauthorization is already revoked")
+			}
+			if errors.Is(err, persistence.ErrInvalidRecord) {
+				return app.NewAuthError(app.AuthCodeValidationFailed, "the export preauthorization revocation is invalid")
+			}
+			return fmt.Errorf("revoke export preauthorization: %w", err)
+		}
+		revoked = updated
+		return s.recordGrantEvent(ctx, repos, actor, domain.AuditActionEvidenceExportPreauthorizationRevoked, updated,
+			map[string]any{
+				"reason":     updated.RevokeReason,
+				"revoked_at": updated.RevokedAt.UTC().Format(time.RFC3339),
+			})
+	})
 	if err != nil {
-		if errors.Is(err, persistence.ErrConflict) {
-			return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeConflict,
-				"the export preauthorization is already revoked")
-		}
-		if errors.Is(err, persistence.ErrInvalidRecord) {
-			return domain.ExportPreauthorization{}, app.NewAuthError(app.AuthCodeValidationFailed,
-				"the export preauthorization revocation is invalid")
-		}
-		return domain.ExportPreauthorization{}, fmt.Errorf("revoke export preauthorization: %w", err)
-	}
-	if err := s.recordEvent(ctx, actor, domain.AuditActionEvidenceExportPreauthorizationRevoked,
-		contract.AuditOutcomeSuccess, revoked.Scope, map[string]any{
-			"preauthorization_id": revoked.ID,
-			"agent_id":            revoked.GranteeID,
-			"reason":              revoked.RevokeReason,
-			"revoked_at":          revoked.RevokedAt.UTC().Format(time.RFC3339),
-		}); err != nil {
 		return domain.ExportPreauthorization{}, err
 	}
 	return revoked, nil
@@ -398,7 +411,7 @@ func (s *Service) SweepPreauthorizationReminders(ctx context.Context,
 	}
 	now = now.UTC()
 	before := now.Add(s.reminderWindow)
-	due, err := s.grants.ListPreauthorizationsDueForExpiryReminder(ctx, now, before, 100)
+	due, err := s.grants.ExportAuthorizations().ListPreauthorizationsDueForExpiryReminder(ctx, now, before, 100)
 	if err != nil {
 		return report, fmt.Errorf("list export preauthorizations due for reminder: %w", err)
 	}
@@ -422,7 +435,7 @@ func (s *Service) SweepPreauthorizationReminders(ctx context.Context,
 				slog.String("preauthorization_id", grant.ID), slog.String("error", err.Error()))
 			continue
 		}
-		if err := s.grants.MarkPreauthorizationReminded(ctx, grant.ID, grant.ExpiresAt, now); err != nil {
+		if err := s.grants.ExportAuthorizations().MarkPreauthorizationReminded(ctx, grant.ID, grant.ExpiresAt, now); err != nil {
 			if errors.Is(err, persistence.ErrConflict) {
 				continue
 			}
@@ -847,7 +860,7 @@ func (s *Service) refreshActor(ctx context.Context, actor app.Actor) (app.Actor,
 // activeGrant returns the grantee's active grant, distinguishing the effective refusal reason.
 func (s *Service) activeGrant(ctx context.Context, actor app.Actor,
 	now domain.Timestamp) (domain.ExportPreauthorization, error) {
-	grant, err := s.grants.GetActivePreauthorization(ctx, actor.Principal.Kind,
+	grant, err := s.grants.ExportAuthorizations().GetActivePreauthorization(ctx, actor.Principal.Kind,
 		actor.Principal.ID, now)
 	if err == nil {
 		return grant, nil
@@ -878,7 +891,7 @@ func (s *Service) activeGrant(ctx context.Context, actor app.Actor,
 func (s *Service) latestGrant(ctx context.Context, kind domain.PrincipalKind,
 	id string) (domain.ExportPreauthorization, error) {
 	kindCopy := kind
-	result, err := s.grants.ListPreauthorizations(ctx, persistence.ExportAuthorizationFilter{
+	result, err := s.grants.ExportAuthorizations().ListPreauthorizations(ctx, persistence.ExportAuthorizationFilter{
 		GranteeKind: &kindCopy,
 		GranteeID:   id,
 		Now:         s.now(),
@@ -1001,7 +1014,7 @@ func (s *Service) grantForExport(ctx context.Context, actor app.Actor,
 		kind = contract.PrincipalKindAgent
 		id = *export.CreatedByAgentID
 	}
-	grant, err := s.grants.GetActivePreauthorization(ctx, kind, id, now)
+	grant, err := s.grants.ExportAuthorizations().GetActivePreauthorization(ctx, kind, id, now)
 	if err == nil {
 		if !s.coverage.scopesCover(ctx, grant.Scope, export.Scope) {
 			return domain.ExportPreauthorization{}, app.NewExportFailure(
@@ -1198,12 +1211,40 @@ func preauthorizationReminderActor() app.Actor {
 	}
 }
 
+// recordGrantEvent joins the transaction that changed the grant. The identifier is a
+// server-generated UUID. Keys containing "authorization" are masked by audit redaction.
+func (s *Service) recordGrantEvent(ctx context.Context, repos persistence.Repositories, actor app.Actor,
+	action string, grant domain.ExportPreauthorization, detail map[string]any) error {
+	detail["grant_id"] = grant.ID
+	detail["agent_id"] = grant.GranteeID
+	event, err := s.newEvent(actor, action, contract.AuditOutcomeSuccess, grant.Scope, detail)
+	if err != nil {
+		return err
+	}
+	if _, err := s.auditor.RecordTx(ctx, repos, event); err != nil {
+		return fmt.Errorf("append export audit event %s: %w", action, err)
+	}
+	return nil
+}
+
 // recordEvent appends one audit event through the shared audit service.
 func (s *Service) recordEvent(ctx context.Context, actor app.Actor, action string,
 	outcome domain.AuditOutcome, targets []domain.ResourceScope, detail map[string]any) error {
+	event, err := s.newEvent(actor, action, outcome, targets, detail)
+	if err != nil {
+		return err
+	}
+	if _, err := s.auditor.Record(ctx, event); err != nil {
+		return fmt.Errorf("append export audit event %s: %w", action, err)
+	}
+	return nil
+}
+
+func (s *Service) newEvent(actor app.Actor, action string, outcome domain.AuditOutcome,
+	targets []domain.ResourceScope, detail map[string]any) (domain.AuditEvent, error) {
 	eventID, err := s.newID()
 	if err != nil {
-		return fmt.Errorf("generate export audit event id: %w", err)
+		return domain.AuditEvent{}, fmt.Errorf("generate export audit event id: %w", err)
 	}
 	now := s.now()
 	transport := actor.Transport
@@ -1219,7 +1260,7 @@ func (s *Service) recordEvent(ctx context.Context, actor app.Actor, action strin
 		agent := actor.Principal.ID
 		auditActor.AgentID = &agent
 	}
-	event := domain.AuditEvent{
+	return domain.AuditEvent{
 		ID:          eventID,
 		OccurredAt:  now,
 		RecordedAt:  now,
@@ -1236,11 +1277,7 @@ func (s *Service) recordEvent(ctx context.Context, actor app.Actor, action strin
 			RedactedFieldCount: 0,
 		},
 		Detail: detail,
-	}
-	if _, err := s.auditor.Record(ctx, event); err != nil {
-		return fmt.Errorf("append export audit event %s: %w", action, err)
-	}
-	return nil
+	}, nil
 }
 
 // createdAgentID returns the Agent that created the job, or an empty string.

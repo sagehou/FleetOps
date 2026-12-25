@@ -1683,7 +1683,7 @@ mcpexport-test: ## Run MCP evidence-export preauthorization, durable job and del
 mcpexport-test-repeat: ## Re-run the cancellation, revocation and delivery tests under the race detector
 	mkdir -p $(MCPEXPORT_DIR)
 	$(GO) test -race -v -count=3 -timeout 15m \
-		-run 'TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestDownloadRefusalRecordsAuthzDeniedAndForbidden|TestDownloadExpiryMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments|TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation' \
+		-run 'TestExportGrantAuditTransaction|TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestDownloadRefusalRecordsAuthzDeniedAndForbidden|TestDownloadExpiryMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments|TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation' \
 		$(MCPEXPORT_PACKAGES) 2>&1 | tee $(MCPEXPORT_DIR)/repeat.log
 
 .PHONY: mcpexport-coverage
@@ -1701,6 +1701,8 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestExportPreauthorizationRefusesAESAndMissingOwner \
 		TestExportPreauthorizationRevokeIsTerminal \
 		TestExportPreauthorizationRejectsAnUnknownCategory \
+		TestExportGrantRequiresTransactionalWiring \
+		TestExportGrantAuditTransaction \
 		TestExportAuthorizationPersistsAndRevokes \
 		TestExportAuthorizationExpiryIsDerived \
 		TestExportAuthorizationExpiryReminderIsOnce \
