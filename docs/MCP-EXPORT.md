@@ -186,6 +186,19 @@ same reason; an internal cause is logged or audited, not returned.
 
 ## Audit
 
+Creating or revoking an export grant uses a single SQLite writer transaction. The service calls
+the shared audit service's `RecordTx` with the same repositories as the grant change. Failure
+to generate or append the event or to commit the transaction returns no grant. A failed creation
+leaves no usable permission. A failed revocation leaves the existing grant in force, so callers
+must check the result and retry a confirmed failure. Concurrent revocations yield one success and
+one conflict. The regular checkpoint loop covers these transactional events.
+
+Creation and revocation audit details use `grant_id` for the server-generated UUID. The MCP
+request field remains `preauthorization_id`. The shared redactor masks keys containing
+`authorization`, so historical events may lack a readable grant ID. A caller that loses a creation
+response should inspect the grant list before retrying. The creation request has no idempotency key.
+Expiry notifications and their delivery markers follow the separate reminder flow.
+
 Every preauthorization creation, revocation, start, completion, failure, cancellation and download
 appends an audit event through the shared #33 audit service. Export events record the created Agent,
 the actual download Agent, Export ID, format, SHA-256, redaction profile and result. A refused start
