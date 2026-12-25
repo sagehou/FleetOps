@@ -104,17 +104,28 @@ type AgentAuthenticator interface {
 	AuthenticateAgentRequest(ctx context.Context, request *http.Request, body []byte) (app.Actor, error)
 }
 
+// routeMux lets contract tests observe the same registrations served by http.ServeMux.
+type routeMux interface {
+	http.Handler
+	Handle(pattern string, handler http.Handler)
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
 // Server is the HTTP adapter.
 type Server struct {
 	auth  app.AuthService
 	setup app.SetupService
 	oidc  app.OIDCService
 	cfg   Config
-	mux   *http.ServeMux
+	mux   routeMux
 }
 
 // New builds the adapter and registers every route.
 func New(authService app.AuthService, setupService app.SetupService, oidcService app.OIDCService, cfg Config) (*Server, error) {
+	return newServer(authService, setupService, oidcService, cfg, http.NewServeMux())
+}
+
+func newServer(authService app.AuthService, setupService app.SetupService, oidcService app.OIDCService, cfg Config, mux routeMux) (*Server, error) {
 	if authService == nil || setupService == nil || oidcService == nil {
 		return nil, errors.New("httpapi: auth, setup and oidc services are required")
 	}
@@ -131,7 +142,7 @@ func New(authService app.AuthService, setupService app.SetupService, oidcService
 		}
 		cfg.PublicOrigin = normalized
 	}
-	server := &Server{auth: authService, setup: setupService, oidc: oidcService, cfg: cfg, mux: http.NewServeMux()}
+	server := &Server{auth: authService, setup: setupService, oidc: oidcService, cfg: cfg, mux: mux}
 	server.routes()
 	return server, nil
 }

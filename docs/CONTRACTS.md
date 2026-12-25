@@ -35,6 +35,39 @@ make contracts-test-ts    # TypeScript contract tests (Vitest)
 `contracts-verify` is the check that fails a PR which edited the YAML but forgot to regenerate.
 CI runs the same command in the `contracts / generation-drift` job.
 
+## HTTP route coverage
+
+The `contracts` job runs `TestRouteContractInventory` and `TestRouteContractDetectsDrift`
+through `make contracts-test-go`. The `contract-reports` artifact contains
+`contracts-go-test.log`. Each row gives the method and exact path, OpenAPI security alternatives,
+adapter guard and any follow-up owner. A dash indicates an absent operation.
+
+The test reads the checked bundle and records registrations on a standard Go HTTP mux using
+the production registration function with all relevant optional services enabled by test
+doubles. It compares explicit methods and parameter names in both directions. It also checks
+that a POST to `/mcp` reaches the configured transport. The Web fallback, protocol subtrees,
+SSE rejection and implicit HEAD handling do not count as REST operations.
+
+The [gap list](../internal/controlplane/httpapi/testdata/route-gaps.txt) records outstanding
+work by delivery task and original Issue. Remove each exact row with the corresponding fix.
+CI fails on unexpected differences, changed direction or security alternatives, duplicates
+and obsolete exceptions. Adding an exception requires review under #3. An exception still
+blocks delivery of the affected capability.
+
+For protected REST operations the test sends requests without credentials, with a synthetic
+cookie and with a synthetic bearer value. Enrollment skips the bearer probe because that
+header carries its bootstrap token. The session and signature doubles always reject. The test
+checks calls to those authentication boundaries, 401 status, Problem media type, required
+fields, error vocabulary and request correlation. Public operations are classified explicitly
+and checked for registration only. MCP has its own authentication and error contract.
+
+Several operations inherit both `sessionCookie` and `bearerAuth` while the session adapter
+only reads cookies. The Agent signing-key rotation handler requires a signed request even
+though its security alternatives also list browser and bearer credentials. Resolve these
+differences with #3 and the identity owners before changing accepted credentials. Successful
+authentication, authorization scope, CSRF, service availability in a deployment and business
+responses need their own feature tests.
+
 ## Layering
 
 ```
