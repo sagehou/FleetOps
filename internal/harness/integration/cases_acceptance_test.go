@@ -30,7 +30,7 @@ import (
 // endpoint. The only waits are bounded polls for an asynchronous effect, and each poll
 // names the predicate that must become true; a fixed sleep is never used as evidence.
 func TestCrossModuleVerticalSlice(t *testing.T) {
-	c := newCase(t, "cross-module-vertical-slice", "e2e", "#16", "",
+	c := newCase(t, "cross-module-vertical-slice", "e2e", "#16", "persistence.4",
 		"empty SQLite -> setup/owner -> login+MFA -> node -> bootstrap -> real Agent enroll -> heartbeat/inventory/metrics -> policy -> event -> Gotify -> REST readback")
 
 	binaries := binariesDir()
@@ -453,12 +453,14 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	c.Step("the Agent runtime started with the enrolled identity")
 
 	// --- durable evidence -----------------------------------------------------
-	controlPlaneProbe, err := newSQLiteProbe(filepath.Join(topo.ControlPlaneDataDir(), "fleetops.db"))
+	controlPath := filepath.Join(topo.ControlPlaneDataDir(), "fleetops.db")
+	agentPath := filepath.Join(topo.AgentDataDir(), "agent-state.db")
+	controlPlaneProbe, err := newSQLiteProbe(controlPath)
 	if err != nil {
 		fail("open the Control Plane database: %v", err)
 	}
 	defer func() { _ = controlPlaneProbe.close() }()
-	agentProbe, err := newSQLiteProbe(filepath.Join(topo.AgentDataDir(), "agent-state.db"))
+	agentProbe, err := newSQLiteProbe(agentPath)
 	if err != nil {
 		fail("open the Agent database: %v", err)
 	}
@@ -480,6 +482,18 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	}
 	report.step("the Agent durably accepted the server-resolved policy revision",
 		fmt.Sprintf("agent_config_revision rows: %d", revisionRows), configStart)
+
+	checkIsolation := func(phase string) {
+		started := time.Now()
+		if err := verifyProductDatabases(ctx, controlPath, agentPath, agentID); err != nil {
+			fail("persistence.4 %s: %v", phase, err)
+		}
+		const evidence = "distinct WAL files, enrolled heartbeat and local revision 1, no peer tables"
+		report.step("persistence.4 "+phase, evidence, started)
+		c.Step("persistence.4 %s: %s", phase, evidence)
+		c.Detail("persistence.4."+phase, "passed")
+	}
+	checkIsolation("enrolled")
 
 	metricStart := time.Now()
 	samples, err := waitForCount(ctx, controlPlaneProbe,
@@ -790,6 +804,7 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		fail("node did not survive the Control Plane restart: status=%d err=%v body=%s",
 			status, err, problemText(raw))
 	}
+	checkIsolation("reconnected")
 	report.step("restarted the Control Plane with the Agent offline",
 		"the Agent kept revision 1, reconnected and the node/session survived", restartStart)
 	c.Step("policy failure kept revision 1; Control Plane restart preserved node and session; Agent reconnected")

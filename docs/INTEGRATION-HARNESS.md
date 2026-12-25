@@ -67,18 +67,22 @@ torn-append recovery — using the standard library only. It is not the product'
 driver: #4's real SQLite store lives under the supervised component data
 directories, and the vertical acceptance reads that file directly.
 
-Because of that, a fault case that only reads or writes `store` cannot prove that
-the *product* persisted accepted work. Such a case stays **skipped** and coverage
-counts it as skipped, never as covered.
-`fault/control-plane-restart-preserves-accepted-work` is the clearest example:
-the supervision and restart path are proven by `topology/real-binaries-restart`,
-but "accepted work survived" needs the task engine (#20), so it remains skipped
-until that module lands.
+`topology/agent-and-controlplane-separate-databases` checks the two fault-injection
+stores. Only `e2e/cross-module-vertical-slice` supplies evidence for `persistence.4`.
+After enrollment and again after both processes restart and reconnect, the case opens
+fresh read-only connections to the existing `fleetops.db` and `agent-state.db` files.
+It checks that they are distinct regular files by file identity, that each uses WAL
+and that neither contains the other component's selected table. It reads the enrolled
+Agent's heartbeat on the Control Plane and matches that identity to accepted revision 1
+on the Agent. This covers the supervised deployment with separate local data directories.
+Deployment safeguards against operator misconfiguration and backup recovery require
+separate tests.
 
-The Agent side is different: #5 landed a genuine local SQLite database and a
-`fleetops-agent -check` diagnostic, so `topology/agent-restart-preserves-local-state`
-restarts the supervised binary and then asks the product to reopen the same state
-directory and report its health. That is real evidence, not a double.
+The full integration job requires both observations and a passing vertical case.
+Missing, skipped, failed or misregistered evidence fails the job. The acceptance report
+records both phases. The harness publishes the case result in JUnit and the coverage
+mapping in `threat-model.json`. Unit runs without binaries can skip the vertical case.
+Focused MCP runs omit suite-wide coverage.
 
 ## First-enrollment vertical acceptance (Issue #16)
 
