@@ -260,6 +260,9 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestUnknownOutcomeCannotBeOverwrittenByAResult \
 		TestTaskReadScopeMatchesEveryTarget \
 		TestAgentTaskReadsRequireLiveOwnedLeaseAndScope \
+		TestTaskPaginationAcrossTiedTimes \
+		TestTaskCursorRetryAndExpiry \
+		TestTaskCursorCapacity \
 		TestTaskListScopeIsAppliedBeforePaging \
 		TestTaskCancellationLedgerIsAppendOnly \
 		TestTaskStateSurvivesReopen \

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -82,7 +83,7 @@ func TestTaskReadScopeBeforePagination(t *testing.T) {
 	for i, scopes := range targets {
 		ids[i] = fmt.Sprintf("bbbb0000-0000-4000-8000-%012d", i)
 		task, err := domain.NewTask(ids[i], "systemd.restart", contract.RiskLevelHigh,
-			domain.Principal{Kind: contract.PrincipalKindUser, ID: userID}, now.Add(time.Duration(i)*time.Second))
+			domain.Principal{Kind: contract.PrincipalKindUser, ID: userID}, now)
 		c.NoError(err, "build task")
 		task.Targets = scopes
 		expires := now.Add(time.Hour)
@@ -108,6 +109,42 @@ func TestTaskReadScopeBeforePagination(t *testing.T) {
 	c.Require(len(all.Items) == 1 && string(all.Items[0].ID) == ids[0] && all.PageInfo.NextCursor != nil,
 		"reader with both grants should see the first mixed task")
 	get("/"+ids[0], http.StatusOK)
+	cursor := string(*all.PageInfo.NextCursor)
+	for _, order := range []string{"asc", "desc"} {
+		next := ""
+		for i := range ids {
+			index := i
+			if order == "desc" {
+				index = len(ids) - i - 1
+			}
+			page := list("&order=" + order + next)
+			more := i < len(ids)-1
+			c.Require(len(page.Items) == 1 && string(page.Items[0].ID) == ids[index] &&
+				page.PageInfo.HasMore == more && (page.PageInfo.NextCursor != nil) == more,
+				"wrong %s page at position %d for tied times", order, i)
+			if more {
+				next = "&cursor=" + url.QueryEscape(string(*page.PageInfo.NextCursor))
+			}
+		}
+	}
+	c.Step("six equal timestamps traversed once each in both directions")
+	legacy := base64.RawURLEncoding.EncodeToString([]byte(now.Format("2006-01-02T15:04:05.000000000Z")))
+	modified := "A" + cursor[1:]
+	if modified == cursor {
+		modified = "B" + cursor[1:]
+	}
+	for _, raw := range []string{"", "unknown", modified, legacy, strings.Repeat("x", 513),
+		cursor + "&order=desc", cursor + "&node_id=" + a.ID, cursor + "&cursor=" + cursor} {
+		body := get("?cursor="+raw, http.StatusUnprocessableEntity)
+		var problem generated.Problem
+		c.NoError(json.Unmarshal(body, &problem), "decode cursor error")
+		c.Require(string(problem.Code) == app.AuthCodeValidationFailed && problem.Status == 422 &&
+			problem.Recovery != nil && *problem.Recovery == "refresh_cursor" &&
+			len(problem.InvalidParams) == 1 && problem.InvalidParams[0].Name == "cursor" &&
+			!strings.Contains(string(body), cursor) && !strings.Contains(string(body), ids[0]),
+			"invalid cursor must return a safe refresh hint")
+	}
+	c.Step("eight invalid continuations returned 422 validation_failed with refresh_cursor")
 	session.current.EffectiveScopes = []domain.ResourceScope{a}
 	afterChange := list("&cursor=" + url.QueryEscape(string(*all.PageInfo.NextCursor)))
 	c.Require(len(afterChange.Items) == 1 && string(afterChange.Items[0].ID) == ids[1], "wrong page after scope change")

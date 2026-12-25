@@ -370,6 +370,21 @@ Resources resolve through their current owning node. A narrow grant cannot cover
 an instance target, an unresolved resource or an empty target set. Each page uses
 the current grants, including when the caller supplies a previously issued cursor.
 
+Task lists use a strict pair of UTC creation time and task ID. Both comparisons
+reverse for descending reads. Equal timestamps can span any number of pages.
+An insertion before the previous position will be visible on a fresh traversal.
+This is a live list, so later changes to permissions, leases or task status can
+change the next page.
+
+The Task Engine returns a random opaque handle bound to the principal, direction
+and filters. The client can change page size. Each request rechecks current access.
+The engine keeps up to 4,096 positions in memory for up to 15 minutes and evicts
+the oldest first. It stores a handle digest, query digest, position and expiry.
+Reusing a handle does not renew its lifetime. A restart discards all positions.
+The prior timestamp-only cursors cannot identify the last task in a tie. Clients
+must start again without a cursor after a `422 validation_failed` response with
+`recovery: refresh_cursor`, including after upgrade, expiry or eviction.
+
 Permission revocation (security invariant 8) is wired through `RevokeAgent`: it calls
 `CancelOnPermissionRevocation` and refuses to revoke an identity when that dependency is absent.
 A `claimed` task is cancelled immediately (`permission_revoked -> cancelled`); a `running` task moves

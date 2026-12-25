@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -22,7 +23,15 @@ import (
 
 // handleListTasks returns one scope-filtered cursor page.
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	query := r.URL.Query()
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || (query.Has("cursor") && (len(query["cursor"]) != 1 || query.Get("cursor") == "")) {
+		invalid := app.NewAuthError(app.AuthCodeValidationFailed, "invalid task list query")
+		if err == nil {
+			invalid.Field = "cursor"
+		}
+		problem(w, r, invalid)
+		return
+	}
 	limit, err := queryLimit(query.Get("limit"))
 	if err != nil {
 		problem(w, r, err)
