@@ -107,6 +107,7 @@ type AgentAuthenticator interface {
 // routeMux lets contract tests observe the same registrations served by http.ServeMux.
 type routeMux interface {
 	http.Handler
+	Handler(*http.Request) (http.Handler, string)
 	Handle(pattern string, handler http.Handler)
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
 }
