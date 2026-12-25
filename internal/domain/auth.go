@@ -409,10 +409,12 @@ const StepUpWindow = 5 * time.Minute
 
 // HasFreshMFA reports whether the session presented MFA within the step-up window.
 func HasFreshMFA(session Session, now Timestamp) bool {
-	if session.MFAAt.IsZero() {
-		return false
-	}
-	return now.Sub(session.MFAAt) <= StepUpWindow
+	return IsFreshMFAAt(session.MFAAt, now)
+}
+
+// IsFreshMFAAt accepts the verification instant and excludes the expiry instant.
+func IsFreshMFAAt(verifiedAt, now Timestamp) bool {
+	return !verifiedAt.IsZero() && !now.Before(verifiedAt) && now.Before(verifiedAt.Add(StepUpWindow))
 }
 
 // Audit outcomes re-exported for callers that record authentication events.
