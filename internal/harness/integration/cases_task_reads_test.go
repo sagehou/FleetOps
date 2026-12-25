@@ -133,7 +133,7 @@ func TestTaskReadScopeBeforePagination(t *testing.T) {
 	if modified == cursor {
 		modified = "B" + cursor[1:]
 	}
-	for _, raw := range []string{"", "unknown", modified, legacy, strings.Repeat("x", 513),
+	for _, raw := range []string{"", "unknown", "%zz", "bad;value", modified, legacy, strings.Repeat("x", 513),
 		cursor + "&order=desc", cursor + "&node_id=" + a.ID, cursor + "&cursor=" + cursor} {
 		body := get("?cursor="+raw, http.StatusUnprocessableEntity)
 		var problem generated.Problem
@@ -144,7 +144,7 @@ func TestTaskReadScopeBeforePagination(t *testing.T) {
 			!strings.Contains(string(body), cursor) && !strings.Contains(string(body), ids[0]),
 			"invalid cursor must return a safe refresh hint")
 	}
-	c.Step("eight invalid continuations returned 422 validation_failed with refresh_cursor")
+	c.Step("ten invalid continuations returned 422 validation_failed with refresh_cursor")
 	session.current.EffectiveScopes = []domain.ResourceScope{a}
 	afterChange := list("&cursor=" + url.QueryEscape(string(*all.PageInfo.NextCursor)))
 	c.Require(len(afterChange.Items) == 1 && string(afterChange.Items[0].ID) == ids[1], "wrong page after scope change")
@@ -163,7 +163,7 @@ func TestTaskReadScopeBeforePagination(t *testing.T) {
 		if order == "desc" {
 			first, last = last, first
 		}
-		query := "&order=" + order
+		query := "&order=" + order + "&node_id=" + a.ID
 		page := list(query)
 		c.Require(len(page.Items) == 1 && string(page.Items[0].ID) == first &&
 			page.PageInfo.HasMore && page.PageInfo.NextCursor != nil, "unexpected first %s page", order)

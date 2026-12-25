@@ -2498,6 +2498,7 @@ mcpsurface-coverage: ## Report MCP surface coverage from the last run
 mcpsurface-verify: mcpsurface-test mcpsurface-coverage ## Run the MCP surface gate and assert named evidence
 	@count=0; for test in \
 		TestToolSchemasEnforceMissingExtraAndType \
+		TestTaskListCursorRecovery \
 		TestUnauthorizedSurfaceRecordsAuthzDenied \
 		TestResourcesResolveAuthorizedTemplates \
 		TestFreshnessCacheModesAndRequestCoalescing \

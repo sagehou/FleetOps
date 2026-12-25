@@ -384,6 +384,10 @@ Reusing a handle does not renew its lifetime. A restart discards all positions.
 The prior timestamp-only cursors cannot identify the last task in a tie. Clients
 must start again without a cursor after a `422 validation_failed` response with
 `recovery: refresh_cursor`, including after upgrade, expiry or eviction.
+The MCP list tool uses the same field, code and recovery hint for rejected
+handles. A cursor outside its input schema (empty or over 512 bytes) fails
+before the tool runs with JSON-RPC invalid params. REST also reports the
+refresh hint for a malformed URL escape in the cursor value.
 
 Permission revocation (security invariant 8) is wired through `RevokeAgent`: it calls
 `CancelOnPermissionRevocation` and refuses to revoke an identity when that dependency is absent.
