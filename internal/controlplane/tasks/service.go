@@ -973,27 +973,25 @@ func (s *Service) attachPlanBinding(ctx context.Context, task *domain.Task) erro
 // Recheck the authenticated identity under the same write lock as the insert
 // or lease. Either the disable sees the new work or this writer sees the disable.
 func requireActivePrincipal(ctx context.Context, repos persistence.Repositories, principal domain.Principal) error {
+	var active bool
+	var err error
 	switch principal.Kind {
 	case contract.PrincipalKindService:
 		return nil
 	case contract.PrincipalKindUser:
-		user, err := repos.Users().GetUser(ctx, principal.ID)
-		if err != nil {
-			return err
-		}
-		if user.Status != persistence.UserStatusActive {
-			return app.NewAuthError(app.AuthCodePermissionDenied, "the account is not active")
-		}
+		var user persistence.UserAccount
+		user, err = repos.Users().GetUser(ctx, principal.ID)
+		active = user.Status == persistence.UserStatusActive
 	case contract.PrincipalKindAgent:
-		agent, err := repos.Agents().GetAgentIdentity(ctx, principal.ID)
-		if err != nil {
-			return err
-		}
-		if !agent.IsActive() {
-			return app.NewAuthError(app.AuthCodePermissionDenied, "the Agent identity is not active")
-		}
-	default:
-		return app.NewAuthError(app.AuthCodePermissionDenied, "unrecognized principal")
+		var agent domain.AgentIdentity
+		agent, err = repos.Agents().GetAgentIdentity(ctx, principal.ID)
+		active = agent.IsActive()
+	}
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+		return err
+	}
+	if err != nil || !active {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "the principal is not active")
 	}
 	return nil
 }

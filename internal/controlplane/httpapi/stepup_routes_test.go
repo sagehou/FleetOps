@@ -92,6 +92,7 @@ func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *
 		},
 		EffectiveScopes: []domain.ResourceScope{domain.InstanceScope()},
 	}
+	seedRouteOwner(t, store, actx.User, now)
 	handler, err := httpapi.New(planRouteAuth{ctx: actx}, routeSetup{}, routeOIDC{}, httpapi.Config{
 		Plans: engine, Tasks: engine, Denials: authService,
 	})

@@ -41,8 +41,13 @@ func accountDisable(t *testing.T, h *harness) func() error {
 			return err
 		}
 	}
-	if err := disable(authsvc.Config{Clock: h.clock})(); err == nil {
-		t.Fatal("disable succeeded without task revocation")
+	err := disable(authsvc.Config{Clock: h.clock})()
+	if problem, ok := app.AsAuthError(err); !ok || problem.Code != app.AuthCodeDependencyUnavailable {
+		t.Fatalf("missing task revocation must fail closed: %v", err)
+	}
+	account, err := h.store.Users().GetUser(ctx, testUserID)
+	if err != nil || account.Status != persistence.UserStatusActive {
+		t.Fatalf("account changed without a task revoker: %v", err)
 	}
 	return disable(authsvc.Config{Clock: h.clock, RevokeUserTasksTx: h.engine.RevokeUserTasksTx})
 }
@@ -157,5 +162,17 @@ func TestUserDisableWinsStaleTaskWrites(t *testing.T) {
 				t.Fatalf("disabled Agent obtained a lease: %s, %v", task.Status(), err)
 			}
 		})
+	}
+}
+
+func TestMissingTaskSubmitterIsDenied(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.insertPlan(t, testPlanID, "approved", "")
+	caller := operator()
+	caller.Principal.ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	result, err := h.engine.SubmitTask(t.Context(), caller, testPlanID, h.planFingerprint(t, testPlanID), "missing-principal")
+	if problem, ok := app.AsAuthError(err); !ok || problem.Code != app.AuthCodePermissionDenied || result.Value.ID != "" {
+		t.Fatalf("expected denial for missing account, got %v", err)
 	}
 }

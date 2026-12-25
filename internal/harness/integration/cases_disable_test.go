@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,11 +21,27 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
+// Fail after the account audit has been appended, so every pending change
+// must be rolled back, including the task transitions and Agent keys.
+type disableAudit struct {
+	authsvc.AuditRecorder
+	fail bool
+}
+
+func (a *disableAudit) RecordTx(ctx context.Context, repos persistence.Repositories, event domain.AuditEvent) (domain.AuditEvent, error) {
+	recorded, err := a.AuditRecorder.RecordTx(ctx, repos, event)
+	if err == nil && a.fail && event.Action == domain.AuditActionUserUpdated {
+		return domain.AuditEvent{}, persistence.ErrDiskFull
+	}
+	return recorded, err
+}
+
 func TestDisableUserStopsTasks(t *testing.T) {
 	c := newCase(t, "disable-user-stops-tasks", "e2e", "#145", "identity.8",
 		"disabling an account revokes access and stops only affected work")
 	ctx := t.Context()
 	dir := t.TempDir()
+	writer := &disableAudit{}
 	open := func() (*sqlitestore.Store, *authsvc.Service, http.Handler) {
 		store, err := sqlitestore.New(ctx, sqlitestore.Config{
 			Path:             filepath.Join(dir, "controlplane.sqlite"),
@@ -38,7 +55,8 @@ func TestDisableUserStopsTasks(t *testing.T) {
 		c.NoError(err, "build audit service")
 		engine, err := tasks.New(tasks.Config{Store: store, AuditTx: audit, Tx: store, ReadTx: store})
 		c.NoError(err, "build task engine")
-		service, err := authsvc.New(store, authsvc.Config{Audit: audit, RevokeUserTasksTx: engine.RevokeUserTasksTx})
+		writer.AuditRecorder = audit
+		service, err := authsvc.New(store, authsvc.Config{Audit: writer, RevokeUserTasksTx: engine.RevokeUserTasksTx})
 		c.NoError(err, "build auth service")
 		handler, err := httpapi.New(service, service, service, httpapi.Config{
 			PublicOrigin: disableOrigin, Tasks: engine, Plans: engine, Denials: service,
@@ -79,6 +97,14 @@ func TestDisableUserStopsTasks(t *testing.T) {
 	}
 	patch(subject, "disabled", http.StatusForbidden)
 	checkTasks(store, false)
+	writer.fail = true
+	patch(admin, "disabled", http.StatusServiceUnavailable)
+	writer.fail = false
+	checkTasks(store, false)
+	_, err = service.Authenticate(ctx, subject.token, disableOrigin)
+	c.NoError(err, "session after rollback")
+	checkDisableGrants(c, store, subject, true)
+	c.Step("failure after appending the account audit rolled back access, Agent key, role, tasks and audits")
 	patch(admin, "disabled", http.StatusOK)
 	checkTasks(store, true)
 	c.Step("authenticated PATCH denied the operator and accepted the Owner; queued, pending and claimed work cancelled, running work stopping")
@@ -93,20 +119,7 @@ func TestDisableUserStopsTasks(t *testing.T) {
 			session, err := store.Auth().GetSessionByID(ctx, person.session.ID)
 			c.NoError(err, "read session")
 			c.Require((session.RevokedAt == nil) == independent, "wrong session revoked")
-			agent, err := store.Agents().GetAgentIdentity(ctx, person.agent.ID)
-			c.NoError(err, "read identity")
-			enrollment, err := store.Enrollments().GetEnrollment(ctx, person.enrollment)
-			c.NoError(err, "read enrollment")
-			grants, err := store.Auth().GetAuthorization(ctx, person.user.ID)
-			c.NoError(err, "read grants")
-			if independent {
-				c.Require(agent.IsActive() && enrollment.Status() == contract.EnrollmentStatusIssued && len(grants.Scopes) == 1,
-					"independent account lost access")
-			} else {
-				c.Require(agent.Status() == contract.AgentIdentityStatusRevoked &&
-					enrollment.Status() == contract.EnrollmentStatusRevoked && len(grants.Scopes) == 0,
-					"old Agent, enrollment or scopes survived")
-			}
+			checkDisableGrants(c, store, person, independent)
 		}
 	}
 	checkAccess(false)
@@ -119,6 +132,30 @@ func TestDisableUserStopsTasks(t *testing.T) {
 	checkTasks(store, true)
 	c.Step("reopened SQLite and re-enabled account without restoring sessions, enrollments, Agent grants, scopes or stopped tasks")
 	c.Pass()
+}
+
+func checkDisableGrants(c *caseRecorder, store *sqlitestore.Store, person disableAccount, granted bool) {
+	ctx := c.t.Context()
+	agent, err := store.Agents().GetAgentIdentity(ctx, person.agent.ID)
+	c.NoError(err, "read identity")
+	keys, err := store.Agents().ListAgentIdentityKeys(ctx, person.agent.ID)
+	c.NoError(err, "read key history")
+	c.Require(len(keys) == 1, "unexpected key history length")
+	enrollment, err := store.Enrollments().GetEnrollment(ctx, person.enrollment)
+	c.NoError(err, "read enrollment")
+	grants, err := store.Auth().GetAuthorization(ctx, person.user.ID)
+	c.NoError(err, "read grants")
+	roles, err := store.RBAC().ListUserCustomRoles(ctx, person.user.ID)
+	c.NoError(err, "read role bindings")
+	if granted {
+		c.Require(agent.IsActive() && enrollment.Status() == contract.EnrollmentStatusIssued &&
+			keys[0].Status == domain.AgentKeyStatusActive && len(grants.Scopes) == 1 && len(roles) == 1,
+			"account unexpectedly lost access")
+	} else {
+		c.Require(agent.Status() == contract.AgentIdentityStatusRevoked && keys[0].Status == domain.AgentKeyStatusRevoked &&
+			enrollment.Status() == contract.EnrollmentStatusRevoked && len(grants.Scopes) == 0 && len(roles) == 0,
+			"old Agent, key, enrollment, custom role or scopes survived")
+	}
 }
 
 const disableOrigin = "https://fleetops.test"
@@ -148,6 +185,12 @@ func seedDisableAccount(c *caseRecorder, store *sqlitestore.Store, instance stri
 	}), "create user")
 	c.NoError(store.Auth().SetRole(ctx, person.user.ID, role, person.user.ID, now), "grant role")
 	c.NoError(store.Auth().SetScopes(ctx, person.user.ID, []domain.ResourceScope{domain.InstanceScope()}), "grant scope")
+	roleID := id(6)
+	c.NoError(store.RBAC().CreateCustomRole(ctx, domain.CustomRole{
+		ID: roleID, Name: "read-" + name, Permissions: []domain.Permission{domain.PermissionTasksRead},
+		CreatedBy: person.user.ID, CreatedAt: now, UpdatedAt: now,
+	}), "store custom role")
+	c.NoError(store.RBAC().SetUserCustomRoles(ctx, person.user.ID, []domain.CustomRoleID{roleID}, person.user.ID, now), "bind custom role")
 	node, err := domain.NewNode(person.node.ID, name, now)
 	c.NoError(err, "create node")
 	c.NoError(node.ApplyTrigger("enrollment_completed", now), "activate node")
@@ -155,6 +198,7 @@ func seedDisableAccount(c *caseRecorder, store *sqlitestore.Store, instance stri
 	agent, err := domain.NewAgentIdentity(person.agent.ID, node.ID, name, contract.AgentKeyAlgorithmMLDsaX65, now)
 	c.NoError(err, "create Agent")
 	c.NoError(agent.ApplyTrigger("enrollment_consumed", now), "activate Agent")
+	agent.PublicKey = "synthetic-public-key-" + name
 	c.NoError(store.Agents().CreateAgentIdentity(ctx, *agent, person.user.ID), "store Agent")
 	enrollment, err := domain.NewEnrollment(person.enrollment, node.ID, now.Add(time.Hour), person.user, now)
 	c.NoError(err, "create enrollment")
@@ -222,6 +266,16 @@ func seedDisableTasks(c *caseRecorder, store *sqlitestore.Store, subject, admin 
 		c.NoError(store.Tasks().SetTaskState(ctx, *current, contract.TaskStatusApproved), "seed existing state")
 	}
 	return func(db *sqlitestore.Store, disabled bool) {
+		var edits, stopped int
+		c.NoError(db.Database().Reader().QueryRowContext(ctx,
+			`SELECT count(*), coalesce(sum(json_extract(detail, '$.revoked_tasks')), 0)
+			   FROM audit_events WHERE action = ? AND json_extract(detail, '$.status') = 'disabled'`,
+			domain.AuditActionUserUpdated).Scan(&edits, &stopped), "read disable audits")
+		if disabled {
+			c.Require(edits == 1 && stopped == 6, "got %d edits and %d stopped tasks", edits, stopped)
+		} else {
+			c.Require(edits == 0, "uncommitted disable audit")
+		}
 		for i, row := range cases {
 			task, err := db.Tasks().GetTask(ctx, id(i))
 			c.NoError(err, "read task")
@@ -231,11 +285,15 @@ func seedDisableTasks(c *caseRecorder, store *sqlitestore.Store, subject, admin 
 				c.Require(task.CancellationRequested != nil, "missing stop request for case %d", i)
 			}
 			c.Require(task.Status() == want, "case %d got %s, want %s", i, task.Status(), want)
+			trigger := "permission_revoked"
+			if row.before == contract.TaskStatusQueued {
+				trigger = "cancelled_before_start"
+			}
 			var audits int
 			c.NoError(db.Database().Reader().QueryRowContext(ctx,
 				`SELECT count(*) FROM audit_events WHERE task_id = ? AND action = ?
-				  AND json_extract(detail, '$.reason_code') = 'owner_disabled'`,
-				id(i), domain.AuditActionTaskTransitioned).Scan(&audits), "read task audits")
+				  AND json_extract(detail, '$.reason_code') = 'owner_disabled' AND json_extract(detail, '$.trigger') = ?`,
+				id(i), domain.AuditActionTaskTransitioned, trigger).Scan(&audits), "read task audits")
 			c.Require(audits == changes, "case %d has %d transitions, want %d", i, audits, changes)
 		}
 	}

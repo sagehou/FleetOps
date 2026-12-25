@@ -280,6 +280,7 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestRevokingAnAgentCancelsItsApprovedTask \
 		TestRevokingAnAgentCancelsItsClaimedTask \
 		TestUserDisableRollsBackAndRetriesAllPages \
+		TestMissingTaskSubmitterIsDenied \
 		TestUserDisableWinsStaleTaskWrites \
 		TestAgentRevocationDrainsEveryApprovedPage \
 		TestAgentRevocationDrainsLeasesAcrossPages \
