@@ -125,6 +125,9 @@ type TaskFilter struct {
 	NodeID   *domain.NodeID
 	From     *domain.Timestamp
 	To       *domain.Timestamp
+	// DisablingUserID selects work affected by an account disable, before
+	// revoking the account's Agent identities. Internal writes only.
+	DisablingUserID *domain.UserID
 	// AgentID restricts the list to tasks leased by one Agent.
 	AgentID *domain.AgentIdentityID
 	// Scoped marks the authorization set as authoritative.

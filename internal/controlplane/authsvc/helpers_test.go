@@ -10,7 +10,9 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/auth"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
@@ -64,22 +66,30 @@ func newServiceWithConfig(t *testing.T, configure func(*authsvc.Config)) (*auths
 		_ = store.Close()
 		t.Fatalf("migrate: %v", err)
 	}
+	t.Cleanup(func() { _ = store.Close() })
 	clock := newFakeClock()
+	audit, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := tasks.New(tasks.Config{Store: store, Clock: clock, AuditTx: audit, Tx: store, ReadTx: store})
+	if err != nil {
+		t.Fatal(err)
+	}
 	config := authsvc.Config{
 		SessionPolicy: domain.DefaultSessionPolicy(),
 		Clock:         clock,
 		Hasher:        auth.PasswordHasher{Memory: 64, Time: 1, Threads: 1, KeyLen: 16, SaltLen: 8},
 		Logger:        slog.New(slog.DiscardHandler),
 	}
+	config.RevokeUserTasksTx = engine.RevokeUserTasksTx
 	if configure != nil {
 		configure(&config)
 	}
 	service, err := authsvc.New(store, config)
 	if err != nil {
-		_ = store.Close()
 		t.Fatalf("new service: %v", err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
 	return service, store, clock
 }
 

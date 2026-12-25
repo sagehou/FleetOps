@@ -277,6 +277,25 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 			  AND json_extract(target.value, '$.scope_id') = ?)`)
 		args = append(args, *filter.NodeID)
 	}
+	if filter.DisablingUserID != nil {
+		// Creator and lease ownership are durable. Only a newly revoked
+		// identity can strand another user's pending direct-node work.
+		builder.WriteString(` AND (
+			(t.created_by_kind = 'user' AND t.created_by_id = ?)
+			OR (t.created_by_kind = 'agent' AND t.created_by_id IN (
+				SELECT id FROM agent_identities WHERE owning_user_id = ?))
+			OR t.claimed_by_agent_id IN (
+				SELECT id FROM agent_identities WHERE owning_user_id = ?)
+			OR (t.status IN ('queued', 'awaiting_approval', 'approved') AND EXISTS (
+				SELECT 1 FROM json_each(t.targets) AS target
+				WHERE json_extract(target.value, '$.scope_type') = 'node'
+				  AND json_extract(target.value, '$.scope_id') IN (
+					SELECT node_id FROM agent_identities
+					WHERE owning_user_id = ? AND status <> 'revoked')))
+		)`)
+		id := *filter.DisablingUserID
+		args = append(args, id, id, id, id)
+	}
 	if filter.AgentID != nil {
 		builder.WriteString(` AND t.claimed_by_agent_id = ?`)
 		args = append(args, *filter.AgentID)
