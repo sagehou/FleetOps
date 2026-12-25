@@ -18,12 +18,13 @@
 | 5b | CI 通过，待独立评审合并 | S05b · [#130](https://github.com/sagehou/FleetOps/issues/130) · [PR #131](https://github.com/sagehou/FleetOps/pull/131) | [Actions](https://github.com/sagehou/FleetOps/actions/runs/51695388373) 的 51 个作业全部成功，含 [ci-required](https://github.com/sagehou/FleetOps/actions/runs/51695388373/job/159814202570) |
 | 5c | 待排 | S05c–d → S06 → S07 · 会话因子、审批漂移、MCP 逐次鉴权 | 服务端时间线、审批失效记录、两版 MCP 的拒绝审计 |
 | 6a | CI 通过，待独立评审合并 | S08 · [#132](https://github.com/sagehou/FleetOps/issues/132) · [PR #133](https://github.com/sagehou/FleetOps/pull/133) | [Actions](https://github.com/sagehou/FleetOps/actions/runs/51710363764) 的 51 个作业全部成功，含 [ci-required](https://github.com/sagehou/FleetOps/actions/runs/51710363764/job/159863534484) |
-| 6b | CI 通过，待独立评审合并 | S09a/b · [#134](https://github.com/sagehou/FleetOps/issues/134) · [PR #135](https://github.com/sagehou/FleetOps/pull/135) | [Actions](https://github.com/sagehou/FleetOps/actions/runs/51714601714) 的 51 个作业全部成功，含 [ci-required](https://github.com/sagehou/FleetOps/actions/runs/51714601714/job/159879171522) |
-| 7a | CI 通过，待独立评审合并 | G04a · [#136](https://github.com/sagehou/FleetOps/issues/136) · [PR #137](https://github.com/sagehou/FleetOps/pull/137) | [Actions](https://github.com/sagehou/FleetOps/actions/runs/51719452496) 的 51 个作业全部成功，含 [ci-required](https://github.com/sagehou/FleetOps/actions/runs/51719452496/job/159891881392) |
+| 6b | CI 通过，待独立评审合并 | S09a/b · [#134](https://github.com/sagehou/FleetOps/issues/134) · [PR #135](https://github.com/sagehou/FleetOps/pull/135) | [Actions](https://github.com/sagehou/FleetOps/actions/runs/51737251516) 的 51 个作业全部成功，含 [ci-required](https://github.com/sagehou/FleetOps/actions/runs/51737251516/job/159951298677) |
+| 7a | CI 通过，待独立评审合并 | G04a · [#136](https://github.com/sagehou/FleetOps/issues/136) · [PR #137](https://github.com/sagehou/FleetOps/pull/137) | [Actions](https://github.com/sagehou/FleetOps/actions/runs/51741455578) 的 51 个作业全部成功，含 [ci-required](https://github.com/sagehou/FleetOps/actions/runs/51741455578/job/159962697153) |
 | 7b | 待排 | G04b → S10 → S11 → G05 · 契约差异处理、角色、分页与能力开关 | 独立接口验收、授权矩阵、游标回归和禁用能力拒绝记录 |
+| 8 | 两阶段隔离验收通过，待独立评审合并 | R01a · [#140](https://github.com/sagehou/FleetOps/issues/140) · [PR #141](https://github.com/sagehou/FleetOps/pull/141) | [Actions](https://github.com/sagehou/FleetOps/actions/runs/51744613713) 的 integration 已通过。完整检查和合入状态以 PR 当前提交为准 |
 | 治理 | [G01a 资料复核](https://github.com/sagehou/FleetOps/issues/138) | G01b、G02–G03、D01–D03 | 范围、规则、契约决定。仅阻塞各自关联的工作 |
 
-上述八个 PR 均独立基于 a91d251。建议依次审查 #123、#125、#127、#129、#131、#133、#135、#137，每次合并前检查与最新 main 的差异和必需检查。合入后在同一个 main SHA 上核查重放、分页前授权、显式撤销、审批时间、会话来源、预授权审计、Healthchecks 本地事务和报告。S04a 依赖 S03 的多批次行为，S05c 依赖 #131 与 #123 合入。
+上述九个实施 PR 均独立基于 a91d251。建议依次审查 #123、#125、#127、#129、#131、#133、#135、#137、#141，每次合并前检查与最新 main 的差异和必需检查。合入后在同一个 main SHA 上核查重放、分页前授权、显式撤销、审批时间、会话来源、预授权审计、Healthchecks 本地事务、契约报告与数据库隔离。S04a 依赖 S03 的多批次行为，S05c 依赖 #131 与 #123 合入。
 
 每次只认领一个 Issue。待排任务尚未批量建单。轮到该项时，从原 Issue 复核最终条款、依赖和未合并 PR，创建一条独立修复 Issue。以最新远端 main 为基线，使用 `agent/NN-short-slug` 分支及独立 PR。接口缺失先按 #3 提契约变更，重复涉及共享契约时顺序合入。任何冲突只暂停相关实现。禁止直接推送 main、自行合并或改写他人分支。
 
@@ -42,7 +43,7 @@
 | 任务及原需求 | 依赖与交付物 | GitHub Actions 验收条件 |
 |---|---|---|
 | S01 #20 #31 #42 #53 | 已有任务和审批服务。统一首次提交和重放的目标检查 | 首次 201，授权重试 200 且 ID 相同、状态为取消后的当前值。部分范围、缺操作权限均拒绝。四路并发只有一条创建记录。有权者的错误指纹仍按原错误码拒绝。execution.7 缺失、跳过均失败 |
-| S02 #20 #31 | 与 S01 合并后联合验收。统一任务列表、详情的授权，分页前完成过滤 | 两节点计划仅授权其一时，列表不出现该任务，详情拒绝。混合目标、节点组、资源归属及不同角色均覆盖。页大小为 1 时隐藏项不挤占可见结果，游标和总量不暴露隐藏项 |
+| S02 #20 #31 | 与 S01 合并后联合验收。统一任务列表、详情的授权，分页前完成过滤 | 两节点计划仅授权其一时，列表不出现该任务，详情拒绝。混合目标、节点组、资源归属及不同角色均覆盖。页大小为 1 时隐藏项不挤占可见结果，has_more、next_cursor 和每页结果不暴露隐藏项。当前无总量字段 |
 | S03 #20 #31 | 与 S02 合并后联合验收。覆盖已批准与已租用任务的全部分页，保留撤权时间界限 | 已批准任务超过 MaxPageLimit，租约按实际并发约束构造，跨页无遗漏、无重复。已批准的受影响任务和已领取任务取消，运行中转停止流程。已终结、其他节点、替代身份后续工作不变。重复撤权不增加审计 |
 | S04 #8 #9 #20 #31 #37 #43 | S03。打通用户停用、角色降级、范围缩减与显式撤销 | 从管理接口触发，受影响身份无法继续领任务，已运行工作在安全检查点停。中断重启后继续收敛，未失权工作保留。自然到期不取消已接受工作。复用账号不恢复旧授权 |
 | S05 #8 #25 #43 | 已有认证与审批。服务端保存真实验证因子和时间，绑定主体、会话与审批 | 本地 MFA、模拟 OIDC 再认证、错因子、过期、跨主体、自批、续验均有断言。客户端声明无法延长新鲜期。分别验证 24h、2h、30m、15m 审批到期边界 |
@@ -72,7 +73,7 @@
 
 | 证据 | 实测 |
 |---|---|
-| [任务报告](https://github.com/sagehou/FleetOps/actions/runs/51688490626/artifacts/17810475779) | 70 项指定测试通过。200、201、401 条同时间任务逐 ID 核对通过。模拟 201 条租约，运行中的任务转为协作停止，其余已领取任务取消 |
+| [任务报告](https://github.com/sagehou/FleetOps/actions/runs/51688490626/artifacts/17810475779) | 70 项指定测试通过。200、201、401 条同时间任务逐 ID 核对通过。通过仓储构造 201 条租约，运行中的任务转为协作停止，其余已领取任务取消 |
 | TestAgentRevocationRollsBackAndReplaysAfterRestart | 第 201 条转换审计失败时，任务和审计一起回滚，已提交数为零，未发出任务事件。关闭并重新打开 SQLite 后，身份仍已撤销。并发两次重试后逐 ID 核对审计无重复，后续处理量为零 |
 | [集成报告](https://github.com/sagehou/FleetOps/actions/runs/51688490626/artifacts/17808949787) | 通过 Agent 服务显式撤销，日志记录取消 1 条已领取及 201 条已批准任务。独立基线的 30 项集成用例中 26 通过、4 跳过、0 失败。尚未包含 S01、S02 |
 
@@ -104,7 +105,7 @@ TestStepUpRenewalUsesVerifiedTimeOnce 验证 4 次相同证据并发续验只有
 
 [提交 078b96f](https://github.com/sagehou/FleetOps/commit/078b96f8a973a8f63234a67d0ca505a3e7239ab2) 的 [认证专项](https://github.com/sagehou/FleetOps/actions/runs/51695388373/artifacts/17813162518) 验证恢复码登录 6 分钟后另开 TOTP 会话，前者改密仍只有过期的恢复码验证。并发改密只有一个成功。过期、跨账号、撤销场景均拒绝。直接可信 OIDC 登录不记录本地方法，转本地验证后记录 TOTP。
 
-[存储专项](https://github.com/sagehou/FleetOps/actions/runs/51695388373/artifacts/17812917142) 通过 TestSessionMFAMigrationAndRestore。带旧会话的 0039 升级，重启并恢复前后两份快照。旧会话方法为空，新会话方法、时间不变，未知值写入被拒绝。两份专项均无跳过。[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51695388373/artifacts/17812709768) 为 26 通过、4 项基线跳过、0 失败。S05c 须在 #131 和 #123 合入后切换审批来源，防止合成会话缺字段导致合并后回归。
+[存储专项](https://github.com/sagehou/FleetOps/actions/runs/51695388373/artifacts/17812917142) 通过 TestSessionMFAMigrationAndRestore。带旧会话的 0039 升级，重启并恢复前后两份快照。旧会话方法为空，新会话方法、时间不变，未知值写入被拒绝。两份专项均无跳过。迁移测试通过一次竞态检测，未纳入额外五轮重复集。[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51695388373/artifacts/17812709768) 为 26 通过、4 项基线跳过、0 失败。S05c 须在 #131 和 #123 合入后切换审批来源，防止合成会话缺字段导致合并后回归。
 
 ### S05 分项验收
 
@@ -119,7 +120,7 @@ TestStepUpRenewalUsesVerifiedTimeOnce 验证 4 次相同证据并发续验只有
 
 ### S08 验收记录
 
-[提交 67ac079](https://github.com/sagehou/FleetOps/commit/67ac0794dd0d4652e516c473a6dd2d8505e4ea34) 的 [MCP 导出专项](https://github.com/sagehou/FleetOps/actions/runs/51710363764/artifacts/17818138463) 通过 45 个指定测试。TestExportGrantRequiresTransactionalWiring 和 TestExportGrantAuditTransaction 覆盖以下步骤，事务用例另通过三轮竞态重跑。使用合成身份、真实 SQLite 和链式审计服务，范围拒绝由测试替身记录。[审计专项](https://github.com/sagehou/FleetOps/actions/runs/51710363764/artifacts/17818448297) 无跳过，含并发追加和脱敏。[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51710363764/artifacts/17819024457) 为 26 通过、4 项基线跳过、0 失败。
+[提交 67ac079](https://github.com/sagehou/FleetOps/commit/67ac0794dd0d4652e516c473a6dd2d8505e4ea34) 的 [MCP 导出专项](https://github.com/sagehou/FleetOps/actions/runs/51710363764/artifacts/17818138463) 通过 45 个指定测试。TestExportGrantRequiresTransactionalWiring 和 TestExportGrantAuditTransaction 覆盖以下步骤，事务用例另通过三轮竞态重跑。使用合成身份、真实 SQLite 和链式审计服务，授权记录和追加审计在同一库中提交。身份和范围来自另一套测试装配，范围拒绝由测试替身记录。[审计专项](https://github.com/sagehou/FleetOps/actions/runs/51710363764/artifacts/17818448297) 无跳过，含并发追加和脱敏。[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51710363764/artifacts/17819024457) 为 26 通过、4 项基线跳过、0 失败。
 
 
 1. 以正式 MCP 导出服务、SQLite 和 #33 审计服务构建测试。验证缺少授权存储或审计能力不能装配。用合成 Agent、账号与节点核对范围拒绝，不能留下成功事件。
@@ -129,9 +130,11 @@ TestStepUpRenewalUsesVerifiedTimeOnce 验证 4 次相同证据并发续验只有
 
 ### S09a/b 验收记录
 
-[提交 c5e9b58](https://github.com/sagehou/FleetOps/commit/c5e9b58f3267cf570cc8f41e3bad56bd3acd8adc) 的 [Healthchecks 专项](https://github.com/sagehou/FleetOps/actions/runs/51714601714/artifacts/17820854774) 通过 23 项，另 5 轮竞态重跑 115 次通过。TestHealthchecksInsertAuditRollback、TestHealthchecksStopAuditRollback、TestHealthchecksThresholdAuditRollback 在真实审计追加后注入失败，重开 SQLite 核对链头、绑定和待发记录。失败和恢复各回滚一次，模拟远端共收到 4 次请求，本地提交 2 次结果、各一条阈值事件。TestHealthchecksLateWorkAfterUnbind 验证暂停、入队、投递晚于解绑。TestHealthchecksOverlappingDelivery 的 3 次外部尝试仅计 2 次失败和 1 次告警。自动暂停失败时保留诊断并停止向停用节点投递。无法确认远端检查是否仍有绑定时不执行补偿。
+[提交 0ac1a84](https://github.com/sagehou/FleetOps/commit/0ac1a84fc559dc16ef639656bf5a4a3b6842042c) 的 [Healthchecks 专项](https://github.com/sagehou/FleetOps/actions/runs/51737251516/artifacts/17829873900) 通过 25 项，另 5 轮竞态重跑 125 次通过。TestHealthchecksInsertAuditRollback、TestHealthchecksStopAuditRollback、TestHealthchecksThresholdAuditRollback 在真实审计追加后注入失败，重开 SQLite 核对链头、绑定和待发记录。失败和恢复各回滚一次，模拟远端共收到 4 次请求，本地提交 2 次结果、各一条阈值事件。TestHealthchecksLateWorkAfterUnbind 验证暂停、入队、投递晚于解绑。TestHealthchecksOverlappingDelivery 的 3 次外部尝试仅计 2 次失败和 1 次告警。自动暂停失败时保留诊断并停止向停用节点投递。无法确认远端检查是否仍有绑定时不执行补偿。
 
-[审计专项](https://github.com/sagehou/FleetOps/actions/runs/51714601714/artifacts/17820887485) 的并发追加、篡改检测和脱敏通过。[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51714601714/artifacts/17820003558) 为 26 通过、4 项基线跳过、0 失败。本项只验收服务和本地事务，外部状态核对及入口分别见 S09c、M12。
+[审计专项](https://github.com/sagehou/FleetOps/actions/runs/51737251516/artifacts/17829352301) 的并发追加、篡改检测和脱敏通过。[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51737251516/artifacts/17829916431) 为 26 通过、4 项基线跳过、0 失败。本项只验收服务和本地事务，外部状态核对及入口分别见 S09c、M12。
+
+独立复核后增补两项。TestHealthchecksLateBindingConflict 验证托管与关联两种并发冲突都返回 ErrConflict，重开后只保留胜出方的绑定和审计。TestHealthchecksDisabledNodeCannotEvictPendingWork 将队列容量设为 1，停用节点在自动暂停失败后收到迟到通知，其他节点的待发记录保持不变。
 
 ### S09 分项验收
 
@@ -150,6 +153,7 @@ TestStepUpRenewalUsesVerifiedTimeOnce 验证 4 次相同证据并发续验只有
 | 1 | 请求首次提交前持久保存作用域、调用者、参数摘要、生成的操作编号和远端项目关联。相同编号不同参数拒绝。定义未决操作的查询与授权 | 写盘失败时零 HTTP。两个相同请求并发只发一次。重启后仍能按相同请求查询结果，不泄露密钥、完整 ping URL 或其他用户信息 |
 | 2 | 仅对新建托管检查附加不可复用的关联标识，禁止按名称或 unique 更新已有检查。缺 UUID、结果不唯一、项目变化或来源无法确认时保留未决，禁止自动绑定、重新创建或暂停 | 服务端已创建后丢响应。分别模拟读回零条、单条但参数不同、多条、延迟出现及只读凭据。核查原有检查字段与历史完全不变，明确可信归属所需证据 |
 | 3 | 暂停按 UUID 查询状态并记录结果，防止旧的在途投递导致远端恢复。评估仅在新建托管检查时设置 manual_resume。已有检查设置变更须明确确认 | 模拟暂停已生效但响应丢失、暂停后旧 ping 才到达、恢复过程中解绑或改绑。最终本地状态、待发数、远端状态和审计须一致，未能核实则可查询且不重复执行 |
+| 4 | 外部调用前持久化尝试意图和次数上限，记录绑定版本。新的绑定或重新启用节点时，旧请求不能改变新绑定的状态 | 审计连续失败并重启后，远端尝试次数仍有上限。核对并发改绑、节点重新启用、旧通知晚到及无法判断远端是否生效时的状态和审计 |
 
 ## P0 发布治理与契约
 
@@ -158,18 +162,26 @@ TestStepUpRenewalUsesVerifiedTimeOnce 验证 4 次相同证据并发续验只有
 | G01 #1 #29 #56 | 发布负责人逐项复核 [22 项发布声明](docs/RELEASE-NOTES.md)，拟定已发版勘误，登记下版纳入、关闭、延期项，更新 #56 | 每项能追到入口、关联 Issue、证据或缺口。保留历史 tag 和校验值。#7 归 #6，#27 继续按 Healthchecks 跟踪 |
 | G02 #2 | 仓库管理员落实 main 的 PR、审查和必需检查规则 | 通过 GitHub API 回读实际生效规则，按 [CI 规则](docs/CI-REQUIRED-CHECKS.md#L312) 确认强制 PR、至少一人审批、推送后旧审批失效、分支保持最新、ci-required、禁止强推和删除。当前账号无管理权限，不能据一次 CI 成功宣称已启用 |
 | G03 #16 #53 #29 | G01。维护版本必验用例表，验收报告由实际断言生成 | 在 Actions 用伪造的缺项、Skip、失败、缺报告和 SHA 不一致测试门禁，全部应拒绝。聚合报告逐步记录执行结果。四个跳过项分别由 S01、S06、S07、W04 补齐，逐条判定，不能只看不变量覆盖总数 |
-| G04 #3 | 契约负责人建立路径、方法、鉴权和错误码双向检查 | 对照 OpenAPI 与生产路由，登记审查列出的 16 个缺失组合，逐项关联 M01、M03、M04、W03、W10、E04。反向补漂移、Watchtower、MCP 客户端及 Skills，已有差异只减不增，候选范围内差异归零，生成可复现 |
+| G04 #3 | 契约负责人建立路径、方法、鉴权和错误码双向检查 | 对照 OpenAPI 与生产路由，登记审查列出的 16 个缺失组合，逐项关联 M01、M03、M04、W03、W10、E04。反向补漂移、Watchtower、MCP 兼容会话、MCP 客户端及 Skills，已有差异只减不增，候选范围内差异归零，生成可复现 |
 | G05 #29 #34 #35 | G01、G04。统一发布范围与服务端能力开关 | 关闭的功能不出现在控制台、CLI 能力发现及 MCP 清单。直接发起请求、旧凭据和后台调用都不能产生被禁用的副作用。保留建号、纳管、偏好及受限策略管理所需操作 |
 
 ### G04a 验收记录
 
-[提交 7314ede](https://github.com/sagehou/FleetOps/commit/7314edebb6b7c6bd5ceedacd32fb82c72cb485b1) 的 [contract-reports](https://github.com/sagehou/FleetOps/actions/runs/51719452496/artifacts/17823405199) 中，TestRouteContractInventory 和 TestRouteContractDetectsDrift 的 10 个判定场景通过。OpenAPI 声明 98 项，启用可选依赖的 HTTP 测试装配注册 97 项，均含 POST /mcp。共 113 个不同操作，48 项在检查范围内对齐，65 项存在差异。16 项缺注册，15 项缺 OpenAPI，33 项声明支持 Bearer 和 Cookie 而适配器只走会话，1 项签名密钥轮换只走签名入口。后两类须确认契约，不能直接扩权。错误路径检查采用拒绝型测试替身，未覆盖有效凭据与业务成功。[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51719452496/artifacts/17823430007) 为 26 通过、4 项基线跳过、0 失败。
+[提交 a9c25fd](https://github.com/sagehou/FleetOps/commit/a9c25fdbee159a437cc3ba3ef0f95207a48b6637) 的 [contract-reports](https://github.com/sagehou/FleetOps/actions/runs/51741455578/artifacts/17831513170) 记录了 114 个不同操作。OpenAPI 和启用可选依赖的 HTTP 测试装配各有 98 项，47 项在本次检查范围内一致。另有 67 项[已登记差异](https://github.com/sagehou/FleetOps/blob/a9c25fdbee159a437cc3ba3ef0f95207a48b6637/internal/controlplane/httpapi/testdata/route-gaps.txt)，仍需分别处理。
+
+| 差异 | 数量 | 分类与处理 |
+|---|---|---|
+| 缺少注册 | 16 | 版本与偏好、节点、组、审计、导出、MCP 管理 |
+| 缺少 OpenAPI 声明 | 16 | 漂移、Watchtower、客户端配置和 Skills 共 15 项，另有兼容会话 DELETE /mcp |
+| 凭据方式不同 | 35 | 33 项继承 Bearer 与 Cookie 而实际只走会话，1 项签名密钥轮换只走签名，POST /mcp 声明仅会话而实现另有 Bearer 和 Agent 签名分流 |
+
+TestRouteContractDetectsDrift 的 11 个场景通过。TestRouteContractInventory 验证 13 个匿名入口，并经正式注册服务验证缺失、仅 Cookie、过短 Bearer、过长 JSON 引导凭据均为 401。过短和过长令牌已按既有错误契约修正。MCP 的 POST 与 DELETE 分别验证四种拒绝响应，旧 SSE 的六次请求均返回 405。[MCP 专项](https://github.com/sagehou/FleetOps/actions/runs/51741455578/artifacts/17831586844) 4 项通过。[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51741455578/artifacts/17830618421) 为 26 通过、4 项基线跳过、0 失败。契约检查中的身份验证使用拒绝型替身，不能证明有效凭据与业务成功。
 
 ### G04 契约差异处理顺序
 
-1. G04a 固定双向差异清单并验证未登录错误。检查实际挂载的 REST 操作，单独检查 `POST /mcp` 是否到达传输层。注册检查无法证明业务成功，协议认证仍按 S07 验证。
-2. G04b 由 #3 与 #8、#9、#13、#37 确认各操作接收的身份与凭据。全局允许 Bearer 的声明不能作为接受任意令牌的依据。Agent 换签名密钥时须保留原签名与持有证明。明确浏览器、CLI、MCP 及 Agent 调用的边界，按身份分别验证正负向请求。
-3. 已声明但未注册的操作按 M01、M03、M04、W03、W10、E04 逐项补齐。已注册但未声明的操作按 M06、X01、X02 交给 #3 维护契约。同步公开文档与生成物，在同一 PR 删除对应差异记录，检查调用端和生产装配。
+1. G04a 固定双向差异清单并验证未登录错误。检查实际挂载的 REST 操作，单独检查 `POST /mcp` 和兼容会话 `DELETE /mcp` 的凭据分流与错误响应。注册检查无法证明业务成功，协议认证仍按 S07 验证。
+2. G04b 由 #3 与 #8、#9、#13、#34、#37 确认各操作接收的身份与凭据。全局允许 Bearer 的声明不能作为接受任意令牌的依据。Agent 换签名密钥时须保留原签名与持有证明。明确浏览器、CLI、MCP 及 Agent 调用的边界，按身份分别验证正负向请求。
+3. 已声明但未注册的操作按 M01、M03、M04、W03、W10、E04 逐项补齐。已注册但未声明的操作按 M06、X01、X02、S07 交给 #3 维护契约。同步公开文档与生成物，在同一 PR 删除对应差异记录，检查调用端和生产装配。
 4. 在候选版本的实际启用配置上重跑。所有纳入范围的差异清零，禁用能力按 G05 验证。G04a 仅作为下游排期的检查基础，完整 G04 仍须逐项消除差异。
 
 ### 实现前必须解决的三处差异
@@ -278,6 +290,14 @@ P2 表示建议开发顺序。凡已纳入候选版本的能力，都必须先�
 | R02 #2 #29 #30 #31 #33 #52 | G01、G03。候选 SHA 的安全审查与双架构发行包 | AMD64 原生及 ARM64 QEMU 运行随包程序和配置。验证身份轮换、代理与 TLS 策略、路径和命令边界、授权拒绝、重放与审计完整性。提交 SBOM、依赖与镜像扫描、digest、校验和及来源证明 |
 | R03 #16 #29 #53 | G01–G05、R01、R02、所选能力的必验流程。汇总可追溯清单 | 同一候选 main SHA 的必需检查全绿。逐项比对声明、真实入口、用例结果、构件和限制。故意缺一项时发布流程拒绝。发布说明含升级说明、兼容矩阵、未支持项与容量报告 |
 | R04 #29 | R03。发布负责人授权的 tag 流程 | tag 解引用等于已通过门禁的 main SHA，发布流程再次核对检查结论，生成不可变版本产物。下载核对清单、镜像及两架构摘要与来源记录，失败不得出正式版本 |
+
+### R01a 数据库隔离验收记录
+
+[提交 29a046e](https://github.com/sagehou/FleetOps/commit/29a046e4c4ad59de9678a1c6fcb795f0b0a796c8) 的[纳管报告](https://github.com/sagehou/FleetOps/actions/runs/51744613713/artifacts/17831634496)在步骤 10 和 16 分别检查首次纳管、两端重启重连。重新只读打开两个真实进程的数据库，验证文件身份不同、均为 WAL、全部业务表名没有交集，并核对控制面的该 Agent 心跳、本机身份和配置版本 1。排除 SQLite 自身保留表。未来有意复用业务表名时需重新评审断言。
+
+[集成报告](https://github.com/sagehou/FleetOps/actions/runs/51744613713/artifacts/17831674588)中，TestProductDatabaseIsolation 和 TestDatabaseIsolationGate 通过。覆盖同路径、硬链接、缺文件、双向混表、错误身份或版本、心跳缺失、非 WAL。缺阶段、误登记为替身、用例遗漏、失败或跳过均不能通过全量集成门禁。JUnit 与两份验收 JSON 已核对。
+
+该分支的 persistence.4 仅关联 e2e/cross-module-vertical-slice。安全不变量共 12 项覆盖、3 项跳过、0 项待验证。业务用例仍为 26 通过、4 跳过、0 失败。mcp.1 的传输用例已通过，但逐次授权仍跳过。R01b 继续核对升级、备份恢复、故障和保留策略，R03 须在同一候选 SHA 重验。
 
 ### 分阶段放行条件
 
