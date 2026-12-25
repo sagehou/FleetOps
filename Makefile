@@ -662,6 +662,7 @@ persistence-test: ## Run persistence, migration and backup tests with the race d
 		-coverprofile=$(PERSISTENCE_DIR)/coverage.out \
 		-coverpkg=./internal/storage/...,./internal/persistence/... \
 		$(PERSISTENCE_TEST_PACKAGES) 2>&1 | tee $(PERSISTENCE_DIR)/test.log
+	grep -Fq -- '--- PASS: TestSessionMFAMigrationAndRestore (' $(PERSISTENCE_DIR)/test.log
 
 .PHONY: persistence-test-repeat
 persistence-test-repeat: ## Re-run the concurrency-sensitive tests to catch flakiness
@@ -2381,6 +2382,11 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./internal/auth/... ./internal/domain/... \
 		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
+	for test in TestSetupLifecycleAndSession TestPasswordRotationPreservesSessionMFA \
+		TestPasswordRotationRejectsInvalidSession TestConcurrentPasswordRotationCommitsOnce \
+		TestOIDCLinkLoginAndNegatives TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist; do \
+		grep -Fq -- "--- PASS: $$test (" $(DIST_DIR)/auth/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+	done
 
 ## --- MCP Tasks, MRTR and task subscriptions (Issue #36) ---------------------
 #

@@ -366,6 +366,7 @@ func (s *Service) issueSession(
 	repos persistence.Repositories,
 	user domain.User,
 	origin, sourceIP, userAgent string,
+	method domain.MFAMethod,
 	mfaAt time.Time,
 	now time.Time,
 ) (persistence.SessionRecord, string, string, error) {
@@ -386,6 +387,7 @@ func (s *Service) issueSession(
 		CreatedAt:         now,
 		LastSeenAt:        now,
 		MFAAt:             mfaAt,
+		MFAMethod:         method,
 		IdleExpiresAt:     now.Add(idle),
 		AbsoluteExpiresAt: now.Add(absolute),
 		BoundOrigin:       origin,

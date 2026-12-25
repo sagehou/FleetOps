@@ -436,7 +436,7 @@ func (s *Service) VerifyMFA(ctx context.Context, input app.VerifyMFAInput) (app.
 			return err
 		}
 		session, sessionToken, csrf, err := s.issueSession(ctx, repos, user, origin,
-			input.SourceIP, input.UserAgent, now, now)
+			input.SourceIP, input.UserAgent, input.Method, now, now)
 		if err != nil {
 			return err
 		}
@@ -546,7 +546,7 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.CompleteEnro
 		}
 		user.MFAEnrolled = true
 		session, sessionToken, csrf, err := s.issueSession(ctx, repos, user, origin,
-			input.SourceIP, input.UserAgent, now, now)
+			input.SourceIP, input.UserAgent, domain.MFAMethodTOTP, now, now)
 		if err != nil {
 			return err
 		}
@@ -586,6 +586,7 @@ func (s *Service) CurrentSession(_ context.Context, actx app.AuthContext) (app.S
 		CreatedAt:         actx.Session.CreatedAt,
 		LastSeenAt:        actx.Session.LastSeenAt,
 		MFAAt:             actx.Session.MFAAt,
+		MFAMethod:         actx.Session.MFAMethod,
 		IdleExpiresAt:     actx.Session.IdleExpiresAt,
 		AbsoluteExpiresAt: actx.Session.AbsoluteExpiresAt,
 		RevokedAt:         actx.Session.RevokedAt,
@@ -652,14 +653,34 @@ func (s *Service) ChangePassword(ctx context.Context, actx app.AuthContext, curr
 		return app.SessionResult{}, mapStoreError(err)
 	}
 
-	now := s.now()
 	var result app.SessionResult
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		now := s.now()
 		user, err := s.loadUser(ctx, repos, actx.User.ID)
 		if err != nil {
 			return err
 		}
 		if !user.IsActive() {
+			return unauthenticated()
+		}
+		// The session or credential may have changed during password verification.
+		// Only the original, still-active session can supply evidence for its replacement.
+		previous, err := repos.Auth().GetSessionByID(ctx, actx.Session.ID)
+		if errors.Is(err, persistence.ErrNotFound) {
+			return unauthenticated()
+		}
+		if err != nil {
+			return err
+		}
+		if previous.UserID != user.ID || actx.Session.UserID != user.ID || !previous.Domain().Active(now) ||
+			previous.InstanceID != actx.Session.InstanceID || previous.BoundOrigin != actx.Session.BoundOrigin {
+			return unauthenticated()
+		}
+		latest, err := repos.Auth().GetCredential(ctx, user.ID)
+		if err != nil {
+			return err
+		}
+		if !auth.Equal(latest.Hash, credential.Hash) {
 			return unauthenticated()
 		}
 		if err := repos.Auth().UpsertCredential(ctx, persistence.Credential{
@@ -670,8 +691,8 @@ func (s *Service) ChangePassword(ctx context.Context, actx app.AuthContext, curr
 		if _, err := repos.Auth().RevokeUserSessions(ctx, user.ID, "credential_changed", now); err != nil {
 			return err
 		}
-		session, token, csrf, err := s.issueSession(ctx, repos, user, actx.Session.BoundOrigin,
-			"", actx.Session.UserAgent, now, now)
+		session, token, csrf, err := s.issueSession(ctx, repos, user, previous.BoundOrigin,
+			"", previous.UserAgent, previous.MFAMethod, previous.MFAAt, now)
 		if err != nil {
 			return err
 		}

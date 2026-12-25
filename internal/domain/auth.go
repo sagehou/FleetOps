@@ -272,6 +272,7 @@ type Session struct {
 	CreatedAt         Timestamp
 	LastSeenAt        Timestamp
 	MFAAt             Timestamp
+	MFAMethod         MFAMethod // Empty when the session has no verified local method.
 	IdleExpiresAt     Timestamp
 	AbsoluteExpiresAt Timestamp
 	RevokedAt         *Timestamp

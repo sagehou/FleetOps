@@ -75,6 +75,7 @@ type SessionRecord struct {
 	CreatedAt         time.Time
 	LastSeenAt        time.Time
 	MFAAt             time.Time
+	MFAMethod         domain.MFAMethod
 	IdleExpiresAt     time.Time
 	AbsoluteExpiresAt time.Time
 	RevokedAt         *time.Time
@@ -93,6 +94,7 @@ func (r SessionRecord) Domain() domain.Session {
 		CreatedAt:         r.CreatedAt,
 		LastSeenAt:        r.LastSeenAt,
 		MFAAt:             r.MFAAt,
+		MFAMethod:         r.MFAMethod,
 		IdleExpiresAt:     r.IdleExpiresAt,
 		AbsoluteExpiresAt: r.AbsoluteExpiresAt,
 		RevokedAt:         r.RevokedAt,
