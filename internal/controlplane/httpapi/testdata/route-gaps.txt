@@ -34,6 +34,8 @@ X01/#38   - sessionCookie GET /api/v1/skills/{name}/download
 X01/#38   - sessionCookie GET /api/v1/skills/{name}/client-package
 
 # Existing authentication differences. Do not extend bearer access to clear these rows.
+S07/#34   sessionCookie agentSignature|bearerAuth|sessionCookie POST /mcp
+S07/#34   - agentSignature|bearerAuth|sessionCookie DELETE /mcp
 M08/#3    bearerAuth|sessionCookie sessionCookie GET /api/v1/nodes
 M08/#3    bearerAuth|sessionCookie sessionCookie POST /api/v1/nodes
 M08/#3    bearerAuth|sessionCookie sessionCookie GET /api/v1/nodes/{nodeId}

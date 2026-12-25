@@ -15,6 +15,11 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/agents"
+	"github.com/sagehou/FleetOps/internal/controlplane/mcphttp"
+	"github.com/sagehou/FleetOps/internal/identity"
+	"github.com/sagehou/FleetOps/internal/mcp"
+	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
 // Capture registrations before delegating to the standard mux. Looking up only
@@ -37,6 +42,7 @@ type contractAuth struct {
 	app.AuthService
 	sessions   int
 	signatures int
+	bearers    int
 }
 
 func (a *contractAuth) Authenticate(context.Context, string, string) (app.AuthContext, error) {
@@ -49,13 +55,43 @@ func (a *contractAuth) AuthenticateAgentRequest(context.Context, *http.Request, 
 	return app.Actor{}, errors.New("missing test signature")
 }
 
+func (a *contractAuth) AuthenticateBearer(context.Context, string) (app.Actor, error) {
+	a.bearers++
+	return app.Actor{}, errors.New("invalid test credential")
+}
+
+type contractSetup struct{ app.SetupService }
+
+func (contractSetup) Status(context.Context) (app.SetupStatus, error) {
+	return app.SetupStatus{}, nil
+}
+
+type contractOIDC struct{ app.OIDCService }
+
+func (contractOIDC) ListEnabledProviders(context.Context) ([]app.OIDCProviderSummary, error) {
+	return nil, nil
+}
+
 func contractServer(t *testing.T, mux *contractMux, auth *contractAuth) *Server {
 	t.Helper()
+	agentService, err := agents.New(agents.Config{Store: struct{ persistence.Store }{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := mcphttp.New(mcphttp.Config{
+		Core:       struct{ mcp.Handler }{},
+		Sessions:   auth,
+		AgentAuth:  auth,
+		BearerAuth: auth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Enable the adapter's optional surfaces. A request reaching an unimplemented
 	// service method produces a 500, which fails the denial checks below.
 	cfg := Config{
 		Nodes:            struct{ app.NodeService }{},
-		Agents:           struct{ app.AgentService }{},
+		Agents:           agentService,
 		AgentAuth:        auth,
 		Telemetry:        struct{ app.TelemetryService }{},
 		Discovery:        struct{ app.DiscoveryService }{},
@@ -73,11 +109,9 @@ func contractServer(t *testing.T, mux *contractMux, auth *contractAuth) *Server 
 			Watchtower: struct{ app.WatchtowerService }{},
 			Skills:     struct{ app.SkillService }{},
 		},
-		MCP: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNoContent)
-		}),
+		MCP: transport,
 	}
-	server, err := newServer(auth, struct{ app.SetupService }{}, struct{ app.OIDCService }{}, cfg, mux)
+	server, err := newServer(auth, contractSetup{}, contractOIDC{}, cfg, mux)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +188,12 @@ func declaredRoutes(t *testing.T) (routeSurface, []string) {
 			var op struct {
 				Security  routeSecurity
 				Responses map[string]struct {
-					Ref string `json:"$ref"`
+					Ref     string `json:"$ref"`
+					Content map[string]struct {
+						Schema struct {
+							Ref string `json:"$ref"`
+						}
+					}
 				}
 			}
 			if err := json.Unmarshal(raw, &op); err != nil {
@@ -164,11 +203,13 @@ func declaredRoutes(t *testing.T) (routeSurface, []string) {
 				op.Security = bundle.Security
 			}
 			key := strings.ToUpper(method) + " " + path
-			if key == "POST /mcp" {
-				routes[key] = "transport"
+			routes[key] = op.Security.alternatives(t)
+			if path == "/mcp" {
+				if op.Responses["401"].Content["application/problem+json"].Schema.Ref != "#/components/schemas/McpTransportProblem" {
+					t.Error("MCP must declare its 401 transport problem")
+				}
 				continue
 			}
-			routes[key] = op.Security.alternatives(t)
 			if routes[key] != "public" && op.Responses["401"].Ref != "#/components/responses/Unauthorized" {
 				t.Errorf("%s missing shared 401 response", key)
 			}
@@ -206,12 +247,16 @@ func checkRouteDenial(t *testing.T, server *Server, auth *contractAuth, key, gua
 	if !slices.Contains(codes, code) {
 		t.Fatalf("unknown ErrorCode %s", code)
 	}
-	for _, probe := range []string{"absent", "cookie", "bearer"} {
-		if probe == "bearer" && guard == "bootstrapToken" {
-			// Enrollment accepts a bootstrap token in this header.
-			continue
+	probes := []string{"absent", "cookie", "bearer"}
+	if guard == "bootstrapToken" {
+		probes = append(probes, "oversize")
+	}
+	for _, probe := range probes {
+		body := "{}"
+		if probe == "oversize" {
+			body = `{"bootstrap_token":"` + strings.Repeat("x", 257) + `"}`
 		}
-		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Request-Id", "contract-probe")
 		if probe == "cookie" {
@@ -223,6 +268,9 @@ func checkRouteDenial(t *testing.T, server *Server, auth *contractAuth, key, gua
 		auth.sessions, auth.signatures = 0, 0
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
+		if guard == "bootstrapToken" {
+			t.Logf("enrollment (%s): HTTP %d", probe, w.Code)
+		}
 		var problemBody generated.Problem
 		if err := json.Unmarshal(w.Body.Bytes(), &problemBody); err != nil ||
 			w.Code != http.StatusUnauthorized || problemBody.Status != http.StatusUnauthorized ||
@@ -239,6 +287,88 @@ func checkRouteDenial(t *testing.T, server *Server, auth *contractAuth, key, gua
 	}
 }
 
+// Public means no pre-existing browser session is required. A challenge or
+// setup cookie can still be required by the operation itself.
+func checkPublicRoute(t *testing.T, server *Server, key string) {
+	t.Helper()
+	method, path, _ := strings.Cut(key, " ")
+	req := httptest.NewRequest(method, path, strings.NewReader("{"))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, req)
+	t.Logf("anonymous %s: HTTP %d", key, w.Code)
+	want := app.AuthCodeValidationFailed
+	switch key {
+	case "GET /api/v1/health/live", "GET /api/v1/health/ready", "GET /api/v1/auth/setup/status", "GET /api/v1/auth/oidc/providers":
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" {
+			t.Errorf("%s anonymous read: got %d", key, w.Code)
+		}
+		return
+	case "GET /api/v1/auth/oidc/callback":
+		want = app.AuthCodeOIDCFailed
+	case "POST /api/v1/auth/setup/complete", "POST /api/v1/auth/mfa/verify", "POST /api/v1/auth/mfa/enroll/complete":
+		want = app.AuthCodeUnauthenticated
+	}
+	var result generated.Problem
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil ||
+		w.Code != app.NewAuthError(want, "").Status || string(result.Code) != want {
+		t.Errorf("%s anonymous probe: got %d %s, want %s", key, w.Code, result.Code, want)
+	}
+}
+
+func checkTransportRoutes(t *testing.T, server *Server, auth *contractAuth) {
+	t.Helper()
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		for _, path := range []string{"/sse", "/sse/", "/sse/messages"} {
+			w := httptest.NewRecorder()
+			server.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Content-Type") != "application/problem+json" {
+				t.Errorf("%s %s: want explicit legacy transport rejection, got %d", method, path, w.Code)
+			}
+		}
+	}
+	t.Log("MCP: six legacy SSE probes checked")
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		checkTransportDenials(t, server, auth, method)
+	}
+}
+
+func checkTransportDenials(t *testing.T, server *Server, auth *contractAuth, method string) {
+	t.Helper()
+	for _, probe := range []string{"absent", "cookie", "bearer", "signature"} {
+		req := httptest.NewRequest(method, "http://localhost/mcp", nil)
+		if method == http.MethodPost {
+			req = httptest.NewRequest(method, "http://localhost/mcp", strings.NewReader("{}"))
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Request-Id", "contract-probe")
+		var expected [3]int
+		switch probe {
+		case "cookie":
+			req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "synthetic"})
+			expected[0]++
+		case "bearer":
+			req.Header.Set("Authorization", "Bearer synthetic")
+			expected[1]++
+		case "signature":
+			req.Header.Set(identity.HeaderAgentID, "synthetic")
+			expected[2]++
+		}
+		auth.sessions, auth.bearers, auth.signatures = 0, 0, 0
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		calls := [3]int{auth.sessions, auth.bearers, auth.signatures}
+		var result generated.MCPTransportProblem
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || calls != expected ||
+			w.Code != http.StatusUnauthorized || result.Status != http.StatusUnauthorized ||
+			result.Code != app.AuthCodeUnauthenticated || result.RequestID != "contract-probe" ||
+			w.Header().Get("Content-Type") != "application/problem+json" {
+			t.Errorf("%s /mcp (%s): got %d %s, calls %v, want 401 with calls %v", method, probe, w.Code, result.Code, calls, expected)
+		}
+	}
+	t.Logf("MCP: %s missing, session, bearer and signature denials checked", method)
+}
+
 func registeredRoutes(t *testing.T, codes []string) routeSurface {
 	t.Helper()
 	mux := &contractMux{ServeMux: http.NewServeMux()}
@@ -250,12 +380,9 @@ func registeredRoutes(t *testing.T, codes []string) routeSurface {
 		case "/", "/sse", "/sse/", "/mcp/":
 			continue
 		case "/mcp":
-			w := httptest.NewRecorder()
-			server.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", nil))
-			if w.Code != http.StatusNoContent {
-				t.Fatal("POST /mcp did not reach the configured transport")
-			}
-			routes["POST /mcp"] = "transport"
+			checkTransportRoutes(t, server, auth)
+			routes["POST /mcp"] = "agentSignature|bearerAuth|sessionCookie"
+			routes["DELETE /mcp"] = "agentSignature|bearerAuth|sessionCookie"
 			continue
 		}
 		method, path, ok := strings.Cut(key, " ")
@@ -267,7 +394,9 @@ func registeredRoutes(t *testing.T, codes []string) routeSurface {
 		}
 		guard := routeGuard(key)
 		routes[key] = guard
-		if guard != "public" {
+		if guard == "public" {
+			checkPublicRoute(t, server, key)
+		} else {
 			checkRouteDenial(t, server, auth, key, guard, codes)
 		}
 	}
@@ -339,12 +468,12 @@ func routeDrift(declared, registered routeSurface, known map[routeGap]string) ([
 func TestRouteContractInventory(t *testing.T) {
 	declared, codes := declaredRoutes(t)
 	registered := registeredRoutes(t, codes)
-	if declared["POST /mcp"] != "transport" || registered["POST /mcp"] != "transport" {
+	if declared["POST /mcp"] == "" || registered["POST /mcp"] == "" {
 		t.Error("POST /mcp must be declared and mounted")
 	}
 	known := knownRouteGaps(t)
 	report, violations := routeDrift(declared, registered, known)
-	t.Logf("OpenAPI=%d registered=%d known gaps=%d (each inventory includes POST /mcp)", len(declared), len(registered), len(known))
+	t.Logf("OpenAPI=%d registered=%d union=%d known gaps=%d (including MCP)", len(declared), len(registered), len(report), len(known))
 	t.Log("method path | OpenAPI security | adapter guard | status or follow-up")
 	for _, row := range report {
 		t.Log(row)
@@ -373,6 +502,7 @@ func TestRouteContractDetectsDrift(t *testing.T) {
 		{"wrong method", base, routeSurface{"POST /api/v1/example/{id}": "sessionCookie"}, nil, 2},
 		{"renamed parameter", base, routeSurface{"GET /api/v1/example/{name}": "sessionCookie"}, nil, 2},
 		{"wrong guard", base, routeSurface{key: "public"}, nil, 1},
+		{"public now requires login", routeSurface{key: "public"}, base, nil, 1},
 		{"resolved exception", base, base, allow, 1},
 		{"removed exception", routeSurface{}, routeSurface{}, allow, 1},
 		{"reversed difference", routeSurface{}, base, allow, 2},
