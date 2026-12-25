@@ -355,7 +355,7 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.EnrollmentCo
 		return app.EnrollmentIssued2{}, app.NewAuthError(app.AuthCodeUnauthenticated, "a bootstrap token is required")
 	}
 	if len(token) < 32 || len(token) > 256 {
-		return app.EnrollmentIssued2{}, ErrInvalidToken
+		return app.EnrollmentIssued2{}, mapEnrollmentCompletionError(ErrInvalidToken)
 	}
 	if input.KeyAlgorithm != identity.AlgorithmMLDSA65 {
 		return app.EnrollmentIssued2{}, validationError("key_algorithm", "the key algorithm is not approved")
