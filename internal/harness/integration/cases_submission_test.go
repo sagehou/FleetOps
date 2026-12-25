@@ -12,6 +12,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/auth"
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
@@ -22,19 +23,46 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
-// Only the browser session and CSRF check are synthetic. Each request sees the
-// current effective scope of the same user.
-type submissionSession struct {
-	app.AuthService
-	current app.AuthContext
-}
+const submissionOrigin = "https://fleetops.test"
 
-func (s *submissionSession) Authenticate(context.Context, string, string) (app.AuthContext, error) {
-	return s.current, nil
-}
+type submissionClock struct{ now time.Time }
 
-func (s *submissionSession) CheckCSRF(context.Context, app.AuthContext, string) error {
-	return nil
+func (s *submissionClock) Now() domain.Timestamp { return s.now }
+
+// Issue the same session used for every submission. Move to the next TOTP
+// window between enrollment and login without sleeping on the runner.
+func submissionOwner(c *caseRecorder, service *authsvc.Service, clock *submissionClock) app.SessionResult {
+	ctx := c.t.Context()
+	token, err := service.RotateSetupToken(ctx)
+	c.NoError(err, "create setup challenge")
+	password, err := auth.NewToken(auth.TokenBytes)
+	c.NoError(err, "create test credential")
+	begin, err := service.Begin(ctx, app.SetupBeginInput{
+		SetupToken: token, Username: "submission-owner", DisplayName: "Owner", Password: password,
+		Origin: submissionOrigin, SourceIP: "203.0.113.10",
+	})
+	c.NoError(err, "begin owner setup")
+	code, err := auth.TOTPCode(begin.TOTPSecret, auth.TOTPStep(clock.Now()))
+	c.NoError(err, "generate enrollment code")
+	_, err = service.Complete(ctx, app.SetupCompleteInput{
+		SetupID: begin.SetupID, Binding: begin.SetupID, Code: code,
+		Origin: submissionOrigin, SourceIP: "203.0.113.10",
+	})
+	c.NoError(err, "complete owner setup")
+	clock.now = clock.now.Add(30 * time.Second)
+	login, err := service.Login(ctx, app.LoginInput{
+		Username: "submission-owner", Password: password, Origin: submissionOrigin, SourceIP: "203.0.113.10",
+	})
+	c.NoError(err, "native login")
+	c.Require(login.NextStep == app.MFANextStepVerify, "login did not require MFA")
+	code, err = auth.TOTPCode(begin.TOTPSecret, auth.TOTPStep(clock.Now()))
+	c.NoError(err, "generate login code")
+	session, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
+		ChallengeID: login.ChallengeID, Binding: login.ChallengeID, Method: domain.MFAMethodTOTP,
+		Code: code, Origin: submissionOrigin, SourceIP: "203.0.113.10",
+	})
+	c.NoError(err, "verify TOTP")
+	return session
 }
 
 func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
@@ -52,33 +80,30 @@ func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
 	defer func() { _ = store.Close() }()
 	_, err = store.Migrate(ctx)
 	c.NoError(err, "migrate")
-	const userID = "11111111-1111-4111-8111-111111111111"
 	const nodeID = "22222222-2222-4222-8222-222222222222"
 	now := time.Now().UTC()
 	node, err := domain.NewNode(nodeID, "submission-node", now)
 	c.NoError(err, "build node")
 	c.NoError(node.ApplyTrigger("enrollment_completed", now), "activate node")
 	c.NoError(store.Nodes().CreateNode(ctx, *node), "create node")
-	audit, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store})
+	clock := &submissionClock{now: now}
+	audit, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store, Clock: clock})
 	c.NoError(err, "build audit service")
-	engine, err := tasks.New(tasks.Config{Store: store, AuditTx: audit, Tx: store, ReadTx: store})
+	engine, err := tasks.New(tasks.Config{Store: store, Clock: clock, AuditTx: audit, Tx: store, ReadTx: store})
 	c.NoError(err, "build task engine")
-	auth, err := authsvc.New(store, authsvc.Config{Audit: audit})
-	c.NoError(err, "build denial recorder")
-	session := &submissionSession{AuthService: auth, current: app.AuthContext{
-		User: domain.User{
-			ID: userID, Username: "submission-owner", Role: domain.RoleOwner,
-			Status: domain.UserStatusActive, Scopes: []domain.ResourceScope{domain.InstanceScope()},
-		},
-		Session: domain.Session{ID: "submission-session", UserID: userID, MFAAt: now, IdleExpiresAt: now.Add(time.Hour)},
-	}}
-	handler, err := httpapi.New(session, auth, auth, httpapi.Config{Plans: engine, Tasks: engine, Denials: auth})
+	service, err := authsvc.New(store, authsvc.Config{Audit: audit, Clock: clock})
+	c.NoError(err, "build auth service")
+	session := submissionOwner(c, service, clock)
+	handler, err := httpapi.New(service, service, service, httpapi.Config{
+		PublicOrigin: submissionOrigin, Plans: engine, Tasks: engine, Denials: service,
+	})
 	c.NoError(err, "build HTTP handler")
 	post := func(path, body string, want int) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-CSRF-Token", "csrf")
-		req.AddCookie(&http.Cookie{Name: "fleetops_session", Value: "test-session"})
+		req.Header.Set("Origin", submissionOrigin)
+		req.Header.Set("X-CSRF-Token", session.CSRFToken)
+		req.AddCookie(&http.Cookie{Name: "fleetops_session", Value: session.SessionToken})
 		if path == "/api/v1/tasks" {
 			req.Header.Set("Idempotency-Key", "submission-case")
 		}
@@ -96,15 +121,15 @@ func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
 	c.Require(plan.ID != "" && plan.Fingerprint != "", "plan is missing its binding")
 	post("/api/v1/plans/"+string(plan.ID)+"/approval", `{"decision":"approve","step_up_method":"totp",`+
 		`"expected_fingerprint":"`+plan.Fingerprint+`","reason":"window confirmed"}`, http.StatusOK)
-	c.Step("created and approved a plan via REST")
+	c.Step("native TOTP login issued the session used for REST plan creation and approval")
 
 	body := `{"plan_id":"` + string(plan.ID) + `","plan_fingerprint":"` + plan.Fingerprint + `"}`
 	checkDenied := func() {
-		session.current.EffectiveScopes = []domain.ResourceScope{{
+		c.NoError(store.Auth().SetScopes(ctx, session.User.ID, []domain.ResourceScope{{
 			Type: contract.ScopeTypeNode, ID: "33333333-3333-4333-8333-333333333333",
-		}}
+		}}), "narrow stored grants")
 		resp := post("/api/v1/tasks", body, http.StatusForbidden)
-		session.current.EffectiveScopes = nil
+		c.NoError(store.Auth().SetScopes(ctx, session.User.ID, session.User.Scopes), "restore stored grants")
 		var problem generated.Problem
 		c.NoError(json.Unmarshal(resp.Body.Bytes(), &problem), "decode scope denial")
 		c.Require(problem.Code == generated.ErrorCodePermissionDenied, "unexpected denial code %q", problem.Code)
@@ -148,5 +173,10 @@ func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
 	}
 	c.Require(creations == 1 && denials == 2, "audit recorded %d creations and %d denials", creations, denials)
 	c.Step("authorized retry returned the cancelled task, with one creation and two denials audited")
+	c.NoError(store.Auth().RevokeSession(ctx, session.Session.ID, "logout", clock.Now()), "revoke session")
+	refused := post("/api/v1/tasks", body, http.StatusUnauthorized)
+	c.Require(refused.Header().Get("Idempotency-Replayed") == "" && !strings.Contains(refused.Body.String(), string(first.ID)),
+		"revoked session disclosed replay state")
+	c.Step("revoked session received 401 without task or replay information")
 	c.Pass()
 }
