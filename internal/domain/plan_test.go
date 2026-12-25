@@ -56,6 +56,18 @@ func TestApprovalRequiresFreshStepUp(t *testing.T) {
 	}
 
 	withStepUp := domain.DecisionRequest{Approve: true, StepUpMethod: contract.StepUpMethodWebauthn, At: fixedNow}
+	for _, at := range []time.Time{{}, fixedNow.Add(time.Nanosecond), fixedNow.Add(-5 * time.Minute)} {
+		withStepUp.StepUpAt = at
+		if err := approval.Decide(withStepUp, plan, decider); !errors.Is(err, domain.ErrApprovalStepUpRequired) {
+			t.Fatalf("verification at %v: got %v, want step-up refusal", at, err)
+		}
+	}
+	withStepUp.StepUpAt = fixedNow.Add(-5*time.Minute + time.Nanosecond)
+	badMethod := withStepUp
+	badMethod.StepUpMethod = "unknown"
+	if err := approval.Decide(badMethod, plan, decider); !errors.Is(err, domain.ErrApprovalStepUpRequired) {
+		t.Fatalf("unknown method: got %v, want step-up refusal", err)
+	}
 	if err := approval.Decide(withStepUp, plan, decider); err != nil {
 		t.Fatalf("approval with step-up: %v", err)
 	}
@@ -77,6 +89,7 @@ func TestApprovalRejectsFingerprintMismatch(t *testing.T) {
 	request := domain.DecisionRequest{
 		Approve:             true,
 		StepUpMethod:        contract.StepUpMethodTOTP,
+		StepUpAt:            fixedNow,
 		ExpectedFingerprint: "deadbeef",
 		At:                  fixedNow,
 	}
@@ -90,19 +103,32 @@ func TestApprovalRejectsFingerprintMismatch(t *testing.T) {
 
 // TestApprovalExpiresByRisk checks that an expired window cannot be approved retroactively.
 func TestApprovalExpiresByRisk(t *testing.T) {
-	plan := newPlan(t, contract.RiskLevelCritical)
-	approval, err := domain.NewApproval("approval-1", plan, userPrincipal(t), fixedNow)
-	if err != nil {
-		t.Fatalf("NewApproval: %v", err)
-	}
-	window, err := domain.ApprovalWindow(contract.RiskLevelCritical)
-	if err != nil {
-		t.Fatalf("ApprovalWindow: %v", err)
-	}
-	late := fixedNow.Add(window.Duration())
-	request := domain.DecisionRequest{Approve: true, StepUpMethod: contract.StepUpMethodTOTP, At: late}
-	if err := approval.Decide(request, plan, userPrincipal(t)); err == nil {
-		t.Fatalf("approval after the window closed must fail")
+	for risk, lifetime := range map[domain.RiskLevel]time.Duration{
+		contract.RiskLevelLow:      24 * time.Hour,
+		contract.RiskLevelMedium:   2 * time.Hour,
+		contract.RiskLevelHigh:     30 * time.Minute,
+		contract.RiskLevelCritical: 15 * time.Minute,
+	} {
+		t.Run(string(risk), func(t *testing.T) {
+			plan := newPlan(t, risk)
+			plan.ExpiresAt = fixedNow.Add(lifetime)
+			for _, offset := range []time.Duration{-time.Nanosecond, 0} {
+				approval, err := domain.NewApproval("approval-1", plan, userPrincipal(t), fixedNow)
+				if err != nil {
+					t.Fatalf("NewApproval: %v", err)
+				}
+				at := plan.ExpiresAt.Add(offset)
+				err = approval.Decide(domain.DecisionRequest{
+					Approve: true, StepUpMethod: contract.StepUpMethodTOTP, StepUpAt: at, At: at,
+				}, plan, userPrincipal(t))
+				if offset < 0 && err != nil {
+					t.Fatalf("before expiry: %v", err)
+				}
+				if offset == 0 && !errors.Is(err, domain.ErrApprovalWindowClosed) {
+					t.Fatalf("at expiry: got %v, want closed window", err)
+				}
+			}
+		})
 	}
 }
 
@@ -117,7 +143,7 @@ func TestAgentCannotApprove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPrincipal: %v", err)
 	}
-	request := domain.DecisionRequest{Approve: true, StepUpMethod: contract.StepUpMethodTOTP, At: fixedNow}
+	request := domain.DecisionRequest{Approve: true, StepUpMethod: contract.StepUpMethodTOTP, StepUpAt: fixedNow, At: fixedNow}
 	if err := approval.Decide(request, plan, agent); err == nil {
 		t.Fatalf("an Agent principal must not approve a plan")
 	}

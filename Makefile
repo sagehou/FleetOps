@@ -300,7 +300,7 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 
 APPROVAL_DIR ?= $(DIST_DIR)/approval
 APPROVAL_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
-APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestPlanRoutesCreateApproveAndSubmit
+APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestFreshMFAWindow|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestPlanRoutesCreateApproveAndSubmit
 
 .PHONY: approval-test
 approval-test: ## Run the risk, plan, approval and audit tests
@@ -326,6 +326,7 @@ approval-verify: approval-test approval-coverage ## Run the approval gate and as
 		TestAssessRiskRefusesUnknownOperations \
 		TestPlanFingerprintBindsMaterialContent \
 		TestHashParametersIsCanonical \
+		TestFreshMFAWindow \
 		TestApprovalRequiresFreshStepUp \
 		TestApprovalRejectsFingerprintMismatch \
 		TestApprovalExpiresByRisk \
@@ -450,6 +451,8 @@ stepup-coverage: ## Report step-up/override/reconciliation coverage from the las
 stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up gate and assert named evidence
 	@count=0; for test in \
 		TestStepUpIsRequiredBeforeHighRiskExecution \
+		TestStepUpRenewalUsesVerifiedTimeOnce \
+		TestStepUpRejectionUsesVerifiedTime \
 		TestStepUpIsBoundToThePlanFingerprint \
 		TestStepUpRelationshipIDIsDeterministic \
 		TestStepUpReconciliationRoleBoundary \

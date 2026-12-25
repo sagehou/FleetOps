@@ -156,12 +156,15 @@ func (s *Service) GrantEmergencyOverride(ctx context.Context, actor app.Actor, p
 			})
 	}
 
-	approval, err := approvalFromStorage(storedApproval)
-	if err != nil {
-		return domain.Approval{}, mapPlanStoreError(err)
-	}
-	approval.EmergencyOverride = &override
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		approval, err := s.currentGrant(ctx, repos, actor, plan, storedApproval.ID)
+		if err != nil {
+			return err
+		}
+		if approval.EmergencyOverride != nil {
+			return persistence.ErrConflict
+		}
+		approval.EmergencyOverride = &override
 		if updateErr := repos.Plans().SetApprovalStatus(ctx, approval, contract.ApprovalStatusGranted, now); updateErr != nil {
 			return updateErr
 		}
@@ -179,7 +182,7 @@ func (s *Service) GrantEmergencyOverride(ctx context.Context, actor app.Actor, p
 	if err != nil {
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
-	stored, err := s.store.Plans().GetApproval(ctx, approval.ID)
+	stored, err := s.store.Plans().GetApproval(ctx, storedApproval.ID)
 	if err != nil {
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
@@ -227,7 +230,7 @@ func (s *Service) requireApprovalStepUp(ctx context.Context, actor app.Actor, pl
 			app.AuthCodeStepUpRequired, map[string]any{"risk": string(plan.Risk)})
 	}
 	expiresAt := stored.StepUp.SatisfiedAt.Add(domain.StepUpWindow)
-	if !now.Before(expiresAt) {
+	if !domain.IsKnownStepUpMethod(stored.StepUp.Method) || !domain.IsFreshMFAAt(stored.StepUp.SatisfiedAt, now) {
 		return s.refusePlanExecution(ctx, actor, plan, "step_up_expired",
 			app.AuthCodeStepUpRequired, map[string]any{
 				"step_up_at":         formatTimestamp(stored.StepUp.SatisfiedAt),
@@ -301,6 +304,36 @@ func (s *Service) recordOverrideConsumption(ctx context.Context, repos persisten
 	return s.recordAudit(ctx, repos, actor, domain.AuditActionPlanOverrideUsed, task, nil, detail)
 }
 
+// currentGrant reads both rows under the writer lock. Renewals and Owner overrides update the
+// same approval row and must preserve each other's committed evidence.
+func (s *Service) currentGrant(ctx context.Context, repos persistence.Repositories, actor app.Actor,
+	plan domain.Plan, approvalID domain.ApprovalID) (domain.Approval, error) {
+	current, err := repos.Plans().GetPlan(ctx, plan.ID)
+	if err != nil {
+		return domain.Approval{}, err
+	}
+	if current.Status != contract.PlanStatusApproved || current.TaskID != nil ||
+		(current.SupersededBy != nil && *current.SupersededBy != "") || current.Fingerprint != plan.Fingerprint ||
+		current.ApprovalID == nil || *current.ApprovalID != approvalID {
+		return domain.Approval{}, persistence.ErrConflict
+	}
+	stored, err := repos.Plans().GetApproval(ctx, approvalID)
+	if err != nil {
+		return domain.Approval{}, err
+	}
+	if stored.Status != contract.ApprovalStatusGranted || stored.PlanID != plan.ID || stored.PlanFingerprint != plan.Fingerprint {
+		return domain.Approval{}, persistence.ErrConflict
+	}
+	now := s.Now()
+	if !now.Before(current.ExpiresAt) || !now.Before(stored.ExpiresAt) {
+		return domain.Approval{}, app.NewAuthError(app.AuthCodeApprovalExpired, "the approval window has closed")
+	}
+	if err := requireFreshStepUp(actor, now); err != nil {
+		return domain.Approval{}, err
+	}
+	return approvalFromStorage(stored)
+}
+
 // renewExecutionStepUp records a fresh, fingerprint-bound MFA presentation for an already granted
 // approval.
 //
@@ -327,14 +360,24 @@ func (s *Service) renewExecutionStepUp(ctx context.Context, actor app.Actor,
 		return domain.Approval{}, s.refusePlanExecution(ctx, actor, plan, "approval_window_closed",
 			app.AuthCodeApprovalExpired, nil)
 	}
-	validUntil := now.Add(domain.StepUpWindow)
-	approval.StepUp = &domain.StepUpEvidence{
-		Method:      actor.StepUpMethod,
-		SatisfiedAt: now,
-		ValidUntil:  &validUntil,
-	}
+	validUntil := actor.StepUpAt.Add(domain.StepUpWindow)
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		if updateErr := repos.Plans().SetApprovalStatus(ctx, approval, contract.ApprovalStatusGranted, now); updateErr != nil {
+		current, err := s.currentGrant(ctx, repos, actor, plan, approval.ID)
+		if err != nil {
+			return err
+		}
+		if previous := current.StepUp; previous != nil && !actor.StepUpAt.After(previous.SatisfiedAt) {
+			if actor.StepUpAt.Equal(previous.SatisfiedAt) && actor.StepUpMethod == previous.Method {
+				return nil
+			}
+			return app.NewAuthError(app.AuthCodeStepUpRequired, "a newer MFA verification is required")
+		}
+		current.StepUp = &domain.StepUpEvidence{
+			Method:      actor.StepUpMethod,
+			SatisfiedAt: actor.StepUpAt,
+			ValidUntil:  &validUntil,
+		}
+		if updateErr := repos.Plans().SetApprovalStatus(ctx, current, contract.ApprovalStatusGranted, now); updateErr != nil {
 			return updateErr
 		}
 		return s.recordPlanAudit(ctx, repos, actor, domain.AuditActionApprovalStepUp, plan, &approval.ID,
@@ -342,7 +385,7 @@ func (s *Service) renewExecutionStepUp(ctx context.Context, actor app.Actor,
 				"approval_id":         approval.ID,
 				"plan_fingerprint":    plan.Fingerprint,
 				"step_up_method":      string(actor.StepUpMethod),
-				"step_up_at":          formatTimestamp(now),
+				"step_up_at":          formatTimestamp(actor.StepUpAt),
 				"step_up_valid_until": formatTimestamp(validUntil),
 			})
 	})
