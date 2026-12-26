@@ -2342,7 +2342,7 @@ MCP_TESTS := ^(TestMCPProductTransport|TestMCPCrossRevisionConformance|TestMCPCl
 MCP_CASES := mcp/product-transport,mcp/cross-revision-conformance,mcp/legacy-transport-is-refused,mcp/compatibility-session-handshake
 
 .PHONY: mcp-test
-mcp-test: ## Run MCP protocol, transport, compatibility and assembly tests
+mcp-test: mcp-listen-repeat ## Run MCP protocol, transport, compatibility and assembly tests
 	mkdir -p $(MCP_DIR)
 	# -v is part of the contract with the CI step that asserts every named test ran.
 	$(GO) test -race -count=1 -v -covermode=atomic \
@@ -2367,6 +2367,24 @@ mcp-conformance: go-build ## Run the named MCP acceptance cases against the real
 	FLEETOPS_HARNESS_ARTIFACTS=$(abspath $(MCP_DIR)/harness) \
 		$(GO) test -count=1 -timeout 20m -v -run '$(MCP_TESTS)' \
 		./internal/harness/integration/... 2>&1 | tee $(MCP_DIR)/conformance.log
+
+MCP_LISTEN_REPEAT := 20
+
+.PHONY: mcp-listen-repeat
+mcp-listen-repeat: ## Repeat the buffered listen stream path under the race detector
+	mkdir -p $(MCP_DIR)
+	# Issue #147: a small, bounded repetition of the reverse-proxy listen path so an
+	# intermittent early close is reproducible with race evidence in mcp-reports.
+	$(GO) test -race -count=$(MCP_LISTEN_REPEAT) -v \
+		-run '^(TestListenStreamThroughBufferingProxy|TestBufferingProxyBuffersOrdinaryResponse)$$' \
+		./internal/controlplane/mcphttp/ 2>&1 | tee $(MCP_DIR)/listen-repeat.log
+	for test in TestListenStreamThroughBufferingProxy TestBufferingProxyBuffersOrdinaryResponse; do \
+		count=$$(grep -c -- "--- PASS: $$test (" $(MCP_DIR)/listen-repeat.log || true); \
+		if [ "$$count" -ne $(MCP_LISTEN_REPEAT) ]; then \
+			echo "$$test passed $$count times, want $(MCP_LISTEN_REPEAT)"; \
+			exit 1; \
+		fi; \
+	done
 
 .PHONY: mcp-verify
 mcp-verify: mcp-test mcp-coverage mcp-conformance ## Run the MCP gate
