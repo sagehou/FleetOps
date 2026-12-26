@@ -158,23 +158,20 @@ down (last accepted revision retained), Control Plane restart persistence/reconn
 external SQLite write lock producing a bounded `503 dependency_unavailable` followed by a
 successful retry.
 
-### Known gaps the acceptance records instead of hiding
+### Interpreting the acceptance report
 
-| Gap | Owner | Evidence in the report |
-|---|---|---|
-| mTLS client certificates and attestation | #30 follow-up | signed operation authorization, rotation, key history and hybrid TLS policy are proven by the `identity` gate; mTLS is not claimed |
-| Full resource-scope authorization matrix execution | #31 | `TestAuthorizationNegativeMatrix` executes every row and is no longer skipped; the `rbac` job runs the same shared evaluator in `internal/harness/fixtures` |
-| Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
-| MCP 2026-07-28 transport over the product binary | #34 | landed; `mcp/product-transport` drives the real binary and is the MCP transport evidence, not this enrollment slice |
-| Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |
-| WebAuthn/passkeys | #8 follow-up | TOTP and recovery codes are the shipped second factors |
-| Task Engine, approvals and evidence export | #20/#25/#42–#49 | later product slices |
+The Markdown and JSON files use one verdict. The case must record at least one step,
+reach its final success assertion and have no failure. Only then does the Markdown
+show **Accepted (verified)**. An interrupted run or a failure shows **Partial execution**
+with the steps and section assertions recorded before it stopped. Failure messages
+pass through the harness redactor before being logged.
 
-The acceptance report has two explicit sections — **Accepted (verified)** and **Not covered
-(blocked / later Issues)** — so a green run cannot be read as "the whole product is
-finished". **Issue #16 must remain open until #31 and #33 land**; #30 and #34 are
-delivered, and the first-enrollment chain is a compatibility test, not a substitute for those
-deliverables.
+The tables are populated from this run. Inspect each step and its evidence before
+drawing a conclusion about a feature. Serving the production Web bundle and calling
+the setup API exercise different paths from driving the rendered wizard in the Web
+job. Local password recovery does not test CLI login. Check **Not covered by this run**
+and the separate job reports for the remaining scope. Closing issues and approving
+a release require independent review.
 
 ## Adding a case
 

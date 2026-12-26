@@ -52,8 +52,8 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 			message += componentTails(topo)
 		}
 		report.Status = "failed"
-		report.Failure = message
-		c.Fail("%s", message)
+		report.Failure = shared.report.Redactor().String(message)
+		c.Fail("%s", report.Failure)
 	}
 	defer func() {
 		if report.Status == "" {
@@ -62,12 +62,12 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 		}
 		path := filepath.Join(shared.dir, "acceptance", "report.md")
 		if err := report.write(path); err != nil {
-			t.Logf("write acceptance report: %v", err)
+			t.Errorf("write acceptance report: %v", err)
 		} else {
 			c.Detail("acceptanceReport", path)
 		}
 		if err := writeAcceptanceJSON(filepath.Join(shared.dir, "acceptance", "report.json"), report); err != nil {
-			t.Logf("write acceptance JSON: %v", err)
+			t.Errorf("write acceptance JSON: %v", err)
 		}
 	}()
 
@@ -1666,7 +1666,7 @@ func writeAcceptanceJSON(path string, report *acceptanceReport) error {
 		versions[name] = document
 	}
 	document := acceptanceReportJSON{
-		Status:   report.Status,
+		Status:   report.result(),
 		Started:  report.Started,
 		Steps:    report.Steps,
 		Sections: report.Sections,
