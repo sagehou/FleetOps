@@ -358,6 +358,13 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 			"the client expected a different plan fingerprint")
 	}
 
+	// Supersession also revokes a grant. Preserve the execution refusal and
+	// its audit reason when a reviewer tries to renew the old version.
+	if decision.Approve && storedPlan.SupersededBy != nil && *storedPlan.SupersededBy != "" {
+		return domain.Approval{}, s.refusePlanExecution(ctx, actor, plan, "plan_superseded",
+			app.AuthCodePlanNotExecutable, map[string]any{"superseded_by": *storedPlan.SupersededBy})
+	}
+
 	switch storedApproval.Status {
 	case contract.ApprovalStatusGranted:
 		if decision.Approve {

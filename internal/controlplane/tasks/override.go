@@ -311,10 +311,6 @@ func (s *Service) recordOverrideConsumption(ctx context.Context, repos persisten
 func (s *Service) renewExecutionStepUp(ctx context.Context, actor app.Actor,
 	storedPlan persistence.StoredPlan, plan domain.Plan, approval domain.Approval,
 	now domain.Timestamp) (domain.Approval, error) {
-	if storedPlan.SupersededBy != nil && *storedPlan.SupersededBy != "" {
-		return domain.Approval{}, s.refusePlanExecution(ctx, actor, plan, "plan_superseded",
-			app.AuthCodePlanNotExecutable, map[string]any{"superseded_by": *storedPlan.SupersededBy})
-	}
 	if plan.Status() != contract.PlanStatusApproved {
 		return domain.Approval{}, s.refusePlanExecution(ctx, actor, plan, "plan_not_executable",
 			app.AuthCodePlanNotExecutable, map[string]any{"plan_status": string(plan.Status())})
