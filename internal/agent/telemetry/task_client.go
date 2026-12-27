@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 )
@@ -75,7 +76,15 @@ func (c *HTTPClient) ClaimTask(ctx context.Context, request TaskClaimRequest) (T
 		ConfigRevision:        request.ConfigRevision,
 	}
 	var claimed generated.AgentTaskClaimResponse
-	if err := c.post(ctx, pathTaskClaim, payload, &claimed); err != nil {
+	// Use a request-local view so concurrent telemetry retains its original deadlines.
+	sender := *c
+	if request.WaitSeconds > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(request.WaitSeconds)*time.Second+DefaultRequestTimeout)
+		defer cancel()
+		sender.client = c.pollClient
+	}
+	if err := sender.post(ctx, pathTaskClaim, payload, &claimed); err != nil {
 		if isConflict(err) {
 			// The Agent already holds a lease. Not an error: the caller keeps its current task
 			// and polls again after it.
@@ -191,11 +200,6 @@ func ProblemCode(body []byte) string {
 	}
 	return problem.Code
 }
-
-// A caller must give the claim a deadline longer than the `wait_seconds` it asks for, or a normal
-// empty long poll would be cancelled client-side and look like a delivery failure. The agent loop
-// supplies that deadline from its per-run timeout budget, so this package does not impose a
-// second, conflicting one.
 
 // TaskClient is the transport contract a task loop depends on.
 //

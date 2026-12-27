@@ -131,6 +131,7 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			// the Control Plane believes it is still executing.
 			Name:       config.LoopTaskPoll,
 			Job:        runtime.taskLoopJob(),
+			Timeout:    runtime.taskLoop.runTimeout(),
 			RunOnStart: true,
 		},
 		{

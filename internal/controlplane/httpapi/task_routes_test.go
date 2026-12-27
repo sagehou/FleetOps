@@ -175,6 +175,44 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 	return httpServer, store, operator
 }
 
+// TestClaimDeadlineBeforeLease checks that an unsupported writer cannot strand a lease.
+func TestClaimDeadlineBeforeLease(t *testing.T) {
+	t.Parallel()
+	server, store, operator := newTaskRouteServer(t)
+	ctx := context.Background()
+	submitted, err := tasksEngine(t, store).SubmitTask(ctx, operator, routePlanID, "", "deadline-submit")
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	const path = "/api/v1/agent/tasks/claim"
+	body := `{"agent_id":"` + routeAgentID + `","wait_seconds":60,"supported_capabilities":["systemd_lifecycle"]}`
+	if got := postAgent(t, server, path, body); got.Code != http.StatusInternalServerError {
+		t.Fatalf("unsupported writer status = %d", got.Code)
+	}
+	attempts, err := store.Tasks().ListTaskAttempts(ctx, submitted.Value.ID)
+	if err != nil || len(attempts) != 0 {
+		t.Fatalf("attempts after write deadline failure = %d, error %v", len(attempts), err)
+	}
+
+	// A real HTTP response writer supports per-request deadlines through the middleware.
+	response, err := server.Client().Post(server.URL+path, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	var result struct {
+		Tasks []struct {
+			ID string `json:"id"`
+		} `json:"tasks"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.StatusCode != http.StatusOK || len(result.Tasks) != 1 || result.Tasks[0].ID != submitted.Value.ID {
+		t.Fatalf("claim status %d, tasks %v", response.StatusCode, result.Tasks)
+	}
+}
+
 // TestTaskRoutesAreMountedAndReachTheEngine covers the adapter wiring: the frozen paths exist, the
 // Agent claim and report reach the service, and a terminal task refuses a second cancellation with
 // the contract's code rather than a generic error.

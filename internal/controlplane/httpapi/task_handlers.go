@@ -131,8 +131,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request, actx a
 //
 // The body is authenticated by the request signature before it is decoded, so the Agent identity
 // the service sees is the signed one. The long poll itself is bounded by the contract's
-// wait_seconds (0..60); this adapter waits in short slices so a shutdown or a new task does not
-// have to wait out the full interval.
+// wait_seconds (0..60). Reserve write time before asking the service for a lease.
 func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 	actor, raw, ok := s.agentBody(w, r, true)
 	if !ok {
@@ -145,6 +144,10 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if request.WaitSeconds < 0 || request.WaitSeconds > 60 {
 		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "wait_seconds must be between 0 and 60"))
+		return
+	}
+	if err := setClaimWriteDeadline(w, request.WaitSeconds); err != nil {
+		problem(w, r, err)
 		return
 	}
 	input := app.ClaimInput{
@@ -168,6 +171,16 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 		response.Tasks = append(response.Tasks, apiTask(*claim.Task))
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// setClaimWriteDeadline scopes the extra time to this authenticated response.
+// The ordinary server deadline remains in effect for non-waiting claims.
+func setClaimWriteDeadline(w http.ResponseWriter, waitSeconds int64) error {
+	if waitSeconds <= 0 {
+		return nil
+	}
+	budget := time.Duration(waitSeconds)*time.Second + 30*time.Second
+	return http.NewResponseController(w).SetWriteDeadline(time.Now().Add(budget))
 }
 
 // handleAgentTaskProgress persists one progress report.
