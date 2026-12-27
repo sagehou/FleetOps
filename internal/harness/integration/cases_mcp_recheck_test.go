@@ -1,7 +1,6 @@
 package integration
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -136,7 +135,10 @@ func exerciseMCPRecheck(t *testing.T, c *caseRecorder) {
 	denials := func() int {
 		count, err := db.count(ctx, `SELECT COUNT(*) FROM audit_events
 			WHERE action = 'authz.denied' AND outcome = 'denied' AND transport = 'mcp'
-			  AND actor_kind = 'user' AND actor_id = ? AND json_extract(target, '$[0].scope_id') = ?
+			  AND actor_kind = 'user' AND actor_id = ? AND sensitivity = 'sensitive'
+			  AND redaction_profile = 'standard' AND credential_fingerprint = ''
+			  AND json_array_length(target) = 1 AND json_extract(target, '$[0].scope_type') = 'node'
+			  AND json_extract(target, '$[0].scope_id') = ?
 			  AND json_extract(detail, '$.reason') = 'scope_not_granted'
 			  AND NOT EXISTS (SELECT 1 FROM json_each(audit_events.detail) WHERE key <> 'reason')`, owner, removed)
 		c.NoError(err, "inspect redacted MCP denials")
@@ -150,22 +152,32 @@ func exerciseMCPRecheck(t *testing.T, c *caseRecorder) {
 		c.NoError(err, "encode the denied tool result")
 		c.Require(result["isError"] == true && problem["code"] == "permission_denied" && !strings.Contains(string(encoded), removedName),
 			"%s reused the earlier status grant", version)
-		c.Require(denials() > before, "%s missing tool denial audit", version)
+		c.Require(denials() == before+1, "%s missing tool denial audit", version)
 		before = denials()
 		rejected := request(version, "resources/read", uri, map[string]any{"uri": uri}, http.StatusBadRequest)
 		c.Require(rejected.Error != nil && rejected.Error.Code == -32602 && len(rejected.Result) == 0,
 			"%s did not reject the previously read resource", version)
-		c.Require(denials() > before, "%s missing resource denial audit", version)
+		c.Require(denials() == before+1, "%s missing resource denial audit", version)
 		page := read(version, collection)
 		c.Require(strings.Contains(page, kept) && !strings.Contains(page, removed) && !strings.Contains(page, removedName),
 			"%s collection did not reflect the narrower grant", version)
+		const listTool = "fleetops_list_nodes"
+		list := request(version, "tools/call", listTool, map[string]any{
+			"name": listTool, "arguments": map[string]any{},
+		}, http.StatusOK)
+		listed, _ := mcpResultMap(c, list, listTool)["structuredContent"].(map[string]any)
+		items, _ := listed["items"].([]any)
+		c.Require(len(items) == 1, "%s expected one listed node", version)
+		item, _ := items[0].(map[string]any)
+		c.Require(item["id"] == kept, "%s listed the wrong node", version)
 		checkNode(version, kept)
 		c.Step("%s denied the former tool and resource, audited both, and returned only the retained node", version)
 	}
 	before := denials()
 	rejected := request(mock.MCPRevision2026, listen, "", filter, http.StatusBadRequest)
-	c.Require(rejected.Error != nil && rejected.Error.Code == -32602 && denials() > before, "missing subscription refusal or audit")
+	c.Require(rejected.Error != nil && rejected.Error.Code == -32602 && denials() == before+1, "missing subscription refusal or audit")
+	before = denials()
 	unsupported := request(mock.MCPRevision2025, listen, "", filter, http.StatusNotFound)
-	c.Require(unsupported.Error != nil && unsupported.Error.Code == -32601, "compatibility profile accepted a 2026 subscription")
+	c.Require(unsupported.Error != nil && unsupported.Error.Code == -32601 && denials() == before, "compatibility profile accepted a 2026 subscription")
 	c.Step("2026 rejected and audited the removed subscription while 2025 rejected the unsupported method")
 }

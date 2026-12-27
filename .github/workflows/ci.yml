@@ -212,6 +212,7 @@ jobs:
             TestHostBoundAddressMismatchIsRejected
             TestViewerWithoutMetricsPermissionIsDenied
             TestMCPProductTransport
+            TestMCPAuthorizationRecheckedOnCall
             TestMCPCrossRevisionConformance
             TestMCP2025CompatibilitySession
             TestMCPClientRefusesDeprecatedTransports
