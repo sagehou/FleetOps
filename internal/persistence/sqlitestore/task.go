@@ -361,17 +361,36 @@ func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.Ta
 		WHERE json_extract(target.value, '$.scope_type') = 'node' AND (` + strings.Join(clauses, " OR ") + `))`)
 }
 
-// ClaimCandidates returns the oldest approved, unexpired tasks.
-//
-// The status and TTL predicates are in SQL, so an expired or already-claimed row is never offered
-// to the service as a candidate in the first place.
-func (t *taskRepo) ClaimCandidates(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error) {
+// ClaimCandidates ranks targets before applying the poll limit. Keep the preference
+// aligned with domain.Task.targetsNode. EXISTS gives each task one slot even when
+// multiple targets match. Only the bounded selection needs full task rows and steps.
+func (t *taskRepo) ClaimCandidates(ctx context.Context, claim domain.ClaimContext, limit int) ([]domain.Task, error) {
 	limit = clampTaskLimit(limit)
-	rows, err := t.r.read().QueryContext(ctx, `SELECT `+taskColumns+` FROM tasks t
-		 WHERE t.status = 'approved'
-		   AND (t.expires_at IS NULL OR t.expires_at > ?)
-		 ORDER BY t.created_at ASC, t.id ASC
-		 LIMIT ?`, formatTime(now), limit)
+	rows, err := t.r.read().QueryContext(ctx, `WITH ready AS NOT MATERIALIZED (
+		SELECT id, created_at, targets FROM tasks
+		 WHERE status = 'approved' AND lease_expires_at IS NULL
+		   AND (expires_at IS NULL OR expires_at > ?1)
+	), preferred AS (
+		SELECT id FROM ready
+		 WHERE EXISTS (
+			SELECT 1 FROM json_each(ready.targets) AS target
+			 WHERE CASE json_extract(target.value, '$.scope_type')
+				WHEN 'instance' THEN 1
+				WHEN 'node' THEN json_extract(target.value, '$.scope_id') = ?2
+				WHEN 'node_group' THEN json_extract(target.value, '$.scope_id') = ?3
+				ELSE 0 END
+		 )
+		 ORDER BY created_at, id LIMIT ?4
+	), fallback AS (
+		SELECT id FROM ready WHERE id NOT IN (SELECT id FROM preferred)
+		 ORDER BY created_at, id LIMIT (?4 - (SELECT count(*) FROM preferred))
+	)
+	SELECT `+taskColumns+` FROM (
+		SELECT id, 0 AS priority FROM preferred
+		UNION ALL SELECT id, 1 AS priority FROM fallback
+	) picked JOIN tasks t ON t.id = picked.id
+	ORDER BY picked.priority, t.created_at, t.id`,
+		formatTime(claim.Now), claim.NodeID, nullableStringPtr(claim.NodeGroupID), limit)
 	if err != nil {
 		return nil, mapError(err)
 	}

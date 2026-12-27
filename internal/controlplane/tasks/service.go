@@ -38,8 +38,8 @@
 //
 // A refusal is audited when it is an authorization decision about the caller: an Agent whose own
 // grant no longer covers its node is refused with 403, and the HTTP adapter chains that as
-// `authz.denied`. A refusal that is only queue dynamics — the candidate list is global, so every
-// Agent sees tasks targeted at other nodes — is counted and logged instead of chained. Chaining
+// `authz.denied`. A refusal that is only queue dynamics — spare slots can include
+// tasks targeted at other nodes — is counted and logged instead of chained. Chaining
 // those would write an audit event per candidate per poll, which turns a routine poll into chain
 // noise and buries the denials that matter.
 package tasks
@@ -92,7 +92,7 @@ const (
 	MinLease = 15 * time.Second
 	MaxLease = 10 * time.Minute
 
-	// MaxClaimCandidates bounds how many rows one claim scan considers. A candidate the Agent
+	// MaxClaimCandidates bounds how many tasks reach domain validation per poll. A candidate the Agent
 	// cannot run is skipped, so the bound also bounds the refusal diagnostics.
 	MaxClaimCandidates = 32
 	// MaxTaskSteps mirrors the contract's maxItems for the task step array.
@@ -887,7 +887,7 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 		return app.TaskClaim{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the Agent grant no longer covers the node this Agent runs on")
 	}
-	candidates, err := s.store.Tasks().ClaimCandidates(ctx, now, MaxClaimCandidates)
+	candidates, err := s.store.Tasks().ClaimCandidates(ctx, *claimContext, MaxClaimCandidates)
 	if err != nil {
 		return app.TaskClaim{}, mapStoreError(err)
 	}

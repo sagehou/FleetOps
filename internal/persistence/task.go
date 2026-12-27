@@ -222,8 +222,10 @@ type TaskRepository interface {
 	// terminal-state trigger. A live upgrade on the node returns ErrPackageUpgradeInProgress.
 	AcquirePackageUpgradeLock(ctx context.Context, nodeID domain.NodeID, planID domain.PlanID, taskID domain.TaskID, acquiredAt domain.Timestamp) error
 
-	// ClaimCandidates returns the oldest approved, unexpired tasks an Agent may be offered.
-	ClaimCandidates(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error)
+	// ClaimCandidates prioritizes approved, unexpired, unleased tasks targeting the caller's
+	// node, direct group or instance, then fills spare slots for refusal diagnostics.
+	// Each tier is oldest first with ID as tie-breaker. Claimable still decides eligibility.
+	ClaimCandidates(ctx context.Context, claim domain.ClaimContext, limit int) ([]domain.Task, error)
 	// GrantClaim takes the lease on one candidate. It fails with ErrConflict when another claim
 	// won, which is the compare-and-set that makes a duplicate claim harmless.
 	GrantClaim(ctx context.Context, request TaskClaimRequest, taskID domain.TaskID) (TaskClaimGrant, error)
