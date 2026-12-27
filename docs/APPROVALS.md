@@ -168,7 +168,10 @@ silently rewritten.
   interface an adapter or a permission-revocation hook calls; no competing REST path is invented.
 - **Plan content changes.** Content is immutable at the schema level (base migration 0001's
   `plans_content_immutable` trigger). A material change requires a new plan; the old approval cannot
-  be transferred.
+  be transferred. Superseding an unbound plan revokes its granted approval in the same
+  transaction. Pending approvals have no grant to revoke. Confirmed target and impact
+  drift use `material_change_detected` on the plan and `material_plan_change` on a granted
+  approval. See [Confirmed drift](DRY-RUN.md#confirmed-drift) for retries and failure handling.
 
 ## Audit
 

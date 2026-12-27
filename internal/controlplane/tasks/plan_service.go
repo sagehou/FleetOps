@@ -218,6 +218,17 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 			return auditErr
 		}
 		for _, supersededID := range supersededIDs {
+			stored, err := repos.Plans().GetPlan(ctx, supersededID)
+			if err != nil {
+				return err
+			}
+			previous, err := planFromStorage(stored)
+			if err != nil {
+				return err
+			}
+			if err := s.revokeChangedApproval(ctx, repos, actor, previous, "plan_superseded", now); err != nil {
+				return err
+			}
 			if auditErr := s.recordPlanSuperseded(ctx, repos, actor, supersededID, *plan, now); auditErr != nil {
 				return auditErr
 			}

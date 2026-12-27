@@ -496,9 +496,6 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	if err := executable(plan, now); err != nil {
 		return app.IdempotentResult[domain.Task]{}, err
 	}
-	if err := s.validatePackageUpgradeSubmission(ctx, plan, now); err != nil {
-		return app.IdempotentResult[domain.Task]{}, err
-	}
 	if idempotencyKey != "" {
 		existing, keyErr := s.store.Tasks().FindTaskByIdempotencyKey(ctx, actor.Principal.Kind, actor.Principal.ID, idempotencyKey)
 		switch {

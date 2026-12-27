@@ -2486,6 +2486,10 @@ jobs:
             TestDryRunExecutionBindsOnePlanOnce
             TestDryRunExpiredPlanIsRefused
             TestDryRunExecutionRefusesImpactDrift
+            TestDryRunDriftRollbackAndRestart
+            TestDryRunSupersessionRevokesGrantAtomically
+            TestDryRunInconclusiveChecksPreserveApproval
+            TestDryRunConcurrentOverrideAndDrift
             TestDryRunExecutionRefusesFingerprintDrift
             TestDryRunExecutionRefusesTargetDrift
             TestDryRunExecutionChecksAreAudited
@@ -2512,7 +2516,7 @@ jobs:
             exit 1
           fi
           echo "dryrun: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 12
+          test "${count}" -ge 16
 
       - name: Upload Dry Run reports
         if: always()

@@ -333,6 +333,10 @@ func publishCoverage() []string {
 				"invariant %s is reported covered but none of its cases passed", id))
 		}
 	}
+	const driftCase = "e2e/fingerprint-change-invalidates-approval"
+	if outcomes[driftCase] != fixtures.OutcomePassed {
+		problems = append(problems, driftCase+" must run and pass")
+	}
 	total := len(coverage.Covered) + len(coverage.Skipped) + len(coverage.Pending) + len(coverage.Failed)
 	if total != len(entries) {
 		problems = append(problems, fmt.Sprintf(
