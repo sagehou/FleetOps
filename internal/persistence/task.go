@@ -223,7 +223,8 @@ type TaskRepository interface {
 	AcquirePackageUpgradeLock(ctx context.Context, nodeID domain.NodeID, planID domain.PlanID, taskID domain.TaskID, acquiredAt domain.Timestamp) error
 
 	// ClaimCandidates prioritizes approved, unexpired, unleased tasks targeting the caller's
-	// node, direct group or instance, then fills spare slots for refusal diagnostics.
+	// node, direct group or instance. Within those, supported task families come first.
+	// Other targets fill spare slots for refusal diagnostics.
 	// Each tier is oldest first with ID as tie-breaker. Claimable still decides eligibility.
 	ClaimCandidates(ctx context.Context, claim domain.ClaimContext, limit int) ([]domain.Task, error)
 	// GrantClaim takes the lease on one candidate. It fails with ErrConflict when another claim

@@ -21,43 +21,7 @@ func TestClaimReachesWorkBehindOtherNodes(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 
-	const otherNodeTasks = 33
-	// The old backlog is written through the real repository in one transaction so the fixture
-	// does not pay for thirty-three service submissions and audit chains.
-	createdAt := make(map[domain.TaskID]domain.Timestamp, otherNodeTasks)
-	principal := domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID}
-	err := h.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		for index := 0; index < otherNodeTasks; index++ {
-			created := testNow.Add(-time.Duration(otherNodeTasks-index) * time.Minute)
-			id := fmt.Sprintf("16300000-0000-4000-8000-%012d", index)
-			task, buildErr := domain.NewTask(id, "systemd.restart", contract.RiskLevelHigh, principal, created)
-			if buildErr != nil {
-				return buildErr
-			}
-			task.PlanFingerprint = testFingerprint
-			task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testOtherNodeID}}
-			deadline := testNow.Add(2 * time.Hour)
-			task.ExpiresAt = &deadline
-			step, stepErr := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
-			if stepErr != nil {
-				return stepErr
-			}
-			step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
-			step.ParametersHash = "sha256:params"
-			task.Steps = []domain.TaskStep{*step}
-			if triggerErr := task.ApplyTrigger("approval_not_required", created); triggerErr != nil {
-				return triggerErr
-			}
-			if createErr := repos.Tasks().CreateTask(ctx, *task); createErr != nil {
-				return fmt.Errorf("seed old task %s: %w", id, createErr)
-			}
-			createdAt[id] = created
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("seed other-node tasks: %v", err)
-	}
+	createdAt := h.seedClaimBacklog(t, testOtherNodeID, "systemd.restart")
 
 	// The Agent's own task is submitted last, through the real submission path.
 	h.insertPlan(t, testPlanID, "approved", "")
@@ -89,7 +53,7 @@ func TestClaimReachesWorkBehindOtherNodes(t *testing.T) {
 	}
 	if claim.Task == nil {
 		t.Fatalf("first claim returned no task behind %d older other-node tasks; refusals = %v",
-			otherNodeTasks, claim.Refusals)
+			len(createdAt), claim.Refusals)
 	}
 	if claim.Task.ID != local.ID {
 		t.Fatalf("first claim got task %s, want the local task %s", claim.Task.ID, local.ID)
@@ -136,4 +100,48 @@ func TestClaimReachesWorkBehindOtherNodes(t *testing.T) {
 			t.Fatalf("claim changed other-node task %s", id)
 		}
 	}
+}
+
+// seedClaimBacklog creates more than one poll's worth of work before the local submission.
+func (h *harness) seedClaimBacklog(t *testing.T, nodeID, operation string) map[domain.TaskID]domain.Timestamp {
+	t.Helper()
+	ctx := context.Background()
+	const backlog = 33
+	// The old backlog is written through the real repository in one transaction so the fixture
+	// does not pay for thirty-three service submissions and audit chains.
+	createdAt := make(map[domain.TaskID]domain.Timestamp, backlog)
+	principal := domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID}
+	err := h.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		for index := 0; index < backlog; index++ {
+			created := testNow.Add(-time.Duration(backlog-index) * time.Minute)
+			id := fmt.Sprintf("16300000-0000-4000-8000-%012d", index)
+			task, buildErr := domain.NewTask(id, operation, contract.RiskLevelHigh, principal, created)
+			if buildErr != nil {
+				return buildErr
+			}
+			task.PlanFingerprint = testFingerprint
+			task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}}
+			deadline := testNow.Add(2 * time.Hour)
+			task.ExpiresAt = &deadline
+			step, stepErr := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, operation)
+			if stepErr != nil {
+				return stepErr
+			}
+			step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
+			step.ParametersHash = "sha256:params"
+			task.Steps = []domain.TaskStep{*step}
+			if triggerErr := task.ApplyTrigger("approval_not_required", created); triggerErr != nil {
+				return triggerErr
+			}
+			if createErr := repos.Tasks().CreateTask(ctx, *task); createErr != nil {
+				return fmt.Errorf("seed old task %s: %w", id, createErr)
+			}
+			createdAt[id] = created
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed backlog: %v", err)
+	}
+	return createdAt
 }
