@@ -327,6 +327,12 @@ func publishCoverage() []string {
 	}
 
 	var problems []string
+	// product-transport also covers mcp.1, so the invariant total alone
+	// cannot establish that the post-discovery scope change was exercised.
+	const recheck = "mcp/recheck-on-call"
+	if outcomes[recheck] != fixtures.OutcomePassed {
+		problems = append(problems, recheck+" must run and pass")
+	}
 	for _, id := range coverage.Covered {
 		if !passedCase(entries, outcomes, id) {
 			problems = append(problems, fmt.Sprintf(
