@@ -4914,7 +4914,9 @@ jobs:
           FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
           # The vertical acceptance asks the Control Plane to serve the production bundle.
           FLEETOPS_HARNESS_WEB_DIST: ${{ github.workspace }}/web/dist
-        run: make integration
+        run: |
+          make integration
+          grep -Fq -- "--- PASS: TestMCPAuthorizationRecheckedOnCall (" "${FLEETOPS_HARNESS_ARTIFACTS}/harness-gotest.log"
 
       - name: Summarize the harness result
         if: always()

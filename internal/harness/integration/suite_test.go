@@ -330,7 +330,9 @@ func publishCoverage() []string {
 	// product-transport also covers mcp.1, so the invariant total alone
 	// cannot establish that the post-discovery scope change was exercised.
 	const recheck = "mcp/recheck-on-call"
-	if outcomes[recheck] != fixtures.OutcomePassed {
+	// The package-wide race run precedes go-build and has no product binary.
+	// Every full report requested by the integration target must include a pass.
+	if (binariesDir() != "" || os.Getenv("FLEETOPS_HARNESS_ARTIFACTS") != "") && outcomes[recheck] != fixtures.OutcomePassed {
 		problems = append(problems, recheck+" must run and pass")
 	}
 	for _, id := range coverage.Covered {
