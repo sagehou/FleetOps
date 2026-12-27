@@ -325,6 +325,19 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		return nil, err
 	}
 
+	// Report the first missing prerequisite. Task polling is optional, so a disabled
+	// component does not change process liveness or database/config readiness.
+	switch {
+	case options.TaskClient == nil:
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateUnavailable, "disabled_no_transport")
+	case taskLoop == nil:
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateUnavailable, "disabled_no_identity")
+	case !taskLoop.Enabled():
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateUnavailable, "disabled_no_executor")
+	default:
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateOk, "enabled")
+	}
+
 	runtime := &Runtime{
 		logger:           options.Logger,
 		dataDir:          options.DataDir,

@@ -46,13 +46,7 @@ func realAfter(ctx context.Context, d time.Duration) <-chan time.Time {
 // collector that blocks cannot delay the heartbeat, which is the property Issue #5
 // asks for and the one a single ticker with a switch would quietly lose.
 //
-// The jobs are deliberately minimal in this Issue. #5 owns the runtime, the local
-// state and the scheduler; what each loop reports is owned by #10 (heartbeat,
-// inventory, metrics, events), #9 (enrollment) and #19 (log query). A placeholder
-// therefore exercises the wiring and the local dependency of each loop without
-// inventing a transport that a later Issue owns. Task polling is no longer a
-// placeholder: #20 landed the loop, and it is scheduled only when a signed transport
-// and an executor are both configured.
+// Optional loops are registered only when their startup prerequisites are met.
 func buildSpecs(runtime *Runtime) []scheduler.Spec {
 	specs := []scheduler.Spec{
 		{
@@ -126,17 +120,17 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 			Job:  runtime.eventJob(),
 		},
 		{
-			// Task polling claims one task at a time. It runs on start so a restarted Agent
-			// re-claims work whose lease it lost instead of waiting a full poll interval while
-			// the Control Plane believes it is still executing.
-			Name:       config.LoopTaskPoll,
-			Job:        runtime.taskLoopJob(),
-			RunOnStart: true,
-		},
-		{
 			Name: config.LoopHealth,
 			Job:  runtime.healthJob(),
 		},
+	}
+	// A disabled poller must never accrue successful runs for returning without a claim.
+	if runtime.taskLoop.Enabled() {
+		specs = append(specs, scheduler.Spec{
+			Name:       config.LoopTaskPoll,
+			Job:        runtime.taskLoop.RunOnce,
+			RunOnStart: true,
+		})
 	}
 	if runtime.rotation != nil && runtime.rotation.Client != nil {
 		// The first tick resumes a rotation that was prepared before a restart. The loop is
@@ -149,11 +143,6 @@ func buildSpecs(runtime *Runtime) []scheduler.Spec {
 	}
 	return specs
 }
-
-// There is no placeholder job left. Every declared loop now has a real job: the
-// last one, task polling, was replaced by #20. A loop that has no work is left out
-// of the spec list instead of being registered as a no-op, so the scheduler's
-// health accounting cannot report a loop as running when it does nothing.
 
 // heartbeatJob verifies the local cadence and delivers the liveness report.
 //

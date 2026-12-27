@@ -506,8 +506,8 @@ func (l *TaskLoop) runExecutor(ctx context.Context, task generated.Task, progres
 //
 // The Agent identity comes from durable local state, not from a flag: an Agent that has not
 // enrolled must not poll, and an Agent that has must use exactly the identity it enrolled with.
-// A loop with no transport or no executor is built but disabled, so the wiring is uniform and
-// Enabled() is the single place that decides whether work happens.
+// A missing transport or identity leaves the loop nil. Without an executor the loop can
+// be constructed, but Enabled keeps it out of the scheduler.
 func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, HelperStatus, error) {
 	if options.TaskClient == nil {
 		options.Logger.Debug("task polling disabled: no control-plane task transport configured")
@@ -667,16 +667,6 @@ func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, 
 		filtered = append(filtered, capability)
 	}
 	return filtered
-}
-
-// taskLoopJob adapts the loop to a scheduler job.
-func (r *Runtime) taskLoopJob() func(context.Context) error {
-	return func(ctx context.Context) error {
-		if r.taskLoop == nil {
-			return nil
-		}
-		return r.taskLoop.RunOnce(ctx)
-	}
 }
 
 // nonNilStrings renders a nil slice as an empty one, because the contract requires both fields.
