@@ -643,6 +643,9 @@ jobs:
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
           test "${count}" -ge 69
+          for source in agent owner; do
+            grep -Fq -- "--- PASS: TestClaimReplayDenialIsAudited/${source} (" dist/tasks/test.log
+          done
 
       - name: Upload Task Engine reports
         if: always()
