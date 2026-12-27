@@ -865,16 +865,6 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 		return app.TaskClaim{}, err
 	}
 	now := s.Now()
-	// A claim that is replayed before the lease expires returns the task the Agent already holds.
-	// Without this an Agent that retried its poll after a network blip could take a second lease on
-	// work it is already running, and the attempt number would ratchet without a new attempt
-	// actually starting.
-	if held, heldErr := s.store.Tasks().TaskForAgent(ctx, agentID, now); heldErr == nil {
-		return s.claimResult(ctx, held, now)
-	} else if !errors.Is(heldErr, persistence.ErrNotFound) {
-		return app.TaskClaim{}, mapStoreError(heldErr)
-	}
-
 	claimContext, err := s.claimContext(ctx, actor, agentID, now)
 	if err != nil {
 		return app.TaskClaim{}, err
@@ -887,6 +877,14 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 		return app.TaskClaim{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the Agent grant no longer covers the node this Agent runs on")
 	}
+	// Returning a held lease discloses the same work as a new claim. Always check
+	// the authenticated grant above, including on a retry after a lost response.
+	if held, heldErr := s.store.Tasks().TaskForAgent(ctx, agentID, now); heldErr == nil {
+		return s.claimResult(ctx, held, now)
+	} else if !errors.Is(heldErr, persistence.ErrNotFound) {
+		return app.TaskClaim{}, mapStoreError(heldErr)
+	}
+
 	candidates, err := s.store.Tasks().ClaimCandidates(ctx, now, MaxClaimCandidates)
 	if err != nil {
 		return app.TaskClaim{}, mapStoreError(err)

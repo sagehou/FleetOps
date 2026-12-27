@@ -13,6 +13,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/app"
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
+	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -60,7 +61,7 @@ func (a routeAgentAuth) AuthenticateAgentRequest(context.Context, *http.Request,
 }
 
 // newTaskRouteServer wires the real Task Engine behind the real HTTP adapter.
-func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app.Actor) {
+func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app.Actor, *routeAgentAuth) {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
@@ -156,11 +157,17 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: routeNodeID}},
 		Transport:      domain.TransportAgent,
 	}
+	denials, err := authsvc.New(store, authsvc.Config{Audit: auditService, Clock: routeClock{now: now}})
+	if err != nil {
+		t.Fatalf("build denial recorder: %v", err)
+	}
+	authenticator := &routeAgentAuth{actor: agentActor}
 	handler, err := httpapi.New(routeAuth{}, routeSetup{}, routeOIDC{}, httpapi.Config{
 		Tasks:      engine,
 		Plans:      engine,
 		TaskEngine: engine,
-		AgentAuth:  routeAgentAuth{actor: agentActor},
+		AgentAuth:  authenticator,
+		Denials:    denials,
 	})
 	if err != nil {
 		t.Fatalf("build HTTP server: %v", err)
@@ -172,7 +179,7 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 		Role:      domain.RoleOperator,
 		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
 	}
-	return httpServer, store, operator
+	return httpServer, store, operator, authenticator
 }
 
 // TestTaskRoutesAreMountedAndReachTheEngine covers the adapter wiring: the frozen paths exist, the
@@ -181,7 +188,7 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 func TestTaskRoutesAreMountedAndReachTheEngine(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	httpSrv, store, operator := newTaskRouteServer(t)
+	httpSrv, store, operator, _ := newTaskRouteServer(t)
 
 	// Submission through the operator surface would need a browser session; the service is the
 	// same one the route calls, so the task is created through it and the Agent routes are
@@ -294,4 +301,57 @@ func tasksEngine(t *testing.T, store *sqlitestore.Store) *tasks.Service {
 		t.Fatalf("build task engine: %v", err)
 	}
 	return engine
+}
+
+func TestClaimReplayDenialIsAudited(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server, store, operator, auth := newTaskRouteServer(t)
+	submitted, err := tasksEngine(t, store).SubmitTask(ctx, operator, routePlanID, "", "claim-replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/agent/tasks/claim"
+	const body = `{"agent_id":"` + routeAgentID + `","wait_seconds":0,"supported_capabilities":["systemd_lifecycle"]}`
+	taskID := submitted.Value.ID
+	if first := postAgent(t, server, path, body); first.Code != http.StatusOK || !strings.Contains(first.Body.String(), taskID) {
+		t.Fatalf("expected the initial claim to return the submitted task, status %d", first.Code)
+	}
+
+	// Only the authenticated scope changes between otherwise identical requests.
+	auth.actor.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: "55555555-6666-4777-8888-999999999999"}}
+	denied := postAgent(t, server, path, body)
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if denied.Code != http.StatusForbidden || json.Unmarshal(denied.Body.Bytes(), &problem) != nil || problem.Code != app.AuthCodePermissionDenied {
+		t.Fatalf("expected a permission denial, got status %d code %q", denied.Code, problem.Code)
+	}
+	page, err := store.Audit().ListAuditEvents(ctx, persistence.AuditEventFilter{}, persistence.Page{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denials := 0
+	for _, event := range page.Items {
+		if event.Action != domain.AuditActionAuthorizationDenied {
+			continue
+		}
+		denials++
+		if event.Outcome != domain.AuditOutcomeDenied || event.Actor.AgentID == nil || *event.Actor.AgentID != routeAgentID ||
+			event.Detail["reason"] != "agent_403" || event.TaskID != nil || event.PlanID != nil {
+			t.Fatal("incorrect Agent denial attribution or reason")
+		}
+		detail, err := json.Marshal(event.Detail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, private := range []string{taskID, routePlanID, routeNodeID, "systemd.restart", "sha256:params", "lease_expires_at", "supported_capabilities"} {
+			if strings.Contains(denied.Body.String(), private) || strings.Contains(string(detail), private) {
+				t.Fatal("claim denial exposed task or request data")
+			}
+		}
+	}
+	if denials != 1 {
+		t.Fatalf("recorded %d denials, want one", denials)
+	}
 }

@@ -120,6 +120,14 @@ is the honest outcome for an attempt that has run past its budget.
 
 ## Claim validation
 
+Every claim request checks the active Agent identity and the authenticated scope for its
+current node before reading a held lease or scanning the queue. An empty grant or a grant
+covering only another node returns HTTP 403 (`permission_denied`). The HTTP adapter records
+an `authz.denied` event with reason `agent_403`. A denied retry returns no task data and
+does not change the lease. An authorized retry of a live lease returns the same task,
+attempt and expiry, including during cancellation. Revocation and cooperative stopping
+remain separate from this read check.
+
 An Agent is offered a candidate only if all of these hold. Each failure has its own stable reason
 (`domain.ClaimRejection`), so a refusal is diagnosable instead of an empty queue.
 
