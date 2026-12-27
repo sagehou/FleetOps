@@ -310,16 +310,16 @@ func tasksEngine(t *testing.T, store *sqlitestore.Store) *tasks.Service {
 
 func TestClaimReplayDenialIsAudited(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	for _, source := range []string{"agent", "owner"} {
 		t.Run(source, func(t *testing.T) {
-			checkSignedClaimDenial(t, ctx, source)
+			checkSignedClaimDenial(t, source)
 		})
 	}
 }
 
-func checkSignedClaimDenial(t *testing.T, ctx context.Context, source string) {
+func checkSignedClaimDenial(t *testing.T, source string) {
 	t.Helper()
+	ctx := t.Context()
 	server, store, operator := newTaskRouteServer(t)
 	other, err := domain.NewNode("55555555-6666-4777-8888-999999999999", "other-node", routeNow)
 	if err != nil {
