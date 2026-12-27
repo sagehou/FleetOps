@@ -327,6 +327,10 @@ func publishCoverage() []string {
 	}
 
 	var problems []string
+	const unknownCase = "e2e/unknown-result-reconciled"
+	if outcomes[unknownCase] != fixtures.OutcomePassed {
+		problems = append(problems, unknownCase+" must run and pass")
+	}
 	for _, id := range coverage.Covered {
 		if !passedCase(entries, outcomes, id) {
 			problems = append(problems, fmt.Sprintf(

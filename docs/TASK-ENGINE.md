@@ -231,7 +231,10 @@ of it, and it is a decision, never an inferred retry:
   original (now terminal) task; running the work again requires a new plan and approval, because the
   contract declares no `unknown -> approved` retry edge.
 - **Bounded automatic check.** The sweeper re-reads the newest frozen snapshot of an unknown task
-  at most `MaxAutomaticUnknownChecks` (3) times. It reads through the same digest and exact-scope
+  at most `MaxAutomaticUnknownChecks` (3) times. Selection excludes tasks at that limit
+  before taking the oldest 100 candidates by update time and task ID. Manual unresolved
+  decisions do not spend the automatic budget. Each writer rechecks the current state
+  and budget before appending the ledger row and audit event in one transaction. It reads through the same digest and exact-scope
   rules, checks the frozen attempt and plan fingerprint, and records what it found as an
   `unresolved` row: `automatic_evidence_missing` (no package yet), `automatic_evidence_unreadable`,
   `automatic_evidence_inadmissible` (digest/scope/attempt/fingerprint disagreement) or

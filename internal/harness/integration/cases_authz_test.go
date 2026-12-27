@@ -87,7 +87,8 @@ func TestUnknownExecutionResultIsReconciled(t *testing.T) {
 	c := newCase(t, "unknown-result-reconciled", "e2e", "#43", "execution.8",
 		"an uncertain result becomes Unknown and is reconciled, never blindly retried")
 
-	c.Skip("pending #43: the Unknown reconciliation workflow is not merged yet")
+	exerciseUnknownRecovery(t, c)
+	c.Pass()
 }
 
 // TestRevocationCancelsPendingTasks covers identity invariant 8.
