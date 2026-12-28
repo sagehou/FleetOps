@@ -417,6 +417,25 @@ post-condition and reports structured step outcomes. See [OPERATIONS.md](OPERATI
 
 ## Testing
 
+### Stored Agent transport (#169)
+
+The standalone Agent currently builds a signed HTTP client for telemetry but does
+not assign it to the task loop. The tests below inject that client in test code only.
+They use a temporary SQLite identity and attempt ledger, a temporary identity key,
+a loopback HTTP peer and a fake executor. No privileged operation is invoked.
+
+- `TestStoredTaskClientSignsClaims` verifies the signatures, identity, distinct nonces,
+  task and attempt bindings across four claims, one progress report and two results.
+  An empty response and a 403 leave the executor untouched. A 503 on the first result
+  leaves the local attempt started. Reopening the same data directory and receiving
+  that claim again produces an unknown result with no second execution.
+- `TestStoredTaskTransportPreservesExplicitClient` checks that a missing executor
+  disables polling and an injected client takes precedence.
+
+Production activation still requires the write-authorization decision (#149), a check
+against locally executable capabilities and a separate test with the actual Control
+Plane, restricted helper and audit chain. These tests do not approve host writes.
+
 `make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
 cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent
 SQLite databases and the real audit chain, then asserts every named acceptance test ran. The
