@@ -5,7 +5,8 @@ The required integration job publishes three reports: ``summary.json``,
 ``junit.xml`` and ``acceptance/report.json``.  ``record`` validates them and
 binds their SHA-256 digests to the tested commit and Actions run ID in
 ``integration-evidence.json``.  ``verify`` re-validates both the reports and
-the binding without ever writing to the directory.
+the binding without ever writing to the directory. The release workflow uses
+``verify-release`` to additionally enforce the V1 task and MCP cases.
 """
 
 from __future__ import annotations
@@ -37,10 +38,10 @@ REQUIRED_SECTIONS = (
     "audit-hash-chain",
 )
 
-# The four existing skipped cases are tracked as S01, S06, W04 and S07.
+# V1 release requirements beyond the everyday CI baseline (#181).
 # Only these fixed labels, or a safe placeholder, are ever emitted; a case
 # name or failure text from a report is never echoed.
-SKIP_ID_BY_CASE = {
+RELEASE_CASES = {
     "e2e/duplicate-plan-submission-returns-original-task": "S01",
     "e2e/fingerprint-change-invalidates-approval": "S06",
     "e2e/unknown-result-reconciled": "W04",
@@ -440,7 +441,7 @@ def _load_reports(directory: pathlib.Path) -> tuple[dict[str, bytes], Validation
             _fail("required integration case did not pass")
 
     skipped_labels = [
-        SKIP_ID_BY_CASE.get(case_id, SAFE_SKIP_PLACEHOLDER)
+        RELEASE_CASES.get(case_id, SAFE_SKIP_PLACEHOLDER)
         for case_id, status in summary_cases.items()
         if status == "skipped"
     ]
@@ -511,7 +512,7 @@ def verify(directory: str | pathlib.Path, commit: str, run_id: str) -> Validatio
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Validate FleetOps integration evidence.")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("record", "verify"):
+    for name in ("record", "verify", "verify-release"):
         command = commands.add_parser(name)
         command.add_argument("--directory", required=True)
         command.add_argument("--commit", required=True)
@@ -537,10 +538,20 @@ def main(argv: list[str] | None = None) -> int:
         else:
             validation = verify(args.directory, args.commit, args.run_id)
             action = "verified"
+            if args.command == "verify-release":
+                # The release policy is fixed by the verifier. Never trust a
+                # report to declare its own required cases or skip exemptions.
+                for case_id, label in RELEASE_CASES.items():
+                    if validation.cases.get(case_id) != "passed":
+                        _fail(f"release case {label} missing or not passed")
+                action = "verified for release"
     except EvidenceError as exc:
         print(f"integration evidence rejected: {exc.code}", file=sys.stderr)
         return 1
     _print_success(action, validation)
+    if args.command == "verify-release":
+        for case_id in RELEASE_CASES:
+            print(f"release required: {case_id}")
     return 0
 
 

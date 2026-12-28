@@ -31,7 +31,7 @@ artifact into a fresh directory and verifies it again. Pull requests exercise th
 with the tested merge commit. Release preflight accepts evidence only from the selected
 push to main, using the tag's resolved commit and that push's run ID.
 
-Both case reports must agree on unique case IDs and outcomes. These cases must pass.
+Both case reports must agree on unique case IDs and outcomes. These cases must pass in every CI run.
 
 | Area | Required case IDs |
 |---|---|
@@ -42,10 +42,22 @@ Both case reports must agree on unique case IDs and outcomes. These cases must p
 The acceptance report must record success and steps, with steps and assertions for scoped
 accounts, MCP 2026 transport, signed authorization and the audit chain. The checker verifies
 the presence of this evidence. Review the underlying tests to assess what they prove.
-Skipped cases outside the table remain visible. The release owner must separately confirm
-the required cases for the declared feature set. Review task replay, approval drift,
-unknown-result reconciliation, MCP call authorization and database isolation before
-claiming those capabilities.
+
+For V1, release preflight runs `integration_evidence.py verify-release` on the selected
+main push. It first revalidates the same binding as CI, then requires a passing result
+for every additional case below in both reports.
+
+| Area | Additional release case ID |
+|---|---|
+| S01 | `e2e/duplicate-plan-submission-returns-original-task` |
+| S06 | `e2e/fingerprint-change-invalidates-approval` |
+| W04 | `e2e/unknown-result-reconciled` |
+| S07 | `mcp/recheck-on-call` |
+
+A missing, skipped or failed case blocks release even if another case covers the same
+invariant. Daily CI can still record missing coverage while branches are under review.
+A successful daily replay alone cannot authorize a tag. Other skips remain visible
+for review against the declared release scope, including database isolation.
 
 Inspect `integration-check.txt` in `release-preflight` for the verified result. Missing,
 expired or inconsistent evidence blocks preflight. CI requests 14 days of artifact retention.
