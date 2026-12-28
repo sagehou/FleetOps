@@ -8,10 +8,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/agent/adapters"
+	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -27,6 +33,8 @@ type taskPeer struct {
 	agentID   string
 	now       time.Time
 	task      generated.Task
+
+	advertised []generated.AgentCapabilityKind
 
 	mu       sync.Mutex
 	nonces   map[string]bool
@@ -61,11 +69,12 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(body, &claim); err != nil || string(claim.AgentID) != p.agentID || claim.WaitSeconds != 1 {
 			p.t.Error("invalid claim identity or wait")
 		}
+		p.advertised = slices.Clone(claim.SupportedCapabilities)
 		response := generated.AgentTaskClaimResponse{Tasks: []generated.Task{}, ServerTime: p.now}
 		switch p.claims {
 		case 1:
 			// Empty queue.
-		case 2:
+		case 2, 4:
 			w.WriteHeader(http.StatusForbidden)
 			return
 		default:
@@ -150,7 +159,7 @@ func newTaskPeer(t *testing.T) (*taskPeer, Options) {
 
 // Only the test injects the stored client into the task slot. Production activation
 // remains pending the write-authorization decision in #149.
-func openSignedTaskRuntime(t *testing.T, options Options) *Runtime {
+func storedTaskOptions(t *testing.T, options Options) Options {
 	t.Helper()
 	ctx := context.Background()
 	db, err := state.Open(ctx, options.DataDir)
@@ -171,7 +180,13 @@ func openSignedTaskRuntime(t *testing.T, options Options) *Runtime {
 		}
 		resolved.TaskClient = client
 	}
-	runtime, err := New(ctx, resolved)
+	return resolved
+}
+
+func openSignedTaskRuntime(t *testing.T, options Options) *Runtime {
+	t.Helper()
+	ctx := context.Background()
+	runtime, err := New(ctx, storedTaskOptions(t, options))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,12 +224,21 @@ func TestStoredTaskClientSignsClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := openSignedTaskRuntime(t, options)
+	if err := second.taskLoop.RunOnce(ctx); !errors.Is(err, telemetry.ErrPermanent) {
+		t.Fatalf("denied poll after restart: %v", err)
+	}
+	peer.mu.Lock()
+	progress, results := peer.progress, peer.results
+	peer.mu.Unlock()
+	if executor.ran != 1 || progress != 1 || results != 1 {
+		t.Fatal("denied poll repeated execution or sent a report")
+	}
 	if err := second.taskLoop.RunOnce(ctx); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	peer.mu.Lock()
 	defer peer.mu.Unlock()
-	if executor.ran != 1 || peer.claims != 4 || peer.progress != 1 || peer.results != 2 || len(peer.nonces) != 7 {
+	if executor.ran != 1 || peer.claims != 5 || peer.progress != 1 || peer.results != 2 || len(peer.nonces) != 8 {
 		t.Fatalf("executions %d, claims %d, progress %d, results %d, unique requests %d",
 			executor.ran, peer.claims, peer.progress, peer.results, len(peer.nonces))
 	}
@@ -242,5 +266,147 @@ func TestStoredTaskTransportPreservesExplicitClient(t *testing.T) {
 	defer peer.mu.Unlock()
 	if explicit.claims != 1 || peer.claims != 0 {
 		t.Fatalf("explicit claims %d, stored claims %d", explicit.claims, peer.claims)
+	}
+}
+
+func TestStoredTaskStartupGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	t.Run("unenrolled", func(t *testing.T) {
+		client := &fakeTaskClient{}
+		executor := &fakeExecutor{}
+		runtime, err := New(ctx, Options{
+			DataDir:      t.TempDir(),
+			Logger:       slog.New(slog.DiscardHandler),
+			TaskClient:   client,
+			TaskExecutor: executor,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = runtime.Shutdown(ctx) }()
+		if err := runtime.taskLoopJob()(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.taskLoop.Enabled() || client.claims != 0 || executor.ran != 0 {
+			t.Fatal("unenrolled Agent polled or executed work")
+		}
+	})
+	t.Run("missing identity key", func(t *testing.T) {
+		peer, options := newTaskPeer(t)
+		key := identity.NewFileStore(options.DataDir)
+		if err := os.Rename(key.Path(), key.Path()+".offline"); err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := New(ctx, options)
+		if runtime != nil {
+			_ = runtime.Shutdown(ctx)
+			t.Fatal("enrolled Agent started without its key")
+		}
+		if !errors.Is(err, identity.ErrKeyMissing) {
+			t.Fatalf("expected missing identity key, got %v", err)
+		}
+		if _, err := key.Load(); !errors.Is(err, identity.ErrKeyMissing) {
+			t.Fatal("startup silently replaced the enrolled key")
+		}
+		peer.requireNoRequests(t)
+	})
+	t.Run("required helper unavailable", func(t *testing.T) {
+		peer, options := newTaskPeer(t)
+		options = storedTaskOptions(t, options)
+		options.PrivilegedHelper = &PrivilegedHelperOptions{
+			SocketPath: filepath.Join(t.TempDir(), "absent.sock"),
+			Mode:       PrivilegedHelperModeRequired,
+			Timeout:    time.Second,
+		}
+		runtime, err := New(ctx, options)
+		if runtime != nil {
+			_ = runtime.Shutdown(ctx)
+			t.Fatal("Agent started without the required helper")
+		}
+		if err == nil || !strings.Contains(err.Error(), "required but unavailable") {
+			t.Fatalf("expected required helper handshake failure, got %v", err)
+		}
+		peer.requireNoRequests(t)
+	})
+}
+
+func (p *taskPeer) requireNoRequests(t *testing.T) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.nonces) != 0 {
+		t.Fatalf("unexpected signed requests: %d", len(p.nonces))
+	}
+}
+
+// Verify the local advertisement on the wire. The server must independently
+// intersect it with current grants before any production polling is enabled.
+func TestStoredTaskCapabilityAdvertisement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	inventory := generated.AgentCapabilityKindInventory
+	docker := generated.AgentCapabilityKindDockerLifecycle
+	systemd := generated.AgentCapabilityKindSystemdLifecycle
+	active := config.Revision{EnabledCapabilities: []generated.AgentCapabilityKind{
+		inventory, docker, systemd, generated.AgentCapabilityKindPackageUpgrade,
+	}}
+	for _, tc := range []struct {
+		name   string
+		docker bool
+		unit   bool
+		dropin bool
+		want   []generated.AgentCapabilityKind
+	}{
+		{"observers only", false, false, false, nil},
+		{"docker only", true, false, false, []generated.AgentCapabilityKind{inventory, docker}},
+		{"incomplete systemd", true, true, false, []generated.AgentCapabilityKind{inventory, docker}},
+		{"systemd only", false, true, true, []generated.AgentCapabilityKind{inventory, systemd}},
+		{"both", true, true, true, []generated.AgentCapabilityKind{inventory, docker, systemd}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer, options := newTaskPeer(t)
+			options = storedTaskOptions(t, options)
+			containers := &adapters.FakeDocker{}
+			units := &adapters.FakeSystemd{}
+			options.Host = adapters.Host{Docker: containers, Systemd: units}
+			options.SystemdScope = adapters.UnitScope{Patterns: []string{"nginx.*"}, Limit: 16}
+			if tc.docker {
+				options.DockerLifecycle = containers
+			}
+			if tc.unit {
+				options.SystemdLifecycle = units
+			}
+			if tc.dropin {
+				options.SystemdDropin = units
+			}
+			db, err := state.Open(ctx, options.DataDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			loop, _, err := buildTaskLoop(ctx, options, db, active, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := loop.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(containers.LifecycleCalls)+len(units.LifecycleCalls)+len(units.DropinCalls) != 0 {
+				t.Fatal("empty queue reached a host adapter")
+			}
+			if tc.want == nil {
+				if loop.Enabled() {
+					t.Fatal("read-only adapters enabled polling")
+				}
+				peer.requireNoRequests(t)
+				return
+			}
+			peer.mu.Lock()
+			defer peer.mu.Unlock()
+			if peer.claims != 1 || !slices.Equal(peer.advertised, tc.want) {
+				t.Fatalf("claims=%d capabilities=%v, want one claim with %v", peer.claims, peer.advertised, tc.want)
+			}
+		})
 	}
 }

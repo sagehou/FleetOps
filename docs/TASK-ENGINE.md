@@ -425,10 +425,21 @@ They use a temporary SQLite identity and attempt ledger, a temporary identity ke
 a loopback HTTP peer and a fake executor. No privileged operation is invoked.
 
 - `TestStoredTaskClientSignsClaims` verifies the signatures, identity, distinct nonces,
-  task and attempt bindings across four claims, one progress report and two results.
+  task and attempt bindings across five claims, one progress report and two results.
   An empty response and a 403 leave the executor untouched. A 503 on the first result
-  leaves the local attempt started. Reopening the same data directory and receiving
-  that claim again produces an unknown result with no second execution.
+  leaves the local attempt started. After reopening the data directory, another
+  403 must cause no report or execution. A subsequent replay of the same lease
+  produces an unknown result without executing twice. The peer scripts that 403,
+  so this case does not establish server-side revocation of held leases.
+- `TestStoredTaskStartupGuards` checks that an unenrolled Agent skips the task job,
+  an enrolled Agent with a missing key refuses startup without replacing it, and
+  an injected signed client cannot poll when the required helper is unavailable.
+- `TestStoredTaskCapabilityAdvertisement` checks signed requests against an empty
+  queue. Read-only observers alone cannot poll. Docker and systemd declarations
+  require their local adapters, including drop-in support for systemd. Disabled
+  package upgrades are omitted. The current server consults its own grants and
+  does not enforce the intersection with this list. Filtering the request alone
+  cannot ensure safety when a task is available.
 - `TestStoredTaskTransportPreservesExplicitClient` checks that a missing executor
   disables polling and an injected client takes precedence.
 
