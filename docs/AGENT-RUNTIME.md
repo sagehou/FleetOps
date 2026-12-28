@@ -127,7 +127,7 @@ sets the response write deadline after authentication and validation to the requ
 wait plus 30 seconds. Middleware must expose the underlying writer through `Unwrap` or support
 `SetWriteDeadline`. If setting the deadline fails, the handler returns an error before leasing.
 
-These budgets apply to the configured task path. Server-side waiting is tracked in #167.
+These budgets apply to the configured task path. See [server-side waiting](TASK-ENGINE.md#agent-long-polling).
 The standalone Agent still needs the signed task client wired at startup (#169).
 
 ## Unprivileged operation

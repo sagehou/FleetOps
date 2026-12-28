@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func (a routeAgentAuth) AuthenticateAgentRequest(context.Context, *http.Request,
 }
 
 // newTaskRouteServer wires the real Task Engine behind the real HTTP adapter.
-func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app.Actor) {
+func newTaskRouteServer(t *testing.T, configure ...func(*httpapi.Config, app.Actor)) (*httptest.Server, *sqlitestore.Store, app.Actor) {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
@@ -156,12 +157,16 @@ func newTaskRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, app
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: routeNodeID}},
 		Transport:      domain.TransportAgent,
 	}
-	handler, err := httpapi.New(routeAuth{}, routeSetup{}, routeOIDC{}, httpapi.Config{
+	cfg := httpapi.Config{
 		Tasks:      engine,
 		Plans:      engine,
 		TaskEngine: engine,
 		AgentAuth:  routeAgentAuth{actor: agentActor},
-	})
+	}
+	for _, apply := range configure {
+		apply(&cfg, agentActor)
+	}
+	handler, err := httpapi.New(routeAuth{}, routeSetup{}, routeOIDC{}, cfg)
 	if err != nil {
 		t.Fatalf("build HTTP server: %v", err)
 	}
@@ -186,6 +191,12 @@ func TestClaimDeadlineBeforeLease(t *testing.T) {
 	}
 	const path = "/api/v1/agent/tasks/claim"
 	body := `{"agent_id":"` + routeAgentID + `","wait_seconds":60,"supported_capabilities":["systemd_lifecycle"]}`
+	for _, wait := range []string{"-1", "61"} {
+		invalid := strings.Replace(body, "60", wait, 1)
+		if got := postAgent(t, server, path, invalid); got.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("wait %s status %d", wait, got.Code)
+		}
+	}
 	if got := postAgent(t, server, path, body); got.Code != http.StatusInternalServerError {
 		t.Fatalf("unsupported writer status = %d", got.Code)
 	}
@@ -332,4 +343,91 @@ func tasksEngine(t *testing.T, store *sqlitestore.Store) *tasks.Service {
 		t.Fatalf("build task engine: %v", err)
 	}
 	return engine
+}
+
+type countingClaimAuth struct {
+	routeAgentAuth
+	calls atomic.Int32
+}
+
+func (a *countingClaimAuth) AuthenticateAgentRequest(ctx context.Context, r *http.Request, body []byte) (app.Actor, error) {
+	a.calls.Add(1)
+	return a.routeAgentAuth.AuthenticateAgentRequest(ctx, r, body)
+}
+
+// TestClaimWaitFindsSubmittedWork submits from a separate service while the HTTP
+// request is open. The first refresh proves the initial claim found no work.
+func TestClaimWaitFindsSubmittedWork(t *testing.T) {
+	t.Parallel()
+	auth := &countingClaimAuth{}
+	waiting := make(chan struct{}, 1)
+	submitted := make(chan struct{})
+	server, store, operator := newTaskRouteServer(t, func(cfg *httpapi.Config, actor app.Actor) {
+		auth.actor = actor
+		cfg.AgentAuth = auth
+		cfg.AgentRefresh = func(ctx context.Context, id string) (app.Actor, error) {
+			if id != routeAgentID {
+				return app.Actor{}, fmt.Errorf("unexpected refresh id %q", id)
+			}
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return app.Actor{}, ctx.Err()
+			case <-submitted:
+				return actor, nil
+			}
+		}
+	})
+	engine := tasksEngine(t, store)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	body := `{"agent_id":"` + routeAgentID + `","wait_seconds":25,"supported_capabilities":["systemd_lifecycle"]}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/agent/tasks/claim", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	done := make(chan error, 1)
+	var response struct {
+		Tasks []struct {
+			ID string `json:"id"`
+		} `json:"tasks"`
+	}
+	go func() {
+		res, err := server.Client().Do(req)
+		if err == nil {
+			defer func() { _ = res.Body.Close() }()
+			if res.StatusCode != http.StatusOK {
+				err = fmt.Errorf("claim status %d", res.StatusCode)
+			} else {
+				err = json.NewDecoder(res.Body).Decode(&response)
+			}
+		}
+		done <- err
+	}()
+	select {
+	case <-waiting:
+	case err := <-done:
+		t.Fatalf("claim returned before submission: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	task, err := engine.SubmitTask(ctx, operator, routePlanID, "", "wait-submit")
+	close(submitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if auth.calls.Load() != 1 || len(response.Tasks) != 1 || response.Tasks[0].ID != task.Value.ID {
+		t.Fatalf("auth calls %d, tasks %v", auth.calls.Load(), response.Tasks)
+	}
+	attempts, err := store.Tasks().ListTaskAttempts(ctx, task.Value.ID)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("attempts %d, error %v", len(attempts), err)
+	}
 }

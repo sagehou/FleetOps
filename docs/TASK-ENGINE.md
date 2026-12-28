@@ -118,6 +118,28 @@ bounds apply and the tighter one wins: the lease itself (so a working Agent is n
 forever. Past the ceiling the renewal stops, the lease lapses and the sweep recovers the task — which
 is the honest outcome for an attempt that has run past its budget.
 
+## Agent long polling
+
+The HTTP adapter authenticates the signed request once. It checks for work immediately.
+A zero wait returns that result. With a positive wait up to 60 seconds, an empty poll
+checks the durable queue again each second until the original deadline. No task transaction
+or broker subscription remains open between checks. A dropped event cannot prevent the
+next check. Short waits of one second finish after the initial scan. With a 60-second
+wait there are at most 60 scans, each subject to the existing candidate limit. Budget for
+one authorization read and one queue scan per waiting Agent per second under light load.
+The interval bounds the check frequency, not database or network latency.
+
+Before each retry the server resolves the signed Agent ID again without replaying the
+nonce. It requires the same resolved identity, owner, permissions, scopes and capabilities,
+including their order. A changed snapshot requires a new signed poll. The server checks
+the recovery write freeze before trying again. Cancellation or Control Plane shutdown
+interrupts idle waiting. The wait deadline prevents starting another scan after expiry.
+An already started lease transaction may still complete.
+
+These checks cover authorization changes across the wait. Write-permission mapping (#149),
+changes inside a lease transaction and replay authorization (#157) require separate review.
+See [Agent timeouts](AGENT-RUNTIME.md#task-claim-timeouts) for the proxy and HTTP budgets.
+
 ## Claim validation
 
 An Agent is offered a candidate only if all of these hold. Each failure has its own stable reason
