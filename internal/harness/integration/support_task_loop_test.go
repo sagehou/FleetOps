@@ -42,30 +42,6 @@ func (w *taskWire) requireStatuses(c *caseRecorder, want ...int) {
 	w.statuses = nil
 }
 
-// No host adapter is installed. Only the approved synthetic step can succeed.
-type syntheticRestart struct {
-	taskID      string
-	fingerprint string
-	calls       int
-}
-
-func (e *syntheticRestart) Execute(_ context.Context, task generated.Task, progress agent.ProgressReporter) (generated.TaskResult, []generated.TaskStep) {
-	e.calls++
-	if string(task.ID) != e.taskID || task.PlanFingerprint == nil || *task.PlanFingerprint != e.fingerprint ||
-		task.Status != generated.TaskStatusClaimed || len(task.Steps) != 1 || task.Steps[0].Operation != domain.OperationSystemdRestart {
-		return generated.TaskResult{Outcome: "failed"}, nil
-	}
-	step := task.Steps[0]
-	progress(50, step.StepID, nil)
-	step.Status = generated.StepStatusSucceeded
-	return generated.TaskResult{
-		Outcome:        "succeeded",
-		CompletedSteps: []string{step.StepID},
-		FailedSteps:    []string{},
-		ExitSummary:    map[string]any{"observed_state": "active"},
-	}, []generated.TaskStep{step}
-}
-
 func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, topo *topology.Topology,
 	browser *acceptanceBrowser, agentID, planID, fingerprint, taskID string, key, wrongKey identity.KeyPair, grant generated.AgentCapabilityGrant) {
 	t.Helper()
@@ -73,7 +49,10 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 	c.NoError(err, "open enrolled Agent state")
 	defer func() { _ = db.Close() }()
 	attempts := state.NewTaskStore(db)
-	executor := &syntheticRestart{taskID: taskID, fingerprint: fingerprint}
+	enrolled, err := state.NewIdentityStore(db).Load(ctx)
+	c.NoError(err, "load enrolled Agent for the restricted helper")
+	c.Require(enrolled.AgentIdentityID == agentID, "unexpected enrolled Agent")
+	executor, runner := taskHelperExecutor(ctx, t, c, topo.AgentDataDir(), agentID, enrolled.NodeID, key)
 	wire := &taskWire{}
 	httpClient := &http.Client{
 		Transport:     wire,
@@ -104,7 +83,8 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 		var task generated.Task
 		c.Require(decodeAcceptance(c, body, &task, "pending task"), "decode pending task")
 		c.Require(task.Status == generated.TaskStatusApproved && task.ClaimedByAgentID == nil &&
-			task.LeaseExpiresAt == nil && executor.calls == 0, "expected unclaimed approved task, got %s and %d calls", task.Status, executor.calls)
+			task.LeaseExpiresAt == nil, "expected unclaimed approved task, got %s", task.Status)
+		runner.requireIdle(c)
 	}
 	setCapabilities := func(value generated.AgentCapabilityGrant) {
 		status, _, err := browser.do(ctx, http.MethodPost, "/api/v1/agents/"+agentID+"/capabilities", value, "")
@@ -130,7 +110,7 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 	wire.requireStatuses(c, http.StatusOK, http.StatusAccepted, http.StatusOK)
 	c.NoError(poll(key), "poll after completion")
 	wire.requireStatuses(c, http.StatusOK)
-	c.Require(executor.calls == 1, "synthetic executor ran %d times", executor.calls)
+	runner.requireRestart(c, agentID, enrolled.NodeID, taskID, fingerprint)
 
 	probe, err := newSQLiteProbe(filepath.Join(topo.ControlPlaneDataDir(), "fleetops.db"))
 	c.NoError(err, "open Control Plane audit probe")

@@ -502,6 +502,8 @@ func TestMCPProductTransport(t *testing.T) {
 		"the executed task is %s, want succeeded", readback.Status)
 	c.Require(len(readback.Steps) == 1 && readback.Steps[0].Status == generated.StepStatusSucceeded,
 		"the executed task steps are %+v, want one succeeded step", readback.Steps)
+	c.Require(readback.Steps[0].ResultSummary["observed_state"] == "active",
+		"the completed step did not preserve the observed unit state")
 	c.Step("capability grant -> MCP plan -> REST approval -> MCP execute -> signed Agent claim/result -> task readback completed in %s",
 		time.Since(operationStart).Round(time.Millisecond))
 

@@ -448,13 +448,19 @@ uses its stored key with the signed HTTP client and an explicitly constructed
 `TaskLoop` against the Control Plane binary. A different signing key must return
 401. Removing the server lifecycle capability must leave the approved task
 unclaimed even when the client advertises it. Restoring the grant permits one
-synthetic restart. The case checks HTTP responses, task and step readback, and
-three audit transitions bound to the Agent, plan, task and first attempt.
+restart through the operation executor and a restricted helper listening on a
+private temporary Unix socket. The helper pins the enrolled key and runner UID.
+Both rejected polls must leave only the handshake in its in-memory audit log.
+The production systemd adapter calls a simulated runner that accepts a fixed
+restart of `nginx.service` only after the helper records acceptance. The test
+checks the matching result, approval fingerprint, target, inactive-to-active
+readback, three Control Plane audit transitions and no second restart on repoll.
+No host command runs.
 
-This does not start the standalone polling job or invoke a privileged helper.
-Production activation still requires the write-authorization decision (#149),
-a check against locally executable capabilities and verification of the full
-startup and restricted helper path. These tests do not approve host writes.
+The test constructs the loop and helper client explicitly. It does not exercise
+standalone startup, the packaged helper service or journal durability. Production
+activation still requires the write-authorization decision (#149), intersection
+with locally executable capabilities and verification of the full startup path. These tests do not approve host writes.
 
 `make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
 cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent
