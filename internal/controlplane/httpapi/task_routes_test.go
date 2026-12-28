@@ -215,7 +215,7 @@ func TestClaimDeadlineBeforeLease(t *testing.T) {
 	}
 
 	// A real HTTP response writer supports per-request deadlines through the middleware.
-	response, err := server.Client().Post(server.URL+path, "application/json", strings.NewReader(body))
+	response, err := server.Client().Do(signedTaskRequest(t, ctx, server, path, body))
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -323,10 +323,10 @@ func TestTaskRoutesAreMountedAndReachTheEngine(t *testing.T) {
 	}
 }
 
-// postAgent signs each request with a fresh nonce.
-func postAgent(t *testing.T, server *taskRouteServer, path, body string) *httptest.ResponseRecorder {
+// signedTaskRequest gives both recorder and network requests a fresh nonce.
+func signedTaskRequest(t *testing.T, ctx context.Context, server *taskRouteServer, path, body string) *http.Request {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodPost, server.URL+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -335,6 +335,12 @@ func postAgent(t *testing.T, server *taskRouteServer, path, body string) *httpte
 	if err := identity.SignRequest(server.key, request, []byte(body), routeNow); err != nil {
 		t.Fatal(err)
 	}
+	return request
+}
+
+func postAgent(t *testing.T, server *taskRouteServer, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := signedTaskRequest(t, t.Context(), server, path, body)
 	recorder := httptest.NewRecorder()
 	server.Config.Handler.ServeHTTP(recorder, request)
 	return recorder
@@ -514,15 +520,7 @@ func TestClaimWaitFindsSubmittedWork(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	body := `{"agent_id":"` + routeAgentID + `","wait_seconds":25,"supported_capabilities":["systemd_lifecycle"]}`
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/agent/tasks/claim", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(identity.HeaderAgentID, routeAgentID)
-	if err := identity.SignRequest(server.key, req, []byte(body), routeNow); err != nil {
-		t.Fatal(err)
-	}
+	req := signedTaskRequest(t, ctx, server, "/api/v1/agent/tasks/claim", body)
 	done := make(chan error, 1)
 	var response struct {
 		Tasks []struct {
