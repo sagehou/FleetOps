@@ -486,55 +486,11 @@ func TestMCPProductTransport(t *testing.T) {
 	taskID, _ := taskView["task_id"].(string)
 	c.Require(taskID != "", "MCP execute_approved_action returned no task id: %v", taskView)
 
-	claimRequest := generated.AgentTaskClaimRequest{
-		AgentID:               generated.AgentIdentityID(agentID),
-		WaitSeconds:           0,
-		SupportedCapabilities: []generated.AgentCapabilityKind{generated.AgentCapabilityKindSystemdLifecycle},
+	wrongKey, err := (identity.MLDSA65Provider{}).Generate()
+	if err != nil {
+		c.Fail("generate a wrong-signature key: %v", err)
 	}
-	status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey, "/api/v1/agent/tasks/claim", claimRequest)
-	c.Require(status == http.StatusOK, "the signed Agent task claim returned %d (body %s)", status, problemText(raw))
-	var claim generated.AgentTaskClaimResponse
-	if err := json.Unmarshal(raw, &claim); err != nil {
-		c.Fail("decode the signed Agent task claim: %v", err)
-	}
-	c.Require(len(claim.Tasks) == 1, "the Agent claimed %d tasks, want the one created by the MCP execution", len(claim.Tasks))
-	if len(claim.Tasks) == 1 {
-		claimed := claim.Tasks[0]
-		c.Require(string(claimed.ID) == taskID, "the Agent claimed task %s, want %s", claimed.ID, taskID)
-		c.Require(len(claimed.Steps) == 1, "the claimed task has %d steps, want 1", len(claimed.Steps))
-		attempt := int64(1)
-		progress := generated.TaskProgressReport{
-			TaskID:          claimed.ID,
-			AgentID:         generated.AgentIdentityID(agentID),
-			Attempt:         &attempt,
-			ReportedAt:      time.Now().UTC(),
-			ProgressPercent: 50,
-			CurrentStepID:   &claimed.Steps[0].StepID,
-		}
-		status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey,
-			"/api/v1/agent/tasks/"+string(claimed.ID)+"/progress", progress)
-		c.Require(status == http.StatusAccepted, "the signed Agent progress report returned %d (body %s)",
-			status, problemText(raw))
-		step := claimed.Steps[0]
-		step.Status = generated.StepStatusSucceeded
-		result := generated.TaskResultReport{
-			TaskID:     claimed.ID,
-			AgentID:    generated.AgentIdentityID(agentID),
-			Attempt:    1,
-			ReportedAt: time.Now().UTC(),
-			Result: generated.TaskResult{
-				Outcome:        "succeeded",
-				CompletedSteps: []string{step.StepID},
-				FailedSteps:    []string{},
-				ExitSummary:    map[string]any{"observed_state": "active"},
-			},
-			StepOutcomes: []generated.TaskStep{step},
-		}
-		status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey,
-			"/api/v1/agent/tasks/"+string(claimed.ID)+"/result", result)
-		c.Require(status == http.StatusOK, "the signed Agent result report returned %d (body %s)",
-			status, problemText(raw))
-	}
+	exerciseSignedTaskLoop(ctx, t, c, topo, browser, agentID, planID, planFingerprint, taskID, agentKey, wrongKey, grant)
 	status, raw, err = browser.do(ctx, http.MethodGet, "/api/v1/tasks/"+taskID, nil, "")
 	c.Require(err == nil && status == http.StatusOK,
 		"reading the executed task returned status=%d err=%v (body %s)", status, err, problemText(raw))
@@ -617,10 +573,6 @@ func TestMCPProductTransport(t *testing.T) {
 	}
 	c.Step("the Agent listen stream stayed open through a keep-alive")
 
-	wrongKey, err := (identity.MLDSA65Provider{}).Generate()
-	if err != nil {
-		c.Fail("generate a wrong-signature key: %v", err)
-	}
 	forged := newSignedMCPProbe(agentID, wrongKey, controlPlaneURL)
 	forgedRequest := forged.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 35, "tools/list", map[string]any{}),
 		mcpHeaders(mock.MCPRevision2026, "tools/list", ""))

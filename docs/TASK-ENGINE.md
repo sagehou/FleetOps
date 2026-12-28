@@ -432,9 +432,18 @@ a loopback HTTP peer and a fake executor. No privileged operation is invoked.
 - `TestStoredTaskTransportPreservesExplicitClient` checks that a missing executor
   disables polling and an injected client takes precedence.
 
-Production activation still requires the write-authorization decision (#149), a check
-against locally executable capabilities and a separate test with the actual Control
-Plane, restricted helper and audit chain. These tests do not approve host writes.
+In the integration job, `TestMCPProductTransport` enrolls the Agent binary and
+uses its stored key with the signed HTTP client and an explicitly constructed
+`TaskLoop` against the Control Plane binary. A different signing key must return
+401. Removing the server lifecycle capability must leave the approved task
+unclaimed even when the client advertises it. Restoring the grant permits one
+synthetic restart. The case checks HTTP responses, task and step readback, and
+three audit transitions bound to the Agent, plan, task and first attempt.
+
+This does not start the standalone polling job or invoke a privileged helper.
+Production activation still requires the write-authorization decision (#149),
+a check against locally executable capabilities and verification of the full
+startup and restricted helper path. These tests do not approve host writes.
 
 `make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
 cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent
