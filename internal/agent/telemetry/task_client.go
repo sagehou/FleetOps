@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -25,9 +26,8 @@ const (
 // Task delivery errors. They mirror the telemetry taxonomy so a caller can make one decision about
 // retrying without knowing which surface failed.
 var (
-	// ErrTaskLeaseLost reports that the Control Plane no longer holds this attempt's lease. The
-	// Agent must stop working on the task instead of retrying the report: a retry would be
-	// applied to whatever attempt holds the lease now.
+	// ErrTaskLeaseLost means this Agent must stop using the lease. A progress
+	// refusal can also mean that the identity itself is no longer accepted.
 	ErrTaskLeaseLost = errors.New("the task lease is no longer held by this attempt")
 	// ErrTaskUnknownOutcome reports a result report against an unknown outcome that must be
 	// reconciled instead.
@@ -91,6 +91,8 @@ func (c *HTTPClient) ClaimTask(ctx context.Context, request TaskClaimRequest) (T
 
 // ReportTaskProgress sends one progress report.
 //
+// A 401 or 403 at a checkpoint forbids further work under this lease even if
+// the response has no usable Problem body. This does not change result delivery.
 // A 409 with `state_transition_rejected` is reported as ErrTaskLeaseLost: the only way a progress
 // report is refused for a state reason is that this attempt no longer owns the lease, and the
 // Agent must stop rather than keep reporting against work it lost.
@@ -101,6 +103,10 @@ func (c *HTTPClient) ReportTaskProgress(ctx context.Context, taskID string, repo
 	}
 	path := fmt.Sprintf(pathTaskProgress, url.PathEscape(taskID))
 	if err := c.post(ctx, path, report, &task); err != nil {
+		var status *statusError
+		if errors.As(err, &status) && (status.status == http.StatusUnauthorized || status.status == http.StatusForbidden) {
+			return task, fmt.Errorf("%w: %w", ErrTaskLeaseLost, err)
+		}
 		return task, classifyTaskError(err)
 	}
 	return task, nil

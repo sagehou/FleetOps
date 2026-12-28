@@ -417,6 +417,26 @@ post-condition and reports structured step outcomes. See [OPERATIONS.md](OPERATI
 
 ## Testing
 
+### Access refused at a progress checkpoint (#179)
+
+A signed progress request that receives HTTP 401 or 403 stops the executor
+even when the response body is empty or malformed. The Agent cannot continue
+under that lease. It keeps the started attempt in its ledger and drops the
+result, leaving the server responsible for the task state. A rejected progress
+request alone does not establish whether earlier host operations took effect.
+The existing result-delivery and claim error handling is unchanged.
+
+The lifecycle executor checks cancellation after progress and before calling
+the helper. Package upgrades now check again after each batch progress report,
+before dispatching that batch. Previously applied packages remain subject to
+version readback. These checks cannot undo an operation already in flight.
+
+The integration harness delays delivery of a real signed claim until the owner
+revokes the Agent. It requires a 401 on progress, no helper operation or result
+request, a 401 on the next claim and a cancelled task on owner readback. This
+covers full identity revocation. Scope and individual capability reductions
+require separate verification.
+
 ### Stored Agent transport (#169)
 
 The standalone Agent currently builds a signed HTTP client for telemetry but does

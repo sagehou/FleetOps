@@ -23,9 +23,13 @@ import (
 type taskWire struct {
 	mu       sync.Mutex
 	statuses []int
+	paths    []string
 }
 
 func (w *taskWire) RoundTrip(r *http.Request) (*http.Response, error) {
+	w.mu.Lock()
+	w.paths = append(w.paths, r.URL.Path)
+	w.mu.Unlock()
 	response, err := http.DefaultTransport.RoundTrip(r)
 	if err == nil {
 		w.mu.Lock()
@@ -42,6 +46,12 @@ func (w *taskWire) requireStatuses(c *caseRecorder, want ...int) {
 	w.statuses = nil
 }
 
+func (w *taskWire) requirePaths(c *caseRecorder, want ...string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c.Require(slices.Equal(w.paths, want), "unexpected task request sequence: %v", w.paths)
+}
+
 func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, topo *topology.Topology,
 	browser *acceptanceBrowser, agentID, planID, fingerprint, taskID string, key, wrongKey identity.KeyPair, grant generated.AgentCapabilityGrant) {
 	t.Helper()
@@ -54,19 +64,8 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 	c.Require(enrolled.AgentIdentityID == agentID, "unexpected enrolled Agent")
 	executor, runner := taskHelperExecutor(ctx, t, c, topo.AgentDataDir(), agentID, enrolled.NodeID, key)
 	wire := &taskWire{}
-	httpClient := &http.Client{
-		Transport:     wire,
-		Timeout:       10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	poll := func(signingKey identity.KeyPair) error {
-		client, err := telemetry.NewHTTPClient(telemetry.HTTPConfig{
-			BaseURL:           topo.ControlPlaneURL(),
-			AllowInsecureHTTP: true,
-			Signer:            telemetry.KeySigner{AgentID: agentID, Key: signingKey},
-			Client:            httpClient,
-		})
-		c.NoError(err, "build signed task client")
+		client := signedTaskClient(c, topo, wire, agentID, signingKey)
 		loop, err := agent.NewTaskLoop(agent.TaskLoopOptions{
 			Client:       client,
 			AgentID:      agentID,
@@ -124,4 +123,81 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 		c.Require(err == nil && count == 1, "task audit status %s: count=%d err=%v", status, count, err)
 	}
 	c.Step("signed task loop completed once with claim, progress, result and three matching Agent audit transitions")
+}
+
+func signedTaskClient(c *caseRecorder, topo *topology.Topology, wire *taskWire, agentID string, key identity.KeyPair) *telemetry.HTTPClient {
+	httpClient := &http.Client{
+		Transport:     wire,
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	client, err := telemetry.NewHTTPClient(telemetry.HTTPConfig{
+		BaseURL:           topo.ControlPlaneURL(),
+		AllowInsecureHTTP: true,
+		Signer:            telemetry.KeySigner{AgentID: agentID, Key: key},
+		Client:            httpClient,
+	})
+	c.NoError(err, "build signed task client")
+	return client
+}
+
+// Delay delivery of one real response until the owner has revoked the Agent.
+// All progress, result and subsequent claim requests use the enrolled client.
+type delayedClaim struct {
+	telemetry.TaskClient
+	pending *telemetry.TaskClaimResponse
+}
+
+func (d *delayedClaim) ClaimTask(ctx context.Context, req telemetry.TaskClaimRequest) (telemetry.TaskClaimResponse, error) {
+	if d.pending == nil {
+		return d.TaskClient.ClaimTask(ctx, req)
+	}
+	response := *d.pending
+	d.pending = nil
+	return response, nil
+}
+
+func holdSignedTask(ctx context.Context, t *testing.T, c *caseRecorder, topo *topology.Topology,
+	browser *acceptanceBrowser, agentID, taskID string, key identity.KeyPair) func() {
+	t.Helper()
+	wire := &taskWire{}
+	client := signedTaskClient(c, topo, wire, agentID, key)
+	capabilities := []generated.AgentCapabilityKind{generated.AgentCapabilityKindSystemdLifecycle}
+	claim, err := client.ClaimTask(ctx, telemetry.TaskClaimRequest{AgentID: agentID, Capabilities: capabilities})
+	c.NoError(err, "claim a task before Agent revocation")
+	wire.requireStatuses(c, http.StatusOK)
+	c.Require(len(claim.Tasks) == 1 && string(claim.Tasks[0].ID) == taskID &&
+		claim.Tasks[0].Status == generated.TaskStatusClaimed, "expected the second task to be leased")
+
+	return func() {
+		db, err := state.Open(ctx, topo.AgentDataDir())
+		c.NoError(err, "reopen the enrolled Agent after revocation")
+		defer func() { _ = db.Close() }()
+		enrolled, err := state.NewIdentityStore(db).Load(ctx)
+		c.NoError(err, "read enrolled Agent identity")
+		executor, runner := taskHelperExecutor(ctx, t, c, topo.AgentDataDir(), agentID, enrolled.NodeID, key)
+		loop, err := agent.NewTaskLoop(agent.TaskLoopOptions{
+			Client:       &delayedClaim{TaskClient: client, pending: &claim},
+			AgentID:      agentID,
+			Attempts:     state.NewTaskStore(db),
+			Executor:     executor,
+			Capabilities: capabilities,
+		})
+		c.NoError(err, "build delayed task loop")
+		c.NoError(loop.RunOnce(ctx), "stop at the revoked progress checkpoint")
+		wire.requireStatuses(c, http.StatusUnauthorized)
+		runner.requireIdle(c)
+		err = loop.RunOnce(ctx)
+		c.Require(errors.Is(err, telemetry.ErrPermanent), "revoked Agent retried claim: %v", err)
+		wire.requireStatuses(c, http.StatusUnauthorized)
+		runner.requireIdle(c)
+
+		wire.requirePaths(c, "/api/v1/agent/tasks/claim", "/api/v1/agent/tasks/"+taskID+"/progress", "/api/v1/agent/tasks/claim")
+		status, body, err := browser.do(ctx, http.MethodGet, "/api/v1/tasks/"+taskID, nil, "")
+		c.Require(err == nil && status == http.StatusOK, "read revoked task: status=%d err=%v", status, err)
+		var task generated.Task
+		c.Require(decodeAcceptance(c, body, &task, "revoked task") && task.Status == generated.TaskStatusCancelled,
+			"expected cancelled task after identity revocation, got %s", task.Status)
+		c.Step("revocation after claim returned 401 at progress and retry; no helper operation or result, task cancelled")
+	}
 }
