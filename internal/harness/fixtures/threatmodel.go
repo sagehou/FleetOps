@@ -55,7 +55,7 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Identity and authorization",
 			Summary: "Resource scopes are enforced on every read and write.",
 			Issue:   "#31",
-			Cases:   []string{"authz/resource-scope-matrix"},
+			Cases:   []string{"authz/resource-scope-matrix", "authz/task-read-scope-before-pagination"},
 		},
 		{
 			ID:      "identity.5",
@@ -76,7 +76,7 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Identity and authorization",
 			Summary: "Permission reductions apply immediately; pending tasks are canceled.",
 			Issue:   "#31",
-			Cases:   []string{"e2e/revocation-cancels-pending"},
+			Cases:   []string{"e2e/revocation-cancels-pending", "e2e/disable-user-stops-tasks"},
 		},
 		{
 			ID:      "execution.5",
@@ -132,12 +132,7 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Persistence and delivery",
 			Summary: "Agent and Control Plane databases are separate.",
 			Issue:   "#4",
-			// Pending until the real repository exists. The topology case of the
-			// same name proves the harness wires two separate stores, which is a
-			// wiring self-check rather than evidence about the product's driver.
-			// Registering it here would report the invariant as covered on the
-			// strength of the test double.
-			Cases: []string{},
+			Cases:   []string{"e2e/cross-module-vertical-slice"},
 		},
 		{
 			ID:      "mcp.1",

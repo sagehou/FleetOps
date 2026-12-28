@@ -718,7 +718,21 @@ func run(args []string, stdout io.Writer) error {
 	}
 	defer sweeper.Stop()
 
-	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: sessionPolicy, Logger: logger, Audit: auditService})
+	// The graph needs auth for denials before the engine can be built.
+	// Bind the engine once during startup, before serving any account edits.
+	var taskService *tasks.Service
+	revokeUserTasks := func(ctx context.Context, repos persistence.Repositories, id domain.UserID, now domain.Timestamp) (int, func(), error) {
+		if taskService == nil {
+			return 0, nil, errors.New("task engine unavailable")
+		}
+		return taskService.RevokeUserTasksTx(ctx, repos, id, now)
+	}
+	service, err := authsvc.New(store, authsvc.Config{
+		SessionPolicy:     sessionPolicy,
+		Logger:            logger,
+		Audit:             auditService,
+		RevokeUserTasksTx: revokeUserTasks,
+	})
 	if err != nil {
 		return fmt.Errorf("initialise authentication: %w", err)
 	}
@@ -953,7 +967,7 @@ func run(args []string, stdout io.Writer) error {
 	// committed state change.
 	taskEvents := tasks.NewBroker(128)
 	defer taskEvents.Close()
-	taskService, err := tasks.New(tasks.Config{
+	taskService, err = tasks.New(tasks.Config{
 		Store:         store,
 		AuditTx:       auditService,
 		Tx:            store,
@@ -1115,7 +1129,7 @@ func run(args []string, stdout io.Writer) error {
 		Users:          store.Users(),
 		Nodes:          store.Nodes(),
 		NodeGroups:     store.NodeGroups(),
-		Grants:         store.ExportAuthorizations(),
+		Grants:         store,
 		Snapshots:      evidenceService,
 		Logs:           logService,
 		Auditor:        auditService,
@@ -1239,6 +1253,8 @@ func run(args []string, stdout io.Writer) error {
 		Nodes:            nodeService,
 		Agents:           agentService,
 		AgentAuth:        agentService,
+		AgentRefresh:     agentService.ResolveAgentActor,
+		ClaimShutdown:    ctx.Done(),
 		Telemetry:        heartbeats,
 		Discovery:        discoveryService,
 		Logs:             logService,

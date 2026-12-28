@@ -604,8 +604,7 @@ func requireFreshStepUp(actor app.Actor, now domain.Timestamp) error {
 		return app.NewAuthError(app.AuthCodeStepUpRequired,
 			"fresh MFA evidence is required for this decision")
 	}
-	if actor.StepUpAt.IsZero() || actor.StepUpAt.After(now) ||
-		now.Sub(actor.StepUpAt) > domain.StepUpWindow {
+	if !domain.IsFreshMFAAt(actor.StepUpAt, now) {
 		return app.NewAuthError(app.AuthCodeStepUpRequired,
 			"the MFA evidence is outside the step-up window; re-verify the second factor")
 	}

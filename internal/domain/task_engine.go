@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sync"
 
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -243,9 +244,22 @@ var taskTypeCapabilities = map[string]AgentCapabilityKind{
 	"evidence": contract.AgentCapabilityKindConfigSnapshot,
 }
 
+// SupportedTaskPrefixes returns the sorted task families for candidate selection.
+// Several families can share one capability. Claimable still checks every task.
+func (ctx ClaimContext) SupportedTaskPrefixes() []string {
+	prefixes := make([]string, 0, len(taskTypeCapabilities))
+	for prefix, required := range taskTypeCapabilities {
+		if slices.Contains(ctx.Capabilities, required) {
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	slices.Sort(prefixes)
+	return prefixes
+}
+
 // CapabilityForTaskType resolves the capability a task type requires.
 //
-// The lookup is on the type's first dotted segment, lower-cased. An unknown prefix returns false;
+// The lookup is on the type's first dotted segment, case-sensitive. An unknown prefix returns false;
 // the caller refuses the claim instead of defaulting to a permissive capability.
 func CapabilityForTaskType(taskType string) (AgentCapabilityKind, bool) {
 	prefix := taskType

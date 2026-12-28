@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,9 +21,33 @@ import (
 // The Agent surface authenticates with the signed Agent request (agentBody), exactly like the
 // telemetry routes. The operator surface uses the browser session like every other admin route.
 
+// ParseQuery discards malformed pairs. Recover only the field name so a
+// damaged cursor gets the same restart hint as an unknown handle.
+func malformedTaskCursor(raw string) bool {
+	for pair := range strings.SplitSeq(raw, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(key)
+		if err != nil || name != "cursor" {
+			continue
+		}
+		if _, err := url.QueryUnescape(value); err != nil || strings.Contains(value, ";") {
+			return true
+		}
+	}
+	return false
+}
+
 // handleListTasks returns one scope-filtered cursor page.
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	query := r.URL.Query()
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || (query.Has("cursor") && (len(query["cursor"]) != 1 || query.Get("cursor") == "")) {
+		invalid := app.NewAuthError(app.AuthCodeValidationFailed, "invalid task list query")
+		if err == nil || malformedTaskCursor(r.URL.RawQuery) {
+			invalid.Field = "cursor"
+		}
+		problem(w, r, invalid)
+		return
+	}
 	limit, err := queryLimit(query.Get("limit"))
 	if err != nil {
 		problem(w, r, err)
@@ -131,8 +156,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request, actx a
 //
 // The body is authenticated by the request signature before it is decoded, so the Agent identity
 // the service sees is the signed one. The long poll itself is bounded by the contract's
-// wait_seconds (0..60); this adapter waits in short slices so a shutdown or a new task does not
-// have to wait out the full interval.
+// wait_seconds (0..60). Reserve write time before asking the service for a lease.
 func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 	actor, raw, ok := s.agentBody(w, r, true)
 	if !ok {
@@ -147,6 +171,10 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "wait_seconds must be between 0 and 60"))
 		return
 	}
+	if err := setClaimWriteDeadline(w, request.WaitSeconds); err != nil {
+		problem(w, r, err)
+		return
+	}
 	input := app.ClaimInput{
 		AgentID:        domain.AgentIdentityID(request.AgentID),
 		WaitSeconds:    domain.Seconds(request.WaitSeconds),
@@ -155,7 +183,7 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 	for _, raw := range request.SupportedCapabilities {
 		input.SupportedCapabilities = append(input.SupportedCapabilities, domain.AgentCapabilityKind(raw))
 	}
-	claim, err := s.cfg.Tasks.ClaimTask(r.Context(), actor, input)
+	claim, err := s.pollClaim(r, actor, input)
 	if err != nil {
 		problem(w, r, serviceError(err))
 		return
@@ -168,6 +196,16 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 		response.Tasks = append(response.Tasks, apiTask(*claim.Task))
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// setClaimWriteDeadline scopes the extra time to this authenticated response.
+// The ordinary server deadline remains in effect for non-waiting claims.
+func setClaimWriteDeadline(w http.ResponseWriter, waitSeconds int64) error {
+	if waitSeconds <= 0 {
+		return nil
+	}
+	budget := time.Duration(waitSeconds)*time.Second + 30*time.Second
+	return http.NewResponseController(w).SetWriteDeadline(time.Now().Add(budget))
 }
 
 // handleAgentTaskProgress persists one progress report.

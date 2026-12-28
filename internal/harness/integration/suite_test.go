@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -306,7 +307,20 @@ func publishCoverage() []string {
 		}
 	}
 
+	// Unit runs have no product binaries. The full integration job supplies
+	// both paths, so losing either one cannot silently waive the gate.
 	coverage := fixtures.SummarizeCoverage(entries, outcomes)
+	var isolationErr error
+	if binariesDir() != "" || os.Getenv("FLEETOPS_HARNESS_WEB_DIST") != "" {
+		isolationErr = requireDatabaseIsolation(entries, shared.report.Cases())
+		// A passed case with missing observations or the wrong registration
+		// must not leave a green coverage entry in the failed run's report.
+		if i := slices.Index(coverage.Covered, "persistence.4"); isolationErr != nil && i >= 0 {
+			coverage.Covered = slices.Delete(coverage.Covered, i, i+1)
+			coverage.Failed = append(coverage.Failed, "persistence.4")
+			slices.Sort(coverage.Failed)
+		}
+	}
 
 	shared.report.Log("fixtures", "threat-model coverage: %s", coverage.Describe())
 	shared.report.AddSection("Threat-model coverage", []string{
@@ -327,11 +341,31 @@ func publishCoverage() []string {
 	}
 
 	var problems []string
+	const submissionCase = "e2e/duplicate-plan-submission-returns-original-task"
+	if outcomes[submissionCase] != fixtures.OutcomePassed {
+		problems = append(problems, submissionCase+" must run and pass")
+	}
+	// product-transport also covers mcp.1, so the invariant total alone
+	// cannot establish that the post-discovery scope change was exercised.
+	const recheck = "mcp/recheck-on-call"
+	// The package-wide race run precedes go-build and has no product binary.
+	// Every full report requested by the integration target must include a pass.
+	if (binariesDir() != "" || os.Getenv("FLEETOPS_HARNESS_ARTIFACTS") != "") && outcomes[recheck] != fixtures.OutcomePassed {
+		problems = append(problems, recheck+" must run and pass")
+	}
+	const unknownCase = "e2e/unknown-result-reconciled"
+	if outcomes[unknownCase] != fixtures.OutcomePassed {
+		problems = append(problems, unknownCase+" must run and pass")
+	}
 	for _, id := range coverage.Covered {
 		if !passedCase(entries, outcomes, id) {
 			problems = append(problems, fmt.Sprintf(
 				"invariant %s is reported covered but none of its cases passed", id))
 		}
+	}
+	const driftCase = "e2e/fingerprint-change-invalidates-approval"
+	if outcomes[driftCase] != fixtures.OutcomePassed {
+		problems = append(problems, driftCase+" must run and pass")
 	}
 	total := len(coverage.Covered) + len(coverage.Skipped) + len(coverage.Pending) + len(coverage.Failed)
 	if total != len(entries) {
@@ -374,6 +408,9 @@ func publishCoverage() []string {
 		}
 	}
 
+	if isolationErr != nil {
+		problems = append(problems, isolationErr.Error())
+	}
 	return problems
 }
 

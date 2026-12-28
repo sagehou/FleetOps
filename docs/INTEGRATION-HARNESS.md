@@ -67,18 +67,24 @@ torn-append recovery — using the standard library only. It is not the product'
 driver: #4's real SQLite store lives under the supervised component data
 directories, and the vertical acceptance reads that file directly.
 
-Because of that, a fault case that only reads or writes `store` cannot prove that
-the *product* persisted accepted work. Such a case stays **skipped** and coverage
-counts it as skipped, never as covered.
-`fault/control-plane-restart-preserves-accepted-work` is the clearest example:
-the supervision and restart path are proven by `topology/real-binaries-restart`,
-but "accepted work survived" needs the task engine (#20), so it remains skipped
-until that module lands.
+`topology/agent-and-controlplane-separate-databases` checks the two fault-injection
+stores. Only `e2e/cross-module-vertical-slice` supplies evidence for `persistence.4`.
+After enrollment and again after both processes restart and reconnect, the case opens
+fresh read-only connections to the existing `fleetops.db` and `agent-state.db` files.
+It checks that they are distinct regular files by file identity, that each uses WAL
+and that the two sets of application table names are disjoint. The comparison ignores
+ASCII case and excludes SQLite's reserved `sqlite_` prefix. A future deliberate reuse
+of a table name requires review of this assertion. The case reads the enrolled
+Agent's heartbeat on the Control Plane and matches that identity to accepted revision 1
+on the Agent. This covers the supervised deployment with separate local data directories.
+Deployment safeguards against operator misconfiguration and backup recovery require
+separate tests.
 
-The Agent side is different: #5 landed a genuine local SQLite database and a
-`fleetops-agent -check` diagnostic, so `topology/agent-restart-preserves-local-state`
-restarts the supervised binary and then asks the product to reopen the same state
-directory and report its health. That is real evidence, not a double.
+The full integration job requires both observations and a passing vertical case.
+Missing, skipped, failed or misregistered evidence fails the job. The acceptance report
+records both phases. The harness publishes the case result in JUnit and the coverage
+mapping in `threat-model.json`. Unit runs without binaries can skip the vertical case.
+Focused MCP runs omit suite-wide coverage.
 
 ## First-enrollment vertical acceptance (Issue #16)
 
@@ -158,23 +164,20 @@ down (last accepted revision retained), Control Plane restart persistence/reconn
 external SQLite write lock producing a bounded `503 dependency_unavailable` followed by a
 successful retry.
 
-### Known gaps the acceptance records instead of hiding
+### Interpreting the acceptance report
 
-| Gap | Owner | Evidence in the report |
-|---|---|---|
-| mTLS client certificates and attestation | #30 follow-up | signed operation authorization, rotation, key history and hybrid TLS policy are proven by the `identity` gate; mTLS is not claimed |
-| Full resource-scope authorization matrix execution | #31 | `TestAuthorizationNegativeMatrix` executes every row and is no longer skipped; the `rbac` job runs the same shared evaluator in `internal/harness/fixtures` |
-| Signed audit checkpoints and external anchoring | #33 | only the interim linked chain exists; no signed-checkpoint claim |
-| MCP 2026-07-28 transport over the product binary | #34 | landed; `mcp/product-transport` drives the real binary and is the MCP transport evidence, not this enrollment slice |
-| Metrics read API | #3/#32 | ingestion is proven in SQLite; the frozen OpenAPI has no node-metrics read endpoint, so the case does not invent one |
-| WebAuthn/passkeys | #8 follow-up | TOTP and recovery codes are the shipped second factors |
-| Task Engine, approvals and evidence export | #20/#25/#42–#49 | later product slices |
+The Markdown and JSON files use one verdict. The case must record at least one step,
+reach its final success assertion and have no failure. Only then does the Markdown
+show **Accepted (verified)**. An interrupted run or a failure shows **Partial execution**
+with the steps and section assertions recorded before it stopped. Failure messages
+pass through the harness redactor before being logged.
 
-The acceptance report has two explicit sections — **Accepted (verified)** and **Not covered
-(blocked / later Issues)** — so a green run cannot be read as "the whole product is
-finished". **Issue #16 must remain open until #31 and #33 land**; #30 and #34 are
-delivered, and the first-enrollment chain is a compatibility test, not a substitute for those
-deliverables.
+The tables are populated from this run. Inspect each step and its evidence before
+drawing a conclusion about a feature. Serving the production Web bundle and calling
+the setup API exercise different paths from driving the rendered wizard in the Web
+job. Local password recovery does not test CLI login. Check **Not covered by this run**
+and the separate job reports for the remaining scope. Closing issues and approving
+a release require independent review.
 
 ## Adding a case
 

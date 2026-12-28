@@ -17,7 +17,7 @@ create (validate -> capture #41 impact -> risk -> fingerprint -> proposed)
                               approve -> approved / reject -> rejected
                               expire  -> expired / revoke -> invalidated
 
-submit (duplicate? -> fingerprint -> approval -> targets -> impact -> bind one task)
+submit (permission and scope -> fingerprint -> duplicate? -> approval -> targets -> impact -> bind one task)
 ```
 
 A material target, parameter, operation, risk or impact change produces a **new plan with a new
@@ -79,9 +79,11 @@ unauthorized snapshot.
 
 ## Execution precheck
 
-`SubmitTask` answers a duplicate submission before doing any work, so a retry of a plan that is
-already bound returns the original task with `Idempotency-Replayed: true`. For a new binding it
-re-derives:
+`SubmitTask` requires the caller's current `tasks.operate` permission and scope for every
+stored target, including on retries. It then checks any supplied fingerprint. An authorized
+retry of a bound plan returns the original task in its current state with
+`Idempotency-Replayed: true`, even after cancellation. A denied retry returns no task.
+For a new binding the service re-derives:
 
 | Check | Refusal |
 |---|---|
@@ -104,6 +106,25 @@ parameter values or resource content. A missing provenance is refused explicitly
 treated as "nothing to verify": the legacy row does not have the analysis input needed to reproduce
 its snapshot.
 
+### Confirmed drift
+
+A confirmed target or impact change closes an approved, unbound plan permanently. The
+writer re-reads its binding and commits `invalidated`, revocation of any granted approval
+and the corresponding audit events together. The first refusal is `precondition_failed`.
+A later attempt returns `plan_not_executable` even if the target or graph returns to its
+previous state. Create a new preview and obtain any required approval.
+
+If the write or its audit fails, the entire transaction rolls back. The request returns
+`dependency_unavailable` without binding a task or consuming an override. A later request
+runs the checks again. A failed transaction cannot preserve the observation of drift.
+
+A wrong caller fingerprint, a scope denial, unavailable analysis or a stale package node
+heartbeat does not establish a material change. A package that disappeared, changed kind
+or moved to another node does. Unrelated graph updates leave the impact digest unchanged.
+The graph read precedes the SQLite writer transaction. Changes after that read still
+require execution-side checks. If a task was already bound when the writer acquired the
+lock, the refusal does not rewrite its plan or revoke its grant.
+
 ## One plan, one execution
 
 `tasks.plan_id` is unique and `plans.task_id` is write-once. The task row and the plan binding
@@ -123,7 +144,9 @@ is refused rather than executed against a stale preview.
 binding, expiry, fingerprint drift, target drift, impact drift, legacy-provenance refusal,
 column-by-column immutability, supersession and audit tests against the real SQLite store, the real
 Resource Graph service and the real audit chain. The `dryrun` GitHub Actions job runs the same
-target with the race detector, repeats the suite and asserts all 12 named tests.
+target with the race detector, repeats the suite and asserts all 16 named tests.
+The full integration harness requires `e2e/fingerprint-change-invalidates-approval`
+to pass. It uses synthetic authenticated actors and SQLite without executing host actions.
 See `docs/CI-REQUIRED-CHECKS.md`.
 
 ## Limits and remaining work

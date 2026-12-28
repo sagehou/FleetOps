@@ -440,101 +440,61 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(err == nil && status == http.StatusOK,
 		"granting systemd_lifecycle returned status=%d err=%v (body %s)", status, err, problemText(raw))
 
-	planCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 50, "tools/call", map[string]any{
-		"name": "fleetops_plan_action",
-		"arguments": map[string]any{
-			"operation":       "systemd.unit.restart",
-			"node_id":         node.ID,
-			"targets":         []string{unitResourceID},
-			"idempotency_key": "op-plan-case",
-		},
-	}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_plan_action"))
-	c.Require(planCall.status == http.StatusOK, "MCP plan_action returned %d (body %s)",
-		planCall.status, truncateForReport(string(planCall.payload), 300))
-	planResult := mcpResultMap(c, decodeMCPEnvelope(c, planCall, "MCP plan_action"), "MCP plan_action")
-	c.Require(planResult["isError"] != true, "MCP plan_action returned an error: %v", planResult)
-	planView, _ := planResult["structuredContent"].(map[string]any)
-	planID, _ := planView["plan_id"].(string)
-	planFingerprint, _ := planView["fingerprint"].(string)
-	c.Require(planID != "" && planFingerprint != "", "MCP plan_action returned no plan id/fingerprint: %v", planView)
-	c.Require(planView["requires_approval"] == true, "MCP plan_action did not require approval: %v", planView)
-
-	decisionReason := "approved by the MCP operation acceptance case"
-	approval := generated.ApprovalDecision{
-		Decision:            "approve",
-		StepUpMethod:        generated.StepUpMethodTOTP,
-		Reason:              &decisionReason,
-		ExpectedFingerprint: &planFingerprint,
-	}
-	status, raw, err = browser.do(ctx, http.MethodPost, "/api/v1/plans/"+planID+"/approval", approval, "")
-	c.Require(err == nil && status == http.StatusOK,
-		"REST plan approval returned status=%d err=%v (body %s)", status, err, problemText(raw))
-
-	executeCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 51, "tools/call", map[string]any{
-		"name": "fleetops_execute_approved_action",
-		"arguments": map[string]any{
-			"plan_id":          planID,
-			"plan_fingerprint": planFingerprint,
-			"idempotency_key":  "op-exec-case",
-		},
-	}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_execute_approved_action"))
-	c.Require(executeCall.status == http.StatusOK, "MCP execute_approved_action returned %d (body %s)",
-		executeCall.status, truncateForReport(string(executeCall.payload), 300))
-	executeResult := mcpResultMap(c, decodeMCPEnvelope(c, executeCall, "MCP execute_approved_action"), "MCP execute_approved_action")
-	c.Require(executeResult["isError"] != true, "MCP execute_approved_action returned an error: %v", executeResult)
-	taskView, _ := executeResult["structuredContent"].(map[string]any)
-	taskID, _ := taskView["task_id"].(string)
-	c.Require(taskID != "", "MCP execute_approved_action returned no task id: %v", taskView)
-
-	claimRequest := generated.AgentTaskClaimRequest{
-		AgentID:               generated.AgentIdentityID(agentID),
-		WaitSeconds:           0,
-		SupportedCapabilities: []generated.AgentCapabilityKind{generated.AgentCapabilityKindSystemdLifecycle},
-	}
-	status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey, "/api/v1/agent/tasks/claim", claimRequest)
-	c.Require(status == http.StatusOK, "the signed Agent task claim returned %d (body %s)", status, problemText(raw))
-	var claim generated.AgentTaskClaimResponse
-	if err := json.Unmarshal(raw, &claim); err != nil {
-		c.Fail("decode the signed Agent task claim: %v", err)
-	}
-	c.Require(len(claim.Tasks) == 1, "the Agent claimed %d tasks, want the one created by the MCP execution", len(claim.Tasks))
-	if len(claim.Tasks) == 1 {
-		claimed := claim.Tasks[0]
-		c.Require(string(claimed.ID) == taskID, "the Agent claimed task %s, want %s", claimed.ID, taskID)
-		c.Require(len(claimed.Steps) == 1, "the claimed task has %d steps, want 1", len(claimed.Steps))
-		attempt := int64(1)
-		progress := generated.TaskProgressReport{
-			TaskID:          claimed.ID,
-			AgentID:         generated.AgentIdentityID(agentID),
-			Attempt:         &attempt,
-			ReportedAt:      time.Now().UTC(),
-			ProgressPercent: 50,
-			CurrentStepID:   &claimed.Steps[0].StepID,
-		}
-		status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey,
-			"/api/v1/agent/tasks/"+string(claimed.ID)+"/progress", progress)
-		c.Require(status == http.StatusAccepted, "the signed Agent progress report returned %d (body %s)",
-			status, problemText(raw))
-		step := claimed.Steps[0]
-		step.Status = generated.StepStatusSucceeded
-		result := generated.TaskResultReport{
-			TaskID:     claimed.ID,
-			AgentID:    generated.AgentIdentityID(agentID),
-			Attempt:    1,
-			ReportedAt: time.Now().UTC(),
-			Result: generated.TaskResult{
-				Outcome:        "succeeded",
-				CompletedSteps: []string{step.StepID},
-				FailedSteps:    []string{},
-				ExitSummary:    map[string]any{"observed_state": "active"},
+	approveRestart := func(id int, suffix string) (string, string, string) {
+		planCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, id, "tools/call", map[string]any{
+			"name": "fleetops_plan_action",
+			"arguments": map[string]any{
+				"operation":       "systemd.unit.restart",
+				"node_id":         node.ID,
+				"targets":         []string{unitResourceID},
+				"idempotency_key": "op-plan-" + suffix,
 			},
-			StepOutcomes: []generated.TaskStep{step},
+		}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_plan_action"))
+		c.Require(planCall.status == http.StatusOK, "MCP plan_action returned %d (body %s)",
+			planCall.status, truncateForReport(string(planCall.payload), 300))
+		planResult := mcpResultMap(c, decodeMCPEnvelope(c, planCall, "MCP plan_action"), "MCP plan_action")
+		c.Require(planResult["isError"] != true, "MCP plan_action returned an error: %v", planResult)
+		planView, _ := planResult["structuredContent"].(map[string]any)
+		planID, _ := planView["plan_id"].(string)
+		planFingerprint, _ := planView["fingerprint"].(string)
+		c.Require(planID != "" && planFingerprint != "", "MCP plan_action returned no plan id/fingerprint: %v", planView)
+		c.Require(planView["requires_approval"] == true, "MCP plan_action did not require approval: %v", planView)
+
+		decisionReason := "approved by the MCP operation acceptance case"
+		approval := generated.ApprovalDecision{
+			Decision:            "approve",
+			StepUpMethod:        generated.StepUpMethodTOTP,
+			Reason:              &decisionReason,
+			ExpectedFingerprint: &planFingerprint,
 		}
-		status, raw = signedAgentREST(ctx, t, controlPlaneURL, agentID, agentKey,
-			"/api/v1/agent/tasks/"+string(claimed.ID)+"/result", result)
-		c.Require(status == http.StatusOK, "the signed Agent result report returned %d (body %s)",
-			status, problemText(raw))
+		status, raw, err := browser.do(ctx, http.MethodPost, "/api/v1/plans/"+planID+"/approval", approval, "")
+		c.Require(err == nil && status == http.StatusOK,
+			"REST plan approval returned status=%d err=%v (body %s)", status, err, problemText(raw))
+
+		executeCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, id+1, "tools/call", map[string]any{
+			"name": "fleetops_execute_approved_action",
+			"arguments": map[string]any{
+				"plan_id":          planID,
+				"plan_fingerprint": planFingerprint,
+				"idempotency_key":  "op-exec-" + suffix,
+			},
+		}), mcpHeaders(mock.MCPRevision2026, "tools/call", "fleetops_execute_approved_action"))
+		c.Require(executeCall.status == http.StatusOK, "MCP execute_approved_action returned %d (body %s)",
+			executeCall.status, truncateForReport(string(executeCall.payload), 300))
+		executeResult := mcpResultMap(c, decodeMCPEnvelope(c, executeCall, "MCP execute_approved_action"), "MCP execute_approved_action")
+		c.Require(executeResult["isError"] != true, "MCP execute_approved_action returned an error: %v", executeResult)
+		taskView, _ := executeResult["structuredContent"].(map[string]any)
+		taskID, _ := taskView["task_id"].(string)
+		c.Require(taskID != "", "MCP execute_approved_action returned no task id: %v", taskView)
+		return planID, planFingerprint, taskID
 	}
+	planID, planFingerprint, taskID := approveRestart(50, "case")
+
+	wrongKey, err := (identity.MLDSA65Provider{}).Generate()
+	if err != nil {
+		c.Fail("generate a wrong-signature key: %v", err)
+	}
+	exerciseSignedTaskLoop(ctx, t, c, topo, browser, agentID, planID, planFingerprint, taskID, agentKey, wrongKey, grant)
 	status, raw, err = browser.do(ctx, http.MethodGet, "/api/v1/tasks/"+taskID, nil, "")
 	c.Require(err == nil && status == http.StatusOK,
 		"reading the executed task returned status=%d err=%v (body %s)", status, err, problemText(raw))
@@ -546,6 +506,8 @@ func TestMCPProductTransport(t *testing.T) {
 		"the executed task is %s, want succeeded", readback.Status)
 	c.Require(len(readback.Steps) == 1 && readback.Steps[0].Status == generated.StepStatusSucceeded,
 		"the executed task steps are %+v, want one succeeded step", readback.Steps)
+	c.Require(readback.Steps[0].ResultSummary["observed_state"] == "active",
+		"the completed step did not preserve the observed unit state")
 	c.Step("capability grant -> MCP plan -> REST approval -> MCP execute -> signed Agent claim/result -> task readback completed in %s",
 		time.Since(operationStart).Round(time.Millisecond))
 
@@ -594,6 +556,10 @@ func TestMCPProductTransport(t *testing.T) {
 	reconnected.close()
 	c.Step("subscriptions/listen established, acknowledged and reconnected with a new request id")
 
+	_, _, heldID := approveRestart(52, "revoke")
+	c.Require(heldID != taskID, "the second approval reused the completed task")
+	checkRevokedClaim := holdSignedTask(ctx, t, c, topo, browser, agentID, heldID, agentKey)
+
 	agentStream, err := signed.listen(ctx, listenBody(42), mcpHeaders(mock.MCPRevision2026, "subscriptions/listen", ""))
 	if err != nil {
 		c.Fail("open the Agent listen stream: %v", err)
@@ -617,10 +583,6 @@ func TestMCPProductTransport(t *testing.T) {
 	}
 	c.Step("the Agent listen stream stayed open through a keep-alive")
 
-	wrongKey, err := (identity.MLDSA65Provider{}).Generate()
-	if err != nil {
-		c.Fail("generate a wrong-signature key: %v", err)
-	}
 	forged := newSignedMCPProbe(agentID, wrongKey, controlPlaneURL)
 	forgedRequest := forged.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 35, "tools/list", map[string]any{}),
 		mcpHeaders(mock.MCPRevision2026, "tools/list", ""))
@@ -653,6 +615,7 @@ func TestMCPProductTransport(t *testing.T) {
 	}
 	agentStream.close()
 	c.Step("revoking the Agent ended its listen stream with the graceful result")
+	checkRevokedClaim()
 
 	revoked := signed.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, 36, "tools/list", map[string]any{}),
 		mcpHeaders(mock.MCPRevision2026, "tools/list", ""))

@@ -10,6 +10,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/health"
+	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -140,6 +141,14 @@ func (l *TaskLoop) Enabled() bool {
 		l.options.Attempts != nil && l.options.AgentID != ""
 }
 
+// runTimeout reserves a separate execution window after a bounded claim.
+func (l *TaskLoop) runTimeout() time.Duration {
+	if l == nil {
+		return scheduler.DefaultTimeout
+	}
+	return time.Duration(l.options.PollWaitSeconds)*time.Second + telemetry.DefaultRequestTimeout + scheduler.DefaultTimeout
+}
+
 // RunOnce performs one claim-and-execute cycle.
 //
 // It returns nil for "no work available": an empty queue is the normal steady state and must not
@@ -148,13 +157,14 @@ func (l *TaskLoop) RunOnce(ctx context.Context) error {
 	if !l.Enabled() {
 		return nil
 	}
-	claimCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	claimBudget := time.Duration(l.options.PollWaitSeconds)*time.Second + telemetry.DefaultRequestTimeout
+	claimCtx, cancel := context.WithTimeout(ctx, claimBudget)
 	response, err := l.options.Client.ClaimTask(claimCtx, telemetry.TaskClaimRequest{
 		AgentID:      l.options.AgentID,
 		WaitSeconds:  l.options.PollWaitSeconds,
 		Capabilities: l.options.Capabilities,
 	})
+	cancel()
 	if err != nil {
 		return fmt.Errorf("claim task: %w", err)
 	}
@@ -162,7 +172,9 @@ func (l *TaskLoop) RunOnce(ctx context.Context) error {
 		return nil
 	}
 	task := response.Tasks[0]
-	return l.execute(ctx, task)
+	executionCtx, finish := context.WithTimeout(ctx, scheduler.DefaultTimeout)
+	defer finish()
+	return l.execute(executionCtx, task)
 }
 
 // execute claims the task's execution and reports its result.
@@ -506,8 +518,8 @@ func (l *TaskLoop) runExecutor(ctx context.Context, task generated.Task, progres
 //
 // The Agent identity comes from durable local state, not from a flag: an Agent that has not
 // enrolled must not poll, and an Agent that has must use exactly the identity it enrolled with.
-// A loop with no transport or no executor is built but disabled, so the wiring is uniform and
-// Enabled() is the single place that decides whether work happens.
+// A missing transport or identity leaves the loop nil. Without an executor the loop can
+// be constructed, but Enabled keeps it out of the scheduler.
 func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, HelperStatus, error) {
 	if options.TaskClient == nil {
 		options.Logger.Debug("task polling disabled: no control-plane task transport configured")
@@ -667,16 +679,6 @@ func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, 
 		filtered = append(filtered, capability)
 	}
 	return filtered
-}
-
-// taskLoopJob adapts the loop to a scheduler job.
-func (r *Runtime) taskLoopJob() func(context.Context) error {
-	return func(ctx context.Context) error {
-		if r.taskLoop == nil {
-			return nil
-		}
-		return r.taskLoop.RunOnce(ctx)
-	}
 }
 
 // nonNilStrings renders a nil slice as an empty one, because the contract requires both fields.

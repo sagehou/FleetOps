@@ -56,6 +56,10 @@ type Config struct {
 	// AgentAuth authenticates a signed Agent request. It is required together with
 	// Telemetry, Heartbeat and AgentConfig to mount the Agent-facing routes.
 	AgentAuth AgentAuthenticator
+	// AgentRefresh reloads grants for a waiting claim without consuming its nonce again.
+	AgentRefresh func(context.Context, string) (app.Actor, error)
+	// ClaimShutdown interrupts idle polls during graceful shutdown.
+	ClaimShutdown <-chan struct{}
 	// Telemetry, Heartbeat, Policies and AgentConfig are the Issue #10/#11 surfaces. They
 	// are optional so an authentication-only adapter keeps working.
 	Telemetry app.TelemetryService
@@ -104,17 +108,29 @@ type AgentAuthenticator interface {
 	AuthenticateAgentRequest(ctx context.Context, request *http.Request, body []byte) (app.Actor, error)
 }
 
+// routeMux lets contract tests observe the same registrations served by http.ServeMux.
+type routeMux interface {
+	http.Handler
+	Handler(*http.Request) (http.Handler, string)
+	Handle(pattern string, handler http.Handler)
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
 // Server is the HTTP adapter.
 type Server struct {
 	auth  app.AuthService
 	setup app.SetupService
 	oidc  app.OIDCService
 	cfg   Config
-	mux   *http.ServeMux
+	mux   routeMux
 }
 
 // New builds the adapter and registers every route.
 func New(authService app.AuthService, setupService app.SetupService, oidcService app.OIDCService, cfg Config) (*Server, error) {
+	return newServer(authService, setupService, oidcService, cfg, http.NewServeMux())
+}
+
+func newServer(authService app.AuthService, setupService app.SetupService, oidcService app.OIDCService, cfg Config, mux routeMux) (*Server, error) {
 	if authService == nil || setupService == nil || oidcService == nil {
 		return nil, errors.New("httpapi: auth, setup and oidc services are required")
 	}
@@ -131,7 +147,7 @@ func New(authService app.AuthService, setupService app.SetupService, oidcService
 		}
 		cfg.PublicOrigin = normalized
 	}
-	server := &Server{auth: authService, setup: setupService, oidc: oidcService, cfg: cfg, mux: http.NewServeMux()}
+	server := &Server{auth: authService, setup: setupService, oidc: oidcService, cfg: cfg, mux: mux}
 	server.routes()
 	return server, nil
 }
@@ -143,6 +159,9 @@ func (s *Server) Handler() http.Handler { return s.withCommon(s.mux) }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.Handler().ServeHTTP(w, r) }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /api/v1/version", s.public(s.handleVersion))
+	s.mux.HandleFunc("GET /api/v1/capabilities", s.public(s.handleCapabilities))
+
 	// Unauthenticated health probes. The Agent preflight uses /live for its clock check;
 	// a container or reverse proxy uses /ready to decide whether to route traffic.
 	s.mux.HandleFunc("GET /api/v1/health/live", s.public(s.handleHealthLive))
@@ -229,8 +248,7 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/watchtower",
 			s.authenticated(s.handleNodeWatchtower))
 	}
-	if s.cfg.Agents != nil && s.cfg.AgentAuth != nil && s.cfg.Telemetry != nil &&
-		s.cfg.Heartbeat != nil && s.cfg.AgentConfig != nil {
+	if s.metricsEnabled() {
 		s.mux.HandleFunc("POST /api/v1/agent/heartbeat", s.agentAudited(s.handleAgentHeartbeat))
 		s.mux.HandleFunc("POST /api/v1/agent/metrics/batches", s.agentAudited(s.handleAgentMetricBatch))
 		s.mux.HandleFunc("POST /api/v1/agent/events", s.agentAudited(s.handleAgentEvents))

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
 )
@@ -25,9 +27,8 @@ const (
 // Task delivery errors. They mirror the telemetry taxonomy so a caller can make one decision about
 // retrying without knowing which surface failed.
 var (
-	// ErrTaskLeaseLost reports that the Control Plane no longer holds this attempt's lease. The
-	// Agent must stop working on the task instead of retrying the report: a retry would be
-	// applied to whatever attempt holds the lease now.
+	// ErrTaskLeaseLost means this Agent must stop using the lease. A progress
+	// refusal can also mean that the identity itself is no longer accepted.
 	ErrTaskLeaseLost = errors.New("the task lease is no longer held by this attempt")
 	// ErrTaskUnknownOutcome reports a result report against an unknown outcome that must be
 	// reconciled instead.
@@ -75,7 +76,15 @@ func (c *HTTPClient) ClaimTask(ctx context.Context, request TaskClaimRequest) (T
 		ConfigRevision:        request.ConfigRevision,
 	}
 	var claimed generated.AgentTaskClaimResponse
-	if err := c.post(ctx, pathTaskClaim, payload, &claimed); err != nil {
+	// Use a request-local view so concurrent telemetry retains its original deadlines.
+	sender := *c
+	if request.WaitSeconds > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(request.WaitSeconds)*time.Second+DefaultRequestTimeout)
+		defer cancel()
+		sender.client = c.pollClient
+	}
+	if err := sender.post(ctx, pathTaskClaim, payload, &claimed); err != nil {
 		if isConflict(err) {
 			// The Agent already holds a lease. Not an error: the caller keeps its current task
 			// and polls again after it.
@@ -91,6 +100,8 @@ func (c *HTTPClient) ClaimTask(ctx context.Context, request TaskClaimRequest) (T
 
 // ReportTaskProgress sends one progress report.
 //
+// A 401 or 403 at a checkpoint forbids further work under this lease even if
+// the response has no usable Problem body. This does not change result delivery.
 // A 409 with `state_transition_rejected` is reported as ErrTaskLeaseLost: the only way a progress
 // report is refused for a state reason is that this attempt no longer owns the lease, and the
 // Agent must stop rather than keep reporting against work it lost.
@@ -101,6 +112,10 @@ func (c *HTTPClient) ReportTaskProgress(ctx context.Context, taskID string, repo
 	}
 	path := fmt.Sprintf(pathTaskProgress, url.PathEscape(taskID))
 	if err := c.post(ctx, path, report, &task); err != nil {
+		var status *statusError
+		if errors.As(err, &status) && (status.status == http.StatusUnauthorized || status.status == http.StatusForbidden) {
+			return task, fmt.Errorf("%w: %w", ErrTaskLeaseLost, err)
+		}
 		return task, classifyTaskError(err)
 	}
 	return task, nil
@@ -191,11 +206,6 @@ func ProblemCode(body []byte) string {
 	}
 	return problem.Code
 }
-
-// A caller must give the claim a deadline longer than the `wait_seconds` it asks for, or a normal
-// empty long poll would be cancelled client-side and look like a delivery failure. The agent loop
-// supplies that deadline from its per-run timeout budget, so this package does not impose a
-// second, conflicting one.
 
 // TaskClient is the transport contract a task loop depends on.
 //

@@ -194,7 +194,7 @@ TASKS_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/ ./interna
 # The named acceptance list, kept as a single grep-able value so the list is reviewable in one
 # place. `tasks-verify` asserts each name appears as a PASS line, and the CI job asserts the count,
 # so a renamed or removed test fails the gate instead of quietly shrinking it.
-TASKS_TEST_PATTERN := TestExpiredLeaseOfARunningTaskBecomesUnknown|TestExpireBatchContinuesPastAFailingRow|TestExpireBatchTreatsAlreadyMovedRowsAsSkipped|TestLeaseExpiryTransitionMatchesTheDeclaredTable|TestProgressRenewsTheLeaseSoASlowStepSurvives|TestLeaseRenewalIsCappedByTheAttemptCeiling|TestTaskLoopCancelsTheExecutorWhenTheLeaseIsLost|TestTaskLoopAbandonsAnExecutorThatIgnoresCancellation|TestValidateSchemaEnforcesARegisteredOperationSchema|TestSubmittedTaskCarriesItsDeadline|TestClaimRefusesATaskWhoseParametersViolateTheSchema|TestClaimRefusesAnAgentWhoseGrantNoLongerCoversItsNode|TestClaimRulesRefuseAParameterSchemaViolation|TestClaimRulesRefuseAnAgentWhoseGrantExcludesItsNode|TestTaskReportClassifiesTheStableProblemCode|TestTaskReportUnknownCodeDegradesToTheDeliveryTaxonomy|TestClaimTreatsAConflictAsAlreadyHoldingWork|TestIllegalTransitionsAreRefused|TestSweeperLifecycleIsBounded|TestSweeperConfigIsValidated|TestSubmitBindsTheApprovedPlanExactlyOnce|TestClaimValidatesNodeCapabilityAndTTL|TestClaimRefusesAnUnauthorizedAgentIdentity|TestClaimRefusesATaskWithBrokenStepIntegrity|TestCancellationRacesAWithClaim|TestCancellationBeforeAClaimIsImmediate|TestCancelRequiresAReasonAndPermission|TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart|TestLateResultAfterARestartIsRefused|TestTTLExpiryEndsAnAbandonedTask|TestUnknownOutcomeIsNotAFailure|TestProgressStartsTheTaskAndPersistsSteps|TestEveryStateChangeIsAudited|TestAuditFailureRollsBackTheStateChange|TestScopeIsEnforcedOnRead|TestPermissionRevocationStopsHeldWork|TestSweeperAppliesExpiries|TestTaskCreationIsPersistedBeforeAcknowledgment|TestTaskClaimIsCompareAndSet|TestExpiredLeaseReturnsTaskToTheQueue|TestLateResultFromSupersededAttemptIsRefused|TestDuplicateResultIsIdempotent|TestUnknownOutcomeCannotBeOverwrittenByAResult|TestTaskListScopeIsAppliedBeforePaging|TestTaskCancellationLedgerIsAppendOnly|TestTaskStateSurvivesReopen|TestClaimRulesAcceptAWellFormedTask|TestClaimRulesRefuseEachPrecondition|TestCapabilityForTaskTypeIsDeclaredForEveryOperationFamily|TestTaskCancellationEdgesAreDeclaredForEveryLiveState|TestTriggerForOutcomeMatchesTheDeclaredTable|TestTaskLoopExecutesAndReportsOnce|TestTaskLoopReportsUnknownWhenTheExecutorReturnsNothing|TestTaskLoopConvertsAPanicIntoUnknown|TestTaskLoopStopsWhenTheLeaseIsLost|TestTaskLoopTracksAttemptsAcrossReclaims|TestTaskRoutesAreMountedAndReachTheEngine|TestPreviousAttemptUnknownClosesAReissuedTask|TestRevokingAnAgentCancelsItsApprovedTask|TestRevokingAnAgentCancelsItsClaimedTask|TestRevokingAnAgentStopsItsRunningTask|TestTaskLoopReportsUnknownForASupersededAttempt|TestTaskLoopDoesNotReExecuteAfterARestart|TestTaskLoopStopsWhenTheControlPlaneRequestsCancellation|TestTaskLoopConfirmsACancellationItNeverStarted|TestTaskAttemptPersistsAcrossRestartAndLeaseChange
+TASKS_TEST_PATTERN := TestExpiredLeaseOfARunningTaskBecomesUnknown|TestExpireBatchContinuesPastAFailingRow|TestExpireBatchTreatsAlreadyMovedRowsAsSkipped|TestLeaseExpiryTransitionMatchesTheDeclaredTable|TestProgressRenewsTheLeaseSoASlowStepSurvives|TestLeaseRenewalIsCappedByTheAttemptCeiling|TestTaskLoopCancelsTheExecutorWhenTheLeaseIsLost|TestTaskLoopAbandonsAnExecutorThatIgnoresCancellation|TestValidateSchemaEnforcesARegisteredOperationSchema|TestSubmittedTaskCarriesItsDeadline|TestClaimRefusesATaskWhoseParametersViolateTheSchema|TestClaimRefusesAnAgentWhoseGrantNoLongerCoversItsNode|TestClaimRulesRefuseAParameterSchemaViolation|TestClaimRulesRefuseAnAgentWhoseGrantExcludesItsNode|TestTaskReportClassifiesTheStableProblemCode|TestTaskReportUnknownCodeDegradesToTheDeliveryTaxonomy|TestClaimTreatsAConflictAsAlreadyHoldingWork|TestIllegalTransitionsAreRefused|TestSweeperLifecycleIsBounded|TestSweeperConfigIsValidated|TestSubmitBindsTheApprovedPlanExactlyOnce|TestClaimValidatesNodeCapabilityAndTTL|TestClaimRefusesAnUnauthorizedAgentIdentity|TestClaimRefusesATaskWithBrokenStepIntegrity|TestCancellationRacesAWithClaim|TestCancellationBeforeAClaimIsImmediate|TestCancelRequiresAReasonAndPermission|TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart|TestLateResultAfterARestartIsRefused|TestTTLExpiryEndsAnAbandonedTask|TestUnknownOutcomeIsNotAFailure|TestProgressStartsTheTaskAndPersistsSteps|TestEveryStateChangeIsAudited|TestAuditFailureRollsBackTheStateChange|TestScopeIsEnforcedOnRead|TestPermissionRevocationStopsHeldWork|TestSweeperAppliesExpiries|TestTaskCreationIsPersistedBeforeAcknowledgment|TestTaskClaimIsCompareAndSet|TestExpiredLeaseReturnsTaskToTheQueue|TestLateResultFromSupersededAttemptIsRefused|TestDuplicateResultIsIdempotent|TestUnknownOutcomeCannotBeOverwrittenByAResult|TestTaskListScopeIsAppliedBeforePaging|TestTaskCancellationLedgerIsAppendOnly|TestTaskStateSurvivesReopen|TestClaimRulesAcceptAWellFormedTask|TestClaimRulesRefuseEachPrecondition|TestCapabilityForTaskTypeIsDeclaredForEveryOperationFamily|TestTaskCancellationEdgesAreDeclaredForEveryLiveState|TestTriggerForOutcomeMatchesTheDeclaredTable|TestTaskLoopExecutesAndReportsOnce|TestTaskLoopReportsUnknownWhenTheExecutorReturnsNothing|TestTaskLoopConvertsAPanicIntoUnknown|TestTaskLoopStopsWhenTheLeaseIsLost|TestTaskLoopTracksAttemptsAcrossReclaims|TestTaskRoutesAreMountedAndReachTheEngine|TestPreviousAttemptUnknownClosesAReissuedTask|TestRevokingAnAgentCancelsItsApprovedTask|TestRevokingAnAgentCancelsItsClaimedTask|TestRevokingAnAgentStopsItsRunningTask|TestTaskLoopReportsUnknownForASupersededAttempt|TestTaskLoopDoesNotReExecuteAfterARestart|TestTaskLoopStopsWhenTheControlPlaneRequestsCancellation|TestTaskLoopConfirmsACancellationItNeverStarted|TestTaskAttemptPersistsAcrossRestartAndLeaseChange|TestSubmitRequiresCurrentPermissionAndAllTargets|TestConcurrentSubmissionsBindOneTask|TestClaimReplayRechecksNodeScope|TestClaimReplayDenialIsAudited|TestClaimReachesWorkBehindOtherNodes|TestClaimCandidatesPrioritizeMatchingTargets|TestClaimSkipsUnsupportedBacklog|TestClaimCandidatesPreferSupportedTargets|TestSupportedTaskPrefixesFollowCapabilityMapping|TestTaskPollingDisabledAtStartup|TestTaskPollingRequiresStoredKey|TestTaskPollingEnabledAndIdle|TestClaimTransportTimeoutIsolation|TestClaimResponseDeadline|TestClaimDeadlineBeforeLease|TestClaimWaitBoundsAndCancellation|TestClaimWaitRechecksGrants|TestClaimWaitRefreshDeadline|TestClaimWaitFindsSubmittedWork|TestTaskLoopSeparatesClaimAndExecutionTimeouts|TestProgressStopsOnAccessRefusal|TestPackageUpgradeRechecksStopAfterBatchProgress|TestStoredTaskStartupGuards|TestStoredTaskCapabilityAdvertisement|TestStoredTaskClientSignsClaims|TestStoredTaskTransportPreservesExplicitClient
 
 .PHONY: tasks-test
 tasks-test: ## Run the Task Engine state-machine, lease, idempotency and audit tests
@@ -220,6 +220,8 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestClaimRefusesAnAgentWhoseGrantNoLongerCoversItsNode \
 		TestClaimRulesRefuseAParameterSchemaViolation \
 		TestClaimRulesRefuseAnAgentWhoseGrantExcludesItsNode \
+		TestProgressStopsOnAccessRefusal \
+		TestPackageUpgradeRechecksStopAfterBatchProgress \
 		TestTaskReportClassifiesTheStableProblemCode \
 		TestTaskReportUnknownCodeDegradesToTheDeliveryTaxonomy \
 		TestClaimTreatsAConflictAsAlreadyHoldingWork \
@@ -236,7 +238,14 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestSweeperLifecycleIsBounded \
 		TestSweeperConfigIsValidated \
 		TestSubmitBindsTheApprovedPlanExactlyOnce \
+		TestSubmitRequiresCurrentPermissionAndAllTargets \
+		TestConcurrentSubmissionsBindOneTask \
 		TestClaimValidatesNodeCapabilityAndTTL \
+		TestClaimReachesWorkBehindOtherNodes \
+		TestClaimCandidatesPrioritizeMatchingTargets \
+		TestClaimSkipsUnsupportedBacklog \
+		TestClaimCandidatesPreferSupportedTargets \
+		TestSupportedTaskPrefixesFollowCapabilityMapping \
 		TestClaimRefusesAnUnauthorizedAgentIdentity \
 		TestClaimRefusesATaskWithBrokenStepIntegrity \
 		TestCancellationRacesAWithClaim \
@@ -258,6 +267,11 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestLateResultFromSupersededAttemptIsRefused \
 		TestDuplicateResultIsIdempotent \
 		TestUnknownOutcomeCannotBeOverwrittenByAResult \
+		TestTaskReadScopeMatchesEveryTarget \
+		TestAgentTaskReadsRequireLiveOwnedLeaseAndScope \
+		TestTaskPaginationAcrossTiedTimes \
+		TestTaskCursorRetryAndExpiry \
+		TestTaskCursorCapacity \
 		TestTaskListScopeIsAppliedBeforePaging \
 		TestTaskCancellationLedgerIsAppendOnly \
 		TestTaskStateSurvivesReopen \
@@ -267,6 +281,21 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestTaskCancellationEdgesAreDeclaredForEveryLiveState \
 		TestTriggerForOutcomeMatchesTheDeclaredTable \
 		TestTaskLoopExecutesAndReportsOnce \
+		TestTaskPollingDisabledAtStartup \
+		TestTaskPollingRequiresStoredKey \
+		TestTaskPollingEnabledAndIdle \
+		TestClaimTransportTimeoutIsolation \
+		TestClaimResponseDeadline \
+		TestClaimDeadlineBeforeLease \
+		TestClaimWaitBoundsAndCancellation \
+		TestClaimWaitRechecksGrants \
+		TestClaimWaitRefreshDeadline \
+		TestClaimWaitFindsSubmittedWork \
+		TestTaskLoopSeparatesClaimAndExecutionTimeouts \
+		TestStoredTaskStartupGuards \
+		TestStoredTaskCapabilityAdvertisement \
+		TestStoredTaskClientSignsClaims \
+		TestStoredTaskTransportPreservesExplicitClient \
 		TestTaskLoopReportsUnknownWhenTheExecutorReturnsNothing \
 		TestTaskLoopConvertsAPanicIntoUnknown \
 		TestTaskLoopStopsWhenTheLeaseIsLost \
@@ -279,7 +308,15 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestPreviousAttemptUnknownClosesAReissuedTask \
 		TestRevokingAnAgentCancelsItsApprovedTask \
 		TestRevokingAnAgentCancelsItsClaimedTask \
+		TestUserDisableRollsBackAndRetriesAllPages \
+		TestMissingTaskSubmitterIsDenied \
+		TestUserDisableWinsStaleTaskWrites \
+		TestAgentRevocationDrainsEveryApprovedPage \
+		TestAgentRevocationDrainsLeasesAcrossPages \
+		TestAgentRevocationRollsBackAndReplaysAfterRestart \
 		TestRevokingAnAgentStopsItsRunningTask \
+		TestClaimReplayRechecksNodeScope \
+		TestClaimReplayDenialIsAudited \
 		TestTaskRoutesAreMountedAndReachTheEngine \
 		TestAcceptedTaskSurvivesCredentialExpiry; do \
 		grep -q -- "--- PASS: $$test" $(TASKS_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
@@ -300,7 +337,7 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 
 APPROVAL_DIR ?= $(DIST_DIR)/approval
 APPROVAL_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
-APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestPlanRoutesCreateApproveAndSubmit
+APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestFreshMFAWindow|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestPlanRoutesCreateApproveAndSubmit
 
 .PHONY: approval-test
 approval-test: ## Run the risk, plan, approval and audit tests
@@ -326,6 +363,7 @@ approval-verify: approval-test approval-coverage ## Run the approval gate and as
 		TestAssessRiskRefusesUnknownOperations \
 		TestPlanFingerprintBindsMaterialContent \
 		TestHashParametersIsCanonical \
+		TestFreshMFAWindow \
 		TestApprovalRequiresFreshStepUp \
 		TestApprovalRejectsFingerprintMismatch \
 		TestApprovalExpiresByRisk \
@@ -399,6 +437,10 @@ dryrun-verify: dryrun-test dryrun-test-repeat dryrun-coverage ## Run the Dry Run
 		TestDryRunExecutionBindsOnePlanOnce \
 		TestDryRunExpiredPlanIsRefused \
 		TestDryRunExecutionRefusesImpactDrift \
+		TestDryRunDriftRollbackAndRestart \
+		TestDryRunSupersessionRevokesGrantAtomically \
+		TestDryRunInconclusiveChecksPreserveApproval \
+		TestDryRunConcurrentOverrideAndDrift \
 		TestDryRunExecutionRefusesFingerprintDrift \
 		TestDryRunExecutionRefusesTargetDrift \
 		TestDryRunExecutionChecksAreAudited \
@@ -422,7 +464,7 @@ dryrun-verify: dryrun-test dryrun-test-repeat dryrun-coverage ## Run the Dry Run
 
 STEPUP_DIR ?= $(DIST_DIR)/stepup
 STEPUP_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
-STEPUP_TEST_RUN ?= TestStepUp|TestEmergencyOverride|TestUnknownReconciliation|TestAutomaticUnknownCheck|TestReconciliation
+STEPUP_TEST_RUN ?= TestStepUp|TestEmergencyOverride|TestUnknownReconciliation|TestAutomaticUnknownCheck|TestAutomaticUnknownQueue|TestReconciliation
 
 .PHONY: stepup-test
 stepup-test: ## Run the step-up, override and Unknown reconciliation tests
@@ -450,6 +492,8 @@ stepup-coverage: ## Report step-up/override/reconciliation coverage from the las
 stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up gate and assert named evidence
 	@count=0; for test in \
 		TestStepUpIsRequiredBeforeHighRiskExecution \
+		TestStepUpRenewalUsesVerifiedTimeOnce \
+		TestStepUpRejectionUsesVerifiedTime \
 		TestStepUpIsBoundToThePlanFingerprint \
 		TestStepUpRelationshipIDIsDeterministic \
 		TestStepUpReconciliationRoleBoundary \
@@ -466,6 +510,8 @@ stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up
 		TestUnknownReconciliationRequiresTheSnapshotAttempt \
 		TestUnknownReconciliationRefusesARunningTaskSnapshot \
 		TestUnknownReconciliationCorrectionIsAppended \
+		TestAutomaticUnknownQueueSkipsExhausted \
+		TestAutomaticUnknownCheckRollbackAndContention \
 		TestAutomaticUnknownCheckIsBoundedAndReadOnly \
 		TestAutomaticUnknownCheckReadsTheFrozenEvidence \
 		TestReconciliationRefusalIsForbiddenAndAudited \
@@ -662,6 +708,7 @@ persistence-test: ## Run persistence, migration and backup tests with the race d
 		-coverprofile=$(PERSISTENCE_DIR)/coverage.out \
 		-coverpkg=./internal/storage/...,./internal/persistence/... \
 		$(PERSISTENCE_TEST_PACKAGES) 2>&1 | tee $(PERSISTENCE_DIR)/test.log
+	grep -Fq -- '--- PASS: TestSessionMFAMigrationAndRestore (' $(PERSISTENCE_DIR)/test.log
 
 .PHONY: persistence-test-repeat
 persistence-test-repeat: ## Re-run the concurrency-sensitive tests to catch flakiness
@@ -1683,7 +1730,7 @@ mcpexport-test: ## Run MCP evidence-export preauthorization, durable job and del
 mcpexport-test-repeat: ## Re-run the cancellation, revocation and delivery tests under the race detector
 	mkdir -p $(MCPEXPORT_DIR)
 	$(GO) test -race -v -count=3 -timeout 15m \
-		-run 'TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestDownloadRefusalRecordsAuthzDeniedAndForbidden|TestDownloadExpiryMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments|TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation' \
+		-run 'TestExportGrantAuditTransaction|TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestDownloadRefusalRecordsAuthzDeniedAndForbidden|TestDownloadExpiryMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments|TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation' \
 		$(MCPEXPORT_PACKAGES) 2>&1 | tee $(MCPEXPORT_DIR)/repeat.log
 
 .PHONY: mcpexport-coverage
@@ -1701,6 +1748,8 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestExportPreauthorizationRefusesAESAndMissingOwner \
 		TestExportPreauthorizationRevokeIsTerminal \
 		TestExportPreauthorizationRejectsAnUnknownCategory \
+		TestExportGrantRequiresTransactionalWiring \
+		TestExportGrantAuditTransaction \
 		TestExportAuthorizationPersistsAndRevokes \
 		TestExportAuthorizationExpiryIsDerived \
 		TestExportAuthorizationExpiryReminderIsOnce \
@@ -2193,6 +2242,14 @@ healthchecks-test: ## Run Healthchecks binding, ping, retry, isolation and secre
 		-coverprofile=$(HEALTHCHECK_DIR)/coverage.out \
 		$(HEALTHCHECK_PACKAGES) 2>&1 | tee $(HEALTHCHECK_DIR)/test.log
 
+	for name in TestHealthchecksInsertAuditRollback TestHealthchecksStopAuditRollback \
+		TestHealthchecksThresholdAuditRollback TestHealthchecksLateWorkAfterUnbind \
+		TestHealthchecksLateBindingConflict TestHealthchecksDisabledNodeCannotEvictPendingWork \
+		TestHealthchecksOverlappingDelivery TestHealthchecksAutomaticPauseFailure \
+		TestHealthchecksOrphanRequiresConfirmedAbsence; do
+		grep -Fq -- "--- PASS: $$name (" $(HEALTHCHECK_DIR)/test.log || { echo "Missing pass: $$name"; exit 1; }
+	done
+
 .PHONY: healthchecks-test-repeat
 healthchecks-test-repeat: ## Re-run the deduplication, retry and transition-timing tests
 	mkdir -p $(HEALTHCHECK_DIR)
@@ -2338,11 +2395,11 @@ MCP_PACKAGES := \
 	./internal/controlplane/mcphttp/...
 # The exact tests the `mcp` job asserts. Anchored so a renamed test cannot be
 # matched by a prefix of another one.
-MCP_TESTS := ^(TestMCPProductTransport|TestMCPCrossRevisionConformance|TestMCPClientRefusesDeprecatedTransports|TestMCP2025CompatibilitySession)$$
-MCP_CASES := mcp/product-transport,mcp/cross-revision-conformance,mcp/legacy-transport-is-refused,mcp/compatibility-session-handshake
+MCP_TESTS := ^(TestMCPProductTransport|TestMCPAuthorizationRecheckedOnCall|TestMCPCrossRevisionConformance|TestMCPClientRefusesDeprecatedTransports|TestMCP2025CompatibilitySession)$$
+MCP_CASES := mcp/product-transport,mcp/recheck-on-call,mcp/cross-revision-conformance,mcp/legacy-transport-is-refused,mcp/compatibility-session-handshake
 
 .PHONY: mcp-test
-mcp-test: ## Run MCP protocol, transport, compatibility and assembly tests
+mcp-test: mcp-listen-repeat ## Run MCP protocol, transport, compatibility and assembly tests
 	mkdir -p $(MCP_DIR)
 	# -v is part of the contract with the CI step that asserts every named test ran.
 	$(GO) test -race -count=1 -v -covermode=atomic \
@@ -2368,6 +2425,24 @@ mcp-conformance: go-build ## Run the named MCP acceptance cases against the real
 		$(GO) test -count=1 -timeout 20m -v -run '$(MCP_TESTS)' \
 		./internal/harness/integration/... 2>&1 | tee $(MCP_DIR)/conformance.log
 
+MCP_LISTEN_REPEAT := 20
+
+.PHONY: mcp-listen-repeat
+mcp-listen-repeat: ## Repeat the buffered listen stream path under the race detector
+	mkdir -p $(MCP_DIR)
+	# Issue #147: a small, bounded repetition of the reverse-proxy listen path so an
+	# intermittent early close is reproducible with race evidence in mcp-reports.
+	$(GO) test -race -count=$(MCP_LISTEN_REPEAT) -v \
+		-run '^(TestListenStreamThroughBufferingProxy|TestBufferingProxyBuffersOrdinaryResponse)$$' \
+		./internal/controlplane/mcphttp/ 2>&1 | tee $(MCP_DIR)/listen-repeat.log
+	for test in TestListenStreamThroughBufferingProxy TestBufferingProxyBuffersOrdinaryResponse; do \
+		count=$$(grep -c -- "--- PASS: $$test (" $(MCP_DIR)/listen-repeat.log || true); \
+		if [ "$$count" -ne $(MCP_LISTEN_REPEAT) ]; then \
+			echo "$$test passed $$count times, want $(MCP_LISTEN_REPEAT)"; \
+			exit 1; \
+		fi; \
+	done
+
 .PHONY: mcp-verify
 mcp-verify: mcp-test mcp-coverage mcp-conformance ## Run the MCP gate
 
@@ -2381,6 +2456,11 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./internal/auth/... ./internal/domain/... \
 		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
+	for test in TestSetupLifecycleAndSession TestPasswordRotationPreservesSessionMFA \
+		TestPasswordRotationRejectsInvalidSession TestConcurrentPasswordRotationCommitsOnce \
+		TestOIDCLinkLoginAndNegatives TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist; do \
+		grep -Fq -- "--- PASS: $$test (" $(DIST_DIR)/auth/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+	done
 
 ## --- MCP Tasks, MRTR and task subscriptions (Issue #36) ---------------------
 #
@@ -2493,6 +2573,7 @@ mcpsurface-coverage: ## Report MCP surface coverage from the last run
 mcpsurface-verify: mcpsurface-test mcpsurface-coverage ## Run the MCP surface gate and assert named evidence
 	@count=0; for test in \
 		TestToolSchemasEnforceMissingExtraAndType \
+		TestTaskListCursorRecovery \
 		TestUnauthorizedSurfaceRecordsAuthzDenied \
 		TestResourcesResolveAuthorizedTemplates \
 		TestFreshnessCacheModesAndRequestCoalescing \
@@ -2675,6 +2756,12 @@ contracts-test: contracts-test-go contracts-test-ts ## Run every contract test
 .PHONY: contracts-test-go
 contracts-test-go: ## Run domain and contract tests (race detector)
 	$(GO) test -race ./internal/domain/...
+	route_log="$$(mktemp)"
+	trap 'rm -f "$$route_log"' EXIT
+	$(GO) test -race -count=1 -v -run '^TestRouteContract' ./internal/controlplane/httpapi | tee "$$route_log"
+	for name in TestRouteContractInventory TestRouteContractDetectsDrift TestRouteContractDiscovery; do
+		grep -Fq -- "--- PASS: $$name (" "$$route_log" || { echo "Missing pass: $$name"; exit 1; }
+	done
 
 # Vitest, not `node --test`: the contract tests are TypeScript files under web/src/api,
 # so a stale `*.test.mjs` glob matched nothing and exited 0, reporting a pass for zero
@@ -2724,6 +2811,8 @@ integration: go-build ## Run the integration harness suite into $(HARNESS_ARTIFA
 	FLEETOPS_HARNESS_BINARIES=$(GOBIN_DIR) \
 		$(GO) test -count=1 -timeout $(HARNESS_TIMEOUT) -v ./internal/harness/integration/... \
 		| tee "$$artifacts/harness-gotest.log"
+	grep -q -- "--- PASS: TestTaskReadScopeBeforePagination " "$${FLEETOPS_HARNESS_ARTIFACTS:-$(HARNESS_ARTIFACTS)}/harness-gotest.log"
+	grep -q -- "--- PASS: TestDisableUserStopsTasks " "$${FLEETOPS_HARNESS_ARTIFACTS:-$(HARNESS_ARTIFACTS)}/harness-gotest.log"
 
 .PHONY: harness-verify
 harness-verify: ## Run the harness unit tests (the suite runs under `integration`)

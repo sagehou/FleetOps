@@ -35,6 +35,59 @@ make contracts-test-ts    # TypeScript contract tests (Vitest)
 `contracts-verify` is the check that fails a PR which edited the YAML but forgot to regenerate.
 CI runs the same command in the `contracts / generation-drift` job.
 
+## Public discovery
+
+Before login, clients can read `GET /api/v1/version` for the v1 compatibility
+policy and `GET /api/v1/capabilities` for UTC server time, supported locales,
+MCP protocol revisions and installed features. Both use the public middleware,
+return a request ID and disable caching. Neither consumes a session or bearer token.
+
+The revision list describes protocol support. Check `features.mcp` for the mounted
+transport. All seven flags are explicit, including disabled services. Metrics
+requires the signed ingestion route. Graph and export indicate installed services.
+Task support does not imply that an Agent can execute work. Each protected call
+still requires its own authorization. Discovery does not expose a user's profile.
+
+## HTTP route coverage
+
+The `contracts` job runs `TestRouteContractInventory`, `TestRouteContractDetectsDrift` and `TestRouteContractDiscovery`
+through `make contracts-test-go`. The `contract-reports` artifact contains
+`contracts-go-test.log`. Each row gives the method and exact path, OpenAPI security alternatives,
+adapter guard and any follow-up owner. A dash indicates an absent operation.
+
+The test reads the checked bundle and records registrations on a standard Go HTTP mux using
+the production registration function with all relevant optional services enabled by test
+doubles. It compares explicit methods and parameter names in both directions.
+The Web fallback, protocol subtrees,
+SSE rejection and implicit HEAD handling do not count as REST operations.
+
+The [gap list](../internal/controlplane/httpapi/testdata/route-gaps.txt) records outstanding
+work by delivery task and original Issue. Remove each exact row with the corresponding fix.
+CI fails on unexpected differences, changed direction or security alternatives, duplicates
+and obsolete exceptions. Adding an exception requires review under #3. An exception still
+blocks delivery of the affected capability.
+
+For protected REST operations the test sends requests without credentials, with a synthetic
+cookie and with a synthetic bearer value. Enrollment uses the production service to reject
+a short bearer token and an oversized JSON token. The authentication doubles always reject. The test
+checks calls to those authentication boundaries, 401 status, Problem media type, required
+fields, error vocabulary and request correlation. Anonymous probes check public reads,
+missing OIDC state, missing setup or challenge cookies and malformed POST bodies.
+
+The production MCP transport is exercised with absent credentials and synthetic session,
+bearer and Agent credentials. Checks cover verifier selection, transport-specific 401
+problems and explicit 405 responses for legacy SSE requests. OpenAPI lists only the session
+cookie for `POST /mcp` and omits the [compatibility session](MCP-2026-07-28.md)
+operation `DELETE /mcp`. Both operations are probed before protocol negotiation. Review
+the missing operation and the other two verifier paths with #3, #34 and #37.
+
+Several operations inherit both `sessionCookie` and `bearerAuth` while the session adapter
+only reads cookies. The Agent signing-key rotation handler requires a signed request even
+though its security alternatives also list browser and bearer credentials. Resolve these
+differences with #3 and the identity owners before changing accepted credentials. Successful
+authentication, authorization scope, CSRF, service availability in a deployment and business
+responses need their own feature tests.
+
 ## Layering
 
 ```

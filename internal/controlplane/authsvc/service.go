@@ -53,6 +53,9 @@ type Config struct {
 	// uses the chained persistence writer directly; production wiring injects the audit
 	// application service so checkpoint policy and redaction are shared with every module.
 	Audit AuditRecorder
+	// RevokeUserTasksTx stages task changes with the account mutation. Its
+	// notification is valid only for the transaction attempt that commits.
+	RevokeUserTasksTx func(context.Context, persistence.Repositories, domain.UserID, domain.Timestamp) (int, func(), error)
 }
 
 // AuditRecorder appends one audit event inside an existing write transaction.
@@ -366,6 +369,7 @@ func (s *Service) issueSession(
 	repos persistence.Repositories,
 	user domain.User,
 	origin, sourceIP, userAgent string,
+	method domain.MFAMethod,
 	mfaAt time.Time,
 	now time.Time,
 ) (persistence.SessionRecord, string, string, error) {
@@ -386,6 +390,7 @@ func (s *Service) issueSession(
 		CreatedAt:         now,
 		LastSeenAt:        now,
 		MFAAt:             mfaAt,
+		MFAMethod:         method,
 		IdleExpiresAt:     now.Add(idle),
 		AbsoluteExpiresAt: now.Add(absolute),
 		BoundOrigin:       origin,

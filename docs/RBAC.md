@@ -121,12 +121,17 @@ traffic is production-enforced; MCP is not exposed.
 
 ## Account deactivation and reauthorization
 
-Disabling an account is a revocation, not a pause. In one transaction the service:
+Disabling an account revokes the following in one write transaction.
 
-1. revokes every session;
-2. revokes every Agent identity owned by the account and every active Agent key;
-3. revokes every still-issued enrollment token created by the account;
-4. removes the account's custom-role bindings and resource scopes.
+1. Every session.
+2. Affected tasks, using the [Task Engine selection rules](TASK-ENGINE.md#account-deactivation).
+3. Every Agent identity owned by the account and every active Agent key.
+4. Every still-issued enrollment token created by the account.
+5. The account's custom-role bindings and resource scopes.
+
+The Task Engine must participate for the disable to succeed. A failed transition or
+audit rolls back the entire edit. The user update audit reports the number of task
+transitions, including cooperative stop requests.
 
 Re-enabling the account does not restore any of those grants. The role name may remain for audit
 and identity continuity, but the account has no resource scope and no custom roles until an
@@ -175,6 +180,6 @@ appears as a PASS line in a second job.
 - **Global collection policy remains instance-scoped.** A scoped administrator can operate nodes in
   their scope, but the shared global policy object is intentionally not editable without instance
   scope.
-- **Permission changes do not cancel already accepted tasks.** The task engine (#20) owns task
-  state; this Issue exposes the authoritative permission decision the engine must call at each
-  safe checkpoint.
+- **Role and scope edits still need propagation to accepted tasks.** This path covers
+  disabling an account. The separate Agent revocation path uses its own transaction order.
+  A recorded cooperative stop request needs confirmation at a safe checkpoint.

@@ -517,6 +517,7 @@ func (e EmergencyOverride) Validate(plan *Plan, minReasonLength int) error {
 type DecisionRequest struct {
 	Approve             bool
 	StepUpMethod        StepUpMethod
+	StepUpAt            Timestamp
 	Reason              string
 	ExpectedFingerprint string
 	At                  Timestamp
@@ -540,7 +541,7 @@ func (a *Approval) Decide(request DecisionRequest, plan *Plan, decider Principal
 	if !request.At.Before(a.ExpiresAt) {
 		return fmt.Errorf("%w: closed at %s", ErrApprovalWindowClosed, a.ExpiresAt.Format("2006-01-02T15:04:05Z"))
 	}
-	if request.StepUpMethod == "" || !isKnownStepUpMethod(request.StepUpMethod) {
+	if !isKnownStepUpMethod(request.StepUpMethod) || !IsFreshMFAAt(request.StepUpAt, request.At) {
 		return ErrApprovalStepUpRequired
 	}
 	if !decider.IsHuman() {
@@ -556,7 +557,8 @@ func (a *Approval) Decide(request DecisionRequest, plan *Plan, decider Principal
 	decidedAt := request.At
 	a.DecidedAt = &decidedAt
 	a.DecisionReason = request.Reason
-	a.StepUp = &StepUpEvidence{Method: request.StepUpMethod, SatisfiedAt: request.At}
+	validUntil := request.StepUpAt.Add(StepUpWindow)
+	a.StepUp = &StepUpEvidence{Method: request.StepUpMethod, SatisfiedAt: request.StepUpAt, ValidUntil: &validUntil}
 
 	if request.Approve {
 		return a.ApplyTrigger("approved", request.At)

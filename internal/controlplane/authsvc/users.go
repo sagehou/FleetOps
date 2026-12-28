@@ -256,8 +256,10 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 	}
 
 	now := s.now()
-	var revokedSessions, revokedAgents, revokedEnrollments int
+	var notifyTasks func()
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		notifyTasks = nil
+		var revokedSessions, revokedAgents, revokedEnrollments, revokedTasks int
 		if patch.Status != nil {
 			status := persistence.UserStatusActive
 			if *patch.Status == domain.UserStatusDisabled {
@@ -272,6 +274,15 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 					return err
 				}
 				revokedSessions = count
+				// Select the identities being revoked while their old state is
+				// visible. A historical identity may already have a replacement.
+				if s.cfg.RevokeUserTasksTx == nil {
+					return app.NewAuthError(app.AuthCodeDependencyUnavailable, "task revocation is unavailable")
+				}
+				revokedTasks, notifyTasks, err = s.cfg.RevokeUserTasksTx(ctx, repos, userID, now)
+				if err != nil {
+					return err
+				}
 				// Account deactivation is an authorization reduction, not a pause. Agent
 				// identities are revoked immediately, and the custom-role bindings and resource
 				// scopes are removed so re-enabling the account cannot silently restore the old
@@ -308,6 +319,7 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 			if *patch.Status == domain.UserStatusDisabled {
 				detail["revoked_sessions"] = revokedSessions
 				detail["revoked_agents"] = revokedAgents
+				detail["revoked_tasks"] = revokedTasks
 				detail["revoked_enrollments"] = revokedEnrollments
 				detail["reauthorization_required"] = true
 			}
@@ -317,6 +329,9 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 	})
 	if err != nil {
 		return domain.User{}, mapStoreError(err)
+	}
+	if notifyTasks != nil {
+		notifyTasks()
 	}
 	return s.userByID(ctx, userID)
 }
