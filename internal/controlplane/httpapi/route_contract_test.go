@@ -220,7 +220,7 @@ func declaredRoutes(t *testing.T) (routeSurface, []string) {
 
 func routeGuard(key string) string {
 	switch key {
-	case "GET /api/v1/health/live", "GET /api/v1/health/ready",
+	case "GET /api/v1/version", "GET /api/v1/capabilities", "GET /api/v1/health/live", "GET /api/v1/health/ready",
 		"GET /api/v1/auth/setup/status", "POST /api/v1/auth/setup/begin", "POST /api/v1/auth/setup/complete",
 		"POST /api/v1/auth/login", "POST /api/v1/auth/mfa/verify", "POST /api/v1/auth/mfa/enroll/complete",
 		"GET /api/v1/auth/oidc/providers", "POST /api/v1/auth/oidc/providers/{providerId}/authorize",
@@ -299,7 +299,7 @@ func checkPublicRoute(t *testing.T, server *Server, key string) {
 	t.Logf("anonymous %s: HTTP %d", key, w.Code)
 	want := app.AuthCodeValidationFailed
 	switch key {
-	case "GET /api/v1/health/live", "GET /api/v1/health/ready", "GET /api/v1/auth/setup/status", "GET /api/v1/auth/oidc/providers":
+	case "GET /api/v1/version", "GET /api/v1/capabilities", "GET /api/v1/health/live", "GET /api/v1/health/ready", "GET /api/v1/auth/setup/status", "GET /api/v1/auth/oidc/providers":
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" {
 			t.Errorf("%s anonymous read: got %d", key, w.Code)
 		}

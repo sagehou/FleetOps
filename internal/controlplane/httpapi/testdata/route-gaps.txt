@@ -1,7 +1,5 @@
 # Owner   OpenAPI security   Adapter guard   Method and exact path
 # A dash marks an absent operation. Each exception must disappear with its fix.
-M01/#3    public - GET /api/v1/capabilities
-M01/#3    public - GET /api/v1/version
 M01/#3    bearerAuth|sessionCookie - GET /api/v1/profile
 M01/#3    bearerAuth|sessionCookie - PATCH /api/v1/profile
 M03/#9    bearerAuth|sessionCookie - PATCH /api/v1/nodes/{nodeId}

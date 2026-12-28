@@ -2678,7 +2678,7 @@ contracts-test-go: ## Run domain and contract tests (race detector)
 	route_log="$$(mktemp)"
 	trap 'rm -f "$$route_log"' EXIT
 	$(GO) test -race -count=1 -v -run '^TestRouteContract' ./internal/controlplane/httpapi | tee "$$route_log"
-	for name in TestRouteContractInventory TestRouteContractDetectsDrift; do
+	for name in TestRouteContractInventory TestRouteContractDetectsDrift TestRouteContractDiscovery; do
 		grep -Fq -- "--- PASS: $$name (" "$$route_log" || { echo "Missing pass: $$name"; exit 1; }
 	done
 
