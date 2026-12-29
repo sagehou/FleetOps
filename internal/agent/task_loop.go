@@ -44,6 +44,8 @@ import (
 //
 // Implementations must:
 //
+//   - when progress is supplied, report before the first host change and check ctx again
+//     before dispatching the operation;
 //   - honour ctx cancellation at a safe checkpoint and return a result whose outcome is
 //     `cancelled` when the stop happened before the operation completed;
 //   - return `unknown` when the outcome cannot be determined (a timeout after the side effect,
@@ -273,10 +275,10 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 	// return at a safe checkpoint and its result is still reported.
 	execCtx, cancelExec := context.WithCancel(ctx)
 	defer cancelExec()
-	leaseLost := make(chan struct{}, 1)
-	noteLeaseLost := func() {
+	unsafeLease := make(chan struct{}, 1)
+	noteUnsafeLease := func() {
 		select {
-		case leaseLost <- struct{}{}:
+		case unsafeLease <- struct{}{}:
 		default:
 		}
 		cancelExec()
@@ -289,7 +291,7 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		}
 		cancelExec()
 	}
-	progress := l.progressReporter(task, attempt.Attempt, logger, noteLeaseLost, noteStopRequested)
+	progress := l.progressReporter(task, attempt.Attempt, logger, noteUnsafeLease, noteStopRequested)
 
 	type execution struct {
 		result generated.TaskResult
@@ -301,14 +303,13 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		done <- execution{result: result, steps: steps}
 	}()
 
-	// dropForLeaseLoss waits for the executor to observe the lost lease and drops its result: the
-	// task belongs to whichever attempt holds the lease now, and a report from this one would be
-	// refused anyway.
-	dropForLeaseLoss := func(alreadyDone bool) error {
+	// Wait for the executor to observe a lost lease or unconfirmed start.
+	// Preserve the durable marker until a subsequent claim can be reconciled.
+	dropUnconfirmedResult := func(alreadyDone bool) error {
 		if !alreadyDone {
 			select {
 			case <-done:
-				logger.Warn("task lease lost; execution stopped at a safe checkpoint and its result was dropped")
+				logger.Warn("task lease lost or start unconfirmed; execution stopped at a safe checkpoint and its result was dropped")
 			case <-time.After(l.options.ExecutorStopGrace):
 				// The executor ignored cancellation. Abandoning it is the only safe option left:
 				// the loop must not report on a lease it no longer holds, and it must not block
@@ -318,15 +319,15 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 			}
 			return nil
 		}
-		logger.Warn("task lease lost; execution stopped at a safe checkpoint and its result was dropped")
+		logger.Warn("task lease lost or start unconfirmed; execution stopped at a safe checkpoint and its result was dropped")
 		return nil
 	}
 
 	var finished execution
 	stoppedForCancellation := false
 	select {
-	case <-leaseLost:
-		return dropForLeaseLoss(false)
+	case <-unsafeLease:
+		return dropUnconfirmedResult(false)
 	case <-stopRequested:
 		// The Control Plane moved the task to `cancelling`. The stop is cooperative, so wait for
 		// the executor to reach a safe checkpoint and report what actually happened.
@@ -349,8 +350,8 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		// Plane requested a stop. Prefer the signal: a result must not be reported against a lease
 		// this attempt no longer holds, and a stop must still be reported.
 		select {
-		case <-leaseLost:
-			return dropForLeaseLoss(true)
+		case <-unsafeLease:
+			return dropUnconfirmedResult(true)
 		case <-stopRequested:
 			stoppedForCancellation = true
 		default:
@@ -452,8 +453,9 @@ func isTerminalOutcome(outcome string) bool {
 //
 // The response is not discarded. It is how the Control Plane tells a working Agent that the task
 // moved to `cancelling`; the Agent has no second heartbeat that carries that decision.
-func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onLeaseLost, onCancellation func()) ProgressReporter {
+func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onUnsafeLease, onCancellation func()) ProgressReporter {
 	last := 0.0
+	confirmed := false
 	return func(percent float64, currentStep string, steps []generated.TaskStep) {
 		if percent < last {
 			percent = last
@@ -472,23 +474,32 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		}
 		updated, err := l.options.Client.ReportTaskProgress(context.Background(), string(task.ID), report)
 		if err != nil {
-			if errors.Is(err, telemetry.ErrTaskLeaseLost) {
-				// The lease is gone, so the work must stop now: another Agent may already be
-				// running it, and continuing would apply the same operation twice.
-				logger.Warn("task lease lost while reporting progress; cancelling the execution")
-				if onLeaseLost != nil {
-					onLeaseLost()
-				}
+			if !confirmed || errors.Is(err, telemetry.ErrTaskLeaseLost) {
+				logger.Warn("task progress did not confirm safe execution; stopping at checkpoint")
+				onUnsafeLease()
 				return
 			}
-			// Progress is advisory: a failure is logged and the execution continues, because
-			// the result report is what the Control Plane treats as authoritative.
+			// Only after the running transition can an ordinary delivery loss
+			// leave a task headed for reconciliation instead of requeueing.
 			logger.Debug("task progress report failed", slog.String("error", err.Error()))
 			return
 		}
-		if updated.Status == generated.TaskStatusCancelling && onCancellation != nil {
+		if updated.ID != task.ID {
+			logger.Warn("progress response did not identify the claimed task")
+			onUnsafeLease()
+			return
+		}
+		switch updated.Status {
+		case generated.TaskStatusRunning:
+			confirmed = true
+		case generated.TaskStatusCancelling:
 			logger.Info("the Control Plane requested cancellation; stopping at the next safe checkpoint")
 			onCancellation()
+		default:
+			// Recording progress and transitioning out of claimed are separate
+			// writes. HTTP success alone does not establish the second write.
+			logger.Warn("progress response did not confirm a running task")
+			onUnsafeLease()
 		}
 	}
 }
