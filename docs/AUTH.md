@@ -144,6 +144,16 @@ Native login is unaffected by a missing, disabled, misconfigured or unreachable 
   still be enabled) and never deletes accounts, links or audit history. Deleting a provider is
   refused while identities are linked.
 
+### Pending local verification after OIDC
+
+After an OIDC callback, pending TOTP verification, recovery-code verification and first enrollment
+are bound to the external identity. Saving the provider configuration or unlinking the identity
+invalidates those challenges. Re-enabling or relinking requires a new login. Other providers and
+native password login keep their own pending challenges. This rule does not revoke issued sessions.
+
+On upgrade to schema 0041, restart any pending login or MFA enrollment, including native flows.
+Older challenges cannot identify their source. Existing authenticators and recovery codes stay valid.
+
 ## Local recovery
 
 `fleetopsctl --data-dir <dir> auth reset-password --user <username>` prompts twice for the new

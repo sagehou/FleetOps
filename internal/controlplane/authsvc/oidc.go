@@ -313,7 +313,7 @@ func (s *Service) CompleteAuthorization(
 			if secretErr != nil {
 				return secretErr
 			}
-			challengeToken, challenge, challengeErr := s.createMFAChallenge(ctx, repos, user.ID,
+			challengeToken, challenge, challengeErr := s.createMFAChallenge(ctx, repos, user.ID, identity.ID,
 				domain.MFAPurposeEnroll, secret, normalizedOrigin, now)
 			if challengeErr != nil {
 				return challengeErr
@@ -336,7 +336,7 @@ func (s *Service) CompleteAuthorization(
 			}
 			return nil
 		}
-		challengeToken, challenge, err := s.createMFAChallenge(ctx, repos, user.ID,
+		challengeToken, challenge, err := s.createMFAChallenge(ctx, repos, user.ID, identity.ID,
 			domain.MFAPurposeLogin, "", normalizedOrigin, now)
 		if err != nil {
 			return err

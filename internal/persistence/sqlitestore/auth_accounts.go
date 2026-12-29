@@ -740,11 +740,12 @@ func (a *authRepo) DeleteExpiredSessions(ctx context.Context, now time.Time) (in
 // ---------------------------------------------------------------------------
 
 const mfaChallengeColumns = `id, token_hash, user_id, purpose, pending_totp_secret,
-	created_at, expires_at, consumed_at, attempts, bound_origin`
+	created_at, expires_at, consumed_at, attempts, bound_origin, oidc_identity_id`
 
 func scanMFAChallenge(row rowScanner) (persistence.MFAChallenge, error) {
 	var (
 		challenge    persistence.MFAChallenge
+		identity     sql.NullString
 		pending      sql.NullString
 		createdAt    string
 		expiresAt    string
@@ -752,7 +753,7 @@ func scanMFAChallenge(row rowScanner) (persistence.MFAChallenge, error) {
 		purposeValue string
 	)
 	err := row.Scan(&challenge.ID, &challenge.TokenHash, &challenge.UserID, &purposeValue,
-		&pending, &createdAt, &expiresAt, &consumedAt, &challenge.Attempts, &challenge.BoundOrigin)
+		&pending, &createdAt, &expiresAt, &consumedAt, &challenge.Attempts, &challenge.BoundOrigin, &identity)
 	if err != nil {
 		return persistence.MFAChallenge{}, err
 	}
@@ -762,6 +763,7 @@ func scanMFAChallenge(row rowScanner) (persistence.MFAChallenge, error) {
 	default:
 		return persistence.MFAChallenge{}, fmt.Errorf("%w: stored MFA purpose %q", persistence.ErrCorrupt, purposeValue)
 	}
+	challenge.OIDCIdentityID = identity.String
 	challenge.PendingTOTPSecret = pending.String
 	if challenge.CreatedAt, err = parseTime(createdAt); err != nil {
 		return persistence.MFAChallenge{}, err
@@ -786,10 +788,11 @@ func (a *authRepo) InsertMFAChallenge(ctx context.Context, challenge persistence
 		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO mfa_challenges (`+mfaChallengeColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			challenge.ID, challenge.TokenHash, challenge.UserID, string(challenge.Purpose),
 			pending, formatTime(challenge.CreatedAt), formatTime(challenge.ExpiresAt),
-			formatTimePtr(challenge.ConsumedAt), challenge.Attempts, challenge.BoundOrigin)
+			formatTimePtr(challenge.ConsumedAt), challenge.Attempts, challenge.BoundOrigin,
+			nullableString(challenge.OIDCIdentityID))
 		return err
 	})
 }

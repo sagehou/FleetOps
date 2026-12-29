@@ -107,6 +107,7 @@ func (r SessionRecord) Domain() domain.Session {
 
 // MFAChallenge is a single-use second-factor challenge.
 type MFAChallenge struct {
+	OIDCIdentityID    string // Empty for locally initiated challenges.
 	ID                string
 	TokenHash         string
 	UserID            string

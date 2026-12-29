@@ -133,6 +133,7 @@ internal/persistence/sqlitestore/migrations/
   mcpexport/     0038_export_preauthorizations.sql
   skills/        0039_skills.sql
   sessionmfa/    0040_session_mfa_method.sql
+  oidcmfa/       0041_oidc_challenge_identity.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -197,13 +198,26 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0037 | #39 MCP client configuration records: one row per (owner, alias) holding the client profile, endpoint, credential reference, permission set and contract revision | shipped |
 | 0038 | #48 durable MCP evidence-export preauthorizations, Q294 policy and one-shot expiry reminder marker | shipped |
 | 0039 | #38 instance-level Skill identity, immutable revisions and per-target install locks | shipped |
-| 0040 | #130 nullable verified local MFA method on server-side sessions | this PR |
-| 0041+ | next feature Issue | append in a new directory |
+| 0040 | #130 nullable verified local MFA method on server-side sessions | #131 |
+| 0041 | #259 binds pending MFA to the originating OIDC identity | this PR |
+| 0042+ | next feature Issue | append in a new directory |
 
 Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036,
-#39 appended 0037, #48 appended 0038, #38 appended 0039 and #130 appended 0040. The global sequence is contiguous
-from 1 to 0040 with no gap-filler files. A build that skipped a number would fail to load, so the
+#39 appended 0037, #48 appended 0038, #38 appended 0039, #130 appended 0040 and #259 appended 0041. The global sequence is contiguous
+from 1 to 0041 with no gap-filler files. A build that skipped a number would fail to load, so the
 branch that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+
+### OIDC challenge identity (Issue #259)
+
+Migration 0041 adds a nullable identity reference to MFA challenges. An insert requires an enabled
+provider and a binding belonging to the challenged user when that reference is present. Removing
+the binding cascades to its challenge rows. A provider update removes only its outstanding challenges.
+Both changes roll back with the administrative transaction.
+
+Older challenges have no reliable source. Upgrade and restore from older backups expire outstanding
+login and enrollment challenges by setting their deadline to their creation time. Start those flows
+again. Existing sessions, registered factors, setup challenges and audit records remain unchanged.
+Use the verified pre-migration backup for rollback.
 
 ### Session MFA method (Issue #130)
 
