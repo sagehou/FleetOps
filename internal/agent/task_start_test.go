@@ -51,6 +51,8 @@ func TestTaskStartConfirmation(t *testing.T) {
 		{name: "network", firstErr: context.DeadlineExceeded},
 		{name: "retryable", firstErr: telemetry.ErrRetryable},
 		{name: "empty"},
+		{name: "initial unknown outcome", firstErr: telemetry.ErrTaskUnknownOutcome},
+		{name: "later unknown outcome", status: generated.TaskStatusRunning, laterErr: telemetry.ErrTaskUnknownOutcome},
 		{name: "transition failed", status: generated.TaskStatusClaimed},
 		{name: "other task", status: generated.TaskStatusRunning, wrongID: true},
 		{name: "confirmed", status: generated.TaskStatusRunning, run: true},

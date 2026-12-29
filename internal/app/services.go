@@ -377,6 +377,9 @@ type MetricAggregateFilter struct {
 	Labels map[string]string
 	// WindowEnd exact-matches one window end when set.
 	WindowEnd *domain.Timestamp
+	// WindowEndFrom and WindowEndTo select a closed interval instead of an exact end.
+	WindowEndFrom *domain.Timestamp
+	WindowEndTo   *domain.Timestamp
 }
 
 // HeartbeatService owns Agent liveness ingestion and the missing-heartbeat sweep.

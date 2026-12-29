@@ -233,9 +233,13 @@ planner statistics with `ANALYZE metric_aggregates`. Sample and aggregate insert
 multi-row statements inside the same batch transaction, and empty labels serialize directly to
 `{}` without a per-row JSON encoder. A replayed batch is recognised by `batch_id` before any
 aggregate row is written, so a retry cannot double-count. `ListMetricAggregates` filters on the node, series key, exact label map (a nil
-map means any labels; a non-nil map, including `{}`, matches that exact set) and exact
-`window_end`; this is the server-side read path for the future contract route, not a new
-advertised HTTP API.
+map means any labels; a non-nil map, including `{}`, matches that exact set) and optionally
+an exact `WindowEnd` or a pair of `WindowEndFrom` and `WindowEndTo` instants. The range
+includes both endpoints and compares the UTC end of each stored window, even if it
+started before the range. It never splits or recomputes a rollup. A range spans at most
+24 hours and has a five-second application deadline per page. Pages contain at most
+200 rows. Repeat the same filter and order with each cursor. Scope is checked again
+on every page. This internal human read path has no public HTTP route.
 
 ## Per-category retention
 
