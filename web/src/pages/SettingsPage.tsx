@@ -6,6 +6,7 @@
  * through the shared formatters and status components rather than hand-formatted.
  */
 
+import { OidcSettings } from './OidcSettings'
 import { Page } from '../components/Page'
 import { StatusBadge } from '../components/StatusBadge'
 import { ThemeSelect } from '../components/ThemeSelect'
@@ -65,6 +66,7 @@ export function SettingsPage() {
             </dl>
           </section>
         )}
+        {profile === null ? null : <OidcSettings key={profile.user_id} />}
       </div>
     </Page>
   )

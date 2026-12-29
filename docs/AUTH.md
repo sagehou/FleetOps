@@ -109,6 +109,14 @@ Additional rules enforced by the service, not the adapter:
 
 ## Optional OIDC
 
+Open **Settings → OIDC providers → Manage providers** with `oidc.manage` and instance scope.
+Add a disabled provider using the server-side absolute path of the client secret file.
+Test discovery before enabling sign-in. A successful connection test does not verify a full
+login. The issuer and slug are fixed after creation. Enable MFA trust only for an issuer
+whose claims you have reviewed. Automatic viewer creation requires an explicit list of
+`issuer|subject` entries, one per line. Saving or deleting requires recent MFA. Disable a
+provider to stop new logins without removing bindings. Unlink identities before deleting it.
+
 Providers are disabled by default and are managed at `/api/v1/oidc-providers` by Owner/Admin.
 Native login is unaffected by a missing, disabled, misconfigured or unreachable provider.
 
