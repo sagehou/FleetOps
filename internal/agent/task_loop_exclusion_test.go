@@ -162,6 +162,28 @@ func TestTaskLoopWaitsForDetachedExecutor(t *testing.T) {
 				reports[0].Result.ExitSummary["reason_code"] != "stop_unconfirmed") {
 				t.Fatal("late success replaced the unknown result")
 			}
+			client.claimResult = []generated.Task{task}
+			requireCycleResult(t, runTaskCycle(loop), nil)
+			reports = client.resultReports()
+			if executor.calls.Load() != 1 || len(reports) != tc.reports+1 ||
+				reports[tc.reports].Result.Outcome != string(domain.TaskOutcomeUnknown) ||
+				reports[tc.reports].Result.ExitSummary["reason_code"] != "restart_outcome_unknown" {
+				t.Fatal("redelivery did not preserve the started attempt")
+			}
 		})
+	}
+}
+
+func TestTaskLoopStopDeadline(t *testing.T) {
+	deadline := time.Now()
+	for _, completed := range []time.Time{{}, deadline, deadline.Add(time.Nanosecond)} {
+		result := taskExecution{completed: completed}
+		if result.stoppedBefore(deadline) {
+			t.Fatal("accepted an absent or late result")
+		}
+	}
+	early := taskExecution{completed: deadline.Add(-time.Nanosecond)}
+	if !early.stoppedBefore(deadline) {
+		t.Fatal("discarded a timely result")
 	}
 }
