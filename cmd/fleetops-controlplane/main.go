@@ -1154,6 +1154,7 @@ func run(args []string, stdout io.Writer) error {
 	mcpHandler, err := mcpapi.New(mcpapi.Config{
 		Nodes:          nodeService,
 		Tasks:          taskService,
+		MetricGroups:   heartbeats,
 		Metrics:        mcpapi.MetricReader{History: telemetry.History{Source: store}},
 		Telemetry:      heartbeats,
 		ResourceGraph:  resourceGraphService,

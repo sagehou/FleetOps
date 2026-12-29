@@ -160,8 +160,11 @@ Both protocol revisions read the same raw SQLite history. The tool requires
 `mcp.read`, `nodes.metrics.read` and a visible node. An Agent must have an
 owning user. The application checks permissions again and the store verifies
 node membership in the same snapshot as its sample read. Missing and
-inaccessible nodes produce the same refusal. The existing MCP policy can
-refuse a direct node call with only a group grant before the reader runs.
+inaccessible nodes produce the same refusal. For a caller with only a group
+grant, the policy checks current direct membership on every call. It uses
+the telemetry service without granting `nodes.read`. A failed membership
+lookup denies the request. The sample read independently checks membership
+again in its SQLite snapshot. Both protocol revisions use this policy.
 
 The default closed interval is one hour, with a 24-hour maximum. A category
 filter applies before selection. The reader allows five seconds for storage
