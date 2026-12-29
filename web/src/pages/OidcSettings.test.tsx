@@ -81,6 +81,7 @@ it('creates through settings with stable retry keys and explicit defaults', asyn
   })
   await click('Manage providers')
   await click('Add provider')
+  expect(screen.getByLabelText('Enabled')).toBeDisabled()
   for (const [label, value] of [
     ['Display name', input.display_name],
     ['Slug', input.slug],
@@ -165,4 +166,28 @@ it('hides the Chinese editor after revocation and denies a subsequent list', asy
   expect(await screen.findByRole('alert')).toBeInTheDocument()
   expect(screen.queryByText('新增提供商')).toBeNull()
   expect(screen.queryByText('private detail')).toBeNull()
+})
+
+it('rechecks both providers after a lost delete response without repeating the write', async () => {
+  const north = { ...input, id: 'one' }
+  const south = { ...input, id: 'two', display_name: 'South', issuer: 'https://south.example' }
+  const deletes: string[] = []
+  settings((url, init) => {
+    if (init?.method === 'DELETE') {
+      deletes.push(url)
+      return Promise.reject(new Error('lost response'))
+    }
+    return Promise.resolve(Response.json({ items: deletes.length ? [south] : [north, south] }))
+  })
+  await click('Manage providers')
+  const buttons = await screen.findAllByRole('button', { name: 'Delete provider' })
+  expect(buttons).toHaveLength(2)
+  const first = buttons.at(0)
+  if (first === undefined) throw new Error('no delete button')
+  fireEvent.click(first)
+  await click('Confirm deletion')
+  expect(await screen.findByRole('alert')).toBeInTheDocument()
+  expect(screen.getByText('South')).toBeInTheDocument()
+  expect(screen.queryByText('North')).toBeNull()
+  expect(deletes).toEqual([root + '/one'])
 })

@@ -50,7 +50,7 @@ function ProviderList() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ReturnType<typeof toApiError> | null>(null)
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, reloadOnFailure = false) {
     if (busy) return
     setBusy(true)
     setError(null)
@@ -58,7 +58,9 @@ function ProviderList() {
     try {
       await action()
     } catch (caught) {
-      setError(toApiError(caught))
+      const failure = toApiError(caught)
+      setError(failure)
+      if (reloadOnFailure && failure.status !== 401 && failure.status !== 403) refresh()
     } finally {
       setBusy(false)
     }
@@ -82,12 +84,16 @@ function ProviderList() {
     void run(async () => {
       await client.delete(providerPath(provider))
       refresh()
-    })
+    }, true)
   }
 
   if (state.status === 'loading') return <p role="status">{t('common.loading')}</p>
-  if (state.status === 'error') return <ErrorMessage code={state.error.code} onRetry={reload} />
-  if (error?.status === 401 || error?.status === 403) return <ErrorMessage code={error.code} />
+  if (state.status === 'error') {
+    return <ErrorMessage code={state.error.code} onRetry={reload} />
+  }
+  if (error?.status === 401 || error?.status === 403) {
+    return <ErrorMessage code={error.code} />
+  }
 
   const failure = error === null ? null : <ErrorMessage code={error.code} />
   if (editor !== null) {
@@ -98,6 +104,7 @@ function ProviderList() {
           provider={editor === 'new' ? null : editor}
           busy={busy}
           cancel={() => {
+            if (error !== null) reload()
             setEditor(null)
             setError(null)
           }}
@@ -194,6 +201,12 @@ function ProviderForm({ provider, busy, cancel, save }: FormProps) {
     ['client_secret_ref', t('pages.settings.oidc.file')],
   ] as const
 
+  const options = [
+    ['enabled', t('common.enabled')],
+    ['trust_idp_mfa', t('pages.settings.oidc.trust')],
+    ['auto_provision', t('pages.settings.oidc.auto')],
+  ] as const
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
@@ -208,10 +221,8 @@ function ProviderForm({ provider, busy, cancel, save }: FormProps) {
       redirect_uri: value('redirect_uri'),
       client_id: value('client_id'),
       client_secret_ref: value('client_secret_ref'),
-      scopes: value('scopes')
-        .split(/\s+/)
-        .filter(Boolean),
-      enabled: data.has('enabled'),
+      scopes: value('scopes').match(/\S+/g) ?? [],
+      enabled: provider !== null && data.has('enabled'),
       trust_idp_mfa: data.has('trust_idp_mfa'),
       auto_provision: data.has('auto_provision'),
       allowlist: value('allowlist')
@@ -269,15 +280,14 @@ function ProviderForm({ provider, busy, cancel, save }: FormProps) {
             defaultValue={provider?.allowlist?.join('\n')}
           />
         </label>
-        {(
-          [
-            ['enabled', t('common.enabled')],
-            ['trust_idp_mfa', t('pages.settings.oidc.trust')],
-            ['auto_provision', t('pages.settings.oidc.auto')],
-          ] as const
-        ).map(([name, label]) => (
+        {options.map(([name, label]) => (
           <label key={name} className="oidc-choice">
-            <input type="checkbox" name={name} defaultChecked={provider?.[name] ?? false} />
+            <input
+              type="checkbox"
+              name={name}
+              disabled={name === 'enabled' && provider === null}
+              defaultChecked={provider?.[name] ?? false}
+            />
             {label}
           </label>
         ))}
