@@ -206,3 +206,15 @@ collection cycle.
 Liveness deliberately describes the process only: an unreachable Control Plane must not
 cause a restart, because the bounded offline buffer exists precisely so the Agent can
 keep working through an outage.
+
+For an enrolled Agent, pass the same transport flags to the diagnostic as
+to the service. Both use the stored Control Plane origin unless `--server`
+overrides it, validate `--tls-mode`, and fail if the identity key cannot be
+loaded. The diagnostic closes the database without starting loops or sending
+queued reports. It does not check network reachability. An `ok` report can include `task_poll` with
+`disabled_no_transport` when the process has no task client.
+
+Enrollment and signed delivery accept a bare HTTPS origin. Omit credentials,
+paths, queries and fragments. Only a loopback IP or `localhost` can use HTTP,
+and signed delivery and its diagnostic also require the explicit test flag
+`--allow-insecure-http`. Keep the flag off in production.

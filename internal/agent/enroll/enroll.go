@@ -14,13 +14,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/agent/origin"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/buildinfo"
@@ -94,7 +94,7 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	if options.Logger == nil {
 		options.Logger = slog.New(slog.DiscardHandler)
 	}
-	server, err := normalizeServerURL(options.ServerURL)
+	server, err := origin.Parse(options.ServerURL)
 	if err != nil {
 		return Result{}, err
 	}
@@ -190,7 +190,7 @@ func PreflightOnly(ctx context.Context, options Options) (Preflight, error) {
 	if options.Timeout <= 0 {
 		options.Timeout = DefaultTimeout
 	}
-	server, err := normalizeServerURL(options.ServerURL)
+	server, err := origin.Parse(options.ServerURL)
 	if err != nil {
 		return Preflight{}, err
 	}
@@ -336,43 +336,6 @@ func newHTTPClient(options Options) (*http.Client, error) {
 			return http.ErrUseLastResponse
 		},
 	}, nil
-}
-
-func normalizeServerURL(raw string) (*url.URL, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, errors.New("a Control Plane URL is required")
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return nil, errors.New("the Control Plane URL is not valid")
-	}
-	if parsed.Scheme != "https" && parsed.Scheme != "http" {
-		return nil, errors.New("the Control Plane URL must use https")
-	}
-	if parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, errors.New("the Control Plane URL must be a bare origin")
-	}
-	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
-	if parsed.Path != "" {
-		return nil, errors.New("the Control Plane URL must not contain a path")
-	}
-	if parsed.Scheme == "http" {
-		host := parsed.Hostname()
-		if !isLoopback(host) {
-			return nil, errors.New("plain HTTP is only accepted for a loopback address; use https")
-		}
-	}
-	parsed.Path = ""
-	return parsed, nil
-}
-
-func isLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func checkServerClock(ctx context.Context, client *http.Client, server *url.URL, now time.Time) error {
