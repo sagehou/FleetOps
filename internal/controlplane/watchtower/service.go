@@ -6,10 +6,7 @@
 // the caller's node scope. It never talks to Docker, Watchtower or an image registry, and it has
 // no method that could change an update policy.
 //
-// The frozen contract publishes no Watchtower route yet. The service is therefore the complete
-// implementation; the provisional REST adapter in controlplane/httpapi is a thin mapping so the
-// production binary actually serves it. When #3 publishes the route, the adapter swaps shape and
-// this service does not change.
+// The REST adapter exposes GET /api/v1/nodes/{nodeId}/watchtower.
 package watchtower
 
 import (

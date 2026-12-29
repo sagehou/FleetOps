@@ -112,6 +112,12 @@ Failure classes are distinct and are refused, not partially applied:
 | Fetched content does not match the expected SHA-256 | `precondition_failed` with reason `hash_mismatch` |
 | Unknown/forbidden declaration field, malformed JSON, embedded script or secret | `validation_failed` with a specific reason |
 
+Browser requests use a session. Install, revision changes and removal also require
+`X-CSRF-Token`. A read-only update check does not install a revision. The list returns
+`items`, the effective `limit` (default 50, capped at 100), `has_more` and, when more entries
+exist, `next_cursor`. Keep the scope and project key fixed when passing that value as `cursor`.
+Verify the SHA-256 of the raw download bytes against `X-FleetOps-Content-SHA256` before use.
+
 Web and CLI use the same verified path. The Control Plane mounts `GET/POST /api/v1/skills`,
 `GET/PATCH/DELETE /api/v1/skills/{name}`, `POST /api/v1/skills/{name}/check-update`,
 `GET /api/v1/skills/{name}/download` and `GET /api/v1/skills/{name}/client-package`. The local
@@ -139,8 +145,9 @@ provenance.
 ## Scopes and client paths
 
 The default scope is the user-level global scope. A project scope requires a project key and
-records an independent lock. The service also accepts an explicit absolute custom path for an
-operator-selected installation.
+records an independent lock. The local CLI can select an absolute custom installation path.
+HTTP installation rejects `install_path` with 422. The server selects the destination for new
+installations. Existing installation records retain their stored locations.
 
 Client package adapters (`codex`, `hermes`, `openhands`, custom) render the same declarative
 `SKILL.md` and canonical `skill.json`; only the client metadata filename (`codex.json`,

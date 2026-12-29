@@ -8,13 +8,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain"
 )
 
-// MCP client configuration payloads (Issue #39).
-//
-// The frozen OpenAPI contract publishes no route for this surface yet, so the payloads are declared
-// here following the #18/#22/#23 provisional-adapter precedent. Field names are snake_case and the
-// status vocabulary matches the generator's, so publishing the route later is a schema addition and
-// not a payload redesign.
-
 // mcpClientProfilePayload is one supported client profile.
 type mcpClientProfilePayload struct {
 	ID           string            `json:"id"`

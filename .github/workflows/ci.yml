@@ -3159,6 +3159,7 @@ jobs:
             TestDriftListAppliesTheNodeScopeBeforePaging
             TestDriftServiceReadsBackUnderTheCallersScope
             TestDriftServiceIsDenyByDefault
+            TestDriftServiceNodeVisibilityBeforePaging
             TestDriftServiceRefusesANodeOutsideTheScope
             TestDriftServiceRefusesUndeclaredFilterValues
             TestDriftEventRoutesToTheNotificationPipeline
@@ -4989,8 +4990,8 @@ jobs:
           with open(sys.argv[1], encoding="utf-8") as report:
               summary = json.load(report)["summary"]
           print(summary)
-          if summary["failed"] or summary["skipped"]:
-              sys.exit("Rehearsal requires all integration cases to pass")
+          if summary["passed"] < 32 or summary["failed"] or summary["skipped"]:
+              sys.exit("Rehearsal requires at least 32 passes and no failures or skips")
           PYTHON
           python3 tools/release/integration_evidence.py verify-release \
             --directory "$RUNNER_TEMP/integration-replay" \

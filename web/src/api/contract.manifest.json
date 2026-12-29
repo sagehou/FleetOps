@@ -2069,6 +2069,22 @@
       ]
     },
     {
+      "operation_id": "checkSkillUpdate",
+      "method": "POST",
+      "path": "/api/v1/skills/{name}/check-update",
+      "tag": "skills",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
       "operation_id": "claimAgentLogRequest",
       "method": "POST",
       "path": "/api/v1/agent/log-requests/claim",
@@ -2323,6 +2339,22 @@
       ]
     },
     {
+      "operation_id": "deleteMcpClientConfig",
+      "method": "DELETE",
+      "path": "/api/v1/users/{userId}/mcp/client-configs/{alias}",
+      "tag": "mcp",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
       "operation_id": "deleteNodeLogSource",
       "method": "DELETE",
       "path": "/api/v1/nodes/{nodeId}/log-sources/{sourceId}",
@@ -2365,6 +2397,21 @@
         "422",
         "429",
         "500"
+      ]
+    },
+    {
+      "operation_id": "downloadSkill",
+      "method": "GET",
+      "path": "/api/v1/skills/{name}/download",
+      "tag": "skills",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500",
+        "503"
       ]
     },
     {
@@ -2490,6 +2537,21 @@
       ]
     },
     {
+      "operation_id": "getMcpClientConfig",
+      "method": "GET",
+      "path": "/api/v1/users/{userId}/mcp/client-configs/{alias}",
+      "tag": "mcp",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
       "operation_id": "getNode",
       "method": "GET",
       "path": "/api/v1/nodes/{nodeId}",
@@ -2512,6 +2574,20 @@
         "401",
         "403",
         "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "getNodeWatchtower",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/watchtower",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
         "500"
       ]
     },
@@ -2551,6 +2627,36 @@
       ]
     },
     {
+      "operation_id": "getSkill",
+      "method": "GET",
+      "path": "/api/v1/skills/{name}",
+      "tag": "skills",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
+      "operation_id": "getSkillClientPackage",
+      "method": "GET",
+      "path": "/api/v1/skills/{name}/client-package",
+      "tag": "skills",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
       "operation_id": "getTask",
       "method": "GET",
       "path": "/api/v1/tasks/{taskId}",
@@ -2571,6 +2677,21 @@
       "deprecated": false,
       "problem_statuses": [
         "500"
+      ]
+    },
+    {
+      "operation_id": "installSkill",
+      "method": "POST",
+      "path": "/api/v1/skills",
+      "tag": "skills",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "409",
+        "422",
+        "500",
+        "503"
       ]
     },
     {
@@ -2725,6 +2846,34 @@
       ]
     },
     {
+      "operation_id": "listMcpClientConfigs",
+      "method": "GET",
+      "path": "/api/v1/mcp/client-configs",
+      "tag": "mcp",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
+      "operation_id": "listMcpClientProfiles",
+      "method": "GET",
+      "path": "/api/v1/mcp/client-profiles",
+      "tag": "mcp",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
       "operation_id": "listNodeCollectors",
       "method": "GET",
       "path": "/api/v1/nodes/{nodeId}/collectors",
@@ -2734,6 +2883,20 @@
         "401",
         "403",
         "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listNodeDrift",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/drift",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
         "500"
       ]
     },
@@ -2787,6 +2950,20 @@
         "401",
         "403",
         "500"
+      ]
+    },
+    {
+      "operation_id": "listSkills",
+      "method": "GET",
+      "path": "/api/v1/skills",
+      "tag": "skills",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "422",
+        "500",
+        "503"
       ]
     },
     {
@@ -3256,6 +3433,22 @@
       ]
     },
     {
+      "operation_id": "uninstallSkill",
+      "method": "DELETE",
+      "path": "/api/v1/skills/{name}",
+      "tag": "skills",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
       "operation_id": "unlinkOidcIdentity",
       "method": "DELETE",
       "path": "/api/v1/auth/oidc/links/{identityId}",
@@ -3318,6 +3511,22 @@
       ]
     },
     {
+      "operation_id": "updateSkill",
+      "method": "PATCH",
+      "path": "/api/v1/skills/{name}",
+      "tag": "skills",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500",
+        "503"
+      ]
+    },
+    {
       "operation_id": "updateUser",
       "method": "PATCH",
       "path": "/api/v1/users/{userId}",
@@ -3330,6 +3539,22 @@
         "409",
         "422",
         "500"
+      ]
+    },
+    {
+      "operation_id": "upsertMcpClientConfig",
+      "method": "PUT",
+      "path": "/api/v1/users/{userId}/mcp/client-configs/{alias}",
+      "tag": "mcp",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "500",
+        "503"
       ]
     }
   ]
