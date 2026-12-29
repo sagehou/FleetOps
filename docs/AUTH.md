@@ -148,6 +148,20 @@ Native login is unaffected by a missing, disabled, misconfigured or unreachable 
   deadline before token exchange and again when consuming the state. An exchange that reaches
   the deadline cannot create an account, link, local MFA challenge or session.
 
+### Pending local verification after OIDC
+
+After an OIDC callback, pending TOTP verification, recovery-code verification and first enrollment
+are bound to the external identity. Saving the provider configuration or unlinking the identity
+invalidates those challenges. Re-enabling or relinking requires a new login. Other providers and
+native password login keep their own pending challenges. This rule does not revoke issued sessions.
+
+On upgrade to schema 0041, restart any pending login or MFA enrollment, including native flows.
+Older challenges cannot identify their source. Existing authenticators and recovery codes stay valid.
+
+Migration 0041 leaves OIDC state consumption unchanged. When integrating #256, verify that a single
+provider edit invalidates both an in-flight authorization and an already issued local challenge.
+Repeat the authentication, migration, restore and race checks on the combined revision.
+
 ## Local recovery
 
 `fleetopsctl --data-dir <dir> auth reset-password --user <username>` prompts twice for the new

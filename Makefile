@@ -2472,6 +2472,7 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
 	for test in TestSetupLifecycleAndSession TestPasswordRotationPreservesSessionMFA \
 		TestPasswordRotationRejectsInvalidSession TestConcurrentPasswordRotationCommitsOnce \
+		TestOIDCChallengeRevocation TestOIDCEnrollmentChallengeRevocation \
 		TestOIDCLinkLoginAndNegatives TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist; do \
 		grep -Fq -- "--- PASS: $$test (" $(DIST_DIR)/auth/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 	done

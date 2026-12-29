@@ -283,6 +283,9 @@ jobs:
         run: |
           set -o pipefail
           make go-auth-conformance
+          for phase in commit audit-rollback; do
+            grep -Fq -- "--- PASS: TestOIDCTwoStageRevocation/${phase} (" dist/auth/test.log
+          done
           for name in TestOIDCApprovalRehearsal TestOIDCPendingAuthorizationRevocation TestOIDCPendingAuthorizationRollbackAndIsolation TestStepUpApprovalSession; do
             grep -Fq -- "--- PASS: ${name} (" dist/auth/test.log
           done
