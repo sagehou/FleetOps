@@ -872,7 +872,7 @@ SELECT event_id, node_id, resource_id, task_id, type, severity,
 
 // ListMetricAggregates returns one keyset page of stored rollups for one node.
 //
-// Ordering is (series_key, labels, window_end, batch_id), which matches the
+// Ordering is (series_key, labels, window_end, batch_id, window_start), using the
 // metric_aggregates_dimension_idx prefix for the common exact-dimension read. Labels are stored
 // as canonical JSON and every returned aggregate carries its decoded label map, so a read by
 // (node, series_key, labels, window_end) cannot confuse two dimensions of the same series.
@@ -947,19 +947,26 @@ SELECT batch_id, series_key, labels, kind, unit, window_start, window_end,
 			query.WriteString(")")
 		}
 	}
-	if cursorKey != "" {
-		seriesPart, labelsPart, windowPart, batchPart, ok := splitMetricAggregateCursor(cursorKey)
-		if !ok {
+	if page.Cursor != "" {
+		var key []string
+		if err := unmarshalJSON(cursorKey, &key); err != nil || len(key) != 5 ||
+			key[0] == "" || key[3] == "" {
 			return persistence.MetricAggregatePage{}, persistence.ErrEmptyPage
 		}
-		fmt.Fprintf(&query,
-			" AND (series_key %s ? OR (series_key = ? AND (labels %s ? OR (labels = ? AND (window_end %s ? OR (window_end = ? AND batch_id %s ?))))))",
-			comparison, comparison, comparison, comparison)
-		args = append(args, seriesPart, seriesPart, labelsPart, labelsPart,
-			windowPart, windowPart, batchPart)
+		var labels map[string]string
+		end, endErr := parseTime(key[2])
+		start, startErr := parseTime(key[4])
+		if unmarshalJSON(key[1], &labels) != nil || labels == nil ||
+			endErr != nil || startErr != nil || start.After(end) {
+			return persistence.MetricAggregatePage{}, persistence.ErrEmptyPage
+		}
+		// Windows in the same batch may end together but start at different
+		// instants. Compare every primary-key column in the ORDER BY order.
+		fmt.Fprintf(&query, " AND (series_key, labels, window_end, batch_id, window_start) %s (?, ?, ?, ?, ?)", comparison)
+		args = append(args, key[0], key[1], key[2], key[3], key[4])
 	}
-	fmt.Fprintf(&query, " ORDER BY series_key %s, labels %s, window_end %s, batch_id %s LIMIT ?",
-		order, order, order, order)
+	fmt.Fprintf(&query, " ORDER BY series_key %s, labels %s, window_end %s, batch_id %s, window_start %s LIMIT ?",
+		order, order, order, order, order)
 	args = append(args, limit+1)
 
 	rows, err := t.r.read().QueryContext(ctx, query.String(), args...)
@@ -992,33 +999,23 @@ SELECT batch_id, series_key, labels, kind, unit, window_start, window_end,
 	if hasMore {
 		result.HasMore = true
 		last := rowsRead[len(rowsRead)-1]
-		result.NextCursor = encodeCursor(joinMetricAggregateCursor(
-			last.aggregate.SeriesKey, last.labels, last.window, last.batchID))
+		// JSON preserves arbitrary series keys, including control characters.
+		key, err := marshalJSON([]string{
+			last.aggregate.SeriesKey, last.labels, last.window, last.batchID, last.start,
+		}, "")
+		if err != nil {
+			return persistence.MetricAggregatePage{}, err
+		}
+		result.NextCursor = encodeCursor(key)
 	}
 	return result, nil
-}
-
-// metricAggregateCursorSeparator separates the four sort columns inside an aggregate cursor.
-// None of identifiers, canonical JSON labels or UTC timestamps can contain this control byte.
-const metricAggregateCursorSeparator = "\x1f"
-
-func joinMetricAggregateCursor(seriesPart, labelsPart, windowPart, batchPart string) string {
-	return seriesPart + metricAggregateCursorSeparator + labelsPart +
-		metricAggregateCursorSeparator + windowPart + metricAggregateCursorSeparator + batchPart
-}
-
-func splitMetricAggregateCursor(cursor string) (seriesPart, labelsPart, windowPart, batchPart string, ok bool) {
-	parts := strings.Split(cursor, metricAggregateCursorSeparator)
-	if len(parts) != 4 {
-		return "", "", "", "", false
-	}
-	return parts[0], parts[1], parts[2], parts[3], true
 }
 
 type aggregateRow struct {
 	batchID   string
 	labels    string
 	window    string
+	start     string
 	aggregate domain.MetricAggregate
 }
 
@@ -1086,6 +1083,7 @@ func scanMetricAggregate(rows *sql.Rows) (aggregateRow, error) {
 		batchID:   batchID,
 		labels:    labelsJSON,
 		window:    windowEnd,
+		start:     windowStart,
 		aggregate: aggregate,
 	}, nil
 }
