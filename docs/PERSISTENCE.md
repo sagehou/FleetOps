@@ -211,7 +211,7 @@ branch that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were 
 
 Migration 0041 adds a nullable identity reference to MFA challenges. An insert requires an enabled
 provider and a binding belonging to the challenged user when that reference is present. Removing
-the binding cascades to its challenge rows. A provider update removes only its outstanding challenges.
+the binding deletes its pending challenges and detaches consumed rows without resetting them. A provider update removes only its outstanding challenges.
 Both changes roll back with the administrative transaction.
 
 Older challenges have no reliable source. Upgrade and restore from older backups expire outstanding

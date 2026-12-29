@@ -117,8 +117,26 @@ func TestOIDCChallengeRevocation(t *testing.T) {
 	if err != nil || row.OIDCIdentityID == "" {
 		t.Fatalf("no identity binding: %v", err)
 	}
+	if _, err := writer.ExecContext(ctx, `CREATE TRIGGER fail_unlink BEFORE INSERT ON audit_events
+		WHEN NEW.action = 'auth.oidc.unlinked' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.UnlinkIdentity(ctx, owner, row.OIDCIdentityID); err == nil {
+		t.Fatal("unlink succeeded despite audit failure")
+	}
+	if _, err := writer.ExecContext(ctx, "DROP TRIGGER fail_unlink"); err != nil {
+		t.Fatal(err)
+	}
+	preserved, err := store.Auth().GetMFAChallengeByHash(ctx, auth.Digest(unlinked))
+	if err != nil || preserved.OIDCIdentityID != row.OIDCIdentityID || preserved.ConsumedAt != nil {
+		t.Fatalf("failed unlink changed pending challenge: %v", err)
+	}
 	if err := service.UnlinkIdentity(ctx, owner, row.OIDCIdentityID); err != nil {
 		t.Fatal(err)
+	}
+	used, err := store.Auth().GetMFAChallengeByHash(ctx, auth.Digest(original))
+	if err != nil || used.ConsumedAt == nil || used.OIDCIdentityID != "" {
+		t.Fatalf("consumed challenge was lost or reset: %v", err)
 	}
 	link(first, provider.ID)
 	clock.Advance(30 * time.Second)
@@ -162,7 +180,10 @@ func TestOIDCEnrollmentChallengeRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
-	again, err := authsvc.New(reopened, authsvc.Config{Clock: clock, SessionPolicy: domain.DefaultSessionPolicy()})
+	again, err := authsvc.New(reopened, authsvc.Config{
+		Clock: clock, SessionPolicy: domain.DefaultSessionPolicy(),
+		OIDC: auth.OIDCClient{AllowInsecureHTTP: true, HTTPClient: mock.server.Client()},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +198,24 @@ func TestOIDCEnrollmentChallengeRevocation(t *testing.T) {
 	if err := reopened.Auth().InsertMFAChallenge(ctx, mismatch); err == nil {
 		t.Fatal("accepted a challenge bound to another account's identity")
 	}
+	settings.DisplayName = "Renamed"
+	if _, err := again.UpdateProvider(ctx, owner, provider.ID, settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.Auth().GetMFAChallengeByHash(ctx, auth.Digest(challenge.ChallengeID)); !errors.Is(err, persistence.ErrNotFound) {
+		t.Fatalf("rename kept enrollment challenge: %v", err)
+	}
+	state = mock.begin(t, again, provider.ID, "", nil)
+	next, err := mock.complete(again, state)
+	if err != nil || next.MFAPending == nil || next.MFAPending.NextStep != app.MFANextStepEnroll {
+		t.Fatalf("fresh enrollment after rename: %v", err)
+	}
+	challenge = next.MFAPending
 	settings.Enabled = false
+	if _, err := again.UpdateProvider(ctx, owner, provider.ID, settings); err != nil {
+		t.Fatal(err)
+	}
+	settings.Enabled = true
 	if _, err := again.UpdateProvider(ctx, owner, provider.ID, settings); err != nil {
 		t.Fatal(err)
 	}

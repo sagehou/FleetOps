@@ -4,7 +4,7 @@ UPDATE mfa_challenges SET expires_at = created_at
  WHERE consumed_at IS NULL AND expires_at > created_at;
 
 ALTER TABLE mfa_challenges ADD COLUMN oidc_identity_id TEXT
-    REFERENCES oidc_identities(id) ON DELETE CASCADE ON UPDATE RESTRICT;
+    REFERENCES oidc_identities(id) ON DELETE RESTRICT ON UPDATE RESTRICT;
 
 CREATE INDEX mfa_challenges_oidc_identity ON mfa_challenges(oidc_identity_id)
     WHERE oidc_identity_id IS NOT NULL;
@@ -16,6 +16,15 @@ WHEN NEW.oidc_identity_id IS NOT NULL AND NOT EXISTS (
 )
 BEGIN
     SELECT RAISE(ABORT, 'invalid MFA identity binding');
+END;
+
+-- Remove pending challenges before unlinking. Keep used challenges consumed
+-- and detach their reference so the foreign key does not block unlinking.
+CREATE TRIGGER oidc_identity_revoke_mfa BEFORE DELETE ON oidc_identities
+BEGIN
+    DELETE FROM mfa_challenges WHERE oidc_identity_id = OLD.id AND consumed_at IS NULL;
+    UPDATE mfa_challenges SET oidc_identity_id = NULL
+     WHERE oidc_identity_id = OLD.id AND consumed_at IS NOT NULL;
 END;
 
 -- A saved edit fences pending MFA just as it fences an in-flight OIDC state.

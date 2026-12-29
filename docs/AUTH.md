@@ -154,6 +154,10 @@ native password login keep their own pending challenges. This rule does not revo
 On upgrade to schema 0041, restart any pending login or MFA enrollment, including native flows.
 Older challenges cannot identify their source. Existing authenticators and recovery codes stay valid.
 
+Migration 0041 leaves OIDC state consumption unchanged. When integrating #256, verify that a single
+provider edit invalidates both an in-flight authorization and an already issued local challenge.
+Repeat the authentication, migration, restore and race checks on the combined revision.
+
 ## Local recovery
 
 `fleetopsctl --data-dir <dir> auth reset-password --user <username>` prompts twice for the new
