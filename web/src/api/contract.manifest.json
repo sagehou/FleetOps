@@ -2516,6 +2516,20 @@
       ]
     },
     {
+      "operation_id": "getNodeWatchtower",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/watchtower",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
+        "500"
+      ]
+    },
+    {
       "operation_id": "getPlan",
       "method": "GET",
       "path": "/api/v1/plans/{planId}",
@@ -2734,6 +2748,20 @@
         "401",
         "403",
         "404",
+        "500"
+      ]
+    },
+    {
+      "operation_id": "listNodeDrift",
+      "method": "GET",
+      "path": "/api/v1/nodes/{nodeId}/drift",
+      "tag": "nodes",
+      "deprecated": false,
+      "problem_statuses": [
+        "401",
+        "403",
+        "404",
+        "422",
         "500"
       ]
     },

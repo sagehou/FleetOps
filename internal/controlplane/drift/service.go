@@ -5,11 +5,7 @@
 // caller's authorization scope. It never decides whether a change is drift: that happened on the
 // node, against a baseline the node owns.
 //
-// The frozen contract publishes no drift route yet (#3/#40). The Control Plane mounts a
-// provisional read-only adapter at GET /api/v1/nodes/{nodeId}/drift so the production binary
-// constructs and serves this service rather than leaving it test-only. The adapter's response
-// shape is deliberately small and documented as provisional; the contract owner can replace it
-// when the route is published instead of inheriting an unowned schema.
+// The REST adapter exposes GET /api/v1/nodes/{nodeId}/drift.
 package drift
 
 import (
@@ -51,11 +47,17 @@ func (s *Service) ListDrifts(ctx context.Context, actor app.Actor, filter app.Dr
 	if err != nil {
 		return app.ListResult[domain.DriftRecord]{}, err
 	}
-	if filter.NodeID != nil && outsideNodeFilter(scope, *filter.NodeID) {
-		// A narrower answer would look like a complete empty node, so an inaccessible node is
-		// refused rather than silently filtered.
-		return app.ListResult[domain.DriftRecord]{}, app.NewAuthError(app.AuthCodeNotFound,
-			"the node was not found")
+	if filter.NodeID != nil {
+		// A hidden or missing node must not look like a clean node. Keep the scope
+		// predicate on the page query as well in case membership changes.
+		node, err := s.store.Nodes().GetNode(ctx, *filter.NodeID)
+		if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+			return app.ListResult[domain.DriftRecord]{}, fmt.Errorf("read drift node: %w", err)
+		}
+		if err != nil || !scope.AllowsNode(node.ID, node.NodeGroupID) {
+			return app.ListResult[domain.DriftRecord]{}, app.NewAuthError(app.AuthCodeNotFound,
+				"the node was not found")
+		}
 	}
 	storeFilter, err := toStoreFilter(filter, scope)
 	if err != nil {
@@ -71,6 +73,10 @@ func (s *Service) ListDrifts(ctx context.Context, actor app.Actor, filter app.Dr
 		Descending: descending,
 	})
 	if err != nil {
+		if errors.Is(err, persistence.ErrEmptyPage) {
+			return app.ListResult[domain.DriftRecord]{}, app.NewAuthError(
+				app.AuthCodeValidationFailed, "the page cursor is invalid")
+		}
 		return app.ListResult[domain.DriftRecord]{}, fmt.Errorf("list drift records: %w", err)
 	}
 	limit := page.Limit

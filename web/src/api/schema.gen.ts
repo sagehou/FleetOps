@@ -1908,6 +1908,40 @@ export interface NodeCreate {
 }
 
 /**
+ */
+export interface NodeDriftPage {
+  items: NodeDriftRecord[];
+  has_more: boolean;
+  limit: Limit;
+  next_cursor?: string | undefined;
+}
+
+/**
+ */
+export interface NodeDriftRecord {
+  node_id: NodeId;
+  resource_kind: string;
+  resource_key: string;
+  state: "active" | "cleared";
+  change_type: string;
+  classification: string;
+  severity: string;
+  fingerprint_version: string;
+  diff_digest: string;
+  field_count: number;
+  occurrence_count: number;
+  first_detected_at: Timestamp;
+  last_detected_at: Timestamp;
+  /**
+   * Redacted drift metadata. Sensitive resources carry no file contents.
+   */
+  payload: Record<string, unknown>;
+  resource_id?: string | undefined;
+  display_name?: string | undefined;
+  cleared_at?: Timestamp | undefined;
+}
+
+/**
  * A logical grouping of nodes used for policy assignment and resource scope.
  */
 export interface NodeGroup {
@@ -1994,6 +2028,14 @@ export interface NodeUpdate {
   node_group_id?: string | null | undefined;
   tags?: string[] | undefined;
   collection_policy_id?: string | null | undefined;
+}
+
+/**
+ */
+export interface NodeWatchtower {
+  status: WatchtowerStatus;
+  instances: WatchtowerInstance[];
+  updates: WatchtowerUpdatePage;
 }
 
 /**
@@ -3133,6 +3175,71 @@ export interface VersionNegotiation {
 }
 
 /**
+ */
+export interface WatchtowerInstance {
+  container_id: string;
+  version_known: boolean;
+  state: string;
+  observed_at: Timestamp;
+  received_at: Timestamp;
+  name?: string | undefined;
+  image?: string | undefined;
+  version?: string | undefined;
+  status?: string | undefined;
+  health?: string | undefined;
+  compose_project?: string | undefined;
+  compose_service?: string | undefined;
+  log_format?: string | undefined;
+  detail?: string | undefined;
+  last_activity_at?: Timestamp | undefined;
+  last_scan_at?: Timestamp | undefined;
+}
+
+/**
+ */
+export interface WatchtowerStatus {
+  node_id: NodeId;
+  state: string;
+  instance_count: number;
+  observed_at: Timestamp;
+  received_at: Timestamp;
+  detail?: string | undefined;
+}
+
+/**
+ */
+export interface WatchtowerUpdate {
+  update_id: string;
+  outcome: "succeeded" | "failed";
+  scan_at: Timestamp;
+  observed_at: Timestamp;
+  received_at: Timestamp;
+  event_id: string;
+  audit_sequence: number;
+  watchtower_container_id?: string | undefined;
+  watchtower_name?: string | undefined;
+  container_key?: string | undefined;
+  container_resource_id?: string | undefined;
+  previous_container_resource_id?: string | undefined;
+  container_name?: string | undefined;
+  compose_project?: string | undefined;
+  compose_service?: string | undefined;
+  image?: string | undefined;
+  previous_digest?: string | undefined;
+  image_digest?: string | undefined;
+  reason?: string | undefined;
+}
+
+/**
+ */
+export interface WatchtowerUpdatePage {
+  items: WatchtowerUpdate[];
+  has_more: boolean;
+  limit: Limit;
+  next_cursor?: string | undefined;
+}
+
+/**
  * Legal state transitions declared by the contract.
  * UI code must render actions from this table instead of guessing.
  */
@@ -3416,6 +3523,7 @@ export type ApiOperationId =
   | "getLiveness"
   | "getNode"
   | "getNodeGroup"
+  | "getNodeWatchtower"
   | "getPlan"
   | "getProfile"
   | "getReadiness"
@@ -3434,6 +3542,7 @@ export type ApiOperationId =
   | "listExports"
   | "listLinkedOidcIdentities"
   | "listNodeCollectors"
+  | "listNodeDrift"
   | "listNodeGroups"
   | "listNodeLogSources"
   | "listNodes"
@@ -3523,6 +3632,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "getLiveness", method: "GET", path: "/api/v1/health/live", tag: "meta", deprecated: false },
   { operationId: "getNode", method: "GET", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "getNodeGroup", method: "GET", path: "/api/v1/node-groups/{groupId}", tag: "node-groups", deprecated: false },
+  { operationId: "getNodeWatchtower", method: "GET", path: "/api/v1/nodes/{nodeId}/watchtower", tag: "nodes", deprecated: false },
   { operationId: "getPlan", method: "GET", path: "/api/v1/plans/{planId}", tag: "operations", deprecated: false },
   { operationId: "getProfile", method: "GET", path: "/api/v1/profile", tag: "profile", deprecated: false },
   { operationId: "getReadiness", method: "GET", path: "/api/v1/health/ready", tag: "meta", deprecated: false },
@@ -3541,6 +3651,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listExports", method: "GET", path: "/api/v1/exports", tag: "evidence", deprecated: false },
   { operationId: "listLinkedOidcIdentities", method: "GET", path: "/api/v1/auth/oidc/links", tag: "auth", deprecated: false },
   { operationId: "listNodeCollectors", method: "GET", path: "/api/v1/nodes/{nodeId}/collectors", tag: "nodes", deprecated: false },
+  { operationId: "listNodeDrift", method: "GET", path: "/api/v1/nodes/{nodeId}/drift", tag: "nodes", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
   { operationId: "listNodeLogSources", method: "GET", path: "/api/v1/nodes/{nodeId}/log-sources", tag: "logs", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },

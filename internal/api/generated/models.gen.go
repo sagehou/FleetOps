@@ -1855,6 +1855,36 @@ type NodeCreate struct {
 	Tags        []string     `json:"tags,omitempty"`
 }
 
+// NodeDriftPage is the generated Go form of the `NodeDriftPage` schema.
+type NodeDriftPage struct {
+	Items      []NodeDriftRecord `json:"items"`
+	HasMore    bool              `json:"has_more"`
+	Limit      Limit             `json:"limit"`
+	NextCursor *string           `json:"next_cursor,omitempty"`
+}
+
+// NodeDriftRecord is the generated Go form of the `NodeDriftRecord` schema.
+type NodeDriftRecord struct {
+	// Redacted drift metadata. Sensitive resources carry no file contents.
+	NodeID             NodeID         `json:"node_id"`
+	ResourceKind       string         `json:"resource_kind"`
+	ResourceKey        string         `json:"resource_key"`
+	State              string         `json:"state"`
+	ChangeType         string         `json:"change_type"`
+	Classification     string         `json:"classification"`
+	Severity           string         `json:"severity"`
+	FingerprintVersion string         `json:"fingerprint_version"`
+	DiffDigest         string         `json:"diff_digest"`
+	FieldCount         int64          `json:"field_count"`
+	OccurrenceCount    int64          `json:"occurrence_count"`
+	FirstDetectedAt    Timestamp      `json:"first_detected_at"`
+	LastDetectedAt     Timestamp      `json:"last_detected_at"`
+	Payload            map[string]any `json:"payload"`
+	ResourceID         *string        `json:"resource_id,omitempty"`
+	DisplayName        *string        `json:"display_name,omitempty"`
+	ClearedAt          *Timestamp     `json:"cleared_at,omitempty"`
+}
+
 // NodeGroup is the generated Go form of the `NodeGroup` schema.
 // A logical grouping of nodes used for policy assignment and resource scope.
 type NodeGroup struct {
@@ -1944,6 +1974,13 @@ type NodeUpdate struct {
 	NodeGroupID        string   `json:"node_group_id,omitempty"`
 	Tags               []string `json:"tags,omitempty"`
 	CollectionPolicyID string   `json:"collection_policy_id,omitempty"`
+}
+
+// NodeWatchtower is the generated Go form of the `NodeWatchtower` schema.
+type NodeWatchtower struct {
+	Status    WatchtowerStatus     `json:"status"`
+	Instances []WatchtowerInstance `json:"instances"`
+	Updates   WatchtowerUpdatePage `json:"updates"`
 }
 
 // OAuthAccessToken is the generated Go form of the `OAuthAccessToken` schema.
@@ -3052,4 +3089,65 @@ type VersionNegotiation struct {
 	DeprecationPolicy   string   `json:"deprecation_policy"`
 	AdditiveGuarantees  []string `json:"additive_guarantees,omitempty"`
 	BreakingChangeRules []string `json:"breaking_change_rules,omitempty"`
+}
+
+// WatchtowerInstance is the generated Go form of the `WatchtowerInstance` schema.
+type WatchtowerInstance struct {
+	ContainerID    string     `json:"container_id"`
+	VersionKnown   bool       `json:"version_known"`
+	State          string     `json:"state"`
+	ObservedAt     Timestamp  `json:"observed_at"`
+	ReceivedAt     Timestamp  `json:"received_at"`
+	Name           *string    `json:"name,omitempty"`
+	Image          *string    `json:"image,omitempty"`
+	Version        *string    `json:"version,omitempty"`
+	Status         *string    `json:"status,omitempty"`
+	Health         *string    `json:"health,omitempty"`
+	ComposeProject *string    `json:"compose_project,omitempty"`
+	ComposeService *string    `json:"compose_service,omitempty"`
+	LogFormat      *string    `json:"log_format,omitempty"`
+	Detail         *string    `json:"detail,omitempty"`
+	LastActivityAt *Timestamp `json:"last_activity_at,omitempty"`
+	LastScanAt     *Timestamp `json:"last_scan_at,omitempty"`
+}
+
+// WatchtowerStatus is the generated Go form of the `WatchtowerStatus` schema.
+type WatchtowerStatus struct {
+	NodeID        NodeID    `json:"node_id"`
+	State         string    `json:"state"`
+	InstanceCount int64     `json:"instance_count"`
+	ObservedAt    Timestamp `json:"observed_at"`
+	ReceivedAt    Timestamp `json:"received_at"`
+	Detail        *string   `json:"detail,omitempty"`
+}
+
+// WatchtowerUpdate is the generated Go form of the `WatchtowerUpdate` schema.
+type WatchtowerUpdate struct {
+	UpdateID                    string    `json:"update_id"`
+	Outcome                     string    `json:"outcome"`
+	ScanAt                      Timestamp `json:"scan_at"`
+	ObservedAt                  Timestamp `json:"observed_at"`
+	ReceivedAt                  Timestamp `json:"received_at"`
+	EventID                     string    `json:"event_id"`
+	AuditSequence               int64     `json:"audit_sequence"`
+	WatchtowerContainerID       *string   `json:"watchtower_container_id,omitempty"`
+	WatchtowerName              *string   `json:"watchtower_name,omitempty"`
+	ContainerKey                *string   `json:"container_key,omitempty"`
+	ContainerResourceID         *string   `json:"container_resource_id,omitempty"`
+	PreviousContainerResourceID *string   `json:"previous_container_resource_id,omitempty"`
+	ContainerName               *string   `json:"container_name,omitempty"`
+	ComposeProject              *string   `json:"compose_project,omitempty"`
+	ComposeService              *string   `json:"compose_service,omitempty"`
+	Image                       *string   `json:"image,omitempty"`
+	PreviousDigest              *string   `json:"previous_digest,omitempty"`
+	ImageDigest                 *string   `json:"image_digest,omitempty"`
+	Reason                      *string   `json:"reason,omitempty"`
+}
+
+// WatchtowerUpdatePage is the generated Go form of the `WatchtowerUpdatePage` schema.
+type WatchtowerUpdatePage struct {
+	Items      []WatchtowerUpdate `json:"items"`
+	HasMore    bool               `json:"has_more"`
+	Limit      Limit              `json:"limit"`
+	NextCursor *string            `json:"next_cursor,omitempty"`
 }

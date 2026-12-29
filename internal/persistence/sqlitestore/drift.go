@@ -43,7 +43,7 @@ SELECT node_id, resource_kind, resource_key, resource_id, display_name, state, c
 	appendDriftFilter(&query, &args, filter)
 	if cursorKey != "" {
 		nodePart, kindPart, keyPart, ok := splitResourceCursor(cursorKey)
-		if !ok {
+		if !ok || nodePart == "" || kindPart == "" || keyPart == "" {
 			return persistence.DriftPage{}, persistence.ErrEmptyPage
 		}
 		fmt.Fprintf(&query,

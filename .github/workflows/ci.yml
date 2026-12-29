@@ -5100,23 +5100,6 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Prepare observation contract outputs for review
-        run: make contracts-bundle contracts-generate
-
-      - name: Save generated sources
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: observation-sources
-          retention-days: 1
-          path: |
-            contracts/generated/fleetops.v1.bundle.json
-            contracts/generated/contract.manifest.json
-            internal/api/generated/models.gen.go
-            internal/domain/contract/vocabulary.gen.go
-            web/src/api/contract.bundle.json
-            web/src/api/contract.manifest.json
-            web/src/api/schema.gen.ts
-
       - name: OpenAPI lint
         run: make contracts-lint
 

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/sagehou/FleetOps/internal/app"
@@ -10,12 +9,6 @@ import (
 )
 
 // Drift read handlers (#22).
-//
-// The frozen contract does not publish a drift route yet (#3/#40). This read-only adapter exists
-// so the production Control Plane actually constructs and serves the service the Agent's events
-// are projected into; it translates one query into one authorized service call and never decides
-// what drift means. The contract owner can replace the provisional shape when the route is
-// published.
 
 type driftListResponse struct {
 	Items      []driftRecordResponse `json:"items"`
@@ -58,14 +51,12 @@ func (s *Server) handleListDrift(w http.ResponseWriter, r *http.Request, actx ap
 		Cursor: strings.TrimSpace(query.Get("cursor")),
 		Order:  strings.TrimSpace(query.Get("order")),
 	}
-	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
-		limit, err := strconv.Atoi(raw)
-		if err != nil || limit < 0 {
-			problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "limit must be a non-negative integer"))
-			return
-		}
-		page.Limit = limit
+	limit, err := queryLimit(query.Get("limit"))
+	if err != nil {
+		problem(w, r, err)
+		return
 	}
+	page.Limit = limit
 	result, err := s.cfg.Services.Drift.ListDrifts(r.Context(),
 		actx.Actor(domain.TransportREST), filter, page)
 	if err != nil {
