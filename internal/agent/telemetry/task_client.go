@@ -29,7 +29,7 @@ var (
 	// ErrTaskLeaseLost means this Agent must stop using the lease. A progress
 	// refusal can also mean that the identity itself is no longer accepted.
 	ErrTaskLeaseLost = errors.New("the task lease is no longer held by this attempt")
-	// ErrTaskUnknownOutcome reports a result report against an unknown outcome that must be
+	// ErrTaskUnknownOutcome signals a progress or result report against an unknown outcome that must be
 	// reconciled instead.
 	ErrTaskUnknownOutcome = errors.New("the task outcome is unknown and requires reconciliation")
 )

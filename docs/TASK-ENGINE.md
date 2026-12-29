@@ -432,6 +432,13 @@ can require reconciliation even when no change occurred. An ordinary delivery
 error after confirmation remains advisory. A lost lease stops execution at any
 checkpoint. A matching `cancelling` response still requests cooperative stop.
 
+A progress refusal with `task_unknown_outcome` also stops dispatch at any
+checkpoint, including after a confirmed start. The executor must check its
+context before the next change. The loop discards the executor result and
+retains the started marker. If the same claim is replayed after restart,
+the Agent can only report Unknown. Earlier effects are not rolled back,
+and a report cannot resolve an Unknown task. Reconciliation remains required.
+
 Custom executors must invoke the provided progress callback before dispatch and
 honour cancellation on return. The loop cannot protect an executor that bypasses
 this checkpoint. These checks do not enable production polling or grant write access.

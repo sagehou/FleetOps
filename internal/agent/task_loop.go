@@ -462,7 +462,7 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		}
 		updated, err := l.options.Client.ReportTaskProgress(context.Background(), string(task.ID), report)
 		if err != nil {
-			if !confirmed || errors.Is(err, telemetry.ErrTaskLeaseLost) {
+			if !confirmed || errors.Is(err, telemetry.ErrTaskLeaseLost) || errors.Is(err, telemetry.ErrTaskUnknownOutcome) {
 				logger.Warn("task progress did not confirm safe execution; stopping at checkpoint")
 				onUnsafeLease()
 				return
