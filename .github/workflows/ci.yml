@@ -274,6 +274,7 @@ jobs:
         run: |
           set -o pipefail
           make go-auth-conformance
+          grep -Fq -- '--- PASS: TestOIDCTrustedFirstEnrollment (' dist/auth/test.log
 
       - name: Upload auth reports
         if: always()
