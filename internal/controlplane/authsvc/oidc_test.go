@@ -34,6 +34,9 @@ type mockOIDC struct {
 	clientID string
 
 	mu              sync.Mutex
+	pausePath       string
+	paused          chan struct{}
+	resume          chan struct{}
 	nonce           string
 	challenge       string
 	code            string
@@ -66,6 +69,20 @@ func newMockOIDC(t *testing.T) *mockOIDC {
 func (m *mockOIDC) issuer() string { return m.server.URL }
 
 func (m *mockOIDC) handle(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	if m.pausePath == r.URL.Path {
+		m.pausePath = ""
+		resume := m.resume
+		close(m.paused)
+		m.mu.Unlock()
+		select {
+		case <-resume:
+		case <-r.Context().Done():
+			return
+		}
+	} else {
+		m.mu.Unlock()
+	}
 	switch r.URL.Path {
 	case "/.well-known/openid-configuration":
 		writeTestJSON(w, map[string]any{

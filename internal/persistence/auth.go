@@ -252,6 +252,7 @@ type AuthRepository interface {
 	GetOIDCProvider(ctx context.Context, id string) (OIDCProvider, error)
 	GetOIDCProviderBySlug(ctx context.Context, slug string) (OIDCProvider, error)
 	InsertOIDCProvider(ctx context.Context, provider OIDCProvider) error
+	// UpdateOIDCProvider atomically invalidates pending authorizations for that provider.
 	UpdateOIDCProvider(ctx context.Context, provider OIDCProvider) error
 	DeleteOIDCProvider(ctx context.Context, id string) error
 	CountOIDCIdentitiesForProvider(ctx context.Context, providerID string) (int, error)

@@ -283,6 +283,9 @@ jobs:
         run: |
           set -o pipefail
           make go-auth-conformance
+          for name in TestOIDCApprovalRehearsal TestOIDCPendingAuthorizationRevocation TestOIDCPendingAuthorizationRollbackAndIsolation TestStepUpApprovalSession; do
+            grep -Fq -- "--- PASS: ${name} (" dist/auth/test.log
+          done
           for name in PreferencesAcrossRestart RejectsInvalidPatchAtomically AuthorizationRechecksAccount AuditRollback SessionRehearsal; do
             grep -E "^--- PASS: TestProfile${name} " dist/auth/test.log
           done
@@ -654,8 +657,8 @@ jobs:
             exit 1
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 111
-          for case_name in TestTaskLoopStopDeadline/timer-selected TestTaskLoopLeaseLossOverridesStop/{cancel-first,loss-first} TestTaskLoopWaitsForDetachedExecutor/{lease_lost,cancellation}; do
+          test "${count}" -ge 112
+          for case_name in TestTaskStoreTemplateIsolation/copies/{first,second} TestTaskLoopStopDeadline/timer-selected TestTaskLoopLeaseLossOverridesStop/{cancel-first,loss-first} TestTaskLoopWaitsForDetachedExecutor/{lease_lost,cancellation}; do
             grep -Fq -- "--- PASS: ${case_name} (" dist/tasks/test.log
           done
           for source in agent owner; do
