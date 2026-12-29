@@ -416,7 +416,9 @@ post-condition and reports structured step outcomes. See [OPERATIONS.md](OPERATI
   before contacting the server. After a stop timeout, later polls also return busy until the
   executor actually returns. The cancellation grace starts when the stop is requested.
   A return at or after that deadline counts as unconfirmed even when the timer and result
-  are both ready. The scheduler can back off and retry. A permanently stuck executor
+  are both ready. A known lease loss takes precedence over cancellation in either order.
+  The loop drops the report even when the lease is lost during the cancellation wait.
+  The scheduler can back off and retry. A permanently stuck executor
   keeps that loop unavailable. This guard cannot terminate a host operation or coordinate separate
   loops or processes. The durable attempt ledger and server leases still govern recovery.
 - The loop is disabled when there is no transport, no executor or no enrolled identity: an Agent

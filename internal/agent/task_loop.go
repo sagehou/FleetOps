@@ -344,11 +344,21 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 	case finished = <-done:
 		// Check for a stop even when the executor and the signal are both ready.
 		select {
-		case <-leaseLost:
-			return dropForLeaseLoss(true)
 		case stopDeadline = <-stopRequested:
 		default:
 		}
+	}
+	// A later progress response can invalidate the lease while we wait for
+	// cancellation. Never send a result after observing that loss, even if
+	// both signals and the executor result were ready at the same time.
+	select {
+	case <-leaseLost:
+		if finished.completed.IsZero() {
+			logger.Warn("lease lost while waiting for cancellation; dropping the report")
+			return nil
+		}
+		return dropForLeaseLoss(true)
+	default:
 	}
 	stoppedForCancellation := !stopDeadline.IsZero()
 	if stoppedForCancellation && !finished.stoppedBefore(stopDeadline) {

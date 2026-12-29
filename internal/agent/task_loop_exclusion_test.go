@@ -187,3 +187,48 @@ func TestTaskLoopStopDeadline(t *testing.T) {
 		t.Fatal("discarded a timely result")
 	}
 }
+
+// A final checkpoint can discover lease loss after cancellation has begun.
+type competingStops struct {
+	*fakeTaskClient
+	loseFirst bool
+	checks    int
+}
+
+func (c *competingStops) ReportTaskProgress(_ context.Context, id string, _ generated.TaskProgressReport) (generated.Task, error) {
+	c.checks++
+	if (c.checks == 1) == c.loseFirst {
+		return generated.Task{}, telemetry.ErrTaskLeaseLost
+	}
+	return generated.Task{ID: generated.TaskID(id), Status: generated.TaskStatusCancelling}, nil
+}
+
+func (c *competingStops) Execute(ctx context.Context, _ generated.Task, progress ProgressReporter) (generated.TaskResult, []generated.TaskStep) {
+	progress(0, "restart", nil)
+	<-ctx.Done()
+	progress(0, "stopped", nil)
+	return generated.TaskResult{Outcome: string(domain.TaskOutcomeCancelled)}, nil
+}
+
+func TestTaskLoopLeaseLossOverridesStop(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"cancel-first", "loss-first"} {
+		t.Run(order, func(t *testing.T) {
+			task := claimedTask()
+			client := &competingStops{
+				fakeTaskClient: &fakeTaskClient{claimResult: []generated.Task{task}},
+				loseFirst:      order == "loss-first",
+			}
+			loop, err := NewTaskLoop(TaskLoopOptions{
+				Client: client, Executor: client, AgentID: string(*task.ClaimedByAgentID), Attempts: newTestAttempts(t),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireCycleResult(t, runTaskCycle(loop), nil)
+			if client.checks != 2 || len(client.resultReports()) != 0 {
+				t.Fatal("lease loss must suppress the cancellation result")
+			}
+		})
+	}
+}
