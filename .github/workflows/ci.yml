@@ -5352,6 +5352,7 @@ jobs:
             TestAutomaticUnknownCheckIsBoundedAndReadOnly
             TestAutomaticUnknownCheckReadsTheFrozenEvidence
             TestReconciliationRefusalIsForbiddenAndAudited
+            TestStepUpApprovalSession
             TestStepUpRefusalIsForbiddenAndAudited
             TestStepUpAndReconciliationAuditIsComplete
           )

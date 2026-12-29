@@ -297,7 +297,7 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 	}
 	now := s.Now()
 	if actor.StepUpMethod == "" || actor.StepUpAt.IsZero() || actor.StepUpAt.After(now) ||
-		now.Sub(actor.StepUpAt) > domain.StepUpWindow {
+		now.Sub(actor.StepUpAt) >= domain.StepUpWindow {
 		return domain.Approval{}, app.NewAuthError(app.AuthCodeStepUpRequired,
 			"fresh MFA evidence is required to approve or reject a plan")
 	}

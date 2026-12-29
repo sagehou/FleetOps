@@ -300,7 +300,7 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 
 APPROVAL_DIR ?= $(DIST_DIR)/approval
 APPROVAL_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
-APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestPlanRoutesCreateApproveAndSubmit
+APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestStepUpApprovalSession|TestPlanRoutesCreateApproveAndSubmit
 
 .PHONY: approval-test
 approval-test: ## Run the risk, plan, approval and audit tests
@@ -343,6 +343,7 @@ approval-verify: approval-test approval-coverage ## Run the approval gate and as
 		TestRevocationInvalidatesThePlan \
 		TestPlanScopeAndUnknownOperationAreRefused \
 		TestPlanAndApprovalArePersisted \
+		TestStepUpApprovalSession \
 		TestPlanRoutesCreateApproveAndSubmit; do \
 		grep -q -- "--- PASS: $$test" $(APPROVAL_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
@@ -469,6 +470,7 @@ stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up
 		TestAutomaticUnknownCheckIsBoundedAndReadOnly \
 		TestAutomaticUnknownCheckReadsTheFrozenEvidence \
 		TestReconciliationRefusalIsForbiddenAndAudited \
+		TestStepUpApprovalSession \
 		TestStepUpRefusalIsForbiddenAndAudited \
 		TestStepUpAndReconciliationAuditIsComplete; do \
 		grep -q -- "--- PASS: $$test" $(STEPUP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \

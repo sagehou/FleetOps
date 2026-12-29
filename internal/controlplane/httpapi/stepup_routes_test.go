@@ -32,9 +32,7 @@ type stepUpClock struct {
 
 func (c *stepUpClock) Now() time.Time { return c.now }
 
-// newStepUpRouteServer wires the real plan/task services behind the real adapter with a movable
-// clock and a real denial recorder.
-func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *stepUpClock) {
+func newApprovalEngine(t *testing.T, clock domain.Clock) (*sqlitestore.Store, *tasks.Service) {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
@@ -50,8 +48,7 @@ func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	now := time.Now().UTC().Truncate(time.Second)
-	clock := &stepUpClock{now: now}
+	now := clock.Now()
 	node, err := domain.NewNode(routeNodeID, "stepup-route-node", now)
 	if err != nil {
 		t.Fatalf("build node: %v", err)
@@ -72,6 +69,16 @@ func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *
 	if err != nil {
 		t.Fatalf("build task engine: %v", err)
 	}
+	return store, engine
+}
+
+// newStepUpRouteServer wires the real plan/task services behind the real adapter with a movable
+// clock and a real denial recorder.
+func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *stepUpClock) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := &stepUpClock{now: now}
+	store, engine := newApprovalEngine(t, clock)
 	authService, err := authsvc.New(store, authsvc.Config{Clock: clock})
 	if err != nil {
 		t.Fatalf("build auth service: %v", err)
@@ -88,6 +95,7 @@ func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *
 			ID:            "session-stepup-route",
 			UserID:        routeUserID,
 			MFAAt:         now,
+			MFAMethod:     domain.MFAMethodTOTP,
 			IdleExpiresAt: now.Add(time.Hour),
 		},
 		EffectiveScopes: []domain.ResourceScope{domain.InstanceScope()},

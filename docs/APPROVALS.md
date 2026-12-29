@@ -135,11 +135,13 @@ A decision requires all of the following; any refusal is a stable problem code:
 | approval is still `pending` and inside its window | `approval_expired` / state conflict |
 | plan is still `proposed` | `plan_not_executable` |
 
-Fresh MFA is five minutes (`domain.StepUpWindow`). The adapter copies `session.MFAAt` into the
-actor's `StepUpAt`; the service rechecks it against its own clock. A client cannot manufacture the
-instant. The request's `step_up_method` is recorded as evidence; the authoritative security fact is
-the session's MFA instant, because the session records when MFA happened but not which factor was
-used.
+REST approval, rejection and renewal require the current user's authenticated session.
+The required `step_up_method` must exactly match the session's verified `totp` or
+`recovery_code`. The service checks the session's `MFAAt` at decision time and refuses
+future timestamps and evidence aged five minutes or more with `403 step_up_required`.
+A generic IdP MFA claim or legacy session without a verified local method requires fresh
+local verification. A rejected method assertion leaves the plan and approval unchanged
+and produces an `authz.denied` event.
 
 **Self-approval** is allowed only when the requester also holds `plans.approve` (the Owner/Admin
 presets) and has fresh MFA. The decision is marked `self_approved` on the approval row and in audit.
@@ -289,5 +291,3 @@ list, so a renamed or removed acceptance test fails the gate instead of shrinkin
   unchanged. This is the #43 "re-verify before execution" rule (see "Execution step-up" above).
 - **Emergency override and Unknown reconciliation.** Implemented by #43; see
   [TASK-ENGINE.md](TASK-ENGINE.md#unknown-outcome-reconciliation) and "Emergency override" above.
-- **Step-up factor evidence.** The session stores the MFA instant, not the factor. The request's
-  declared method is recorded; the freshness check is the security boundary.

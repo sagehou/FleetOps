@@ -166,6 +166,12 @@ type ownerHTTPState struct {
 
 func setupOwnerHTTP(t *testing.T, server *httpapi.Server, service *authsvc.Service, clock *fakeClock) ownerHTTPState {
 	t.Helper()
+	return setupOwnerHTTPWithMethod(t, server, service, clock, generated.MFAMethodTOTP)
+}
+
+func setupOwnerHTTPWithMethod(t *testing.T, server *httpapi.Server, service *authsvc.Service,
+	clock *fakeClock, method generated.MFAMethod) ownerHTTPState {
+	t.Helper()
 	ctx := context.Background()
 	token, err := service.RotateSetupToken(ctx)
 	if err != nil {
@@ -192,7 +198,7 @@ func setupOwnerHTTP(t *testing.T, server *httpapi.Server, service *authsvc.Servi
 	if completeResult.status != http.StatusOK {
 		t.Fatalf("setup complete = %d: %s", completeResult.status, completeResult.body)
 	}
-	decodeResponse[generated.SetupCompleteResult](t, completeResult)
+	complete := decodeResponse[generated.SetupCompleteResult](t, completeResult)
 	// Setup consumed this step; a login immediately afterwards must use the next code.
 	clock.Advance(30 * time.Second)
 	loginCode, err := auth.TOTPCode(begin.TOTPSecret, auth.TOTPStep(clock.Now()))
@@ -200,6 +206,12 @@ func setupOwnerHTTP(t *testing.T, server *httpapi.Server, service *authsvc.Servi
 		t.Fatalf("login TOTPCode: %v", err)
 	}
 
+	if method == generated.MFAMethodRecoveryCode {
+		if len(complete.RecoveryCodes) == 0 {
+			t.Fatal("setup issued no recovery codes")
+		}
+		loginCode = complete.RecoveryCodes[0]
+	}
 	loginResult := doRequest(t, server, http.MethodPost, "/api/v1/auth/login", generated.LoginRequest{
 		Username: stringPointer("owner"), Password: ownerPassword,
 	}, nil, testOrigin, "")
@@ -212,7 +224,7 @@ func setupOwnerHTTP(t *testing.T, server *httpapi.Server, service *authsvc.Servi
 		t.Fatalf("MFA cookie = %+v, want an HttpOnly scoped cookie", mfaCookie)
 	}
 	verifyResult := doRequest(t, server, http.MethodPost, "/api/v1/auth/mfa/verify", generated.MFAVerifyRequest{
-		ChallengeID: login.ChallengeID, Method: generated.MFAMethodTOTP, Code: loginCode,
+		ChallengeID: login.ChallengeID, Method: method, Code: loginCode,
 	}, map[string]string{"fleetops_mfa": mfaCookie.Value}, testOrigin, "")
 	if verifyResult.status != http.StatusOK {
 		t.Fatalf("MFA verify = %d: %s", verifyResult.status, verifyResult.body)

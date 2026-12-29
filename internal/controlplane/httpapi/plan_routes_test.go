@@ -86,6 +86,7 @@ func newPlanRouteServer(t *testing.T) (*httptest.Server, app.AuthContext) {
 			ID:            "session-plan-route",
 			UserID:        routeUserID,
 			MFAAt:         now,
+			MFAMethod:     domain.MFAMethodTOTP,
 			IdleExpiresAt: now.Add(time.Hour),
 		},
 		EffectiveScopes: []domain.ResourceScope{domain.InstanceScope()},
