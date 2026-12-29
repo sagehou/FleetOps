@@ -173,7 +173,13 @@ Detection is local, rolling and dimensioned by series plus labels:
   key and the `(node_id, series_key, labels, window_end)` read index. `Service.ListMetricAggregates`
   is the authorized human read path keyed by `(node, series_key, labels, window_end)` with
   `nodes.metrics.read` and node scope; API v1 still publishes no metrics query route, so no
-  adapter invents one. The store, read-back and migration are covered by
+  adapter invents one. Within a node the internal read orders by series, canonical
+  labels, window end, batch ID and window start. The last key separates windows
+  ending together in one batch. Each page applies the current node grant. The
+  opaque cursor now encodes all five values as a JSON array. A caller holding
+  a legacy four-field cursor receives `ErrEmptyPage` and must restart pagination.
+  No stored metric rows change. The read and migration tests include
+  `TestMetricAggregateWindowPagination`,
   `TestMetricAggregatesWithLabelsPersistAndReadByDimension`,
   `TestMetricAggregatesReadBackByDimension` and
   `TestMetricAggregatesMigrationPreservesUnlabelledRows`. Cross-metric alerting beyond the
