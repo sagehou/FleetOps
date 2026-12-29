@@ -337,7 +337,7 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 
 APPROVAL_DIR ?= $(DIST_DIR)/approval
 APPROVAL_PACKAGES := ./internal/controlplane/tasks/... ./internal/domain/... ./internal/persistence/sqlitestore/... ./internal/controlplane/httpapi/...
-APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestFreshMFAWindow|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestPlanRoutesCreateApproveAndSubmit
+APPROVAL_TEST_PATTERN := TestAssessRiskMatrix|TestAssessRiskImpactEscalation|TestAssessRiskRefusesUnknownOperations|TestPlanFingerprintBindsMaterialContent|TestHashParametersIsCanonical|TestFreshMFAWindow|TestApprovalRequiresFreshStepUp|TestApprovalRejectsFingerprintMismatch|TestApprovalExpiresByRisk|TestAgentCannotApprove|TestPlanRiskGradingAndApprovalRequirement|TestPlanRiskEscalationUsesTargetScope|TestPlanCreateIsIdempotentAndFingerprintBound|TestApprovalRequiresAuthorityScopeAndFreshMFA|TestApprovalGrantsOnceAndIsAudited|TestSelfApprovalWithoutAuthorityIsRefused|TestSelfApprovalIsRecorded|TestParameterChangeInvalidatesTheDecision|TestRejectionEndsThePlan|TestApprovalExpiryAndSweep|TestRevocationInvalidatesThePlan|TestPlanScopeAndUnknownOperationAreRefused|TestPlanAndApprovalArePersisted|TestStepUpApprovalSession|TestPlanRoutesCreateApproveAndSubmit
 
 .PHONY: approval-test
 approval-test: ## Run the risk, plan, approval and audit tests
@@ -381,6 +381,7 @@ approval-verify: approval-test approval-coverage ## Run the approval gate and as
 		TestRevocationInvalidatesThePlan \
 		TestPlanScopeAndUnknownOperationAreRefused \
 		TestPlanAndApprovalArePersisted \
+		TestStepUpApprovalSession \
 		TestPlanRoutesCreateApproveAndSubmit; do \
 		grep -q -- "--- PASS: $$test" $(APPROVAL_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
 		count=$$((count + 1)); \
@@ -515,6 +516,7 @@ stepup-verify: stepup-test stepup-test-repeat stepup-coverage ## Run the step-up
 		TestAutomaticUnknownCheckIsBoundedAndReadOnly \
 		TestAutomaticUnknownCheckReadsTheFrozenEvidence \
 		TestReconciliationRefusalIsForbiddenAndAudited \
+		TestStepUpApprovalSession \
 		TestStepUpRefusalIsForbiddenAndAudited \
 		TestStepUpAndReconciliationAuditIsComplete; do \
 		grep -q -- "--- PASS: $$test" $(STEPUP_DIR)/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
@@ -1485,7 +1487,7 @@ legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run
 SKILLS_DIR ?= $(DIST_DIR)/skills
 SKILLS_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/skills/... ./internal/mcp/... ./internal/controlplane/mcpapi/... ./internal/controlplane/httpapi/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane ./cmd/fleetopsctl
 SKILLS_TEST_RUN ?= TestSkill|TestMCPRemainsUsableWithoutSkillInstalled|TestMigrationHistoryIsContiguousThrough0039
-SKILLS_REPEAT_RUN ?= TestSkillAtomicInstallRollsBackOnFailure|TestSkillUninstallDoesNotAffectRunningTask|TestSkillGitHubInstallVersionLockAndUpdateCheck|TestSkillDynamicContextFiltersByCurrentPermissions
+SKILLS_REPEAT_RUN ?= TestSkillAtomicInstallRollsBackOnFailure|TestSkillUninstallDoesNotAffectRunningTask|TestSkillGitHubInstallVersionLockAndUpdateCheck|TestSkillDynamicContextFiltersByCurrentPermissions|TestSkillStoredLocationBoundary|TestSkillManagedDirectoryLinks
 
 .PHONY: skills-test
 skills-test: ## Run Skill declaration, source, install, update, uninstall and MCP tests
@@ -1522,6 +1524,9 @@ skills-verify: skills-test skills-test-repeat skills-coverage ## Run the Skill c
 		TestSkillUninstallDoesNotAffectRunningTask \
 		TestSkillAuditRecordsWhoSkillVersionSourceHashResult \
 		TestSkillDynamicContextFiltersByCurrentPermissions \
+		TestSkillStoredLocationBoundary \
+		TestSkillManagedDirectoryLinks \
+		TestSkillCustomInstallPath \
 		TestSkillDownloadAndReinstallBundle \
 		TestSkillHTTPRoutesAreMounted \
 		TestSkillHTTPInstallFromBundle \

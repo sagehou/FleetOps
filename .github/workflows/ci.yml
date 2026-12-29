@@ -4603,6 +4603,9 @@ jobs:
             TestSkillUninstallDoesNotAffectRunningTask
             TestSkillAuditRecordsWhoSkillVersionSourceHashResult
             TestSkillDynamicContextFiltersByCurrentPermissions
+            TestSkillStoredLocationBoundary
+            TestSkillManagedDirectoryLinks
+            TestSkillCustomInstallPath
             TestSkillDownloadAndReinstallBundle
             TestSkillHTTPRoutesAreMounted
             TestSkillHTTPInstallFromBundle
@@ -5394,6 +5397,7 @@ jobs:
             TestAutomaticUnknownCheckIsBoundedAndReadOnly
             TestAutomaticUnknownCheckReadsTheFrozenEvidence
             TestReconciliationRefusalIsForbiddenAndAudited
+            TestStepUpApprovalSession
             TestStepUpRefusalIsForbiddenAndAudited
             TestStepUpAndReconciliationAuditIsComplete
           )

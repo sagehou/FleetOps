@@ -138,8 +138,11 @@ A decision requires all of the following; any refusal is a stable problem code:
 The service accepts MFA when `verified_at <= now < verified_at + 5 minutes`. It checks the
 session's `MFAAt` against the service clock and checks again inside the write transaction.
 Both approval and rejection store this instant as `step_up_at`. The decision has its own
-`decided_at` timestamp. The method must belong to the contract vocabulary. The session still
-lacks an independent record of the method, so the label comes from the request.
+`decided_at` timestamp. REST approval, rejection and renewal require the authenticated
+user's session. The required `step_up_method` must exactly match its verified `totp` or
+`recovery_code`. A generic IdP claim or legacy session without a verified local method
+requires fresh local verification. A rejected assertion yields `403 step_up_required`
+and an `authz.denied` event without changing the plan or approval.
 
 **Self-approval** is allowed only when the requester also holds `plans.approve` (the Owner/Admin
 presets) and has fresh MFA. The decision is marked `self_approved` on the approval row and in audit.
@@ -296,5 +299,3 @@ list, so a renamed or removed acceptance test fails the gate instead of shrinkin
   unchanged. This is the #43 "re-verify before execution" rule (see "Execution step-up" above).
 - **Emergency override and Unknown reconciliation.** Implemented by #43; see
   [TASK-ENGINE.md](TASK-ENGINE.md#unknown-outcome-reconciliation) and "Emergency override" above.
-- **Step-up factor evidence.** The session stores the MFA instant, not the factor. The request's
-  declared method is recorded; the freshness check is the security boundary.
