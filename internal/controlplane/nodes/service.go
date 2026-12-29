@@ -175,14 +175,8 @@ func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.Nod
 
 	replayed := false
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		if err := requireDestination(actor, node.NodeGroupID); err != nil {
-			return err
-		}
 		record, findErr := repos.Nodes().FindNodeCreateIdempotency(ctx, actor.Principal.ID, input.IdempotencyKey)
 		if findErr == nil {
-			if record.RequestHash != requestHash {
-				return ErrIdempotencyConflict
-			}
 			stored, getErr := repos.Nodes().GetNode(ctx, record.NodeID)
 			if getErr != nil {
 				return getErr
@@ -191,12 +185,21 @@ func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.Nod
 			if !canAccessNode(actor, stored) {
 				return app.NewAuthError(app.AuthCodePermissionDenied, "the node is outside the caller's resource scope")
 			}
+			if record.RequestHash != requestHash {
+				return ErrIdempotencyConflict
+			}
+			if err := requireRead(actor); err != nil {
+				return err
+			}
 			*node = stored
 			replayed = true
 			return nil
 		}
 		if !errors.Is(findErr, persistence.ErrNotFound) {
 			return findErr
+		}
+		if err := requireDestination(actor, node.NodeGroupID); err != nil {
+			return err
 		}
 		if err := requireActiveGroup(ctx, repos, node.NodeGroupID); err != nil {
 			return err

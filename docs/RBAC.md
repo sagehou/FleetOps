@@ -84,8 +84,8 @@ The persisted scope types are `instance`, `node_group`, `node` and `resource`.
 The node service checks both the current node and the destination on membership changes.
 A direct node grant alone cannot assign a group. Moving to no group requires instance scope,
 as does creating an ungrouped node. An archived group can retain existing members, but
-cannot receive new ones. A create replay checks the stored node's current visibility before
-returning it. Group and metadata HTTP registration still depend on #142.
+cannot receive new ones. A create replay requires write and read permissions
+and checks the stored node's current visibility. It does not reassign the original group. Group and metadata HTTP registration still depend on #142.
 
 Effective scope is re-read on every authenticated request. No decision is cached between requests.
 A permission or scope reduction therefore applies to the next request, including an in-flight

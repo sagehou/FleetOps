@@ -28,6 +28,11 @@ func TestNodeMembershipAuthorization(t *testing.T) {
 	id := created.Value.ID
 	nodeOnly := owner
 	nodeOnly.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: id}}
+	newInput := input
+	newInput.IdempotencyKey = "direct-node-only"
+	if _, err := service.CreateNode(ctx, nodeOnly, newInput); !isCode(err, app.AuthCodePermissionDenied) {
+		t.Fatalf("direct node grant created a member: %v", err)
+	}
 	name := "unauthorized"
 	for _, actor := range []app.Actor{scoped, nodeOnly} {
 		for _, target := range []*domain.NodeGroupID{&b, nil} {
@@ -58,6 +63,19 @@ func TestNodeMembershipAuthorization(t *testing.T) {
 	result, err := service.CreateNode(ctx, both, input)
 	if err != nil || !result.Replayed || result.Value.NodeGroupID == nil || *result.Value.NodeGroupID != b {
 		t.Fatalf("authorized replay lost the current group: %v", err)
+	}
+	currentOnly := owner
+	currentOnly.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNodeGroup, ID: b}}
+	for _, actor := range []app.Actor{currentOnly, nodeOnly} {
+		replay, err := service.CreateNode(ctx, actor, input)
+		if err != nil || !replay.Replayed || replay.Value.ID != id {
+			t.Fatalf("current visibility should permit readback: %v", err)
+		}
+	}
+	writeOnly := currentOnly
+	writeOnly.Permissions = []domain.Permission{domain.PermissionNodesWrite}
+	if _, err := service.CreateNode(ctx, writeOnly, input); !isCode(err, app.AuthCodePermissionDenied) {
+		t.Fatalf("replay without read permission: %v", err)
 	}
 	target = nil
 	if got, err := service.UpdateNodeMetadata(ctx, owner, id, app.NodeMetadataPatch{NodeGroupID: &target}); err != nil || got.NodeGroupID != nil {
@@ -130,7 +148,8 @@ func TestNodeMembershipConcurrentEdits(t *testing.T) {
 	service, store, actor := newService(t)
 	const id = "55555555-5555-4555-8555-555555555555"
 	createNode(t, store, id, "before", nil)
-	group := createGroup(t, store, "66666666-6666-4666-8666-666666666666", "target", nil)
+	parent := createGroup(t, store, "77777777-7777-4777-8777-777777777777", "parent", nil)
+	group := createGroup(t, store, "66666666-6666-4666-8666-666666666666", "target", &parent)
 	target := &group
 	name := "after"
 	tags := []string{"edge"}
