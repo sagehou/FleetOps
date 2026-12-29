@@ -131,9 +131,13 @@ Native login is unaffected by a missing, disabled, misconfigured or unreachable 
 - Auto-provisioning is opt-in, requires a non-empty `issuer|subject` allowlist, and creates the
   lowest role (`viewer`). The provisioned account has no usable local credential; an administrator
   reset is required for native login. It must complete local MFA enrollment on first sign-in.
-- Disabling a provider invalidates pending flows at the callback (the provider is re-read and must
-  still be enabled) and never deletes accounts, links or audit history. Deleting a provider is
-  refused while identities are linked.
+- Saving any provider edit, including a display name change, invalidates that provider's pending
+  login and linking requests in the same transaction. Start a new flow after an edit. Re-enabling
+  a provider cannot revive pending requests. Existing sessions, accounts, links and audit history
+  remain intact. Deletion is refused while identities are linked.
+- The authentication service checks the provider again after discovery and checks the state
+  deadline before token exchange and again when consuming the state. An exchange that reaches
+  the deadline cannot create an account, link, local MFA challenge or session.
 
 ## Local recovery
 
