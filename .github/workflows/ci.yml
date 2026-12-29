@@ -1729,6 +1729,9 @@ jobs:
             TestMetricBufferDropsOldestWhenFull
             TestOfflineBufferRetentionBoundary
             TestOversizedPayloadIsDroppedBeforeSending
+            TestHTTPClientRequiresAuthenticationAndTLS
+            TestSignedTransportOrigin
+            TestCheckLocalPreservesOutbox
             TestHTTPClientPostsToFrozenRoutes
             TestHTTPClientClassifiesFailures
             TestProcCollectorSamplesMetrics

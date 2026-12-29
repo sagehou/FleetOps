@@ -201,7 +201,13 @@ func run(args []string, stdout io.Writer) error {
 	logger := slog.New(handler).With(slog.String("service", serviceName))
 
 	if *check {
-		return runCheck(*dataDir, logger, stdout)
+		return runCheck(agent.Options{
+			DataDir:           *dataDir,
+			Logger:            logger,
+			ServerURL:         *server,
+			AllowInsecureHTTP: *allowInsecureHTTP,
+			TLSMode:           *tlsMode,
+		}, stdout)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -491,25 +497,16 @@ func lifecycleAdapters(scope adapters.UnitScope, options hostOptions) (adapters.
 // It is the diagnostic a systemd unit or an operator runs to answer "is this Agent
 // healthy" without starting the loops. It exits non-zero when the report is not ok,
 // so a unit file can depend on the exit status alone.
-func runCheck(dataDir string, logger *slog.Logger, stdout io.Writer) error {
+func runCheck(options agent.Options, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 
-	runtime, err := agent.New(ctx, agent.Options{DataDir: dataDir, Logger: logger})
+	report, err := agent.CheckLocal(ctx, options)
 	if err != nil {
 		return err
 	}
-
-	report := runtime.Health()
-	// Shutdown closes the database opened for the check. The report is already a
-	// value, so it survives the close.
-	shutdownErr := runtime.Shutdown(ctx)
-
 	if err := json.NewEncoder(stdout).Encode(report); err != nil {
 		return fmt.Errorf("write health report: %w", err)
-	}
-	if shutdownErr != nil {
-		return fmt.Errorf("close local state after check: %w", shutdownErr)
 	}
 	if report.State != "ok" {
 		return fmt.Errorf("agent health is %s", report.State)

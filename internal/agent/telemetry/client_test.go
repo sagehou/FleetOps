@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -231,5 +232,40 @@ func TestHTTPClientRejectsMalformedAcknowledgement(t *testing.T) {
 	})
 	if !errors.Is(err, agenttelemetry.ErrPermanent) {
 		t.Fatalf("error = %v, want ErrPermanent", err)
+	}
+}
+
+func TestSignedTransportOrigin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw      string
+		override bool
+		accept   bool
+	}{
+		{"https://fleet.example/", false, true},
+		{"http://127.0.0.1:8080", false, false},
+		{"http://127.0.0.1:8080", true, true},
+		{"http://[::1]:8080/", true, true},
+		{"http://LOCALHOST:8080", true, true},
+		{"http://localhost.example", true, false},
+		{"http://192.0.2.1", true, false},
+		{"http://[2001:db8::1]", true, false},
+		{"https://:8443", true, false},
+		{"https://user:private-marker@fleet.example", true, false},
+		{"https://fleet.example:private-marker", true, false},
+		{"https://fleet.example/private-marker", true, false},
+		{"https://fleet.example/%2f", true, false},
+		{"https://fleet.example?token=private-marker", true, false},
+		{"https://fleet.example#private-marker", true, false},
+	} {
+		_, err := agenttelemetry.NewHTTPClient(agenttelemetry.HTTPConfig{
+			BaseURL: tc.raw, Signer: &testSigner{}, AllowInsecureHTTP: tc.override,
+		})
+		if (err == nil) != tc.accept {
+			t.Fatalf("origin %q accepted=%t, want %t", tc.raw, err == nil, tc.accept)
+		}
+		if err != nil && strings.Contains(err.Error(), "private-marker") {
+			t.Fatal("origin diagnostic disclosed input")
+		}
 	}
 }

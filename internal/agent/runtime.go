@@ -380,6 +380,27 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	return runtime, nil
 }
 
+// CheckLocal validates startup state and transport settings without starting
+// workers. Only the database needs closing. Runtime.Shutdown would attempt
+// delivery of pending reports, possibly to a diagnostic server override.
+func CheckLocal(ctx context.Context, options Options) (health.Report, error) {
+	r, err := New(ctx, Options{
+		DataDir:           options.DataDir,
+		Logger:            options.Logger,
+		ServerURL:         options.ServerURL,
+		AllowInsecureHTTP: options.AllowInsecureHTTP,
+		TLSMode:           options.TLSMode,
+	})
+	if err != nil {
+		return health.Report{}, err
+	}
+	report := r.Health()
+	if err := r.db.Close(); err != nil {
+		return health.Report{}, fmt.Errorf("close diagnostic database: %w", err)
+	}
+	return report, nil
+}
+
 // PrivilegedHelperStatus reports the restricted-helper decision taken at start-up (#52).
 //
 // It is the readable record behind the start-up log line: whether a helper was configured, which
