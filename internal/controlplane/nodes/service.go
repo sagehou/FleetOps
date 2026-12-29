@@ -45,12 +45,15 @@ type Config struct {
 	Clock domain.Clock
 	// NewID overrides identifier generation in tests. It must return a canonical UUID.
 	NewID func() (string, error)
+	// Audit binds group changes to the transaction-aware audit service.
+	Audit AuditRecorder
 	// Logger receives operational lines without payloads.
 	Logger *slog.Logger
 }
 
 // Service implements app.NodeService.
 type Service struct {
+	audit AuditRecorder
 	store persistence.Store
 	clock domain.Clock
 	newID func() (string, error)
@@ -72,7 +75,7 @@ func New(config Config) (*Service, error) {
 	if config.Logger == nil {
 		config.Logger = slog.New(slog.DiscardHandler)
 	}
-	return &Service{store: config.Store, clock: config.Clock, newID: config.NewID}, nil
+	return &Service{audit: config.Audit, store: config.Store, clock: config.Clock, newID: config.NewID}, nil
 }
 
 func (s *Service) now() domain.Timestamp { return s.clock.Now().UTC() }
