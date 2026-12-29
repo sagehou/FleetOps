@@ -69,6 +69,8 @@ tags:
     description: Optional external identity provider configuration.
   - name: mcp
     description: MCP 2026-07-28 request metadata and application subscription leases.
+  - name: skills
+    description: Optional Skill installations and client packages.
   - name: logs
     description: Bounded, redacted log excerpts and restricted live log streams.
 x-fleetops-versioning:
@@ -2476,6 +2478,532 @@ paths:
           $ref: './components/common.yaml#/responses/NotFound'
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/skills:
+    get:
+      operationId: listSkills
+      tags: [skills]
+      summary: List active Skill installations
+      description: The default page contains up to 50 entries. The service caps the effective limit at 100.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: scope
+          in: query
+          schema: { type: string, enum: [global, project] }
+        - name: scope_key
+          in: query
+          description: Project key for project scope. Omit for global scope.
+          schema: { type: string }
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - name: cursor
+          in: query
+          description: Opaque next_cursor from the previous page with the same scope.
+          schema: { type: string }
+      responses:
+        '200':
+          description: List active Skill installations.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/SkillPage'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+    post:
+      operationId: installSkill
+      tags: [skills]
+      summary: Install a verified Skill
+      description: Supply a base64 bundle or a GitHub source with an expected SHA-256. Global scope and pinning are the defaults. JSON is limited to 512 KiB.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/clients.yaml#/schemas/SkillInstallRequest'
+      responses:
+        '201':
+          description: Install a verified Skill.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/SkillInstallation'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/skills/{name}:
+    get:
+      operationId: getSkill
+      tags: [skills]
+      summary: Read one Skill installation
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [global, project], default: global }
+        - name: scope_key
+          in: query
+          description: Project key for project scope. Omit for global scope.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Read one Skill installation.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/SkillInstallation'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+    patch:
+      operationId: updateSkill
+      tags: [skills]
+      summary: Update a Skill revision
+      description: Supply a base64 bundle or a GitHub source with an expected SHA-256. Updating a pinned installation requires explicitly setting pinned to false. JSON is limited to 512 KiB.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/clients.yaml#/schemas/SkillUpdateRequest'
+      responses:
+        '200':
+          description: Update a Skill revision.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/SkillUpdateResult'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+    delete:
+      operationId: uninstallSkill
+      tags: [skills]
+      summary: Detach one Skill installation
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [global, project], default: global }
+        - name: scope_key
+          in: query
+          description: Project key for project scope. Omit for global scope.
+          schema: { type: string }
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Detach one Skill installation.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/SkillRemoval'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/skills/{name}/check-update:
+    post:
+      operationId: checkSkillUpdate
+      tags: [skills]
+      summary: Compare the configured source with the installed revision
+      description: Read-only comparison. Does not install the available revision.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [global, project], default: global }
+        - name: scope_key
+          in: query
+          description: Project key for project scope. Omit for global scope.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Compare the configured source with the installed revision.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/SkillUpdateCheck'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/skills/{name}/download:
+    get:
+      operationId: downloadSkill
+      tags: [skills]
+      summary: Download the canonical Skill declaration
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [global, project], default: global }
+        - name: scope_key
+          in: query
+          description: Project key for project scope. Omit for global scope.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Download the canonical Skill declaration.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+            Content-Disposition:
+              schema: { type: string }
+            X-FleetOps-Content-SHA256:
+              description: SHA-256 of the exact bytes of the downloaded attachment.
+              schema: { type: string, pattern: '^[a-f0-9]{64}$' }
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/SkillBundle'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/skills/{name}/client-package:
+    get:
+      operationId: getSkillClientPackage
+      tags: [skills]
+      summary: Render a Skill package for one client
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,62}$' }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [global, project], default: global }
+        - name: scope_key
+          in: query
+          description: Project key for project scope. Omit for global scope.
+          schema: { type: string }
+        - name: client
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: Render a Skill package for one client.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/SkillClientPackage'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/mcp/client-profiles:
+    get:
+      operationId: listMcpClientProfiles
+      tags: [mcp]
+      summary: List supported MCP client profiles
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: List supported MCP client profiles.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/McpClientProfiles'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/mcp/client-configs:
+    get:
+      operationId: listMcpClientConfigs
+      tags: [mcp]
+      summary: List the current account’s MCP client configurations
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: List the current account’s MCP client configurations.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/McpClientConfigs'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+
+  /api/v1/users/{userId}/mcp/client-configs/{alias}:
+    get:
+      operationId: getMcpClientConfig
+      tags: [mcp]
+      summary: Read a saved MCP client configuration
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: Use me or the authenticated account ID. Other accounts are refused.
+          schema: { type: string, minLength: 1 }
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string, maxLength: 32, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$' }
+      responses:
+        '200':
+          description: Read a saved MCP client configuration.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/McpClientConfig'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+    put:
+      operationId: upsertMcpClientConfig
+      tags: [mcp]
+      summary: Save an MCP client configuration and render its entry
+      description: The server derives ownership and contract version. Omitted endpoint and empty scopes use deployment defaults.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: Use me or the authenticated account ID. Other accounts are refused.
+          schema: { type: string, minLength: 1 }
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string, maxLength: 32, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$' }
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './components/clients.yaml#/schemas/McpClientConfigInput'
+      responses:
+        '200':
+          description: Save an MCP client configuration and render its entry.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/clients.yaml#/schemas/McpClientConfig'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteMcpClientConfig
+      tags: [mcp]
+      summary: Remove a saved MCP client configuration
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: Use me or the authenticated account ID. Other accounts are refused.
+          schema: { type: string, minLength: 1 }
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string, maxLength: 32, pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$' }
+        - $ref: './components/auth.yaml#/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Remove a saved MCP client configuration.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '409':
+          $ref: './components/common.yaml#/responses/Conflict'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+        '503':
+          $ref: './components/common.yaml#/responses/ServiceUnavailable'
 
   /api/v1/nodes/{nodeId}/drift:
     get:
