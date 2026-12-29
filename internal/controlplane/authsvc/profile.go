@@ -19,11 +19,20 @@ func profileDenied() error {
 // Record refusals after the read transaction or failed write has released its connection.
 func (s *Service) profileError(ctx context.Context, actor app.Actor, err error) error {
 	mapped := mapStoreError(err)
-	if authErr, ok := app.AsAuthError(mapped); ok && authErr.Code == app.AuthCodePermissionDenied && actor.Principal.ID != "" {
-		actor.Principal.DisplayName = ""
-		if auditErr := s.RecordDenial(ctx, actor, nil, "profile_access_denied"); auditErr != nil {
-			return auditErr
-		}
+	authErr, ok := app.AsAuthError(mapped)
+	if !ok || authErr.Code != app.AuthCodePermissionDenied {
+		return mapped
+	}
+	// An incomplete principal cannot be attributed to a valid audit actor.
+	if _, err := domain.NewPrincipal(actor.Principal.Kind, actor.Principal.ID); err != nil {
+		return mapped
+	}
+	if actor.Principal.Kind == domain.PrincipalKindAgent && (actor.OwningUserID == nil || *actor.OwningUserID == "") {
+		return mapped
+	}
+	actor.Principal.DisplayName = ""
+	if auditErr := s.RecordDenial(ctx, actor, nil, "profile_access_denied"); auditErr != nil {
+		return auditErr
 	}
 	return mapped
 }
@@ -40,10 +49,7 @@ func (s *Service) profileCaller(ctx context.Context, repos persistence.Repositor
 }
 
 func profileOf(user domain.User, preferences domain.ProfilePreferences) domain.Profile {
-	roles := []string{string(user.Role)}
-	for _, id := range user.CustomRoles {
-		roles = append(roles, string(id))
-	}
+	roles := append([]string{string(user.Role)}, user.CustomRoles...)
 	return domain.Profile{
 		UserID: user.ID, Username: user.Username, DisplayName: user.DisplayName, Email: user.Email,
 		Roles: roles, Preferences: preferences, MFAEnrolled: user.MFAEnrolled,

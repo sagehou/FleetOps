@@ -152,6 +152,10 @@ func TestProfileAuthorizationRechecksAccount(t *testing.T) {
 		nonhuman := reader
 		nonhuman.Principal.Kind = kind
 		checkDenied(nonhuman, other.User.ID)
+		if kind == domain.PrincipalKindAgent {
+			nonhuman.OwningUserID = &other.User.ID
+			checkDenied(nonhuman, other.User.ID)
+		}
 	}
 	operator := domain.RoleOperator
 	if _, err := service.UpdateUser(ctx, owner, session.User.ID, app.UserPatchInput{Role: &operator}); err != nil {
