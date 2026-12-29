@@ -132,12 +132,6 @@ func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.Nod
 	if err := requireWrite(actor); err != nil {
 		return app.IdempotentResult[domain.Node]{}, err
 	}
-	scope := actor.NodeScope()
-	if !scope.Unrestricted {
-		if input.NodeGroupID == nil || !scope.AllowsNode("", input.NodeGroupID) {
-			return app.IdempotentResult[domain.Node]{}, app.NewAuthError(app.AuthCodePermissionDenied, "creating a node outside the caller's resource scope is not permitted")
-		}
-	}
 	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
 		return app.IdempotentResult[domain.Node]{}, err
 	}
@@ -178,14 +172,12 @@ func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.Nod
 	node.Hostname = input.Hostname
 	node.NodeGroupID = input.NodeGroupID
 	node.Tags = append([]string(nil), input.Tags...)
-	if input.NodeGroupID != nil {
-		if _, groupErr := s.store.NodeGroups().GetNodeGroup(ctx, *input.NodeGroupID); groupErr != nil {
-			return app.IdempotentResult[domain.Node]{}, validationError("node_group_id", "the node group does not exist")
-		}
-	}
 
 	replayed := false
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := requireDestination(actor, node.NodeGroupID); err != nil {
+			return err
+		}
 		record, findErr := repos.Nodes().FindNodeCreateIdempotency(ctx, actor.Principal.ID, input.IdempotencyKey)
 		if findErr == nil {
 			if record.RequestHash != requestHash {
@@ -195,12 +187,19 @@ func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.Nod
 			if getErr != nil {
 				return getErr
 			}
+			// The original group in the request hash may no longer own this node.
+			if !canAccessNode(actor, stored) {
+				return app.NewAuthError(app.AuthCodePermissionDenied, "the node is outside the caller's resource scope")
+			}
 			*node = stored
 			replayed = true
 			return nil
 		}
 		if !errors.Is(findErr, persistence.ErrNotFound) {
 			return findErr
+		}
+		if err := requireActiveGroup(ctx, repos, node.NodeGroupID); err != nil {
+			return err
 		}
 		if err := repos.Nodes().CreateNode(ctx, *node); err != nil {
 			return err
@@ -219,41 +218,90 @@ func (s *Service) CreateNode(ctx context.Context, actor app.Actor, input app.Nod
 	return app.IdempotentResult[domain.Node]{Value: *node, Replayed: replayed}, nil
 }
 
+// A node-specific grant does not grant access to a destination group. Ungrouped
+// placement follows the same instance-scope rule as creating an ungrouped node.
+func requireDestination(actor app.Actor, groupID *domain.NodeGroupID) error {
+	scope := actor.NodeScope()
+	if scope.Unrestricted || (groupID != nil && scope.AllowsNode("", groupID)) {
+		return nil
+	}
+	return app.NewAuthError(app.AuthCodePermissionDenied, "the destination is outside the caller's resource scope")
+}
+
+func requireActiveGroup(ctx context.Context, repos persistence.Repositories, id *domain.NodeGroupID) error {
+	if id == nil {
+		return nil
+	}
+	if *id == "" {
+		return validationError("node_group_id", "a node group id is required")
+	}
+	group, err := repos.NodeGroups().GetNodeGroup(ctx, *id)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return validationError("node_group_id", "the node group does not exist")
+	}
+	if err != nil {
+		return err
+	}
+	if group.Status() != contract.NodeGroupStatusActive {
+		return app.NewAuthError(app.AuthCodeConflict, "the node group is not active")
+	}
+	return nil
+}
+
 // UpdateNodeMetadata updates only operator-editable fields.
 func (s *Service) UpdateNodeMetadata(ctx context.Context, actor app.Actor, id domain.NodeID, patch app.NodeMetadataPatch) (domain.Node, error) {
 	if err := requireWrite(actor); err != nil {
 		return domain.Node{}, err
 	}
-	node, err := s.GetNode(ctx, actor, id)
-	if err != nil {
+	if err := requireRead(actor); err != nil {
 		return domain.Node{}, err
 	}
-	if patch.DisplayName != nil {
-		name := strings.TrimSpace(*patch.DisplayName)
-		if name == "" || len(name) > 128 {
-			return domain.Node{}, validationError("display_name", "display name must be between 1 and 128 characters")
+	var updated domain.Node
+	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		node, err := repos.Nodes().GetNode(ctx, id)
+		if err != nil {
+			return err
 		}
-		node.DisplayName = name
-	}
-	if patch.NodeGroupID != nil {
-		node.NodeGroupID = *patch.NodeGroupID
-		if node.NodeGroupID != nil {
-			if _, groupErr := s.store.NodeGroups().GetNodeGroup(ctx, *node.NodeGroupID); groupErr != nil {
-				return domain.Node{}, validationError("node_group_id", "the node group does not exist")
+		if !canAccessNode(actor, node) {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "the node is outside the caller's resource scope")
+		}
+		if patch.DisplayName != nil {
+			name := strings.TrimSpace(*patch.DisplayName)
+			if name == "" || len(name) > 128 {
+				return validationError("display_name", "display name must be between 1 and 128 characters")
+			}
+			node.DisplayName = name
+		}
+		if patch.NodeGroupID != nil {
+			target := *patch.NodeGroupID
+			current := node.NodeGroupID
+			if (target == nil) != (current == nil) || (target != nil && current != nil && *target != *current) {
+				if err := requireDestination(actor, target); err != nil {
+					return err
+				}
+				if err := requireActiveGroup(ctx, repos, target); err != nil {
+					return err
+				}
+				node.NodeGroupID = target
 			}
 		}
-	}
-	if patch.Tags != nil {
-		if len(*patch.Tags) > 64 {
-			return domain.Node{}, validationError("tags", "at most 64 tags are allowed")
+		if patch.Tags != nil {
+			if len(*patch.Tags) > 64 {
+				return validationError("tags", "at most 64 tags are allowed")
+			}
+			node.Tags = append([]string(nil), *patch.Tags...)
 		}
-		node.Tags = append([]string(nil), *patch.Tags...)
-	}
-	node.UpdatedAt = s.now()
-	if err := s.store.Nodes().UpdateNode(ctx, node); err != nil {
+		node.UpdatedAt = s.now()
+		if err := repos.Nodes().UpdateNode(ctx, node); err != nil {
+			return err
+		}
+		updated = node
+		return nil
+	})
+	if err != nil {
 		return domain.Node{}, mapStoreError(err)
 	}
-	return node, nil
+	return updated, nil
 }
 
 // TransitionNode applies one documented trigger, never an arbitrary target state.
