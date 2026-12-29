@@ -42,7 +42,7 @@ func TestMetricAggregateWindowPagination(t *testing.T) {
 			Samples:    []domain.MetricSample{metricSample(id+"-sample", "system.network.received_bytes", 1, end)},
 			Aggregates: rows,
 		}, end)
-		if err != nil || int(result.AcceptedAggregates) != len(rows) {
+		if err != nil || result.AcceptedAggregates != len(rows) {
 			t.Fatalf("store %s: accepted %d, error %v", id, result.AcceptedAggregates, err)
 		}
 	}
