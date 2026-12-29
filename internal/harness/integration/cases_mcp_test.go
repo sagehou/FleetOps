@@ -556,8 +556,12 @@ func TestMCPProductTransport(t *testing.T) {
 	reconnected.close()
 	c.Step("subscriptions/listen established, acknowledged and reconnected with a new request id")
 
+	lostPlan, lostFingerprint, lostID := approveRestart(54, "lost-response")
+	c.Require(lostID != taskID, "response loss case reused the completed task")
+	exerciseLostTaskResponses(ctx, t, c, topo, agentID, lostPlan, lostFingerprint, lostID, agentKey)
+
 	_, _, heldID := approveRestart(52, "revoke")
-	c.Require(heldID != taskID, "the second approval reused the completed task")
+	c.Require(heldID != taskID && heldID != lostID, "revocation reused a completed task")
 	checkRevokedClaim := holdSignedTask(ctx, t, c, topo, browser, agentID, heldID, agentKey)
 
 	agentStream, err := signed.listen(ctx, listenBody(42), mcpHeaders(mock.MCPRevision2026, "subscriptions/listen", ""))
