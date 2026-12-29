@@ -133,6 +133,8 @@ Native login is unaffected by a missing, disabled, misconfigured or unreachable 
   reset is required for native login. It must complete local MFA enrollment on first sign-in.
   This also applies when the provider asserts trusted MFA. Once one enrollment succeeds,
   other pending first-login challenges cannot replace that factor or its recovery codes.
+  Confirming or resetting a factor cancels the account's pending MFA challenges in the
+  same transaction. Restart any other sign-in in progress.
 - Disabling a provider invalidates pending flows at the callback (the provider is re-read and must
   still be enabled) and never deletes accounts, links or audit history. Deleting a provider is
   refused while identities are linked.
