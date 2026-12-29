@@ -468,6 +468,11 @@ func TestMCPProductTransport(t *testing.T) {
 			ExpectedFingerprint: &planFingerprint,
 		}
 		status, raw, err := browser.do(ctx, http.MethodPost, "/api/v1/plans/"+planID+"/approval", approval, "")
+		var refusal generated.Problem
+		c.Require(err == nil && status == http.StatusForbidden && json.Unmarshal(raw, &refusal) == nil &&
+			string(refusal.Code) == "step_up_required", "recovery session accepted a TOTP claim or returned an unexpected refusal: %d", status)
+		approval.StepUpMethod = generated.StepUpMethodRecoveryCode
+		status, raw, err = browser.do(ctx, http.MethodPost, "/api/v1/plans/"+planID+"/approval", approval, "")
 		c.Require(err == nil && status == http.StatusOK,
 			"REST plan approval returned status=%d err=%v (body %s)", status, err, problemText(raw))
 
