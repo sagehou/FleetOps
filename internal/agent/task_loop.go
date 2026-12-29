@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
@@ -105,6 +106,8 @@ type TaskLoopOptions struct {
 	Now func() time.Time
 }
 
+var errTaskLoopBusy = errors.New("task loop still has an active poll or executor")
+
 // TaskLoop is the Agent-side task worker.
 //
 // It is intentionally not concurrent: one loop, one task at a time. Concurrency across tasks is a
@@ -112,6 +115,11 @@ type TaskLoopOptions struct {
 // make "duplicate delivery does not execute twice" depend on local locking instead of a lease.
 type TaskLoop struct {
 	options TaskLoopOptions
+
+	// poll guards the whole cycle, including result delivery. An executor can
+	// outlive the cycle when its stop grace expires.
+	poll         sync.Mutex
+	executorDone <-chan struct{}
 }
 
 // NewTaskLoop validates the options.
@@ -158,6 +166,18 @@ func (l *TaskLoop) runTimeout() time.Duration {
 func (l *TaskLoop) RunOnce(ctx context.Context) error {
 	if !l.Enabled() {
 		return nil
+	}
+	if !l.poll.TryLock() {
+		return errTaskLoopBusy
+	}
+	defer l.poll.Unlock()
+	if l.executorDone != nil {
+		select {
+		case <-l.executorDone:
+			l.executorDone = nil
+		default:
+			return errTaskLoopBusy
+		}
 	}
 	claimBudget := time.Duration(l.options.PollWaitSeconds)*time.Second + telemetry.DefaultRequestTimeout
 	claimCtx, cancel := context.WithTimeout(ctx, claimBudget)
@@ -283,24 +303,25 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		}
 		cancelExec()
 	}
-	stopRequested := make(chan struct{}, 1)
+	stopRequested := make(chan time.Time, 1)
 	noteStopRequested := func() {
 		select {
-		case stopRequested <- struct{}{}:
+		case stopRequested <- time.Now().Add(l.options.ExecutorStopGrace):
 		default:
 		}
 		cancelExec()
 	}
 	progress := l.progressReporter(task, attempt.Attempt, logger, noteUnsafeLease, noteStopRequested)
 
-	type execution struct {
-		result generated.TaskResult
-		steps  []generated.TaskStep
-	}
-	done := make(chan execution, 1)
+	done := make(chan taskExecution, 1)
+	exited := make(chan struct{})
+	l.executorDone = exited
 	go func() {
 		result, steps := l.runExecutor(execCtx, task, progress)
-		done <- execution{result: result, steps: steps}
+		completed := time.Now()
+		close(exited)
+		// Buffered so a late outcome can be discarded after a stop timeout.
+		done <- taskExecution{result: result, steps: steps, completed: completed}
 	}()
 
 	// Wait for the executor to observe a lost lease or unconfirmed start.
@@ -323,39 +344,42 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		return nil
 	}
 
-	var finished execution
-	stoppedForCancellation := false
+	var finished taskExecution
+	var stopDeadline time.Time
 	select {
 	case <-unsafeLease:
 		return dropUnconfirmedResult(false)
-	case <-stopRequested:
-		// The Control Plane moved the task to `cancelling`. The stop is cooperative, so wait for
-		// the executor to reach a safe checkpoint and report what actually happened.
-		stoppedForCancellation = true
+	case stopDeadline = <-stopRequested:
 		select {
 		case finished = <-done:
-			logger.Info("task stopped at the cancellation checkpoint")
-		case <-time.After(l.options.ExecutorStopGrace):
-			// An executor that ignores context cancellation is outside its contract. Report the
-			// stop as unconfirmed instead of pretending the side effect stopped or succeeded.
-			logger.Error("task cancellation was requested and the executor did not stop within the grace period; reporting an unknown outcome",
-				slog.Duration("grace", l.options.ExecutorStopGrace))
-			finished = execution{result: generated.TaskResult{
-				Outcome:     string(domain.TaskOutcomeUnknown),
-				ExitSummary: map[string]any{"reason_code": "stop_unconfirmed"},
-			}}
+		case <-time.After(time.Until(stopDeadline)):
 		}
 	case finished = <-done:
-		// The executor returned at the same instant a report refused the lease or the Control
-		// Plane requested a stop. Prefer the signal: a result must not be reported against a lease
-		// this attempt no longer holds, and a stop must still be reported.
+		// Check for a stop even when the executor and the signal are both ready.
 		select {
-		case <-unsafeLease:
-			return dropUnconfirmedResult(true)
-		case <-stopRequested:
-			stoppedForCancellation = true
+		case stopDeadline = <-stopRequested:
 		default:
 		}
+	}
+	// A later progress response can invalidate the lease while we wait for
+	// cancellation. Never send a result after observing that loss, even if
+	// both signals and the executor result were ready at the same time.
+	select {
+	case <-unsafeLease:
+		if finished.completed.IsZero() {
+			logger.Warn("lease lost while waiting for cancellation; dropping the report")
+			return nil
+		}
+		return dropUnconfirmedResult(true)
+	default:
+	}
+	stoppedForCancellation := !stopDeadline.IsZero()
+	if stoppedForCancellation && !finished.stoppedBefore(stopDeadline) {
+		logger.Error("executor stop unconfirmed within the grace period", slog.Duration("grace", l.options.ExecutorStopGrace))
+		finished = taskExecution{result: generated.TaskResult{
+			Outcome:     string(domain.TaskOutcomeUnknown),
+			ExitSummary: map[string]any{"reason_code": "stop_unconfirmed"},
+		}}
 	}
 	result, steps := finished.result, finished.steps
 	if result.Outcome == "" {
@@ -367,6 +391,18 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		}
 	}
 	return l.reportResult(ctx, task, attempt.Attempt, attempt.Attempt, result, steps, logger)
+}
+
+type taskExecution struct {
+	result    generated.TaskResult
+	steps     []generated.TaskStep
+	completed time.Time
+}
+
+// Compare monotonic times taken at the stop request and executor return. A
+// delayed receiver may see both the timer and a late result ready at once.
+func (e taskExecution) stoppedBefore(deadline time.Time) bool {
+	return !e.completed.IsZero() && e.completed.Before(deadline)
 }
 
 // reportWithoutExecution reports an outcome for an attempt the loop refuses to run.

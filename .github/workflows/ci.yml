@@ -654,7 +654,10 @@ jobs:
             exit 1
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 104
+          test "${count}" -ge 111
+          for case_name in TestTaskLoopLeaseLossOverridesStop/{cancel-first,loss-first} TestTaskLoopWaitsForDetachedExecutor/{lease_lost,cancellation}; do
+            grep -Fq -- "--- PASS: ${case_name} (" dist/tasks/test.log
+          done
           for source in agent owner; do
             grep -Fq -- "--- PASS: TestClaimReplayDenialIsAudited/${source} (" dist/tasks/test.log
           done
