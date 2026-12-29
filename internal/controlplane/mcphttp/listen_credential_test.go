@@ -26,18 +26,56 @@ func (b *listenBearer) AuthenticateBearer(_ context.Context, token string) (app.
 	return agentActor(), nil
 }
 
+func credentialStreamHandler(t *testing.T, cfg Config) *Handler {
+	t.Helper()
+	cfg.Core = &stubCore{reply: &mcp.Reply{Status: http.StatusOK, Stream: testStreamPlan()}}
+	handler, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler
+}
+
+func TestListenRefreshFailures(t *testing.T) {
+	ctx := context.Background()
+	request := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", nil)
+	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "session-token"})
+	expired := &stubSessions{err: errors.New("expired")}
+	handler := credentialStreamHandler(t, Config{Sessions: expired})
+	user := app.AuthContext{User: ownerUser()}.Actor(domain.TransportMCP)
+	if _, err := handler.revalidateListenActor(ctx, request, user); err == nil {
+		t.Fatal("expired browser session retained a subscription")
+	}
+	request.Header.Set("X-FleetOps-Agent-Id", "agent-1")
+	for _, cfg := range []Config{
+		{AgentAuth: &stubAgents{}},
+		{
+			AgentAuth: &stubAgents{},
+			AgentRefresh: func(context.Context, string) (app.Actor, error) {
+				return app.Actor{}, errors.New("unavailable")
+			},
+			AgentStatus: func(context.Context, string) (bool, error) { return true, nil },
+		},
+	} {
+		handler := credentialStreamHandler(t, cfg)
+		if _, err := handler.revalidateListenActor(ctx, request, agentActor()); err == nil {
+			t.Fatal("signed stream remained active without a successful refresh")
+		}
+	}
+}
+
 func TestListenBearerRevalidation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	initial := agentActor()
 	initial.RequestID = "test-request"
 	bearer := &stubBearer{token: "test-listen", actor: initial}
-	handler := streamHandler(t, nil, ListenConfig{}, Config{
+	handler := credentialStreamHandler(t, Config{
+		BearerAuth: bearer,
 		AgentRefresh: func(context.Context, string) (app.Actor, error) {
 			return initial, nil
 		},
 	})
-	handler.cfg.BearerAuth = bearer
 	request := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", nil)
 	request.Header.Set("Authorization", "Bearer test-listen")
 	bearer.actor.Scopes = nil
@@ -78,14 +116,16 @@ func TestListenBearerClosure(t *testing.T) {
 			if checkpoint == "keepalive" {
 				interval = 25 * time.Millisecond
 			}
-			handler := streamHandler(t, source, ListenConfig{
-				KeepAlive: interval, IdleTimeout: 2 * time.Minute, MaxLifetime: 3 * time.Minute,
-			}, Config{
+			listen := ListenConfig{
+				Source: source, KeepAlive: interval, IdleTimeout: 2 * time.Minute, MaxLifetime: 3 * time.Minute,
+			}
+			handler := credentialStreamHandler(t, Config{
+				Listen:     listen,
+				BearerAuth: bearer,
 				AgentRefresh: func(context.Context, string) (app.Actor, error) {
 					return agentActor(), nil
 				},
 			})
-			handler.cfg.BearerAuth = bearer
 			server := httptest.NewServer(handler)
 			defer server.Close()
 			headers := listenHeaders()

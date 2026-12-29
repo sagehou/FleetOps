@@ -137,8 +137,8 @@ type Config struct {
 	// Listen configures the long-lived subscriptions/listen response stream.
 	Listen ListenConfig
 	// AgentStatus reports whether an Agent identity is still active. It is consulted on
-	// each keep-alive so revoking an Agent ends its streams promptly. Nil disables the
-	// Agent revalidation (no status source is available).
+	// signed streams when AgentRefresh is unavailable. Without either check the
+	// stream closes on revalidation.
 	AgentStatus AgentStatus
 	// AgentRefresh re-reads an Agent's current grants and scopes for an open stream. It is
 	// consulted on each keep-alive and before each sourced event; when set it takes

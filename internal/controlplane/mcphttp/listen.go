@@ -256,7 +256,7 @@ func (h *Handler) revalidateListenActor(ctx context.Context, r *http.Request, ac
 			}
 			refreshed = actor
 		default:
-			return app.Actor{}, errors.New("Agent stream revalidation is unavailable")
+			return app.Actor{}, errors.New("signed stream revalidation is unavailable")
 		}
 	} else {
 		current, reject := h.authenticate(r.WithContext(ctx), nil, actor.RequestID)
