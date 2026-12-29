@@ -1717,6 +1717,8 @@ jobs:
             TestRecordHeartbeatIsIdempotent
             TestMetricBatchDeduplicatesBatchAndSampleIDs
             TestMetricBatchReplayIsAcknowledgedWithoutDoubleCounting
+            TestMetricHistoryScopeAndWindow
+            TestMetricHistoryBudget
             TestEventReportDeduplicatesEventIDs
             TestInventoryDeduplicatesAndRespectsCollectionOrder
             TestListEventsPaginatesInBothDirections

@@ -822,9 +822,8 @@ func (s *Server) toolGetNodeMetrics(ctx context.Context, actor app.Actor, argume
 	}
 
 	if s.metrics == nil {
-		// The data source is owned by #10/#35 and is not merged yet. Reporting the gap as a
-		// stable result is better than returning an empty series, which would read as
-		// "this node reported no metrics".
+		// Embedded deployments may omit the reader. An unavailable source must
+		// remain distinguishable from a valid empty history.
 		return toolResult{
 			ResultType: resultTypeComplete,
 			Content: []textContent{{

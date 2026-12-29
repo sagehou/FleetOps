@@ -340,6 +340,8 @@ func TestMCPProductTransport(t *testing.T) {
 	c.Require(discoverOnCompatibilityEnvelope.Error != nil && discoverOnCompatibilityEnvelope.Error.Code == -32601,
 		"server/discover on the 2025 profile returned %+v, want -32601", discoverOnCompatibilityEnvelope.Error)
 
+	exerciseMetricHistory(ctx, t, c, controlPlaneURL, agentID, agentKey, node.ID, otherNode.ID, session, signed, compatibilitySession)
+
 	terminate := session.do(ctx, http.MethodDelete, "/mcp", "",
 		map[string]string{mock.HeaderProtocolRev: mock.MCPRevision2025, mock.HeaderSessionID: compatibilitySession})
 	c.Require(terminate.status == http.StatusNoContent, "DELETE of a 2025 session returned %d, want 204", terminate.status)

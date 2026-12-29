@@ -29,6 +29,8 @@ type Config struct {
 	Tasks app.TaskService
 	// Telemetry is the collected-resource read path for the node inventory resource.
 	Telemetry app.TelemetryService
+	// Metrics supplies bounded raw observations for both protocol revisions.
+	Metrics mcp.NodeMetricsReader
 	// ResourceGraph is the authorized Resource Graph read path.
 	ResourceGraph app.ResourceGraphService
 	// Policies is the collection-policy read path.
@@ -107,6 +109,7 @@ func New(cfg Config) (*mcphttp.Handler, error) {
 			Skills:          cfg.Skills,
 			EvidenceExports: cfg.Exports,
 		},
+		Metrics:     cfg.Metrics,
 		Authorizer:  &mcp.PermissionAuthorizer{Denials: cfg.Denials},
 		RateLimiter: cfg.RateLimiter,
 		Denials:     cfg.Denials,
