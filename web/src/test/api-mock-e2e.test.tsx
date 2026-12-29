@@ -7,7 +7,7 @@
  * bootstrap probes the same routes, and navigation uses the real link table.
  */
 
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { App } from '../App'
@@ -88,6 +88,48 @@ function routes() {
 }
 
 describe('mocked API end-to-end', () => {
+  it('shows the saved account language on a fresh device after a Settings change', async () => {
+    let language = 'en-US'
+    const profile = () => ({
+      user_id: session.user.id,
+      username: session.user.username,
+      created_at: session.user.created_at,
+      updated_at: session.user.updated_at,
+      locale_settings: { preferred_locale: language, timezone: 'Asia/Shanghai', time_format: 'h24' },
+    })
+    const fetchImpl = createMockFetch({
+      ...routes(),
+      'GET /profile': () => ({ status: 200, body: profile() }),
+      'PATCH /profile': (call) => {
+        if (JSON.stringify(call.body) !== '{"preferred_locale":"zh-CN"}') return { status: 422 }
+        language = 'zh-CN'
+        return { status: 200, body: profile() }
+      },
+    })
+    const openSettings = () => {
+      const client = createApiClient({ fetchImpl })
+      return render(
+        <App
+          sessionGateway={createHttpSessionGateway(client)}
+          apiClient={client}
+          history={createMemoryHistory('/settings')}
+          localeStorage={null}
+          themeStorage={null}
+          acceptedLanguages={['en-US']}
+        />,
+      )
+    }
+    const first = openSettings()
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Language'), { target: { value: 'zh-CN' } })
+    await waitFor(() => expect(language).toBe('zh-CN'))
+    first.unmount()
+    openSettings()
+    expect(await screen.findByRole('heading', { name: '设置' })).toBeInTheDocument()
+    expect(fetchImpl.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1)
+  })
+
+
   it('walks dashboard, node list, node detail and policy pages', async () => {
     const fetchImpl = createMockFetch(routes())
     const client = createApiClient({ fetchImpl })

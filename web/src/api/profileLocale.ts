@@ -1,5 +1,5 @@
-import type { ApiClient, RequestOptions } from './client'
-import { getCsrfToken } from './csrf'
+import { ApiError, type ApiClient, type RequestOptions } from './client'
+import { clearCsrfToken, getCsrfToken } from './csrf'
 import { localeOnlyPatch, validatePreferencePatch } from './locale'
 import type { AuthSession, Profile, ProfilePreferences } from './schema.gen.js'
 import { SUPPORTED_LOCALES } from '../i18n'
@@ -42,7 +42,7 @@ export async function loadProfileLocale(
     let tail = Promise.resolve()
     function saveLocale(locale: string): Promise<void> {
       const request = ++revision
-      tail = tail.then(async () => {
+      const write = tail.then(async () => {
         if (
           request !== revision ||
           options.signal?.aborted ||
@@ -60,15 +60,26 @@ export async function loadProfileLocale(
             headers: { 'X-CSRF-Token': token },
           })
           saved = settings(result, userId)?.preferred_locale ?? ''
-        } catch {
+        } catch (error) {
+          if (
+            error instanceof ApiError &&
+            error.status === 401 &&
+            !options.signal?.aborted &&
+            getCsrfToken() === token
+          ) {
+            clearCsrfToken()
+            throw error
+          }
           // A lost response may have committed. Do not suppress a later explicit reset.
           saved = ''
         }
       })
-      return tail
+      tail = write.catch(() => undefined)
+      return write
     }
     return { preferences, saveLocale }
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) throw error
     // The optional profile endpoint may be unavailable on older Control Planes.
     return null
   }

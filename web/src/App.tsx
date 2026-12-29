@@ -59,7 +59,7 @@ interface LocalizedAppProps {
 function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAppProps) {
   const session = useSession()
   const state = session.status === 'ready' ? session.session : null
-  const locale = useAccountLocale(state, localeStorage)
+  const locale = useAccountLocale(state, localeStorage, session.reload)
   const profile =
     session.status === 'ready' && session.session.kind === 'authenticated'
       ? session.session.profile

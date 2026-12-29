@@ -143,7 +143,7 @@ describe('createHttpSessionGateway', () => {
     await expect(gatewayWith(fetchImpl).load()).rejects.toMatchObject({ status: 0 })
   })
 
-  it('passes the caller cancellation signal to both requests', async () => {
+  it('propagates cancellation through the profile request', async () => {
     const controller = new AbortController()
     const fetchImpl = vi.fn<FetchLike>((input) => {
       if (input.endsWith('/auth/setup/status')) return resolved(200, '{"setup_required":false}')
@@ -153,6 +153,8 @@ describe('createHttpSessionGateway', () => {
     await gatewayWith(fetchImpl).load({ signal: controller.signal })
     expect(fetchImpl.mock.calls[0]?.[1]?.signal).toBe(controller.signal)
     expect(fetchImpl.mock.calls[1]?.[1]?.signal).toBe(controller.signal)
+    controller.abort()
+    expect(fetchImpl.mock.calls[2]?.[1]?.signal?.aborted).toBe(true)
   })
 })
 
@@ -171,6 +173,26 @@ describe('account language preferences', () => {
   }
 
   const read = () => resolved(200, JSON.stringify(account))
+
+  it('handles session expiry while reading preferences', async () => {
+    const { gateway } = withProfile(() => resolved(401))
+    await expect(gateway.load()).resolves.toEqual({ kind: 'anonymous' })
+    expect(getCsrfToken()).toBe('')
+  })
+
+  it('invalidates the queue after an in-flight write loses authentication', async () => {
+    const { gateway, fetchImpl } = withProfile(read, () => resolved(401))
+    const state = await gateway.load()
+    if (state.kind !== 'authenticated' || !state.saveLocale) throw new Error('missing profile')
+    const first = state.saveLocale('auto')
+    await Promise.resolve()
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+    const next = state.saveLocale('en-US')
+    await expect(first).rejects.toMatchObject({ status: 401 })
+    await next
+    expect(getCsrfToken()).toBe('')
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+  })
 
   it('patches only language with session CSRF', async () => {
     const { gateway, fetchImpl } = withProfile(read)

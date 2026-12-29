@@ -40,6 +40,7 @@ function pendingChoice(): LocaleStorage {
 export function useAccountLocale(
   state: SessionState | null,
   storage: LocaleStorage | null | undefined,
+  reload: () => void,
 ) {
   const [pending] = useState(pendingChoice)
   const account = state?.kind === 'authenticated' ? state : null
@@ -52,18 +53,22 @@ export function useAccountLocale(
     const saved = account.profile.locale_settings.preferred_locale
     const patch = profileMergePatch(preference, saved)
     if (patch?.preferred_locale !== undefined) {
-      void account.saveLocale?.(patch.preferred_locale)
+      void account.saveLocale?.(patch.preferred_locale).catch(reload)
     }
-  }, [account, pending])
+  }, [account, pending, reload])
 
   return {
     // A connected profile starts with only this tab's pending choice, then the server
     // preference. Subsequent changes remain visible even when the write fails.
     storage:
-      account?.saveLocale === undefined
+      account === null
         ? device
         : {
-            getItem: pending.getItem,
+            getItem: (key: string) => {
+              const choice = pending.getItem(key)
+              if (choice !== null || account.saveLocale !== undefined) return choice
+              return device?.getItem(key) ?? null
+            },
             setItem: (key: string, value: string) => device?.setItem(key, value),
             removeItem: (key: string) => device?.removeItem(key),
           },
@@ -71,7 +76,7 @@ export function useAccountLocale(
       if (account === null) {
         writeLocalPreference(pending, value)
       } else if (account.saveLocale !== undefined) {
-        void account.saveLocale(value)
+        void account.saveLocale(value).catch(reload)
       }
     },
   }
