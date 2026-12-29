@@ -5062,6 +5062,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test CI and release check enforcement
+        run: python3 -m unittest discover -s tools/release -p 'test_required_checks.py' -v
+
       - name: actionlint
         run: |
           docker run --rm \
@@ -5444,101 +5447,13 @@ jobs:
       - cli-integration
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      RESULTS: >-
-        go=${{ needs.go.result }}
-        mcp=${{ needs.mcp.result }}
-        auth=${{ needs.auth.result }}
-        rbac=${{ needs.rbac.result }}
-        credentials=${{ needs.credentials.result }}
-        audit=${{ needs.audit.result }}
-        persistence=${{ needs.persistence.result }}
-        maintenance=${{ needs.maintenance.result }}
-        restic=${{ needs.restic.result }}
-        drills=${{ needs.drills.result }}
-        telemetry=${{ needs.telemetry.result }}
-        docker=${{ needs.docker.result }}
-        systemd=${{ needs.systemd.result }}
-        systemdadmin=${{ needs.systemdadmin.result }}
-        resourcegraph=${{ needs.resourcegraph.result }}
-        impact=${{ needs.impact.result }}
-        dryrun=${{ needs.dryrun.result }}
-        stepup=${{ needs.stepup.result }}
-        drift=${{ needs.drift.result }}
-        compose=${{ needs.compose.result }}
-        packages=${{ needs.packages.result }}
-        watchtower=${{ needs.watchtower.result }}
-        logs=${{ needs.logs.result }}
-        policy=${{ needs.policy.result }}
-        notifications=${{ needs.notifications.result }}
-        healthchecks=${{ needs.healthchecks.result }}
-        evidence=${{ needs.evidence.result }}
-        redaction=${{ needs.redaction.result }}
-        exportjobs=${{ needs.exportjobs.result }}
-        zip=${{ needs.zip.result }}
-        legalhold=${{ needs.legalhold.result }}
-        mcpclient=${{ needs.mcpclient.result }}
-        skills=${{ needs.skills.result }}
-        helper=${{ needs.helper.result }}
-        bootstrap=${{ needs.bootstrap.result }}
-        identity=${{ needs.identity.result }}
-        tasks=${{ needs.tasks.result }}
-        mcptasks=${{ needs.mcptasks.result }}
-        mcpsurface=${{ needs.mcpsurface.result }}
-        mcpexport=${{ needs.mcpexport.result }}
-        approval=${{ needs.approval.result }}
-        ops=${{ needs.ops.result }}
-        web=${{ needs.web.result }}
-        cross-build=${{ needs.cross-build.result }}
-        integration=${{ needs.integration.result }}
-        security=${{ needs.security.result }}
-        workflow-lint=${{ needs.workflow-lint.result }}
-        contracts=${{ needs.contracts.result }}
-        i18n=${{ needs.i18n.result }}
-        cli-integration=${{ needs.cli-integration.result }}
-      # The declared dependency set, so the gate can prove that every dependency
-      # it waits on is actually reported. Adding a job to `needs` without adding
-      # it to RESULTS is caught here instead of silently weakening the gate.
-      DECLARED_NEEDS: ${{ toJSON(needs) }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Verify every required job succeeded
-        run: |
-          set -euo pipefail
-          failed=0
-          count=0
-          {
-            echo '### Required checks'
-            echo '| job | result |'
-            echo '| --- | --- |'
-            for entry in $RESULTS; do
-              echo "| ${entry%%=*} | ${entry#*=} |"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          # A job that fails because it was skipped or cancelled is reported by
-          # needs.<job>.result; a missing entry must never pass silently.
-          for entry in $RESULTS; do
-            job=${entry%%=*}
-            result=${entry#*=}
-            if [ -z "$job" ] || [ -z "$result" ]; then
-              echo "::error title=Malformed result entry::${entry}"
-              failed=1
-              continue
-            fi
-            count=$((count + 1))
-            if [ "$result" != "success" ]; then
-              echo "::error title=Required check not successful::${job}: ${result}"
-              failed=1
-            fi
-          done
-
-          # Compare the reported results against the declared needs. A hardcoded
-          # expected count silently rots the moment another job joins the gate;
-          # deriving it from `needs` keeps the two definitions in sync.
-          expected=$(printf '%s' "$DECLARED_NEEDS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
-          if [ "$count" -ne "$expected" ]; then
-            echo "::error title=Required check results missing::reported ${count} results for ${expected} declared needs"
-            failed=1
-          fi
-
-          exit "$failed"
+        env:
+          DECLARED_NEEDS: ${{ toJSON(needs) }}
+        run: python3 tools/release/required_checks.py aggregate .github/workflows/ci.yml
