@@ -596,7 +596,6 @@ func TestMCPProductTransport(t *testing.T) {
 	exerciseListenCredential(ctx, t, c, browser, signed, agentID, controlPlaneURL, generated.AgentCredentialKindStaticToken, 71, listenBody(71))
 	exerciseListenCredential(ctx, t, c, browser, signed, agentID, controlPlaneURL, generated.AgentCredentialKindOauthClient, 72, listenBody(72))
 
-
 	agentStream, err := signed.listen(ctx, listenBody(42), mcpHeaders(mock.MCPRevision2026, "subscriptions/listen", ""))
 	if err != nil {
 		c.Fail("open the Agent listen stream: %v", err)

@@ -78,5 +78,12 @@ func exerciseListenCredential(ctx context.Context, t *testing.T, c *caseRecorder
 	live := signed.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, id+10, "tools/list", map[string]any{}),
 		mcpHeaders(mock.MCPRevision2026, "tools/list", ""))
 	c.Require(live.status == http.StatusOK, "signed Agent after %s revocation: status %d", kind, live.status)
+	var envelope mcpEnvelope
+	var tools struct {
+		Items []json.RawMessage `json:"tools"`
+	}
+	c.Require(json.Unmarshal(live.payload, &envelope) == nil && envelope.Error == nil &&
+		json.Unmarshal(envelope.Result, &tools) == nil && len(tools.Items) > 0,
+		"signed Agent lost tool access after %s revocation", kind)
 	c.Step("%s credential revocation closed the live subscription, rejected reconnect and preserved signed Agent access", kind)
 }
