@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
@@ -102,6 +103,8 @@ type TaskLoopOptions struct {
 	Now func() time.Time
 }
 
+var errTaskLoopBusy = errors.New("task loop still has an active poll or executor")
+
 // TaskLoop is the Agent-side task worker.
 //
 // It is intentionally not concurrent: one loop, one task at a time. Concurrency across tasks is a
@@ -109,6 +112,11 @@ type TaskLoopOptions struct {
 // make "duplicate delivery does not execute twice" depend on local locking instead of a lease.
 type TaskLoop struct {
 	options TaskLoopOptions
+
+	// poll guards the whole cycle, including result delivery. An executor can
+	// outlive the cycle when its stop grace expires.
+	poll         sync.Mutex
+	executorDone <-chan struct{}
 }
 
 // NewTaskLoop validates the options.
@@ -147,6 +155,18 @@ func (l *TaskLoop) Enabled() bool {
 func (l *TaskLoop) RunOnce(ctx context.Context) error {
 	if !l.Enabled() {
 		return nil
+	}
+	if !l.poll.TryLock() {
+		return errTaskLoopBusy
+	}
+	defer l.poll.Unlock()
+	if l.executorDone != nil {
+		select {
+		case <-l.executorDone:
+			l.executorDone = nil
+		default:
+			return errTaskLoopBusy
+		}
 	}
 	claimCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -284,8 +304,12 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		steps  []generated.TaskStep
 	}
 	done := make(chan execution, 1)
+	exited := make(chan struct{})
+	l.executorDone = exited
 	go func() {
 		result, steps := l.runExecutor(execCtx, task, progress)
+		close(exited)
+		// Buffered so a late outcome can be discarded after a stop timeout.
 		done <- execution{result: result, steps: steps}
 	}()
 

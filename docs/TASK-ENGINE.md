@@ -412,6 +412,11 @@ post-condition and reports structured step outcomes. See [OPERATIONS.md](OPERATI
   context, waits for its safe-checkpoint result (bounded by the same grace period) and reports it.
   A cancelled task is not reported as succeeded, and an executor that ignores the stop is reported
   `unknown` with `stop_unconfirmed` rather than assumed to have stopped.
+- One loop admits a single poll through result delivery. A competing poll returns a busy error
+  before contacting the server. After a stop timeout, later polls also return busy until the
+  executor actually returns. The scheduler can back off and retry. A permanently stuck executor
+  keeps that loop unavailable. This guard cannot terminate a host operation or coordinate separate
+  loops or processes. The durable attempt ledger and server leases still govern recovery.
 - The loop is disabled when there is no transport, no executor or no enrolled identity: an Agent
   that takes a lease it cannot perform strands the work until the lease expires.
 
