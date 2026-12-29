@@ -24,6 +24,7 @@ type taskWire struct {
 	mu       sync.Mutex
 	statuses []int
 	paths    []string
+	dropPath string
 }
 
 func (w *taskWire) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -34,7 +35,15 @@ func (w *taskWire) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil {
 		w.mu.Lock()
 		w.statuses = append(w.statuses, response.StatusCode)
+		drop := w.dropPath == r.URL.Path && response.StatusCode == http.StatusOK
+		if drop {
+			w.dropPath = ""
+		}
 		w.mu.Unlock()
+		if drop {
+			_ = response.Body.Close()
+			return nil, errLostTaskResponse
+		}
 	}
 	return response, err
 }
@@ -111,6 +120,11 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 	wire.requireStatuses(c, http.StatusOK)
 	runner.requireRestart(c, agentID, enrolled.NodeID, taskID, fingerprint)
 
+	requireTaskTransitions(ctx, c, topo, agentID, planID, taskID)
+	c.Step("signed task loop completed once with claim, progress, result and three matching Agent audit transitions")
+}
+
+func requireTaskTransitions(ctx context.Context, c *caseRecorder, topo *topology.Topology, agentID, planID, taskID string) {
 	probe, err := newSQLiteProbe(filepath.Join(topo.ControlPlaneDataDir(), "fleetops.db"))
 	c.NoError(err, "open Control Plane audit probe")
 	defer func() { _ = probe.close() }()
@@ -122,7 +136,6 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 			domain.AuditActionTaskTransitioned, taskID, planID, agentID, agentID, status)
 		c.Require(err == nil && count == 1, "task audit status %s: count=%d err=%v", status, count, err)
 	}
-	c.Step("signed task loop completed once with claim, progress, result and three matching Agent audit transitions")
 }
 
 func signedTaskClient(c *caseRecorder, topo *topology.Topology, wire *taskWire, agentID string, key identity.KeyPair) *telemetry.HTTPClient {
@@ -167,7 +180,7 @@ func holdSignedTask(ctx context.Context, t *testing.T, c *caseRecorder, topo *to
 	c.NoError(err, "claim a task before Agent revocation")
 	wire.requireStatuses(c, http.StatusOK)
 	c.Require(len(claim.Tasks) == 1 && string(claim.Tasks[0].ID) == taskID &&
-		claim.Tasks[0].Status == generated.TaskStatusClaimed, "expected the second task to be leased")
+		claim.Tasks[0].Status == generated.TaskStatusClaimed, "expected the revocation task to be leased")
 
 	return func() {
 		db, err := state.Open(ctx, topo.AgentDataDir())
