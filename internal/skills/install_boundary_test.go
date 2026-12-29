@@ -25,7 +25,7 @@ func TestSkillStoredLocationBoundary(t *testing.T) {
 	local, remote := skillOwnerActor(), skillOwnerActor()
 	local.Transport = domain.TransportCLI
 	data := skillBundle(t, skillTestDeclaration("1.0.0"))
-	custom := filepath.Join(h.installRoot, "project", "other", "node-triage")
+	custom := filepath.Join(t.TempDir(), "custom-project", "node-triage")
 	input := app.SkillInstallInput{
 		Source: skillBundleSource(data), Bundle: data, Pinned: true, InstallPath: custom,
 		Scope: domain.SkillInstallScopeProject, ScopeKey: "primary",
@@ -139,7 +139,8 @@ func TestSkillManagedDirectoryLinks(t *testing.T) {
 	}
 	base := view.Install.InstallPath
 	filter := app.SkillFilter{Scope: input.Scope, ScopeKey: input.ScopeKey}
-	for _, leaf := range []string{currentPointerName, versionsDirName} {
+	revision := filepath.Join(versionsDirName, view.Install.Version+"-"+view.Install.ContentSHA256[:12])
+	for _, leaf := range []string{currentPointerName, versionsDirName, revision} {
 		path := filepath.Join(base, leaf)
 		if err := os.Rename(path, path+".saved"); err != nil {
 			t.Fatal(err)
@@ -147,7 +148,9 @@ func TestSkillManagedDirectoryLinks(t *testing.T) {
 		if err := os.Symlink(outside, path); err != nil {
 			t.Fatal(err)
 		}
-		_, err := h.service.UninstallSkill(h.ctx, owner, view.Skill.Name, filter)
+		_, err := h.service.InstallSkill(h.ctx, owner, input)
+		requireLocationDenied(t, err)
+		_, err = h.service.UninstallSkill(h.ctx, owner, view.Skill.Name, filter)
 		requireLocationDenied(t, err)
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
@@ -158,6 +161,22 @@ func TestSkillManagedDirectoryLinks(t *testing.T) {
 	}
 	if contents, err := os.ReadDir(outside); err != nil || len(contents) != 0 {
 		t.Fatal("linked directory was modified")
+	}
+	local := owner
+	local.Transport = domain.TransportCLI
+	for _, bad := range []string{string(filepath.Separator), h.installRoot, filepath.Join(project, "other", view.Skill.Name)} {
+		legacy := view.Install
+		legacy.InstallPath = bad
+		if err := h.store.Skills().UpsertSkillInstall(h.ctx, legacy); err != nil {
+			t.Fatal(err)
+		}
+		for _, caller := range []app.Actor{owner, local} {
+			_, err := h.service.InstallSkill(h.ctx, caller, input)
+			requireLocationDenied(t, err)
+		}
+	}
+	if err := h.store.Skills().UpsertSkillInstall(h.ctx, view.Install); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := h.service.UninstallSkill(h.ctx, owner, view.Skill.Name, filter); err != nil {
 		t.Fatal(err)

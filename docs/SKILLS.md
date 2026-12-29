@@ -145,7 +145,7 @@ provenance.
 ## Scopes and client paths
 
 The default scope is the user-level global scope. A project scope requires a project key and
-records an independent lock. The local CLI can select an absolute custom installation path.
+records an independent lock. The local CLI can select an absolute custom directory disjoint from the managed tree.
 HTTP installation rejects `install_path` with 422. The server selects the destination for new
 installations. Replaying an install, reinstalling, updating a lock or revision, and
 uninstalling all require the exact server-managed location for the scope, project key and
