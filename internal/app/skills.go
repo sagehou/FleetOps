@@ -49,7 +49,8 @@ type SkillFilter struct {
 //
 // Source.Kind selects the distribution path: a configured GitHub source or a bundle already
 // downloaded by Web/CLI. ExpectedSHA256 is mandatory for a GitHub fetch and optional for a bundle;
-// when set it is compared with the exact bytes that will be installed.
+// when set it is compared with the exact bytes that will be installed. Only the local CLI
+// may set InstallPath. Other callers use the server-managed slot.
 type SkillInstallInput struct {
 	Source         domain.SkillSource
 	Bundle         []byte

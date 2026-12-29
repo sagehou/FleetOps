@@ -147,7 +147,17 @@ provenance.
 The default scope is the user-level global scope. A project scope requires a project key and
 records an independent lock. The local CLI can select an absolute custom installation path.
 HTTP installation rejects `install_path` with 422. The server selects the destination for new
-installations. Existing installation records retain their stored locations.
+installations. Replaying an install, reinstalling, updating a lock or revision, and
+uninstalling all require the exact server-managed location for the scope, project key and
+Skill name. A stored custom location, including a different slot under the same root,
+returns 403 to remote callers. Use the local CLI to manage those installations. Reads
+remain available under the existing permissions. Denial leaves the saved location and
+files intact and records `skill_install_location_denied` without the path.
+
+Keep the installation root and its parents under trusted administrative control. The
+service rejects existing linked directories and pointers in managed slots. These checks
+assume no local writer swaps filesystem entries during an operation. They do not isolate
+the installer from a concurrent process with write access to the service directory.
 
 Client package adapters (`codex`, `hermes`, `openhands`, custom) render the same declarative
 `SKILL.md` and canonical `skill.json`; only the client metadata filename (`codex.json`,

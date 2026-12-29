@@ -1438,7 +1438,7 @@ legalhold-verify: legalhold-test legalhold-test-repeat legalhold-coverage ## Run
 SKILLS_DIR ?= $(DIST_DIR)/skills
 SKILLS_PACKAGES := ./internal/domain/... ./internal/app/... ./internal/skills/... ./internal/mcp/... ./internal/controlplane/mcpapi/... ./internal/controlplane/httpapi/... ./internal/persistence/sqlitestore/... ./cmd/fleetops-controlplane ./cmd/fleetopsctl
 SKILLS_TEST_RUN ?= TestSkill|TestMCPRemainsUsableWithoutSkillInstalled|TestMigrationHistoryIsContiguousThrough0039
-SKILLS_REPEAT_RUN ?= TestSkillAtomicInstallRollsBackOnFailure|TestSkillUninstallDoesNotAffectRunningTask|TestSkillGitHubInstallVersionLockAndUpdateCheck|TestSkillDynamicContextFiltersByCurrentPermissions
+SKILLS_REPEAT_RUN ?= TestSkillAtomicInstallRollsBackOnFailure|TestSkillUninstallDoesNotAffectRunningTask|TestSkillGitHubInstallVersionLockAndUpdateCheck|TestSkillDynamicContextFiltersByCurrentPermissions|TestSkillStoredLocationBoundary|TestSkillManagedDirectoryLinks
 
 .PHONY: skills-test
 skills-test: ## Run Skill declaration, source, install, update, uninstall and MCP tests
@@ -1475,6 +1475,9 @@ skills-verify: skills-test skills-test-repeat skills-coverage ## Run the Skill c
 		TestSkillUninstallDoesNotAffectRunningTask \
 		TestSkillAuditRecordsWhoSkillVersionSourceHashResult \
 		TestSkillDynamicContextFiltersByCurrentPermissions \
+		TestSkillStoredLocationBoundary \
+		TestSkillManagedDirectoryLinks \
+		TestSkillCustomInstallPath \
 		TestSkillDownloadAndReinstallBundle \
 		TestSkillHTTPRoutesAreMounted \
 		TestSkillHTTPInstallFromBundle \
