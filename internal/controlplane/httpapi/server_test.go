@@ -46,6 +46,15 @@ func (c *fakeClock) Advance(duration time.Duration) {
 
 func newTestServer(t *testing.T, options ...func(*httpapi.Config)) (*httpapi.Server, *authsvc.Service, *fakeClock) {
 	t.Helper()
+	return newHTTPFixture(t, func(config *httpapi.Config, _ *sqlitestore.Store) {
+		for _, apply := range options {
+			apply(config)
+		}
+	})
+}
+
+func newHTTPFixture(t *testing.T, configure func(*httpapi.Config, *sqlitestore.Store)) (*httpapi.Server, *authsvc.Service, *fakeClock) {
+	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
@@ -75,9 +84,7 @@ func newTestServer(t *testing.T, options ...func(*httpapi.Config)) (*httpapi.Ser
 		SecureCookies: false,
 		Logger:        slog.New(slog.DiscardHandler),
 	}
-	for _, apply := range options {
-		apply(&config)
-	}
+	configure(&config, store)
 	server, err := httpapi.New(service, service, service, config)
 	if err != nil {
 		_ = store.Close()

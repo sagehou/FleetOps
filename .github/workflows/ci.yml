@@ -5118,6 +5118,9 @@ jobs:
             web/src/api/contract.manifest.json
             web/src/api/schema.gen.ts
 
+      - name: Exercise the client routes against newly generated types
+        run: go test -race -v -run '^TestRouteContractClientOperations$' ./internal/controlplane/httpapi
+
       - name: OpenAPI lint
         run: make contracts-lint
 

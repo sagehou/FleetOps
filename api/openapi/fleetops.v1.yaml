@@ -2484,7 +2484,7 @@ paths:
       operationId: listSkills
       tags: [skills]
       summary: List active Skill installations
-      description: The default page contains up to 50 entries. The service caps the effective limit at 100.
+      description: Omit scope to list global and project installations. The default page contains up to 50 entries. The service caps the effective limit at 100.
       security:
         - sessionCookie: []
       parameters:
@@ -2800,7 +2800,7 @@ paths:
         - name: client
           in: query
           required: true
-          schema: { type: string, minLength: 1 }
+          schema: { type: string, enum: [codex, hermes, openhands, custom] }
       responses:
         '200':
           description: Render a Skill package for one client.

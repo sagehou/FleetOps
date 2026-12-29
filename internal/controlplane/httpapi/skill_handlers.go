@@ -10,12 +10,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain"
 )
 
-// Skill HTTP surface (Issue #38).
-//
-// The frozen contract has no Skill route yet, so these are provisional routes following the
-// #18/#22/#39 precedent. The service owns every rule: authorization, source verification,
-// atomic install and audit. The adapter only maps HTTP payloads onto the application input.
-
 const maxSkillBodyBytes int64 = 512 << 10
 
 type skillSourceRequest struct {
@@ -32,7 +26,6 @@ type skillInstallRequest struct {
 	ExpectedSHA256 string             `json:"expected_sha256,omitempty"`
 	Scope          string             `json:"scope,omitempty"`
 	ScopeKey       string             `json:"scope_key,omitempty"`
-	InstallPath    string             `json:"install_path,omitempty"`
 	Pinned         *bool              `json:"pinned,omitempty"`
 }
 
@@ -62,7 +55,10 @@ type skillViewPayload struct {
 }
 
 type skillListPayload struct {
-	Items []skillViewPayload `json:"items"`
+	Items      []skillViewPayload `json:"items"`
+	Limit      int                `json:"limit"`
+	HasMore    bool               `json:"has_more"`
+	NextCursor string             `json:"next_cursor,omitempty"`
 }
 
 type skillUpdatePayload struct {
@@ -112,7 +108,12 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request, actx a
 		problem(w, r, serviceError(err))
 		return
 	}
-	response := skillListPayload{Items: make([]skillViewPayload, 0, len(result.Items))}
+	response := skillListPayload{
+		Items:      make([]skillViewPayload, 0, len(result.Items)),
+		Limit:      result.Page.Limit,
+		HasMore:    result.Page.HasMore,
+		NextCursor: result.Page.NextCursor,
+	}
 	for _, view := range result.Items {
 		response.Items = append(response.Items, apiSkillView(view))
 	}
@@ -154,7 +155,7 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request, actx
 	view, err := s.skillService().InstallSkill(r.Context(), actx.Actor(domain.TransportREST), app.SkillInstallInput{
 		Source: source, Bundle: bundle, ExpectedSHA256: request.ExpectedSHA256,
 		Scope: domain.SkillInstallScope(request.Scope), ScopeKey: request.ScopeKey,
-		InstallPath: request.InstallPath, Pinned: request.Pinned == nil || *request.Pinned,
+		Pinned: request.Pinned == nil || *request.Pinned,
 	})
 	if err != nil {
 		problem(w, r, serviceError(err))

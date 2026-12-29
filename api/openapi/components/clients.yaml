@@ -76,6 +76,13 @@ schemas:
       next_cursor: { type: string }
 
   SkillInstallRequest:
+    description: |
+      Supply bundle_base64 or a GitHub source (repository, fixed ref and path) with
+      expected_sha256 or source.sha256. Project scope requires scope_key.
+      The server chooses the installation directory.
+    anyOf:
+      - required: [bundle_base64]
+      - required: [source]
     type: object
     additionalProperties: false
     properties:
@@ -85,9 +92,14 @@ schemas:
       scope: { type: string, enum: [global, project] }
       scope_key: { type: string }
       pinned: { type: boolean, default: true }
-      install_path: { type: string }
 
   SkillUpdateRequest:
+    description: |
+      Supply bundle_base64 or a GitHub source with an expected digest.
+      Project scope requires scope_key. Set pinned to false to unlock a pinned revision.
+    anyOf:
+      - required: [bundle_base64]
+      - required: [source]
     type: object
     additionalProperties: false
     properties:
