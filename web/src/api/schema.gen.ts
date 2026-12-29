@@ -1500,6 +1500,49 @@ export interface McpClientCapabilities {
 }
 
 /**
+ */
+export interface McpClientConfig {
+  alias: string;
+  profile: string;
+  endpoint: string;
+  auth_kind: "static_token" | "oauth_client";
+  /**
+   * Public client ID or label only. Never send tokens or client secrets.
+   */
+  credential_ref: string;
+  scopes: string[];
+  contract_version: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  snippet: string;
+  table: string;
+  secret_ref: string;
+  token_env: string;
+  warnings: string[];
+  client: McpClientProfile;
+  status: McpClientStatus;
+}
+
+/**
+ */
+export interface McpClientConfigInput {
+  profile: string;
+  endpoint?: string | undefined;
+  auth_kind: "static_token" | "oauth_client";
+  /**
+   * Public client ID or label only. Never send tokens or client secrets.
+   */
+  credential_ref?: string | undefined;
+  scopes?: string[] | undefined;
+}
+
+/**
+ */
+export interface McpClientConfigs {
+  items: McpClientConfig[];
+}
+
+/**
  * Reported client identity. Informational only and never used for authorization: a client
  * claiming a name or version gains nothing, because every call is authorized from the
  * credential and the Agent's effective permissions.
@@ -1507,6 +1550,34 @@ export interface McpClientCapabilities {
 export interface McpClientInfo {
   name: string;
   version: string;
+}
+
+/**
+ */
+export interface McpClientProfile {
+  id: string;
+  display_name: string;
+  format: string;
+  default_paths: Record<string, string>;
+  notes: string[];
+}
+
+/**
+ */
+export interface McpClientProfiles {
+  items: McpClientProfile[];
+}
+
+/**
+ */
+export interface McpClientStatus {
+  freshness: string;
+  installed_version: string;
+  current_version: string;
+  missing_scopes: string[];
+  extra_scopes: string[];
+  endpoint_changed: boolean;
+  needs_update: boolean;
 }
 
 /**
@@ -2674,6 +2745,143 @@ export interface SetupStatus {
 export type Severity = "info" | "warning" | "error" | "critical";
 
 /**
+ */
+export interface SkillBundle {
+  schema: "fleetops.skill/v1";
+  name: string;
+  version: string;
+  entry: string;
+  files: Record<string, string>;
+  description?: string | undefined;
+  template_kind?: "official" | "shared" | "instance" | undefined;
+  source?: SkillSource | undefined;
+  required_permissions?: string[] | undefined;
+  required_capabilities?: string[] | undefined;
+  parameters?: SkillParameter[] | undefined;
+  context?: SkillContext | undefined;
+}
+
+/**
+ */
+export interface SkillClientPackage {
+  client: string;
+  name: string;
+  version: string;
+  files: Record<string, string>;
+}
+
+/**
+ */
+export interface SkillContext {
+  resource_kinds?: string[] | undefined;
+  node_scoped?: boolean | undefined;
+}
+
+/**
+ * Supply bundle_base64 or a GitHub source (repository, fixed ref and path) with
+ * expected_sha256 or source.sha256. Project scope requires scope_key.
+ * The server chooses the installation directory.
+ */
+export interface SkillInstallRequest {
+  source?: SkillSource | undefined;
+  bundle_base64?: string | undefined;
+  expected_sha256?: string | undefined;
+  scope?: "global" | "project" | undefined;
+  scope_key?: string | undefined;
+  pinned?: boolean | undefined;
+}
+
+/**
+ */
+export interface SkillInstallation {
+  name: string;
+  version: string;
+  description?: string | undefined;
+  template_kind: "official" | "shared" | "instance";
+  source: SkillSource;
+  content_sha256: string;
+  scope: "global" | "project";
+  scope_key?: string | undefined;
+  pinned: boolean;
+  parameters?: SkillParameter[] | undefined;
+  required_permissions?: string[] | undefined;
+  required_capabilities?: string[] | undefined;
+  installed_at: Timestamp;
+}
+
+/**
+ */
+export interface SkillPage {
+  items: SkillInstallation[];
+  limit: number;
+  has_more: boolean;
+  next_cursor?: string | undefined;
+}
+
+/**
+ */
+export interface SkillParameter {
+  name: string;
+  type: string;
+  required?: boolean | undefined;
+  description?: string | undefined;
+  enum?: string[] | undefined;
+  max_length?: number | undefined;
+}
+
+/**
+ */
+export interface SkillRemoval {
+  skill: SkillInstallation;
+}
+
+/**
+ */
+export interface SkillSource {
+  kind?: "github" | "bundle" | undefined;
+  repository?: string | undefined;
+  ref?: string | undefined;
+  path?: string | undefined;
+  sha256?: string | undefined;
+}
+
+/**
+ */
+export interface SkillUpdateCheck {
+  name: string;
+  scope: "global" | "project";
+  scope_key?: string | undefined;
+  current_version: string;
+  current_sha256: string;
+  available_version: string;
+  available_sha256: string;
+  update_available: boolean;
+  pinned: boolean;
+  source: SkillSource;
+}
+
+/**
+ * Supply bundle_base64 or a GitHub source with an expected digest.
+ * Project scope requires scope_key. Set pinned to false to unlock a pinned revision.
+ */
+export interface SkillUpdateRequest {
+  source?: SkillSource | undefined;
+  bundle_base64?: string | undefined;
+  expected_sha256?: string | undefined;
+  scope?: "global" | "project" | undefined;
+  scope_key?: string | undefined;
+  pinned?: boolean | undefined;
+}
+
+/**
+ */
+export interface SkillUpdateResult {
+  skill: SkillInstallation;
+  updated: boolean;
+  previous_version?: string | undefined;
+}
+
+/**
  * Sort direction applied to the documented default sort key.
  */
 export type SortOrder = "asc" | "desc";
@@ -3491,6 +3699,7 @@ export type ApiOperationId =
   | "callMcpTransport"
   | "cancelTask"
   | "changeAuthPassword"
+  | "checkSkillUpdate"
   | "claimAgentLogRequest"
   | "claimAgentTask"
   | "completeAuthSetup"
@@ -3508,9 +3717,11 @@ export type ApiOperationId =
   | "createPlan"
   | "createUser"
   | "decidePlanApproval"
+  | "deleteMcpClientConfig"
   | "deleteNodeLogSource"
   | "deleteOidcProvider"
   | "discoverMcpServer"
+  | "downloadSkill"
   | "getAgent"
   | "getAgentConfig"
   | "getAuthSession"
@@ -3521,14 +3732,18 @@ export type ApiOperationId =
   | "getEffectiveCollectionPolicy"
   | "getExport"
   | "getLiveness"
+  | "getMcpClientConfig"
   | "getNode"
   | "getNodeGroup"
   | "getNodeWatchtower"
   | "getPlan"
   | "getProfile"
   | "getReadiness"
+  | "getSkill"
+  | "getSkillClientPackage"
   | "getTask"
   | "getVersion"
+  | "installSkill"
   | "issueOAuthAccessToken"
   | "listAgentCapabilities"
   | "listAgentCredentials"
@@ -3541,12 +3756,15 @@ export type ApiOperationId =
   | "listEvents"
   | "listExports"
   | "listLinkedOidcIdentities"
+  | "listMcpClientConfigs"
+  | "listMcpClientProfiles"
   | "listNodeCollectors"
   | "listNodeDrift"
   | "listNodeGroups"
   | "listNodeLogSources"
   | "listNodes"
   | "listOidcProviders"
+  | "listSkills"
   | "listSubscriptionLeases"
   | "listTasks"
   | "listUsers"
@@ -3578,11 +3796,14 @@ export type ApiOperationId =
   | "testOidcProvider"
   | "transitionDiscovery"
   | "transitionNode"
+  | "uninstallSkill"
   | "unlinkOidcIdentity"
   | "updateNode"
   | "updateOidcProvider"
   | "updateProfilePreferences"
+  | "updateSkill"
   | "updateUser"
+  | "upsertMcpClientConfig"
   ;
 
 export const apiOperations: ReadonlyArray<{
@@ -3600,6 +3821,7 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "callMcpTransport", method: "POST", path: "/mcp", tag: "mcp", deprecated: false },
   { operationId: "cancelTask", method: "POST", path: "/api/v1/tasks/{taskId}/cancel", tag: "operations", deprecated: false },
   { operationId: "changeAuthPassword", method: "POST", path: "/api/v1/auth/credential", tag: "auth", deprecated: false },
+  { operationId: "checkSkillUpdate", method: "POST", path: "/api/v1/skills/{name}/check-update", tag: "skills", deprecated: false },
   { operationId: "claimAgentLogRequest", method: "POST", path: "/api/v1/agent/log-requests/claim", tag: "agents", deprecated: false },
   { operationId: "claimAgentTask", method: "POST", path: "/api/v1/agent/tasks/claim", tag: "operations", deprecated: false },
   { operationId: "completeAuthSetup", method: "POST", path: "/api/v1/auth/setup/complete", tag: "auth", deprecated: false },
@@ -3617,9 +3839,11 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "createPlan", method: "POST", path: "/api/v1/plans", tag: "operations", deprecated: false },
   { operationId: "createUser", method: "POST", path: "/api/v1/users", tag: "users", deprecated: false },
   { operationId: "decidePlanApproval", method: "POST", path: "/api/v1/plans/{planId}/approval", tag: "operations", deprecated: false },
+  { operationId: "deleteMcpClientConfig", method: "DELETE", path: "/api/v1/users/{userId}/mcp/client-configs/{alias}", tag: "mcp", deprecated: false },
   { operationId: "deleteNodeLogSource", method: "DELETE", path: "/api/v1/nodes/{nodeId}/log-sources/{sourceId}", tag: "logs", deprecated: false },
   { operationId: "deleteOidcProvider", method: "DELETE", path: "/api/v1/oidc-providers/{providerId}", tag: "oidc-providers", deprecated: false },
   { operationId: "discoverMcpServer", method: "POST", path: "/api/v1/mcp/discover", tag: "mcp", deprecated: false },
+  { operationId: "downloadSkill", method: "GET", path: "/api/v1/skills/{name}/download", tag: "skills", deprecated: false },
   { operationId: "getAgent", method: "GET", path: "/api/v1/agents/{agentId}", tag: "agents", deprecated: false },
   { operationId: "getAgentConfig", method: "GET", path: "/api/v1/agent/config", tag: "agents", deprecated: false },
   { operationId: "getAuthSession", method: "GET", path: "/api/v1/auth/session", tag: "auth", deprecated: false },
@@ -3630,14 +3854,18 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "getEffectiveCollectionPolicy", method: "GET", path: "/api/v1/nodes/{nodeId}/collection-policy", tag: "telemetry", deprecated: false },
   { operationId: "getExport", method: "GET", path: "/api/v1/exports/{exportId}", tag: "evidence", deprecated: false },
   { operationId: "getLiveness", method: "GET", path: "/api/v1/health/live", tag: "meta", deprecated: false },
+  { operationId: "getMcpClientConfig", method: "GET", path: "/api/v1/users/{userId}/mcp/client-configs/{alias}", tag: "mcp", deprecated: false },
   { operationId: "getNode", method: "GET", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "getNodeGroup", method: "GET", path: "/api/v1/node-groups/{groupId}", tag: "node-groups", deprecated: false },
   { operationId: "getNodeWatchtower", method: "GET", path: "/api/v1/nodes/{nodeId}/watchtower", tag: "nodes", deprecated: false },
   { operationId: "getPlan", method: "GET", path: "/api/v1/plans/{planId}", tag: "operations", deprecated: false },
   { operationId: "getProfile", method: "GET", path: "/api/v1/profile", tag: "profile", deprecated: false },
   { operationId: "getReadiness", method: "GET", path: "/api/v1/health/ready", tag: "meta", deprecated: false },
+  { operationId: "getSkill", method: "GET", path: "/api/v1/skills/{name}", tag: "skills", deprecated: false },
+  { operationId: "getSkillClientPackage", method: "GET", path: "/api/v1/skills/{name}/client-package", tag: "skills", deprecated: false },
   { operationId: "getTask", method: "GET", path: "/api/v1/tasks/{taskId}", tag: "operations", deprecated: false },
   { operationId: "getVersion", method: "GET", path: "/api/v1/version", tag: "meta", deprecated: false },
+  { operationId: "installSkill", method: "POST", path: "/api/v1/skills", tag: "skills", deprecated: false },
   { operationId: "issueOAuthAccessToken", method: "POST", path: "/api/v1/oauth/token", tag: "agents", deprecated: false },
   { operationId: "listAgentCapabilities", method: "GET", path: "/api/v1/agents/{agentId}/capabilities", tag: "agents", deprecated: false },
   { operationId: "listAgentCredentials", method: "GET", path: "/api/v1/agents/{agentId}/credentials", tag: "agents", deprecated: false },
@@ -3650,12 +3878,15 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "listEvents", method: "GET", path: "/api/v1/events", tag: "telemetry", deprecated: false },
   { operationId: "listExports", method: "GET", path: "/api/v1/exports", tag: "evidence", deprecated: false },
   { operationId: "listLinkedOidcIdentities", method: "GET", path: "/api/v1/auth/oidc/links", tag: "auth", deprecated: false },
+  { operationId: "listMcpClientConfigs", method: "GET", path: "/api/v1/mcp/client-configs", tag: "mcp", deprecated: false },
+  { operationId: "listMcpClientProfiles", method: "GET", path: "/api/v1/mcp/client-profiles", tag: "mcp", deprecated: false },
   { operationId: "listNodeCollectors", method: "GET", path: "/api/v1/nodes/{nodeId}/collectors", tag: "nodes", deprecated: false },
   { operationId: "listNodeDrift", method: "GET", path: "/api/v1/nodes/{nodeId}/drift", tag: "nodes", deprecated: false },
   { operationId: "listNodeGroups", method: "GET", path: "/api/v1/node-groups", tag: "node-groups", deprecated: false },
   { operationId: "listNodeLogSources", method: "GET", path: "/api/v1/nodes/{nodeId}/log-sources", tag: "logs", deprecated: false },
   { operationId: "listNodes", method: "GET", path: "/api/v1/nodes", tag: "nodes", deprecated: false },
   { operationId: "listOidcProviders", method: "GET", path: "/api/v1/oidc-providers", tag: "oidc-providers", deprecated: false },
+  { operationId: "listSkills", method: "GET", path: "/api/v1/skills", tag: "skills", deprecated: false },
   { operationId: "listSubscriptionLeases", method: "GET", path: "/api/v1/mcp/subscription-leases", tag: "mcp", deprecated: false },
   { operationId: "listTasks", method: "GET", path: "/api/v1/tasks", tag: "operations", deprecated: false },
   { operationId: "listUsers", method: "GET", path: "/api/v1/users", tag: "users", deprecated: false },
@@ -3687,9 +3918,12 @@ export const apiOperations: ReadonlyArray<{
   { operationId: "testOidcProvider", method: "POST", path: "/api/v1/oidc-providers/{providerId}/test", tag: "oidc-providers", deprecated: false },
   { operationId: "transitionDiscovery", method: "POST", path: "/api/v1/nodes/{nodeId}/discovery/{project}/transitions", tag: "nodes", deprecated: false },
   { operationId: "transitionNode", method: "POST", path: "/api/v1/nodes/{nodeId}/transitions", tag: "nodes", deprecated: false },
+  { operationId: "uninstallSkill", method: "DELETE", path: "/api/v1/skills/{name}", tag: "skills", deprecated: false },
   { operationId: "unlinkOidcIdentity", method: "DELETE", path: "/api/v1/auth/oidc/links/{identityId}", tag: "auth", deprecated: false },
   { operationId: "updateNode", method: "PATCH", path: "/api/v1/nodes/{nodeId}", tag: "nodes", deprecated: false },
   { operationId: "updateOidcProvider", method: "PATCH", path: "/api/v1/oidc-providers/{providerId}", tag: "oidc-providers", deprecated: false },
   { operationId: "updateProfilePreferences", method: "PATCH", path: "/api/v1/profile", tag: "profile", deprecated: false },
+  { operationId: "updateSkill", method: "PATCH", path: "/api/v1/skills/{name}", tag: "skills", deprecated: false },
   { operationId: "updateUser", method: "PATCH", path: "/api/v1/users/{userId}", tag: "users", deprecated: false },
+  { operationId: "upsertMcpClientConfig", method: "PUT", path: "/api/v1/users/{userId}/mcp/client-configs/{alias}", tag: "mcp", deprecated: false },
 ];
