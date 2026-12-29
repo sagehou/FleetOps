@@ -21,6 +21,7 @@ import { createApiClient, type ApiClient } from './api/client'
 import { createHttpSessionGateway, type SessionGateway } from './api/session'
 import { AppRoutes } from './app/AppRoutes'
 import { SessionProvider } from './app/SessionProvider'
+import { useAccountLocale } from './app/useAccountLocale'
 import { useSession } from './app/sessionContext'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LocaleProvider, type LocaleStorage } from './i18n'
@@ -57,6 +58,8 @@ interface LocalizedAppProps {
 
 function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAppProps) {
   const session = useSession()
+  const state = session.status === 'ready' ? session.session : null
+  const locale = useAccountLocale(state, localeStorage)
   const profile =
     session.status === 'ready' && session.session.kind === 'authenticated'
       ? session.session.profile
@@ -67,14 +70,14 @@ function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAp
 
   const localeProps = {
     profileLocale,
-    ...(localeStorage === undefined ? {} : { storage: localeStorage }),
+    ...locale,
     ...(acceptedLanguages === undefined ? {} : { acceptedLanguages }),
     ...(timeZone === undefined ? {} : { timeZone }),
     ...(timeFormat === undefined ? {} : { timeFormat }),
   }
 
   return (
-    <LocaleProvider {...localeProps}>
+    <LocaleProvider key={profile?.user_id ?? 'guest'} {...localeProps}>
       <ErrorBoundary>
         <Router history={history}>
           <AppRoutes />

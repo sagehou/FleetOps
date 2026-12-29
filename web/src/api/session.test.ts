@@ -155,3 +155,79 @@ describe('createHttpSessionGateway', () => {
     expect(fetchImpl.mock.calls[1]?.[1]?.signal).toBe(controller.signal)
   })
 })
+
+describe('account language preferences', () => {
+  const settings = { preferred_locale: 'zh-CN', timezone: 'Asia/Shanghai', time_format: 'h24' }
+  const account = { ...mappedProfile, roles: ['viewer'], locale_settings: settings }
+
+  function withProfile(read: () => Promise<Response>, write = read) {
+    const fetchImpl = vi.fn<FetchLike>((input, init) => {
+      if (input.endsWith('/auth/setup/status')) return resolved(200, '{"setup_required":false}')
+      if (input.endsWith('/auth/session')) return resolved(200, JSON.stringify(authSession))
+      if (input !== '/api/v1/profile') throw new Error('unexpected request')
+      return init?.method === 'PATCH' ? write() : read()
+    })
+    return { gateway: gatewayWith(fetchImpl), fetchImpl }
+  }
+
+  const read = () => resolved(200, JSON.stringify(account))
+
+  it('patches only language with session CSRF', async () => {
+    const { gateway, fetchImpl } = withProfile(read)
+    const state = await gateway.load()
+    if (state.kind !== 'authenticated' || !state.saveLocale) throw new Error('missing profile')
+    expect(state.profile).toEqual({ ...mappedProfile, locale_settings: settings })
+    await state.saveLocale('zh-CN')
+    await state.saveLocale('invalid')
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    await state.saveLocale('auto')
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+    expect(fetchImpl.mock.calls[3]?.[1]).toMatchObject({
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'X-CSRF-Token': authSession.csrf_token },
+      body: '{"preferred_locale":"auto"}',
+    })
+  })
+
+  it.each([
+    () => resolved(403),
+    () => resolved(404),
+    () => resolved(200, JSON.stringify({ ...account, user_id: 'someone-else' })),
+    () => resolved(200, JSON.stringify({ ...account, locale_settings: {} })),
+    () => {
+      const locale_settings = { ...settings, timezone: 'Mars/Olympus' }
+      return resolved(200, JSON.stringify({ ...account, locale_settings }))
+    },
+  ])('disables writes on unavailable or invalid data', async (get) => {
+    const { gateway } = withProfile(get)
+    await expect(gateway.load()).resolves.toEqual({ kind: 'authenticated', profile: mappedProfile })
+  })
+
+  it('coalesces queued selections and allows resetting after a lost response', async () => {
+    const { gateway, fetchImpl } = withProfile(read, () => resolved(503))
+    const state = await gateway.load()
+    if (state.kind !== 'authenticated' || !state.saveLocale) throw new Error('missing profile')
+    const first = state.saveLocale('en-US')
+    await Promise.resolve()
+    await Promise.all([first, state.saveLocale('auto'), state.saveLocale('zh-CN')])
+    expect(fetchImpl.mock.calls.slice(3).map((call) => call[1]?.body)).toEqual([
+      '{"preferred_locale":"en-US"}',
+      '{"preferred_locale":"zh-CN"}',
+    ])
+  })
+
+  it('drops queued writes when the session ends or the request is cancelled', async () => {
+    for (const abort of [true, false]) {
+      const controller = new AbortController()
+      const { gateway, fetchImpl } = withProfile(read)
+      const state = await gateway.load({ signal: controller.signal })
+      if (state.kind !== 'authenticated' || !state.saveLocale) throw new Error('missing profile')
+      const pending = state.saveLocale('auto')
+      if (abort) controller.abort()
+      else clearCsrfToken()
+      await pending
+      expect(fetchImpl).toHaveBeenCalledTimes(3)
+    }
+  })
+})
