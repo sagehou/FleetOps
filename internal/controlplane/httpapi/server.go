@@ -651,10 +651,12 @@ func apiSession(session domain.Session, current bool) generated.SessionInfo {
 		ID:                session.ID,
 		CreatedAt:         session.CreatedAt,
 		LastSeenAt:        session.LastSeenAt,
-		MFAAt:             &session.MFAAt,
 		IdleExpiresAt:     session.IdleExpiresAt,
 		AbsoluteExpiresAt: session.AbsoluteExpiresAt,
 		Current:           current,
+	}
+	if !session.MFAAt.IsZero() {
+		out.MFAAt = &session.MFAAt
 	}
 	if session.UserAgent != "" {
 		userAgent := session.UserAgent

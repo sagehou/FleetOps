@@ -478,7 +478,10 @@ func RequirePermission(actx AuthContext, permission domain.Permission) error {
 
 // RequireFreshMFA enforces recent MFA evidence for sensitive operations.
 func RequireFreshMFA(actx AuthContext, now domain.Timestamp) error {
-	if !domain.HasFreshMFA(actx.Session, now) {
+	// Legacy sessions may carry a callback timestamp without a verified method.
+	method := actx.Session.MFAMethod
+	if (method != domain.MFAMethodTOTP && method != domain.MFAMethodRecoveryCode) ||
+		!domain.HasFreshMFA(actx.Session, now) {
 		return NewAuthError(AuthCodeStepUpRequired, "fresh MFA evidence is required for this operation")
 	}
 	return nil

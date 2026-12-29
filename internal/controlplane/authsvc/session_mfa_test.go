@@ -33,8 +33,14 @@ func TestPasswordRotationPreservesSessionMFA(t *testing.T) {
 		}
 	}
 	checkEvidence(first.Session)
+	if err := app.RequireFreshMFA(contextFor(first), clock.Now()); err != nil {
+		t.Fatalf("fresh recovery code: %v", err)
+	}
 	clock.Advance(6 * time.Minute)
 	second := loginWithTOTP(t, service, clock, secret)
+	if err := app.RequireFreshMFA(contextFor(second), clock.Now()); err != nil {
+		t.Fatalf("fresh TOTP: %v", err)
+	}
 	actx, err := service.Authenticate(ctx, first.SessionToken, testOrigin)
 	if err != nil {
 		t.Fatalf("authenticate: %v", err)

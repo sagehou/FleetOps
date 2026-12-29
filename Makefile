@@ -2383,6 +2383,7 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
 	for test in TestSetupLifecycleAndSession TestPasswordRotationPreservesSessionMFA \
+		TestOIDCLoginDoesNotRefreshMFA TestSessionMFATimeJSON \
 		TestPasswordRotationRejectsInvalidSession TestConcurrentPasswordRotationCommitsOnce \
 		TestOIDCLinkLoginAndNegatives TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist; do \
 		grep -Fq -- "--- PASS: $$test (" $(DIST_DIR)/auth/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
