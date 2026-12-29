@@ -128,7 +128,7 @@ func NewTaskLoop(options TaskLoopOptions) (*TaskLoop, error) {
 		options.Logger = slog.New(slog.DiscardHandler)
 	}
 	if options.Now == nil {
-		options.Now = func() time.Time { return time.Now().UTC() }
+		options.Now = time.Now
 	}
 	return &TaskLoop{options: options}, nil
 }
@@ -443,17 +443,18 @@ func isTerminalOutcome(outcome string) bool {
 // moved to `cancelling`; the Agent has no second heartbeat that carries that decision.
 func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onUnsafeLease, onCancellation func()) ProgressReporter {
 	last := 0.0
-	confirmed := false
+	var confirmedUntil time.Time
 	return func(percent float64, currentStep string, steps []generated.TaskStep) {
 		if percent < last {
 			percent = last
 		}
 		last = percent
+		sent := l.options.Now()
 		report := generated.TaskProgressReport{
 			TaskID:          task.ID,
 			AgentID:         generated.AgentIdentityID(l.options.AgentID),
 			Attempt:         &attempt,
-			ReportedAt:      l.options.Now().UTC(),
+			ReportedAt:      sent.UTC(),
 			ProgressPercent: percent,
 			StepStatuses:    steps,
 		}
@@ -462,7 +463,8 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		}
 		updated, err := l.options.Client.ReportTaskProgress(context.Background(), string(task.ID), report)
 		if err != nil {
-			if !confirmed || errors.Is(err, telemetry.ErrTaskLeaseLost) || errors.Is(err, telemetry.ErrTaskUnknownOutcome) {
+			if confirmedUntil.IsZero() || !l.options.Now().Before(confirmedUntil) ||
+				errors.Is(err, telemetry.ErrTaskLeaseLost) || errors.Is(err, telemetry.ErrTaskUnknownOutcome) {
 				logger.Warn("task progress did not confirm safe execution; stopping at checkpoint")
 				onUnsafeLease()
 				return
@@ -479,7 +481,21 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		}
 		switch updated.Status {
 		case generated.TaskStatusRunning:
-			confirmed = true
+			// A progress write can succeed past the renewal ceiling. Both
+			// timestamps are from the server. Anchor their difference at send
+			// time so transport delay consumes the budget, even with clock skew.
+			if updated.ClaimedByAgentID == nil || string(*updated.ClaimedByAgentID) != l.options.AgentID ||
+				updated.UpdatedAt.IsZero() || updated.LeaseExpiresAt == nil || !updated.LeaseExpiresAt.After(updated.UpdatedAt) {
+				logger.Warn("running task did not confirm a live lease for this Agent")
+				onUnsafeLease()
+				return
+			}
+			confirmedUntil = sent.Add(updated.LeaseExpiresAt.Sub(updated.UpdatedAt))
+			if !l.options.Now().Before(confirmedUntil) {
+				logger.Warn("progress confirmation arrived after the lease budget elapsed")
+				onUnsafeLease()
+				return
+			}
 		case generated.TaskStatusCancelling:
 			logger.Info("the Control Plane requested cancellation; stopping at the next safe checkpoint")
 			onCancellation()

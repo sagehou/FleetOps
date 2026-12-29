@@ -429,7 +429,8 @@ On an unconfirmed start the loop cancels the executor, suppresses its result
 and retains the local started marker. Replaying the same lease after restart
 reports Unknown without dispatching the operation. This conservative outcome
 can require reconciliation even when no change occurred. An ordinary delivery
-error after confirmation remains advisory. A lost lease stops execution at any
+error after confirmation remains advisory only within the confirmed lease budget.
+A lost lease stops execution at any
 checkpoint. A matching `cancelling` response still requests cooperative stop.
 
 A progress refusal with `task_unknown_outcome` also stops dispatch at any
@@ -438,6 +439,15 @@ context before the next change. The loop discards the executor result and
 retains the started marker. If the same claim is replayed after restart,
 the Agent can only report Unknown. Earlier effects are not rolled back,
 and a report cannot resolve an Unknown task. Reconciliation remains required.
+
+A running response must identify this Agent as the holder and supply a
+positive interval from server `updated_at` to `lease_expires_at`. The Agent
+counts that interval from the local request start, conservatively charging
+the entire round trip. A later confirmation replaces the budget. A lost
+response never extends it. Both server times use the same clock, so an
+offset between hosts does not grant extra time. This check runs at progress
+checkpoints. It cannot interrupt an in-flight operation or change how the
+server accepts late reports and sweeps expired leases.
 
 Custom executors must invoke the provided progress callback before dispatch and
 honour cancellation on return. The loop cannot protect an executor that bypasses

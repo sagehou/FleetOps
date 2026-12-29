@@ -102,6 +102,7 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		running := p.task
 		running.Status = generated.TaskStatusRunning
+		running.UpdatedAt = p.now
 		_ = json.NewEncoder(w).Encode(running)
 	case path + "/result":
 		p.results++
