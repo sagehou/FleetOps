@@ -507,7 +507,7 @@ func (h *Handler) writeProblem(w http.ResponseWriter, r *http.Request, requestID
 // cookie. Every request is authenticated; there is no anonymous discovery request.
 func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (app.Actor, *rejection) {
 	agentID := strings.TrimSpace(r.Header.Get(identity.HeaderAgentID))
-	if agentID != "" || hasAgentSignature(r) {
+	if hasAgentSignature(r) {
 		if h.cfg.AgentAuth == nil || agentID == "" {
 			return app.Actor{}, unauthenticated("Agent request authentication is not available on this endpoint")
 		}
@@ -734,7 +734,7 @@ func unauthenticated(detail string) *rejection {
 
 // hasAgentSignature reports whether the request presents Agent authentication headers.
 func hasAgentSignature(r *http.Request) bool {
-	for _, header := range []string{identity.HeaderSignature, identity.HeaderTimestamp, identity.HeaderNonce} {
+	for _, header := range []string{identity.HeaderAgentID, identity.HeaderSignature, identity.HeaderTimestamp, identity.HeaderNonce} {
 		if strings.TrimSpace(r.Header.Get(header)) != "" {
 			return true
 		}
