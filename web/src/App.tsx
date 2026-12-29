@@ -77,7 +77,7 @@ function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAp
   }
 
   return (
-    <LocaleProvider key={profile?.user_id ?? 'guest'} {...localeProps}>
+    <LocaleProvider preferenceScope={profile?.user_id ?? null} {...localeProps}>
       <ErrorBoundary>
         <Router history={history}>
           <AppRoutes />
