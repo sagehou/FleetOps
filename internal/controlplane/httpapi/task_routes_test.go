@@ -215,7 +215,7 @@ func TestClaimDeadlineBeforeLease(t *testing.T) {
 	}
 
 	// A real HTTP response writer supports per-request deadlines through the middleware.
-	response, err := server.Client().Do(signedTaskRequest(t, ctx, server, path, body))
+	response, err := server.Client().Do(signedTaskRequest(ctx, t, server, path, body))
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestTaskRoutesAreMountedAndReachTheEngine(t *testing.T) {
 }
 
 // signedTaskRequest gives both recorder and network requests a fresh nonce.
-func signedTaskRequest(t *testing.T, ctx context.Context, server *taskRouteServer, path, body string) *http.Request {
+func signedTaskRequest(ctx context.Context, t *testing.T, server *taskRouteServer, path, body string) *http.Request {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(body))
 	if err != nil {
@@ -340,7 +340,7 @@ func signedTaskRequest(t *testing.T, ctx context.Context, server *taskRouteServe
 
 func postAgent(t *testing.T, server *taskRouteServer, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := signedTaskRequest(t, t.Context(), server, path, body)
+	request := signedTaskRequest(t.Context(), t, server, path, body)
 	recorder := httptest.NewRecorder()
 	server.Config.Handler.ServeHTTP(recorder, request)
 	return recorder
@@ -520,7 +520,7 @@ func TestClaimWaitFindsSubmittedWork(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	body := `{"agent_id":"` + routeAgentID + `","wait_seconds":25,"supported_capabilities":["systemd_lifecycle"]}`
-	req := signedTaskRequest(t, ctx, server, "/api/v1/agent/tasks/claim", body)
+	req := signedTaskRequest(ctx, t, server, "/api/v1/agent/tasks/claim", body)
 	done := make(chan error, 1)
 	var response struct {
 		Tasks []struct {
