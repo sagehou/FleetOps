@@ -130,3 +130,44 @@ func TestMetricHistoryBudget(t *testing.T) {
 		t.Fatalf("history bound: %d samples truncated=%t err=%v", len(rows), cut, err)
 	}
 }
+
+func TestMetricHistoryGroupChange(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	group, err := domain.NewNodeGroup("94444444-4444-4444-8444-444444444444", "history", instant())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.NodeGroups().CreateNodeGroup(ctx, *group); err != nil {
+		t.Fatal(err)
+	}
+	node, err := f.store.Nodes().GetNode(ctx, f.nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.NodeGroupID = &group.ID
+	if err := f.store.Nodes().UpdateNode(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := domain.NewResourceScope(contract.ScopeTypeNodeGroup, group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := f.humanActor(scope)
+	actor.Role = domain.RoleOperator
+	h := telemetry.History{Source: f.store}
+	q := telemetry.HistoryQuery{NodeID: f.nodeID, From: instant(), To: instant(), Limit: 1}
+	if _, err := f.service.SubmitMetricBatch(ctx, f.agentActor(), f.metricBatch("group", metricSample("sample", instant()))); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _, err := h.Read(ctx, actor, q); err != nil || len(rows) != 1 {
+		t.Fatalf("group read: %d rows err=%v", len(rows), err)
+	}
+	node.NodeGroupID = nil
+	if err := f.store.Nodes().UpdateNode(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _, err := h.Read(ctx, actor, q); !errors.Is(err, telemetry.ErrForbidden) || len(rows) != 0 {
+		t.Fatalf("group removal: %d rows err=%v", len(rows), err)
+	}
+}

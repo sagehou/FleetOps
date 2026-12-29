@@ -17,6 +17,7 @@ type MetricReader struct {
 	History telemetry.History
 }
 
+// ReadNodeMetrics projects retained samples for one authorized MCP call.
 func (r MetricReader) ReadNodeMetrics(ctx context.Context, actor app.Actor, q mcp.MetricQuery) (mcp.NodeMetrics, error) {
 	if !actor.Can(domain.PermissionMCPRead) {
 		return mcp.NodeMetrics{}, app.NewAuthError(app.AuthCodePermissionDenied, "metric read denied")
