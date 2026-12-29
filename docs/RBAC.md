@@ -81,6 +81,12 @@ The persisted scope types are `instance`, `node_group`, `node` and `resource`.
 - A `resource` scope does not widen to a node. The node-to-resource mapping belongs to Issue #40;
   until it lands a resource scope grants no node visibility, which is the fail-closed answer.
 
+The node service checks both the current node and the destination on membership changes.
+A direct node grant alone cannot assign a group. Moving to no group requires instance scope,
+as does creating an ungrouped node. An archived group can retain existing members, but
+cannot receive new ones. A create replay requires write and read permissions
+and checks the stored node's current visibility. It does not reassign the original group. Group and metadata HTTP registration still depend on #142.
+
 Effective scope is re-read on every authenticated request. No decision is cached between requests.
 A permission or scope reduction therefore applies to the next request, including an in-flight
 session that was created before the change.
@@ -183,3 +189,22 @@ appears as a PASS line in a second job.
 - **Role and scope edits still need propagation to accepted tasks.** This path covers
   disabling an account. The separate Agent revocation path uses its own transaction order.
   A recorded cooperative stop request needs confirmation at a safe checkpoint.
+
+## Node group application service (#245)
+
+The control plane wires the application service only. HTTP and Web access remain pending
+the human authentication decision in #142. Callers must supply a freshly authorized human
+actor with expanded group scopes for each request, including retries.
+
+- List and detail require `node_groups.read`. SQLite filters by group scope before paging
+  by `(lower(name), id)` in either direction. A node grant alone exposes no groups.
+  Each result counts direct members in the same snapshot and hides inaccessible parent IDs.
+- Create and archive require `node_groups.manage`. Root creation needs instance scope.
+  Child creation needs an active, accessible parent. Archive requires access to the group,
+  retains members and history, and prevents new members and immediate children.
+- A user, operation and hashed key identify a retry. Changing the normalized creation input
+  or archive target conflicts. Creation replay requires `node_groups.read` and the current
+  parent or instance grant. Repeating an archive after restoration leaves the restored group active.
+  Repeating an archive with a fresh key while archived records the key without another event.
+- Group changes, retry records and audit events commit together. Events identify the actor,
+  operation and target and omit names, descriptions and keys. No policy inheritance changes.

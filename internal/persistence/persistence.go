@@ -541,8 +541,13 @@ type NodeGroupRepository interface {
 
 // NodeGroupFilter is a declared filter, not a query language.
 type NodeGroupFilter struct {
-	Statuses []domain.NodeGroupStatus
-	Query    string
+	// Scoped applies the caller's expanded group grants before pagination.
+	// A nonempty allowlist also implies Scoped. Only instance scope overrides it.
+	Scoped          bool
+	Unrestricted    bool
+	AllowedGroupIDs []domain.NodeGroupID
+	Statuses        []domain.NodeGroupStatus
+	Query           string
 }
 
 // NodeGroupPage is one page of groups.
