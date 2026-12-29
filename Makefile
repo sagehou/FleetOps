@@ -2015,6 +2015,7 @@ drift-verify: drift-test drift-readback-test drift-coverage ## Run the Issue #22
 		TestDriftStoreSurvivesRestart \
 		TestDriftEventIsDeliveredThroughTheEventPipeline \
 		TestDriftProjectionStoresAndReadsBackTheStructuredDiff \
+		TestDriftServiceNodeVisibilityBeforePaging \
 		TestDriftServiceIsDenyByDefault; do \
 		grep -qh -- "--- PASS: $$test" $(DRIFT_DIR)/*.log || \
 			{ echo "missing acceptance test: $$test"; exit 1; }; \

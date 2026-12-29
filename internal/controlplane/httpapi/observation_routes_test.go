@@ -22,6 +22,7 @@ type observationReads struct {
 	update app.WatchtowerFilter
 	page   app.PageRequest
 	calls  int
+	active bool
 }
 
 func (o *observationReads) ListDrifts(_ context.Context, actor app.Actor, filter app.DriftFilter, page app.PageRequest) (app.ListResult[domain.DriftRecord], error) {
@@ -41,17 +42,32 @@ func (o *observationReads) GetStatus(_ context.Context, actor app.Actor, id doma
 	if actor.Principal.ID != routeUserID || id != routeNodeID {
 		return domain.WatchtowerStatus{}, app.NewAuthError(app.AuthCodePermissionDenied, "unexpected actor or node")
 	}
+	if o.active {
+		return domain.WatchtowerStatus{NodeID: id, State: "running", InstanceCount: 1}, nil
+	}
 	return domain.WatchtowerStatus{NodeID: id, State: "not_installed"}, o.denied
 }
 
 func (o *observationReads) ListInstances(context.Context, app.Actor, domain.NodeID) ([]domain.WatchtowerInstance, error) {
 	o.calls++
+	if o.active {
+		return []domain.WatchtowerInstance{{ContainerID: "monitor", VersionKnown: true}}, nil
+	}
 	return nil, nil
 }
 
 func (o *observationReads) ListUpdates(_ context.Context, _ app.Actor, filter app.WatchtowerFilter, page app.PageRequest) (app.ListResult[domain.WatchtowerUpdate], error) {
 	o.calls++
 	o.update, o.page = filter, page
+	if o.active {
+		return app.ListResult[domain.WatchtowerUpdate]{
+			Items: []domain.WatchtowerUpdate{{
+				UpdateID: "update", WatchtowerContainerID: "monitor", ContainerResourceID: "web",
+				Outcome: domain.WatchtowerOutcomeFailed, EventID: "event", AuditSequence: 17,
+			}},
+			Page: app.Page{Limit: page.Limit, HasMore: true, NextCursor: "later"},
+		}, nil
+	}
 	if page.Limit == 0 {
 		page.Limit = 50
 	}
@@ -122,5 +138,22 @@ func TestRouteContractNodeObservations(t *testing.T) {
 		reads.page.Cursor != "prev" || reads.page.Limit != 0 || watch.Status.State != "not_installed" || watch.Updates.Limit != 50 ||
 		watch.Instances == nil || watch.Updates.Items == nil || len(watch.Instances)+len(watch.Updates.Items) != 0 {
 		t.Fatal("watchtower filters, status or empty arrays did not round trip")
+	}
+	reads.active = true
+	body = get("watchtower?limit=1", true, http.StatusOK)
+	var active generated.NodeWatchtower
+	if err := json.Unmarshal(body, &active); err != nil {
+		t.Fatal(err)
+	}
+	page := active.Updates
+	if active.Status.InstanceCount != 1 || len(active.Instances) != 1 || !active.Instances[0].VersionKnown ||
+		len(page.Items) != 1 || page.Limit != 1 || !page.HasMore || page.NextCursor == nil || *page.NextCursor != "later" {
+		t.Fatal("watchtower inventory or page metadata lost")
+	}
+	item := page.Items[0]
+	if item.WatchtowerContainerID == nil || *item.WatchtowerContainerID != active.Instances[0].ContainerID ||
+		item.ContainerResourceID == nil || *item.ContainerResourceID != "web" || item.Outcome != "failed" ||
+		item.EventID != "event" || item.AuditSequence != 17 || item.UpdateID != "update" {
+		t.Fatal("watchtower update lost its instance, target or audit correlation")
 	}
 }

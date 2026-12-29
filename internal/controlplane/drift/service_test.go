@@ -224,7 +224,7 @@ func TestDriftServiceRefusesANodeOutsideTheScope(t *testing.T) {
 	}
 }
 
-func TestDriftNodeVisibilityBeforePaging(t *testing.T) {
+func TestDriftServiceNodeVisibilityBeforePaging(t *testing.T) {
 	t.Parallel()
 	f := newDriftFixture(t)
 	missing := domain.NodeID("25555555-5555-4555-8555-555555555555")

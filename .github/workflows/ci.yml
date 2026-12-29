@@ -3151,6 +3151,7 @@ jobs:
             TestDriftListAppliesTheNodeScopeBeforePaging
             TestDriftServiceReadsBackUnderTheCallersScope
             TestDriftServiceIsDenyByDefault
+            TestDriftServiceNodeVisibilityBeforePaging
             TestDriftServiceRefusesANodeOutsideTheScope
             TestDriftServiceRefusesUndeclaredFilterValues
             TestDriftEventRoutesToTheNotificationPipeline
