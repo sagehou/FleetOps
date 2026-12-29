@@ -2477,6 +2477,114 @@ paths:
         '500':
           $ref: './components/common.yaml#/responses/InternalError'
 
+  /api/v1/nodes/{nodeId}/drift:
+    get:
+      operationId: listNodeDrift
+      tags: [nodes]
+      summary: List redacted configuration drift for one node
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            $ref: './components/common.yaml#/schemas/NodeId'
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - name: cursor
+          in: query
+          description: Opaque next_cursor returned by the preceding page with the same filters.
+          schema: { type: string }
+        - name: kind
+          in: query
+          description: Repeat the parameter or separate values with commas.
+          style: form
+          explode: true
+          schema: { type: array, items: { type: string } }
+        - name: state
+          in: query
+          description: Repeat the parameter or separate values with commas.
+          style: form
+          explode: true
+          schema: { type: array, items: { type: string, enum: [active, cleared] } }
+        - name: classification
+          in: query
+          description: Repeat the parameter or separate values with commas.
+          style: form
+          explode: true
+          schema: { type: array, items: { type: string } }
+        - name: resource_key
+          in: query
+          schema: { type: string }
+        - name: order
+          in: query
+          schema: { type: string, enum: [asc, desc], default: asc }
+      responses:
+        '200':
+          description: Authorized node observations.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/observations.yaml#/schemas/NodeDriftPage'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
+  /api/v1/nodes/{nodeId}/watchtower:
+    get:
+      operationId: getNodeWatchtower
+      tags: [nodes]
+      summary: Read Watchtower status, instances and one page of updates
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            $ref: './components/common.yaml#/schemas/NodeId'
+        - $ref: './components/common.yaml#/parameters/Limit'
+        - name: cursor
+          in: query
+          description: Opaque next_cursor returned by the preceding page with the same filters.
+          schema: { type: string }
+        - name: outcome
+          in: query
+          schema: { type: string, enum: [succeeded, failed] }
+        - name: container_resource_id
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Authorized node observations.
+          headers:
+            X-Request-Id:
+              $ref: './components/common.yaml#/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: './components/observations.yaml#/schemas/NodeWatchtower'
+        '401':
+          $ref: './components/common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './components/common.yaml#/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/responses/NotFound'
+        '422':
+          $ref: './components/common.yaml#/responses/ValidationFailed'
+        '500':
+          $ref: './components/common.yaml#/responses/InternalError'
+
   /api/v1/nodes/{nodeId}/discovery:
     parameters:
       - name: nodeId
