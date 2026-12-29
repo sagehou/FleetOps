@@ -88,7 +88,9 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			report.TaskID != p.task.ID || report.Attempt == nil || *report.Attempt != 1 || report.ProgressPercent != 50 {
 			p.t.Error("invalid progress binding")
 		}
-		_ = json.NewEncoder(w).Encode(p.task)
+		running := p.task
+		running.Status = generated.TaskStatusRunning
+		_ = json.NewEncoder(w).Encode(running)
 	case path + "/result":
 		p.results++
 		var report generated.TaskResultReport
