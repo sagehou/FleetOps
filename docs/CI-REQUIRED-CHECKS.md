@@ -378,7 +378,7 @@ If rulesets are unavailable on the plan, configure **Settings → Branches → B
 ## Adding a new required check
 
 1. Add the job to `.github/workflows/ci.yml` with a stable id and no path filter.
-2. Add the job ID to the block list in `ci-required.needs`. Keep its displayed check name identical to its ID. The aggregate reads the actual GitHub dependency results and rejects missing, unexpected and unsuccessful entries.
+2. Add the job ID to the block list in `ci-required.needs`. Keep its displayed check name identical to its ID. The aggregate reads every GitHub dependency result without checking out PR code. The workflow-lint job also checks that the dependency list covers all jobs, with matching names and no matrix expansion.
 3. Update the table above and the aggregate documentation.
 4. If the check must block merges on its own, also add it to the ruleset. Prefer keeping `ci-required` as the single required check so branch protection does not need editing for every new job.
 

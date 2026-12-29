@@ -5448,12 +5448,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Verify every required job succeeded
         env:
           DECLARED_NEEDS: ${{ toJSON(needs) }}
-        run: python3 tools/release/required_checks.py aggregate .github/workflows/ci.yml
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+
+          needs = json.loads(os.environ["DECLARED_NEEDS"])
+          if not isinstance(needs, dict) or not needs:
+              raise SystemExit("missing GitHub dependency results")
+          failed = []
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print("### Required checks", "| job | result |", "| --- | --- |", sep="\n", file=summary)
+              for name, job in sorted(needs.items()):
+                  result = job.get("result") if isinstance(job, dict) else None
+                  if result not in ("success", "failure", "cancelled", "skipped"):
+                      result = "invalid"
+                  print(f"| {name} | {result} |", file=summary)
+                  if result != "success":
+                      failed.append(name)
+          if failed:
+              raise SystemExit("required checks not successful: " + ", ".join(failed))
+          PY

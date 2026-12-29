@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 import pathlib
 import re
 import sys
@@ -37,31 +36,10 @@ def required_checks(workflow: pathlib.Path) -> list[str]:
         if not item:
             raise SystemExit("unsupported ci-required.needs syntax")
         needs.append(item[1])
-    else:
-        raise SystemExit("unterminated ci-required.needs block")
 
     if not needs or GATE in needs or len(set(needs)) != len(needs):
         raise SystemExit("empty, recursive or duplicate ci-required dependency")
     return needs + [GATE]
-
-
-def aggregate(required: list[str], needs: dict, stream) -> None:
-    """Check the GitHub needs context without printing any upstream outputs."""
-    if not needs or not isinstance(needs, dict) or set(needs) != set(required):
-        raise SystemExit("GitHub dependency names differ from ci-required.needs")
-    rows = ["### Required checks", "| job | result |", "| --- | --- |"]
-    failed = []
-    for name in required:
-        job = needs[name]
-        result = job.get("result") if isinstance(job, dict) else None
-        if result not in ("success", "failure", "cancelled", "skipped"):
-            result = "invalid"
-        if result != "success":
-            failed.append(name)
-        rows.append(f"| {name} | {result} |")
-    print("\n".join(rows), file=stream)
-    if failed:
-        raise SystemExit("required checks not successful: " + ", ".join(failed))
 
 
 def verify(required: list[str], pages: list, run_id: int, commit: str) -> None:
@@ -73,12 +51,16 @@ def verify(required: list[str], pages: list, run_id: int, commit: str) -> None:
         raise SystemExit("no CI job pages")
     seen = set()
     ids = set()
-    total = pages[0]["total_count"]
+    total = pages[0].get("total_count") if isinstance(pages[0], dict) else None
+    if type(total) is not int or total < len(expected):
+        raise SystemExit("missing or invalid CI job count")
     for page in pages:
-        if page["total_count"] != total or not isinstance(page["jobs"], list):
+        if not isinstance(page, dict) or page.get("total_count") != total or not isinstance(page.get("jobs"), list):
             raise SystemExit("inconsistent CI job pages")
         for job in page["jobs"]:
-            if job["run_id"] != run_id or job["head_sha"] != commit:
+            if not isinstance(job, dict) or type(job.get("id")) is not int or not isinstance(job.get("name"), str):
+                raise SystemExit("malformed CI job record")
+            if job.get("run_id") != run_id or job.get("head_sha") != commit:
                 raise SystemExit("CI job belongs to another run or commit")
             if job["id"] in ids:
                 raise SystemExit("duplicate CI job record")
@@ -89,7 +71,7 @@ def verify(required: list[str], pages: list, run_id: int, commit: str) -> None:
             if name in seen:
                 raise SystemExit(f"duplicate required check: {name}")
             seen.add(name)
-            if job["status"] != "completed" or job["conclusion"] != "success":
+            if job.get("status") != "completed" or job.get("conclusion") != "success":
                 raise SystemExit(f"required check not successful: {name}")
     if len(ids) != total:
         raise SystemExit("incomplete CI job pages")
@@ -100,17 +82,13 @@ def verify(required: list[str], pages: list, run_id: int, commit: str) -> None:
 def main(argv: list[str]) -> int:
     if len(argv) == 2:
         print(*required_checks(pathlib.Path(argv[1])), sep="\n")
-    elif len(argv) == 3 and argv[1] == "aggregate":
-        required = required_checks(pathlib.Path(argv[2]))
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            aggregate(required[:-1], json.loads(os.environ["DECLARED_NEEDS"]), stream)
     elif len(argv) == 6 and argv[1] == "verify":
         required = pathlib.Path(argv[2]).read_text(encoding="utf-8").splitlines()
         pages = json.loads(pathlib.Path(argv[3]).read_text(encoding="utf-8"))
         verify(required, pages, int(argv[4]), argv[5])
         print(f"all {len(required)} required checks are green")
     else:
-        raise SystemExit("expected a workflow path, aggregate or verify")
+        raise SystemExit("expected a workflow path or verify")
     return 0
 
 
