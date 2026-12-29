@@ -201,6 +201,8 @@ jobs:
             TestCompatibilityInitializeAndSessionFlow
             TestSessionIsRequiredAndBoundToPrincipal
             TestPermissionAuthorizerIsWired
+            TestMetricGroupAuthorization
+            TestMetricGroupHTTPRead
             TestMCPPermissionAuthorizerEnforcesMatrix
             TestSubscriptionsListenBuildsAcknowledgedStream
             TestListenStreamAcknowledgesAndEmitsEvents
@@ -1722,6 +1724,9 @@ jobs:
             TestRecordHeartbeatIsIdempotent
             TestMetricBatchDeduplicatesBatchAndSampleIDs
             TestMetricBatchReplayIsAcknowledgedWithoutDoubleCounting
+            TestMetricHistoryScopeAndWindow
+            TestMetricHistoryBudget
+            TestMetricHistoryGroupChange
             TestEventReportDeduplicatesEventIDs
             TestInventoryDeduplicatesAndRespectsCollectionOrder
             TestListEventsPaginatesInBothDirections

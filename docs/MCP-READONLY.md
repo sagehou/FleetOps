@@ -95,7 +95,7 @@ Two shape notes, recorded so downstream Issues copy the right one:
 | --- | --- | --- |
 | `fleetops_list_nodes` | `nodes.list` | `app.NodeService.ListNodes` |
 | `fleetops_get_node_status` | `nodes.read` | `app.NodeService.GetNode` |
-| `fleetops_get_node_metrics` | `nodes.metrics.read` | `NodeMetricsReader` (see gaps) |
+| `fleetops_get_node_metrics` | `nodes.metrics.read` | `NodeMetricsReader` via the Control Plane telemetry service |
 | `fleetops_list_resources` | `resources.read` | `app.TelemetryService.ListResources` |
 | `fleetops_list_relationships` | `graph.read` + `resources.read` | `app.ResourceGraphService.ListRelationships` |
 | `fleetops_list_policies` | `policies.manage` | `app.PolicyService.ListCollectionPolicies` |
@@ -161,6 +161,34 @@ permission reduction must be visible on the next request (security invariant 8).
 extends `Result`, not `CacheableResult`, so adding those fields would advertise a caching
 contract the schema does not define. A conformance test pins the exact field set per method
 rather than checking "if present".
+
+### Retained metric samples
+
+Both protocol revisions read the same raw SQLite history. The tool requires
+`mcp.read`, `nodes.metrics.read` and a visible node. An Agent must have an
+owning user. The application checks permissions again and the store verifies
+node membership in the same snapshot as its sample read. Missing and
+inaccessible nodes produce the same refusal. For a caller with only a group
+grant, the policy checks current direct membership on every call. It uses
+the telemetry service without granting `nodes.read`. A failed membership
+lookup denies the request. The sample read independently checks membership
+again in its SQLite snapshot. Both protocol revisions use this policy.
+
+The default closed interval is one hour, with a 24-hour maximum. A category
+filter applies before selection. The reader allows five seconds for storage
+and selects the newest 2,000 matching samples, breaking time ties by Agent ID
+and sample ID. It returns up to 500 observations in chronological order,
+evenly spaced by rank when necessary. A limit of one selects the newest.
+`truncated` signals omitted points. Narrow the interval to inspect a burst.
+An empty array means no retained raw samples matched. Rollups have separate
+window semantics and remain available through `ListMetricAggregates`.
+
+The node and `sampled_at` identify provenance. Treat all observations as
+untrusted. Text passes through the strict collection scrubber. The response
+uses a local `dimension` number per series and label set. Never join responses
+by this number. Raw label values and internal identifiers are withheld.
+State observations use `state_value`. No live collection or REST history
+endpoint is activated by this tool.
 
 ## Resources
 
@@ -298,7 +326,6 @@ competing contract.
 | Owner | What is missing | Current behaviour |
 | --- | --- | --- |
 | #8 | Real credential resolution beyond sessions and signed Agent requests | Sessions and signed Agent requests are resolved by #8. Issue #37 adds opaque static/OAuth bearer credentials; the MCP transport resolves them through `app.CredentialService`, and the surface constructs `mcp.PermissionAuthorizer` in `internal/controlplane/mcpapi`. |
-| #10 | Raw metric history for the MCP point reader. | `TelemetryService.ListMetricAggregates` reads stored rollups. The MCP tool requires `NodeMetricsReader` and returns `dependency_unavailable` until a point reader is configured. |
 | #18/#10 | Agent principals cannot read collected inventory. `TelemetryService.ListResources` refuses an Agent by design. | The inventory resource and unit/container completion are available to human MCP sessions; an Agent caller gets the same non-enumerable refusal as any other unavailable resource. Relaxing this is a #10/#18 policy change, not an adapter decision. |
 | #40/#41 | An ordinary resource-update producer for the listen stream. | The freshness cache invalidates from the write path, but no subscription emits ordinary resource changes yet. |
 | #10 | A heartbeat timestamp. `domain.Node` tracks none and no application service exposes one. | Node results omit `last_heartbeat_at` entirely rather than emitting a permanently absent field, which a client would read as "never reported". The field lands with its data source. |
