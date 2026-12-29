@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/nodes"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -26,6 +27,20 @@ func TestNodeGroupScopedPagination(t *testing.T) {
 	b := createGroup(t, store, "33333333-3333-4333-8333-333333333333", "Ä", nil)
 	const node = "44444444-4444-4444-8444-444444444444"
 	createNode(t, store, node, "member", &a)
+	for _, tc := range []struct {
+		filter persistence.NodeGroupFilter
+		want   int
+	}{
+		{persistence.NodeGroupFilter{}, 3},
+		{persistence.NodeGroupFilter{Scoped: true}, 0},
+		{persistence.NodeGroupFilter{AllowedGroupIDs: []string{a}}, 1},
+		{persistence.NodeGroupFilter{Scoped: true, Unrestricted: true, AllowedGroupIDs: []string{a}}, 3},
+	} {
+		page, err := store.NodeGroups().ListNodeGroups(ctx, tc.filter, persistence.Page{Limit: 10})
+		if err != nil || len(page.Items) != tc.want || (tc.want == 1 && page.Items[0].ID != a) {
+			t.Fatalf("filter %+v: %+v %v", tc.filter, page, err)
+		}
+	}
 	scoped := owner
 	scoped.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNodeGroup, ID: a}, {Type: contract.ScopeTypeNodeGroup, ID: b}}
 	for order, ids := range map[string][]string{"asc": {a, b}, "desc": {b, a}} {
@@ -97,6 +112,11 @@ func TestNodeGroupLifecycle(t *testing.T) {
 	if first.err != nil || second.err != nil || id == "" || second.result.Value.ID != id || first.result.Replayed == second.result.Replayed {
 		t.Fatalf("duplicate delivery: %+v %+v", first, second)
 	}
+	manager := scoped
+	manager.Permissions = []domain.Permission{domain.PermissionNodeGroupsManage}
+	if got, err := service.CreateNodeGroup(ctx, manager, input); !isCode(err, app.AuthCodePermissionDenied) || got.Value.ID != "" {
+		t.Fatalf("replay without read permission: %v", err)
+	}
 	changed := input
 	changed.Name = "different"
 	if _, err := service.CreateNodeGroup(ctx, scoped, changed); !isCode(err, app.AuthCodeIdempotencyConflict) {
@@ -148,7 +168,11 @@ func TestNodeGroupLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reopened.Close() })
-	again, err := nodes.New(nodes.Config{Store: reopened})
+	recorder, err := audit.New(audit.Config{Store: reopened})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := nodes.New(nodes.Config{Store: reopened, Audit: recorder})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +186,24 @@ func TestNodeGroupLifecycle(t *testing.T) {
 	current, err := again.GetNodeGroup(ctx, owner, id)
 	if err != nil || current.Status() != contract.NodeGroupStatusActive {
 		t.Fatalf("old request re-archived restored group: %v", err)
+	}
+	for range 2 {
+		go func() {
+			results <- outcome{err: again.ArchiveNodeGroup(ctx, owner, id, "new-archive")}
+		}()
+	}
+	for range 2 {
+		if got := <-results; got.err != nil {
+			t.Fatal(got.err)
+		}
+	}
+	after, err := reopened.Audit().AuditHead(ctx)
+	if err != nil || after.HeadSequence != head.HeadSequence+1 {
+		t.Fatalf("duplicate archive events: %+v %v", after, err)
+	}
+	event, err := reopened.Audit().GetAuditEvent(ctx, after.HeadSequence)
+	if err != nil || event.Action != "node_group.archived" || len(event.Target) != 1 || event.Target[0].ID != id {
+		t.Fatalf("missing archive audit target: %v", err)
 	}
 }
 

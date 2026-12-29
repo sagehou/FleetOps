@@ -122,7 +122,7 @@ func (g *nodeGroupRepo) ListNodeGroups(ctx context.Context, filter persistence.N
 		(SELECT count(*) FROM nodes WHERE node_group_id = node_groups.id)
 		FROM node_groups WHERE 1 = 1`)
 	args := make([]any, 0, 4)
-	if filter.Scoped {
+	if !filter.Unrestricted && (filter.Scoped || len(filter.AllowedGroupIDs) > 0) {
 		if len(filter.AllowedGroupIDs) == 0 {
 			query.WriteString(" AND 0")
 		} else {

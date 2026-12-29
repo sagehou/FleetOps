@@ -52,7 +52,9 @@ func groupError(err error) error {
 		return validationError("cursor", "invalid group cursor")
 	case errors.Is(err, persistence.ErrConflict):
 		return app.NewAuthError(app.AuthCodeConflict, "node group conflict")
-	case err == nil, errors.Is(err, ErrIdempotencyConflict), errors.Is(err, persistence.ErrInvalidRecord):
+	case errors.Is(err, persistence.ErrInvalidRecord):
+		return app.NewAuthError(app.AuthCodeValidationFailed, "invalid node group payload")
+	case err == nil, errors.Is(err, ErrIdempotencyConflict):
 		return mapStoreError(err)
 	default:
 		var typed *app.AuthError
@@ -71,7 +73,7 @@ func (s *Service) ListNodeGroups(ctx context.Context, actor app.Actor, page app.
 	if err != nil {
 		return app.ListResult[domain.NodeGroup]{}, err
 	}
-	filter := persistence.NodeGroupFilter{Scoped: !scope.Unrestricted, AllowedGroupIDs: scope.GroupIDs}
+	filter := persistence.NodeGroupFilter{Scoped: true, Unrestricted: scope.Unrestricted, AllowedGroupIDs: scope.GroupIDs}
 	result, err := s.store.NodeGroups().ListNodeGroups(ctx, filter, toPersistencePage(page))
 	if err != nil {
 		return app.ListResult[domain.NodeGroup]{}, groupError(err)
@@ -147,6 +149,9 @@ func (s *Service) CreateNodeGroup(ctx context.Context, actor app.Actor, input ap
 		if err == nil {
 			if old.BodyHash != record.BodyHash {
 				return ErrIdempotencyConflict
+			}
+			if !actor.Can(domain.PermissionNodeGroupsRead) {
+				return groupDenied()
 			}
 			var ref struct {
 				ID string `json:"id"`

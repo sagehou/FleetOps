@@ -198,8 +198,8 @@ actor with expanded group scopes for each request, including retries.
   Child creation needs an active, accessible parent. Archive requires access to the group,
   retains members and history, and prevents new members and immediate children.
 - A user, operation and hashed key identify a retry. Changing the normalized creation input
-  or archive target conflicts. Creation replays the original response under the current
-  parent grant. Repeating an archive after restoration leaves the restored group active.
+  or archive target conflicts. Creation replay requires `node_groups.read` and the current
+  parent or instance grant. Repeating an archive after restoration leaves the restored group active.
   Repeating an archive with a fresh key while archived records the key without another event.
 - Group changes, retry records and audit events commit together. Events identify the actor,
   operation and target and omit names, descriptions and keys. No policy inheritance changes.
