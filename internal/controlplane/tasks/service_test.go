@@ -75,20 +75,7 @@ func newHarness(t *testing.T) *harness {
 // newHarnessWith builds the same real engine with a test-specific configuration.
 func newHarnessWith(t *testing.T, configure func(*tasks.Config)) *harness {
 	t.Helper()
-	ctx := context.Background()
-	directory := t.TempDir()
-	store, err := sqlitestore.New(ctx, sqlitestore.Config{
-		Path:             filepath.Join(directory, "data", "controlplane.sqlite"),
-		BackupDirectory:  filepath.Join(directory, "backups"),
-		RestoreWorkspace: filepath.Join(directory, "restore"),
-	})
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := newTaskTestStore(t)
 	clock := &testClock{now: testNow}
 	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store, Clock: clock})
 	if err != nil {
