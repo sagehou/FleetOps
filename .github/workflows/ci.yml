@@ -1676,6 +1676,7 @@ jobs:
             TestAgentMetricBatchLabelBoundsReturnStableInvalidParam
             TestAgentMetricBatchCarriesAggregateLabels
             TestMetricAggregateWindowPagination
+            TestMetricAggregateRange
             TestMetricAggregatesWithLabelsPersistAndReadByDimension
             TestMetricAggregatesMigrationPreservesUnlabelledRows
             TestMetricBatchItemLabelsMatchMetricSampleAndStayOptional

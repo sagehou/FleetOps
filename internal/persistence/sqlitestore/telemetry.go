@@ -880,6 +880,9 @@ func (t *telemetryRepo) ListMetricAggregates(ctx context.Context, filter persist
 	if filter.NodeID == nil || *filter.NodeID == "" {
 		return persistence.MetricAggregatePage{}, fmt.Errorf("%w: metric aggregate read requires node_id", persistence.ErrInvalidRecord)
 	}
+	if !filter.ValidWindowEnd() {
+		return persistence.MetricAggregatePage{}, persistence.ErrInvalidRecord
+	}
 	limit := clampLimit(page.Limit)
 	cursorKey, err := decodeCursor(page.Cursor)
 	if err != nil {
@@ -910,6 +913,9 @@ SELECT batch_id, series_key, labels, kind, unit, window_start, window_end,
 	if filter.WindowEnd != nil {
 		query.WriteString(" AND window_end = ?")
 		args = append(args, formatTime(*filter.WindowEnd))
+	} else if filter.WindowEndFrom != nil {
+		query.WriteString(" AND window_end BETWEEN ? AND ?")
+		args = append(args, formatTime(*filter.WindowEndFrom), formatTime(*filter.WindowEndTo))
 	}
 	// The scope predicate is the authorization boundary, kept here as well as in the service so
 	// a future adapter cannot widen the query by forgetting it. An empty scoped set sees nothing.

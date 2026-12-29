@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"context"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/domain"
 )
@@ -222,11 +223,24 @@ type MetricAggregateFilter struct {
 	SeriesKey string
 	Labels    map[string]string
 	WindowEnd *domain.Timestamp
+	// WindowEndFrom and WindowEndTo select a closed interval instead of an exact end.
+	WindowEndFrom *domain.Timestamp
+	WindowEndTo   *domain.Timestamp
 	// Scoped marks the authorization set as authoritative.
 	Scoped              bool
 	Unrestricted        bool
 	AllowedNodeIDs      []domain.NodeID
 	AllowedNodeGroupIDs []domain.NodeGroupID
+}
+
+// ValidWindowEnd accepts the legacy exact or unrestricted filter, or a bounded range.
+func (f MetricAggregateFilter) ValidWindowEnd() bool {
+	from, to := f.WindowEndFrom, f.WindowEndTo
+	if from == nil && to == nil {
+		return f.WindowEnd == nil || !f.WindowEnd.IsZero()
+	}
+	return f.WindowEnd == nil && from != nil && to != nil && !from.IsZero() && !to.IsZero() &&
+		!to.Before(*from) && to.Sub(*from) <= 24*time.Hour
 }
 
 // MetricAggregatePage is one page of metric aggregations.
