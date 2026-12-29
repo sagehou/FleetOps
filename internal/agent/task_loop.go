@@ -353,6 +353,7 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		select {
 		case finished = <-done:
 		case <-time.After(time.Until(stopDeadline)):
+			finished = takeReadyExecution(done)
 		}
 	case finished = <-done:
 		// Check for a stop even when the executor and the signal are both ready.
@@ -397,6 +398,17 @@ type taskExecution struct {
 	result    generated.TaskResult
 	steps     []generated.TaskStep
 	completed time.Time
+}
+
+// The timer may win the select even when an on-time result is already
+// buffered. Drain only what is ready, without extending the grace period.
+func takeReadyExecution(done <-chan taskExecution) taskExecution {
+	select {
+	case result := <-done:
+		return result
+	default:
+		return taskExecution{}
+	}
 }
 
 // Compare monotonic times taken at the stop request and executor return. A

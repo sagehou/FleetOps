@@ -655,7 +655,7 @@ jobs:
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
           test "${count}" -ge 111
-          for case_name in TestTaskLoopLeaseLossOverridesStop/{cancel-first,loss-first} TestTaskLoopWaitsForDetachedExecutor/{lease_lost,cancellation}; do
+          for case_name in TestTaskLoopStopDeadline/timer-selected TestTaskLoopLeaseLossOverridesStop/{cancel-first,loss-first} TestTaskLoopWaitsForDetachedExecutor/{lease_lost,cancellation}; do
             grep -Fq -- "--- PASS: ${case_name} (" dist/tasks/test.log
           done
           for source in agent owner; do

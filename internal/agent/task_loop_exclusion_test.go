@@ -176,6 +176,18 @@ func TestTaskLoopWaitsForDetachedExecutor(t *testing.T) {
 
 func TestTaskLoopStopDeadline(t *testing.T) {
 	deadline := time.Now()
+	t.Run("timer-selected", func(t *testing.T) {
+		done := make(chan taskExecution, 1)
+		for _, offset := range []time.Duration{-1, 0, 1} {
+			done <- taskExecution{completed: deadline.Add(offset)}
+			if takeReadyExecution(done).stoppedBefore(deadline) != (offset < 0) {
+				t.Fatalf("incorrect completion decision at offset %v", offset)
+			}
+		}
+		if takeReadyExecution(done).stoppedBefore(deadline) {
+			t.Fatal("accepted a missing result")
+		}
+	})
 	for _, completed := range []time.Time{{}, deadline, deadline.Add(time.Nanosecond)} {
 		result := taskExecution{completed: completed}
 		if result.stoppedBefore(deadline) {
