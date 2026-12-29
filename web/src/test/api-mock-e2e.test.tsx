@@ -95,7 +95,11 @@ describe('mocked API end-to-end', () => {
       username: session.user.username,
       created_at: session.user.created_at,
       updated_at: session.user.updated_at,
-      locale_settings: { preferred_locale: language, timezone: 'Asia/Shanghai', time_format: 'h24' },
+      locale_settings: {
+        preferred_locale: language,
+        timezone: 'Asia/Shanghai',
+        time_format: 'h24',
+      },
     })
     const fetchImpl = createMockFetch({
       ...routes(),
@@ -128,7 +132,6 @@ describe('mocked API end-to-end', () => {
     expect(await screen.findByRole('heading', { name: '设置' })).toBeInTheDocument()
     expect(fetchImpl.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1)
   })
-
 
   it('walks dashboard, node list, node detail and policy pages', async () => {
     const fetchImpl = createMockFetch(routes())
