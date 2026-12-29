@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -215,6 +214,11 @@ func (h *Handler) serveListen(w http.ResponseWriter, r *http.Request, requestID 
 			if !stream.Filters.EventAllowed(event.Method, event.Params) {
 				continue
 			}
+			// The source may have queued the notification before credential revocation.
+			if _, err := refreshActor(ctx); err != nil {
+				writeSSEClose(w, flusher, stream)
+				return
+			}
 			if !writeSSENotification(w, flusher, listenEventNotification(stream.RequestID, event)) {
 				return
 			}
@@ -231,57 +235,40 @@ func (h *Handler) serveListen(w http.ResponseWriter, r *http.Request, requestID 
 // reduction take effect without waiting for a new request. The check never grants anything:
 // it can only end the stream or replace the actor with a narrower current one.
 func (h *Handler) revalidateListenActor(ctx context.Context, r *http.Request, actor app.Actor) (app.Actor, error) {
-	if actor.Principal.Kind == contract.PrincipalKindAgent {
-		if h.cfg.AgentRefresh != nil {
-			refreshed, err := h.cfg.AgentRefresh(ctx, actor.Principal.ID)
+	// A Bearer token also resolves to an Agent. Only signed requests may refresh
+	// directly by Agent ID, since their original signature cannot be replayed.
+	var refreshed app.Actor
+	if hasAgentSignature(r) {
+		if actor.Principal.Kind != contract.PrincipalKindAgent {
+			return app.Actor{}, errors.New("invalid signed stream principal")
+		}
+		switch {
+		case h.cfg.AgentRefresh != nil:
+			current, err := h.cfg.AgentRefresh(ctx, actor.Principal.ID)
 			if err != nil {
 				return app.Actor{}, err
 			}
-			refreshed.Transport = domain.TransportMCP
-			refreshed.RequestID = actor.RequestID
-			return refreshed, nil
+			refreshed = current
+		case h.cfg.AgentStatus != nil:
+			active, err := h.cfg.AgentStatus(ctx, actor.Principal.ID)
+			if err != nil || !active {
+				return app.Actor{}, errors.New("the Agent identity is no longer active")
+			}
+			refreshed = actor
+		default:
+			return app.Actor{}, errors.New("signed stream revalidation is unavailable")
 		}
-		if h.cfg.AgentStatus == nil {
-			return actor, nil
+	} else {
+		current, reject := h.authenticate(r.WithContext(ctx), nil, actor.RequestID)
+		if reject != nil {
+			return app.Actor{}, errors.New("stream credential is no longer valid")
 		}
-		active, err := h.cfg.AgentStatus(ctx, actor.Principal.ID)
-		if err != nil {
-			return app.Actor{}, err
-		}
-		if !active {
-			return app.Actor{}, errors.New("the Agent identity is no longer active")
-		}
-		return actor, nil
+		refreshed = current
 	}
-	if authorization := strings.TrimSpace(r.Header.Get("Authorization")); authorization != "" {
-		scheme, token, found := strings.Cut(authorization, " ")
-		token = strings.TrimSpace(token)
-		if !found || !strings.EqualFold(scheme, "Bearer") || token == "" {
-			return app.Actor{}, errors.New("the Authorization header is not a Bearer credential")
-		}
-		if h.cfg.BearerAuth == nil {
-			return app.Actor{}, errors.New("bearer credentials are not enabled on this endpoint")
-		}
-		refreshed, err := h.cfg.BearerAuth.AuthenticateBearer(ctx, token)
-		if err != nil {
-			return app.Actor{}, err
-		}
-		refreshed.Transport = domain.TransportMCP
-		refreshed.RequestID = actor.RequestID
-		return refreshed, nil
+	if refreshed.Principal.Kind != actor.Principal.Kind || refreshed.Principal.ID != actor.Principal.ID {
+		return app.Actor{}, errors.New("stream principal changed")
 	}
-	if h.cfg.Sessions == nil {
-		return actor, nil
-	}
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil {
-		return app.Actor{}, errors.New("the session cookie is no longer present")
-	}
-	actx, err := h.cfg.Sessions.Authenticate(ctx, cookie.Value, h.requestOrigin(r))
-	if err != nil {
-		return app.Actor{}, err
-	}
-	refreshed := actx.Actor(domain.TransportMCP)
+	refreshed.Transport = domain.TransportMCP
 	refreshed.RequestID = actor.RequestID
 	return refreshed, nil
 }

@@ -21,6 +21,14 @@ between requests. A revoked credential, a revoked Agent, a disabled owner, a rem
 a narrowed grant therefore takes effect on the next request. A permission increase on the owner does
 **not** widen an existing Agent snapshot; only an explicit grant operation does.
 
+For an open 2026 listen stream, keep-alive checks, source refresh callbacks and
+the final check before sending a notification use the original authentication
+mechanism. A Bearer stream revalidates the presented credential even while
+the Agent is active. A signed request refreshes the Agent without replaying
+the signature. A browser stream rechecks its bound session. A failed check
+or changed principal ends delivery. Event sources must still authorize each
+resource with current grants. The transport cannot recall bytes already sent.
+
 ## Credential kinds
 
 | Kind | Presented to the MCP endpoint | Lifetime | Rotation |

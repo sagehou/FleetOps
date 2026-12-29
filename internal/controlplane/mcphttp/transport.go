@@ -137,8 +137,8 @@ type Config struct {
 	// Listen configures the long-lived subscriptions/listen response stream.
 	Listen ListenConfig
 	// AgentStatus reports whether an Agent identity is still active. It is consulted on
-	// each keep-alive so revoking an Agent ends its streams promptly. Nil disables the
-	// Agent revalidation (no status source is available).
+	// signed streams when AgentRefresh is unavailable. Without either check the
+	// stream closes on revalidation.
 	AgentStatus AgentStatus
 	// AgentRefresh re-reads an Agent's current grants and scopes for an open stream. It is
 	// consulted on each keep-alive and before each sourced event; when set it takes
@@ -507,7 +507,7 @@ func (h *Handler) writeProblem(w http.ResponseWriter, r *http.Request, requestID
 // cookie. Every request is authenticated; there is no anonymous discovery request.
 func (h *Handler) authenticate(r *http.Request, body []byte, requestID string) (app.Actor, *rejection) {
 	agentID := strings.TrimSpace(r.Header.Get(identity.HeaderAgentID))
-	if agentID != "" || hasAgentSignature(r) {
+	if hasAgentSignature(r) {
 		if h.cfg.AgentAuth == nil || agentID == "" {
 			return app.Actor{}, unauthenticated("Agent request authentication is not available on this endpoint")
 		}
@@ -734,7 +734,7 @@ func unauthenticated(detail string) *rejection {
 
 // hasAgentSignature reports whether the request presents Agent authentication headers.
 func hasAgentSignature(r *http.Request) bool {
-	for _, header := range []string{identity.HeaderSignature, identity.HeaderTimestamp, identity.HeaderNonce} {
+	for _, header := range []string{identity.HeaderAgentID, identity.HeaderSignature, identity.HeaderTimestamp, identity.HeaderNonce} {
 		if strings.TrimSpace(r.Header.Get(header)) != "" {
 			return true
 		}
