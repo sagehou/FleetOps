@@ -251,6 +251,7 @@ async function exerciseProviders(secretPath: string) {
   expect(screen.getByLabelText('Enabled')).toBeChecked()
   fireEvent.click(screen.getByLabelText('Enabled'))
   await click('Save provider')
+  await screen.findByText('Disabled', { selector: 'article p' }, { timeout: 10_000 })
   await click('Delete provider')
   await click('Confirm deletion')
   await screen.findByText('No OIDC providers configured.', undefined, { timeout: 10_000 })

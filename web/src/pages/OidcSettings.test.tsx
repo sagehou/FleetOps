@@ -138,7 +138,7 @@ it('tests, edits and explicitly confirms removal without showing provider errors
   expect(screen.getByLabelText('Issuer URL')).toHaveAttribute('readonly')
   fireEvent.click(screen.getByLabelText('Enabled'))
   await click('Save provider')
-  expect(await screen.findByText('Enabled')).toBeInTheDocument()
+  expect(await screen.findByText('Enabled', { selector: 'p' })).toBeInTheDocument()
   await click('Delete provider')
   await click('Cancel')
   expect(writes).toEqual(['POST ' + root + '/north/test', 'PATCH ' + root + '/north'])
