@@ -130,11 +130,14 @@ an Agent. An administrator must explicitly grant it within both the caller's
 and the owner's ceiling. A capability update cannot substitute for that grant.
 
 The catalogue covers exact step operations. It does not authorize a task by
-itself. Current owner reductions narrow effective grants on resolution. Durable
-removal on role changes, transaction checks throughout execution and scope
-replacement remain tracked in #289 and #290. Until those changes land, restoring
-owner permissions can expose grants still present in an explicit snapshot.
-Production task polling remains disabled.
+itself. Preset role changes and custom role edits, archival or unbinding remove
+each host write lost from the owner's effective permission set from all owned
+Agent snapshots. The role change, removal count and audit commit together.
+Another role can preserve an existing grant. Restoring a lost permission later
+requires an explicit Agent grant. Read grants and empty snapshot markers survive.
+Grant and capability changes recheck the caller, owner and target scopes inside
+the write transaction. Task cancellation and execution checks remain under #289,
+and scope replacement under #290. Production task polling remains disabled.
 
 The Control Plane mounts the MCP HTTP handler through `mcpapi.New` in
 `cmd/fleetops-controlplane`. The standalone `mcp.PermissionAuthorizer` tests
@@ -178,9 +181,13 @@ decisions, custom-role union and no-escalation tests, nested-group scope project
 and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
 scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
 account-deactivation revocation test, the unresolved-capability fail-closed case and the real
-Agent-route denial-audit wiring test. The job requires all 28 named acceptance tests in
-`make rbac-verify` to run and pass. Three checks cover ADR-0011.
+Agent-route denial-audit wiring test. The job requires all 30 named acceptance tests in
+`make rbac-verify` to run and pass. Five checks cover ADR-0011.
 
+- `TestRoleReductionPrunesAgentWrites` covers shared roles, overlapping permissions,
+  201 identities for one owner, audit rollback and restart.
+- `TestAgentGrantRaceRechecksCurrentAuthority` commits a competing role or scope
+  reduction just before the grant or capability update acquires the writer.
 - `TestHostWriteRequirements` checks the exact operation, permission and capability mapping.
 - `TestHostWritePermissionCeiling` checks the four presets and excludes implicit host writes.
 - `TestAgentHostWriteSnapshotIsolation` checks persisted grants, owner limits, explicit empty

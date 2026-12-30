@@ -1,0 +1,102 @@
+package agents_test
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/agents"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/persistence"
+)
+
+// Commit a competing change after the service's request checks and before it
+// acquires the SQLite writer. No sleeps or assumptions about scheduling.
+type grantBarrier struct {
+	persistence.Store
+	before func() error
+}
+
+func (b *grantBarrier) WriteTx(ctx context.Context, fn func(context.Context, persistence.Repositories) error) error {
+	if err := b.before(); err != nil {
+		return err
+	}
+	return b.Store.WriteTx(ctx, fn)
+}
+
+func TestAgentGrantRaceRechecksCurrentAuthority(t *testing.T) {
+	for _, change := range []string{"caller", "owner", "caller_scope", "owner_scope", "capabilities", "capability_scope"} {
+		t.Run(change, func(t *testing.T) {
+			f := newFixture(t)
+			agent := hostWriteEnrollAgent(t, f)
+			ctx, now := f.ctx, f.clock.Now()
+			caller := f.actor
+			caller.Principal.ID = "29700002-0000-4000-8000-000000000001"
+			caller.Role = domain.RoleAdmin
+			id := caller.Principal.ID
+			if err := f.store.Users().CreateUser(ctx, persistence.UserAccount{
+				ID: id, Username: "grant-admin", DisplayName: "Grant Admin",
+				Status: persistence.UserStatusActive, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.Auth().SetRole(ctx, id, caller.Role, f.actor.Principal.ID, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.Auth().SetScopes(ctx, id, caller.Scopes); err != nil {
+				t.Fatal(err)
+			}
+			before, err := f.store.Agents().GetAgentIdentity(ctx, agent.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			grants, err := f.store.RBAC().ListAgentPermissionGrants(ctx, agent.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entered := false
+			barrier := &grantBarrier{Store: f.store, before: func() error {
+				entered = true
+				target := id
+				if change == "owner" || change == "owner_scope" {
+					target = before.OwningUserID
+				}
+				switch change {
+				case "caller_scope", "owner_scope":
+					return f.store.Auth().SetScopes(ctx, target, []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: f.other}})
+				case "capability_scope":
+					return f.store.Auth().SetScopes(ctx, target, []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}})
+				default:
+					return f.store.Auth().SetRole(ctx, target, domain.RoleViewer, f.actor.Principal.ID, now)
+				}
+			}}
+			service, err := agents.New(agents.Config{Store: barrier, Clock: f.clock, TaskRevoker: f.tasks})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change == "capabilities" || change == "capability_scope" {
+				caps := hostWriteAllCapabilities()
+				caps[0].Scope = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: f.other}}
+				_, err = service.SetCapabilities(ctx, caller, agent.ID, caps)
+			} else {
+				_, err = service.SetGrants(ctx, caller, agent.ID, app.AgentGrantInput{
+					Permissions: []domain.Permission{domain.PermissionSystemdUnitWrite},
+				})
+			}
+			if !entered || !isAuthCode(err, app.AuthCodePermissionDenied) {
+				t.Fatalf("entered writer = %v, want transactional denial, got %v", entered, err)
+			}
+			after, err := f.store.Agents().GetAgentIdentity(ctx, agent.ID)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("rejected update changed identity or capabilities: %v", err)
+			}
+			got, err := f.store.RBAC().ListAgentPermissionGrants(ctx, agent.ID)
+			if err != nil || !slices.Equal(got, grants) {
+				t.Fatalf("rejected update changed grants to %v: %v", got, err)
+			}
+		})
+	}
+}

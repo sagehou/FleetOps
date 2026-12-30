@@ -147,6 +147,60 @@ func (r *rbacRepo) ArchiveCustomRole(ctx context.Context, id domain.CustomRoleID
 	})
 }
 
+func (r *rbacRepo) ListCustomRoleUserIDs(ctx context.Context, id domain.CustomRoleID) ([]domain.UserID, error) {
+	rows, err := r.r.read().QueryContext(ctx,
+		`SELECT user_id FROM rbac_user_role_bindings WHERE role_id = ? ORDER BY user_id`, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []domain.UserID
+	for rows.Next() {
+		var userID domain.UserID
+		if err := rows.Scan(&userID); err != nil {
+			return nil, mapError(err)
+		}
+		ids = append(ids, userID)
+	}
+	return ids, mapError(rows.Err())
+}
+
+func (r *rbacRepo) RemoveAgentHostWrites(ctx context.Context, ownerID domain.UserID, lost []domain.Permission) (int, error) {
+	if ownerID == "" {
+		return 0, fmt.Errorf("%w: missing Agent owner", persistence.ErrInvalidRecord)
+	}
+	if len(lost) == 0 {
+		return 0, nil
+	}
+	for _, permission := range lost {
+		if !domain.IsHostWritePermission(permission) {
+			return 0, fmt.Errorf("%w: expected a host write permission", persistence.ErrInvalidRecord)
+		}
+	}
+	var count int
+	err := r.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		count = 0
+		for _, permission := range lost {
+			result, err := tx.ExecContext(ctx, `DELETE FROM rbac_agent_permission_grants
+				WHERE permission = ? AND agent_id IN (SELECT id FROM agent_identities WHERE owning_user_id = ?)`,
+				permission, ownerID)
+			if err != nil {
+				return err
+			}
+			rows, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			count += int(rows)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 // ListUserCustomRoles returns active roles bound to the account, each with its permissions.
 func (r *rbacRepo) ListUserCustomRoles(ctx context.Context, userID domain.UserID) ([]domain.CustomRole, error) {
 	if userID == "" {
