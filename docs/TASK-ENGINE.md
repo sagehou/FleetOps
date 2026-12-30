@@ -134,6 +134,14 @@ the local node. The `owner` case changes the owning account's scope in SQLite an
 checks that the next request loses the overbroad Agent grant. Neither case exercises
 an administrator UI or changes the permission mapping for task operations.
 
+SQLite first selects approved, unleased, unexpired tasks targeting the authenticated Agent's
+node, its direct group or the instance. Multiple matches count once. A resource alone does
+not match. Spare slots include other tasks for refusal diagnostics. Each tier is ordered by
+creation time then task ID. This prevents older work for offline nodes from filling all 32
+slots. SQLite may still inspect the entire approved backlog to find sparse matches. The limit
+bounds tasks loaded with steps and checked by the service. A full window of matching tasks
+requiring unavailable capabilities can still delay later work. Long polling remains separate.
+
 An Agent is offered a candidate only if all of these hold. Each failure has its own stable reason
 (`domain.ClaimRejection`), so a refusal is diagnosable instead of an empty queue.
 
@@ -359,7 +367,7 @@ A refusal is audited when it is a decision about the *caller*:
 |---|---|---|
 | not an Agent, claiming for another identity, inactive identity | yes, `authz.denied` (403) | an identity assertion the Control Plane rejected |
 | the Agent's grant no longer covers its node | yes, `authz.denied` (403) | a narrowed grant must be visible, not reported as an empty queue |
-| a candidate for another node, another Agent's live lease, an expired task, a Capability the Agent lacks, a broken task | **no** — counted and logged | the candidate list is global, so every poll legitimately skips work that is not for this Agent; chaining those would write an event per candidate per poll and bury the denials that matter |
+| a candidate for another node, another Agent's live lease, an expired task, a Capability the Agent lacks, a broken task | **no** — counted and logged | spare candidate slots can include work for other nodes. chaining those would write an event per candidate per poll and bury the denials that matter |
 
 The counts are returned to the Agent as `refusals` and logged with the candidate count, so an Agent
 that keeps polling against work it can never run is still diagnosable — from its own log and from
@@ -454,7 +462,7 @@ safe stop. Keep such outcomes subject to lease expiry and reconciliation.
 | default lease | 60s (`--task-lease`, 15s..10m) | short enough to recover fast; renewed by progress reports |
 | attempt ceiling | 30m | caps lease renewal, so a chatty Agent cannot hold a task forever |
 | sweep cadence | 15s (`--task-sweep-interval`) | bounds how long work sits behind a dead lease |
-| claim candidates per poll | 32 | bounds one poll's work while keeping refusal diagnostics meaningful |
+| claim candidates per poll | 32 | bounds domain checks while keeping refusal diagnostics meaningful |
 | steps per task | 100 | matches the contract's `maxItems` |
 | targets per task | 500 | matches the contract's `maxItems` |
 | sweep batch | 100 rows | keeps one pass cheap on a large backlog |
