@@ -169,3 +169,39 @@ func TestClaimTreatsAConflictAsAlreadyHoldingWork(t *testing.T) {
 		t.Fatalf("a conflicted claim returned %d tasks", len(response.Tasks))
 	}
 }
+
+func TestProgressStopsOnAccessRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		stop   bool
+		want   error
+	}{
+		{"revoked", 401, `{"code":"unauthenticated"}`, true, agenttelemetry.ErrPermanent},
+		{"empty", 401, "", true, agenttelemetry.ErrPermanent},
+		{"malformed", 403, "<html>", true, agenttelemetry.ErrPermanent},
+		{"forbidden", 403, `{"code":"permission_denied"}`, true, agenttelemetry.ErrPermanent},
+		{"validation", 400, `{"code":"validation_failed"}`, false, agenttelemetry.ErrPermanent},
+		{"unavailable", 503, "", false, agenttelemetry.ErrRetryable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client := newTaskReportClient(t, server.URL)
+			ctx := context.Background()
+			_, err := client.ReportTaskProgress(ctx, "task-1", generated.TaskProgressReport{TaskID: "task-1"})
+			if !errors.Is(err, tc.want) || errors.Is(err, agenttelemetry.ErrTaskLeaseLost) != tc.stop {
+				t.Fatalf("progress classification: %v", err)
+			}
+			_, err = client.ReportTaskResult(ctx, "task-1", generated.TaskResultReport{TaskID: "task-1"})
+			if !errors.Is(err, tc.want) || errors.Is(err, agenttelemetry.ErrTaskLeaseLost) != (tc.status == http.StatusForbidden && tc.body == `{"code":"permission_denied"}`) {
+				t.Fatalf("result classification changed: %v", err)
+			}
+		})
+	}
+}

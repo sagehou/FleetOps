@@ -290,8 +290,13 @@ func (e *packageExecutor) Execute(ctx context.Context, task generated.Task, prog
 			stoppedAtCheckpoint = true
 			break
 		}
-		attempted = true
 		reportProgress(progress, index, len(batches), *step, steps)
+		// The progress response itself can withdraw authorization or request a stop.
+		if ctx.Err() != nil {
+			stoppedAtCheckpoint = true
+			break
+		}
+		attempted = true
 		stepCtx, cancel := context.WithTimeout(ctx, e.options.StepTimeout)
 		upgradeErr := e.options.Packages.Upgrade(stepCtx, state.Manager,
 			corepackages.UpgradeTargets(batch))

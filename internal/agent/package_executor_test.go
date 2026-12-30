@@ -800,3 +800,39 @@ func TestPackageUpgradeRequiresAnUpgradeCapableAdapter(t *testing.T) {
 		t.Fatalf("refusal = %q, want it to name the missing adapter", err)
 	}
 }
+
+func TestPackageUpgradeRechecksStopAfterBatchProgress(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		batches int
+		outcome domain.TaskOutcome
+	}{
+		{"before first batch", 0, domain.TaskOutcomeCancelled},
+		{"after one batch", 1, domain.TaskOutcomePartiallySucceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			updates := []adapters.PackageUpdate{
+				packageUpdateFixture("curl", "1.0", "1.1"),
+				packageUpdateFixture("vim", "8.0", "8.1"),
+			}
+			host := newFakeUpgradeHost(updates...)
+			executor := newPackageExecutor(t, host, func(options *agent.PackageExecutorOptions) {
+				options.BatchSize = 1
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reports := 0
+			result, _ := executor.Execute(ctx, packageTask(t, host, updates...), func(float64, string, []generated.TaskStep) {
+				reports++
+				// The initial step report precedes the individual batch reports.
+				if reports == tc.batches+2 {
+					cancel()
+				}
+			})
+			if reports != tc.batches+2 || len(host.batches()) != tc.batches || result.Outcome != string(tc.outcome) {
+				t.Fatalf("reports=%d batches=%d outcome=%s", reports, len(host.batches()), result.Outcome)
+			}
+		})
+	}
+}
