@@ -1,18 +1,22 @@
 package agent
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
-	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/privileged/helper"
 	"github.com/sagehou/FleetOps/internal/privileged/protocol"
 	"github.com/sagehou/FleetOps/internal/resourceid"
@@ -22,58 +26,117 @@ import (
 // are synthetic. The stored task transport is injected by the test.
 func TestSignedHelperCheckpoint(t *testing.T) {
 	t.Parallel()
-	t.Run("refused before execution", func(t *testing.T) { checkHelperCheckpoint(t, true) })
-	t.Run("lost result and restart", func(t *testing.T) { checkHelperCheckpoint(t, false) })
+	t.Run("refused before execution", func(t *testing.T) { checkHelperCheckpoint(t, helperScenario{denyProgress: true}) })
+	t.Run("lost result and restart", func(t *testing.T) { checkHelperCheckpoint(t, helperScenario{}) })
 }
 
-func checkHelperCheckpoint(t *testing.T, denied bool) {
+func TestSignedHelperAuditFailure(t *testing.T) {
+	t.Parallel()
+	checkHelperCheckpoint(t, helperScenario{rejectAcceptance: true})
+}
+
+type helperScenario struct {
+	denyProgress     bool
+	rejectAcceptance bool
+}
+
+// Reject the pre-dispatch record only. The helper must still journal the refusal.
+type rejectAcceptanceSink struct{ helper.AuditSink }
+
+func (s rejectAcceptanceSink) Record(ctx context.Context, record helper.AuditRecord) error {
+	if record.Phase == "accepted" {
+		return errors.New("simulated audit write failure")
+	}
+	return s.AuditSink.Record(ctx, record)
+}
+
+func checkHelperCheckpoint(t *testing.T, scenario helperScenario) {
 	t.Helper()
 	peer, options := newTaskPeer(t)
 	task := helperRestartTask(t)
 	peer.mu.Lock()
 	peer.task = task
 	peer.helperTask = true
-	peer.denyProgress = denied
+	peer.denyProgress = scenario.denyProgress
+	peer.expectFailure = scenario.rejectAcceptance
 	peer.mu.Unlock()
 
-	audit := &helper.MemoryAudit{}
-	host, socket := startBoundHelper(t, options.DataDir, peer.agentID, taskPeerNodeID, audit)
+	ctx := context.Background()
+	caps := []generated.AgentCapabilityKind{generated.AgentCapabilityKindDockerLifecycle}
+	revision := config.DefaultRevision(peer.now)
+	revision.Revision = 1
+	revision.EnabledCapabilities = caps
+	initial, err := New(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyErr := initial.Config().Apply(ctx, revision, peer.now)
+	if err := initial.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if applyErr != nil {
+		t.Fatal(applyErr)
+	}
+	peer.requireNoRequests(t)
+
+	path := filepath.Join(t.TempDir(), "helper.jsonl")
 	docker := &adapters.FakeDocker{Containers: []adapters.ContainerState{{ID: "app-1", Name: "app-1", Status: "running"}}}
 	options.Host = adapters.Host{Docker: docker}
-	options.PrivilegedHelper = &PrivilegedHelperOptions{
-		SocketPath: socket,
-		Mode:       PrivilegedHelperModeRequired,
-		Timeout:    2 * time.Second,
-	}
-	caps := []generated.AgentCapabilityKind{generated.AgentCapabilityKindDockerLifecycle}
-	poll := func() error {
-		ctx := context.Background()
-		resolved := storedTaskOptions(t, options)
-		db, err := state.Open(ctx, options.DataDir)
+	var calls []string
+	poll := func(t *testing.T) error {
+		t.Helper()
+		journal, err := helper.OpenJournal(helper.JournalConfig{Path: path})
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
-		loop, status, err := buildTaskLoop(ctx, resolved, db, config.Revision{EnabledCapabilities: caps}, nil)
-		if err != nil || !status.Connected || status.Fallback || !loop.Enabled() {
-			t.Fatalf("required helper not connected: %+v, %v", status, err)
+		t.Cleanup(func() {
+			if err := journal.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		var sink helper.AuditSink = journal
+		if scenario.rejectAcceptance {
+			sink = rejectAcceptanceSink{journal}
 		}
-		return loop.RunOnce(ctx)
+		host, socket := startBoundHelper(t, options.DataDir, peer.agentID, taskPeerNodeID, sink)
+		options.PrivilegedHelper = &PrivilegedHelperOptions{
+			SocketPath: socket,
+			Mode:       PrivilegedHelperModeRequired,
+			Timeout:    2 * time.Second,
+		}
+		runtime := openSignedTaskRuntime(t, options)
+		status := runtime.PrivilegedHelperStatus()
+		if !status.Connected || status.Fallback || !runtime.taskLoop.Enabled() {
+			t.Fatalf("required helper not connected: %+v", status)
+		}
+		if runtime.Config().LastError() != nil || runtime.Config().Active().Revision != revision.Revision {
+			t.Fatal("runtime did not reload the accepted policy")
+		}
+		err = runtime.taskLoop.RunOnce(ctx)
+		calls = append(calls, host.Calls()...)
+		return err
 	}
-	err := poll()
-	if denied {
-		if err != nil {
-			t.Fatal(err)
+	refused := scenario.denyProgress || scenario.rejectAcceptance
+	if !t.Run("first poll", func(t *testing.T) {
+		err := poll(t)
+		if refused {
+			if err != nil || len(calls) != 0 {
+				t.Fatalf("refused poll: calls=%v err=%v", calls, err)
+			}
+		} else if !errors.Is(err, telemetry.ErrRetryable) || len(calls) != 1 {
+			t.Fatalf("expected one host call and an unacknowledged result, got %v, %v", calls, err)
 		}
-	} else {
-		if !errors.Is(err, telemetry.ErrRetryable) || len(host.Calls()) != 1 {
-			t.Fatalf("expected one host call and an unacknowledged result, got %v, %v", host.Calls(), err)
-		}
-		// Reopen the durable ledger and redeliver the same lease. The peer
-		// requires an unknown result for the original attempt.
-		if err := poll(); err != nil {
-			t.Fatal(err)
-		}
+	}) {
+		return
+	}
+	if !refused {
+		// Subtest cleanup closes both the runtime and helper before reopening
+		// their state and redelivering the same lease.
+		t.Run("restart", func(t *testing.T) {
+			if err := poll(t); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 
 	peer.mu.Lock()
@@ -81,20 +144,23 @@ func checkHelperCheckpoint(t *testing.T, denied bool) {
 	if !slices.Equal(peer.advertised, caps) || peer.progress != 1 || len(docker.LifecycleCalls) != 0 {
 		t.Fatalf("capabilities=%v progress=%d local calls=%v", peer.advertised, peer.progress, docker.LifecycleCalls)
 	}
-	var records []helper.AuditRecord
-	for _, record := range audit.Records() {
-		if record.Operation == task.Type {
-			records = append(records, record)
-		}
-	}
-	if denied {
-		if peer.claims != 1 || peer.results != 0 || len(host.Calls()) != 0 || len(records) != 0 {
+	records := helperOperationRecords(t, path, task.Type)
+	if scenario.denyProgress {
+		if peer.claims != 1 || peer.results != 0 || len(records) != 0 {
 			t.Fatal("refused checkpoint reached the helper or reported a result")
 		}
 		return
 	}
-	if peer.claims != 2 || peer.results != 2 || !slices.Equal(host.Calls(), []string{task.Type + ":app-1"}) {
-		t.Fatalf("claims=%d results=%d host=%v", peer.claims, peer.results, host.Calls())
+	if scenario.rejectAcceptance {
+		if peer.claims != 1 || peer.results != 1 || len(records) != 1 || records[0].Phase != "result" ||
+			records[0].Outcome != protocol.StatusDenied || records[0].ReasonCode != protocol.ReasonAuditUnavailable ||
+			records[0].TaskID != string(task.ID) {
+			t.Fatal("missing audit failure refusal or signed failure result")
+		}
+		return
+	}
+	if peer.claims != 2 || peer.results != 2 || !slices.Equal(calls, []string{task.Type + ":app-1"}) {
+		t.Fatalf("claims=%d results=%d host=%v", peer.claims, peer.results, calls)
 	}
 	if len(records) != 2 || records[0].Phase != "accepted" || records[1].Phase != "result" ||
 		records[1].Outcome != protocol.StatusOK || records[0].AuditID == "" || records[0].AuditID != records[1].AuditID {
@@ -102,10 +168,36 @@ func checkHelperCheckpoint(t *testing.T, denied bool) {
 	}
 	for _, record := range records {
 		if record.AgentID != peer.agentID || record.NodeID != taskPeerNodeID || record.TaskID != string(task.ID) ||
-			record.StepID != task.Steps[0].StepID || record.PlanBindingDigest != *task.PlanBindingDigest {
+			record.StepID != task.Steps[0].StepID || record.PlanBindingDigest != *task.PlanBindingDigest ||
+			record.RequestID == "" || record.RequestID != records[0].RequestID ||
+			record.ResourceID != *task.Targets[1].ScopeID || record.PlanFingerprint != *task.PlanFingerprint {
 			t.Fatal("helper audit does not match the signed claim")
 		}
 	}
+}
+
+func helperOperationRecords(t *testing.T, path, operation string) []helper.AuditRecord {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	var records []helper.AuditRecord
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		var record helper.AuditRecord
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Operation == operation {
+			records = append(records, record)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return records
 }
 
 func helperRestartTask(t *testing.T) generated.Task {
@@ -116,35 +208,57 @@ func helperRestartTask(t *testing.T) generated.Task {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := protocol.Plan{
-		TaskType: domain.OperationDockerRestart,
-		Risk:     "medium",
-		Targets:  []protocol.PlanScope{{Type: "node", ID: node}, {Type: "resource", ID: resource}},
-		Steps: []protocol.PlanStep{{
-			StepID:         "target-1",
-			Operation:      domain.OperationDockerRestart,
-			FailurePolicy:  "stop_dependents",
-			ParametersHash: hash,
-		}},
-		ImpactDigest: domain.ImpactSnapshotDigest(domain.ImpactSnapshot{}),
+	targets := []domain.ResourceScope{
+		{Type: contract.ScopeTypeNode, ID: node},
+		{Type: contract.ScopeTypeResource, ID: resource},
 	}
-	digest, err := plan.BindingDigest()
+	impact := domain.ImpactSnapshot{
+		DirectlyChanged:      []domain.ImpactedResource{},
+		IndirectlyAffected:   []domain.ImpactedResource{},
+		BlockedRelationships: []domain.ResourceRelationship{},
+	}
+	assessment, err := domain.AssessRisk([]string{domain.OperationDockerRestart}, targets, impact)
 	if err != nil {
 		t.Fatal(err)
 	}
+	plan := &domain.Plan{
+		TaskType:         domain.OperationDockerRestart,
+		Risk:             assessment.Risk,
+		RequiresApproval: assessment.RequiresApproval,
+		DryRunOnly:       false,
+		Targets:          targets,
+		Steps: []domain.PlanStep{{
+			StepID:         "target-1",
+			Operation:      domain.OperationDockerRestart,
+			FailurePolicy:  contract.TaskStepFailurePolicyStopDependents,
+			ParametersHash: hash,
+			ParameterNames: []string{domain.OperationParameterResourceID},
+			Reversible:     true,
+		}},
+		Impact: impact,
+	}
+	fingerprint, err := domain.PlanFingerprint(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindingDigest, err := domain.PlanBindingDigest(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	impactDigest := domain.ImpactSnapshotDigest(plan.Impact)
 	task := claimedTask()
 	task.Type = plan.TaskType
-	task.Risk = generated.RiskLevelMedium
-	task.PlanFingerprint = &digest
-	task.PlanBindingDigest = &digest
-	task.ImpactDigest = &plan.ImpactDigest
+	task.Risk = generated.RiskLevel(plan.Risk)
+	task.PlanFingerprint = &fingerprint
+	task.PlanBindingDigest = &bindingDigest
+	task.ImpactDigest = &impactDigest
 	task.Targets = []generated.ResourceScope{
 		{ScopeType: generated.ScopeTypeNode, ScopeID: &node},
 		{ScopeType: generated.ScopeTypeResource, ScopeID: &resource},
 	}
 	task.Steps = []generated.TaskStep{{
 		StepID:         plan.Steps[0].StepID,
-		Operation:      task.Type,
+		Operation:      plan.Steps[0].Operation,
 		FailurePolicy:  generated.TaskStepFailurePolicyStopDependents,
 		ParametersHash: &hash,
 		Status:         generated.StepStatusPending,

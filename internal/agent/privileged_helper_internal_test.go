@@ -58,7 +58,7 @@ func startWiringHelper(t *testing.T, dataDir string) (*helperHost, string) {
 	return startBoundHelper(t, dataDir, "agent-1", "node-1", &helper.MemoryAudit{})
 }
 
-func startBoundHelper(t *testing.T, dataDir, agentID, nodeID string, audit *helper.MemoryAudit) (*helperHost, string) {
+func startBoundHelper(t *testing.T, dataDir, agentID, nodeID string, audit helper.AuditSink) (*helperHost, string) {
 	t.Helper()
 	key, _, err := identity.NewFileStore(dataDir).LoadOrCreate()
 	if err != nil {
