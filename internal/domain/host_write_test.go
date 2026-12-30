@@ -184,7 +184,7 @@ func TestHostWritePermissionCeiling(t *testing.T) {
 		}
 	}
 
-	legacyGrant := append(hostWrites, domain.PermissionResourcesRead, domain.PermissionTasksOperate)
+	legacyGrant := domain.UnionPermissions(hostWrites, []domain.Permission{domain.PermissionResourcesRead, domain.PermissionTasksOperate})
 	legacy := domain.AgentEffectivePermissions(owner, legacyGrant, []domain.AgentCapabilityKind{
 		contract.AgentCapabilityKindDockerLifecycle,
 		contract.AgentCapabilityKindSystemdLifecycle,
