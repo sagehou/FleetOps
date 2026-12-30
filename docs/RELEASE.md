@@ -10,8 +10,12 @@ A release tag is accepted only when all of the following are true:
 1. The tag looks like `vMAJOR.MINOR.PATCH` (an optional pre-release suffix is allowed).
 2. The tagged commit is reachable from `origin/main`.
 3. A successful `push` run of `.github/workflows/ci.yml` exists for that exact commit on `main`.
-4. Every job that `ci-required` waits on in that run has `conclusion: success`.
-5. The same run's `integration-harness` artifact passes the enrollment and MCP evidence check.
+4. Each required job, including `ci-required`, has exactly one completed, successful
+   entry in the selected run's paginated `filter=latest` jobs. Each entry must identify
+   the selected run and tagged commit. A partial rerun can retain successful jobs
+   from earlier attempts of that same run. Missing pages and duplicate required names
+   fail preflight.
+5. The same run's `integration-harness` artifact passes the enrollment, task and MCP evidence checks.
 
 The required-check list is parsed from `ci-required.needs` by
 [`tools/release/required_checks.py`](../tools/release/required_checks.py); the release workflow
