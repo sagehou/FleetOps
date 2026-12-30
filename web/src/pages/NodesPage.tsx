@@ -148,6 +148,7 @@ export function NodesPage() {
     {
       key: 'name',
       header: t('nodes.columns.name'),
+      sortValue: (node) => node.display_name,
       render: (node) => (
         <div>
           <Link to={`/nodes/${encodeURIComponent(node.id)}`}>{node.display_name}</Link>
@@ -160,6 +161,7 @@ export function NodesPage() {
     {
       key: 'status',
       header: t('nodes.columns.status'),
+      sortValue: (node) => node.status,
       render: (node) => {
         const connectivity = connectivityOf(node, now)
         return (
@@ -179,6 +181,7 @@ export function NodesPage() {
     {
       key: 'group',
       header: t('nodes.columns.group'),
+      sortValue: (node) => findGroup(groupItems, node.node_group_id)?.name ?? '',
       render: (node) => findGroup(groupItems, node.node_group_id)?.name ?? '—',
       priority: 'secondary',
     },
@@ -235,6 +238,9 @@ export function NodesPage() {
     {
       key: 'heartbeat',
       header: t('nodes.columns.heartbeat'),
+      align: 'right',
+      sortValue: (node) =>
+        node.last_heartbeat_at === undefined ? 0 : Date.parse(node.last_heartbeat_at),
       render: (node) => <RelativeTime value={node.last_heartbeat_at} now={now} />,
       priority: 'secondary',
     },

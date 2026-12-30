@@ -12,6 +12,7 @@ import type {
   ClockSyncState,
   MetricCategory,
   NodeStatus,
+  RiskLevel,
   Severity,
   TaskStatus,
 } from '../api/schema.gen.js'
@@ -141,3 +142,11 @@ export const CLOCK_CONFIDENCE_KEYS = {
   low: 'status.clock.low',
   unknown: 'status.clock.unknown',
 } as const satisfies Record<ClockSyncState['confidence'], AppMessageKey>
+
+/** Risk level labels. */
+export const RISK_LEVEL_KEYS = {
+  low: 'tasks.risk.low',
+  medium: 'tasks.risk.medium',
+  high: 'tasks.risk.high',
+  critical: 'tasks.risk.critical',
+} as const satisfies Record<RiskLevel, AppMessageKey>

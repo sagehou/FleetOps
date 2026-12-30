@@ -62,11 +62,27 @@ export interface Messages {
     readonly settings: string
     readonly account: string
   }
+  readonly navGroup: {
+    readonly fleet: string
+    readonly operations: string
+    readonly governance: string
+    readonly system: string
+  }
+  readonly command: {
+    readonly trigger: string
+    readonly openLabel: string
+    readonly placeholder: string
+    readonly empty: string
+    readonly groupNavigation: string
+    readonly groupTheme: string
+    readonly themeChanged: string
+    readonly shortcut: string
+    readonly escape: string
+  }
+  readonly table: {
+    readonly sortable: string
+  }
   readonly pages: {
-    /** Shared copy for routes whose feature page ships in a later Issue. */
-    readonly placeholder: {
-      readonly body: string
-    }
     readonly login: {
       readonly title: string
     }
@@ -428,13 +444,32 @@ export interface Messages {
     readonly empty: string
   }
   readonly tasks: {
+    readonly description: string
     readonly caption: string
     readonly columns: {
       readonly status: string
       readonly type: string
+      readonly risk: string
       readonly updatedAt: string
     }
     readonly empty: string
+    readonly detail: {
+      readonly title: string
+      readonly id: string
+      readonly status: string
+      readonly risk: string
+      readonly planId: string
+      readonly createdAt: string
+      readonly updatedAt: string
+      readonly unknownTitle: string
+      readonly unknownBody: string
+    }
+    readonly risk: {
+      readonly low: string
+      readonly medium: string
+      readonly high: string
+      readonly critical: string
+    }
   }
   readonly mcp: {
     readonly title: string

@@ -15,6 +15,7 @@
  */
 
 import { useMemo } from 'react'
+import { Toaster } from 'sonner'
 
 import { ApiProvider } from './api/ApiProvider'
 import { createApiClient, type ApiClient } from './api/client'
@@ -28,6 +29,7 @@ import { LocaleProvider, type LocaleStorage } from './i18n'
 import { Router } from './router/Router'
 import { createBrowserHistory, type AppHistory } from './router/history'
 import { ThemeProvider } from './theme/ThemeProvider'
+import { useTheme } from './theme/context'
 import type { ThemeStorage } from './theme/theme'
 
 const defaultApiClient = createApiClient()
@@ -60,6 +62,7 @@ function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAp
   const session = useSession()
   const state = session.status === 'ready' ? session.session : null
   const locale = useAccountLocale(state, localeStorage, session.reload)
+  const { resolved } = useTheme()
   const profile =
     session.status === 'ready' && session.session.kind === 'authenticated'
       ? session.session.profile
@@ -82,6 +85,7 @@ function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAp
         <Router history={history}>
           <AppRoutes />
         </Router>
+        <Toaster position="bottom-right" theme={resolved} closeButton />
       </ErrorBoundary>
     </LocaleProvider>
   )

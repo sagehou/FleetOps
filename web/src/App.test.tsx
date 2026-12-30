@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { App } from './App'
@@ -203,6 +203,19 @@ describe('App shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to dashboard' }))
     expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument()
     expect(history.location().pathname).toBe('/')
+  })
+
+  it('opens the command palette via keyboard shortcut and navigates', async () => {
+    const { history } = renderApp({ path: '/' })
+
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    const dialog = screen.getByRole('dialog', { name: 'Open command palette' })
+    expect(dialog).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByText('Tasks'))
+    expect(await screen.findByRole('heading', { name: 'Tasks' })).toBeInTheDocument()
+    expect(history.location().pathname).toBe('/tasks')
   })
 })
 

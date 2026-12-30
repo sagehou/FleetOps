@@ -1,0 +1,1271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>FleetOps Console</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="console.css">
+<style>[data-screen]:not(.is-active){display:none}</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M4 7l8-4 8 4-8 4z"/><path d="M4 12l8 4 8-4M4 17l8 4 8-4"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+    <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.5 8l3.3 7.6M16.5 8l-3.3 7.6M8.5 6h7"/></symbol>
+    <symbol id="i-logs" viewBox="0 0 24 24"><path d="M4 6h16M4 10h10M4 14h16M4 18h8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M10 6h10M10 12h10M10 18h10"/><path d="M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8M12 13v8"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></symbol>
+    <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13v1M15 13v1M2 14v2M22 14v2"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/></symbol>
+    <symbol id="i-cog" viewBox="0 0 24 24"><path d="M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-1.8 0-1.4-1.5-1.6-1.5-3 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4C21 6.4 17 3 12 3z"/></symbol>
+  </defs>
+</svg>
+
+<!-- ======================================================= LOGIN -->
+<div class="auth" data-screen="login">
+  <div class="auth__top">
+    <a class="btn btn--ghost btn--sm" href="#setup">首次初始化</a>
+    <div class="segmented" role="group" aria-label="主题" data-theme-seg>
+      <button type="button" data-set-theme="light" aria-pressed="false">浅色</button>
+      <button type="button" data-set-theme="dark" aria-pressed="true">深色</button>
+    </div>
+  </div>
+  <main class="auth__card">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <a class="brand" href="#dashboard"><span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg></span>FleetOps</a>
+      <span class="xs subtle">MFA 强制保护</span>
+    </div>
+    <div class="segmented" role="group" aria-label="登录阶段" data-login-mode style="width:100%">
+      <button type="button" style="flex:1" aria-pressed="false" data-mode="password">密码 / OIDC</button>
+      <button type="button" style="flex:1" aria-pressed="true" data-mode="mfa">MFA 动态码</button>
+    </div>
+    <div data-login-pane="password" hidden class="stack" style="gap:12px">
+      <label class="field"><span class="field__label">用户名或邮箱</span><input class="input input--lg" autocomplete="username" value="sage@fleet.local"></label>
+      <label class="field"><span class="field__label">密码</span><input class="input input--lg" type="password" autocomplete="current-password" value="••••••••••••"></label>
+      <button type="button" class="btn btn--primary btn--lg" data-switch-login="mfa">继续</button>
+      <button type="button" class="btn btn--lg">使用 Keycloak (OIDC) 登录</button>
+    </div>
+    <div data-login-pane="mfa" class="stack" style="gap:14px">
+      <div class="sm muted">sage@fleet.local · 输入 6 位身份验证器动态码</div>
+      <div class="otp" data-otp aria-label="6 位动态验证码">
+        <input class="otp__slot" inputmode="numeric" autocomplete="one-time-code" maxlength="1" aria-label="第 1 位" value="4">
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 2 位" value="8">
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 3 位" value="2">
+        <span class="otp__sep" aria-hidden="true">-</span>
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 4 位" value="9">
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 5 位" value="1">
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 6 位" value="3">
+      </div>
+      <a href="#dashboard" class="btn btn--primary btn--lg">验证并登录</a>
+      <button type="button" class="btn btn--lg">使用 Passkey</button>
+    </div>
+  </main>
+</div>
+
+<!-- ======================================================= SETUP -->
+<div class="auth" data-screen="setup">
+  <div class="auth__top">
+    <a class="btn btn--ghost btn--sm" href="#login">返回登录</a>
+    <div class="segmented" role="group" aria-label="主题" data-theme-seg>
+      <button type="button" data-set-theme="light" aria-pressed="false">浅色</button>
+      <button type="button" data-set-theme="dark" aria-pressed="true">深色</button>
+    </div>
+  </div>
+  <main class="auth__card">
+    <a class="brand" href="#dashboard"><span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg></span>FleetOps · 初始化</a>
+    <div class="stack" style="gap:12px">
+      <label class="field"><span class="field__label">一次性安装令牌</span><input class="input mono" value="fst_9A4K-2M8Q-7V1E-XC6P"></label>
+      <label class="field"><span class="field__label">Owner 用户名</span><input class="input input--lg" value="sage"></label>
+      <label class="field"><span class="field__label">邮箱</span><input class="input input--lg" type="email" value="sage@fleet.local"></label>
+      <label class="field"><span class="field__label">密码</span><input class="input input--lg" type="password" value="••••••••••••••••"></label>
+      <a href="#login" class="btn btn--primary btn--lg">下一步：绑定 MFA</a>
+    </div>
+  </main>
+</div>
+
+<!-- ======================================================= SHELL -->
+<div class="shell" data-shell>
+  <a class="skip-link" href="#main-content">跳到主内容</a>
+  <header class="topbar">
+    <div class="topbar__brand">
+      <a class="brand" href="#dashboard"><span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg></span>FleetOps</a>
+      <span class="topbar__ver mono xs subtle">v1.0</span>
+    </div>
+    <div class="topbar__bar">
+      <button type="button" class="cmd-btn" data-open="dlg-cmdk" aria-label="打开命令面板">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <span>搜索或命令…</span>
+        <span class="kbd">⌘K</span>
+      </button>
+      <div class="topbar__right">
+        <div class="segmented" role="group" aria-label="主题切换" data-theme-seg>
+          <button type="button" data-set-theme="light" aria-pressed="false" aria-label="浅色模式"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg></button>
+          <button type="button" data-set-theme="dark" aria-pressed="true" aria-label="深色模式"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+        </div>
+        <a href="#account" class="avatar" aria-label="账户与安全：Sage">SG</a>
+      </div>
+    </div>
+  </header>
+
+  <aside class="sidebar">
+    <div class="sidebar__scroll">
+      <ul class="nav__group">
+        <li><a class="nav__link" href="#dashboard"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>仪表盘</a></li>
+      </ul>
+      <ul class="nav__group" aria-labelledby="ng-fleet">
+        <li id="ng-fleet" class="nav__label">舰队</li>
+        <li><a class="nav__link" href="#nodes"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>节点</a></li>
+        <li><a class="nav__link" href="#graph"><svg class="icon" aria-hidden="true"><use href="#i-graph"/></svg>资源图谱</a></li>
+        <li><a class="nav__link" href="#logs"><svg class="icon" aria-hidden="true"><use href="#i-logs"/></svg>日志</a></li>
+      </ul>
+      <ul class="nav__group" aria-labelledby="ng-ops">
+        <li id="ng-ops" class="nav__label">运维</li>
+        <li><a class="nav__link" href="#tasks"><svg class="icon" aria-hidden="true"><use href="#i-tasks"/></svg>任务</a></li>
+        <li><a class="nav__link" href="#approvals"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>变更审批<span class="nav__badge">2</span></a></li>
+        <li><a class="nav__link" href="#packages"><svg class="icon" aria-hidden="true"><use href="#i-package"/></svg>软件包更新</a></li>
+      </ul>
+      <ul class="nav__group" aria-labelledby="ng-gov">
+        <li id="ng-gov" class="nav__label">治理</li>
+        <li><a class="nav__link" href="#audit"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>审计链</a></li>
+        <li><a class="nav__link" href="#evidence"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg>证据导出</a></li>
+        <li><a class="nav__link" href="#policies"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>采集策略</a></li>
+      </ul>
+      <ul class="nav__group" aria-labelledby="ng-sys">
+        <li id="ng-sys" class="nav__label">系统</li>
+        <li><a class="nav__link" href="#mcp"><svg class="icon" aria-hidden="true"><use href="#i-bot"/></svg>MCP 客户端</a></li>
+        <li><a class="nav__link" href="#users"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>用户与角色</a></li>
+        <li><a class="nav__link" href="#settings"><svg class="icon" aria-hidden="true"><use href="#i-cog"/></svg>设置</a></li>
+      </ul>
+    </div>
+    <div class="sidebar__foot">
+      <a class="nav__link" href="#system"><svg class="icon" aria-hidden="true"><use href="#i-palette"/></svg>设计规范</a>
+      <div class="sidebar__meta"><span class="dot dot--ok xs">控制面正常</span><span class="mono">WAL</span></div>
+    </div>
+  </aside>
+
+  <main class="content" id="main-content">
+
+<!-- ======================================================= DASHBOARD -->
+<section class="page" data-screen="dashboard" data-title="仪表盘">
+  <div class="page__head">
+    <h1 class="page__title">仪表盘</h1>
+    <div class="page__actions">
+      <div class="segmented" role="group" aria-label="时间范围"><button type="button" aria-pressed="false">1h</button><button type="button" aria-pressed="true">24h</button><button type="button" aria-pressed="false">7d</button></div>
+      <button type="button" class="btn" data-toast="已刷新仪表盘数据"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
+      <button type="button" class="btn btn--primary" data-open="dlg-bootstrap"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>注册节点</button>
+    </div>
+  </div>
+
+  <!-- 4 identical-structure, baseline-aligned stat cells -->
+  <div class="stats">
+    <div class="stat">
+      <div class="stat__label">在线节点</div>
+      <div class="stat__val">42<span>/ 46</span></div>
+      <div class="stat__foot"><span>3 关注 · 1 离线</span><a href="#nodes">节点 →</a></div>
+    </div>
+    <div class="stat">
+      <div class="stat__label">待审批变更</div>
+      <div class="stat__val">2</div>
+      <div class="stat__foot"><span>含 1 项高风险</span><a href="#approvals">审批 →</a></div>
+    </div>
+    <div class="stat">
+      <div class="stat__label">运行中任务</div>
+      <div class="stat__val">5</div>
+      <div class="stat__foot"><span>1 项 unknown 待核对</span><a href="#tasks">任务 →</a></div>
+    </div>
+    <div class="stat">
+      <div class="stat__label">24h 指标异常</div>
+      <div class="stat__val">4</div>
+      <div class="stat__foot"><span>Median / MAD 检测</span><a href="#node">详情 →</a></div>
+    </div>
+  </div>
+
+  <!-- Equal-height row: Trend chart + Action queue -->
+  <div class="grid-7-5">
+    <div class="panel">
+      <div class="panel__head">
+        <h2 class="panel__title">舰队负载 (24h)</h2>
+        <div class="legend" aria-label="图例">
+          <span class="legend__item"><span class="swatch swatch--line" aria-hidden="true"></span>CPU <span class="num">31%</span></span>
+          <span class="legend__item"><span class="swatch swatch--dash" aria-hidden="true"></span>内存 <span class="num">58%</span></span>
+        </div>
+      </div>
+      <div class="panel__body" style="display:flex;align-items:center">
+        <svg class="chart" viewBox="0 0 600 185" role="img" aria-label="24 小时 CPU 与内存曲线">
+          <line class="chart__grid" x1="36" y1="20" x2="588" y2="20"/><text class="chart__axis" x="2" y="24">100%</text>
+          <line class="chart__grid" x1="36" y1="65" x2="588" y2="65"/><text class="chart__axis" x="8" y="69">66%</text>
+          <line class="chart__grid" x1="36" y1="110" x2="588" y2="110"/><text class="chart__axis" x="8" y="114">33%</text>
+          <line class="chart__grid" x1="36" y1="155" x2="588" y2="155"/><text class="chart__axis" x="14" y="159">0%</text>
+          <path d="M36 86 C110 82 180 78 260 76 C340 74 420 62 490 58 C535 55 565 66 588 64" fill="none" stroke="var(--fg-3)" stroke-width="1.5" stroke-dasharray="4 4"/>
+          <path d="M36 126 C110 120 180 126 260 112 C340 116 420 88 490 98 C535 106 565 110 588 106 L588 155 L36 155 Z" fill="var(--fg)" fill-opacity=".05"/>
+          <path d="M36 126 C110 120 180 126 260 112 C340 116 420 88 490 98 C535 106 565 110 588 106" fill="none" stroke="var(--fg)" stroke-width="1.75"/>
+          <circle cx="445" cy="94" r="3.5" fill="var(--warn)"/>
+          <text class="chart__axis" x="36" y="176">04:00</text><text class="chart__axis" x="172" y="176">10:00</text><text class="chart__axis" x="310" y="176">16:00</text><text class="chart__axis" x="448" y="176">22:00</text><text class="chart__axis" x="562" y="176">现在</text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">需要处理</h2><span class="xs subtle num">4 项</span></div>
+      <ul class="list">
+        <li class="list__row">
+          <div class="list__left"><span class="list__title"><span class="dot dot--err">sgp-app-07 失联</span></span><span class="list__sub">42 分钟无心跳 · 生产组</span></div>
+          <div class="list__right"><a class="btn btn--sm" href="#node">排查</a></div>
+        </li>
+        <li class="list__row">
+          <div class="list__left"><span class="list__title">重启 billing/api</span><span class="list__sub">MCP claude-ops · 影响 3 个资源</span></div>
+          <div class="list__right"><span class="risk risk--high">高</span><a class="btn btn--sm btn--primary" href="#approvals">审批</a></div>
+        </li>
+        <li class="list__row">
+          <div class="list__left"><span class="list__title">任务 TSK-8F0A 结果未知</span><span class="list__sub">ams-web-03 · 核对后才能重试</span></div>
+          <div class="list__right"><a class="btn btn--sm" href="#tasks">核对</a></div>
+        </li>
+        <li class="list__row">
+          <div class="list__left"><span class="list__title">安全更新 openssl 3.0.15</span><span class="list__sub">PLN-31A2 · 生产组 12 节点</span></div>
+          <div class="list__right"><span class="risk risk--med">中</span><a class="btn btn--sm" href="#approvals">审批</a></div>
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Equal-height row: Fleet matrix + Recent events -->
+  <div class="grid-2 grid-2--stretch">
+    <div class="panel">
+      <div class="panel__head">
+        <h2 class="panel__title">舰队矩阵</h2>
+        <div class="toolbar__group xs subtle"><span class="dot dot--ok xs">42 在线</span><span class="dot dot--warn xs">3 关注</span><span class="dot dot--err xs">1 离线</span></div>
+      </div>
+      <div id="fleet-matrix" aria-label="按节点组划分的 46 个节点状态矩阵"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">最近动态</h2><a class="xs muted" href="#audit">审计链 →</a></div>
+      <ul class="list">
+        <li class="list__row"><div class="list__left"><span class="list__title">claude-ops 提交 Dry Run 计划 PLN-31A7</span><span class="list__sub">fra-db-02 · billing/api</span></div><div class="list__right"><span class="pill">MCP</span><span class="xs subtle num">1h 前</span></div></li>
+        <li class="list__row"><div class="list__left"><span class="list__title">fra-db-02 磁盘 IO 延迟偏离 6.2 MAD</span><span class="list__sub">自动切至 10s 采样</span></div><div class="list__right"><span class="pill">遥测</span><span class="xs subtle num">1h 前</span></div></li>
+        <li class="list__row"><div class="list__left"><span class="list__title">sage 批准生产组软件包更新</span><span class="list__sub">TSK-8F1C · 7 / 12 节点</span></div><div class="list__right"><span class="pill">Web</span><span class="xs subtle num">2h 前</span></div></li>
+        <li class="list__row"><div class="list__left"><span class="list__title">tyo-arm-04 完成 ML-DSA-65 注册</span><span class="list__sub">linux/arm64 · Agent 1.0.0</span></div><div class="list__right"><span class="pill">节点</span><span class="xs subtle num">昨天</span></div></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= NODES -->
+<section class="page" data-screen="nodes" data-title="节点">
+  <div class="page__head">
+    <h1 class="page__title">节点</h1>
+    <div class="page__actions">
+      <button type="button" class="btn" data-open="dlg-bootstrap"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>签发注册令牌</button>
+      <button type="button" class="btn btn--primary" data-toast="创建节点表单将使用幂等键提交"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加节点</button>
+    </div>
+  </div>
+  <div class="toolbar">
+    <div class="segmented" role="group" aria-label="按健康筛选" data-node-filter>
+      <button type="button" aria-pressed="true" data-f="all">全部 6</button>
+      <button type="button" aria-pressed="false" data-f="active">在线 2</button>
+      <button type="button" aria-pressed="false" data-f="warn">关注 2</button>
+      <button type="button" aria-pressed="false" data-f="down">离线 1</button>
+      <button type="button" aria-pressed="false" data-f="pending">待注册 1</button>
+    </div>
+    <label class="search-input"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="node-search" placeholder="过滤主机名、IP、组…" aria-label="过滤节点"></label>
+  </div>
+  <div class="panel">
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="nodes-cap">
+      <table class="table" id="nodes-table">
+        <caption id="nodes-cap" class="visually-hidden">节点列表</caption>
+        <thead>
+          <tr>
+            <th scope="col" data-type="string"><button type="button" commandfor="nodes-table" command="--sort" aria-description="可排序">节点</button></th>
+            <th scope="col" data-type="string"><button type="button" commandfor="nodes-table" command="--sort" aria-description="可排序">状态</button></th>
+            <th scope="col" data-type="string"><button type="button" commandfor="nodes-table" command="--sort" aria-description="可排序">节点组</button></th>
+            <th scope="col" class="r" data-type="number"><button type="button" commandfor="nodes-table" command="--sort" aria-description="可排序">心跳</button></th>
+            <th scope="col" class="r" data-type="number"><button type="button" commandfor="nodes-table" command="--sort" aria-description="可排序">CPU</button></th>
+            <th scope="col" class="r" data-type="number"><button type="button" commandfor="nodes-table" command="--sort" aria-description="可排序">内存</button></th>
+            <th scope="col" class="r" data-type="number"><button type="button" commandfor="nodes-table" command="--sort" aria-description="可排序">磁盘</button></th>
+            <th scope="col" class="r">Agent</th>
+            <th scope="col" class="r"><span class="visually-hidden">操作</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-health="warn"><td data-value="fra-db-02"><a class="cell-main" href="#node">fra-db-02<span class="cell-sub">debian 12 · amd64 · 10.0.2.12</span></a></td><td data-label="状态" data-value="degraded"><span class="dot dot--warn">degraded</span></td><td data-label="节点组" data-value="生产">生产</td><td class="r" data-label="心跳" data-value="18">18s 前</td><td class="r" data-label="CPU" data-value="38"><span class="bar"><span class="bar__track"><span style="width:38%"></span></span>38%</span></td><td class="r" data-label="内存" data-value="81"><span class="bar bar--warn"><span class="bar__track"><span style="width:81%"></span></span>81%</span></td><td class="r" data-label="磁盘" data-value="64"><span class="bar"><span class="bar__track"><span style="width:64%"></span></span>64%</span></td><td class="r mono" data-label="Agent">1.0.0</td><td class="r"><button id="nm-1" type="button" class="btn btn--ghost btn--icon btn--sm" aria-label="fra-db-02 操作" aria-haspopup="menu" aria-expanded="false" commandfor="node-row-menu" command="toggle-popover" data-menu-trigger="node-row-menu"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button><div id="node-row-menu" class="menu-popover" popover="auto"><div focusgroup="menu nomemory" aria-labelledby="nm-1"><a href="#node">节点详情</a><a href="#logs">打开日志</a><a href="#graph">影响分析</a><button type="button" data-open="dlg-bootstrap">签发注册令牌</button><hr aria-hidden="true"><button type="button" class="menu-danger" data-toast="吊销需在节点详情填写原因码">吊销身份</button></div></div></td></tr>
+          <tr data-health="active"><td data-value="hk-edge-01"><a class="cell-main" href="#node">hk-edge-01<span class="cell-sub">ubuntu 24.04 · amd64 · 10.0.1.4</span></a></td><td data-label="状态" data-value="active"><span class="dot dot--ok">active</span></td><td data-label="节点组" data-value="边缘">边缘</td><td class="r" data-label="心跳" data-value="6">6s 前</td><td class="r" data-label="CPU" data-value="12"><span class="bar"><span class="bar__track"><span style="width:12%"></span></span>12%</span></td><td class="r" data-label="内存" data-value="44"><span class="bar"><span class="bar__track"><span style="width:44%"></span></span>44%</span></td><td class="r" data-label="磁盘" data-value="31"><span class="bar"><span class="bar__track"><span style="width:31%"></span></span>31%</span></td><td class="r mono" data-label="Agent">1.0.0</td><td class="r"><a class="btn btn--ghost btn--sm" href="#node">详情</a></td></tr>
+          <tr data-health="active"><td data-value="tyo-arm-04"><a class="cell-main" href="#node">tyo-arm-04<span class="cell-sub">debian 12 · arm64 · 10.0.4.9</span></a></td><td data-label="状态" data-value="active"><span class="dot dot--ok">active</span></td><td data-label="节点组" data-value="边缘">边缘</td><td class="r" data-label="心跳" data-value="11">11s 前</td><td class="r" data-label="CPU" data-value="22"><span class="bar"><span class="bar__track"><span style="width:22%"></span></span>22%</span></td><td class="r" data-label="内存" data-value="37"><span class="bar"><span class="bar__track"><span style="width:37%"></span></span>37%</span></td><td class="r" data-label="磁盘" data-value="18"><span class="bar"><span class="bar__track"><span style="width:18%"></span></span>18%</span></td><td class="r mono" data-label="Agent">1.0.0</td><td class="r"><a class="btn btn--ghost btn--sm" href="#node">详情</a></td></tr>
+          <tr data-health="warn"><td data-value="ams-web-03"><a class="cell-main" href="#node">ams-web-03<span class="cell-sub">ubuntu 22.04 · amd64 · 10.0.3.21</span></a></td><td data-label="状态" data-value="stale"><span class="dot dot--warn">陈旧</span></td><td data-label="节点组" data-value="生产">生产</td><td class="r" data-label="心跳" data-value="1020">17m 前</td><td class="r" data-label="CPU" data-value="9"><span class="bar"><span class="bar__track"><span style="width:9%"></span></span>9%</span></td><td class="r" data-label="内存" data-value="52"><span class="bar"><span class="bar__track"><span style="width:52%"></span></span>52%</span></td><td class="r" data-label="磁盘" data-value="93"><span class="bar bar--err"><span class="bar__track"><span style="width:93%"></span></span>93%</span></td><td class="r mono" data-label="Agent">0.9.4</td><td class="r"><a class="btn btn--ghost btn--sm" href="#node">详情</a></td></tr>
+          <tr data-health="down"><td data-value="sgp-app-07"><a class="cell-main" href="#node">sgp-app-07<span class="cell-sub">rocky 9 · amd64 · 10.0.5.7</span></a></td><td data-label="状态" data-value="unreachable"><span class="dot dot--err">unreachable</span></td><td data-label="节点组" data-value="生产">生产</td><td class="r" data-label="心跳" data-value="2520">42m 前</td><td class="r subtle" data-label="CPU" data-value="-1">—</td><td class="r subtle" data-label="内存" data-value="-1">—</td><td class="r subtle" data-label="磁盘" data-value="-1">—</td><td class="r mono" data-label="Agent">1.0.0</td><td class="r"><a class="btn btn--ghost btn--sm" href="#node">详情</a></td></tr>
+          <tr data-health="pending"><td data-value="lax-backup-01"><a class="cell-main" href="#node">lax-backup-01<span class="cell-sub">debian 12 · amd64</span></a></td><td data-label="状态" data-value="pending"><span class="dot">pending</span></td><td data-label="节点组" data-value="备份">备份</td><td class="r subtle" data-label="心跳" data-value="999999">从未</td><td class="r subtle" data-label="CPU" data-value="-1">—</td><td class="r subtle" data-label="内存" data-value="-1">—</td><td class="r subtle" data-label="磁盘" data-value="-1">—</td><td class="r subtle" data-label="Agent">未注册</td><td class="r"><a class="btn btn--ghost btn--sm" href="#node">详情</a></td></tr>
+        </tbody>
+      </table>
+      <div id="nodes-sort-status" class="visually-hidden" role="status"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= NODE DETAIL -->
+<section class="page" data-screen="node" data-title="节点 · fra-db-02">
+  <div class="page__head">
+    <div class="page__title-wrap">
+      <a class="muted sm" href="#nodes">节点 /</a>
+      <h1 class="page__title">fra-db-02</h1>
+      <span class="dot dot--warn sm">degraded</span>
+      <span class="pill">生产</span>
+      <span class="pill">amd64</span>
+    </div>
+    <div class="page__actions">
+      <a class="btn" href="#logs">日志</a>
+      <a class="btn" href="#graph">依赖图</a>
+      <a class="btn btn--primary" href="#approvals">新建 Dry Run</a>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist" data-tab-group="node">
+    <button type="button" role="tab" aria-selected="true" data-tab="overview">概览与资源</button>
+    <button type="button" role="tab" aria-selected="false" data-tab="drift">配置漂移</button>
+    <button type="button" role="tab" aria-selected="false" data-tab="policy">采集策略</button>
+  </div>
+
+  <div data-tab-group-panel="node" data-panel="overview" class="stack">
+    <div class="stats">
+      <div class="stat"><div class="stat__label">CPU</div><div class="stat__val">38%</div><div class="stat__foot"><span>8 vCPU</span><span>正常</span></div></div>
+      <div class="stat"><div class="stat__label">内存</div><div class="stat__val">81%</div><div class="stat__foot"><span>25.9 / 32 GiB</span><span>偏高</span></div></div>
+      <div class="stat"><div class="stat__label">根分区 /</div><div class="stat__val">64%</div><div class="stat__foot"><span>128 / 200 GiB</span><span>正常</span></div></div>
+      <div class="stat"><div class="stat__label">磁盘 IO 等待</div><div class="stat__val">14.2%</div><div class="stat__foot"><span>偏离 6.2 MAD</span><span>10s 采样</span></div></div>
+    </div>
+    <div class="grid-8-4">
+      <div class="panel">
+        <div class="panel__head"><h2 class="panel__title">已发现资源</h2></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="节点资源">
+          <table class="table">
+            <thead><tr><th>资源</th><th>类型</th><th>状态</th><th class="r">管理状态</th></tr></thead>
+            <tbody>
+              <tr><td><span class="cell-main">billing<span class="cell-sub">/srv/billing/compose.yaml</span></span></td><td data-label="类型" class="mono">compose_project</td><td data-label="状态"><span class="dot dot--ok">running 3/3</span></td><td class="r" data-label="管理"><span class="pill">managed</span></td></tr>
+              <tr><td><span class="cell-main">billing/postgres<span class="cell-sub">postgres:16.4</span></span></td><td data-label="类型" class="mono">compose_service</td><td data-label="状态"><span class="dot dot--ok">healthy</span></td><td class="r" data-label="管理"><span class="pill">managed</span></td></tr>
+              <tr><td><span class="cell-main">watchtower<span class="cell-sub">containrrr/watchtower</span></span></td><td data-label="类型" class="mono">container</td><td data-label="状态"><span class="dot dot--ok">running</span></td><td class="r" data-label="管理"><span class="pill">仅观察</span></td></tr>
+              <tr><td><span class="cell-main">restic-backup.timer<span class="cell-sub">每日 03:00 UTC</span></span></td><td data-label="类型" class="mono">systemd_unit</td><td data-label="状态"><span class="dot dot--ok">waiting</span></td><td class="r" data-label="管理"><span class="pill">discovered</span></td></tr>
+              <tr><td><span class="cell-main">sshd.service<span class="cell-sub">受保护系统服务</span></span></td><td data-label="类型" class="mono">systemd_unit</td><td data-label="状态"><span class="dot dot--ok">active</span></td><td class="r" data-label="管理"><span class="pill pill--warn">system</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <div class="panel__head"><h2 class="panel__title">主机信息</h2></div>
+          <dl class="kv-list">
+            <div class="kv-row"><dt>主机名</dt><dd class="mono">fra-db-02.int</dd></div>
+            <div class="kv-row"><dt>系统</dt><dd>Debian 12.8</dd></div>
+            <div class="kv-row"><dt>内核</dt><dd class="mono">6.1.0-28</dd></div>
+            <div class="kv-row"><dt>时钟偏差</dt><dd class="num">+12 ms · 可信</dd></div>
+          </dl>
+        </div>
+        <div class="panel">
+          <div class="panel__head"><h2 class="panel__title">Agent 身份</h2><span class="dot dot--ok xs">active</span></div>
+          <dl class="kv-list">
+            <div class="kv-row"><dt>算法</dt><dd>ML-DSA-65</dd></div>
+            <div class="kv-row"><dt>指纹</dt><dd class="mono">7f3a·91c2·e04b</dd></div>
+            <div class="kv-row"><dt>TLS</dt><dd>X25519 + ML-KEM</dd></div>
+            <div class="kv-row"><dt>下次轮换</dt><dd>63 天后</dd></div>
+          </dl>
+          <div class="panel__foot" style="justify-content:space-between">
+            <button type="button" class="btn btn--sm" data-toast="已下发凭据轮换">轮换凭据</button>
+            <button type="button" class="btn btn--sm btn--ghost" style="color:var(--err)" data-toast="吊销身份需填写原因码">吊销身份</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div data-tab-group-panel="node" data-panel="drift" hidden class="stack">
+    <div class="notice"><span>本地文件为运行时唯一真相源。.env、密钥与挂载卷内容永不上传，仅保留指纹。</span></div>
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title mono">/srv/billing/compose.yaml</h2><div class="toolbar__group"><span class="pill pill--warn">存在漂移</span><a class="btn btn--sm btn--primary" href="#approvals">通过 Dry Run 恢复</a></div></div>
+      <div class="diff">
+        <div class="diff__row diff__row--meta"><span>@@</span><span></span><span>snap#14 (2026-12-28) → 本地当前</span></div>
+        <div class="diff__row"><span>18</span><span> </span><span>    image: ghcr.io/acme/billing-api:2.14.0</span></div>
+        <div class="diff__row diff__row--del"><span>19</span><span>-</span><span>    mem_limit: 2g</span></div>
+        <div class="diff__row diff__row--add"><span>19</span><span>+</span><span>    mem_limit: 4g</span></div>
+        <div class="diff__row"><span>20</span><span> </span><span>    env_file: .env <span class="redacted">[FINGERPRINT ONLY: sha256:8c21…9e04]</span></span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">systemd Drop-in</h2><span class="xs subtle">不覆盖发行版单元文件</span></div>
+      <dl class="kv-list">
+        <div class="kv-row"><dt>路径</dt><dd class="mono">/etc/systemd/system/postgresql.service.d/90-fleetops.conf</dd></div>
+        <div class="kv-row"><dt>指纹</dt><dd class="mono">sha256:3d1a…77b9 · 无漂移</dd></div>
+      </dl>
+    </div>
+  </div>
+
+  <div data-tab-group-panel="node" data-panel="policy" hidden class="stack">
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">生效策略解析</h2><span class="xs subtle">节点 › 节点组 › 全局</span></div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="策略层级">
+        <table class="table">
+          <thead><tr><th>层级</th><th>修订版</th><th class="r">正常 / 升高 / 异常</th><th class="r">状态</th></tr></thead>
+          <tbody>
+            <tr aria-selected="true"><td>节点覆盖</td><td data-label="修订版">fra-db-02 · rev 2</td><td class="r" data-label="采样">15s / 10s / 5s</td><td class="r" data-label="状态"><span class="dot dot--ok">生效中</span></td></tr>
+            <tr><td>节点组</td><td data-label="修订版">生产 · rev 3</td><td class="r" data-label="采样">30s / 15s / 10s</td><td class="r subtle" data-label="状态">已覆盖</td></tr>
+            <tr><td>全局</td><td data-label="修订版">默认 · rev 7</td><td class="r" data-label="采样">60s / 30s / 15s</td><td class="r subtle" data-label="状态">已覆盖</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= GRAPH -->
+<section class="page" data-screen="graph" data-title="资源图谱">
+  <div class="page__head">
+    <h1 class="page__title">资源图谱</h1>
+    <div class="page__actions">
+      <select class="select" aria-label="范围"><option>fra-db-02</option><option>生产组</option><option>全部可见资源</option></select>
+      <div class="segmented" role="group" aria-label="权限场景" data-graph-mode>
+        <button type="button" aria-pressed="true" data-mode="ok">权限完整</button>
+        <button type="button" aria-pressed="false" data-mode="blocked">含不可读资源</button>
+      </div>
+    </div>
+  </div>
+  <div class="grid-8-4">
+    <div class="panel">
+      <div class="panel__head">
+        <h2 class="panel__title">影响分析：<span class="mono">restart billing/api</span></h2>
+        <div class="legend" aria-label="图例">
+          <span class="legend__item"><span class="swatch swatch--node swatch--target" aria-hidden="true"></span>直接变更</span>
+          <span class="legend__item"><span class="swatch swatch--node swatch--warn" aria-hidden="true"></span>间接受影响</span>
+          <span class="legend__item"><span class="swatch swatch--node swatch--err" aria-hidden="true"></span>不可读阻断</span>
+        </div>
+      </div>
+      <svg class="graph" viewBox="0 0 760 390" role="img" aria-label="资源依赖影响图">
+        <defs>
+          <marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--border-strong)"/></marker>
+          <marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--fg)"/></marker>
+        </defs>
+        <path class="edge" d="M170 192 H208" marker-end="url(#m1)"/>
+        <path class="edge" d="M358 192 C382 192 382 82 406 82" marker-end="url(#m1)"/>
+        <path class="edge" d="M358 192 H406" marker-end="url(#m1)"/>
+        <path class="edge" d="M358 192 C382 192 382 302 406 302" marker-end="url(#m1)"/>
+        <path class="edge" d="M556 302 H594" marker-end="url(#m1)"/>
+        <path class="edge" d="M95 216 C95 326 148 326 208 326" marker-end="url(#m1)"/>
+        <path class="edge" d="M358 326 C382 326 382 314 406 314" marker-end="url(#m1)"/>
+        <path class="edge edge--imp" d="M481 168 V108" marker-end="url(#m2)"/>
+        <path class="edge edge--imp" d="M594 82 H558" marker-end="url(#m2)"/>
+        <g class="gn"><rect x="20" y="168" width="150" height="48" rx="6"/><text class="t" x="34" y="188">fra-db-02</text><text class="s" x="34" y="205">node</text></g>
+        <g class="gn"><rect x="208" y="168" width="150" height="48" rx="6"/><text class="t" x="222" y="188">billing</text><text class="s" x="222" y="205">compose_project</text></g>
+        <g class="gn gn--target"><rect x="406" y="58" width="150" height="48" rx="6"/><text class="t" x="420" y="78">billing/api</text><text class="s" x="420" y="95">target · restart</text></g>
+        <g class="gn gn--warn"><rect x="406" y="168" width="150" height="48" rx="6"/><text class="t" x="420" y="188">billing/worker</text><text class="s" x="420" y="205">compose_service</text></g>
+        <g class="gn"><rect x="406" y="278" width="150" height="48" rx="6"/><text class="t" x="420" y="298">billing/postgres</text><text class="s" x="420" y="315">compose_service</text></g>
+        <g class="gn"><rect x="594" y="278" width="146" height="48" rx="6"/><text class="t" x="608" y="298">pgdata</text><text class="s" x="608" y="315">volume</text></g>
+        <g class="gn gn--warn" id="gn-edge"><rect x="594" y="58" width="146" height="48" rx="6"/><text class="t" x="608" y="78" id="gn-edge-t">nginx-gw</text><text class="s" x="608" y="95" id="gn-edge-s">hk-edge-01</text></g>
+        <g class="gn"><rect x="208" y="302" width="150" height="48" rx="6"/><text class="t" x="222" y="322">restic-backup</text><text class="s" x="222" y="339">systemd_unit</text></g>
+      </svg>
+    </div>
+
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">影响快照</h2><span class="pill" id="graph-pill">可生成计划</span></div>
+      <ul class="list">
+        <li class="list__row"><div class="list__left"><span class="list__title mono">billing/api</span><span class="list__sub">直接变更 · 写权限已通过</span></div><div class="list__right"><span class="risk risk--high">写</span></div></li>
+        <li class="list__row"><div class="list__left"><span class="list__title mono">billing/worker</span><span class="list__sub">depends_on · 间接影响</span></div><div class="list__right"><span class="risk risk--med">读</span></div></li>
+        <li class="list__row" id="graph-third"><div class="list__left"><span class="list__title mono">nginx-gw @ hk-edge-01</span><span class="list__sub">depends_on · 跨节点</span></div><div class="list__right"><span class="risk risk--med">读</span></div></li>
+      </ul>
+      <dl class="kv-list" style="border-top:1px solid var(--border);flex:1">
+        <div class="kv-row"><dt>未知 / 不可读</dt><dd id="graph-unk">0</dd></div>
+        <div class="kv-row"><dt>图谱新鲜度</dt><dd>2 分钟前</dd></div>
+      </dl>
+      <div class="panel__foot"><a class="btn btn--primary" style="width:100%" id="graph-cta" href="#approvals">冻结为 Dry Run 计划</a></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= LOGS -->
+<section class="page" data-screen="logs" data-title="日志">
+  <div class="page__head">
+    <h1 class="page__title">日志</h1>
+    <div class="page__actions">
+      <span class="xs subtle mono">214 / 5,000 行 · 脱敏 2 处</span>
+      <button type="button" class="btn btn--sm" id="log-pause-btn"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg>暂停</button>
+    </div>
+  </div>
+  <div class="toolbar">
+    <div class="toolbar__group">
+      <select class="select" aria-label="节点"><option>fra-db-02</option><option>hk-edge-01</option></select>
+      <select class="select" aria-label="日志源"><option>docker · billing/api</option><option>journal · sshd.service</option><option>file · /var/log/nginx/error.log</option></select>
+      <div class="segmented" role="group" aria-label="时间"><button type="button" aria-pressed="false">15m</button><button type="button" aria-pressed="true">1h</button><button type="button" aria-pressed="false">6h</button><button type="button" aria-pressed="false">24h</button></div>
+    </div>
+    <label class="search-input"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input placeholder="过滤文本…" value="db" aria-label="过滤日志"></label>
+  </div>
+  <div class="panel">
+    <div class="panel__head">
+      <div class="panel__title-group"><h2 class="panel__title mono">billing/api</h2><span class="dot dot--run xs" id="log-status">实时流</span></div>
+      <span class="xs subtle">strict 脱敏</span>
+    </div>
+    <div class="terminal" tabindex="0" role="log" aria-label="日志输出">
+      <div class="tline"><span class="tline__muted">001</span><span class="tline__muted">03:12:04.118</span><span class="tline__lvl">INFO</span><span class="tline__msg">GET /v1/invoices?page=2 200 41ms</span></div>
+      <div class="tline"><span class="tline__muted">002</span><span class="tline__muted">03:12:04.522</span><span class="tline__lvl">INFO</span><span class="tline__msg">POST /v1/charges 201 88ms</span></div>
+      <div class="tline tline--warn"><span class="tline__muted">003</span><span class="tline__muted">03:12:05.003</span><span class="tline__lvl">WARN</span><span class="tline__msg">pool: 18/20 connections in use (wait 120ms)</span></div>
+      <div class="tline tline--err"><span class="tline__muted">004</span><span class="tline__muted">03:12:05.871</span><span class="tline__lvl">ERROR</span><span class="tline__msg">db: connect postgres://billing:<span class="redacted">[REDACTED:connection_string]</span> timeout after 5s</span></div>
+      <div class="tline tline--err"><span class="tline__muted">005</span><span class="tline__muted">03:12:05.872</span><span class="tline__lvl">ERROR</span><span class="tline__msg">upstream Authorization: <span class="redacted">[REDACTED:bearer_token]</span> rejected (503)</span></div>
+      <div class="tline"><span class="tline__muted">006</span><span class="tline__muted">03:12:06.240</span><span class="tline__lvl">INFO</span><span class="tline__msg">retry 1/3 scheduled in 2s</span></div>
+      <div class="tline"><span class="tline__muted">007</span><span class="tline__muted">03:12:08.251</span><span class="tline__lvl">INFO</span><span class="tline__msg">db: reconnected (pool 4/20)</span></div>
+      <div class="tline"><span class="tline__muted">008</span><span class="tline__muted">03:12:09.014</span><span class="tline__lvl">INFO</span><span class="tline__msg">GET /healthz 200 2ms</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= TASKS -->
+<section class="page" data-screen="tasks" data-title="任务">
+  <div class="page__head">
+    <h1 class="page__title">任务</h1>
+    <div class="page__actions"><button type="button" class="btn" data-toast="任务列表已刷新"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button></div>
+  </div>
+  <div class="notice notice--warn"><span><strong>TSK-8F0A 结果未知</strong> · 副作用可能已发生，核对实际状态前禁止重试。</span><button type="button" class="btn btn--sm" data-toast="已发起只读状态核对">核对状态</button></div>
+  <div class="toolbar">
+    <div class="segmented" role="group" aria-label="任务状态"><button type="button" aria-pressed="true">全部</button><button type="button" aria-pressed="false">进行中 5</button><button type="button" aria-pressed="false">待审批 2</button><button type="button" aria-pressed="false">unknown 1</button></div>
+    <select class="select" aria-label="渠道"><option>全部渠道</option><option>web</option><option>mcp</option><option>cli</option></select>
+  </div>
+  <div class="grid-8-4">
+    <div class="panel">
+      <div class="table-wrap" tabindex="0" role="region" aria-label="任务列表">
+        <table class="table">
+          <thead><tr><th>任务</th><th>状态</th><th>风险</th><th>来源</th><th class="r">耗时</th></tr></thead>
+          <tbody>
+            <tr aria-selected="true" data-select="task" data-tid="TSK-8F21"><td><span class="cell-main">重启 billing/api<span class="cell-sub mono">TSK-8F21 · fra-db-02</span></span></td><td data-label="状态"><span class="dot">awaiting_approval</span></td><td data-label="风险"><span class="risk risk--high">高</span></td><td data-label="来源"><span class="cell-inline"><span class="pill">mcp</span><span>claude-ops</span></span></td><td class="r subtle" data-label="耗时">—</td></tr>
+            <tr data-select="task" data-tid="TSK-8F1C"><td><span class="cell-main">软件包更新 · 生产组<span class="cell-sub mono">TSK-8F1C · 12 节点</span></span></td><td data-label="状态"><span class="dot dot--run">running</span></td><td data-label="风险"><span class="risk risk--med">中</span></td><td data-label="来源"><span class="cell-inline"><span class="pill">web</span><span>sage</span></span></td><td class="r" data-label="耗时">24m</td></tr>
+            <tr data-select="task" data-tid="TSK-8F0A"><td><span class="cell-main">停止 legacy-cron.service<span class="cell-sub mono">TSK-8F0A · ams-web-03</span></span></td><td data-label="状态"><span class="dot dot--warn">unknown</span></td><td data-label="风险"><span class="risk risk--med">中</span></td><td data-label="来源"><span class="cell-inline"><span class="pill">cli</span><span>lin</span></span></td><td class="r" data-label="耗时">5m</td></tr>
+            <tr data-select="task" data-tid="TSK-8EE2"><td><span class="cell-main">更新 hk-edge-01<span class="cell-sub mono">TSK-8EE2 · 23 包</span></span></td><td data-label="状态"><span class="dot dot--ok">succeeded</span></td><td data-label="风险"><span class="risk risk--med">中</span></td><td data-label="来源"><span class="cell-inline"><span class="pill">web</span><span>sage</span></span></td><td class="r" data-label="耗时">6m</td></tr>
+            <tr data-select="task" data-tid="TSK-8ED0"><td><span class="cell-main">重载 nginx 配置<span class="cell-sub mono">TSK-8ED0 · sgp-app-07</span></span></td><td data-label="状态"><span class="dot dot--err">failed</span></td><td data-label="风险"><span class="risk risk--low">低</span></td><td data-label="来源"><span class="cell-inline"><span class="pill">mcp</span><span>codex-sre</span></span></td><td class="r" data-label="耗时">40s</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title mono" id="ti-id">TSK-8F21</h2><span class="risk risk--high" id="ti-risk">高</span></div>
+      <div class="panel__body">
+        <ol class="timeline" id="ti-tl">
+          <li><span class="tl-dot tl-dot--done"></span><span>queued</span><span class="xs subtle num">03:04:11</span></li>
+          <li><span class="tl-dot tl-dot--now"></span><span><strong>awaiting_approval</strong><br><span class="xs subtle">需 1 名独立审批人 · MFA</span></span><span class="xs subtle num">03:04:12</span></li>
+          <li><span class="tl-dot"></span><span class="subtle">approved → running</span><span></span></li>
+          <li><span class="tl-dot"></span><span class="subtle">terminal</span><span></span></li>
+        </ol>
+      </div>
+      <dl class="kv-list" id="ti-meta" style="border-top:1px solid var(--border)">
+        <div class="kv-row"><dt>计划</dt><dd><a class="mono" href="#approvals">PLN-31A7</a></dd></div>
+        <div class="kv-row"><dt>幂等键</dt><dd class="mono">mcp:claude-ops:7c1e</dd></div>
+        <div class="kv-row"><dt>剩余</dt><dd>47 分钟</dd></div>
+      </dl>
+      <div class="panel__foot" id="ti-act"><button type="button" class="btn btn--sm" data-toast="已提交取消请求">取消任务</button><a class="btn btn--sm btn--primary" href="#approvals">前往审批</a></div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= APPROVALS -->
+<section class="page" data-screen="approvals" data-title="变更审批">
+  <div class="page__head">
+    <h1 class="page__title">变更审批</h1>
+    <div class="page__actions"><div class="segmented" role="group" aria-label="审批视图"><button type="button" aria-pressed="true">待审批 2</button><button type="button" aria-pressed="false">已处理</button><button type="button" aria-pressed="false">我发起的</button></div></div>
+  </div>
+  <div class="grid-8-4">
+    <div class="stack">
+      <div class="panel">
+        <div class="panel__head">
+          <div class="panel__title-group"><h2 class="panel__title">重启 <span class="mono">billing/api</span></h2><span class="risk risk--high">高风险</span></div>
+          <span class="mono xs subtle">PLN-31A7</span>
+        </div>
+        <dl class="kv-list">
+          <div class="kv-row"><dt>目标</dt><dd>fra-db-02 · compose_service <span class="mono">billing/api</span></dd></div>
+          <div class="kv-row"><dt>发起方</dt><dd>claude-ops (MCP · 属 lin) · 03:04 UTC</dd></div>
+          <div class="kv-row"><dt>原因</dt><dd>连接池耗尽后 API 未自动恢复</dd></div>
+          <div class="kv-row"><dt>计划指纹</dt><dd class="mono">sha256:9b1f04ce7a22e9d1…61aa3b07</dd></div>
+        </dl>
+      </div>
+
+      <div class="panel">
+        <div class="panel__head"><h2 class="panel__title">Dry Run 步骤</h2><span class="xs subtle">不可变 · 失败停止依赖</span></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Dry Run 步骤">
+          <table class="table">
+            <thead><tr><th>#</th><th>操作</th><th>目标</th><th>预期</th><th class="r">失败策略</th></tr></thead>
+            <tbody>
+              <tr><td class="num">1</td><td data-label="操作" class="mono">compose.service.stop</td><td data-label="目标">billing/api</td><td data-label="预期">running → exited</td><td class="r" data-label="策略"><span class="pill">stop_task</span></td></tr>
+              <tr><td class="num">2</td><td data-label="操作" class="mono">compose.service.start</td><td data-label="目标">billing/api</td><td data-label="预期">exited → running</td><td class="r" data-label="策略"><span class="pill">stop_task</span></td></tr>
+              <tr><td class="num">3</td><td data-label="操作" class="mono">health.verify</td><td data-label="目标">billing/api · /healthz</td><td data-label="预期">200 · 连续 3 次</td><td class="r" data-label="策略"><span class="pill">stop_dependents</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel__head"><h2 class="panel__title">影响快照</h2><a class="xs muted" href="#graph">图谱详情 →</a></div>
+        <div class="panel__body toolbar__group">
+          <span class="risk risk--high">写 · billing/api</span>
+          <span class="risk risk--med">读 · billing/worker</span>
+          <span class="risk risk--med">读 · nginx-gw @ hk-edge-01</span>
+          <span class="pill">未知资源 0</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="stack">
+      <div class="panel">
+        <div class="panel__head"><h2 class="panel__title">审批操作</h2><span class="xs subtle num">47:12 过期</span></div>
+        <dl class="kv-list">
+          <div class="kv-row"><dt>所需人数</dt><dd>1 名独立审批人</dd></div>
+          <div class="kv-row"><dt>验证要求</dt><dd>MFA 二次验证</dd></div>
+          <div class="kv-row"><dt>回滚策略</dt><dd>无声明回滚</dd></div>
+        </dl>
+        <div class="panel__body stack" style="gap:10px;border-top:1px solid var(--border)">
+          <div class="xs muted">批准严格绑定上述 SHA-256 指纹；目标或影响快照变更即失效。</div>
+          <label class="field"><span class="field__label">审批意见</span><textarea class="textarea" rows="3" placeholder="可选，记录到审计链…"></textarea></label>
+        </div>
+        <div class="panel__foot">
+          <button type="button" class="btn" data-toast="已拒绝 PLN-31A7">拒绝</button>
+          <button type="button" class="btn btn--primary" data-open="dlg-mfa">MFA 批准</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel__head"><h2 class="panel__title">队列中其他项</h2></div>
+        <ul class="list"><li class="list__row"><div class="list__left"><span class="list__title">安全更新 openssl 3.0.15</span><span class="list__sub">PLN-31A2 · 生产组 12 节点</span></div><div class="list__right"><span class="risk risk--med">中</span></div></li></ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= PACKAGES -->
+<section class="page" data-screen="packages" data-title="软件包更新">
+  <div class="page__head">
+    <h1 class="page__title">软件包更新</h1>
+    <div class="page__actions"><button type="button" class="btn" data-toast="已下发检测任务">重新检测</button><a class="btn btn--primary" href="#approvals">为 3 节点生成计划</a></div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="stat__label">有可用更新</div><div class="stat__val">19<span>/ 46</span></div><div class="stat__foot"><span>最近检测 12m 前</span></div></div>
+    <div class="stat"><div class="stat__label">安全更新</div><div class="stat__val">31</div><div class="stat__foot"><span>涉及 14 个节点</span></div></div>
+    <div class="stat"><div class="stat__label">需要重启</div><div class="stat__val">4</div><div class="stat__foot"><span>内核或 libc</span></div></div>
+    <div class="stat"><div class="stat__label">已锁定包</div><div class="stat__val">7</div><div class="stat__foot"><span>apt-mark hold</span></div></div>
+  </div>
+  <div class="panel">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="软件包更新">
+      <table class="table">
+        <thead><tr><th style="width:40px"><input type="checkbox" aria-label="全选"></th><th>节点</th><th>管理器</th><th class="r">可更新</th><th class="r">安全</th><th class="r">需重启</th><th class="r">风险</th></tr></thead>
+        <tbody>
+          <tr><td><input type="checkbox" checked aria-label="fra-db-02"></td><td><span class="cell-main">fra-db-02<span class="cell-sub">openssl, libpq5, postgresql-client-16…</span></span></td><td data-label="管理器" class="mono">apt</td><td class="r" data-label="可更新">14</td><td class="r" data-label="安全">5</td><td class="r" data-label="重启">否</td><td class="r" data-label="风险"><span class="risk risk--med">中</span></td></tr>
+          <tr><td><input type="checkbox" checked aria-label="ams-web-03"></td><td><span class="cell-main">ams-web-03<span class="cell-sub">linux-image-6.8, nginx…</span></span></td><td data-label="管理器" class="mono">apt</td><td class="r" data-label="可更新">27</td><td class="r" data-label="安全">9</td><td class="r" data-label="重启"><span class="pill pill--warn">内核</span></td><td class="r" data-label="风险"><span class="risk risk--high">高</span></td></tr>
+          <tr><td><input type="checkbox" checked aria-label="sgp-app-03"></td><td><span class="cell-main">sgp-app-03<span class="cell-sub">openssl-libs, curl…</span></span></td><td data-label="管理器" class="mono">dnf</td><td class="r" data-label="可更新">6</td><td class="r" data-label="安全">2</td><td class="r" data-label="重启">否</td><td class="r" data-label="风险"><span class="risk risk--low">低</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= AUDIT -->
+<section class="page" data-screen="audit" data-title="审计链">
+  <div class="page__head">
+    <h1 class="page__title">审计链</h1>
+    <div class="page__actions"><button type="button" class="btn" data-toast="1,284,219 条记录哈希链校验完整">校验链</button><button type="button" class="btn" data-open="dlg-export">打包证据</button></div>
+  </div>
+  <div class="panel">
+    <div class="panel__head"><h2 class="panel__title">哈希链尾</h2><span class="dot dot--ok xs">检查点 #1284 (ML-DSA-65) · 外部锚定 2h 前</span></div>
+    <div class="panel__body">
+      <div class="chain">
+        <div class="chain__blk chain__blk--ckpt"><span class="xs muted">检查点</span><strong class="mono">#1284</strong><span class="mono subtle">c41e…09ab</span></div><span class="chain__sep"></span>
+        <div class="chain__blk"><span class="subtle">#1,284,216</span><strong class="mono">a07f…3c1d</strong></div><span class="chain__sep"></span>
+        <div class="chain__blk"><span class="subtle">#1,284,217</span><strong class="mono">5e92…b840</strong></div><span class="chain__sep"></span>
+        <div class="chain__blk"><span class="subtle">#1,284,218</span><strong class="mono">d1c3…77e2</strong></div><span class="chain__sep"></span>
+        <div class="chain__blk"><span class="subtle">#1,284,219</span><strong class="mono">9b1f…1a3c</strong></div>
+      </div>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="审计事件">
+      <table class="table">
+        <thead><tr><th>时间 (UTC)</th><th>主体</th><th>渠道</th><th>动作</th><th>目标</th><th>结果</th><th class="r">哈希</th></tr></thead>
+        <tbody>
+          <tr><td class="mono num">03:04:12</td><td data-label="主体"><span class="cell-inline"><span>claude-ops</span><span class="subtle">· 属 lin</span></span></td><td data-label="渠道"><span class="pill">mcp</span></td><td data-label="动作" class="mono">plan.create</td><td data-label="目标" class="mono">PLN-31A7</td><td data-label="结果"><span class="dot dot--ok">success</span></td><td class="r mono subtle" data-label="哈希">9b1f…1a3c</td></tr>
+          <tr><td class="mono num">03:02:47</td><td data-label="主体"><span class="cell-inline"><span>codex-sre</span><span class="subtle">· 属 sage</span></span></td><td data-label="渠道"><span class="pill">mcp</span></td><td data-label="动作" class="mono">export.create</td><td data-label="目标">fra-db-02</td><td data-label="结果"><span class="dot dot--err">denied</span></td><td class="r mono subtle" data-label="哈希">d1c3…77e2</td></tr>
+          <tr><td class="mono num">02:40:03</td><td data-label="主体"><span class="cell-inline"><span>sage</span><span class="subtle">· owner</span></span></td><td data-label="渠道"><span class="pill">web</span></td><td data-label="动作" class="mono">approval.grant</td><td data-label="目标" class="mono">PLN-31A0</td><td data-label="结果"><span class="dot dot--ok">success</span></td><td class="r mono subtle" data-label="哈希">5e92…b840</td></tr>
+          <tr><td class="mono num">01:58:20</td><td data-label="主体"><span class="cell-inline"><span>lin</span><span class="subtle">· operator</span></span></td><td data-label="渠道"><span class="pill">cli</span></td><td data-label="动作" class="mono">task.result</td><td data-label="目标" class="mono">TSK-8F0A</td><td data-label="结果"><span class="dot dot--warn">unknown</span></td><td class="r mono subtle" data-label="哈希">77d0…e5f1</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= EVIDENCE -->
+<section class="page" data-screen="evidence" data-title="证据导出">
+  <div class="page__head"><h1 class="page__title">证据导出</h1><div class="page__actions"><button type="button" class="btn btn--primary" data-open="dlg-export">新建导出</button></div></div>
+  <div class="notice notice--warn"><span>严格脱敏 ZIP 在磁盘上不加密。未确认宿主机磁盘加密时，优先选择 AES-256 ZIP。</span></div>
+  <div class="stats">
+    <div class="stat"><div class="stat__label">就绪可下载</div><div class="stat__val">6</div><div class="stat__foot"><span>24 小时后自动清理</span></div></div>
+    <div class="stat"><div class="stat__label">处理中</div><div class="stat__val">1</div><div class="stat__foot"><span>排队 0</span></div></div>
+    <div class="stat"><div class="stat__label">法律保留</div><div class="stat__val">3</div><div class="stat__foot"><span>18 天后 90 日复核</span></div></div>
+    <div class="stat"><div class="stat__label">存储配额</div><div class="stat__val">1.2<span>/ 10 GiB</span></div><div class="stat__foot"><span>已用 12%</span></div></div>
+  </div>
+  <div class="panel">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="证据导出列表">
+      <table class="table">
+        <thead><tr><th>导出</th><th>格式</th><th>状态</th><th class="r">大小</th><th class="r">过期</th><th class="r">SHA-256</th><th class="r"><span class="visually-hidden">操作</span></th></tr></thead>
+        <tbody>
+          <tr><td><span class="cell-main">EXP-0193<span class="cell-sub">TSK-8EE2 · codex-sre</span></span></td><td data-label="格式"><span class="pill">严格脱敏 ZIP</span></td><td data-label="状态"><span class="dot dot--run">packaging</span></td><td class="r subtle" data-label="大小">—</td><td class="r subtle" data-label="过期">—</td><td class="r subtle" data-label="SHA-256">—</td><td class="r"><button type="button" class="btn btn--sm">取消</button></td></tr>
+          <tr><td><span class="cell-main">EXP-0191<span class="cell-sub">billing/api 复盘 · sage</span></span></td><td data-label="格式"><span class="pill">AES-256 ZIP</span></td><td data-label="状态"><span class="dot dot--ok">ready</span></td><td class="r" data-label="大小">18.4 MB</td><td class="r" data-label="过期">21h</td><td class="r mono subtle" data-label="SHA-256">4c8e…a210</td><td class="r"><button type="button" class="btn btn--sm" data-toast="开始下载 EXP-0191.zip 与 .sha256">下载</button></td></tr>
+          <tr><td><span class="cell-main">EXP-0177<span class="cell-sub">2026-11 安全事件 · sage</span></span></td><td data-label="格式"><span class="pill">AES-256 ZIP</span></td><td data-label="状态"><span class="dot dot--warn">held</span></td><td class="r" data-label="大小">212 MB</td><td class="r" data-label="过期"><span class="pill pill--warn">法律保留</span></td><td class="r mono subtle" data-label="SHA-256">e019…77bc</td><td class="r"><button type="button" class="btn btn--sm" data-open="dlg-mfa">MFA 解锁</button></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= POLICIES -->
+<section class="page" data-screen="policies" data-title="采集策略">
+  <div class="page__head"><h1 class="page__title">采集策略</h1><div class="page__actions"><button type="button" class="btn btn--primary" data-toast="新建修订版将按契约边界校验">新建策略</button></div></div>
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">生效层级</h2><span class="xs subtle">节点 › 节点组 › 全局</span></div>
+      <ul class="list">
+        <li class="list__row"><div class="list__left"><span class="list__title">全局默认 · rev 7</span><span class="list__sub">正常 60s · 异常 15s · 上传 5m</span></div><div class="list__right"><button type="button" class="btn btn--sm">修订</button></div></li>
+        <li class="list__row" aria-current="true"><div class="list__left"><span class="list__title">节点组：生产 · rev 3</span><span class="list__sub">正常 30s · 异常 10s · 上传 1m</span></div><div class="list__right"><button type="button" class="btn btn--sm">修订</button></div></li>
+        <li class="list__row"><div class="list__left"><span class="list__title">节点：fra-db-02 · rev 2</span><span class="list__sub">关键事件直传 · docker / systemd</span></div><div class="list__right"><button type="button" class="btn btn--sm">修订</button></div></li>
+      </ul>
+    </div>
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">生产 · rev 3</h2><span class="xs subtle">12 个节点使用中</span></div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="策略采样参数">
+        <table class="table">
+          <thead><tr><th>类别</th><th class="r">正常</th><th class="r">升高</th><th class="r">异常</th></tr></thead>
+          <tbody>
+            <tr><td>cpu / memory</td><td class="r" data-label="正常">30s</td><td class="r" data-label="升高">15s</td><td class="r" data-label="异常">10s</td></tr>
+            <tr><td>disk / network</td><td class="r" data-label="正常">60s</td><td class="r" data-label="升高">30s</td><td class="r" data-label="异常">10s</td></tr>
+            <tr><td>docker / systemd</td><td class="r" data-label="正常">120s</td><td class="r" data-label="升高">60s</td><td class="r" data-label="异常">30s</td></tr>
+            <tr><td>异常检测器</td><td class="r" colspan="3" data-label="检测器">Median / MAD · 3.5 / 6.0 · 1h</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= MCP -->
+<section class="page" data-screen="mcp" data-title="MCP 客户端">
+  <div class="page__head">
+    <h1 class="page__title">MCP 客户端</h1>
+    <div class="page__actions"><button type="button" class="btn" data-toast="已下载实例级 Skill 包">下载 Skill</button><button type="button" class="btn btn--primary" data-open="dlg-token">新建凭据</button></div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="stat__label">端点</div><div class="stat__val stat__val--sm mono">/mcp</div><div class="stat__foot"><span>Streamable HTTP</span></div></div>
+    <div class="stat"><div class="stat__label">协议版本</div><div class="stat__val stat__val--sm mono">2026-07-28</div><div class="stat__foot"><span>兼容 2025-11-25</span></div></div>
+    <div class="stat"><div class="stat__label">活跃凭据</div><div class="stat__val">3</div><div class="stat__foot"><span>权限 ≤ 所属用户</span></div></div>
+    <div class="stat"><div class="stat__label">订阅租约</div><div class="stat__val">5</div><div class="stat__foot"><span>无 HTTP+SSE</span></div></div>
+  </div>
+  <div class="panel">
+    <div class="panel__head"><h2 class="panel__title">Agent 凭据</h2></div>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="MCP 凭据">
+      <table class="table">
+        <thead><tr><th>客户端</th><th>类型</th><th>所属用户</th><th>权限上限</th><th class="r">限流</th><th>状态</th><th class="r"><span class="visually-hidden">操作</span></th></tr></thead>
+        <tbody>
+          <tr><td><span class="cell-main">claude-ops<span class="cell-sub">Claude Desktop · 2026-07-28</span></span></td><td data-label="类型" class="mono">oauth_client</td><td data-label="用户">lin</td><td data-label="上限">operator · 生产组</td><td class="r" data-label="限流">60/m</td><td data-label="状态"><span class="dot dot--ok">active</span></td><td class="r"><button type="button" class="btn btn--sm" data-toast="已轮换 claude-ops 凭据">轮换</button></td></tr>
+          <tr><td><span class="cell-main">codex-sre<span class="cell-sub">Codex CLI · 2025-11-25</span></span></td><td data-label="类型" class="mono">static_token</td><td data-label="用户">sage</td><td data-label="上限">viewer · 全部节点</td><td class="r" data-label="限流">30/m</td><td data-label="状态"><span class="dot dot--ok">active</span></td><td class="r"><button type="button" class="btn btn--sm" data-toast="已轮换 codex-sre 凭据">轮换</button></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel__head">
+      <h2 class="panel__title">客户端配置</h2>
+      <div class="toolbar__group">
+        <div class="segmented" role="group" aria-label="客户端" data-mcp-client><button type="button" aria-pressed="true" data-client="claude">Claude</button><button type="button" aria-pressed="false" data-client="codex">Codex</button><button type="button" aria-pressed="false" data-client="cursor">Cursor</button><button type="button" aria-pressed="false" data-client="generic">通用</button></div>
+        <button type="button" class="btn btn--sm" data-copy="#mcp-snippet">复制</button>
+      </div>
+    </div>
+    <div class="panel__body"><pre class="code-block" id="mcp-snippet">{
+  "mcpServers": {
+    "fleetops": {
+      "type": "streamable_http",
+      "url": "https://fleet.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${FLEETOPS_TOKEN}" }
+    }
+  }
+}</pre></div>
+  </div>
+</section>
+
+<!-- ======================================================= USERS -->
+<section class="page" data-screen="users" data-title="用户与角色">
+  <div class="page__head"><h1 class="page__title">用户与角色</h1><div class="page__actions"><button type="button" class="btn btn--primary">创建用户</button></div></div>
+  <div class="panel">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="用户列表">
+      <table class="table">
+        <thead><tr><th>用户</th><th>角色</th><th>范围</th><th>MFA</th><th>OIDC</th><th class="r">Agent</th><th class="r">状态</th></tr></thead>
+        <tbody>
+          <tr><td><span class="cell-main">Sage<span class="cell-sub">sage@fleet.local</span></span></td><td data-label="角色">owner</td><td data-label="范围">实例</td><td data-label="MFA">Passkey · TOTP</td><td data-label="OIDC">Keycloak</td><td class="r" data-label="Agent">1</td><td class="r" data-label="状态"><span class="dot dot--ok">active</span></td></tr>
+          <tr><td><span class="cell-main">Lin<span class="cell-sub">lin@fleet.local</span></span></td><td data-label="角色">operator</td><td data-label="范围">生产 · 边缘</td><td data-label="MFA">TOTP</td><td data-label="OIDC" class="subtle">—</td><td class="r" data-label="Agent">2</td><td class="r" data-label="状态"><span class="dot dot--ok">active</span></td></tr>
+          <tr><td><span class="cell-main">Mei<span class="cell-sub">mei@fleet.local</span></span></td><td data-label="角色">viewer</td><td data-label="范围">备份</td><td data-label="MFA"><span class="pill pill--warn">待绑定</span></td><td data-label="OIDC">Keycloak</td><td class="r" data-label="Agent">0</td><td class="r" data-label="状态"><span class="dot dot--warn">active</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= SETTINGS -->
+<section class="page" data-screen="settings" data-title="设置">
+  <div class="page__head"><h1 class="page__title">设置</h1></div>
+  <div class="settings">
+    <nav class="subnav" aria-label="设置分类" data-settings-nav>
+      <a href="#settings" data-spane="prefs" aria-current="true">外观与语言</a>
+      <a href="#settings" data-spane="notify">通知渠道</a>
+      <a href="#settings" data-spane="oidc">身份提供方</a>
+      <a href="#settings" data-spane="retention">保留与备份</a>
+    </nav>
+    <div class="stack">
+      <div class="panel" data-settings-pane="prefs">
+        <div class="panel__head"><h2 class="panel__title">外观、语言与时区</h2></div>
+        <div class="panel__body stack" style="max-width:360px">
+          <label class="field"><span class="field__label">主题</span><select class="select" id="settings-theme-select"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+          <label class="field"><span class="field__label">语言</span><select class="select"><option>简体中文 (zh-CN)</option><option>English (en-US)</option></select></label>
+          <label class="field"><span class="field__label">显示时区 (IANA)</span><select class="select"><option>Asia/Shanghai</option><option>UTC</option><option>Europe/Berlin</option></select></label>
+        </div>
+      </div>
+      <div class="panel" data-settings-pane="notify" hidden>
+        <div class="panel__head"><h2 class="panel__title">通知通道</h2></div>
+        <ul class="list">
+          <li class="list__row"><div class="list__left"><span class="list__title">Gotify · ops</span><span class="list__sub">warning 及以上 · 12m 前投递</span></div><div class="list__right"><button type="button" class="btn btn--sm" data-toast="Gotify 测试消息已投递">测试</button><input class="switch" type="checkbox" checked aria-label="启用 Gotify"></div></li>
+          <li class="list__row"><div class="list__left"><span class="list__title">Healthchecks.io</span><span class="list__sub">控制面与 46 节点心跳监控</span></div><div class="list__right"><button type="button" class="btn btn--sm" data-toast="Healthchecks 心跳正常">测试</button><input class="switch" type="checkbox" checked aria-label="启用 Healthchecks"></div></li>
+        </ul>
+      </div>
+      <div class="panel" data-settings-pane="oidc" hidden>
+        <div class="panel__head"><h2 class="panel__title">OIDC 身份提供方</h2></div>
+        <ul class="list">
+          <li class="list__row"><div class="list__left"><span class="list__title">Keycloak · sso.example.com</span><span class="list__sub">精确绑定 issuer + subject · 禁止邮箱自动关联</span></div><div class="list__right"><input class="switch" type="checkbox" checked aria-label="启用 Keycloak"></div></li>
+        </ul>
+      </div>
+      <div class="panel" data-settings-pane="retention" hidden>
+        <div class="panel__head"><h2 class="panel__title">SQLite WAL 与 Restic 备份</h2><span class="dot dot--ok xs">恢复已验证</span></div>
+        <dl class="kv-list">
+          <div class="kv-row"><dt>控制面库</dt><dd class="mono">/var/lib/fleetops/controlplane.db · 418 MB</dd></div>
+          <div class="kv-row"><dt>最近演练</dt><dd>2026-12-29 03:15 UTC · 通过</dd></div>
+          <div class="kv-row"><dt>备份引擎</dt><dd>Restic · S3 兼容存储 · 客户端加密</dd></div>
+        </dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= ACCOUNT -->
+<section class="page" data-screen="account" data-title="账户与安全">
+  <div class="page__head"><h1 class="page__title">账户与安全</h1><div class="page__actions"><a class="btn" href="#login">预览登录页</a><a class="btn btn--danger" href="#login">退出登录</a></div></div>
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">多因素认证</h2><span class="dot dot--ok xs">已启用</span></div>
+      <ul class="list">
+        <li class="list__row"><div class="list__left"><span class="list__title">YubiKey 5C (Passkey)</span><span class="list__sub">12 分钟前验证</span></div><div class="list__right"><button type="button" class="btn btn--sm">管理</button></div></li>
+        <li class="list__row"><div class="list__left"><span class="list__title">TOTP 验证器</span><span class="list__sub">6 位动态码</span></div><div class="list__right"><button type="button" class="btn btn--sm">重置</button></div></li>
+        <li class="list__row"><div class="list__left"><span class="list__title">一次性恢复码</span><span class="list__sub">剩余 8 / 10 个</span></div><div class="list__right"><button type="button" class="btn btn--sm">重新生成</button></div></li>
+      </ul>
+    </div>
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">活跃会话</h2></div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="活跃会话">
+        <table class="table">
+          <thead><tr><th>设备</th><th>MFA</th><th class="r">活跃</th><th class="r"><span class="visually-hidden">操作</span></th></tr></thead>
+          <tbody>
+            <tr aria-selected="true"><td><span class="cell-main">Chrome · macOS<span class="cell-sub mono">198.51.100.14</span></span></td><td data-label="MFA">Passkey</td><td class="r" data-label="活跃">刚刚</td><td class="r"><span class="pill">当前</span></td></tr>
+            <tr><td><span class="cell-main">fleetopsctl CLI<span class="cell-sub mono">198.51.100.22</span></span></td><td data-label="MFA">TOTP</td><td class="r" data-label="活跃">2h 前</td><td class="r"><button type="button" class="btn btn--sm" data-toast="已吊销 CLI 会话">吊销</button></td></tr>
+            <tr><td><span class="cell-main">Firefox · Linux<span class="cell-sub mono">198.51.100.38</span></span></td><td data-label="MFA">Passkey</td><td class="r" data-label="活跃">1d 前</td><td class="r"><button type="button" class="btn btn--sm" data-toast="已吊销会话">吊销</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= DESIGN SYSTEM -->
+<section class="page" data-screen="system" data-title="设计规范">
+  <div class="page__head"><h1 class="page__title">设计规范</h1></div>
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">克制色板</h2></div>
+      <dl class="kv-list">
+        <div class="kv-row"><dt>主按钮 / 强焦点</dt><dd><span class="pill pill--solid">Monochrome</span></dd></div>
+        <div class="kv-row"><dt>状态点</dt><dd class="toolbar__group"><span class="dot dot--ok">正常</span><span class="dot dot--warn">关注</span><span class="dot dot--err">异常</span></dd></div>
+        <div class="kv-row"><dt>风险形状</dt><dd class="toolbar__group"><span class="risk risk--low">低</span><span class="risk risk--med">中</span><span class="risk risk--high">高</span><span class="risk risk--crit">严重</span></dd></div>
+      </dl>
+    </div>
+    <div class="panel">
+      <div class="panel__head"><h2 class="panel__title">交互原语预览</h2></div>
+      <div class="panel__body toolbar__group">
+        <button type="button" class="btn btn--primary" data-open="dlg-cmdk">命令面板 ⌘K</button>
+        <button type="button" class="btn" data-toast="已复制到剪贴板">触发 Toast</button>
+        <button type="button" class="btn" data-open="dlg-mfa">6 格 OTP</button>
+        <a class="btn" href="#nodes">可排序表格 + 浮层菜单</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+  </main>
+</div>
+
+<!-- ======================================================= TOAST REGION -->
+<div id="toast-region" class="toast-region" popover="manual" role="region" aria-label="通知"></div>
+<div id="toast-live" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+<!-- ======================================================= DIALOGS -->
+<dialog class="dialog cmdk" id="dlg-cmdk" aria-labelledby="dlg-cmdk-t" closedby="any">
+  <h1 id="dlg-cmdk-t" class="visually-hidden">命令面板</h1>
+  <div class="cmdk__head">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+    <input id="cmdk-input" type="search" placeholder="输入页面、节点或操作…" aria-label="搜索命令" autofocus>
+    <span class="kbd">Esc</span>
+  </div>
+  <div class="cmdk__list" id="cmdk-list" role="listbox" aria-label="命令列表">
+    <div class="cmdk__group">导航</div>
+    <button type="button" class="cmdk__item" role="option" data-cmd-nav="dashboard" data-kw="仪表盘 dashboard">仪表盘<span class="cmdk__hint">页面</span></button>
+    <button type="button" class="cmdk__item" role="option" data-cmd-nav="nodes" data-kw="节点 nodes">节点列表<span class="cmdk__hint">46 节点</span></button>
+    <button type="button" class="cmdk__item" role="option" data-cmd-nav="approvals" data-kw="审批 approvals">变更审批<span class="cmdk__hint">2 待审批</span></button>
+    <button type="button" class="cmdk__item" role="option" data-cmd-nav="tasks" data-kw="任务 tasks">任务<span class="cmdk__hint">5 运行中</span></button>
+    <button type="button" class="cmdk__item" role="option" data-cmd-nav="logs" data-kw="日志 logs">日志<span class="cmdk__hint">实时流</span></button>
+    <button type="button" class="cmdk__item" role="option" data-cmd-nav="mcp" data-kw="mcp 客户端">MCP 客户端<span class="cmdk__hint">2026-07-28</span></button>
+    <div class="cmdk__group">快捷操作</div>
+    <button type="button" class="cmdk__item" role="option" data-cmd-open="dlg-bootstrap" data-kw="签发 注册令牌">签发注册令牌<span class="cmdk__hint">操作</span></button>
+    <button type="button" class="cmdk__item" role="option" data-cmd-open="dlg-export" data-kw="导出 证据">新建证据导出<span class="cmdk__hint">操作</span></button>
+    <button type="button" class="cmdk__item" role="option" data-cmd-theme data-kw="切换 主题 深色 浅色">切换浅色 / 深色主题<span class="cmdk__hint">外观</span></button>
+  </div>
+  <div class="cmdk__foot"><span>↑↓ 选择</span><span>Enter 执行</span><span>Esc 关闭</span></div>
+</dialog>
+
+<dialog class="dialog" id="dlg-mfa" aria-labelledby="dlg-mfa-t" closedby="any">
+  <form method="dialog">
+    <div class="dialog__head"><h1 id="dlg-mfa-t">MFA 二次验证</h1></div>
+    <div class="dialog__body">
+      <div class="sm muted">批准 PLN-31A7 · 重启 billing/api（<span class="mono">sha256:9b1f…3b07</span>）</div>
+      <div class="otp" data-otp aria-label="6 位审批验证码">
+        <input class="otp__slot" inputmode="numeric" autocomplete="one-time-code" maxlength="1" aria-label="第 1 位" autofocus>
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 2 位">
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 3 位">
+        <span class="otp__sep" aria-hidden="true">-</span>
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 4 位">
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 5 位">
+        <input class="otp__slot" inputmode="numeric" maxlength="1" aria-label="第 6 位">
+      </div>
+      <button type="button" class="btn">改用 Passkey</button>
+    </div>
+    <div class="dialog__foot"><button class="btn" value="cancel">取消</button><button class="btn btn--primary" value="ok">确认批准</button></div>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="dlg-bootstrap" aria-labelledby="dlg-boot-t" closedby="none">
+  <form method="dialog">
+    <div class="dialog__head"><h1 id="dlg-boot-t">一次性注册令牌</h1></div>
+    <div class="dialog__body">
+      <div class="notice notice--warn"><span>明文仅显示这一次，30 分钟后自动失效。</span></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px dashed var(--border-strong);border-radius:var(--r-md)">
+        <span id="boot-val" class="mono">fbt_7Q2M-K9XD-4RWA-PL3E</span>
+        <button type="button" class="btn btn--sm" data-copy="#boot-val">复制</button>
+      </div>
+      <pre class="code-block">sudo fleetops-agent enroll \
+  --server https://fleet.example.com \
+  --token fbt_7Q2M-K9XD-4RWA-PL3E</pre>
+    </div>
+    <div class="dialog__foot"><button class="btn btn--primary" value="done" autofocus>我已保存</button></div>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="dlg-export" aria-labelledby="dlg-exp-t" closedby="any">
+  <form method="dialog">
+    <div class="dialog__head"><h1 id="dlg-exp-t">新建证据导出</h1></div>
+    <div class="dialog__body">
+      <label class="field"><span class="field__label">来源</span><select class="select"><option>任务 TSK-8EE2</option><option>节点 fra-db-02</option></select></label>
+      <div class="field"><span class="field__label">格式</span><div class="segmented" role="group"><button type="button" aria-pressed="true">AES-256 ZIP</button><button type="button" aria-pressed="false">严格脱敏 ZIP</button></div></div>
+    </div>
+    <div class="dialog__foot"><button class="btn" value="cancel">取消</button><button class="btn btn--primary" value="ok">创建</button></div>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="dlg-token" aria-labelledby="dlg-tok-t" closedby="any">
+  <form method="dialog">
+    <div class="dialog__head"><h1 id="dlg-tok-t">新建 MCP 凭据</h1></div>
+    <div class="dialog__body">
+      <label class="field"><span class="field__label">名称</span><input class="input" value="claude-ops" autofocus></label>
+      <label class="field"><span class="field__label">权限上限</span><select class="select"><option>viewer</option><option>operator（≤ 本人权限）</option></select></label>
+      <label class="field"><span class="field__label">有效期</span><select class="select"><option>90 天</option><option>30 天</option><option>180 天</option><option>365 天</option></select></label>
+    </div>
+    <div class="dialog__foot"><button class="btn" value="cancel">取消</button><button class="btn btn--primary" value="ok">签发</button></div>
+  </form>
+</dialog>
+
+<script>
+  const root = document.documentElement
+  const screens = [...document.querySelectorAll('[data-screen]')]
+  const shell = document.querySelector('[data-shell]')
+
+  function show() {
+    const id = location.hash.slice(1) || 'dashboard'
+    const target = screens.find((s) => s.dataset.screen === id) ?? screens.find((s) => s.dataset.screen === 'dashboard')
+    for (const s of screens) s.classList.toggle('is-active', s === target)
+    const isAuth = target.dataset.screen === 'login' || target.dataset.screen === 'setup'
+    shell.style.display = isAuth ? 'none' : ''
+    document.title = target.dataset.title ? `${target.dataset.title} · FleetOps` : 'FleetOps Console'
+    const navId = target.dataset.screen === 'node' ? 'nodes' : target.dataset.screen
+    for (const a of document.querySelectorAll('.nav__link')) {
+      if (a.getAttribute('href') === '#' + navId) a.setAttribute('aria-current', 'page')
+      else a.removeAttribute('aria-current')
+    }
+    window.scrollTo(0, 0)
+  }
+  addEventListener('hashchange', show)
+  show()
+
+  const darkMQ = matchMedia('(prefers-color-scheme: dark)')
+  const currentTheme = () => root.dataset.theme ?? (darkMQ.matches ? 'dark' : 'light')
+  const themeSelect = document.getElementById('settings-theme-select')
+  function syncTheme() {
+    const cur = currentTheme()
+    for (const btn of document.querySelectorAll('[data-set-theme]')) btn.setAttribute('aria-pressed', String(btn.dataset.setTheme === cur))
+    if (themeSelect) themeSelect.value = root.dataset.theme ?? 'system'
+  }
+  for (const btn of document.querySelectorAll('[data-set-theme]')) btn.addEventListener('click', () => { root.dataset.theme = btn.dataset.setTheme; syncTheme() })
+  themeSelect?.addEventListener('change', () => { if (themeSelect.value === 'system') delete root.dataset.theme; else root.dataset.theme = themeSelect.value; syncTheme() })
+  darkMQ.addEventListener('change', syncTheme)
+  syncTheme()
+
+  for (const b of document.querySelectorAll('[data-open]')) b.addEventListener('click', () => document.getElementById(b.dataset.open)?.showModal())
+  for (const dlg of document.querySelectorAll('dialog.dialog')) dlg.addEventListener('close', () => { dlg.returnValue = '' })
+  document.getElementById('dlg-bootstrap')?.addEventListener('cancel', (e) => e.preventDefault())
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const out = (e, d) => { const r = d.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom }
+    for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+      let down = false
+      dlg.addEventListener('pointerdown', (e) => { down = out(e, dlg) })
+      dlg.addEventListener('pointerup', (e) => { if (down && out(e, dlg)) dlg.close() })
+    }
+  }
+
+  for (const g of document.querySelectorAll('.segmented')) {
+    if (g.hasAttribute('data-theme-seg')) continue
+    g.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) for (const x of g.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b)) })
+  }
+
+  function setLoginMode(mode) {
+    for (const p of document.querySelectorAll('[data-login-pane]')) p.hidden = p.dataset.loginPane !== mode
+    for (const b of document.querySelectorAll('[data-login-mode] button')) b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
+  }
+  document.querySelector('[data-login-mode]')?.addEventListener('click', (e) => { const b = e.target.closest('button[data-mode]'); if (b) setLoginMode(b.dataset.mode) })
+  document.querySelector('[data-switch-login]')?.addEventListener('click', (e) => setLoginMode(e.currentTarget.dataset.switchLogin))
+
+  for (const list of document.querySelectorAll('[data-tab-group]')) {
+    const grp = list.dataset.tabGroup
+    list.addEventListener('click', (e) => {
+      const tab = e.target.closest('[role="tab"][data-tab]')
+      if (!tab) return
+      for (const t of list.querySelectorAll('[role="tab"]')) t.setAttribute('aria-selected', String(t === tab))
+      for (const p of document.querySelectorAll(`[data-tab-group-panel="${grp}"]`)) p.hidden = p.dataset.panel !== tab.dataset.tab
+    })
+  }
+  document.querySelector('[data-settings-nav]')?.addEventListener('click', (e) => {
+    const link = e.target.closest('a[data-spane]')
+    if (!link) return
+    e.preventDefault()
+    for (const a of e.currentTarget.querySelectorAll('a')) { if (a === link) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current') }
+    for (const p of document.querySelectorAll('[data-settings-pane]')) p.hidden = p.dataset.settingsPane !== link.dataset.spane
+  })
+
+  // Toast stack
+  const toastRegion = document.getElementById('toast-region')
+  const toastLive = document.getElementById('toast-live')
+  function announce(msg) {
+    if (typeof document.ariaNotify === 'function') document.ariaNotify(msg)
+    else if (toastLive) { toastLive.textContent = ''; requestAnimationFrame(() => { toastLive.textContent = msg }) }
+  }
+  function syncToastPopover() {
+    if (!toastRegion) return
+    const has = toastRegion.children.length > 0
+    if ('popover' in HTMLElement.prototype) {
+      if (has && !toastRegion.matches(':popover-open')) toastRegion.showPopover()
+      else if (!has && toastRegion.matches(':popover-open')) toastRegion.hidePopover()
+    } else toastRegion.classList.toggle(':popover-open', has)
+  }
+  function showToast(msg) {
+    if (!toastRegion || document.querySelector('dialog[open]')) return
+    const item = document.createElement('div')
+    item.className = 'toast'
+    const text = document.createElement('span')
+    text.textContent = msg
+    const close = document.createElement('button')
+    close.type = 'button'; close.className = 'toast__close'; close.setAttribute('aria-label', '关闭通知')
+    close.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>'
+    let timer
+    const dismiss = () => { clearTimeout(timer); const nxt = item.nextElementSibling?.querySelector('.toast__close') ?? item.previousElementSibling?.querySelector('.toast__close'); const had = item.contains(document.activeElement); item.remove(); syncToastPopover(); if (had && nxt) nxt.focus() }
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (!item.contains(document.activeElement)) dismiss() }, 3800) }
+    close.addEventListener('click', dismiss)
+    item.addEventListener('mouseenter', () => clearTimeout(timer)); item.addEventListener('focusin', () => clearTimeout(timer))
+    item.addEventListener('mouseleave', arm); item.addEventListener('focusout', arm)
+    item.append(text, close); toastRegion.append(item); syncToastPopover(); announce(msg); arm()
+  }
+  for (const b of document.querySelectorAll('[data-toast]')) b.addEventListener('click', () => showToast(b.dataset.toast))
+  for (const b of document.querySelectorAll('[data-copy]')) b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(document.querySelector(b.dataset.copy)?.textContent ?? '') } catch {} showToast('已复制到剪贴板') })
+
+  // Command palette
+  const cmdk = document.getElementById('dlg-cmdk')
+  const cmdkInput = document.getElementById('cmdk-input')
+  const cmdkItems = [...document.querySelectorAll('#cmdk-list .cmdk__item')]
+  let ci = 0
+  const visC = () => cmdkItems.filter((el) => !el.hidden)
+  function markC(i) { const v = visC(); ci = v.length ? (i + v.length) % v.length : -1; for (const el of cmdkItems) el.setAttribute('aria-selected', String(v[ci] === el)); v[ci]?.scrollIntoView({ block: 'nearest' }) }
+  function filtC() { const q = (cmdkInput?.value ?? '').trim().toLowerCase(); for (const el of cmdkItems) el.hidden = q !== '' && !((el.dataset.kw ?? '') + ' ' + el.textContent).toLowerCase().includes(q); markC(0) }
+  function runC(el) { if (!el) return; cmdk?.close(); if (el.dataset.cmdNav) location.hash = '#' + el.dataset.cmdNav; else if (el.dataset.cmdOpen) document.getElementById(el.dataset.cmdOpen)?.showModal(); else if (el.hasAttribute('data-cmd-theme')) { root.dataset.theme = currentTheme() === 'dark' ? 'light' : 'dark'; syncTheme() } }
+  cmdkInput?.addEventListener('input', filtC)
+  cmdkInput?.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') { e.preventDefault(); markC(ci + 1) } else if (e.key === 'ArrowUp') { e.preventDefault(); markC(ci - 1) } else if (e.key === 'Enter') { e.preventDefault(); runC(visC()[ci]) } })
+  for (const el of cmdkItems) el.addEventListener('click', () => runC(el))
+  cmdk?.addEventListener('close', () => { if (cmdkInput) { cmdkInput.value = ''; filtC() } })
+  addEventListener('keydown', (e) => {
+    const tag = document.activeElement?.tagName
+    if (((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') || (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && e.key === '/' && !document.querySelector('dialog[open]'))) {
+      e.preventDefault(); if (cmdk && !cmdk.open) { filtC(); cmdk.showModal(); cmdkInput?.focus() }
+    }
+  })
+
+  // 6-slot OTP
+  for (const g of document.querySelectorAll('[data-otp]')) {
+    const slots = [...g.querySelectorAll('.otp__slot')]
+    slots.forEach((s, i) => {
+      s.addEventListener('input', () => { s.value = s.value.replace(/\D/g, '').slice(-1); if (s.value && slots[i + 1]) slots[i + 1].focus() })
+      s.addEventListener('keydown', (e) => { if (e.key === 'Backspace' && !s.value && slots[i - 1]) { slots[i - 1].focus(); slots[i - 1].select() } else if (e.key === 'ArrowLeft' && slots[i - 1]) { e.preventDefault(); slots[i - 1].focus() } else if (e.key === 'ArrowRight' && slots[i + 1]) { e.preventDefault(); slots[i + 1].focus() } })
+      s.addEventListener('paste', (e) => { const d = (e.clipboardData?.getData('text') ?? '').replace(/\D/g, '').slice(0, slots.length); if (!d) return; e.preventDefault(); d.split('').forEach((c, k) => { if (slots[k]) slots[k].value = c }); slots[Math.min(d.length, slots.length - 1)]?.focus() })
+    })
+  }
+
+  // Popup menu + fallbacks
+  const hasAnchor = CSS.supports('position-area: block-end')
+  const hasCmd = 'commandForElement' in HTMLButtonElement.prototype
+  for (const tr of document.querySelectorAll('[data-menu-trigger]')) {
+    const m = document.getElementById(tr.dataset.menuTrigger)
+    if (!m) continue
+    if (!hasCmd) tr.addEventListener('click', () => m.togglePopover?.())
+    m.addEventListener('toggle', (e) => {
+      const open = e.newState === 'open'
+      tr.setAttribute('aria-expanded', String(open))
+      if (open && !hasAnchor) { const r = tr.getBoundingClientRect(); const w = m.offsetWidth || 180; m.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`; m.style.top = `${Math.min(r.bottom + 4, innerHeight - (m.offsetHeight || 160) - 8)}px` }
+    })
+    m.addEventListener('click', (e) => { if (e.target.closest('a, button')) m.hidePopover?.() })
+  }
+  if (!('focusGroup' in HTMLElement.prototype)) {
+    for (const grp of document.querySelectorAll('[focusgroup~="menu"]')) {
+      grp.setAttribute('role', 'menu')
+      for (const it of grp.querySelectorAll('a:not([role]), button:not([role])')) it.setAttribute('role', 'menuitem')
+      grp.addEventListener('keydown', (e) => {
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+        const its = [...grp.querySelectorAll('a, button')].filter((x) => !x.disabled)
+        const cur = its.indexOf(document.activeElement)
+        if (cur < 0) return
+        e.preventDefault()
+        its[e.key === 'Home' ? 0 : e.key === 'End' ? its.length - 1 : (cur + (e.key === 'ArrowUp' ? -1 : 1) + its.length) % its.length]?.focus({ preventScroll: true })
+      }, true)
+    }
+  }
+
+  // Sortable & filterable #nodes-table
+  const nt = document.getElementById('nodes-table')
+  const nss = document.getElementById('nodes-sort-status')
+  const col = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+  function sortN(btn) {
+    const th = btn?.closest('th'); const tb = nt?.tBodies[0]; if (!th || !tb) return
+    const dir = th.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending'
+    for (const h of nt.tHead.rows[0].cells) h.removeAttribute('aria-sort')
+    th.setAttribute('aria-sort', dir)
+    const idx = th.cellIndex, type = th.dataset.type, f = dir === 'ascending' ? 1 : -1
+    const val = (r) => r.cells[idx].dataset.value ?? r.cells[idx].textContent.trim()
+    const rows = [...tb.rows].sort((a, b) => f * (type === 'number' ? Number(val(a)) - Number(val(b)) : col.compare(val(a), val(b))))
+    for (const r of rows) { if (typeof tb.moveBefore === 'function') tb.moveBefore(r, null); else tb.appendChild(r) }
+    if (nss) nss.textContent = `已按${btn.textContent.trim()}${dir === 'ascending' ? '升序' : '降序'}排列`
+  }
+  nt?.addEventListener('command', (e) => { if (e.command === '--sort') sortN(e.source) })
+  if (!hasCmd && nt) for (const b of nt.tHead.querySelectorAll('button[command="--sort"]')) b.addEventListener('click', () => sortN(b))
+  let nf = 'all'
+  const ns = document.getElementById('node-search')
+  function filtN() { const q = (ns?.value ?? '').trim().toLowerCase(); for (const r of nt?.tBodies[0]?.rows ?? []) r.hidden = !((nf === 'all' || r.dataset.health === nf) && (q === '' || r.textContent.toLowerCase().includes(q))) }
+  document.querySelector('[data-node-filter]')?.addEventListener('click', (e) => { const b = e.target.closest('button[data-f]'); if (b) { nf = b.dataset.f; filtN() } })
+  ns?.addEventListener('input', filtN)
+
+  // Graph blocked toggle
+  document.querySelector('[data-graph-mode]')?.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-mode]'); if (!b) return
+    const blk = b.dataset.mode === 'blocked'
+    document.getElementById('gn-edge').setAttribute('class', blk ? 'gn gn--err' : 'gn gn--warn')
+    document.getElementById('gn-edge-t').textContent = blk ? '未知关联资源' : 'nginx-gw'
+    document.getElementById('gn-edge-s').textContent = blk ? '无读取权限' : 'hk-edge-01'
+    const p = document.getElementById('graph-pill'); p.className = blk ? 'pill pill--err' : 'pill'; p.textContent = blk ? '已阻止计划' : '可生成计划'
+    document.getElementById('graph-unk').textContent = blk ? '1（阻断）' : '0'
+    document.getElementById('graph-third').innerHTML = blk
+      ? '<div class="list__left"><span class="list__title">1 个不可读关联资源</span><span class="list__sub">超出可见范围 · 拒绝生成</span></div><div class="list__right"><span class="risk risk--crit">阻断</span></div>'
+      : '<div class="list__left"><span class="list__title mono">nginx-gw @ hk-edge-01</span><span class="list__sub">depends_on · 跨节点</span></div><div class="list__right"><span class="risk risk--med">读</span></div>'
+    const cta = document.getElementById('graph-cta')
+    cta.className = blk ? 'btn btn--blocked' : 'btn btn--primary'
+    cta.textContent = blk ? '含 1 个不可读资源 · 已阻止' : '冻结为 Dry Run 计划'
+    cta.setAttribute('aria-disabled', String(blk))
+    if (blk) cta.setAttribute('tabindex', '-1'); else cta.removeAttribute('tabindex')
+  })
+
+  // Logs pause
+  const lb = document.getElementById('log-pause-btn'), ls = document.getElementById('log-status'); let lp = false
+  lb?.addEventListener('click', () => { lp = !lp; lb.innerHTML = lp ? '<svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>恢复' : '<svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg>暂停'; ls.className = lp ? 'dot xs' : 'dot dot--run xs'; ls.textContent = lp ? '已暂停' : '实时流' })
+
+  // Task inspector
+  const tm = {
+    'TSK-8F21': { r: ['high', '高'], tl: [['done', 'queued', '', '03:04:11'], ['now', 'awaiting_approval', '需 1 名独立审批人 · MFA', '03:04:12'], ['', 'approved → running', '', '']], m: '<div class="kv-row"><dt>计划</dt><dd><a class="mono" href="#approvals">PLN-31A7</a></dd></div><div class="kv-row"><dt>幂等键</dt><dd class="mono">mcp:claude-ops:7c1e</dd></div><div class="kv-row"><dt>剩余</dt><dd>47 分钟</dd></div>', a: '<button type="button" class="btn btn--sm">取消任务</button><a class="btn btn--sm btn--primary" href="#approvals">前往审批</a>' },
+    'TSK-8F1C': { r: ['med', '中'], tl: [['done', 'queued → approved', 'sage 已批准', '02:40:03'], ['now', 'running', '已完成 7 / 12 节点', '进行中'], ['', 'health.verify', '', '']], m: '<div class="kv-row"><dt>计划</dt><dd class="mono">PLN-31A0</dd></div><div class="kv-row"><dt>幂等键</dt><dd class="mono">web:sage:pkg-9a40</dd></div>', a: '<button type="button" class="btn btn--sm">请求取消</button>' },
+    'TSK-8F0A': { r: ['med', '中'], tl: [['done', 'approved → running', 'ams-web-03', '01:58:10'], ['warn', 'unknown（待核对）', '心跳中断，副作用可能已发生', '02:03:11']], m: '<div class="kv-row"><dt>目标</dt><dd class="mono">legacy-cron.service</dd></div><div class="kv-row"><dt>约束</dt><dd>核对前禁止重试</dd></div>', a: '<button type="button" class="btn btn--sm btn--primary">核对实际状态</button>' },
+  }
+  for (const row of document.querySelectorAll('tr[data-select="task"]')) row.addEventListener('click', () => {
+    for (const r of document.querySelectorAll('tr[data-select="task"]')) r.removeAttribute('aria-selected')
+    row.setAttribute('aria-selected', 'true')
+    const d = tm[row.dataset.tid] ?? tm['TSK-8F21']
+    document.getElementById('ti-id').textContent = row.dataset.tid
+    const rk = document.getElementById('ti-risk'); rk.className = `risk risk--${d.r[0]}`; rk.textContent = d.r[1]
+    document.getElementById('ti-tl').innerHTML = d.tl.map(([st, t, sub, ts]) => `<li><span class="tl-dot ${st ? 'tl-dot--' + st : ''}"></span><span>${st === 'now' || st === 'warn' ? `<strong>${t}</strong>` : t}${sub ? `<br><span class="xs subtle">${sub}</span>` : ''}</span><span class="xs subtle num">${ts}</span></li>`).join('')
+    document.getElementById('ti-meta').innerHTML = d.m
+    document.getElementById('ti-act').innerHTML = d.a
+  })
+
+  // MCP snippets
+  const sn = {
+    claude: `{\n  "mcpServers": {\n    "fleetops": {\n      "type": "streamable_http",\n      "url": "https://fleet.example.com/mcp",\n      "headers": { "Authorization": "Bearer \${FLEETOPS_TOKEN}" }\n    }\n  }\n}`,
+    codex: `[mcp_servers.fleetops]\nurl = "https://fleet.example.com/mcp"\nbearer_token_env_var = "FLEETOPS_TOKEN"`,
+    cursor: `{\n  "mcpServers": {\n    "fleetops": {\n      "url": "https://fleet.example.com/mcp",\n      "transport": "streamable-http",\n      "headers": { "Authorization": "Bearer \${env:FLEETOPS_TOKEN}" }\n    }\n  }\n}`,
+    generic: `# MCP 2026-07-28 (compatible with 2025-11-25)\nEndpoint: https://fleet.example.com/mcp\nHeader:   Authorization: Bearer <token>`,
+  }
+  document.querySelector('[data-mcp-client]')?.addEventListener('click', (e) => { const b = e.target.closest('button[data-client]'); if (b) document.getElementById('mcp-snippet').textContent = sn[b.dataset.client] })
+
+  // Fleet matrix (3 balanced node-group rows matching Recent Activity height)
+  const fm = document.getElementById('fleet-matrix')
+  const fGroups = [
+    { name: '生产组', ok: 17, count: 20, warn: [2, 11], err: [16] },
+    { name: '边缘组', ok: 17, count: 18, warn: [8], err: [] },
+    { name: '备份组', ok: 8, count: 8, warn: [], err: [] },
+  ]
+  fm.innerHTML = fGroups.map((g) => {
+    const cells = Array.from({ length: g.count }, (_, i) => {
+      const cls = g.err.includes(i) ? 'mcell--err' : g.warn.includes(i) ? 'mcell--warn' : ''
+      const n = String(i + 1).padStart(2, '0')
+      return `<a href="#node" class="mcell ${cls}" title="${g.name} #${n}">${n}</a>`
+    }).join('')
+    return `<div class="fleet-row"><div class="fleet-row__head"><span>${g.name}</span><span class="mono subtle">${g.ok} / ${g.count} 在线</span></div><div class="matrix-grid">${cells}</div></div>`
+  }).join('')
+</script>
+</body>
+</html>
