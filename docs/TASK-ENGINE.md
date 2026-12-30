@@ -612,8 +612,19 @@ guard against repeating a side effect.
 
 The standalone Agent currently builds a signed HTTP client for telemetry but does
 not assign it to the task loop. The tests below inject that client in test code only.
-They use a temporary SQLite identity and attempt ledger, a temporary identity key,
-a loopback HTTP peer and a fake executor. No privileged operation is invoked.
+The signed loop uses temporary SQLite state, a temporary identity key and a
+loopback HTTP peer. All host effects are simulated.
+
+- `TestSignedHelperCheckpoint` runs the operation executor through the required
+  Unix socket helper with an in-memory audit sink and a fake container host.
+  A 403 at the first checkpoint must prevent dispatch. A lost result followed
+  by reopening the ledger must report Unknown with one host call in total.
+  Helper acceptance and result records must identify the same Agent, node,
+  task, step and plan binding. This covers helper audit only.
+- `TestClaimTaskWireSupportedCapabilities` checks the exact advertised list,
+  including an explicit empty array. `TestClaimTaskForbiddenReturnsNoTasks`
+  rejects a task-shaped body on HTTP 403. These client tests leave the
+  server-side intersection and existing lease policy to #197.
 
 - `TestStoredTaskClientSignsClaims` verifies the signatures, identity, distinct nonces,
   task and attempt bindings across five claims, one progress report and two results.

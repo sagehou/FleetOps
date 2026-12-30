@@ -55,6 +55,11 @@ func (h *helperHost) Calls() []string {
 // startWiringHelper starts a helper that trusts the Agent key in dataDir.
 func startWiringHelper(t *testing.T, dataDir string) (*helperHost, string) {
 	t.Helper()
+	return startBoundHelper(t, dataDir, "agent-1", "node-1", &helper.MemoryAudit{})
+}
+
+func startBoundHelper(t *testing.T, dataDir, agentID, nodeID string, audit *helper.MemoryAudit) (*helperHost, string) {
+	t.Helper()
 	key, _, err := identity.NewFileStore(dataDir).LoadOrCreate()
 	if err != nil {
 		t.Fatalf("create the agent key: %v", err)
@@ -68,13 +73,13 @@ func startWiringHelper(t *testing.T, dataDir string) (*helperHost, string) {
 	server, err := helper.New(helper.Config{
 		SocketPath:        socket,
 		AllowedUIDs:       []uint32{uint32(os.Getuid())},
-		AgentID:           "agent-1",
-		NodeID:            "node-1",
+		AgentID:           agentID,
+		NodeID:            nodeID,
 		Keys:              []helper.TrustedKey{{Fingerprint: key.Fingerprint, PublicKey: key.PublicKey}},
 		AllowedUnits:      []string{"nginx.*"},
 		AllowedContainers: []string{"app-*"},
 		Host:              host,
-		Audit:             &helper.MemoryAudit{},
+		Audit:             audit,
 		RequestTimeout:    2 * time.Second,
 		OperationTimeout:  time.Second,
 	})
