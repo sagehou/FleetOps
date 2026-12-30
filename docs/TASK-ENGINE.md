@@ -545,8 +545,11 @@ claimed task, so acting on that response could repeat a host change.
 On an unconfirmed start the loop cancels the executor, suppresses its result
 and retains the local started marker. Replaying the same lease after restart
 reports Unknown without dispatching the operation. This conservative outcome
-can require reconciliation even when no change occurred. An ordinary delivery
-error after confirmation remains advisory only within the confirmed lease budget.
+can require reconciliation even when no change occurred. After confirmation, only an explicitly
+retryable delivery failure can use the remaining confirmed lease budget.
+Permanent refusals, oversized requests, malformed replies and unclassified
+errors stop dispatch at the next checkpoint. A lease loss or Unknown outcome
+always takes precedence over a retryable classification.
 A lost lease stops execution at any
 checkpoint. A matching `cancelling` response still requests cooperative stop.
 

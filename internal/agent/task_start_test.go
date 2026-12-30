@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -62,6 +63,13 @@ func TestTaskStartConfirmation(t *testing.T) {
 		{name: "other task", status: generated.TaskStatusRunning, wrongID: true},
 		{name: "confirmed", status: generated.TaskStatusRunning, run: true},
 		{name: "later delivery loss", status: generated.TaskStatusRunning, laterErr: telemetry.ErrRetryable, run: true},
+		{name: "later permanent", status: generated.TaskStatusRunning, laterErr: telemetry.ErrPermanent},
+		{name: "later oversized", status: generated.TaskStatusRunning, laterErr: telemetry.ErrPayloadTooLarge},
+		{name: "later unclassified", status: generated.TaskStatusRunning, laterErr: errors.New("no acknowledgement")},
+		{name: "later retryable permanent", status: generated.TaskStatusRunning, laterErr: errors.Join(telemetry.ErrRetryable, telemetry.ErrPermanent)},
+		{name: "later retryable oversized", status: generated.TaskStatusRunning, laterErr: errors.Join(telemetry.ErrRetryable, telemetry.ErrPayloadTooLarge)},
+		{name: "later retryable lease loss", status: generated.TaskStatusRunning, laterErr: errors.Join(telemetry.ErrRetryable, telemetry.ErrTaskLeaseLost)},
+		{name: "later retryable unknown", status: generated.TaskStatusRunning, laterErr: errors.Join(telemetry.ErrRetryable, telemetry.ErrTaskUnknownOutcome)},
 		{name: "later lease loss", status: generated.TaskStatusRunning, laterErr: telemetry.ErrTaskLeaseLost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
