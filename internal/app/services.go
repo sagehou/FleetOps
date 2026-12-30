@@ -250,15 +250,31 @@ type AgentService interface {
 	// rejected; an already-revoked record is returned idempotently.
 	RevokeEnrollment(ctx context.Context, actor Actor, id domain.EnrollmentID) (domain.Enrollment, error)
 	ListCapabilities(ctx context.Context, actor Actor, id domain.AgentIdentityID) (CapabilityView, error)
-	// SetGrants replaces the Agent's explicit permission and scope snapshot. It never widens
-	// the owning user's current ceiling and it cannot grant a permission the caller does not
-	// hold. A permission increase on the owner is reflected only when this method runs again.
-	SetGrants(ctx context.Context, actor Actor, id domain.AgentIdentityID, input AgentGrantInput) (CapabilityView, error)
+	AgentGrants(ctx context.Context, actor Actor, id domain.AgentIdentityID) (GrantSnapshot, error)
+	ReplaceGrants(ctx context.Context, actor Actor, id domain.AgentIdentityID, input AgentGrantInput, expected int64) (IdempotentResult[GrantSnapshot], error)
 	// SetCapabilities replaces the Agent's granted capability families. It is a separate action
 	// from permission grants because a capability decides which fixed task types the Agent may
 	// claim, not which human permission it holds. Mutating lifecycle capabilities are therefore
 	// never granted by enrollment; an authorized operator must add them explicitly.
 	SetCapabilities(ctx context.Context, actor Actor, id domain.AgentIdentityID, capabilities []domain.AgentCapability) (CapabilityView, error)
+}
+
+// UserScopeSnapshot reports stored scopes, without descendant expansion.
+type UserScopeSnapshot struct {
+	UserID  domain.UserID
+	Version int64
+	Scopes  []domain.ResourceScope
+}
+
+// GrantSnapshot contains only the stored ceilings. Never include capability
+// constraints, enrollment secrets or the request key in a replay record.
+type GrantSnapshot struct {
+	AgentID             domain.AgentIdentityID
+	Version             int64
+	PermissionsExplicit bool
+	ScopesExplicit      bool
+	Permissions         []domain.Permission
+	Scopes              []domain.ResourceScope
 }
 
 // AgentGrantInput narrows an Agent's own permission and resource scope.

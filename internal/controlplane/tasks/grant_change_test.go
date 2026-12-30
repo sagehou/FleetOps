@@ -236,6 +236,18 @@ func TestScopeClearRevokesAcrossPagesAndSurvivesRestart(t *testing.T) {
 	if err != nil || !retry.Replayed || retry.Value.Version != version {
 		t.Fatalf("restart lost idempotent response: %v", err)
 	}
+	var linked int
+	err = h.store.Database().Reader().QueryRowContext(ctx, `
+		SELECT count(*) FROM audit_events g JOIN audit_events t
+		  ON json_extract(g.detail, '$.grant_change_id') = json_extract(t.detail, '$.grant_change_id')
+		 WHERE g.action = ? AND json_extract(g.detail, '$.owner_id') = ?
+		   AND json_extract(g.detail, '$.reason_code') = 'agent_grants_replaced'
+		   AND json_extract(g.detail, '$.version_after') = ?
+		   AND t.action = ? AND t.task_id IS NOT NULL`,
+		domain.AuditActionAgentGrantsChanged, testUserID, version, domain.AuditActionTaskTransitioned).Scan(&linked)
+	if err != nil || linked != count+1 {
+		t.Fatalf("linked revocations after restart = %d, want %d: %v", linked, count+1, err)
+	}
 	actor, err := service.ResolveAgentActor(ctx, testAgentID)
 	if err != nil || len(actor.Scopes) != 0 {
 		t.Fatalf("restart restored the bound node: %v", err)

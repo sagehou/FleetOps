@@ -229,6 +229,29 @@ func TestAgentHostWriteSnapshotIsolation(t *testing.T) {
 			t.Fatalf("refused grant changed stored permissions to %v", remaining)
 		}
 
+		// A dormant read grant stays stored but ineffective when only the
+		// scope is cleared. It cannot block a manager's attempt to narrow it.
+		dormant := []domain.Permission{domain.PermissionUsersRead}
+		if err := f.store.RBAC().SetAgentPermissionGrants(f.ctx, operatorAgent.ID, dormant, operatorID, now); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := f.agents.AgentGrants(f.ctx, f.actor, operatorAgent.ID)
+		if err != nil || !snapshot.PermissionsExplicit || snapshot.ScopesExplicit || !slices.Equal(snapshot.Permissions, dormant) {
+			t.Fatalf("stored and effective ceilings were confused: %+v %v", snapshot, err)
+		}
+		request := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: "scope-03"}
+		for _, replay := range []bool{false, true} {
+			receipt, err := f.agents.ReplaceGrants(f.ctx, f.actor, operatorAgent.ID, request, snapshot.Version)
+			if err != nil || receipt.Replayed != replay || !slices.Equal(receipt.Value.Permissions, dormant) ||
+				!receipt.Value.ScopesExplicit || len(receipt.Value.Scopes) != 0 {
+				t.Fatalf("scope-only clear did not preserve the read ceiling: %+v %v", receipt, err)
+			}
+		}
+		resolved, err := f.agents.ResolveAgentActor(f.ctx, operatorAgent.ID)
+		if err != nil || resolved.Can(domain.PermissionUsersRead) || len(resolved.Scopes) != 0 {
+			t.Fatalf("scope-only clear activated a dormant grant: %v", err)
+		}
+
 		// A stored row that asks for more than the owner holds is still bounded at read time.
 		overgrant := append(hostWritePermissions(), domain.PermissionNodesRead)
 		if err := f.store.RBAC().SetAgentPermissionGrants(f.ctx, operatorAgent.ID, overgrant, operatorID, now); err != nil {

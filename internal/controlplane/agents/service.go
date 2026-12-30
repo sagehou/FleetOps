@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/grantwrite"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/identity"
@@ -248,7 +249,7 @@ func (s *Service) CreateEnrollment(ctx context.Context, actor app.Actor, input a
 	if err := requireOperate(actor); err != nil {
 		return app.IdempotentResult[app.EnrollmentIssued]{}, err
 	}
-	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
+	if err := grantwrite.ValidateKey(input.IdempotencyKey); err != nil {
 		return app.IdempotentResult[app.EnrollmentIssued]{}, err
 	}
 	if input.NodeID == "" {
@@ -527,7 +528,7 @@ func (s *Service) RotateCredential(ctx context.Context, actor app.Actor, id doma
 		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"only the Agent that owns the identity may rotate its key")
 	}
-	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
+	if err := grantwrite.ValidateKey(input.IdempotencyKey); err != nil {
 		return app.IdempotentResult[app.CredentialRotationResult]{}, err
 	}
 	if input.NewKeyAlgorithm != identity.AlgorithmMLDSA65 {
@@ -1169,6 +1170,9 @@ func (s *Service) appendGrantsAudit(
 		},
 		Detail: map[string]any{
 			"agent_id":         agent.ID,
+			"owner_id":         agent.OwningUserID,
+			"grant_change_id":  grantwrite.ChangeID(ctx),
+			"reason_code":      "agent_grants_replaced",
 			"permission_count": len(permissions),
 			"scope_count":      len(scopes),
 			"version_before":   before,
@@ -1354,26 +1358,6 @@ func clampLimit(limit int) int {
 		return persistence.MaxPageLimit
 	}
 	return limit
-}
-
-func validateIdempotencyKey(key string) error {
-	if key == "" {
-		return app.NewAuthError(app.AuthCodeIdempotencyKeyRequired, "an Idempotency-Key header is required")
-	}
-	if len(key) < 8 || len(key) > 128 {
-		return validationError("Idempotency-Key", "idempotency key must be between 8 and 128 characters")
-	}
-	for _, char := range key {
-		switch {
-		case char >= 'a' && char <= 'z':
-		case char >= 'A' && char <= 'Z':
-		case char >= '0' && char <= '9':
-		case char == '.', char == '_', char == ':', char == '-':
-		default:
-			return validationError("Idempotency-Key", "idempotency key contains an unsupported character")
-		}
-	}
-	return nil
 }
 
 // SignedAuthorizationRequest is one Agent-signed operation envelope plus the bindings the

@@ -119,7 +119,7 @@ func TestGrantRevisionRaceAndAuthorizedReplay(t *testing.T) {
 	keys := []string{"grant-race-a", "grant-race-b"}
 	type outcome struct {
 		request app.AgentGrantInput
-		result  app.IdempotentResult[agents.GrantSnapshot]
+		result  app.IdempotentResult[app.GrantSnapshot]
 		err     error
 	}
 	start := make(chan struct{})
