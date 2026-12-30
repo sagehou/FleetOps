@@ -178,8 +178,15 @@ decisions, custom-role union and no-escalation tests, nested-group scope project
 and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
 scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
 account-deactivation revocation test, the unresolved-capability fail-closed case and the real
-Agent-route denial-audit wiring test. The job asserts that all 18 named acceptance tests actually
-ran. The integration job also runs `TestAuthorizationNegativeMatrix` without a skip, so the matrix
+Agent-route denial-audit wiring test. The job requires all 28 named acceptance tests in
+`make rbac-verify` to run and pass. Three checks cover ADR-0011.
+
+- `TestHostWriteRequirements` checks the exact operation, permission and capability mapping.
+- `TestHostWritePermissionCeiling` checks the four presets and excludes implicit host writes.
+- `TestAgentHostWriteSnapshotIsolation` checks persisted grants, owner limits, explicit empty
+  snapshots, legacy identities and capability changes against SQLite.
+
+The integration job also runs `TestAuthorizationNegativeMatrix` without a skip, so the matrix
 appears as a PASS line in a second job.
 
 ## Remaining risks and follow-ups
