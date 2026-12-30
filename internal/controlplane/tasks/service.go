@@ -464,6 +464,11 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 	if err != nil {
 		return app.IdempotentResult[domain.Task]{}, mapStoreError(err)
 	}
+	// A replay returns task data, so it needs the same current scope as a new binding.
+	if !s.actorHasScopesFor(ctx, actor, plan.Targets) {
+		return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePermissionDenied,
+			"the plan targets a node outside the caller's resource scope")
+	}
 	if expectedFingerprint != "" && expectedFingerprint != plan.Fingerprint {
 		return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePlanFingerprintMismatch,
 			"the submitted fingerprint does not match the stored plan")
@@ -511,10 +516,6 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 		case !errors.Is(keyErr, persistence.ErrNotFound):
 			return app.IdempotentResult[domain.Task]{}, mapStoreError(keyErr)
 		}
-	}
-	if !s.actorHasScopesFor(ctx, actor, plan.Targets) {
-		return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the plan targets a node outside the caller's resource scope")
 	}
 	// The executable checks above answer "is the lifecycle open?". They are necessary but not
 	// sufficient: the plan was approved against a target set, a graph snapshot and a fingerprint,

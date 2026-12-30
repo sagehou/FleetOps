@@ -65,15 +65,6 @@ func TestAuthorizationNegativeMatrix(t *testing.T) {
 	c.Pass()
 }
 
-// TestDuplicateTaskSubmissionReturnsOriginal covers execution invariant 7 with
-// the datastore double that already exists.
-func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
-	c := newCase(t, "duplicate-plan-submission-returns-original-task", "e2e", "#42", "execution.7",
-		"a duplicate submission of one Plan ID returns the original task instead of creating a second")
-
-	c.Skip("pending #42: the immutable plan and execution pipeline is not merged yet")
-}
-
 // TestApprovalFingerprintChangeInvalidatesApproval covers execution invariant 5.
 func TestApprovalFingerprintChangeInvalidatesApproval(t *testing.T) {
 	c := newCase(t, "fingerprint-change-invalidates-approval", "e2e", "#42", "execution.5",

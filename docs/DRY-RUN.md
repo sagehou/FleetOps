@@ -17,7 +17,7 @@ create (validate -> capture #41 impact -> risk -> fingerprint -> proposed)
                               approve -> approved / reject -> rejected
                               expire  -> expired / revoke -> invalidated
 
-submit (duplicate? -> fingerprint -> approval -> targets -> impact -> bind one task)
+submit (permission and scope -> fingerprint -> duplicate? -> approval -> targets -> impact -> bind one task)
 ```
 
 A material target, parameter, operation, risk or impact change produces a **new plan with a new
@@ -79,9 +79,11 @@ unauthorized snapshot.
 
 ## Execution precheck
 
-`SubmitTask` answers a duplicate submission before doing any work, so a retry of a plan that is
-already bound returns the original task with `Idempotency-Replayed: true`. For a new binding it
-re-derives:
+`SubmitTask` requires the caller's current `tasks.operate` permission and scope for every
+stored target, including on retries. It then checks any supplied fingerprint. An authorized
+retry of a bound plan returns the original task in its current state with
+`Idempotency-Replayed: true`, even after cancellation. A denied retry returns no task.
+For a new binding the service re-derives:
 
 | Check | Refusal |
 |---|---|
