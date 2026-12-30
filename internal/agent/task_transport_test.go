@@ -29,6 +29,9 @@ import (
 // A loopback peer checks the actual signed wire messages. It does not grant any
 // host permission or replace the Control Plane's authorization tests.
 type taskPeer struct {
+	helperTask   bool
+	denyProgress bool
+
 	t         *testing.T
 	publicKey []byte
 	agentID   string
@@ -74,7 +77,7 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p.advertised = slices.Clone(claim.SupportedCapabilities)
 		response := generated.AgentTaskClaimResponse{Tasks: []generated.Task{}, ServerTime: p.now}
-		if p.secondProgressResponse != nil {
+		if p.helperTask || p.secondProgressResponse != nil {
 			response.Tasks = append(response.Tasks, p.task)
 			_ = json.NewEncoder(w).Encode(response)
 			return
@@ -93,8 +96,19 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.progress++
 		var report generated.TaskProgressReport
 		if err := json.Unmarshal(body, &report); err != nil || string(report.AgentID) != p.agentID ||
-			report.TaskID != p.task.ID || report.Attempt == nil || *report.Attempt != 1 || report.ProgressPercent != 50 {
+			report.TaskID != p.task.ID || report.Attempt == nil || *report.Attempt != 1 {
 			p.t.Error("invalid progress binding")
+		}
+		if p.helperTask {
+			if report.ProgressPercent != 0 || report.CurrentStepID == nil || *report.CurrentStepID != "target-1" {
+				p.t.Error("expected the first helper checkpoint")
+			}
+		} else if report.ProgressPercent != 50 {
+			p.t.Error("invalid synthetic progress")
+		}
+		if p.denyProgress {
+			w.WriteHeader(http.StatusForbidden)
+			return
 		}
 		if p.secondProgressResponse != nil && p.progress == 2 {
 			p.secondProgressResponse(w)
@@ -136,6 +150,8 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const taskPeerNodeID = "b4444444-4444-4444-8444-444444444444"
+
 func newTaskPeer(t *testing.T) (*taskPeer, Options) {
 	t.Helper()
 	dir := t.TempDir()
@@ -162,7 +178,7 @@ func newTaskPeer(t *testing.T) (*taskPeer, Options) {
 	defer func() { _ = db.Close() }()
 	if err := state.NewIdentityStore(db).Save(ctx, state.AgentIdentity{
 		AgentIdentityID: peer.agentID,
-		NodeID:          "b4444444-4444-4444-8444-444444444444",
+		NodeID:          taskPeerNodeID,
 		KeyAlgorithm:    generated.AgentKeyAlgorithmMLDsaX65,
 		ServerURL:       server.URL,
 		EnrolledAt:      peer.now.Format(time.RFC3339),
