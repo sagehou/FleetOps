@@ -157,6 +157,27 @@ func runWaitClaimDenial(t *testing.T, tc waitClaimDenialCase) {
 	}
 }
 
+// Snapshot permissions explicitly so a change to capabilities or scopes cannot
+// indirectly change the legacy capability-derived permission set.
+func setWaitGrants(ctx context.Context, server *taskRouteServer, operator app.Actor, scope domain.ResourceScope) error {
+	operator.Role = domain.RoleOwner
+	view, err := server.agents.SetGrants(ctx, operator, routeAgentID, app.AgentGrantInput{
+		Permissions: []domain.Permission{
+			domain.PermissionResourcesRead,
+			domain.PermissionTasksOperate,
+			domain.PermissionNodesOperate,
+		},
+		Scopes: []domain.ResourceScope{scope},
+	})
+	if err != nil {
+		return err
+	}
+	if len(view.EffectiveScope) != 1 || view.EffectiveScope[0] != scope {
+		return fmt.Errorf("effective scope = %v, want %v", view.EffectiveScope, scope)
+	}
+	return nil
+}
+
 func TestClaimWaitGrantRevocationDeniesWithoutLease(t *testing.T) {
 	t.Parallel()
 	const otherNodeID = "55555555-6666-4777-8888-999999999999"
@@ -174,32 +195,10 @@ func TestClaimWaitGrantRevocationDeniesWithoutLease(t *testing.T) {
 			if err := store.Nodes().CreateNode(ctx, *other); err != nil {
 				return err
 			}
-			owner := operator
-			owner.Role = domain.RoleOwner
-			_, err = server.agents.SetGrants(ctx, owner, routeAgentID, app.AgentGrantInput{
-				Permissions: []domain.Permission{
-					domain.PermissionResourcesRead,
-					domain.PermissionTasksOperate,
-					domain.PermissionNodesOperate,
-				},
-				Scopes: []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: routeNodeID}},
-			})
-			return err
+			return setWaitGrants(ctx, server, operator, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: routeNodeID})
 		},
 		change: func(ctx context.Context, server *taskRouteServer, _ *sqlitestore.Store, operator app.Actor) error {
-			owner := operator
-			owner.Role = domain.RoleOwner
-			view, err := server.agents.SetGrants(ctx, owner, routeAgentID, app.AgentGrantInput{
-				Permissions: []domain.Permission{domain.PermissionResourcesRead},
-				Scopes:      []domain.ResourceScope{remote},
-			})
-			if err != nil {
-				return err
-			}
-			if len(view.EffectiveScope) != 1 || view.EffectiveScope[0] != remote {
-				return fmt.Errorf("effective scope after revocation = %v, want %v", view.EffectiveScope, remote)
-			}
-			return nil
+			return setWaitGrants(ctx, server, operator, remote)
 		},
 	})
 }
@@ -224,68 +223,87 @@ func TestClaimWaitDisabledIdentityDeniesWithoutLease(t *testing.T) {
 			},
 		})
 	})
-	t.Run("owner_disabled", func(t *testing.T) {
-		t.Parallel()
-		const adminID = "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
-		var admin app.Actor
-		runWaitClaimDenial(t, waitClaimDenialCase{
-			key: "wait-owner-disabled",
-			prepare: func(ctx context.Context, _ *taskRouteServer, store *sqlitestore.Store, _ app.Actor) error {
-				if err := store.Users().CreateUser(ctx, persistence.UserAccount{
-					ID: adminID, Username: "wait-admin", Status: persistence.UserStatusActive,
-					CreatedAt: routeNow, UpdatedAt: routeNow,
-				}); err != nil {
-					return err
-				}
-				if err := store.Auth().SetRole(ctx, adminID, domain.RoleOwner, routeUserID, routeNow); err != nil {
-					return err
-				}
-				if err := store.Auth().SetScopes(ctx, adminID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
-					return err
-				}
-				admin = app.Actor{
-					Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: adminID},
-					Role:      domain.RoleOwner,
-					Scopes:    []domain.ResourceScope{domain.InstanceScope()},
-				}
-				return nil
-			},
-			change: func(ctx context.Context, _ *taskRouteServer, store *sqlitestore.Store, _ app.Actor) error {
-				auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store})
-				if err != nil {
-					return err
-				}
-				engine := tasksEngine(t, store)
-				service, err := authsvc.New(store, authsvc.Config{
-					Audit:             auditService,
-					Clock:             routeClock{now: routeNow},
-					RevokeUserTasksTx: engine.RevokeUserTasksTx,
-				})
-				if err != nil {
-					return err
-				}
-				adminCtx := app.AuthContext{
-					User: domain.User{
-						ID: adminID, Username: "wait-admin", Role: domain.RoleOwner,
-						Status: domain.UserStatusActive, Scopes: admin.Scopes,
-					},
-					EffectiveScopes: admin.Scopes,
-				}
-				disabled := domain.UserStatusDisabled
-				if _, err := service.UpdateUser(ctx, adminCtx, routeUserID, app.UserPatchInput{Status: &disabled}); err != nil {
+	t.Run("owner_disabled", func(t *testing.T) { checkWaitingOwnerDisabled(t, true) })
+	t.Run("owner_disabled_agent_active", func(t *testing.T) { checkWaitingOwnerDisabled(t, false) })
+}
+
+func checkWaitingOwnerDisabled(t *testing.T, cascade bool) {
+	t.Helper()
+	t.Parallel()
+	const adminID = "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+	var admin app.Actor
+	runWaitClaimDenial(t, waitClaimDenialCase{
+		key: "wait-owner-disabled",
+		prepare: func(ctx context.Context, _ *taskRouteServer, store *sqlitestore.Store, _ app.Actor) error {
+			if err := store.Users().CreateUser(ctx, persistence.UserAccount{
+				ID: adminID, Username: "wait-admin", Status: persistence.UserStatusActive,
+				CreatedAt: routeNow, UpdatedAt: routeNow,
+			}); err != nil {
+				return err
+			}
+			if err := store.Auth().SetRole(ctx, adminID, domain.RoleOwner, routeUserID, routeNow); err != nil {
+				return err
+			}
+			if err := store.Auth().SetScopes(ctx, adminID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+				return err
+			}
+			admin = app.Actor{
+				Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: adminID},
+				Role:      domain.RoleOwner,
+				Scopes:    []domain.ResourceScope{domain.InstanceScope()},
+			}
+			return nil
+		},
+		change: func(ctx context.Context, _ *taskRouteServer, store *sqlitestore.Store, _ app.Actor) error {
+			if !cascade {
+				// Model an active identity with a disabled owner so rejecting
+				// the identity alone cannot satisfy the owner-state assertion.
+				if err := store.Users().UpdateUserStatus(ctx, routeUserID, persistence.UserStatusDisabled); err != nil {
 					return err
 				}
 				agent, err := store.Agents().GetAgentIdentity(ctx, routeAgentID)
 				if err != nil {
 					return err
 				}
-				if agent.Status() != contract.AgentIdentityStatusRevoked {
-					return fmt.Errorf("Agent status after owner disable = %q, want revoked", agent.Status())
+				if !agent.IsActive() {
+					return fmt.Errorf("Agent should still be active")
 				}
 				return nil
-			},
-			submitter: func(app.Actor) app.Actor { return admin },
-		})
+			}
+			auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: store})
+			if err != nil {
+				return err
+			}
+			engine := tasksEngine(t, store)
+			service, err := authsvc.New(store, authsvc.Config{
+				Audit:             auditService,
+				Clock:             routeClock{now: routeNow},
+				RevokeUserTasksTx: engine.RevokeUserTasksTx,
+			})
+			if err != nil {
+				return err
+			}
+			adminCtx := app.AuthContext{
+				User: domain.User{
+					ID: adminID, Username: "wait-admin", Role: domain.RoleOwner,
+					Status: domain.UserStatusActive, Scopes: admin.Scopes,
+				},
+				EffectiveScopes: admin.Scopes,
+			}
+			disabled := domain.UserStatusDisabled
+			if _, err := service.UpdateUser(ctx, adminCtx, routeUserID, app.UserPatchInput{Status: &disabled}); err != nil {
+				return err
+			}
+			agent, err := store.Agents().GetAgentIdentity(ctx, routeAgentID)
+			if err != nil {
+				return err
+			}
+			if agent.Status() != contract.AgentIdentityStatusRevoked {
+				return fmt.Errorf("Agent status after owner disable = %q, want revoked", agent.Status())
+			}
+			return nil
+		},
+		submitter: func(app.Actor) app.Actor { return admin },
 	})
 }
 
@@ -293,6 +311,9 @@ func TestClaimWaitCapabilityRemovalDeniesWithoutLease(t *testing.T) {
 	t.Parallel()
 	runWaitClaimDenial(t, waitClaimDenialCase{
 		key: "wait-capability-removed",
+		prepare: func(ctx context.Context, server *taskRouteServer, _ *sqlitestore.Store, operator app.Actor) error {
+			return setWaitGrants(ctx, server, operator, domain.ResourceScope{Type: contract.ScopeTypeNode, ID: routeNodeID})
+		},
 		change: func(ctx context.Context, server *taskRouteServer, _ *sqlitestore.Store, operator app.Actor) error {
 			owner := operator
 			owner.Role = domain.RoleOwner
