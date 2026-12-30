@@ -110,6 +110,16 @@ its happy path, and an earlier revision returned on the first error, so one task
 expiry edge aborted the whole pass — no lease and no TTL was ever swept again while that row existed.
 A row another writer already moved is skipped silently, because the next pass reads the new state.
 
+### Current authority at execution time
+
+Submission and retries reload the submitter's current role union and scopes in
+the writer. A retry must still cover the plan before it can return the bound
+task. Claims, repeated claims and progress check the creator's current
+`tasks.operate` permission. Both the creator and the executing Agent must
+cover all task targets. A single matching node only selects a candidate.
+These checks precede the operation-specific host authorization work in #289.
+Production polling remains disabled.
+
 ### A progress report renews the lease
 
 The first progress report, the transition to running, its audit event and the renewal

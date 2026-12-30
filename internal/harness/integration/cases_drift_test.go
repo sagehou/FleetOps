@@ -67,6 +67,8 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	} {
 		c.NoError(store.Users().CreateUser(ctx, account), "seed synthetic account")
 	}
+	c.NoError(store.Auth().SetRole(ctx, operatorID, domain.RoleOperator, ownerID, now), "persist submitter role")
+	c.NoError(store.Auth().SetScopes(ctx, operatorID, []domain.ResourceScope{domain.InstanceScope()}), "persist submitter scope")
 	node, err := domain.NewNode(nodeID, "drift-node", now)
 	c.NoError(err, "build node")
 	c.NoError(node.ApplyTrigger("enrollment_completed", now), "activate node")

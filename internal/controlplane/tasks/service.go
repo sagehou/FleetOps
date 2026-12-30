@@ -510,10 +510,10 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 		if existingErr != nil {
 			return app.IdempotentResult[domain.Task]{}, mapStoreError(existingErr)
 		}
-		return app.IdempotentResult[domain.Task]{Value: existing, Replayed: true}, nil
+		return s.replaySubmission(ctx, actor, plan, existing.ID)
 	}
 	if existing, existingErr := s.store.Tasks().FindTaskByPlan(ctx, planID); existingErr == nil {
-		return app.IdempotentResult[domain.Task]{Value: existing, Replayed: true}, nil
+		return s.replaySubmission(ctx, actor, plan, existing.ID)
 	} else if !errors.Is(existingErr, persistence.ErrNotFound) {
 		return app.IdempotentResult[domain.Task]{}, mapStoreError(existingErr)
 	}
@@ -535,7 +535,7 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 		switch {
 		case keyErr == nil:
 			if existing.PlanID != nil && *existing.PlanID == planID {
-				return app.IdempotentResult[domain.Task]{Value: existing, Replayed: true}, nil
+				return s.replaySubmission(ctx, actor, plan, existing.ID)
 			}
 			return app.IdempotentResult[domain.Task]{}, app.NewAuthError(app.AuthCodeIdempotencyConflict,
 				"the idempotency key was already used for a different plan")
@@ -560,7 +560,7 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 		return app.IdempotentResult[domain.Task]{}, buildErr
 	}
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		if err := requireActivePrincipal(ctx, repos, actor.Principal); err != nil {
+		if err := checkSubmission(ctx, repos, actor, plan); err != nil {
 			return err
 		}
 		if createErr := repos.Tasks().CreateTask(ctx, *task); createErr != nil {
@@ -606,7 +606,7 @@ func (s *Service) SubmitTask(ctx context.Context, actor app.Actor, planID domain
 		// submission returns the original task" promises.
 		if errors.Is(err, persistence.ErrConflict) {
 			if existing, existingErr := s.store.Tasks().FindTaskByPlan(ctx, planID); existingErr == nil {
-				return app.IdempotentResult[domain.Task]{Value: existing, Replayed: true}, nil
+				return s.replaySubmission(ctx, actor, plan, existing.ID)
 			}
 			// The plan binding is a compare-and-set on `approved` inside the same transaction as
 			// the task insert. A conflict with no other task means the plan moved between the
@@ -892,7 +892,7 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 	}
 	var snapshot claimSnapshot
 	var candidates []domain.Task
-	var replay *app.TaskClaim
+	var replayID domain.TaskID
 	err = s.readTx.ReadTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		current, err := loadClaimSnapshot(ctx, repos, actor, declared, s.Now())
 		if err != nil {
@@ -904,9 +904,8 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 		snapshot = current
 		held, err := repos.Tasks().TaskForAgent(ctx, input.AgentID, current.Now)
 		if err == nil {
-			result, err := current.replay(ctx, repos, held)
-			replay = &result
-			return err
+			replayID = held.ID
+			return nil
 		}
 		if !errors.Is(err, persistence.ErrNotFound) {
 			return err
@@ -920,8 +919,11 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 	if err != nil {
 		return app.TaskClaim{}, mapStoreError(err)
 	}
-	if replay != nil {
-		return *replay, nil
+	if replayID != "" {
+		// Serialize replay with authorization changes, without holding the
+		// writer during an empty poll or while waiting for work.
+		claim, err := s.grantClaim(ctx, actor, replayID, snapshot, declared, true)
+		return claim, mapStoreError(err)
 	}
 	refusals := make(map[string]int, 4)
 	for _, candidate := range candidates {
@@ -934,7 +936,7 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 			}
 			continue
 		}
-		granted, grantErr := s.grantClaim(ctx, actor, candidate.ID, snapshot, declared)
+		granted, grantErr := s.grantClaim(ctx, actor, candidate.ID, snapshot, declared, false)
 		if grantErr != nil {
 			if errors.Is(grantErr, persistence.ErrConflict) {
 				// Another Agent won this candidate; the next one is tried. The refusal is counted
@@ -1025,7 +1027,7 @@ func requireActivePrincipal(ctx context.Context, repos persistence.Repositories,
 }
 
 // grantClaim takes the lease and records the transition.
-func (s *Service) grantClaim(ctx context.Context, actor app.Actor, id domain.TaskID, previous claimSnapshot, declared []domain.AgentCapabilityKind) (app.TaskClaim, error) {
+func (s *Service) grantClaim(ctx context.Context, actor app.Actor, id domain.TaskID, previous claimSnapshot, declared []domain.AgentCapabilityKind, replayOnly bool) (app.TaskClaim, error) {
 	var granted app.TaskClaim
 	var created bool
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
@@ -1043,10 +1045,16 @@ func (s *Service) grantClaim(ctx context.Context, actor app.Actor, id domain.Tas
 		}
 		// A parallel poll may have leased work after the read snapshot.
 		if held, err := repos.Tasks().TaskForAgent(ctx, fresh.AgentID, now); err == nil {
+			if replayOnly && held.ID != id {
+				return persistence.ErrLeaseLost
+			}
 			granted, err = fresh.replay(ctx, repos, held)
 			return err
 		} else if !errors.Is(err, persistence.ErrNotFound) {
 			return err
+		}
+		if replayOnly {
+			return persistence.ErrLeaseLost
 		}
 		task, err := repos.Tasks().GetTask(ctx, id)
 		if err != nil {
@@ -1054,6 +1062,9 @@ func (s *Service) grantClaim(ctx context.Context, actor app.Actor, id domain.Tas
 		}
 		if task.Claimable(fresh.ClaimContext) != nil {
 			return persistence.ErrConflict
+		}
+		if err := checkTaskPrincipals(ctx, repos, task, fresh.grants); err != nil {
+			return err
 		}
 		leaseExpires := now.Add(s.lease)
 		grant, err := repos.Tasks().GrantClaim(ctx, persistence.TaskClaimRequest{
@@ -1177,7 +1188,7 @@ func (s *Service) executionCheckpoint(ctx context.Context, actor app.Actor, id d
 		if err != nil {
 			return err
 		}
-		if err := current.checkHeld(task); err != nil {
+		if err := current.checkHeld(ctx, repos, task); err != nil {
 			return err
 		}
 		if task.Status() == contract.TaskStatusClaimed {
@@ -2106,6 +2117,10 @@ func validationError(field, detail string) *app.AuthError {
 // operation through it. Resolving the node is still required: otherwise a plan could name any
 // resource id and inherit a node grant it never proved.
 func (s *Service) actorHasScopesFor(ctx context.Context, actor app.Actor, targets []domain.ResourceScope) bool {
+	return coversTargets(ctx, s.store, actor, targets)
+}
+
+func coversTargets(ctx context.Context, repos persistence.Repositories, actor app.Actor, targets []domain.ResourceScope) bool {
 	if actor.HasInstanceScope() {
 		return true
 	}
@@ -2119,14 +2134,17 @@ func (s *Service) actorHasScopesFor(ctx context.Context, actor app.Actor, target
 			return false
 		case contract.ScopeTypeNode:
 			if !scope.AllowsNode(target.ID, nil) {
-				return false
+				node, err := repos.Nodes().GetNode(ctx, target.ID)
+				if err != nil || !scope.AllowsNode(node.ID, node.NodeGroupID) {
+					return false
+				}
 			}
 		case contract.ScopeTypeNodeGroup:
 			if !grantCoversGroup(scope, target.ID) {
 				return false
 			}
 		case contract.ScopeTypeResource:
-			nodeID, groupID, ok := s.resourceNode(ctx, target.ID)
+			nodeID, groupID, ok := resourceNode(ctx, repos, target.ID)
 			if !ok {
 				return false
 			}
@@ -2142,14 +2160,18 @@ func (s *Service) actorHasScopesFor(ctx context.Context, actor app.Actor, target
 
 // resourceNode resolves the node and group a current resource belongs to.
 func (s *Service) resourceNode(ctx context.Context, id domain.ResourceID) (domain.NodeID, *domain.NodeGroupID, bool) {
+	return resourceNode(ctx, s.store, id)
+}
+
+func resourceNode(ctx context.Context, repos persistence.Repositories, id domain.ResourceID) (domain.NodeID, *domain.NodeGroupID, bool) {
 	if strings.TrimSpace(id) == "" {
 		return "", nil, false
 	}
-	resource, err := s.store.Telemetry().GetResource(ctx, id)
+	resource, err := repos.Telemetry().GetResource(ctx, id)
 	if err != nil || resource.NodeID == nil || *resource.NodeID == "" {
 		return "", nil, false
 	}
-	node, err := s.store.Nodes().GetNode(ctx, *resource.NodeID)
+	node, err := repos.Nodes().GetNode(ctx, *resource.NodeID)
 	if err != nil {
 		return "", nil, false
 	}

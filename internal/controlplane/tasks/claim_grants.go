@@ -71,16 +71,16 @@ func (c claimSnapshot) sameGrants(other claimSnapshot) bool {
 	return c.NodeID == other.NodeID && sameGroup && c.grants.SameAgentGrants(other.grants)
 }
 
-func (c claimSnapshot) checkHeld(task domain.Task) error {
+func (c claimSnapshot) checkHeld(ctx context.Context, repos persistence.Repositories, task domain.Task) error {
 	required, known := domain.CapabilityForTaskType(task.Type)
 	if !known || !c.CoversTaskTarget(task) || !slices.Contains(c.grants.Capabilities, required) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "agent grant no longer covers held work")
 	}
-	return nil
+	return checkTaskPrincipals(ctx, repos, task, c.grants)
 }
 
 func (c claimSnapshot) replay(ctx context.Context, repos persistence.Repositories, task domain.Task) (app.TaskClaim, error) {
-	if err := c.checkHeld(task); err != nil {
+	if err := c.checkHeld(ctx, repos, task); err != nil {
 		return app.TaskClaim{}, err
 	}
 	required, _ := domain.CapabilityForTaskType(task.Type)
