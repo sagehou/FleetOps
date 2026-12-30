@@ -525,6 +525,51 @@ post-condition and reports structured step outcomes. See [OPERATIONS.md](OPERATI
 
 ## Testing
 
+### Stored Agent transport (#169)
+
+The standalone Agent currently builds a signed HTTP client for telemetry but does
+not assign it to the task loop. The tests below inject that client in test code only.
+They use a temporary SQLite identity and attempt ledger, a temporary identity key,
+a loopback HTTP peer and a fake executor. No privileged operation is invoked.
+
+- `TestStoredTaskClientSignsClaims` verifies the signatures, identity, distinct nonces,
+  task and attempt bindings across five claims, one progress report and two results.
+  An empty response and a 403 leave the executor untouched. A 503 on the first result
+  leaves the local attempt started. After reopening the data directory, another
+  403 must cause no report or execution. A subsequent replay of the same lease
+  produces an unknown result without executing twice. The peer scripts that 403,
+  so this case does not establish server-side revocation of held leases.
+- `TestStoredTaskStartupGuards` checks that an unenrolled Agent skips the task job,
+  an enrolled Agent with a missing key refuses startup without replacing it, and
+  an injected signed client cannot poll when the required helper is unavailable.
+- `TestStoredTaskCapabilityAdvertisement` checks signed requests against an empty
+  queue. Read-only observers alone cannot poll. Docker and systemd declarations
+  require their local adapters, including drop-in support for systemd. Disabled
+  package upgrades are omitted. The current server consults its own grants and
+  does not enforce the intersection with this list. Filtering the request alone
+  cannot ensure safety when a task is available.
+- `TestStoredTaskTransportPreservesExplicitClient` checks that a missing executor
+  disables polling and an injected client takes precedence.
+
+In the integration job, `TestMCPProductTransport` enrolls the Agent binary and
+uses its stored key with the signed HTTP client and an explicitly constructed
+`TaskLoop` against the Control Plane binary. A different signing key must return
+401. Removing the server lifecycle capability must leave the approved task
+unclaimed even when the client advertises it. Restoring the grant permits one
+restart through the operation executor and a restricted helper listening on a
+private temporary Unix socket. The helper pins the enrolled key and runner UID.
+Both rejected polls must leave only the handshake in its in-memory audit log.
+The production systemd adapter calls a simulated runner that accepts a fixed
+restart of `nginx.service` only after the helper records acceptance. The test
+checks the matching result, approval fingerprint, target, inactive-to-active
+readback, three Control Plane audit transitions and no second restart on repoll.
+No host command runs.
+
+The test constructs the loop and helper client explicitly. It does not exercise
+standalone startup, the packaged helper service or journal durability. Production
+activation still requires the write-authorization decision (#149), intersection
+with locally executable capabilities and verification of the full startup path. These tests do not approve host writes.
+
 `make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
 cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent
 SQLite databases and the real audit chain, then asserts every named acceptance test ran. The
