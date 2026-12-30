@@ -11,6 +11,7 @@ import {
   rowSortingFeature,
   sortFn_alphanumeric,
   sortFn_basic,
+  sortFn_text,
   tableFeatures,
   useTable,
   type ColumnDef,
@@ -27,6 +28,7 @@ const features = tableFeatures({
   sortFns: {
     alphanumeric: sortFn_alphanumeric,
     basic: sortFn_basic,
+    text: sortFn_text,
   },
 })
 

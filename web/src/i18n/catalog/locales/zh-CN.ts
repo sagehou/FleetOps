@@ -61,6 +61,8 @@ export const messages = {
     system: '系统',
   },
   command: {
+    suggestions: '命令建议',
+    notifications: '通知',
     trigger: '搜索或命令…',
     openLabel: '打开命令面板',
     placeholder: '跳转页面或切换主题…',
@@ -431,6 +433,12 @@ export const messages = {
     empty: '该节点暂无事件记录。',
   },
   tasks: {
+    unknownOnly: '仅看结果未知',
+    noUnknown: '暂无结果未知的任务。',
+    firstPage: '首页',
+    previousPage: '上一页',
+    nextPage: '下一页',
+    pageSort: '仅对本页排序',
     description: '持久化任务队列、状态与执行结果详情。',
     caption: '任务',
     columns: {

@@ -29,13 +29,24 @@ export function TasksPage() {
   const now = useNow()
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
+  const [unknownOnly, setUnknownOnly] = useState(false)
+  const [cursors, setCursors] = useState<string[]>([])
+  const cursor = cursors.at(-1)
+  const status = unknownOnly ? 'unknown' : undefined
   const loadTasks = useCallback(
-    (signal: AbortSignal) => listTasks(client, { limit: 100 }, signal),
-    [client],
+    (signal: AbortSignal) => listTasks(client, { limit: 100, cursor, status }, signal),
+    [client, cursor, status],
   )
   const tasks = useApiQuery(loadTasks)
   const items = tasks.state.status === 'ready' ? tasks.state.data.items : []
   const activeTask: Task | undefined = items.find((item) => item.id === selectedId) ?? items[0]
+
+  const next = tasks.state.status === 'ready' ? tasks.state.data.page_info.next_cursor : undefined
+  const changePage = (history: string[]): void => {
+    setSelectedId(null)
+    setCursors(history)
+    tasks.reload()
+  }
 
   const columns: readonly DataTableColumn<Task>[] = [
     {
@@ -44,7 +55,18 @@ export function TasksPage() {
       sortValue: (task) => task.type,
       render: (task) => (
         <div>
-          <code className="mono">{task.type}</code>
+          <button
+            type="button"
+            className="task-select mono"
+            aria-pressed={task.id === activeTask?.id}
+            aria-controls="task-detail"
+            aria-label={`${task.type} ${task.id}`}
+            onClick={() => {
+              setSelectedId(task.id)
+            }}
+          >
+            {task.type}
+          </button>
           <div className="text-muted text-small mono">{task.id}</div>
         </div>
       ),
@@ -81,11 +103,64 @@ export function TasksPage() {
       title={t('nav.tasks')}
       description={t('tasks.description')}
       actions={
-        <button type="button" className="button button--secondary" onClick={tasks.reload}>
-          {t('common.refresh')}
-        </button>
+        <>
+          <label>
+            <input
+              type="checkbox"
+              checked={unknownOnly}
+              onChange={(event) => {
+                setUnknownOnly(event.target.checked)
+                changePage([])
+              }}
+            />{' '}
+            {t('tasks.unknownOnly')}
+          </label>
+          <button type="button" className="button button--secondary" onClick={tasks.reload}>
+            {t('common.refresh')}
+          </button>
+        </>
       }
     >
+      {items.some((item) => item.status === 'unknown') ? (
+        <div className="notice notice--warning" role="alert">
+          <h2 className="notice__title">{t('tasks.detail.unknownTitle')}</h2>
+          <p>{t('tasks.detail.unknownBody')}</p>
+        </div>
+      ) : null}
+
+      {cursor !== undefined || next !== undefined ? (
+        <div className="page__actions">
+          <span className="text-muted">{t('tasks.pageSort')}</span>
+          {cursor !== undefined ? (
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => changePage([])}
+            >
+              {t('tasks.firstPage')}
+            </button>
+          ) : null}
+          {cursors.length > 1 ? (
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => changePage(cursors.slice(0, -1))}
+            >
+              {t('tasks.previousPage')}
+            </button>
+          ) : null}
+          {next !== undefined ? (
+            <button
+              type="button"
+              className="button button--secondary"
+              onClick={() => changePage([...cursors, next])}
+            >
+              {t('tasks.nextPage')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {tasks.state.status === 'loading' ? (
         <section className="panel">
           <LoadingState label={t('common.loading')} />
@@ -100,7 +175,10 @@ export function TasksPage() {
 
       {tasks.state.status === 'ready' && items.length === 0 ? (
         <section className="panel">
-          <EmptyState className="empty-state" message={t('tasks.empty')} />
+          <EmptyState
+            className="empty-state"
+            message={unknownOnly ? t('tasks.noUnknown') : t('dashboard.tasks.empty')}
+          />
         </section>
       ) : null}
 
@@ -120,20 +198,13 @@ export function TasksPage() {
           </section>
 
           {activeTask === undefined ? null : (
-            <aside className="panel" aria-labelledby="task-detail-title">
+            <aside id="task-detail" className="panel" aria-labelledby="task-detail-title">
               <div className="section-header">
                 <h2 id="task-detail-title" className="panel__title">
                   {t('tasks.detail.title')}
                 </h2>
                 <span className="badge">{t(RISK_LEVEL_KEYS[activeTask.risk])}</span>
               </div>
-
-              {activeTask.status === 'unknown' ? (
-                <div className="notice notice--warning" style={{ marginBottom: '0.9rem' }}>
-                  <h3 className="notice__title">{t('tasks.detail.unknownTitle')}</h3>
-                  <p>{t('tasks.detail.unknownBody')}</p>
-                </div>
-              ) : null}
 
               <dl className="details">
                 <div className="details__row">

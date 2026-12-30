@@ -25,7 +25,7 @@ import { SessionProvider } from './app/SessionProvider'
 import { useAccountLocale } from './app/useAccountLocale'
 import { useSession } from './app/sessionContext'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { LocaleProvider, type LocaleStorage } from './i18n'
+import { LocaleProvider, useTranslation, type LocaleStorage } from './i18n'
 import { Router } from './router/Router'
 import { createBrowserHistory, type AppHistory } from './router/history'
 import { ThemeProvider } from './theme/ThemeProvider'
@@ -52,6 +52,20 @@ export interface AppProps {
   readonly acceptedLanguages?: readonly string[] | undefined
 }
 
+function Notifications() {
+  const { resolved } = useTheme()
+  const t = useTranslation()
+  return (
+    <Toaster
+      position="bottom-right"
+      theme={resolved}
+      customAriaLabel={t('command.notifications')}
+      toastOptions={{ closeButtonAriaLabel: t('common.close') }}
+      closeButton
+    />
+  )
+}
+
 interface LocalizedAppProps {
   readonly history: AppHistory
   readonly localeStorage: LocaleStorage | null | undefined
@@ -62,7 +76,6 @@ function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAp
   const session = useSession()
   const state = session.status === 'ready' ? session.session : null
   const locale = useAccountLocale(state, localeStorage, session.reload)
-  const { resolved } = useTheme()
   const profile =
     session.status === 'ready' && session.session.kind === 'authenticated'
       ? session.session.profile
@@ -85,7 +98,7 @@ function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAp
         <Router history={history}>
           <AppRoutes />
         </Router>
-        <Toaster position="bottom-right" theme={resolved} closeButton />
+        <Notifications />
       </ErrorBoundary>
     </LocaleProvider>
   )

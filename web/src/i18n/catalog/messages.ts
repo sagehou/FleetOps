@@ -69,6 +69,8 @@ export interface Messages {
     readonly system: string
   }
   readonly command: {
+    readonly suggestions: string
+    readonly notifications: string
     readonly trigger: string
     readonly openLabel: string
     readonly placeholder: string
@@ -444,6 +446,12 @@ export interface Messages {
     readonly empty: string
   }
   readonly tasks: {
+    readonly unknownOnly: string
+    readonly noUnknown: string
+    readonly firstPage: string
+    readonly previousPage: string
+    readonly nextPage: string
+    readonly pageSort: string
     readonly description: string
     readonly caption: string
     readonly columns: {

@@ -6,7 +6,7 @@
  */
 
 import { Command } from 'cmdk'
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { useTranslation } from '../i18n'
@@ -36,9 +36,31 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const { navigate } = useRouter()
   const { setPreference } = useTheme()
 
+  const modal = useRef<HTMLDialogElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+
+  useLayoutEffect(() => {
+    const dialog = modal.current
+    if (!open || dialog === null) return
+    const previous = document.activeElement
+    if (typeof dialog.showModal === 'function') dialog.showModal()
+    else dialog.open = true
+    search.current?.focus()
+    return () => {
+      dialog.close?.()
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+    }
+  }, [open])
+
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.isComposing) return
+      if (event.key === 'Tab') {
+        // cmdk uses aria-activedescendant. Its input is the only tab stop.
+        event.preventDefault()
+        search.current?.focus()
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         onClose()
@@ -64,14 +86,15 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   }
 
   return (
-    <div
+    <dialog
+      ref={modal}
       className="cmdk-backdrop"
-      role="presentation"
+      aria-label={t('command.openLabel')}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div role="dialog" aria-modal="true" aria-label={t('command.openLabel')} className="cmdk">
+      <div className="cmdk">
         <Command label={t('command.openLabel')}>
           <div className="cmdk__input-wrap">
             <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -81,11 +104,11 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
             <Command.Input
               className="cmdk__input"
               placeholder={t('command.placeholder')}
-              autoFocus
+              ref={search}
             />
             <span className="kbd">{t('command.escape')}</span>
           </div>
-          <Command.List className="cmdk__list">
+          <Command.List className="cmdk__list" label={t('command.suggestions')}>
             <Command.Empty className="cmdk__empty">{t('command.empty')}</Command.Empty>
             <Command.Group heading={t('command.groupNavigation')}>
               {NAV_ITEMS.map((item) => (
@@ -121,6 +144,6 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           </Command.List>
         </Command>
       </div>
-    </div>
+    </dialog>
   )
 }

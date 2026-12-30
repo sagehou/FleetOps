@@ -118,15 +118,17 @@ export function AppShell({ children }: AppShellProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || cmdkOpen) return
+      if (document.querySelector('[aria-modal="true"], dialog[open]') !== null) return
       const target = document.activeElement
       const editing =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement
-      if (
-        ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') ||
-        (!editing && event.key === '/' && !cmdkOpen)
-      ) {
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      if (editing) return
+      const shortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k'
+      if (shortcut || event.key === '/') {
         event.preventDefault()
         setCmdkOpen(true)
       }
@@ -158,7 +160,8 @@ export function AppShell({ children }: AppShellProps) {
           <button
             type="button"
             className="shell__cmd-btn"
-            aria-label={t('command.openLabel')}
+            aria-label={t('command.trigger')}
+            aria-haspopup="dialog"
             onClick={() => {
               setCmdkOpen(true)
             }}

@@ -19,6 +19,26 @@ describe('CommandPalette', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('keeps keyboard focus in the localized palette and restores it on close', () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const { unmount } = renderWithProviders(
+      <ThemeProvider storage={null}>
+        <CommandPalette open onClose={vi.fn()} />
+      </ThemeProvider>,
+      { client, locale: 'zh-CN' },
+    )
+    expect(screen.getByRole('listbox', { name: '命令建议' })).toBeInTheDocument()
+    const input = screen.getByRole('combobox')
+    expect(input).toHaveFocus()
+    expect(fireEvent.keyDown(input, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(input).toHaveFocus()
+    unmount()
+    expect(opener).toHaveFocus()
+    opener.remove()
+  })
+
   it('navigates to a selected route and closes', () => {
     const onClose = vi.fn()
     const { history } = renderWithProviders(

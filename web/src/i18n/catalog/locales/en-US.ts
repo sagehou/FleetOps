@@ -62,6 +62,8 @@ export const messages = {
     system: 'System',
   },
   command: {
+    suggestions: 'Command suggestions',
+    notifications: 'Notifications',
     trigger: 'Search or command…',
     openLabel: 'Open command palette',
     placeholder: 'Jump to a page or switch theme…',
@@ -437,6 +439,12 @@ export const messages = {
     empty: 'No events have been recorded for this node.',
   },
   tasks: {
+    unknownOnly: 'Unknown outcomes only',
+    noUnknown: 'No unknown outcomes.',
+    firstPage: 'First page',
+    previousPage: 'Previous page',
+    nextPage: 'Next page',
+    pageSort: 'Sort within this page',
     description: 'Durable task queue, status and outcome details.',
     caption: 'Tasks',
     columns: {
