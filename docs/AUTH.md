@@ -80,7 +80,9 @@ part of a normal installation and requires filesystem access to the data volume.
 - Successful local verification records the method (`totp` or `recovery_code`) and verification
   instant on the session in the same transaction. Initial enrollment records TOTP. A session
   created before migration 0040 or through trusted IdP MFA alone has no verified local method.
-  IdP login still records callback time. It cannot establish the time of provider reauthentication.
+  New trusted IdP sessions omit `mfa_at` because callback time cannot establish when MFA occurred.
+  Older timestamps without a verified method do not satisfy fresh MFA checks. Sign in again
+  using a local TOTP or recovery code before managing providers or regenerating recovery codes.
 - A password change verifies the current credential. Under the writer lock it checks that the
   credential is unchanged and that the original session is still active and belongs to this user,
   origin and instance. The credential update, revocation of all prior sessions and issuance of the

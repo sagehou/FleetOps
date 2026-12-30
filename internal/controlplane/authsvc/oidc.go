@@ -312,8 +312,9 @@ func (s *Service) CompleteAuthorization(
 		}
 		// Provider trust can satisfy login, but cannot enroll a local factor.
 		if trustedMFA && user.MFAEnrolled {
+			// Login trust proves neither a local method nor when MFA occurred.
 			session, token, csrf, err := s.issueSession(ctx, repos, user, normalizedOrigin,
-				sourceIP, "", "", now, now)
+				sourceIP, "", "", time.Time{}, now)
 			if err != nil {
 				return err
 			}

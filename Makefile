@@ -2471,6 +2471,7 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
 	for test in TestSetupLifecycleAndSession TestPasswordRotationPreservesSessionMFA \
+		TestOIDCLoginDoesNotRefreshMFA TestSessionMFATimeJSON \
 		TestPasswordRotationRejectsInvalidSession TestConcurrentPasswordRotationCommitsOnce \
 		TestOIDCChallengeRevocation TestOIDCEnrollmentChallengeRevocation \
 		TestOIDCLinkLoginAndNegatives TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist; do \
