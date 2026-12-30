@@ -66,10 +66,9 @@ func loadClaimSnapshot(ctx context.Context, repos persistence.Repositories, acto
 }
 
 func (c claimSnapshot) sameGrants(other claimSnapshot) bool {
-	return c.NodeID == other.NodeID &&
-		slices.Equal(c.grants.Permissions, other.grants.Permissions) &&
-		slices.Equal(c.grants.Scopes, other.grants.Scopes) &&
-		slices.Equal(c.grants.Capabilities, other.grants.Capabilities)
+	sameGroup := c.NodeGroupID == other.NodeGroupID ||
+		(c.NodeGroupID != nil && other.NodeGroupID != nil && *c.NodeGroupID == *other.NodeGroupID)
+	return c.NodeID == other.NodeID && sameGroup && c.grants.SameAgentGrants(other.grants)
 }
 
 func (c claimSnapshot) replay(ctx context.Context, repos persistence.Repositories, task domain.Task) (app.TaskClaim, error) {
@@ -81,8 +80,7 @@ func (c claimSnapshot) replay(ctx context.Context, repos persistence.Repositorie
 		return app.TaskClaim{
 			ServerTime: c.Now,
 			Refusals:   map[string]int{string(domain.ClaimRejectedCapability): 1},
-
-			HeldLeaseUnsupported: true,
+			EndPoll:    true,
 		}, nil
 	}
 	return claimResult(ctx, repos, task, c.Now)

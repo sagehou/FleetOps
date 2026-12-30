@@ -25,12 +25,20 @@ type claimCaptureService struct {
 	app.TaskService
 	mu     sync.Mutex
 	inputs []app.ClaimInput
+	before func(context.Context) error
 }
 
 func (c *claimCaptureService) ClaimTask(ctx context.Context, actor app.Actor, input app.ClaimInput) (app.TaskClaim, error) {
 	c.mu.Lock()
 	c.inputs = append(c.inputs, input)
+	before := c.before
+	c.before = nil
 	c.mu.Unlock()
+	if before != nil {
+		if err := before(ctx); err != nil {
+			return app.TaskClaim{}, err
+		}
+	}
 	return c.TaskService.ClaimTask(ctx, actor, input)
 }
 
@@ -383,6 +391,39 @@ func TestSignedClaimCapabilityValidationMatrix(t *testing.T) {
 func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 	t.Parallel()
 
+	t.Run("grant_expansion_after_authentication_requires_new_signature", func(t *testing.T) {
+		server, store, operator, capture := newClaimMatrixServer(t)
+		task := submitRouteTask(t, store, operator, "expanded-after-auth")
+		ctx := t.Context()
+		if err := store.Agents().SetAgentCapabilities(ctx, routeAgentID, []domain.AgentCapability{
+			{Kind: contract.AgentCapabilityKindPackageUpgrade},
+		}, routeUserID, routeNow); err != nil {
+			t.Fatal(err)
+		}
+		capture.mu.Lock()
+		capture.before = func(ctx context.Context) error {
+			return store.Agents().SetAgentCapabilities(ctx, routeAgentID, []domain.AgentCapability{
+				{Kind: contract.AgentCapabilityKindPackageUpgrade},
+				{Kind: contract.AgentCapabilityKindSystemdLifecycle},
+			}, routeUserID, routeNow)
+		}
+		capture.mu.Unlock()
+		body := claimCapsBody(t, 0, []string{"systemd_lifecycle"})
+		status, raw, err := signedClaimResult(ctx, t, server, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPermissionDenied(t, status, raw)
+		assertNoTaskDetails(t, raw, task.ID)
+		assertTaskUntouched(t, store, task.ID)
+		assertNoHeldLease(t, store)
+		status, raw, err = signedClaimResult(ctx, t, server, body)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("fresh claim: status=%d err=%v body=%s", status, err, raw)
+		}
+		assertClaimedRouteTask(t, store, raw, task.ID)
+	})
+
 	t.Run("held_unsupported_ends_long_poll", func(t *testing.T) {
 		server, store, operator, capture := newClaimMatrixServer(t)
 		task := submitRouteTask(t, store, operator, "held-unsupported")
@@ -407,6 +448,12 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 		if calls := len(capture.captured()); calls != 2 {
 			t.Fatalf("ClaimTask calls = %d, want 2", calls)
 		}
+		status, raw, err := signedClaimResult(t.Context(), t, server, claimCapsBody(t, 25, []string{}))
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("empty claim: status=%d err=%v body=%s", status, err, raw)
+		}
+		assertEmptyClaimResponse(t, raw)
+		assertNoTaskDetails(t, raw, task.ID)
 		assertClaimedRouteTask(t, store, claim(t.Context(), 0, "systemd_lifecycle"), task.ID)
 		after, err := store.Tasks().LatestAttempt(t.Context(), task.ID)
 		if err != nil {
@@ -415,12 +462,23 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 		if after.Attempt != before.Attempt || !after.LeaseExpiresAt.Equal(before.LeaseExpiresAt) {
 			t.Fatal("recovery replaced or extended the held attempt")
 		}
+		if err := store.Agents().SetAgentCapabilities(t.Context(), routeAgentID, nil, routeUserID, routeNow); err != nil {
+			t.Fatal(err)
+		}
+		status, raw, err = signedClaimResult(t.Context(), t, server, claimCapsBody(t, 25, []string{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPermissionDenied(t, status, raw)
+		assertNoTaskDetails(t, raw, task.ID)
 	})
 
 	t.Run("authorized_server_but_not_declared_returns_empty", func(t *testing.T) {
 		server, store, operator, capture := newClaimMatrixServer(t)
 		task := submitRouteTask(t, store, operator, "auth-server-only")
-		status, raw, err := signedClaimResult(t.Context(), t, server, claimCapsBody(t, 0, []string{"inventory"}))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		status, raw, err := signedClaimResult(ctx, t, server, claimCapsBody(t, 25, []string{"inventory"}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
 		}

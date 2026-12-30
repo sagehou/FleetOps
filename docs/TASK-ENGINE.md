@@ -152,7 +152,10 @@ returns an empty task list immediately. The declaration stays fixed for this
 signed poll. It cannot grant permissions or prove that a helper is available.
 
 Read the Agent, owner, effective grants, current node and any live lease from
-one SQLite snapshot. On new work, intersect persisted capabilities with the
+one SQLite snapshot. Require the same grants as at signature verification,
+including on the first scan. A grant change between authentication or refresh
+and the scan requires a new signed request. End the poll immediately if no
+capability matches or a live lease lacks local support. On new work, intersect persisted capabilities with the
 declaration for both candidate ordering and eligibility. The lease writer
 reads the grants again and checks the candidate and competing leases under
 the same lock as the attempt and audit writes. A changed grant cannot pass

@@ -898,6 +898,9 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 		if err != nil {
 			return err
 		}
+		if input.SignedPoll && !actor.SameAgentGrants(current.grants) {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "agent grants changed during claim")
+		}
 		snapshot = current
 		held, err := repos.Tasks().TaskForAgent(ctx, input.AgentID, current.Now)
 		if err == nil {
@@ -948,7 +951,7 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 			slog.Int("candidates", len(candidates)),
 			slog.Any("refusals", refusalSummary(refusals)))
 	}
-	return app.TaskClaim{ServerTime: snapshot.Now, Refusals: refusals}, nil
+	return app.TaskClaim{ServerTime: snapshot.Now, Refusals: refusals, EndPoll: len(snapshot.Capabilities) == 0}, nil
 }
 
 // claimResult wraps a granted task with the attempt and lease the Agent needs.
