@@ -116,6 +116,10 @@ var errTaskLoopBusy = errors.New("task loop still has an active poll or executor
 type TaskLoop struct {
 	options TaskLoopOptions
 
+	// Runtime loops read a fresh policy for each claim. Standalone callers
+	// retain the fixed capabilities and revision from TaskLoopOptions.
+	claimConfig func() ([]generated.AgentCapabilityKind, int64)
+
 	// poll guards the whole cycle, including result delivery. An executor can
 	// outlive the cycle when its stop grace expires.
 	poll         sync.Mutex
@@ -179,12 +183,16 @@ func (l *TaskLoop) RunOnce(ctx context.Context) error {
 			return errTaskLoopBusy
 		}
 	}
+	capabilities, revision := l.options.Capabilities, l.options.ConfigRevision
+	if l.claimConfig != nil {
+		capabilities, revision = l.claimConfig()
+	}
 	claimBudget := time.Duration(l.options.PollWaitSeconds)*time.Second + telemetry.DefaultRequestTimeout
 	claimCtx, cancel := context.WithTimeout(ctx, claimBudget)
 	response, err := l.options.Client.ClaimTask(claimCtx, telemetry.TaskClaimRequest{
 		AgentID:      l.options.AgentID,
 		WaitSeconds:  l.options.PollWaitSeconds,
-		Capabilities: l.options.Capabilities,
+		Capabilities: capabilities,
 	})
 	cancel()
 	if err != nil {
@@ -196,7 +204,7 @@ func (l *TaskLoop) RunOnce(ctx context.Context) error {
 	task := response.Tasks[0]
 	executionCtx, finish := context.WithTimeout(ctx, scheduler.DefaultTimeout)
 	defer finish()
-	return l.execute(executionCtx, task)
+	return l.execute(executionCtx, task, revision)
 }
 
 // execute claims the task's execution and reports its result.
@@ -205,7 +213,7 @@ func (l *TaskLoop) RunOnce(ctx context.Context) error {
 // carries no attempt field. The ledger also decides whether execution may start at all. A task
 // handed back after a restart with a locally started attempt is reported as `unknown` instead of
 // being run a second time.
-func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
+func (l *TaskLoop) execute(ctx context.Context, task generated.Task, revision int64) error {
 	now := l.options.Now().UTC()
 	fingerprint := ""
 	if task.PlanFingerprint != nil {
@@ -219,7 +227,7 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		TaskID:          string(task.ID),
 		PlanFingerprint: fingerprint,
 		LeaseExpiresAt:  lease,
-		ConfigRevision:  l.options.ConfigRevision,
+		ConfigRevision:  revision,
 		Now:             now,
 	})
 	if err != nil {
@@ -599,7 +607,7 @@ func (l *TaskLoop) runExecutor(ctx context.Context, task generated.Task, progres
 // enrolled must not poll, and an Agent that has must use exactly the identity it enrolled with.
 // A missing transport or identity leaves the loop nil. Without an executor the loop can
 // be constructed, but Enabled keeps it out of the scheduler.
-func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, HelperStatus, error) {
+func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active func() config.Revision, tracker *health.Tracker) (*TaskLoop, HelperStatus, error) {
 	if options.TaskClient == nil {
 		options.Logger.Debug("task polling disabled: no control-plane task transport configured")
 		return nil, helperStatusNotReady(options, "task polling is disabled: no control-plane task transport is configured"), nil
@@ -612,8 +620,6 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		}
 		return nil, helperStatusNotReady(options, "the Agent identity could not be read"), fmt.Errorf("read Agent identity for task polling: %w", err)
 	}
-	capabilities := append(make([]generated.AgentCapabilityKind, 0, len(active.EnabledCapabilities)),
-		active.EnabledCapabilities...)
 	dockerLifecycle, systemdLifecycle, systemdDropin, helperStatus, err := resolveLifecycleAdapters(ctx, options, identity)
 	if err != nil {
 		return nil, helperStatus, err
@@ -686,7 +692,6 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 			executor = operationExecutor
 		}
 	}
-	capabilities = locallyAvailableCapabilities(capabilities, options, dockerLifecycle, systemdLifecycle, systemdDropin)
 	wait := options.TaskPollWaitSeconds
 	if wait <= 0 {
 		wait = 25
@@ -695,15 +700,17 @@ func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active co
 		Client:          options.TaskClient,
 		Executor:        executor,
 		AgentID:         identity.AgentIdentityID,
-		Capabilities:    capabilities,
 		PollWaitSeconds: wait,
 		Attempts:        state.NewTaskStore(db),
-		ConfigRevision:  active.Revision,
 		Logger:          options.Logger,
 		Now:             options.Now,
 	})
 	if err != nil {
 		return nil, helperStatus, fmt.Errorf("build task loop: %w", err)
+	}
+	loop.claimConfig = func() ([]generated.AgentCapabilityKind, int64) {
+		policy := active()
+		return locallyAvailableCapabilities(policy.EnabledCapabilities, options, dockerLifecycle, systemdLifecycle, systemdDropin), policy.Revision
 	}
 	return loop, helperStatus, nil
 }

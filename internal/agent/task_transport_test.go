@@ -29,6 +29,7 @@ import (
 // A loopback peer checks the actual signed wire messages. It does not grant any
 // host permission or replace the Control Plane's authorization tests.
 type taskPeer struct {
+	emptyQueue    bool
 	helperTask    bool
 	denyProgress  bool
 	expectFailure bool
@@ -78,6 +79,10 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p.advertised = slices.Clone(claim.SupportedCapabilities)
 		response := generated.AgentTaskClaimResponse{Tasks: []generated.Task{}, ServerTime: p.now}
+		if p.emptyQueue {
+			_ = json.NewEncoder(w).Encode(response)
+			return
+		}
 		if p.helperTask || p.secondProgressResponse != nil {
 			response.Tasks = append(response.Tasks, p.task)
 			_ = json.NewEncoder(w).Encode(response)
@@ -432,7 +437,7 @@ func TestStoredTaskCapabilityAdvertisement(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = db.Close() }()
-			loop, _, err := buildTaskLoop(ctx, options, db, active, nil)
+			loop, _, err := buildTaskLoop(ctx, options, db, func() config.Revision { return active }, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -455,6 +460,59 @@ func TestStoredTaskCapabilityAdvertisement(t *testing.T) {
 				t.Fatalf("claims=%d capabilities=%v, want one claim with %v", peer.claims, peer.advertised, tc.want)
 			}
 		})
+	}
+}
+
+// Runtime construction precedes initial sync. Each subsequent claim must
+// advertise the accepted policy filtered by the same local adapters.
+func TestSignedClaimRefreshesCapabilities(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	peer, options := newTaskPeer(t)
+	peer.mu.Lock()
+	peer.emptyQueue = true
+	peer.mu.Unlock()
+	docker := &adapters.FakeDocker{}
+	options.Host = adapters.Host{Docker: docker}
+	options.DockerLifecycle = docker
+	runtime := openSignedTaskRuntime(t, options)
+
+	lifecycle := generated.AgentCapabilityKindDockerLifecycle
+	unsupported := generated.AgentCapabilityKindSystemdLifecycle
+	for i, tc := range []struct {
+		revision int64
+		enabled  []generated.AgentCapabilityKind
+		want     []generated.AgentCapabilityKind
+		stale    bool
+	}{
+		{1, []generated.AgentCapabilityKind{lifecycle, unsupported}, []generated.AgentCapabilityKind{lifecycle}, false},
+		{2, []generated.AgentCapabilityKind{unsupported}, nil, false},
+		{1, []generated.AgentCapabilityKind{lifecycle}, nil, true},
+		{3, []generated.AgentCapabilityKind{lifecycle}, []generated.AgentCapabilityKind{lifecycle}, false},
+	} {
+		policy := config.DefaultRevision(peer.now)
+		policy.Revision = tc.revision
+		policy.EnabledCapabilities = tc.enabled
+		err := runtime.ApplyRevision(ctx, policy, peer.now)
+		if tc.stale {
+			if !errors.Is(err, config.ErrStaleRevision) {
+				t.Fatalf("expected stale revision refusal, got %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if err := runtime.taskLoop.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		peer.mu.Lock()
+		claims, advertised := peer.claims, peer.advertised
+		peer.mu.Unlock()
+		if claims != i+1 || advertised == nil || !slices.Equal(advertised, tc.want) {
+			t.Fatalf("claims=%d advertised=%v, want claim %d with %v", claims, advertised, i+1, tc.want)
+		}
+	}
+	if len(docker.LifecycleCalls) != 0 {
+		t.Fatal("empty queue reached the host")
 	}
 }
 

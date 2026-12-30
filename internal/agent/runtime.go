@@ -319,7 +319,7 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		}
 	}
 
-	taskLoop, helperStatus, err := buildTaskLoop(ctx, options, db, active, tracker)
+	taskLoop, helperStatus, err := buildTaskLoop(ctx, options, db, configStore.Active, tracker)
 	if err != nil {
 		_ = db.Close()
 		return nil, err

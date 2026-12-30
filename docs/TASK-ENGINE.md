@@ -615,6 +615,11 @@ not assign it to the task loop. The tests below inject that client in test code 
 The signed loop uses temporary SQLite state, a temporary identity key and a
 loopback HTTP peer. All host effects are simulated.
 
+- `TestSignedClaimRefreshesCapabilities` checks the next signed claim after
+  applying, narrowing, rejecting a stale revision and restoring a policy.
+  The runtime reads one accepted snapshot per claim, filters it by the local
+  adapters and uses that revision for the attempt ledger. An in-flight request
+  keeps its original declaration. The server still owns authorization.
 - `TestSignedHelperCheckpoint` persists a validated policy and opens the Agent
   runtime with the required Unix helper and a fake container host. It drives
   one poll directly. A 403 at the first checkpoint must prevent dispatch.
