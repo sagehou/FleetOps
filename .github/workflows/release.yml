@@ -182,7 +182,7 @@ jobs:
           CI_RUN_ID: ${{ steps.checks.outputs.run_id }}
         run: |
           set -euo pipefail
-          python3 tools/release/integration_evidence.py verify \
+          python3 tools/release/integration_evidence.py verify-release \
             --directory "$RUNNER_TEMP/integration-replay" \
             --commit "$COMMIT" --run-id "$CI_RUN_ID" | tee integration-check.txt
           cat integration-check.txt >> "$GITHUB_STEP_SUMMARY"

@@ -177,6 +177,51 @@ class IntegrationEvidenceTests(unittest.TestCase):
         with self.assertRaises(evidence.EvidenceError):
             callable_(*args)
 
+    def release_cli(self, commit: str = COMMIT_A, run_id: str = RUN_A) -> tuple[int, str, str]:
+        return self.run_cli(
+            "verify-release", "--directory", str(self.root), "--commit", commit, "--run-id", run_id
+        )
+
+    def test_release_requires_all_four_cases_and_the_original_binding(self) -> None:
+        cases = base_cases()
+        for case in cases:
+            case["status"] = "passed"
+            case.pop("failure", None)
+        write_fixture(self.root, cases=cases)
+        evidence.record(self.root, COMMIT_A, RUN_A)
+        code, out, err = self.release_cli()
+        self.assertEqual((code, err), (0, ""))
+        for suite, name in SKIPPED_CASES:
+            self.assertIn(f"release required: {suite}/{name}", out)
+        self.assertEqual(self.release_cli(commit=COMMIT_B)[0], 1)
+        self.assertEqual(self.release_cli(run_id=RUN_B)[0], 1)
+
+    def test_release_rejects_each_absent_skipped_or_failed_case(self) -> None:
+        for suite, name in SKIPPED_CASES:
+            for fault in ("missing", "skipped", "failed"):
+                with self.subTest(case=name, fault=fault):
+                    cases = base_cases()
+                    for case in cases:
+                        case["status"] = "passed"
+                        case.pop("failure", None)
+                        if (case["suite"], case["name"]) != (suite, name):
+                            continue
+                        if fault == "missing":
+                            # Preserve the total and substitute an unrelated passing case.
+                            case["name"] = "SECRET-SUBSTITUTE"
+                        else:
+                            case.update(status=fault, failure="SECRET-DETAIL")
+                    write_fixture(self.root, cases=cases)
+                    if fault == "failed":
+                        self.assertRejected(evidence.record, self.root, COMMIT_A, RUN_A)
+                    else:
+                        # A valid daily binding must not satisfy the release gate.
+                        evidence.record(self.root, COMMIT_A, RUN_A)
+                    code, out, err = self.release_cli()
+                    self.assertEqual(code, 1)
+                    self.assertIn("failed integration case" if fault == "failed" else "release case", err)
+                    self.assertNotIn("SECRET", out + err)
+
     def test_record_and_verify_roundtrip(self) -> None:
         write_fixture(self.root)
         code, out, err = self.run_cli(
