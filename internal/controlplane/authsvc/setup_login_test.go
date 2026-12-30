@@ -67,6 +67,9 @@ func TestSetupLifecycleAndSession(t *testing.T) {
 	if actx.User.ID != complete.User.ID {
 		t.Errorf("authenticated user = %q, want %q", actx.User.ID, complete.User.ID)
 	}
+	if actx.Session.MFAMethod != domain.MFAMethodTOTP || !actx.Session.MFAAt.Equal(clock.Now()) {
+		t.Error("authentication lost the verified TOTP method or instant")
+	}
 	if _, err := service.Authenticate(ctx, session.SessionToken, "https://other.test"); authErrorCode(t, err) != app.AuthCodeSessionExpired {
 		t.Errorf("authenticate from another origin did not fail as session_expired: %v", err)
 	}

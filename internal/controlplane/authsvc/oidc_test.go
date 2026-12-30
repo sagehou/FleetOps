@@ -268,8 +268,10 @@ func TestOIDCLinkLoginAndNegatives(t *testing.T) {
 	if login.Session == nil {
 		t.Fatalf("OIDC login = %+v, want a session", login)
 	}
-	if _, err := service.Authenticate(ctx, login.Session.SessionToken, testOrigin); err != nil {
+	if authenticated, err := service.Authenticate(ctx, login.Session.SessionToken, testOrigin); err != nil {
 		t.Errorf("OIDC session is not usable: %v", err)
+	} else if authenticated.Session.MFAMethod != "" || login.Session.Session.MFAMethod != "" {
+		t.Error("provider MFA was recorded as a local verification")
 	}
 	// The state is single use.
 	if _, err := mock.complete(service, state); authErrorCode(t, err) != app.AuthCodeOIDCFailed {
@@ -292,11 +294,13 @@ func TestOIDCLinkLoginAndNegatives(t *testing.T) {
 	}
 	clock.Advance(30 * time.Second)
 	code, _ := auth.TOTPCode(ownerSecret, auth.TOTPStep(clock.Now()))
-	if _, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
+	if local, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
 		ChallengeID: pending.MFAPending.ChallengeID, Binding: pending.MFAPending.ChallengeID,
 		Method: domain.MFAMethodTOTP, Code: code, Origin: testOrigin,
 	}); err != nil {
 		t.Errorf("local MFA after OIDC was rejected: %v", err)
+	} else if local.Session.MFAMethod != domain.MFAMethodTOTP || !local.Session.MFAAt.Equal(clock.Now()) {
+		t.Error("local TOTP verification after OIDC was not recorded")
 	}
 
 	// Negative cases. Each begins a fresh transaction.
@@ -412,6 +416,9 @@ func TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist(t *testing.T) {
 	}
 	if !session.User.MFAEnrolled {
 		t.Error("the provisioned account did not finish MFA enrollment")
+	}
+	if session.Session.MFAMethod != domain.MFAMethodTOTP || !session.Session.MFAAt.Equal(clock.Now()) {
+		t.Error("initial enrollment did not record the verified TOTP method and instant")
 	}
 }
 
