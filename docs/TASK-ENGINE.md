@@ -137,7 +137,8 @@ interrupts idle waiting. The wait deadline prevents starting another scan after 
 An already started lease transaction may still complete.
 
 Each retry also checks the current node scope before returning a held lease (#157).
-The write-permission mapping remains pending (#149).
+[ADR-0011](adr/ADR-0011-agent-write-authorization.md) defines host write permissions.
+Claim and renewal enforcement is tracked in #289.
 See [Agent timeouts](AGENT-RUNTIME.md#task-claim-timeouts) for the proxy and HTTP budgets.
 
 ## Claim validation
@@ -701,7 +702,8 @@ No host command runs.
 The integration test constructs the loop and helper client explicitly. The
 separate journal test covers normal close and reopen. Neither exercises
 standalone polling, the packaged helper service or power-loss recovery. Production
-activation still requires the write-authorization decision (#149) and verification of the full startup path. These tests do not approve host writes.
+activation still requires enforcement of ADR-0011 (#289–#291) and verification
+of the full startup path (#169). These tests do not approve host writes.
 
 `make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
 cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent

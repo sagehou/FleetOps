@@ -61,6 +61,12 @@ from the code that authorizes requests.
 | `mcp.read` | yes | yes | yes | yes |
 | `skills.read` | yes | yes | yes | yes |
 | `skills.manage` | yes | yes | no | no |
+| `docker.container.write` | yes | yes | no | no |
+| `compose.service.write` | yes | yes | no | no |
+| `systemd.unit.write` | yes | yes | no | no |
+| `systemd.daemon.reload` | yes | yes | no | no |
+| `systemd.dropin.write` | yes | yes | no | no |
+| `package.upgrade` | yes | yes | no | no |
 <!-- END PERMISSION MATRIX -->
 
 Viewer is read-only across inventory, telemetry, policy, tasks, plans, evidence metadata and Skill
@@ -110,20 +116,30 @@ The effective Agent permission set is the intersection of that snapshot with the
 current permissions. The effective scope is the intersection of the Agent scope with the owning
 user's expanded scope. An Agent cannot exceed its owner, even if a grant row asks for more.
 
-Agent grants are snapshots, not references to a user role. A later permission increase on the
-owning account does not silently widen an existing Agent; only an explicit grant operation does.
-A decrease on the owner narrows the Agent immediately, and disabling the owner revokes every Agent
-identity and active key in the same transaction. An identity that predates the snapshot marker
-falls back to the capability-derived set until its next enrollment or grant operation writes the
-marker; no new identity takes that path.
+An explicit Agent snapshot caps the permissions available through the owning
+account. An empty snapshot grants nothing. Enrollment derives read permissions
+from capabilities. Legacy identities without a snapshot marker retain compatible
+reads but cannot acquire host writes, even from leftover permission rows.
 
-`mcp.PermissionAuthorizer` implements the read-only MCP decision: it maps each tool action to one
-permission and checks the target node against the actor's resolved scope before the application
-service authorizes again. It is covered by the RBAC unit tests, but it is **not yet constructed in
-a production binary**: the MCP HTTP transport is owned by #34 and the Tools/Resources surface by
-#35, and the product binary does not mount either. #34/#35 must construct the authorizer with a
-`DenialRecorder` when they mount the surface. Until then this repository makes no claim that MCP
-traffic is production-enforced; MCP is not exposed.
+### Host writes
+
+[ADR-0011](adr/ADR-0011-agent-write-authorization.md) separates six host write
+permissions. Owner and Admin hold these permissions in the preset matrix.
+Operator and Viewer receive none by default. No preset passes a host write to
+an Agent. An administrator must explicitly grant it within both the caller's
+and the owner's ceiling. A capability update cannot substitute for that grant.
+
+The catalogue covers exact step operations. It does not authorize a task by
+itself. Current owner reductions narrow effective grants on resolution. Durable
+removal on role changes, transaction checks throughout execution and scope
+replacement remain tracked in #289 and #290. Until those changes land, restoring
+owner permissions can expose grants still present in an explicit snapshot.
+Production task polling remains disabled.
+
+The Control Plane mounts the MCP HTTP handler through `mcpapi.New` in
+`cmd/fleetops-controlplane`. The standalone `mcp.PermissionAuthorizer` tests
+cover read decisions. #291 tracks end-to-end authorization and denial auditing
+for both transport versions, REST and background execution.
 
 ## Account deactivation and reauthorization
 

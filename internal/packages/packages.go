@@ -52,7 +52,7 @@ const (
 	// TaskTypePackageUpgrade is the plan's task type.
 	TaskTypePackageUpgrade = "package.upgrade"
 	// OperationPackageUpgrade is the fixed operation each package plan step names.
-	OperationPackageUpgrade = "package.upgrade"
+	OperationPackageUpgrade = domain.OperationPackageUpgrade
 )
 
 // Step parameter names. They are stable machine identifiers, never localized.
