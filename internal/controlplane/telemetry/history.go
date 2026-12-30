@@ -74,3 +74,24 @@ func (h History) Read(ctx context.Context, actor app.Actor, q HistoryQuery) ([]d
 	}
 	return points, true, nil
 }
+
+// MetricGroupAllows checks current direct group membership without exposing
+// the group or requiring nodes.read. History.Read checks again at read time.
+func (s *Service) MetricGroupAllows(ctx context.Context, actor app.Actor, id domain.NodeID) (bool, error) {
+	scope := actor.NodeScope()
+	if id == "" || actor.Principal.ID == "" || len(scope.GroupIDs) == 0 ||
+		!actor.Can(domain.PermissionNodesMetricsRead) ||
+		(actor.Principal.IsAgent() && (actor.OwningUserID == nil || *actor.OwningUserID == "")) {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	group, err := s.repository.NodeGroupID(ctx, id)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return group != "" && slices.Contains(scope.GroupIDs, group), nil
+}

@@ -8,6 +8,12 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
+// MetricGroupAccess checks current direct membership for group-scoped reads.
+// It does not return node metadata or require general inventory access.
+type MetricGroupAccess interface {
+	MetricGroupAllows(context.Context, app.Actor, domain.NodeID) (bool, error)
+}
+
 // PermissionAuthorizer is the production authorization port for the read-only MCP surface.
 //
 // It makes the same decision a REST route makes: the actor must hold the mapped permission and
@@ -23,6 +29,8 @@ type PermissionAuthorizer struct {
 	// adapter that records at a different layer; a non-nil error is returned as an internal
 	// failure rather than silently allowing the call.
 	Denials app.DenialRecorder
+	// MetricGroups is optional. Without it unresolved group grants deny access.
+	MetricGroups MetricGroupAccess
 }
 
 var _ Authorizer = (*PermissionAuthorizer)(nil)
@@ -74,6 +82,28 @@ func (a *PermissionAuthorizer) Authorize(ctx context.Context, actor app.Actor, t
 				return a.refuse(ctx, actor, target, "scope_not_granted")
 			}
 			return Decision{Allowed: true}, nil
+		}
+		if target.Action == ActionReadNodeMetrics {
+			// Direct calls carry only the node ID. Never use an asserted
+			// group as proof of membership or let a stale group survive a move.
+			if actor.Principal.ID == "" || *target.NodeID == "" ||
+				(actor.Principal.IsAgent() && (actor.OwningUserID == nil || *actor.OwningUserID == "")) {
+				return a.refuse(ctx, actor, target, "principal_not_authorized")
+			}
+			scope := actor.NodeScope()
+			if scope.AllowsNode(*target.NodeID, nil) {
+				break
+			}
+			if len(scope.GroupIDs) > 0 && a.MetricGroups != nil {
+				allowed, err := a.MetricGroups.MetricGroupAllows(ctx, actor, *target.NodeID)
+				if err != nil {
+					return a.refuse(ctx, actor, target, "scope_lookup_failed")
+				}
+				if allowed {
+					break
+				}
+			}
+			return a.refuse(ctx, actor, target, "scope_not_granted")
 		}
 		if !domain.ScopeCoversNode(actor.Scopes, *target.NodeID, target.NodeGroupID) {
 			return a.refuse(ctx, actor, target, "scope_not_granted")

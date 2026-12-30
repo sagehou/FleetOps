@@ -201,6 +201,8 @@ jobs:
             TestCompatibilityInitializeAndSessionFlow
             TestSessionIsRequiredAndBoundToPrincipal
             TestPermissionAuthorizerIsWired
+            TestMetricGroupAuthorization
+            TestMetricGroupHTTPRead
             TestMCPPermissionAuthorizerEnforcesMatrix
             TestSubscriptionsListenBuildsAcknowledgedStream
             TestListenStreamAcknowledgesAndEmitsEvents

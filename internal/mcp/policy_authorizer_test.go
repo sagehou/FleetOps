@@ -10,6 +10,13 @@ import (
 	"github.com/sagehou/FleetOps/internal/mcp"
 )
 
+type matrixMetricGroups map[domain.NodeID]domain.NodeGroupID
+
+func (groups matrixMetricGroups) MetricGroupAllows(_ context.Context, actor app.Actor, nodeID domain.NodeID) (bool, error) {
+	groupID, found := groups[nodeID]
+	return found && actor.NodeScope().AllowsNode(nodeID, &groupID), nil
+}
+
 // TestMCPPermissionAuthorizerEnforcesMatrix covers the production MCP authorizer: a permission
 // alone is not enough, the target must also be inside the resolved scope.
 func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
@@ -51,7 +58,7 @@ func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
 	}
-	authorizer := &mcp.PermissionAuthorizer{}
+	authorizer := &mcp.PermissionAuthorizer{MetricGroups: matrixMetricGroups{nodeID: groupID}}
 	cases := []struct {
 		name   string
 		actor  app.Actor
@@ -108,8 +115,21 @@ func TestMCPPermissionAuthorizerEnforcesMatrix(t *testing.T) {
 		{
 			name:   "operator reads metrics",
 			actor:  operator,
+			target: mcp.Target{Action: mcp.ActionReadNodeMetrics, NodeID: &nodeID},
+			allow:  true,
+		},
+		{
+			name:   "current membership confirms the supplied group",
+			actor:  operator,
 			target: mcp.Target{Action: mcp.ActionReadNodeMetrics, NodeID: &nodeID, NodeGroupID: &groupID},
 			allow:  true,
+		},
+		{
+			name:   "asserted group cannot grant another node",
+			actor:  operator,
+			target: mcp.Target{Action: mcp.ActionReadNodeMetrics, NodeID: &otherNodeID, NodeGroupID: &groupID},
+			allow:  false,
+			reason: "scope_not_granted",
 		},
 		{
 			name:   "group scope covers its node",
