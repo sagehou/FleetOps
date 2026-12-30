@@ -543,8 +543,7 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		}
 		switch updated.Status {
 		case generated.TaskStatusRunning:
-			// A progress write can succeed past the renewal ceiling. Both
-			// timestamps are from the server. Anchor their difference at send
+			// Both timestamps are from the server. Anchor their difference at send
 			// time so transport delay consumes the budget, even with clock skew.
 			if updated.ClaimedByAgentID == nil || string(*updated.ClaimedByAgentID) != l.options.AgentID ||
 				updated.UpdatedAt.IsZero() || updated.LeaseExpiresAt == nil || !updated.LeaseExpiresAt.After(updated.UpdatedAt) {

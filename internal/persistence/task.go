@@ -314,3 +314,24 @@ type TaskAttempt struct {
 	LeaseExpiresAt domain.Timestamp
 	FinishedAt     *domain.Timestamp
 }
+
+// GrantChangeTx surrounds an authorization mutation with the Task Engine's
+// before/after check in the caller's SQLite transaction.
+type GrantChangeTx func(context.Context, Repositories, func() error) (func(), error)
+
+// Write publishes changes only for the writer attempt that actually committed.
+func (check GrantChangeTx) Write(ctx context.Context, store Store, mutate func(context.Context, Repositories) error) error {
+	if check == nil {
+		return errors.New("task authorization check unavailable")
+	}
+	var notify func()
+	err := store.WriteTx(ctx, func(ctx context.Context, repos Repositories) error {
+		var err error
+		notify, err = check(ctx, repos, func() error { return mutate(ctx, repos) })
+		return err
+	})
+	if err == nil && notify != nil {
+		notify()
+	}
+	return err
+}

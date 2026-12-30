@@ -42,11 +42,18 @@ func seedRevocationBatch(t *testing.T, h *harness, count int) map[string]domain.
 			case count + 3:
 				want[id] = contract.TaskStatusSucceeded
 			}
-			task, err := domain.HydrateTask(id, contract.TaskStatusApproved, "systemd.restart",
+			task, err := domain.HydrateTask(id, contract.TaskStatusApproved, domain.OperationSystemdRestart,
 				contract.RiskLevelHigh, operator().Principal)
 			if err != nil {
 				return err
 			}
+			step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, domain.OperationSystemdRestart)
+			if err != nil {
+				return err
+			}
+			step.FailurePolicy = contract.TaskStepFailurePolicyStopDependents
+			step.ParametersHash = "sha256:params"
+			task.Steps = []domain.TaskStep{*step}
 			task.CreatedAt, task.UpdatedAt = testNow, testNow
 			task.ExpiresAt = &expires
 			task.Targets = []domain.ResourceScope{scope}
@@ -283,4 +290,8 @@ func TestAgentRevocationRollsBackAndReplaysAfterRestart(t *testing.T) {
 	if err != nil || changed != 0 {
 		t.Fatalf("expected an idempotent retry, got count=%d err=%v", changed, err)
 	}
+}
+
+func (r *countingTaskRevoker) ChangeGrantsTx(ctx context.Context, repos persistence.Repositories, change func() error) (func(), error) {
+	return r.engine.ChangeGrantsTx(ctx, repos, change)
 }

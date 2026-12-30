@@ -136,8 +136,10 @@ Agent snapshots. The role change, removal count and audit commit together.
 Another role can preserve an existing grant. Restoring a lost permission later
 requires an explicit Agent grant. Read grants and empty snapshot markers survive.
 Grant and capability changes recheck the caller, owner and target scopes inside
-the write transaction. Task cancellation and execution checks remain under #289,
-and scope replacement under #290. Production task polling remains disabled.
+the write transaction. Removing a server capability deletes that Agent's matching
+host write grants. Re-adding the capability leaves those grants empty. A local
+poll's temporary capability declaration has no such effect. Production task
+polling remains disabled.
 
 The Control Plane mounts the MCP HTTP handler through `mcpapi.New` in
 `cmd/fleetops-controlplane`. The standalone `mcp.PermissionAuthorizer` tests
@@ -216,9 +218,11 @@ appears as a PASS line in a second job.
 - **Global collection policy remains instance-scoped.** A scoped administrator can operate nodes in
   their scope, but the shared global policy object is intentionally not editable without instance
   scope.
-- **Role and scope edits still need propagation to accepted tasks.** This path covers
-  disabling an account. The separate Agent revocation path uses its own transaction order.
-  A recorded cooperative stop request needs confirmation at a safe checkpoint.
+- **Host task authorization.** Role and Agent edits now check registered host tasks
+  in the same transaction. Losing the last authorization cancels pending work or
+  requests a cooperative stop. A recorded request still needs confirmation at a
+  safe checkpoint. #289 tracks remaining dispatch checks, #290 scope replacement
+  and #291 the complete authorization chain.
 
 ## Node group application service (#245)
 

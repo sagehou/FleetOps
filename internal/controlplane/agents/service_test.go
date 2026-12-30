@@ -795,3 +795,7 @@ func TestSetCapabilitiesGrantsLifecycleAndAudits(t *testing.T) {
 
 // stringPtr returns a pointer to value.
 func stringPtr(value string) *string { return &value }
+
+func (*stubTaskRevoker) ChangeGrantsTx(_ context.Context, _ persistence.Repositories, change func() error) (func(), error) {
+	return nil, change()
+}

@@ -207,3 +207,7 @@ func TestEnrollmentBootstrap(t *testing.T) {
 	c.Step("replay and revoked tokens both failed with 409; node is active and the token stayed out of the URL")
 	c.Pass()
 }
+
+func (noopTaskRevoker) ChangeGrantsTx(_ context.Context, _ persistence.Repositories, change func() error) (func(), error) {
+	return nil, change()
+}

@@ -165,7 +165,7 @@ func (r *rbacRepo) ListCustomRoleUserIDs(ctx context.Context, id domain.CustomRo
 	return ids, mapError(rows.Err())
 }
 
-func (r *rbacRepo) RemoveAgentHostWrites(ctx context.Context, ownerID domain.UserID, lost []domain.Permission) (int, error) {
+func (r *rbacRepo) RemoveAgentHostWrites(ctx context.Context, ownerID domain.UserID, agentID *domain.AgentIdentityID, lost []domain.Permission) (int, error) {
 	if ownerID == "" {
 		return 0, fmt.Errorf("%w: missing Agent owner", persistence.ErrInvalidRecord)
 	}
@@ -182,8 +182,9 @@ func (r *rbacRepo) RemoveAgentHostWrites(ctx context.Context, ownerID domain.Use
 		count = 0
 		for _, permission := range lost {
 			result, err := tx.ExecContext(ctx, `DELETE FROM rbac_agent_permission_grants
-				WHERE permission = ? AND agent_id IN (SELECT id FROM agent_identities WHERE owning_user_id = ?)`,
-				permission, ownerID)
+				WHERE permission = ? AND agent_id IN (SELECT id FROM agent_identities WHERE owning_user_id = ?)
+				  AND (? IS NULL OR agent_id = ?)`,
+				permission, ownerID, agentID, agentID)
 			if err != nil {
 				return err
 			}

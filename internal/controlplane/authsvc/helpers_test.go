@@ -83,6 +83,7 @@ func newServiceWithConfig(t *testing.T, configure func(*authsvc.Config)) (*auths
 		Logger:        slog.New(slog.DiscardHandler),
 	}
 	config.RevokeUserTasksTx = engine.RevokeUserTasksTx
+	config.ChangeGrantsTx = engine.ChangeGrantsTx
 	if configure != nil {
 		configure(&config)
 	}

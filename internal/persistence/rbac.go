@@ -31,8 +31,8 @@ type RBACRepository interface {
 	// ListCustomRoleUserIDs returns the role's bound accounts in ID order.
 	ListCustomRoleUserIDs(ctx context.Context, id domain.CustomRoleID) ([]domain.UserID, error)
 	// RemoveAgentHostWrites deletes only the lost write grants for one owner's
-	// identities, preserving the snapshot marker and all unrelated grant rows.
-	RemoveAgentHostWrites(ctx context.Context, ownerID domain.UserID, lost []domain.Permission) (int, error)
+	// identities, optionally restricted to one Agent. Preserve snapshot markers.
+	RemoveAgentHostWrites(ctx context.Context, ownerID domain.UserID, agentID *domain.AgentIdentityID, lost []domain.Permission) (int, error)
 
 	// ListUserCustomRoles returns only active custom roles bound to the account.
 	ListUserCustomRoles(ctx context.Context, userID domain.UserID) ([]domain.CustomRole, error)

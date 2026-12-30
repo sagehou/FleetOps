@@ -64,7 +64,7 @@ func pruneHostWrites(ctx context.Context, repos persistence.Repositories, owners
 		if len(lost) == 0 {
 			continue
 		}
-		count, err := repos.RBAC().RemoveAgentHostWrites(ctx, owner.userID, lost)
+		count, err := repos.RBAC().RemoveAgentHostWrites(ctx, owner.userID, nil, lost)
 		if err != nil {
 			return 0, err
 		}

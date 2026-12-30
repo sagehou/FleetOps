@@ -118,7 +118,7 @@ func (s *Service) UpdateRole(ctx context.Context, actx app.AuthContext, id domai
 	if len(updated.Description) > 512 {
 		return domain.CustomRole{}, fieldError("description", errors.New("description must be at most 512 characters"))
 	}
-	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	err = s.cfg.ChangeGrantsTx.Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := s.checkRoleWriter(ctx, repos, actx.User.ID, updated.Permissions); err != nil {
 			return err
 		}
@@ -163,7 +163,7 @@ func (s *Service) ArchiveRole(ctx context.Context, actx app.AuthContext, id doma
 		return mapStoreError(err)
 	}
 	now := s.now()
-	return mapStoreError(s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	return mapStoreError(s.cfg.ChangeGrantsTx.Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := s.checkRoleWriter(ctx, repos, actx.User.ID, nil); err != nil {
 			return err
 		}
@@ -199,7 +199,7 @@ func (s *Service) AssignCustomRole(
 		return domain.User{}, app.NewAuthError(app.AuthCodeConflict, "an account cannot change its own custom roles")
 	}
 	now := s.now()
-	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	err := s.cfg.ChangeGrantsTx.Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		caller, target, err := s.managedAccount(ctx, repos, actx, userID, domain.PermissionRolesManage)
 		if err != nil {
 			return err

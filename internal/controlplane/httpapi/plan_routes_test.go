@@ -113,6 +113,12 @@ func seedRouteOwner(t *testing.T, store *sqlitestore.Store, owner domain.User, n
 	}); err != nil {
 		t.Fatalf("create plan owner: %v", err)
 	}
+	if err := store.Auth().SetRole(t.Context(), owner.ID, owner.Role, owner.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Auth().SetScopes(t.Context(), owner.ID, owner.Scopes); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func mustAudit(t *testing.T, store *sqlitestore.Store) *controlplaneaudit.Service {

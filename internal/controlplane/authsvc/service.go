@@ -53,6 +53,8 @@ type Config struct {
 	// uses the chained persistence writer directly; production wiring injects the audit
 	// application service so checkpoint policy and redaction are shared with every module.
 	Audit AuditRecorder
+	// ChangeGrantsTx atomically stops tasks that lose their last authorization.
+	ChangeGrantsTx persistence.GrantChangeTx
 	// RevokeUserTasksTx stages task changes with the account mutation. Its
 	// notification is valid only for the transaction attempt that commits.
 	RevokeUserTasksTx func(context.Context, persistence.Repositories, domain.UserID, domain.Timestamp) (int, func(), error)
@@ -265,6 +267,44 @@ func (s *Service) RotateSetupToken(ctx context.Context) (string, error) {
 
 // loadUser reads the authorization-relevant account projection inside the caller's view.
 func (s *Service) loadUser(ctx context.Context, repos persistence.Repositories, userID string) (domain.User, error) {
+	user, err := readUserAuthority(ctx, repos, userID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if credential, credErr := repos.Auth().GetCredential(ctx, userID); credErr == nil {
+		user.LastLoginAt = credential.LastLoginAt
+	} else if !errors.Is(credErr, persistence.ErrNotFound) {
+		return domain.User{}, credErr
+	}
+	if factor, factorErr := repos.Auth().GetTOTP(ctx, userID); factorErr == nil {
+		user.MFAEnrolled = factor.ConfirmedAt != nil
+	} else if !errors.Is(factorErr, persistence.ErrNotFound) {
+		return domain.User{}, factorErr
+	}
+	if err := user.Validate(); err != nil {
+		return domain.User{}, fmt.Errorf("stored account is invalid: %w", err)
+	}
+	return user, nil
+}
+
+// CurrentUserGrants resolves an authenticated principal in the caller's
+// transaction without fetching credentials, factors or session secrets.
+func CurrentUserGrants(ctx context.Context, repos persistence.Repositories, id domain.UserID) (app.Actor, error) {
+	user, err := readUserAuthority(ctx, repos, id)
+	if errors.Is(err, persistence.ErrNotFound) || (err == nil && user.Status != domain.UserStatusActive) {
+		return app.Actor{}, app.NewAuthError(app.AuthCodePermissionDenied, "the account is unavailable")
+	}
+	if err != nil {
+		return app.Actor{}, err
+	}
+	scopes, err := resolveEffectiveScopes(ctx, repos, user.Scopes)
+	if err != nil {
+		return app.Actor{}, err
+	}
+	return app.AuthContext{User: user, EffectiveScopes: scopes}.Actor(domain.TransportInternal), nil
+}
+
+func readUserAuthority(ctx context.Context, repos persistence.Repositories, userID domain.UserID) (domain.User, error) {
 	account, err := repos.Users().GetUser(ctx, userID)
 	if err != nil {
 		return domain.User{}, err
@@ -298,19 +338,6 @@ func (s *Service) loadUser(ctx context.Context, repos persistence.Repositories, 
 	}
 	if account.Status != persistence.UserStatusActive {
 		user.Status = domain.UserStatusDisabled
-	}
-	if credential, credErr := repos.Auth().GetCredential(ctx, userID); credErr == nil {
-		user.LastLoginAt = credential.LastLoginAt
-	} else if !errors.Is(credErr, persistence.ErrNotFound) {
-		return domain.User{}, credErr
-	}
-	if factor, factorErr := repos.Auth().GetTOTP(ctx, userID); factorErr == nil {
-		user.MFAEnrolled = factor.ConfirmedAt != nil
-	} else if !errors.Is(factorErr, persistence.ErrNotFound) {
-		return domain.User{}, factorErr
-	}
-	if err := user.Validate(); err != nil {
-		return domain.User{}, fmt.Errorf("stored account is invalid: %w", err)
 	}
 	return user, nil
 }

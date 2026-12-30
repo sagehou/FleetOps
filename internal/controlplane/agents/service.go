@@ -119,6 +119,7 @@ type Config struct {
 
 // TaskRevoker stops the tasks an Agent holds after its permission is revoked.
 type TaskRevoker interface {
+	ChangeGrantsTx(context.Context, persistence.Repositories, func() error) (func(), error)
 	CancelOnPermissionRevocation(ctx context.Context, agentID domain.AgentIdentityID, reason string) (int, error)
 }
 
@@ -903,7 +904,10 @@ func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.Agen
 	}
 	effectiveScopes := append([]domain.ResourceScope(nil), scopes...)
 	now := s.now()
-	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	if s.tasks == nil {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
+	}
+	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := verifyGrantChange(ctx, repos, actor, agent, requested, effectiveScopes); err != nil {
 			return err
 		}
@@ -983,14 +987,26 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 			"the capability grants a permission the caller does not hold")
 	}
 	now := s.now()
-	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	if s.tasks == nil {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
+	}
+	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := verifyGrantChange(ctx, repos, actor, agent, derived, targets); err != nil {
+			return err
+		}
+		current, err := repos.Agents().GetAgentIdentity(ctx, agent.ID)
+		if err != nil {
+			return err
+		}
+		lost := withdrawnWrites(current.Capabilities, seen)
+		removed, err := repos.RBAC().RemoveAgentHostWrites(ctx, current.OwningUserID, &current.ID, lost)
+		if err != nil {
 			return err
 		}
 		if err := repos.Agents().SetAgentCapabilities(ctx, agent.ID, normalized, actor.Principal.ID, now); err != nil {
 			return err
 		}
-		return s.appendCapabilitiesAudit(ctx, repos, actor, agent, normalized, now)
+		return s.appendCapabilitiesAudit(ctx, repos, actor, current, normalized, removed, now)
 	})
 	if err != nil {
 		return app.CapabilityView{}, mapStoreError(err)
@@ -999,7 +1015,7 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 }
 
 // appendCapabilitiesAudit records one capability replacement in the shared chain.
-func (s *Service) appendCapabilitiesAudit(ctx context.Context, repos persistence.Repositories, actor app.Actor, agent domain.AgentIdentity, capabilities []domain.AgentCapability, now domain.Timestamp) error {
+func (s *Service) appendCapabilitiesAudit(ctx context.Context, repos persistence.Repositories, actor app.Actor, agent domain.AgentIdentity, capabilities []domain.AgentCapability, removed int, now domain.Timestamp) error {
 	eventID, err := s.newID()
 	if err != nil {
 		return err
@@ -1033,8 +1049,9 @@ func (s *Service) appendCapabilitiesAudit(ctx context.Context, repos persistence
 			RedactedFieldCount: 0,
 		},
 		Detail: map[string]any{
-			"agent_id":     agent.ID,
-			"capabilities": kinds,
+			"agent_id":                  agent.ID,
+			"capabilities":              kinds,
+			"removed_host_write_grants": removed,
 		},
 	}
 	_, err = repos.Audit().AppendAuditEvent(ctx, event)

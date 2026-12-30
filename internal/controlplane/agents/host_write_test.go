@@ -191,6 +191,43 @@ func TestAgentHostWriteSnapshotIsolation(t *testing.T) {
 		hostWriteAssertNone(t, "over-granted Operator-owned Agent", operatorActor.Permissions)
 	})
 
+	t.Run("restoring_capability_cannot_restore_writes", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		agent := hostWriteEnrollAgent(t, f)
+		replace := func(caps []domain.AgentCapability) {
+			t.Helper()
+			if _, err := f.agents.SetCapabilities(f.ctx, f.actor, agent.ID, caps); err != nil {
+				t.Fatal(err)
+			}
+		}
+		replace(hostWriteAllCapabilities())
+		write := append(hostWritePermissions(), domain.PermissionResourcesRead)
+		if _, err := f.agents.SetGrants(f.ctx, f.actor, agent.ID, app.AgentGrantInput{Permissions: write}); err != nil {
+			t.Fatal(err)
+		}
+		replace([]domain.AgentCapability{{Kind: contract.AgentCapabilityKindSystemdLifecycle}})
+		replace(hostWriteAllCapabilities())
+		current, err := f.agents.ResolveAgentActor(f.ctx, agent.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range write {
+			want := p == domain.PermissionResourcesRead || p == domain.PermissionSystemdUnitWrite ||
+				p == domain.PermissionSystemdDaemonReload || p == domain.PermissionSystemdDropinWrite
+			if current.Can(p) != want {
+				t.Errorf("permission %s after capability restoration: want %v", p, want)
+			}
+		}
+		replace(nil)
+		replace(hostWriteAllCapabilities())
+		current, err = f.agents.ResolveAgentActor(f.ctx, agent.ID)
+		if err != nil || !current.Can(domain.PermissionResourcesRead) {
+			t.Fatalf("read grant lost: %v", err)
+		}
+		hostWriteAssertNone(t, "restored all server capabilities", current.Permissions)
+	})
+
 	t.Run("missing_snapshot_filters_residual_writes", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
