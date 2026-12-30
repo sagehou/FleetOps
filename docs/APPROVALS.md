@@ -135,11 +135,11 @@ A decision requires all of the following; any refusal is a stable problem code:
 | approval is still `pending` and inside its window | `approval_expired` / state conflict |
 | plan is still `proposed` | `plan_not_executable` |
 
-Fresh MFA is five minutes (`domain.StepUpWindow`). The adapter copies `session.MFAAt` into the
-actor's `StepUpAt`; the service rechecks it against its own clock. A client cannot manufacture the
-instant. The request's `step_up_method` is recorded as evidence; the authoritative security fact is
-the session's MFA instant, because the session records when MFA happened but not which factor was
-used.
+Fresh MFA uses a five-minute window (`domain.StepUpWindow`). The adapter copies
+`session.MFAAt` into the actor's `StepUpAt` and the service checks it against its own clock.
+Local verification also records `totp` or `recovery_code` in the server-side session.
+Sessions created before migration 0040 and trusted IdP logins without local verification
+have no recorded local method. A password change preserves the original session evidence.
 
 **Self-approval** is allowed only when the requester also holds `plans.approve` (the Owner/Admin
 presets) and has fresh MFA. The decision is marked `self_approved` on the approval row and in audit.
@@ -289,5 +289,6 @@ list, so a renamed or removed acceptance test fails the gate instead of shrinkin
   unchanged. This is the #43 "re-verify before execution" rule (see "Execution step-up" above).
 - **Emergency override and Unknown reconciliation.** Implemented by #43; see
   [TASK-ENGINE.md](TASK-ENGINE.md#unknown-outcome-reconciliation) and "Emergency override" above.
-- **Step-up factor evidence.** The session stores the MFA instant, not the factor. The request's
-  declared method is recorded; the freshness check is the security boundary.
+- **Step-up factor evidence.** The REST adapter still records the request's `step_up_method`
+  without comparing it with the stored session method. Treat the recorded approval method
+  as a client assertion until the adapter enforces that comparison.
