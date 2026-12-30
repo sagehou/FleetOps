@@ -203,6 +203,34 @@ func TestClaimWaitGrantRevocationDeniesWithoutLease(t *testing.T) {
 	})
 }
 
+func TestClaimWaitPermissionRemovalDeniesWithoutLease(t *testing.T) {
+	t.Parallel()
+	local := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: routeNodeID}
+	runWaitClaimDenial(t, waitClaimDenialCase{
+		key: "wait-permission-removed",
+		prepare: func(ctx context.Context, server *taskRouteServer, _ *sqlitestore.Store, operator app.Actor) error {
+			return setWaitGrants(ctx, server, operator, local)
+		},
+		change: func(ctx context.Context, server *taskRouteServer, _ *sqlitestore.Store, operator app.Actor) error {
+			operator.Role = domain.RoleOwner
+			view, err := server.agents.SetGrants(ctx, operator, routeAgentID, app.AgentGrantInput{
+				Permissions: []domain.Permission{domain.PermissionResourcesRead, domain.PermissionNodesOperate},
+				Scopes:      []domain.ResourceScope{local},
+			})
+			if err != nil {
+				return err
+			}
+			if len(view.EffectiveScope) != 1 || view.EffectiveScope[0] != local {
+				return fmt.Errorf("permission update changed the node scope")
+			}
+			if len(view.EffectivePermissions) != 2 {
+				return fmt.Errorf("expected two remaining permissions, got %d", len(view.EffectivePermissions))
+			}
+			return nil
+		},
+	})
+}
+
 func TestClaimWaitDisabledIdentityDeniesWithoutLease(t *testing.T) {
 	t.Parallel()
 	t.Run("agent_revoked", func(t *testing.T) {
