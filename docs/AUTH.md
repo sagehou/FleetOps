@@ -88,8 +88,9 @@ part of a normal installation and requires filesystem access to the data volume.
   origin and instance. The credential update, revocation of all prior sessions and issuance of the
   replacement commit together. The new session inherits only the original row's MFA method and
   instant. This cannot refresh stale MFA or borrow another session's newer evidence.
-- The local method is internal to the server. The REST approval adapter still needs to match
-  the request method against this record before clients can rely on the method in approval audit.
+- REST approval, rejection and renewal compare the requested step-up method with the
+  verified local method on the authenticated session. A missing or mismatched method
+  cannot authorize a decision. See [approval checks](APPROVALS.md).
 - Deactivation revokes every session, every owned Agent identity and every resource scope in one
   transaction; re-enabling the account requires an administrator to reauthorize it. Administrator
   resets revoke every session immediately. There is no grace period.
