@@ -26,6 +26,7 @@ import type {
   NodeList,
   NodeStatus,
   TaskList,
+  TaskStatus,
 } from './schema.gen.js'
 
 /** Options for {@link listNodes}. */
@@ -46,6 +47,7 @@ export interface EventListFilter {
 
 /** Options for {@link listTasks}. */
 export interface TaskListFilter {
+  readonly status?: TaskStatus | undefined
   readonly nodeId?: string | undefined
   readonly limit?: number | undefined
   readonly cursor?: string | undefined
@@ -185,6 +187,7 @@ export function listTasks(
 ): Promise<TaskList> {
   const params = new URLSearchParams()
   params.set('limit', String(filter.limit ?? 10))
+  setOptional(params, 'status', filter.status)
   setOptional(params, 'node_id', filter.nodeId)
   setOptional(params, 'cursor', filter.cursor)
   return client.get<TaskList>(withQuery('/tasks', params), requestOptions(signal))

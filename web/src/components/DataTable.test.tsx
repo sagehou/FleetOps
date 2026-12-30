@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { describe, expect, it } from 'vitest'
 
@@ -54,5 +54,36 @@ describe('DataTable', () => {
     )
 
     expect(screen.getByText('No nodes')).toBeInTheDocument()
+  })
+
+  it('sorts rows when a column provides sortValue', () => {
+    const sortableColumns: readonly DataTableColumn<Row>[] = [
+      { key: 'name', header: 'Name', render: (row) => row.name, sortValue: (row) => row.name },
+      { key: 'status', header: 'Status', render: (row) => row.status, align: 'right' },
+    ]
+    const { container } = withProvider(
+      <DataTable
+        caption="Sortable nodes"
+        columns={sortableColumns}
+        rows={[
+          { id: '2', name: 'zeta', status: 'online' },
+          { id: '1', name: 'alpha', status: 'offline' },
+        ]}
+        rowKey={(row) => row.id}
+      />,
+    )
+
+    const sortBtn = screen.getByRole('button', { name: 'Name' })
+    fireEvent.click(sortBtn)
+    const cellsAsc = [...container.querySelectorAll('tbody tr td:first-child')].map(
+      (cell) => cell.textContent,
+    )
+    expect(cellsAsc).toEqual(['alpha', 'zeta'])
+
+    fireEvent.click(sortBtn)
+    const cellsDesc = [...container.querySelectorAll('tbody tr td:first-child')].map(
+      (cell) => cell.textContent,
+    )
+    expect(cellsDesc).toEqual(['zeta', 'alpha'])
   })
 })

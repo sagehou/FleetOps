@@ -22,8 +22,13 @@
     "test:real-cp": "vitest run src/test/real-cp-e2e.test.ts"
   },
   "dependencies": {
+    "@floating-ui/react-dom": "^2.1.10",
+    "@tanstack/react-table": "^9.3.8",
+    "cmdk": "^1.1.1",
+    "input-otp": "^1.5.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "sonner": "^2.0.8"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

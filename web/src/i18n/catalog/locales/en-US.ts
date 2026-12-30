@@ -55,10 +55,29 @@ export const messages = {
     settings: 'Settings',
     account: 'Account',
   },
+  navGroup: {
+    fleet: 'Fleet',
+    operations: 'Operations',
+    governance: 'Governance',
+    system: 'System',
+  },
+  command: {
+    suggestions: 'Command suggestions',
+    notifications: 'Notifications',
+    trigger: 'Search or command…',
+    openLabel: 'Open command palette',
+    placeholder: 'Jump to a page or switch theme…',
+    empty: 'No matching commands.',
+    groupNavigation: 'Navigation',
+    groupTheme: 'Theme',
+    themeChanged: 'Theme updated.',
+    shortcut: '⌘K',
+    escape: 'Esc',
+  },
+  table: {
+    sortable: 'Sortable',
+  },
   pages: {
-    placeholder: {
-      body: 'This area will be available in a later console update.',
-    },
     login: {
       title: 'Sign in',
     },
@@ -420,13 +439,39 @@ export const messages = {
     empty: 'No events have been recorded for this node.',
   },
   tasks: {
+    unknownOnly: 'Unknown outcomes only',
+    noUnknown: 'No unknown outcomes.',
+    firstPage: 'First page',
+    previousPage: 'Previous page',
+    nextPage: 'Next page',
+    pageSort: 'Sort within this page',
+    description: 'Durable task queue, status and outcome details.',
     caption: 'Tasks',
     columns: {
       status: 'Status',
       type: 'Type',
+      risk: 'Risk',
       updatedAt: 'Updated',
     },
     empty: 'No tasks have run for this node.',
+    detail: {
+      title: 'Task details',
+      id: 'Task ID',
+      status: 'Status',
+      risk: 'Risk',
+      planId: 'Plan ID',
+      createdAt: 'Created',
+      updatedAt: 'Updated',
+      unknownTitle: 'Outcome unknown',
+      unknownBody:
+        'A side effect may have occurred. Reconcile actual state before retrying this task.',
+    },
+    risk: {
+      low: 'Low',
+      medium: 'Medium',
+      high: 'High',
+      critical: 'Critical',
+    },
   },
   mcp: {
     title: 'MCP client configuration',
