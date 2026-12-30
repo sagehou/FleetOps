@@ -11,6 +11,7 @@ import { useApiClient } from '../api/context'
 import { listTasks } from '../api/resources'
 import type { Task } from '../api/schema.gen.js'
 import { useApiQuery } from '../api/useApiQuery'
+import { CursorPagination } from '../components/CursorPagination'
 import { DataTable, type DataTableColumn } from '../components/DataTable'
 import { LoadingState } from '../components/LoadingState'
 import { Page } from '../components/Page'
@@ -128,38 +129,7 @@ export function TasksPage() {
         </div>
       ) : null}
 
-      {cursor !== undefined || next !== undefined ? (
-        <div className="page__actions">
-          <span className="text-muted">{t('tasks.pageSort')}</span>
-          {cursor !== undefined ? (
-            <button
-              type="button"
-              className="button button--secondary"
-              onClick={() => changePage([])}
-            >
-              {t('tasks.firstPage')}
-            </button>
-          ) : null}
-          {cursors.length > 1 ? (
-            <button
-              type="button"
-              className="button button--secondary"
-              onClick={() => changePage(cursors.slice(0, -1))}
-            >
-              {t('tasks.previousPage')}
-            </button>
-          ) : null}
-          {next !== undefined ? (
-            <button
-              type="button"
-              className="button button--secondary"
-              onClick={() => changePage([...cursors, next])}
-            >
-              {t('tasks.nextPage')}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <CursorPagination cursors={cursors} next={next} onChange={changePage} />
 
       {tasks.state.status === 'loading' ? (
         <section className="panel">

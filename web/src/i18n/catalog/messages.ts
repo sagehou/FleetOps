@@ -82,6 +82,10 @@ export interface Messages {
     readonly escape: string
   }
   readonly table: {
+    readonly firstPage: string
+    readonly previousPage: string
+    readonly nextPage: string
+    readonly pageSort: string
     readonly sortable: string
   }
   readonly pages: {
@@ -448,10 +452,6 @@ export interface Messages {
   readonly tasks: {
     readonly unknownOnly: string
     readonly noUnknown: string
-    readonly firstPage: string
-    readonly previousPage: string
-    readonly nextPage: string
-    readonly pageSort: string
     readonly description: string
     readonly caption: string
     readonly columns: {

@@ -74,6 +74,10 @@ export const messages = {
     escape: 'Esc',
   },
   table: {
+    firstPage: '首页',
+    previousPage: '上一页',
+    nextPage: '下一页',
+    pageSort: '仅对本页排序',
     sortable: '可排序',
   },
   pages: {
@@ -300,7 +304,7 @@ export const messages = {
   nodes: {
     description: '查看受管主机、上报平台与心跳新鲜度。',
     count: {
-      other: '共 {count, number} 个节点',
+      other: '本页 {count, number} 个节点',
     },
     listTitle: '节点列表',
     createAction: '创建节点',
@@ -435,10 +439,6 @@ export const messages = {
   tasks: {
     unknownOnly: '仅看结果未知',
     noUnknown: '暂无结果未知的任务。',
-    firstPage: '首页',
-    previousPage: '上一页',
-    nextPage: '下一页',
-    pageSort: '仅对本页排序',
     description: '持久化任务队列、状态与执行结果详情。',
     caption: '任务',
     columns: {
