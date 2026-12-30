@@ -263,6 +263,7 @@ func (h *evidenceHarness) createTask(t *testing.T) {
 		At:           decidedAt,
 		Reason:       "reviewed",
 		StepUpMethod: contract.StepUpMethodWebauthn,
+		StepUpAt:     decidedAt,
 	}, plan, principal); err != nil {
 		t.Fatalf("decide approval: %v", err)
 	}

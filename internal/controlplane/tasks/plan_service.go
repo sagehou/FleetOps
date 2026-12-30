@@ -296,10 +296,8 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 			"only a human principal may approve a plan")
 	}
 	now := s.Now()
-	if actor.StepUpMethod == "" || actor.StepUpAt.IsZero() || actor.StepUpAt.After(now) ||
-		now.Sub(actor.StepUpAt) > domain.StepUpWindow {
-		return domain.Approval{}, app.NewAuthError(app.AuthCodeStepUpRequired,
-			"fresh MFA evidence is required to approve or reject a plan")
+	if err := requireFreshStepUp(actor, now); err != nil {
+		return domain.Approval{}, err
 	}
 	reason := strings.TrimSpace(decision.Reason)
 	if len(reason) > maxApprovalReason {
@@ -347,6 +345,14 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 			"the client expected a different plan fingerprint")
 	}
 
+	if storedApproval.Status == contract.ApprovalStatusGranted || storedApproval.Status == contract.ApprovalStatusRejected {
+		if approval.DecidedBy == nil || approval.DecidedBy.ID == "" ||
+			approval.DecidedBy.Kind != actor.Principal.Kind || approval.DecidedBy.ID != actor.Principal.ID {
+			s.recordFailedDecision(ctx, actor, plan, &approval.ID, "different_decider")
+			return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
+				"only the original decider may repeat a decision")
+		}
+	}
 	switch storedApproval.Status {
 	case contract.ApprovalStatusGranted:
 		if decision.Approve {
@@ -397,6 +403,7 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 	decision.At = now
 	decision.Reason = reason
 	decision.StepUpMethod = actor.StepUpMethod
+	decision.StepUpAt = actor.StepUpAt
 	if err := approval.Decide(decision, &plan, actor.Principal); err != nil {
 		switch {
 		case errors.Is(err, domain.ErrPlanFingerprintMismatch):
@@ -410,10 +417,6 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 			return domain.Approval{}, app.NewAuthError(app.AuthCodeStateTransitionRejected, err.Error())
 		}
 	}
-	if approval.StepUp != nil {
-		validUntil := now.Add(domain.StepUpWindow)
-		approval.StepUp.ValidUntil = &validUntil
-	}
 
 	trigger := "approval_rejected"
 	action := domain.AuditActionApprovalRejected
@@ -426,6 +429,13 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 	}
 
 	err = s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		writeAt := s.Now()
+		if err := requireFreshStepUp(actor, writeAt); err != nil {
+			return err
+		}
+		if !writeAt.Before(approval.ExpiresAt) || !writeAt.Before(plan.ExpiresAt) {
+			return app.NewAuthError(app.AuthCodeApprovalExpired, "the approval window has closed")
+		}
 		if updateErr := repos.Plans().SetApprovalStatus(ctx, approval, contract.ApprovalStatusPending, now); updateErr != nil {
 			return updateErr
 		}
@@ -440,6 +450,7 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 			"decision":        map[bool]string{true: "approve", false: "reject"}[decision.Approve],
 			"self_approved":   approval.SelfApproved,
 			"step_up_method":  string(actor.StepUpMethod),
+			"step_up_at":      formatTimestamp(actor.StepUpAt),
 			"decision_reason": approval.DecisionReason,
 			"approval_status": string(approval.Status()),
 			"plan_status":     string(plan.Status()),
