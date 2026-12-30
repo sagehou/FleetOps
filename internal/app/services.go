@@ -262,6 +262,7 @@ type AgentService interface {
 }
 
 // AgentGrantInput narrows an Agent's own permission and resource scope.
+// A nil slice leaves that snapshot untouched. A non-nil empty slice clears it.
 //
 // The values are a snapshot, not a reference to a role: a later permission increase on the
 // owning account must not silently widen an existing Agent. The service intersects the requested

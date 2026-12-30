@@ -202,7 +202,13 @@ func agentAuthorization(ctx context.Context, repos persistence.Repositories, age
 		return agentGrant{}, fmt.Errorf("read Agent scope grants: %w", err)
 	}
 	if len(scopes) == 0 {
-		scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}
+		_, explicit, err := repos.RBAC().AgentGrantVersion(ctx, agent.ID)
+		if err != nil {
+			return agentGrant{}, fmt.Errorf("read Agent scope snapshot: %w", err)
+		}
+		if !explicit {
+			scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}
+		}
 	}
 	ownerScopes, err := expandOwnerScopes(ctx, repos, authorization.Scopes)
 	if err != nil {

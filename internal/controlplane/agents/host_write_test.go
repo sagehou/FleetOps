@@ -2,6 +2,7 @@ package agents_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/app"
@@ -18,6 +19,58 @@ import (
 // the owning user's ceiling, and granting capabilities never mints a write permission.
 func TestAgentHostWriteSnapshotIsolation(t *testing.T) {
 	t.Parallel()
+
+	t.Run("scope_clear_is_durable_and_omission_preserves_each_snapshot", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		agent := hostWriteEnrollAgent(t, f)
+		ctx := f.ctx
+		version := func(explicit bool) int64 {
+			t.Helper()
+			v, marked, err := f.store.RBAC().AgentGrantVersion(ctx, agent.ID)
+			if err != nil || v < 1 || marked != explicit {
+				t.Fatalf("version=%d explicit=%v want explicit=%v: %v", v, marked, explicit, err)
+			}
+			return v
+		}
+		bound := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: agent.NodeID}
+		initial, err := f.agents.ResolveAgentActor(ctx, agent.ID)
+		if err != nil || !slices.Equal(initial.Scopes, []domain.ResourceScope{bound}) || len(initial.Permissions) == 0 {
+			t.Fatalf("enrollment did not preserve node binding and read grants: %v", err)
+		}
+		before := version(false)
+		view, err := f.agents.SetGrants(ctx, f.actor, agent.ID, app.AgentGrantInput{Scopes: []domain.ResourceScope{}})
+		if err != nil || len(view.EffectiveScope) != 0 || !slices.Equal(view.EffectivePermissions, initial.Permissions) {
+			t.Fatalf("scope-only clear changed permissions or restored the node: %v", err)
+		}
+		cleared := version(true)
+		if cleared <= before {
+			t.Fatal("scope clear did not invalidate the old version")
+		}
+		read := []domain.Permission{domain.PermissionResourcesRead}
+		view, err = f.agents.SetGrants(ctx, f.actor, agent.ID, app.AgentGrantInput{Permissions: read})
+		if err != nil || len(view.EffectiveScope) != 0 || !slices.Equal(view.EffectivePermissions, read) {
+			t.Fatalf("permission-only update restored the node or lost read grants: %v", err)
+		}
+		updated := version(true)
+		if updated <= cleared {
+			t.Fatal("permission change did not invalidate the old version")
+		}
+		for _, bad := range []app.AgentGrantInput{
+			{},
+			{Scopes: []domain.ResourceScope{bound, bound}},
+			{Permissions: []domain.Permission{read[0], read[0]}},
+			{Scopes: []domain.ResourceScope{bound, {Type: contract.ScopeTypeNode, ID: "29000001-0000-4000-8000-000000000001"}}},
+		} {
+			if _, err := f.agents.SetGrants(ctx, f.actor, agent.ID, bad); !isAuthCode(err, app.AuthCodeValidationFailed) {
+				t.Fatalf("malformed or mixed grant accepted: %v", err)
+			}
+		}
+		resolved, err := f.agents.ResolveAgentActor(ctx, agent.ID)
+		if err != nil || len(resolved.Scopes) != 0 || !slices.Equal(resolved.Permissions, read) || version(true) != updated {
+			t.Fatalf("rejected input changed cleared grants: %v", err)
+		}
+	})
 
 	t.Run("explicit_empty_snapshot_and_set_capabilities", func(t *testing.T) {
 		t.Parallel()

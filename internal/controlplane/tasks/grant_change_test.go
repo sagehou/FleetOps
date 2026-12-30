@@ -200,3 +200,39 @@ func TestRoleChangeRevokesHostTasksInWriter(t *testing.T) {
 		}
 	}
 }
+
+func TestScopeClearRevokesAcrossPagesAndSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t)
+	seedGrantChange(t, h)
+	const count = persistence.MaxPageLimit + 1
+	want := seedRevocationBatch(t, h, count)
+	want[fmt.Sprintf("abcd0000-0000-4000-8000-%012d", count+1)] = contract.TaskStatusCancelled
+	admin := operator()
+	admin.Role = domain.RoleAdmin
+	service := newAgentService(t, h)
+	view, err := service.SetGrants(ctx, admin, testAgentID, app.AgentGrantInput{Scopes: []domain.ResourceScope{}})
+	if err != nil || len(view.EffectiveScope) != 0 || len(view.EffectivePermissions) != 1 {
+		t.Fatalf("clear scopes only: %v", err)
+	}
+	checkRevocationBatch(t, h, want, true)
+	version, explicit, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
+	if err != nil || !explicit {
+		t.Fatalf("scope marker missing: %v", err)
+	}
+	h = reopenClaimReplayHarness(t, h)
+	service = newAgentService(t, h)
+	current, marked, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
+	if err != nil || !marked || current != version {
+		t.Fatalf("restart changed scope state: %v", err)
+	}
+	actor, err := service.ResolveAgentActor(ctx, testAgentID)
+	if err != nil || len(actor.Scopes) != 0 {
+		t.Fatalf("restart restored the bound node: %v", err)
+	}
+	if _, err := service.SetGrants(ctx, admin, testAgentID, app.AgentGrantInput{Scopes: []domain.ResourceScope{domain.InstanceScope()}}); err != nil {
+		t.Fatal(err)
+	}
+	checkRevocationBatch(t, h, want, true)
+}

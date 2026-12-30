@@ -366,6 +366,14 @@ func (a *authRepo) SetRole(ctx context.Context, userID string, role domain.Role,
 
 func (a *authRepo) SetScopes(ctx context.Context, userID string, scopes []domain.ResourceScope) error {
 	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx,
+			`UPDATE users SET scope_version = scope_version + 1 WHERE id = ?`, userID)
+		if err != nil {
+			return err
+		}
+		if err := requireAffected(result, "user", userID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_scopes WHERE user_id = ?`, userID); err != nil {
 			return err
 		}

@@ -109,8 +109,9 @@ An Agent has its own snapshot of permissions and scopes:
 - capability-derived permissions snapshotted at enrollment in
   `rbac_agent_permission_grants`, together with an explicit snapshot marker;
 - explicit permission grants stored in the same table by an authorized grant operation;
-- an explicit scope narrowing in `rbac_agent_scope_grants`, or its node binding when no narrowing
-  exists.
+- an explicit scope narrowing in `rbac_agent_scope_grants`. Only an identity with no scope rows
+  and no `scope_explicit` marker falls back to its bound node. An explicit empty array removes
+  all scope. A later permission-only replacement preserves that decision.
 
 The effective Agent permission set is the intersection of that snapshot with the owning user's
 current permissions. The effective scope is the intersection of the Agent scope with the owning

@@ -135,6 +135,53 @@ func TestRBACAgentGrantsAndOwnerRevocation(t *testing.T) {
 	if len(storedScopes) != 1 || storedScopes[0].ID != node.ID {
 		t.Fatalf("stored Agent scopes = %v, want the node scope", storedScopes)
 	}
+	agentVersion, explicit, err := store.RBAC().AgentGrantVersion(ctx, agent.ID)
+	if err != nil || !explicit {
+		t.Fatalf("expected explicit Agent scope: %v", err)
+	}
+	userVersion, err := store.RBAC().UserScopeVersion(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollback := errors.New("abort grant changes")
+	err = store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := repos.Auth().SetScopes(ctx, userID, nil); err != nil {
+			return err
+		}
+		if err := repos.RBAC().SetAgentScopeGrants(ctx, agent.ID, nil, userID, now); err != nil {
+			return err
+		}
+		if v, err := repos.RBAC().UserScopeVersion(ctx, userID); err != nil || v <= userVersion {
+			t.Fatalf("user version did not advance: %v", err)
+		}
+		if v, marked, err := repos.RBAC().AgentGrantVersion(ctx, agent.ID); err != nil || !marked || v <= agentVersion {
+			t.Fatalf("clearing scope did not advance version: %v", err)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	if v, err := store.RBAC().UserScopeVersion(ctx, userID); err != nil || v != userVersion {
+		t.Fatalf("user version survived rollback: %v", err)
+	}
+	if v, _, err := store.RBAC().AgentGrantVersion(ctx, agent.ID); err != nil || v != agentVersion {
+		t.Fatalf("Agent version survived rollback: %v", err)
+	}
+	write := []domain.Permission{domain.PermissionSystemdUnitWrite}
+	if err := store.RBAC().SetAgentPermissionGrants(ctx, agent.ID, write, userID, now); err != nil {
+		t.Fatal(err)
+	}
+	beforePrune, _, err := store.RBAC().AgentGrantVersion(ctx, agent.ID)
+	if err != nil || beforePrune <= agentVersion {
+		t.Fatalf("permission replacement did not change revision: %v", err)
+	}
+	if n, err := store.RBAC().RemoveAgentHostWrites(ctx, userID, nil, write); err != nil || n != 1 {
+		t.Fatalf("expected one pruned write: %v", err)
+	}
+	if v, _, err := store.RBAC().AgentGrantVersion(ctx, agent.ID); err != nil || v <= beforePrune {
+		t.Fatalf("role revocation did not invalidate revision: %v", err)
+	}
 	revoked, err := store.Agents().RevokeAgentsForOwner(ctx, userID, "owner_disabled", now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("revoke Agent identities: %v", err)

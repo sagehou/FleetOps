@@ -859,7 +859,7 @@ func (s *Service) ListCapabilities(ctx context.Context, actor app.Actor, id doma
 	return view, nil
 }
 
-// SetGrants replaces the Agent's explicit permission and scope snapshot.
+// SetGrants replaces only the supplied parts of an Agent snapshot.
 func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.AgentIdentityID, input app.AgentGrantInput) (app.CapabilityView, error) {
 	if err := requireOperate(actor); err != nil {
 		return app.CapabilityView{}, err
@@ -871,7 +871,13 @@ func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.Agen
 	if agent.Status() == contract.AgentIdentityStatusRevoked {
 		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeConflict, "a revoked Agent cannot receive grants")
 	}
+	if input.Permissions == nil && input.Scopes == nil {
+		return app.CapabilityView{}, validationError("grants", "provide permissions or scopes")
+	}
 	requested := domain.UnionPermissions(input.Permissions)
+	if len(requested) != len(input.Permissions) {
+		return app.CapabilityView{}, validationError("permissions", "duplicate permission")
+	}
 	for _, permission := range requested {
 		if !domain.IsKnownPermission(permission) {
 			return app.CapabilityView{}, validationError("permissions", "the grant contains an undeclared permission")
@@ -886,10 +892,12 @@ func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.Agen
 			"the Agent grant contains a permission the caller does not hold")
 	}
 	scopes := input.Scopes
-	if len(scopes) == 0 {
-		scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}
-	}
+	seen := make(map[domain.ResourceScope]bool, len(scopes))
 	for _, scope := range scopes {
+		if seen[scope] {
+			return app.CapabilityView{}, validationError("scopes", "duplicate scope")
+		}
+		seen[scope] = true
 		if _, scopeErr := domain.NewResourceScope(scope.Type, scope.ID); scopeErr != nil {
 			return app.CapabilityView{}, validationError("scopes", scopeErr.Error())
 		}
@@ -902,27 +910,98 @@ func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.Agen
 		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the Agent scope exceeds the caller's resource scope")
 	}
-	effectiveScopes := append([]domain.ResourceScope(nil), scopes...)
 	now := s.now()
 	if s.tasks == nil {
 		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
 	}
 	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
-		if err := verifyGrantChange(ctx, repos, actor, agent, requested, effectiveScopes); err != nil {
+		before, _, err := repos.RBAC().AgentGrantVersion(ctx, id)
+		if err != nil {
 			return err
 		}
-		if err := repos.RBAC().SetAgentPermissionGrants(ctx, agent.ID, requested, actor.Principal.ID, now); err != nil {
+		previous, err := repos.RBAC().ListAgentScopeGrants(ctx, id)
+		if err != nil {
 			return err
 		}
-		if err := repos.RBAC().SetAgentScopeGrants(ctx, agent.ID, effectiveScopes, actor.Principal.ID, now); err != nil {
+		// An omitted permission set must not become a new explicit snapshot,
+		// especially for a legacy identity with residual permission rows.
+		permissions := requested
+		if input.Permissions == nil {
+			fresh, err := repos.Agents().GetAgentIdentity(ctx, id)
+			if err != nil {
+				return err
+			}
+			current, err := agentAuthorization(ctx, repos, fresh)
+			if err != nil {
+				return err
+			}
+			permissions = current.permissions
+		}
+		if !domain.PermissionsSubset(permissions, callerPermissions) {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "the preserved grant exceeds the caller's permissions")
+		}
+		allowed, err := scopesWithin(ctx, repos, actor.Scopes, previous)
+		if err != nil {
 			return err
 		}
-		return s.appendGrantsAudit(ctx, repos, actor, agent, requested, effectiveScopes)
+		if !allowed {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "the existing scope exceeds the caller's scope")
+		}
+		effectiveScopes := scopes
+		if scopes == nil {
+			effectiveScopes = previous
+		}
+		if err := verifyGrantChange(ctx, repos, actor, agent, permissions, effectiveScopes, previous); err != nil {
+			return err
+		}
+		if err := validateGrantTargets(ctx, repos, scopes); err != nil {
+			return err
+		}
+		if input.Permissions != nil {
+			if err := repos.RBAC().SetAgentPermissionGrants(ctx, id, permissions, actor.Principal.ID, now); err != nil {
+				return err
+			}
+		}
+		if scopes != nil {
+			if err := repos.RBAC().SetAgentScopeGrants(ctx, id, scopes, actor.Principal.ID, now); err != nil {
+				return err
+			}
+		}
+		after, _, err := repos.RBAC().AgentGrantVersion(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.appendGrantsAudit(ctx, repos, actor, agent, permissions, effectiveScopes, before, after)
 	})
 	if err != nil {
 		return app.CapabilityView{}, mapStoreError(err)
 	}
 	return s.ListCapabilities(ctx, actor, id)
+}
+
+func validateGrantTargets(ctx context.Context, repos persistence.Repositories, scopes []domain.ResourceScope) error {
+	for _, scope := range scopes {
+		var err error
+		switch scope.Type {
+		case contract.ScopeTypeInstance:
+			continue
+		case contract.ScopeTypeNode:
+			_, err = repos.Nodes().GetNode(ctx, scope.ID)
+		case contract.ScopeTypeNodeGroup:
+			_, err = repos.NodeGroups().GetNodeGroup(ctx, scope.ID)
+		case contract.ScopeTypeResource:
+			_, err = repos.Telemetry().GetResource(ctx, scope.ID)
+		default:
+			return validationError("scopes", "unknown scope type")
+		}
+		if errors.Is(err, persistence.ErrNotFound) {
+			return validationError("scopes", "unknown target")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetCapabilities replaces the Agent's granted capability families.
@@ -991,7 +1070,7 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
 	}
 	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
-		if err := verifyGrantChange(ctx, repos, actor, agent, derived, targets); err != nil {
+		if err := verifyGrantChange(ctx, repos, actor, agent, derived, targets, nil); err != nil {
 			return err
 		}
 		current, err := repos.Agents().GetAgentIdentity(ctx, agent.ID)
@@ -1131,7 +1210,7 @@ func owningUserGrants(ctx context.Context, repos persistence.Repositories, owner
 
 // Re-read both ceilings under the lock that replaces the snapshot. A role
 // reduction committed after the request was authenticated must win the race.
-func verifyGrantChange(ctx context.Context, repos persistence.Repositories, actor app.Actor, expected domain.AgentIdentity, requested []domain.Permission, scopes []domain.ResourceScope) error {
+func verifyGrantChange(ctx context.Context, repos persistence.Repositories, actor app.Actor, expected domain.AgentIdentity, requested []domain.Permission, scopes, previous []domain.ResourceScope) error {
 	agent, err := repos.Agents().GetAgentIdentity(ctx, expected.ID)
 	if err != nil {
 		return err
@@ -1172,6 +1251,15 @@ func verifyGrantChange(ctx context.Context, repos persistence.Repositories, acto
 	if !domain.PermissionsSubset(requested, caller.Permissions) || !domain.PermissionsSubset(requested, ownerPermissions) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the grant exceeds current permissions")
 	}
+	// A manager must be allowed to replace the old scope. The owner only
+	// needs to cover the result, so a stale broad grant can be repaired.
+	visible, err := scopesWithin(ctx, repos, caller.Scopes, previous)
+	if err != nil {
+		return err
+	}
+	if !visible {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "the current grant exceeds the caller's scope")
+	}
 	targets := append([]domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}, scopes...)
 	for _, ceiling := range [][]domain.ResourceScope{caller.Scopes, ownerScopes} {
 		allowed, err := scopesWithin(ctx, repos, ceiling, targets)
@@ -1193,15 +1281,12 @@ func (s *Service) appendGrantsAudit(
 	agent domain.AgentIdentity,
 	permissions []domain.Permission,
 	scopes []domain.ResourceScope,
+	before, after int64,
 ) error {
 	now := s.now()
 	transport := actor.Transport
 	if transport == "" {
 		transport = domain.TransportREST
-	}
-	permissionValues := make([]string, 0, len(permissions))
-	for _, permission := range permissions {
-		permissionValues = append(permissionValues, string(permission))
 	}
 	eventID, err := s.newID()
 	if err != nil {
@@ -1228,9 +1313,11 @@ func (s *Service) appendGrantsAudit(
 			RedactedFieldCount: 0,
 		},
 		Detail: map[string]any{
-			"agent_id":    agent.ID,
-			"permissions": permissionValues,
-			"scope_count": len(scopes),
+			"agent_id":         agent.ID,
+			"permission_count": len(permissions),
+			"scope_count":      len(scopes),
+			"version_before":   before,
+			"version_after":    after,
 		},
 	}
 	_, err = repos.Audit().AppendAuditEvent(ctx, event)

@@ -134,6 +134,7 @@ internal/persistence/sqlitestore/migrations/
   skills/        0039_skills.sql
   sessionmfa/    0040_session_mfa_method.sql
   oidcmfa/       0041_oidc_challenge_identity.sql
+  rbac/          0042_grant_revisions.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.
@@ -199,13 +200,22 @@ The body is retained only for a non-sensitive file and never leaves the node.
 | 0038 | #48 durable MCP evidence-export preauthorizations, Q294 policy and one-shot expiry reminder marker | shipped |
 | 0039 | #38 instance-level Skill identity, immutable revisions and per-target install locks | shipped |
 | 0040 | #130 nullable verified local MFA method on server-side sessions | #131 |
-| 0041 | #259 binds pending MFA to the originating OIDC identity | this PR |
-| 0042+ | next feature Issue | append in a new directory |
+| 0041 | #259 binds pending MFA to the originating OIDC identity | #259 |
+| 0042 | #290 tracks scope and permission snapshot revisions | #290 |
+| 0043+ | next feature Issue | append in a new directory |
 
 Issue #47 appended 0034 after #51, #45 and #55 were merged, #49 appended 0035, #84 appended 0036,
-#39 appended 0037, #48 appended 0038, #38 appended 0039, #130 appended 0040 and #259 appended 0041. The global sequence is contiguous
-from 1 to 0041 with no gap-filler files. A build that skipped a number would fail to load, so the
+#39 appended 0037, #48 appended 0038, #38 appended 0039, #130 appended 0040, #259 appended 0041 and #290 appended 0042. The global sequence is contiguous
+from 1 to 0042 with no gap-filler files. A build that skipped a number would fail to load, so the
 branch that lands last renumbers, exactly as 0022 -> 0024 and 0027 -> 0028 were renumbered.
+
+### Grant revisions (Issue #290)
+
+Migration 0042 preserves all existing grants. Only identities with scope rows receive the
+explicit scope marker on upgrade. A later replacement sets the marker even for an empty set.
+The user scope and Agent grant versions change in the authorization writer. Permission pruning
+also invalidates the Agent version through a deletion trigger. Compare versions for equality
+only. One replacement may advance the token more than once.
 
 ### OIDC challenge identity (Issue #259)
 
