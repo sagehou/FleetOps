@@ -159,6 +159,9 @@ func (s *Server) Handler() http.Handler { return s.withCommon(s.mux) }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.Handler().ServeHTTP(w, r) }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /api/v1/version", s.public(s.handleVersion))
+	s.mux.HandleFunc("GET /api/v1/capabilities", s.public(s.handleCapabilities))
+
 	// Unauthenticated health probes. The Agent preflight uses /live for its clock check;
 	// a container or reverse proxy uses /ready to decide whether to route traffic.
 	s.mux.HandleFunc("GET /api/v1/health/live", s.public(s.handleHealthLive))
@@ -245,8 +248,7 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/watchtower",
 			s.authenticated(s.handleNodeWatchtower))
 	}
-	if s.cfg.Agents != nil && s.cfg.AgentAuth != nil && s.cfg.Telemetry != nil &&
-		s.cfg.Heartbeat != nil && s.cfg.AgentConfig != nil {
+	if s.metricsEnabled() {
 		s.mux.HandleFunc("POST /api/v1/agent/heartbeat", s.agentAudited(s.handleAgentHeartbeat))
 		s.mux.HandleFunc("POST /api/v1/agent/metrics/batches", s.agentAudited(s.handleAgentMetricBatch))
 		s.mux.HandleFunc("POST /api/v1/agent/events", s.agentAudited(s.handleAgentEvents))

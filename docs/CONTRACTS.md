@@ -35,9 +35,22 @@ make contracts-test-ts    # TypeScript contract tests (Vitest)
 `contracts-verify` is the check that fails a PR which edited the YAML but forgot to regenerate.
 CI runs the same command in the `contracts / generation-drift` job.
 
+## Public discovery
+
+Before login, clients can read `GET /api/v1/version` for the v1 compatibility
+policy and `GET /api/v1/capabilities` for UTC server time, supported locales,
+MCP protocol revisions and installed features. Both use the public middleware,
+return a request ID and disable caching. Neither consumes a session or bearer token.
+
+The revision list describes protocol support. Check `features.mcp` for the mounted
+transport. All seven flags are explicit, including disabled services. Metrics
+requires the signed ingestion route. Graph and export indicate installed services.
+Task support does not imply that an Agent can execute work. Each protected call
+still requires its own authorization. Discovery does not expose a user's profile.
+
 ## HTTP route coverage
 
-The `contracts` job runs `TestRouteContractInventory` and `TestRouteContractDetectsDrift`
+The `contracts` job runs `TestRouteContractInventory`, `TestRouteContractDetectsDrift` and `TestRouteContractDiscovery`
 through `make contracts-test-go`. The `contract-reports` artifact contains
 `contracts-go-test.log`. Each row gives the method and exact path, OpenAPI security alternatives,
 adapter guard and any follow-up owner. A dash indicates an absent operation.
