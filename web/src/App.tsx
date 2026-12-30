@@ -15,6 +15,7 @@
  */
 
 import { useMemo } from 'react'
+import { Toaster } from 'sonner'
 
 import { ApiProvider } from './api/ApiProvider'
 import { createApiClient, type ApiClient } from './api/client'
@@ -24,10 +25,11 @@ import { SessionProvider } from './app/SessionProvider'
 import { useAccountLocale } from './app/useAccountLocale'
 import { useSession } from './app/sessionContext'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { LocaleProvider, type LocaleStorage } from './i18n'
+import { LocaleProvider, useTranslation, type LocaleStorage } from './i18n'
 import { Router } from './router/Router'
 import { createBrowserHistory, type AppHistory } from './router/history'
 import { ThemeProvider } from './theme/ThemeProvider'
+import { useTheme } from './theme/context'
 import type { ThemeStorage } from './theme/theme'
 
 const defaultApiClient = createApiClient()
@@ -48,6 +50,20 @@ export interface AppProps {
   readonly localeStorage?: LocaleStorage | null | undefined
   readonly themeStorage?: ThemeStorage | null | undefined
   readonly acceptedLanguages?: readonly string[] | undefined
+}
+
+function Notifications() {
+  const { resolved } = useTheme()
+  const t = useTranslation()
+  return (
+    <Toaster
+      position="bottom-right"
+      theme={resolved}
+      customAriaLabel={t('command.notifications')}
+      toastOptions={{ closeButtonAriaLabel: t('common.close') }}
+      closeButton
+    />
+  )
 }
 
 interface LocalizedAppProps {
@@ -82,6 +98,7 @@ function LocalizedApp({ history, localeStorage, acceptedLanguages }: LocalizedAp
         <Router history={history}>
           <AppRoutes />
         </Router>
+        <Notifications />
       </ErrorBoundary>
     </LocaleProvider>
   )

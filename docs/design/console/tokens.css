@@ -1,0 +1,104 @@
+/*
+ * FleetOps Console — Monochrome Architectural Tokens (Vercel / Linear restraint)
+ * 95% achromatic neutrals. Color appears ONLY for small semantic status signals.
+ */
+:root {
+  color-scheme: light dark;
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    'Hiragino Sans GB', 'Noto Sans SC', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;     /* 12px */
+  --text-sm: 0.8125rem;   /* 13px */
+  --text-md: 0.875rem;    /* 14px */
+  --text-lg: 1rem;        /* 16px */
+  --text-xl: 1.25rem;     /* 20px */
+  --text-2xl: 1.75rem;    /* 28px */
+
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.25rem;
+  --s-6: 1.5rem;
+  --s-8: 2rem;
+
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --sidebar-w: 224px;
+  --topbar-h: 52px;
+
+  /* Pure neutral greys — zero hue cast */
+  --bg: light-dark(#fafafa, #0a0a0a);
+  --surface: light-dark(#ffffff, #111111);
+  --surface-2: light-dark(#f4f4f5, #181818);
+  --surface-hover: light-dark(#f4f4f5, #1c1c1c);
+  --border: light-dark(#e4e4e7, #262626);
+  --border-strong: light-dark(#92929b, #66666b);
+
+  --fg: light-dark(#09090b, #fafafa);
+  --fg-2: light-dark(#52525b, #a1a1aa);
+  --fg-3: light-dark(#63636e, #8c8c96);
+
+  /* High-contrast monochrome primary action */
+  --primary: light-dark(#09090b, #fafafa);
+  --primary-hover: light-dark(#27272a, #e4e4e7);
+  --primary-fg: light-dark(#ffffff, #09090b);
+
+  /* Subtle semantic signals ONLY (used sparingly for status dots & alerts) */
+  --ok: light-dark(#15803d, #4ade80);
+  --warn: light-dark(#a16207, #facc15);
+  --err: light-dark(#b91c1c, #f87171);
+  --err-solid: #dc2626;
+  --err-bg: light-dark(#fef2f2, #261212);
+  --warn-bg: light-dark(#fefce8, #241f0e);
+
+  --term-bg: #0c0c0c;
+  --term-fg: #e5e5e5;
+  --term-muted: #787878;
+
+  --shadow-pop: light-dark(0 12px 32px rgb(0 0 0 / 12%), 0 16px 40px rgb(0 0 0 / 65%));
+  --backdrop: light-dark(rgb(0 0 0 / 35%), rgb(0 0 0 / 70%));
+  --scroll-thumb: light-dark(#a1a1aa, #52525b);
+  --scroll-track: transparent;
+
+  accent-color: var(--primary);
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+    border-radius: 999px;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --bg: Canvas;
+    --surface: Canvas;
+    --surface-2: Canvas;
+    --fg: CanvasText;
+    --fg-2: CanvasText;
+    --fg-3: GrayText;
+    --primary: Highlight;
+    --primary-fg: HighlightText;
+    --border: CanvasText;
+    --border-strong: ButtonBorder;
+  }
+}
