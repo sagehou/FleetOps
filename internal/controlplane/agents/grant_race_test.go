@@ -100,3 +100,88 @@ func TestAgentGrantRaceRechecksCurrentAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestGrantRevisionRaceAndAuthorizedReplay(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	agent := hostWriteEnrollAgent(t, f)
+	ctx := f.ctx
+	base, _, err := f.store.RBAC().AgentGrantVersion(ctx, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: agent.NodeID}
+	other := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: f.other}
+	input := app.AgentGrantInput{
+		Permissions: []domain.Permission{domain.PermissionResourcesRead, domain.PermissionNodesRead},
+		Scopes:      []domain.ResourceScope{other, local},
+	}
+	keys := []string{"grant-race-a", "grant-race-b"}
+	type outcome struct {
+		request app.AgentGrantInput
+		result  app.IdempotentResult[agents.GrantSnapshot]
+		err     error
+	}
+	start := make(chan struct{})
+	outcomes := make(chan outcome, len(keys))
+	for _, key := range keys {
+		go func() {
+			req := input
+			req.IdempotencyKey = key
+			<-start
+			result, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, req, base)
+			outcomes <- outcome{req, result, err}
+		}()
+	}
+	close(start)
+	winner, loser := <-outcomes, <-outcomes
+	if winner.err != nil {
+		winner, loser = loser, winner
+	}
+	if winner.err != nil || winner.result.Replayed || !isAuthCode(loser.err, app.AuthCodeConflict) {
+		t.Fatalf("expected one successful writer and one version conflict: %v, %v", winner.err, loser.err)
+	}
+	first := winner.result.Value
+	if first.Version <= base || !first.PermissionsExplicit || !first.ScopesExplicit {
+		t.Fatalf("invalid grant receipt: %+v", first)
+	}
+	retry := winner.request
+	retry.Scopes = []domain.ResourceScope{local, other}
+	retry.Permissions = []domain.Permission{domain.PermissionNodesRead, domain.PermissionResourcesRead}
+	got, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, retry, base)
+	if err != nil || !got.Replayed || !reflect.DeepEqual(got.Value, first) {
+		t.Fatalf("reordered replay did not return original snapshot: %v", err)
+	}
+	changed := retry
+	changed.Scopes = nil
+	if _, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, changed, base); !isAuthCode(err, app.AuthCodeIdempotencyConflict) {
+		t.Fatalf("same key with omitted scope: %v", err)
+	}
+	if _, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, retry, first.Version); !isAuthCode(err, app.AuthCodeIdempotencyConflict) {
+		t.Fatalf("same key with new version: %v", err)
+	}
+	clear := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: "grant-clear"}
+	cleared, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, clear, first.Version)
+	if err != nil || cleared.Value.Version <= first.Version || len(cleared.Value.Scopes) != 0 {
+		t.Fatalf("clear after conflict: %v", err)
+	}
+	got, err = f.agents.ReplaceGrants(ctx, f.actor, agent.ID, retry, base)
+	if err != nil || !got.Replayed || !reflect.DeepEqual(got.Value, first) {
+		t.Fatalf("replay lost original response after newer grant: %v", err)
+	}
+	if v, _, err := f.store.RBAC().AgentGrantVersion(ctx, agent.ID); err != nil || v != cleared.Value.Version {
+		t.Fatalf("replay rewrote the grant: %v", err)
+	}
+	if err := f.store.Auth().SetScopes(ctx, f.actor.Principal.ID, []domain.ResourceScope{local}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, retry, base); !isAuthCode(err, app.AuthCodePermissionDenied) {
+		t.Fatalf("replay returned now-invisible scope: %v", err)
+	}
+	if err := f.store.Auth().SetRole(ctx, f.actor.Principal.ID, domain.RoleViewer, f.actor.Principal.ID, f.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, clear, first.Version); !isAuthCode(err, app.AuthCodePermissionDenied) {
+		t.Fatalf("former manager replayed grant: %v", err)
+	}
+}

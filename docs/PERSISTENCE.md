@@ -134,7 +134,7 @@ internal/persistence/sqlitestore/migrations/
   skills/        0039_skills.sql
   sessionmfa/    0040_session_mfa_method.sql
   oidcmfa/       0041_oidc_challenge_identity.sql
-  rbac/          0042_grant_revisions.sql
+  grantrevisions/ 0042_grant_revisions.sql
 ```
 
 - A file is named `NNNN_lower_snake_case.sql`.

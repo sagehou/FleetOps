@@ -51,7 +51,7 @@
 //	migrations/skills/    0039_skills.sql                       (Issue #38)
 //	migrations/sessionmfa/ 0040_session_mfa_method.sql           (Issue #130)
 //	migrations/oidcmfa/ 0041_oidc_challenge_identity.sql         (Issue #259)
-//	migrations/rbac/      0042_grant_revisions.sql               (Issue #290)
+//	migrations/grantrevisions/ 0042_grant_revisions.sql               (Issue #290)
 //
 // 0026, 0027, 0028 and 0029 are contiguous after 0025: #23 took 0026, #42 took 0027, #44 took
 // 0028 and #54 takes 0029. #43 then took 0030, #45 renumbered to 0031 and #55 landed last and took
@@ -77,7 +77,7 @@ import (
 
 // migrationFS holds every migration this build ships.
 //
-//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/systemdadmin/*.sql migrations/stepup/*.sql migrations/redaction/*.sql migrations/compose/*.sql migrations/disasterrecovery/*.sql migrations/exportjobs/*.sql migrations/legalhold/*.sql migrations/mcpclient/*.sql migrations/mcpexport/*.sql migrations/skills/*.sql migrations/sessionmfa/*.sql migrations/oidcmfa/*.sql
+//go:embed migrations/base/*.sql migrations/profile/*.sql migrations/telemetry/*.sql migrations/notifications/*.sql migrations/policy/*.sql migrations/auth/*.sql migrations/bootstrap/*.sql migrations/rbac/*.sql migrations/identity/*.sql migrations/audit/*.sql migrations/discovery/*.sql migrations/tasks/*.sql migrations/logs/*.sql migrations/credentials/*.sql migrations/resourcegraph/*.sql migrations/drift/*.sql migrations/adaptive/*.sql migrations/packages/*.sql migrations/maintenance/*.sql migrations/healthchecks/*.sql migrations/watchtower/*.sql migrations/dryrun/*.sql migrations/evidence/*.sql migrations/systemdadmin/*.sql migrations/stepup/*.sql migrations/redaction/*.sql migrations/compose/*.sql migrations/disasterrecovery/*.sql migrations/exportjobs/*.sql migrations/legalhold/*.sql migrations/mcpclient/*.sql migrations/mcpexport/*.sql migrations/skills/*.sql migrations/sessionmfa/*.sql migrations/oidcmfa/*.sql migrations/grantrevisions/*.sql
 var migrationFS embed.FS
 
 // migrationRoots lists the directories to merge, in the order they are documented. The loader
@@ -119,6 +119,7 @@ var migrationRoots = []string{
 	"migrations/skills",
 	"migrations/sessionmfa",
 	"migrations/oidcmfa",
+	"migrations/grantrevisions",
 }
 
 // Migrations returns the embedded migration set for the Control Plane database.

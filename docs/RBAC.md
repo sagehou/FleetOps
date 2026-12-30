@@ -122,6 +122,17 @@ account. An empty snapshot grants nothing. Enrollment derives read permissions
 from capabilities. Legacy identities without a snapshot marker retain compatible
 reads but cannot acquire host writes, even from leftover permission rows.
 
+### Versioned Agent grants
+
+The internal management service checks a human manager, the bound node, the old and proposed
+scope, and the owner's current ceiling under the authorization writer. It hashes the replay
+key and a canonical request that includes the expected version and distinguishes absent fields
+from empty arrays. Each manager and Agent pair has a separate key namespace. An authorized
+retry returns the original stored snapshot without issuing grants again. Both the current
+scope and saved result must still be visible. A changed request conflicts, as does a new key
+with a stale version. A failed write rolls back its replay record, audit, revisions and task
+changes together. The public management contract remains under review in #290.
+
 ### Host writes
 
 [ADR-0011](adr/ADR-0011-agent-write-authorization.md) separates six host write

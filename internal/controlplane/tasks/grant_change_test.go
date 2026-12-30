@@ -212,8 +212,13 @@ func TestScopeClearRevokesAcrossPagesAndSurvivesRestart(t *testing.T) {
 	admin := operator()
 	admin.Role = domain.RoleAdmin
 	service := newAgentService(t, h)
-	view, err := service.SetGrants(ctx, admin, testAgentID, app.AgentGrantInput{Scopes: []domain.ResourceScope{}})
-	if err != nil || len(view.EffectiveScope) != 0 || len(view.EffectivePermissions) != 1 {
+	base, _, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: "scope-clear-290"}
+	first, err := service.ReplaceGrants(ctx, admin, testAgentID, clear, base)
+	if err != nil || first.Replayed || len(first.Value.Scopes) != 0 || len(first.Value.Permissions) != 1 {
 		t.Fatalf("clear scopes only: %v", err)
 	}
 	checkRevocationBatch(t, h, want, true)
@@ -226,6 +231,10 @@ func TestScopeClearRevokesAcrossPagesAndSurvivesRestart(t *testing.T) {
 	current, marked, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
 	if err != nil || !marked || current != version {
 		t.Fatalf("restart changed scope state: %v", err)
+	}
+	retry, err := service.ReplaceGrants(ctx, admin, testAgentID, clear, base)
+	if err != nil || !retry.Replayed || retry.Value.Version != version {
+		t.Fatalf("restart lost idempotent response: %v", err)
 	}
 	actor, err := service.ResolveAgentActor(ctx, testAgentID)
 	if err != nil || len(actor.Scopes) != 0 {
