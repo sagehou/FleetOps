@@ -285,7 +285,8 @@ func TestMCPAuthorizationRecheckedOnCall(t *testing.T) {
 	c := newCase(t, "recheck-on-call", "mcp", "#34", "mcp.1",
 		"every MCP call is authorized again server-side; list filtering is not authorization")
 
-	c.Skip("pending #34/#35: the MCP adapter and dynamic filtering are not merged yet")
+	exerciseMCPRecheck(t, c)
+	c.Pass()
 }
 
 // TestPrincipalSeparation covers identity invariant 1 at the harness level: the

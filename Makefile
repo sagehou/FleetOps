@@ -2371,8 +2371,8 @@ MCP_PACKAGES := \
 	./internal/controlplane/mcphttp/...
 # The exact tests the `mcp` job asserts. Anchored so a renamed test cannot be
 # matched by a prefix of another one.
-MCP_TESTS := ^(TestMCPProductTransport|TestMCPCrossRevisionConformance|TestMCPClientRefusesDeprecatedTransports|TestMCP2025CompatibilitySession)$$
-MCP_CASES := mcp/product-transport,mcp/cross-revision-conformance,mcp/legacy-transport-is-refused,mcp/compatibility-session-handshake
+MCP_TESTS := ^(TestMCPProductTransport|TestMCPAuthorizationRecheckedOnCall|TestMCPCrossRevisionConformance|TestMCPClientRefusesDeprecatedTransports|TestMCP2025CompatibilitySession)$$
+MCP_CASES := mcp/product-transport,mcp/recheck-on-call,mcp/cross-revision-conformance,mcp/legacy-transport-is-refused,mcp/compatibility-session-handshake
 
 .PHONY: mcp-test
 mcp-test: mcp-listen-repeat ## Run MCP protocol, transport, compatibility and assembly tests

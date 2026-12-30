@@ -20,6 +20,14 @@ shared across authorization contexts, and is invalidated after a write commits. 
 hit still runs the catalogue authorization, and a permission or scope reduction changes the
 fingerprint so the next request misses the cache.
 
+The required integration case `mcp/recheck-on-call` signs in with MFA, discovers the
+node status tool and reads two nodes through the collection on both profiles. It
+narrows the test account in temporary SQLite, then checks the original browser and
+2025 compatibility session against both the removed and retained nodes. The case
+also checks denial audits and subscription admission. It closes the authorized
+2026 stream before narrowing, so it does not exercise delivery on an open stream.
+The scope change bypasses administration because the user patch has no scope field.
+
 The 2025-11-25 profile is served by the isolated `internal/controlplane/mcpcompat` adapter
 behind the transport's revision switch; this core still refuses that revision with `-32022`
 on its own, so a missing adapter cannot silently degrade into stateless behaviour with the
