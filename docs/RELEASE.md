@@ -30,8 +30,11 @@ run it accepted in the summary and in the release manifest.
 
 The `integration` job runs the [checker](../tools/release/integration_evidence.py) against
 `summary.json`, `junit.xml` and `acceptance/report.json`. It records their digests, the tested
-commit and the Actions run ID in `integration-evidence.json`. CI downloads the uploaded
-artifact into a fresh directory and verifies it again. Pull requests exercise this path
+commit and the Actions run ID in `integration-evidence.json`. CI requires the artifact ID returned
+by this upload. If the first download fails, the job logs a warning, waits ten seconds
+and retries the same ID once in a separate directory. A missing ID or a failed retry
+blocks the job. Only the successful download enters verification. Verification runs
+once and any error blocks the gate. Pull requests exercise this path
 with the tested merge commit. Release preflight accepts evidence only from the selected
 push to main, using the tag's resolved commit and that push's run ID.
 

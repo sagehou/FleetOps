@@ -4953,6 +4953,19 @@ jobs:
       - name: Exercise integration evidence rejection paths
         run: python3 -m unittest discover -s tools/release -p 'test_integration_evidence.py' -v
 
+      - name: Check integration download selection
+        run: |
+          select_replay() { bash tools/release/integration-replay.sh "$@"; }
+          test "$(select_replay success skipped)" = integration-replay
+          test "$(select_replay failure success)" = integration-retry
+          for outcomes in 'failure failure' 'failure skipped' 'skipped skipped' 'success success' 'cancelled success'; do
+            read -r initial retry <<< "$outcomes"
+            if select_replay "$initial" "$retry"; then
+              echo "::error::Unexpected download selection for $outcomes"
+              exit 1
+            fi
+          done
+
       - name: Integration harness
         env:
           # Artifacts go to the runner's temporary directory, never the checkout.
@@ -5003,6 +5016,7 @@ jobs:
           fi
 
       - name: Upload harness artifacts
+        id: upload_harness
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -5011,16 +5025,41 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
+      - name: Require the uploaded integration artifact ID
+        env:
+          ARTIFACT_ID: ${{ steps.upload_harness.outputs.artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+
       - name: Download the uploaded integration evidence
+        id: download_harness
+        continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: integration-harness
+          artifact-ids: ${{ steps.upload_harness.outputs.artifact-id }}
           path: ${{ runner.temp }}/integration-replay
 
-      - name: Verify the artifact with the release checker
+      - name: Allow the uploaded artifact to become visible
+        if: steps.download_harness.outcome == 'failure'
         run: |
-          python3 tools/release/check_listen_rehearsal.py "$RUNNER_TEMP/integration-replay/summary.json"
-          python3 - "$RUNNER_TEMP/integration-replay/summary.json" <<'PYTHON'
+          echo "::warning::Integration artifact download failed, retrying once in 10 seconds"
+          sleep 10
+
+      - name: Retry the same artifact in a fresh directory
+        id: retry_harness
+        if: steps.download_harness.outcome == 'failure'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ steps.upload_harness.outputs.artifact-id }}
+          path: ${{ runner.temp }}/integration-retry
+
+      - name: Verify the artifact with the release checker
+        env:
+          INITIAL: ${{ steps.download_harness.outcome }}
+          RETRY: ${{ steps.retry_harness.outcome }}
+        run: |
+          replay=$(bash tools/release/integration-replay.sh "$INITIAL" "$RETRY")
+          python3 tools/release/check_listen_rehearsal.py "$RUNNER_TEMP/$replay/summary.json"
+          python3 - "$RUNNER_TEMP/$replay/summary.json" <<'PYTHON'
           import json, sys
           with open(sys.argv[1], encoding="utf-8") as report:
               summary = json.load(report)["summary"]
@@ -5029,7 +5068,7 @@ jobs:
               sys.exit("Rehearsal requires at least 32 passes and no failures or skips")
           PYTHON
           python3 tools/release/integration_evidence.py verify-release \
-            --directory "$RUNNER_TEMP/integration-replay" \
+            --directory "$RUNNER_TEMP/$replay" \
             --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
 
   # ---------------------------------------------------------------------------
