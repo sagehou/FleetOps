@@ -53,9 +53,8 @@ func (s *Server) handleGetPlan(w http.ResponseWriter, r *http.Request, actx app.
 
 // handleDecideApproval records an approve/reject decision.
 //
-// The second factor is the authenticated session's MFA instant, not a value in the body. The
-// handler copies the session instant into the actor and the service rechecks it against its own
-// clock, so a client cannot claim a fresh step-up it never performed.
+// The required request method only confirms the factor verified in this session.
+// The plan service checks freshness against its own clock.
 func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
 	raw, err := readBody(w, r, s.cfg.MaxBodyBytes)
 	if err != nil {
@@ -78,9 +77,18 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request, ac
 			"decision must be approve or reject"))
 		return
 	}
+	session := actx.Session
+	if session.ID == "" || actx.User.ID == "" || session.UserID != actx.User.ID ||
+		session.RevokedAt != nil || session.MFAAt.IsZero() ||
+		(session.MFAMethod != domain.MFAMethodTOTP && session.MFAMethod != domain.MFAMethodRecoveryCode) ||
+		string(request.StepUpMethod) != string(session.MFAMethod) {
+		problem(w, r, app.NewAuthError(app.AuthCodeStepUpRequired,
+			"approval requires a matching verified session factor"))
+		return
+	}
 	actor := actx.Actor(domain.TransportREST)
-	actor.StepUpMethod = domain.StepUpMethod(request.StepUpMethod)
-	actor.StepUpAt = actx.Session.MFAAt
+	actor.StepUpMethod = domain.StepUpMethod(session.MFAMethod)
+	actor.StepUpAt = session.MFAAt
 	approval, err := s.cfg.Plans.DecideApproval(r.Context(), actor,
 		r.PathValue("planId"), domain.DecisionRequest{
 			Approve:             approve,
