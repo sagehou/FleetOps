@@ -261,6 +261,11 @@ commit, which is what makes it the Agent's licence to delete its local copy. The
 deletes a row on submission: `Outbox.DeleteAcknowledged` records the acknowledgement and
 removes the row in one transaction.
 
+HTTP 425 (Too Early) follows the same bounded backoff as 408 and 429. The Agent
+keeps the original batch ID until acknowledgement. Upgrading does not resubmit
+records already marked rejected by an earlier version. A retryable progress
+error does not renew a task lease.
+
 A report the Control Plane rejects permanently (a 4xx other than 408/425/429, or a 413) is
 **not** acknowledged and **not** deleted. `Outbox.MarkRejected` marks the row rejected: it
 leaves the ready queue, stays inside the bounded buffer as evidence, is counted by

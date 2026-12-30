@@ -428,7 +428,7 @@ func classifyStatus(status int) error {
 	switch {
 	case status == http.StatusRequestEntityTooLarge:
 		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrPayloadTooLarge, status)}
-	case status == http.StatusRequestTimeout, status == http.StatusTooManyRequests:
+	case status == http.StatusRequestTimeout, status == http.StatusTooEarly, status == http.StatusTooManyRequests:
 		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrRetryable, status)}
 	case status >= 500:
 		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrRetryable, status)}

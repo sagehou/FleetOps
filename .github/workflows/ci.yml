@@ -1725,6 +1725,7 @@ jobs:
             TestCriticalEventMustBeReportedAlone
             TestCollectBatchesAndDeletesAfterAcknowledgement
             TestRetryReusesTheSameBatchID
+            TestRetryReusesBatchAfterTooEarly
             TestCriticalEventIsDeliveredImmediately
             TestMetricBufferDropsOldestWhenFull
             TestOfflineBufferRetentionBoundary

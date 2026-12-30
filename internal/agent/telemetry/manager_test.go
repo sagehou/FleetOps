@@ -818,3 +818,74 @@ func TestInventoryCarriesTheDetectedVirtualization(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryReusesBatchAfterTooEarly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var mu sync.Mutex
+	attempts := make(map[string]int)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var batch generated.MetricBatch
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil || batch.BatchID == "" {
+			t.Error("expected a metric batch with an ID")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		id := string(batch.BatchID)
+		attempts[id]++
+		if attempts[id] == 1 {
+			w.WriteHeader(http.StatusTooEarly)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(generated.MetricBatchAck{
+			BatchID:         batch.BatchID,
+			Accepted:        true,
+			AcceptedSamples: int64(len(batch.Samples)),
+			ServerTime:      instant(),
+		})
+	}))
+	defer server.Close()
+	signer := &testSigner{}
+	client, err := agenttelemetry.NewHTTPClient(agenttelemetry.HTTPConfig{
+		BaseURL: server.URL, Signer: signer, AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newAgentFixtureWithUploader(t, client, func(cfg *agenttelemetry.Config) {
+		cfg.Rand = func() float64 { return 0.5 }
+	})
+	if err := f.manager.Collect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.manager.Upload(ctx); !errors.Is(err, agenttelemetry.ErrRetryable) {
+		t.Fatalf("425: %v", err)
+	}
+	if err := f.manager.Upload(ctx); err != nil {
+		t.Fatalf("upload during backoff: %v", err)
+	}
+	stats, err := f.outbox.Stats(ctx)
+	if err != nil || stats.Items != 2 || stats.Rejected != 0 || signer.callsSeen() != 2 {
+		t.Fatalf("expected two queued batches and no early retry: %+v, %v", stats, err)
+	}
+	f.clock.Advance(6 * time.Second)
+	if err := f.manager.Upload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = f.outbox.Stats(ctx)
+	if err != nil || stats.Items != 0 || signer.callsSeen() != 4 {
+		t.Fatalf("expected both retries acknowledged: %+v, %v", stats, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(attempts) != 2 {
+		t.Fatalf("batch identities = %d, want 2", len(attempts))
+	}
+	for _, count := range attempts {
+		if count != 2 {
+			t.Fatalf("attempts for a batch = %d, want 2", count)
+		}
+	}
+}
