@@ -112,11 +112,15 @@ A row another writer already moved is skipped silently, because the next pass re
 
 ### A progress report renews the lease
 
-The default lease is 60s and a real operation can take longer, so a progress report extends it. Two
-bounds apply and the tighter one wins: the lease itself (so a working Agent is never judged dead) and
-`MaxAttemptDuration` (30m, measured from the claim), so reporting progress forever cannot hold a task
-forever. Past the ceiling the renewal stops, the lease lapses and the sweep recovers the task — which
-is the honest outcome for an attempt that has run past its budget.
+The first progress report, the transition to running, its audit event and the renewal
+commit in one SQLite write transaction. A failed write publishes no event. Retrying
+after a committed start updates progress without repeating the start transition.
+
+The writer rechecks the current Agent, its node scope and capability, the lease holder,
+the attempt number and both persisted deadlines. The optional attempt number may only
+be omitted on the first lease. Progress at or after expiry is rejected even before a
+sweep. A cancelling task returns the stop signal without advancing progress or renewing.
+The default lease is 60 seconds, capped at 30 minutes from the original claim.
 
 ## Agent long polling
 

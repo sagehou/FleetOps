@@ -1406,16 +1406,18 @@ func TestLeaseRenewalIsCappedByTheAttemptCeiling(t *testing.T) {
 			t.Fatalf("report progress at %s: %v", elapsed, err)
 		}
 	}
-	// Now past the ceiling: the report is accepted but grants no further extension.
+	// Past the ceiling a late report cannot grant permission to continue.
 	h.clock.Advance(2 * time.Minute)
-	progressed, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
+	_, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
 		TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 51,
 	})
-	if err != nil {
-		t.Fatalf("report progress past the ceiling: %v", err)
+	if problem, ok := app.AsAuthError(err); !ok || problem.Code != app.AuthCodeStateTransitionRejected {
+		t.Fatalf("report past the ceiling must lose its lease: %v", err)
 	}
-	if progressed.LeaseExpiresAt != nil && progressed.LeaseExpiresAt.After(h.clock.Now().Add(tasks.MaxAttemptDuration)) {
-		t.Fatalf("renewal %s exceeds the attempt ceiling", progressed.LeaseExpiresAt)
+	progressed, err := h.store.Tasks().GetTask(ctx, task.ID)
+	if err != nil || progressed.ProgressPercent != 50 || progressed.LeaseExpiresAt == nil ||
+		progressed.LeaseExpiresAt.After(testNow.Add(tasks.MaxAttemptDuration)) {
+		t.Fatalf("late report changed progress or exceeded the attempt ceiling: %v", err)
 	}
 
 	// Once the last granted lease lapses the sweep recovers it, so the cap really bounds the hold.

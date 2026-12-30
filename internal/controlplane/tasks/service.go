@@ -1122,83 +1122,29 @@ func (s *Service) ReportTaskProgress(ctx context.Context, actor app.Actor, repor
 	if len(report.Steps) > MaxTaskSteps {
 		return domain.Task{}, validationError("step_statuses", "a progress report may carry at most 100 steps")
 	}
-	attempt := report.Attempt
-	if attempt <= 0 {
-		attempt = s.currentAttempt(ctx, report.TaskID)
-	}
-	now := s.Now()
-	task, err := s.store.Tasks().RecordProgress(ctx, persistence.TaskProgressUpdate{
-		TaskID:        report.TaskID,
-		AgentID:       actor.Principal.ID,
-		Attempt:       attempt,
-		Progress:      report.Progress,
-		CurrentStepID: report.CurrentStepID,
-		Steps:         report.Steps,
-		ReportedAt:    report.ReportedAt,
-		UpdatedAt:     now,
-		LeaseRenewal:  s.renewalFor(ctx, report.TaskID, attempt, now),
-	})
-	if err != nil {
-		return domain.Task{}, mapStoreError(err)
-	}
-	// A claimed task that reports progress has, by definition, started. The transition is a
-	// separate write because it is a state change and must be audited as one; a report that
-	// arrives while the task is already running is simply stored.
-	if task.Status() == contract.TaskStatusClaimed {
-		if started, startErr := s.StartExecution(ctx, actor, task.ID, attempt); startErr == nil {
-			task = started
-		}
-	}
-	s.publish(task)
-	return task, nil
+	return s.executionCheckpoint(ctx, actor, report.TaskID, report.Attempt, &report)
 }
 
-// renewalFor computes the lease deadline a progress report extends to, or nil.
-//
-// Two bounds apply and the tighter one wins:
-//
-//   - the lease itself, from this report's instant, so a working Agent is never judged dead;
-//   - the attempt ceiling, measured from when the attempt was claimed, so reporting progress
-//     forever cannot hold the task forever.
-//
-// When the ceiling is already behind us the renewal is nil and the lease simply lapses: the sweep
-// then recovers the task, which is the honest outcome for an attempt that has run past its budget.
-func (s *Service) renewalFor(ctx context.Context, taskID domain.TaskID, attempt int, now domain.Timestamp) *domain.Timestamp {
-	attemptRecord, err := s.store.Tasks().LatestAttempt(ctx, taskID)
-	if err != nil {
-		// Without the attempt record the ceiling cannot be computed, so the conservative choice is
-		// not to extend the lease at all.
-		return nil
-	}
-	if attempt > 0 && attemptRecord.Attempt != attempt {
-		return nil
-	}
-	if attemptRecord.Attempt == 0 {
-		return nil
-	}
-	ceiling := attemptRecord.ClaimedAt.Add(s.maxAttempt)
-	if !now.Before(ceiling) {
-		return nil
-	}
-	deadline := now.Add(s.lease)
-	if deadline.After(ceiling) {
-		deadline = ceiling
-	}
-	return &deadline
-}
-
-// StartExecution moves a claimed task to running.
-//
-// The Agent normally reports `execution_started` implicitly through its first progress report, but
-// the transition is also reachable directly so an Agent that starts a long first step can say so
-// before it has any progress to report.
+// StartExecution uses the same lease and authorization checks as implicit start.
 func (s *Service) StartExecution(ctx context.Context, actor app.Actor, id domain.TaskID, attempt int) (domain.Task, error) {
 	if err := s.authorizeLeaseHolder(actor, ""); err != nil {
 		return domain.Task{}, err
 	}
-	now := s.Now()
+	return s.executionCheckpoint(ctx, actor, id, attempt, nil)
+}
+
+// executionCheckpoint commits first progress, renewal and the audited start as
+// one decision. Never acknowledge an execution start whose audit rolled back.
+func (s *Service) executionCheckpoint(ctx context.Context, actor app.Actor, id domain.TaskID, attempt int, report *app.TaskProgress) (domain.Task, error) {
 	var result domain.Task
+	var started, changed bool
+	// OpenAPI defaults a missing attempt to 1, never to the newest lease.
+	if attempt == 0 {
+		attempt = 1
+	}
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		started, changed = false, false
+		now := s.Now()
 		task, err := repos.Tasks().GetTask(ctx, id)
 		if err != nil {
 			return err
@@ -1206,52 +1152,87 @@ func (s *Service) StartExecution(ctx context.Context, actor app.Actor, id domain
 		if task.ClaimedByAgentID == nil || *task.ClaimedByAgentID != actor.Principal.ID {
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the task is not leased to this Agent")
 		}
-		if task.Status() != contract.TaskStatusClaimed {
-			// Already running or beyond: starting is idempotent.
+		latest, err := repos.Tasks().LatestAttempt(ctx, id)
+		if err != nil {
+			return err
+		}
+		if attempt != latest.Attempt ||
+			latest.AgentID != actor.Principal.ID || latest.FinishedAt != nil ||
+			task.LeaseExpiresAt == nil || !now.Before(*task.LeaseExpiresAt) || !now.Before(latest.LeaseExpiresAt) ||
+			!now.Before(latest.ClaimedAt.Add(s.maxAttempt)) {
+			return persistence.ErrLeaseLost
+		}
+		if task.Status() == contract.TaskStatusCancelling {
+			// The holder may learn it must stop, but never extend its lease.
 			result = task
 			return nil
 		}
-		if err := verifyAttempt(repos, task.ID, attempt); err != nil {
+		if task.Status() != contract.TaskStatusClaimed && task.Status() != contract.TaskStatusRunning {
+			return persistence.ErrLeaseLost
+		}
+		if !actor.GrantsResolved {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "agent grants are unresolved")
+		}
+		current, err := loadClaimSnapshot(ctx, repos, actor, nil, now)
+		if err != nil {
 			return err
 		}
-		if err := task.ApplyTrigger("execution_started", now); err != nil {
-			return fmt.Errorf("start execution: %w", err)
-		}
-		if err := repos.Tasks().SetTaskState(ctx, task, contract.TaskStatusClaimed); err != nil {
+		if err := current.checkHeld(task); err != nil {
 			return err
 		}
-		if err := s.recordAudit(ctx, repos, actor, domain.AuditActionTaskTransitioned, task,
-			stringPtr("execution_started"), map[string]any{
-				"from":    string(contract.TaskStatusClaimed),
-				"to":      string(contract.TaskStatusRunning),
-				"attempt": attempt,
-			}); err != nil {
-			return err
+		if task.Status() == contract.TaskStatusClaimed {
+			if err := task.ApplyTrigger("execution_started", now); err != nil {
+				return fmt.Errorf("start execution: %w", err)
+			}
+			if err := repos.Tasks().SetTaskState(ctx, task, contract.TaskStatusClaimed); err != nil {
+				return err
+			}
+			if err := s.recordAudit(ctx, repos, actor, domain.AuditActionTaskTransitioned, task,
+				stringPtr("execution_started"), map[string]any{
+					"from":    string(contract.TaskStatusClaimed),
+					"to":      string(contract.TaskStatusRunning),
+					"attempt": latest.Attempt,
+				}); err != nil {
+				return err
+			}
+			started, changed = true, true
 		}
 		result = task
-		return nil
+		if report == nil {
+			return nil
+		}
+		deadline := now.Add(s.lease)
+		if ceiling := latest.ClaimedAt.Add(s.maxAttempt); deadline.After(ceiling) {
+			deadline = ceiling
+		}
+		var renewal *domain.Timestamp
+		if deadline.After(*task.LeaseExpiresAt) {
+			renewal = &deadline
+		}
+		changed = true
+		result, err = repos.Tasks().RecordProgress(ctx, persistence.TaskProgressUpdate{
+			TaskID:        id,
+			AgentID:       actor.Principal.ID,
+			Attempt:       latest.Attempt,
+			Progress:      report.Progress,
+			CurrentStepID: report.CurrentStepID,
+			Steps:         report.Steps,
+			ReportedAt:    report.ReportedAt,
+			UpdatedAt:     now,
+			LeaseRenewal:  renewal,
+		})
+		return err
 	})
 	if err != nil {
 		return domain.Task{}, mapStoreError(err)
 	}
-	s.publish(result)
-	s.observe(ctx, result)
+	if changed {
+		s.publish(result)
+	}
+	if started {
+		s.observe(ctx, result)
+	}
 	return result, nil
-}
-
-// verifyAttempt refuses a report whose attempt is not the newest one.
-func verifyAttempt(repos persistence.Repositories, taskID domain.TaskID, attempt int) error {
-	if attempt <= 0 {
-		return nil
-	}
-	latest, err := repos.Tasks().LatestAttempt(context.Background(), taskID)
-	if err != nil {
-		return err
-	}
-	if latest.Attempt != attempt {
-		return domain.NewClaimError(domain.ClaimRejectedStaleAttempt, taskID)
-	}
-	return nil
 }
 
 // ReportTaskResult records an idempotent result.
@@ -2209,15 +2190,6 @@ func stringPtr(value string) *string { return &value }
 // formatTimestamp renders an instant for audit detail. It is a machine value, not a display one.
 func formatTimestamp(value domain.Timestamp) string {
 	return value.UTC().Format(time.RFC3339Nano)
-}
-
-// currentAttempt reports the newest attempt of a task, or zero when there is none.
-func (s *Service) currentAttempt(ctx context.Context, taskID domain.TaskID) int {
-	attempt, err := s.store.Tasks().LatestAttempt(ctx, taskID)
-	if err != nil {
-		return 0
-	}
-	return attempt.Attempt
 }
 
 // refusalSummary renders the refusal counters in a stable order for logging.
