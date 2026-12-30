@@ -55,7 +55,7 @@ func ThreatModel() []ThreatModelEntry {
 			Section: "Identity and authorization",
 			Summary: "Resource scopes are enforced on every read and write.",
 			Issue:   "#31",
-			Cases:   []string{"authz/resource-scope-matrix"},
+			Cases:   []string{"authz/resource-scope-matrix", "authz/task-read-scope-before-pagination"},
 		},
 		{
 			ID:      "identity.5",

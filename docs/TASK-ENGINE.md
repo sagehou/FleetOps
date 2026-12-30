@@ -360,9 +360,15 @@ no task row and no plan binding survive. That is the rule from `docs/SECURITY-IN
 | submit / cancel | `tasks.operate` plus every plan or task target inside the caller's scope |
 | claim / progress / result | the authenticated principal must be the leased Agent itself, and its resolved grant must cover the node it runs on |
 
-An Agent sees only the task it holds. A narrow human caller sees no task that targets a node outside
-its scope, and list filtering is applied in SQL before the page is cut, so a page boundary cannot
-leak a row's existence.
+An Agent also needs an unexpired lease on the task in claimed, running or cancelling
+state. The lease deadline applies even before the next sweep. Internal revocation
+queries still include unswept leases.
+
+The list applies the same all-target rule as the detail read in SQL before computing
+the page and its next cursor. A group grant covers that group and its member nodes.
+Resources resolve through their current owning node. A narrow grant cannot cover
+an instance target, an unresolved resource or an empty target set. Each page uses
+the current grants, including when the caller supplies a previously issued cursor.
 
 Permission revocation (security invariant 8) is wired through `RevokeAgent`: it calls
 `CancelOnPermissionRevocation` and refuses to revoke an identity when that dependency is absent.
