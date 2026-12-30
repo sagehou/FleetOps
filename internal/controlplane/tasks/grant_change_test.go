@@ -153,6 +153,12 @@ func TestRoleChangeRevokesHostTasksInWriter(t *testing.T) {
 	if err := h.store.Auth().SetScopes(ctx, owner.User.ID, owner.User.Scopes); err != nil {
 		t.Fatal(err)
 	}
+	current, err := authsvc.CurrentUserGrants(ctx, h.store, owner.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.User.Permissions = current.Permissions
+	owner.EffectiveScopes = current.Scopes
 	service, err := authsvc.New(h.store, authsvc.Config{Clock: h.clock, ChangeGrantsTx: h.engine.ChangeGrantsTx})
 	if err != nil {
 		t.Fatal(err)
