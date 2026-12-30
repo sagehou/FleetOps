@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
@@ -129,4 +130,67 @@ func TestGrantChangeStopsRunningAndCancelsClaimed(t *testing.T) {
 		t.Fatalf("missing stop signal: %v", err)
 	}
 	requireStoredTaskUnchanged(t, h, before)
+}
+
+func TestRoleChangeRevokesHostTasksInWriter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t)
+	seedGrantChange(t, h)
+	owner := app.AuthContext{User: domain.User{
+		ID: "28900000-0000-4000-8000-000000000001", Username: "grant-owner",
+		Role: domain.RoleOwner, Status: domain.UserStatusActive, Scopes: []domain.ResourceScope{domain.InstanceScope()},
+	}}
+	if err := h.store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID: owner.User.ID, Username: owner.User.Username, DisplayName: "Grant Owner",
+		Status: persistence.UserStatusActive, CreatedAt: testNow, UpdatedAt: testNow,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Auth().SetRole(ctx, owner.User.ID, owner.User.Role, owner.User.ID, testNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Auth().SetScopes(ctx, owner.User.ID, owner.User.Scopes); err != nil {
+		t.Fatal(err)
+	}
+	service, err := authsvc.New(h.store, authsvc.Config{Clock: h.clock, ChangeGrantsTx: h.engine.ChangeGrantsTx})
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, err := service.CreateRole(ctx, owner, app.RoleCreateInput{
+		Name: "unit-writer", Permissions: []domain.Permission{domain.PermissionSystemdUnitWrite},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.AssignCustomRole(ctx, owner, testUserID, role.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	want := seedRevocationBatch(t, h, 1)
+	operatorRole := domain.RoleOperator
+	if _, err := service.UpdateUser(ctx, owner, testUserID, app.UserPatchInput{Role: &operatorRole}); err != nil {
+		t.Fatal(err)
+	}
+	checkRevocationBatch(t, h, want, false)
+	if err := service.ArchiveRole(ctx, owner, role.ID); err != nil {
+		t.Fatal(err)
+	}
+	for id, status := range want {
+		if status == contract.TaskStatusApproved {
+			want[id] = contract.TaskStatusCancelled
+		}
+	}
+	checkRevocationBatch(t, h, want, true)
+	admin := domain.RoleAdmin
+	if _, err := service.UpdateUser(ctx, owner, testUserID, app.UserPatchInput{Role: &admin}); err != nil {
+		t.Fatal(err)
+	}
+	h = reopenClaimReplayHarness(t, h)
+	checkRevocationBatch(t, h, want, true)
+	for _, id := range []string{testAgentID, testOtherAgent} {
+		grants, err := h.store.RBAC().ListAgentPermissionGrants(ctx, id)
+		if err != nil || len(grants) != 0 {
+			t.Fatalf("role restoration resurrected Agent grants: %v, %v", grants, err)
+		}
+	}
 }

@@ -99,7 +99,7 @@ func TestRoleReductionPrunesAgentWrites(t *testing.T) {
 		}
 	}
 
-	if _, err := store.RBAC().RemoveAgentHostWrites(ctx, first.User.ID, []domain.Permission{write, read}); !errors.Is(err, persistence.ErrInvalidRecord) {
+	if _, err := store.RBAC().RemoveAgentHostWrites(ctx, first.User.ID, nil, []domain.Permission{write, read}); !errors.Is(err, persistence.ErrInvalidRecord) {
 		t.Fatalf("expected rejection of mixed removal: %v", err)
 	}
 	assertGrants(200, read, write)

@@ -160,7 +160,7 @@ func newCapabilityRouteServer(t *testing.T, role domain.Role) (*httptest.Server,
 	if err := store.Agents().UpdateAgentIdentity(ctx, *identity); err != nil {
 		t.Fatalf("update agent: %v", err)
 	}
-	service, err := controlplaneagents.New(controlplaneagents.Config{Store: store})
+	service, err := controlplaneagents.New(controlplaneagents.Config{Store: store, TaskRevoker: tasksEngine(t, store)})
 	if err != nil {
 		t.Fatalf("build agent service: %v", err)
 	}
