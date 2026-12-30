@@ -64,8 +64,16 @@ func TestSessionMFAMigrationAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create legacy session: %v", err)
 	}
+	hash := strings.Repeat("c", 64)
+	_, err = store.Database().Writer().ExecContext(ctx, `INSERT INTO mfa_challenges
+		(id, token_hash, user_id, purpose, created_at, expires_at, bound_origin)
+		VALUES ('legacy-pending', ?, ?, 'login', ?, ?, ?)`,
+		hash, user, at.Format(time.RFC3339Nano), at.Add(time.Hour).Format(time.RFC3339Nano), origin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	upgrade, err := store.Migrate(ctx)
-	if err != nil || upgrade.From != 39 || upgrade.To < 40 || upgrade.BackupPath == "" {
+	if err != nil || upgrade.From != 39 || upgrade.To < 41 || upgrade.BackupPath == "" {
 		t.Fatalf("expected backed-up upgrade from v39, got %+v: %v", upgrade, err)
 	}
 	row := persistence.SessionRecord{
@@ -86,6 +94,10 @@ func TestSessionMFAMigrationAndRestore(t *testing.T) {
 	}
 	check := func(db *sqlitestore.Store, id string, method domain.MFAMethod) {
 		t.Helper()
+		challenge, err := db.Auth().GetMFAChallengeByHash(ctx, hash)
+		if err != nil || challenge.OIDCIdentityID != "" || !challenge.ExpiresAt.Equal(challenge.CreatedAt) {
+			t.Fatalf("legacy challenge retained a usable interval: %v", err)
+		}
 		got, err := db.Auth().GetSessionByID(ctx, id)
 		if err != nil || got.UserID != user || got.MFAMethod != method || !got.MFAAt.Equal(at) {
 			t.Fatalf("session %s: method %q at %v: %v", id, got.MFAMethod, got.MFAAt, err)

@@ -238,7 +238,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 			return factorErr
 		}
 		if factorErr == nil && factor.ConfirmedAt != nil {
-			challengeToken, challenge, err := s.createMFAChallenge(ctx, repos, current.ID,
+			challengeToken, challenge, err := s.createMFAChallenge(ctx, repos, current.ID, "",
 				domain.MFAPurposeLogin, "", origin, now)
 			if err != nil {
 				return err
@@ -262,7 +262,7 @@ func (s *Service) Login(ctx context.Context, input app.LoginInput) (app.LoginRes
 			if secretErr != nil {
 				return secretErr
 			}
-			challengeToken, challenge, err := s.createMFAChallenge(ctx, repos, current.ID,
+			challengeToken, challenge, err := s.createMFAChallenge(ctx, repos, current.ID, "",
 				domain.MFAPurposeEnroll, secret, origin, now)
 			if err != nil {
 				return err
@@ -307,7 +307,7 @@ func (s *Service) auditLoginFailure(ctx context.Context, input app.LoginInput, r
 func (s *Service) createMFAChallenge(
 	ctx context.Context,
 	repos persistence.Repositories,
-	userID string,
+	userID, oidcIdentityID string,
 	purpose domain.MFAChallengePurpose,
 	pendingSecret, origin string,
 	now time.Time,
@@ -317,6 +317,7 @@ func (s *Service) createMFAChallenge(
 		return "", persistence.MFAChallenge{}, err
 	}
 	challenge := persistence.MFAChallenge{
+		OIDCIdentityID:    oidcIdentityID,
 		ID:                newID(),
 		TokenHash:         auth.Digest(token),
 		UserID:            userID,
@@ -330,6 +331,11 @@ func (s *Service) createMFAChallenge(
 		return "", persistence.MFAChallenge{}, err
 	}
 	return token, challenge, nil
+}
+
+// Legacy challenges have an empty validity interval after the upgrade.
+func challengeCurrent(challenge persistence.MFAChallenge, now time.Time) bool {
+	return !now.Before(challenge.CreatedAt) && now.Before(challenge.ExpiresAt)
 }
 
 // VerifyMFA completes a login challenge and creates the session.
@@ -348,12 +354,12 @@ func (s *Service) VerifyMFA(ctx context.Context, input app.VerifyMFAInput) (app.
 	if input.ChallengeID == "" || input.Binding == "" || !auth.Equal(input.ChallengeID, input.Binding) {
 		return app.SessionResult{}, app.NewAuthError(app.AuthCodeUnauthenticated, "the challenge is not valid")
 	}
-	now := s.now()
 	var (
 		result     app.SessionResult
 		failureErr error
 	)
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		now := s.now()
 		challenge, err := repos.Auth().GetMFAChallengeByHash(ctx, auth.Digest(input.ChallengeID))
 		if err != nil {
 			if errors.Is(err, persistence.ErrNotFound) {
@@ -363,7 +369,7 @@ func (s *Service) VerifyMFA(ctx context.Context, input app.VerifyMFAInput) (app.
 			return err
 		}
 		if challenge.Purpose != domain.MFAPurposeLogin || challenge.ConsumedAt != nil ||
-			challenge.Attempts >= s.cfg.MFAChallengeMaxAttempts || now.After(challenge.ExpiresAt) ||
+			challenge.Attempts >= s.cfg.MFAChallengeMaxAttempts || !challengeCurrent(challenge, now) ||
 			!auth.Equal(challenge.BoundOrigin, origin) {
 			failureErr = mfaInvalid()
 			return nil
@@ -478,7 +484,6 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.CompleteEnro
 	if input.ChallengeID == "" || input.Binding == "" || !auth.Equal(input.ChallengeID, input.Binding) {
 		return app.SessionResult{}, app.NewAuthError(app.AuthCodeUnauthenticated, "the challenge is not valid")
 	}
-	now := s.now()
 	recoveryCodes, recoveryDigests, err := auth.NewRecoveryCodes(auth.RecoveryCodeCount)
 	if err != nil {
 		return app.SessionResult{}, mapStoreError(err)
@@ -488,6 +493,7 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.CompleteEnro
 		failureErr error
 	)
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		now := s.now()
 		challenge, err := repos.Auth().GetMFAChallengeByHash(ctx, auth.Digest(input.ChallengeID))
 		if err != nil {
 			if errors.Is(err, persistence.ErrNotFound) {
@@ -497,7 +503,7 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.CompleteEnro
 			return err
 		}
 		if challenge.Purpose != domain.MFAPurposeEnroll || challenge.ConsumedAt != nil ||
-			challenge.Attempts >= s.cfg.MFAChallengeMaxAttempts || now.After(challenge.ExpiresAt) ||
+			challenge.Attempts >= s.cfg.MFAChallengeMaxAttempts || !challengeCurrent(challenge, now) ||
 			!auth.Equal(challenge.BoundOrigin, origin) {
 			failureErr = mfaInvalid()
 			return nil
@@ -763,7 +769,7 @@ func (s *Service) BeginTOTPEnrollment(ctx context.Context, actx app.AuthContext)
 	now := s.now()
 	var result app.TOTPEnrollment
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
-		token, challenge, err := s.createMFAChallenge(ctx, repos, actx.User.ID,
+		token, challenge, err := s.createMFAChallenge(ctx, repos, actx.User.ID, "",
 			domain.MFAPurposeEnroll, secret, actx.Session.BoundOrigin, now)
 		if err != nil {
 			return err
@@ -787,9 +793,9 @@ func (s *Service) ConfirmTOTP(ctx context.Context, actx app.AuthContext, enrollm
 	if enrollmentID == "" {
 		return app.NewAuthError(app.AuthCodeValidationFailed, "the enrollment is required")
 	}
-	now := s.now()
 	var failureErr error
 	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		now := s.now()
 		challenge, err := repos.Auth().GetMFAChallengeByHash(ctx, auth.Digest(enrollmentID))
 		if err != nil {
 			if errors.Is(err, persistence.ErrNotFound) {
@@ -798,7 +804,7 @@ func (s *Service) ConfirmTOTP(ctx context.Context, actx app.AuthContext, enrollm
 			return err
 		}
 		if challenge.UserID != actx.User.ID || challenge.Purpose != domain.MFAPurposeEnroll ||
-			challenge.ConsumedAt != nil || now.After(challenge.ExpiresAt) ||
+			challenge.ConsumedAt != nil || !challengeCurrent(challenge, now) ||
 			challenge.Attempts >= s.cfg.MFAChallengeMaxAttempts ||
 			!auth.Equal(challenge.BoundOrigin, actx.Session.BoundOrigin) {
 			failureErr = mfaInvalid()
