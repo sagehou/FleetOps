@@ -136,8 +136,8 @@ the recovery write freeze before trying again. Cancellation or Control Plane shu
 interrupts idle waiting. The wait deadline prevents starting another scan after expiry.
 An already started lease transaction may still complete.
 
-These checks cover authorization changes across the wait. Write-permission mapping (#149),
-changes inside a lease transaction and replay authorization (#157) require separate review.
+Each retry also checks the current node scope before returning a held lease (#157).
+Write-permission mapping (#149) and changes inside a lease transaction remain separate.
 See [Agent timeouts](AGENT-RUNTIME.md#task-claim-timeouts) for the proxy and HTTP budgets.
 
 ## Claim validation
