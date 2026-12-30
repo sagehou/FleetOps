@@ -70,7 +70,7 @@ func checkClaimReplays(t *testing.T, h *harness, id domain.TaskID, expiry domain
 	for i, actor := range actors {
 		go func() {
 			<-start
-			claim, err := h.engine.ClaimTask(context.Background(), actor, app.ClaimInput{AgentID: testAgentID})
+			claim, err := h.engine.ClaimTask(context.Background(), actor, systemdClaim())
 			results <- result{i == 0, claim, err}
 		}()
 	}
@@ -93,7 +93,7 @@ func claimReplayPrepare(t *testing.T, h *harness, state contract.TaskStatus) dom
 	ctx := context.Background()
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("initial claim: %v", err)
 	}

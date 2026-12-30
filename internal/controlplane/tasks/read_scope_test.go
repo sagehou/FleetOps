@@ -111,7 +111,7 @@ func TestAgentTaskReadsRequireLiveOwnedLeaseAndScope(t *testing.T) {
 	}
 
 	check(holder, false)
-	claim, err := h.engine.ClaimTask(ctx, holder, app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, holder, systemdClaim())
 	if err != nil || claim.Task == nil || claim.Task.ID != task.ID {
 		t.Fatalf("expected a lease: %v", err)
 	}

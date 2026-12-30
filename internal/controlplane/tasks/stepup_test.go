@@ -130,7 +130,7 @@ func (h *harness) submitUnknown(t *testing.T, planID string) domain.Task {
 	if err != nil {
 		t.Fatalf("submit plan %s: %v", planID, err)
 	}
-	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if _, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
@@ -679,7 +679,7 @@ func TestUnknownReconciliationRefusesARunningTaskSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if _, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{

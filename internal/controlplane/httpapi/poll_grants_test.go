@@ -77,7 +77,7 @@ func TestClaimWaitRechecksGrants(t *testing.T) {
 				original := clone(actor)
 				tc.setup(t, server, actor)
 				request := httptest.NewRequest(http.MethodPost, "/api/v1/agent/tasks/claim", nil)
-				input := app.ClaimInput{AgentID: actor.Principal.ID, WaitSeconds: 2}
+				input := waitClaimInput(actor, 2)
 				if _, err := server.pollClaim(request, actor, input); err == nil {
 					t.Fatal("pollClaim succeeded, want an error")
 				}

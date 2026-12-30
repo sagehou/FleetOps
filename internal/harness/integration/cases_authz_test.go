@@ -121,6 +121,14 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		c.Fail("create user: %v", err)
 		return
 	}
+	if err := store.Auth().SetRole(ctx, userID, domain.RoleOperator, userID, instant); err != nil {
+		c.Fail("set owner role: %v", err)
+		return
+	}
+	if err := store.Auth().SetScopes(ctx, userID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		c.Fail("set owner scopes: %v", err)
+		return
+	}
 	node, err := domain.NewNode(nodeID, "revocation-node", instant)
 	if err != nil {
 		c.Fail("build node: %v", err)
@@ -216,7 +224,10 @@ func TestRevocationCancelsPendingTasks(t *testing.T) {
 		return
 	}
 	taskID := submitted.Value.ID
-	claim, err := engine.ClaimTask(ctx, agentActor, app.ClaimInput{AgentID: agentID})
+	claim, err := engine.ClaimTask(ctx, agentActor, app.ClaimInput{
+		AgentID:               agentID,
+		SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+	})
 	c.NoError(err, "claim the task")
 	c.Require(claim.Task != nil, "the Agent must be able to claim the task before the revocation")
 	if claim.Task == nil {

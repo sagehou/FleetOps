@@ -66,7 +66,7 @@ func TestAcceptedTaskSurvivesCredentialExpiry(t *testing.T) {
 
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	claim, err := h.engine.ClaimTask(ctx, actor, app.ClaimInput{AgentID: testAgentID, SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle}})
+	claim, err := h.engine.ClaimTask(ctx, actor, systemdClaim())
 	if err != nil {
 		t.Fatalf("claim task: %v", err)
 	}

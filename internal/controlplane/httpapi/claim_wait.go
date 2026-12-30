@@ -12,6 +12,10 @@ import (
 
 // pollClaim keeps waiting outside the Task Engine's transactions. Re-read the
 // durable queue even if no notification arrives. Never replay the signed body.
+//
+// Only an explicit non-empty declaration can wait. The first ClaimTask call
+// still runs for an empty declaration so the service authorizes the caller
+// before returning the immediate empty result; nil is never treated as "all".
 func (s *Server) pollClaim(r *http.Request, actor app.Actor, input app.ClaimInput) (app.TaskClaim, error) {
 	ctx := r.Context()
 	select {
@@ -22,7 +26,7 @@ func (s *Server) pollClaim(r *http.Request, actor app.Actor, input app.ClaimInpu
 	default:
 	}
 	deadline := time.Now().Add(time.Duration(input.WaitSeconds) * time.Second)
-	wait := input.WaitSeconds > 0
+	wait := input.WaitSeconds > 0 && len(input.SupportedCapabilities) > 0
 	input.WaitSeconds = 0
 	claim, err := s.cfg.Tasks.ClaimTask(ctx, actor, input)
 	if err != nil || claim.Task != nil || !wait {

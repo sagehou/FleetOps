@@ -879,49 +879,50 @@ func errNotCancellable(task domain.Task) error {
 
 // ClaimTask is the Agent long poll.
 //
-// The claim is one transaction: the service selects candidates, validates each against the
-// Agent's identity, node, scope, parameter schema, capabilities and task integrity, takes the
-// lease on the first acceptable one and appends the audit record. A candidate that fails
-// validation is skipped and counted under its stable reason, so an empty result carries a
-// diagnosis instead of silence.
-//
-// The caller-level authorization checks run before the scan and fail the poll instead of being
-// counted: a non-Agent principal, an Agent claiming for another identity, an inactive identity and
-// a revoked node grant are all decisions about the caller, and each is returned as a refusal the
-// adapter audits.
+// Inspect idle queues and replay existing leases on a consistent read snapshot.
+// A new lease rechecks current authorization and task eligibility in the writer.
 func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.ClaimInput) (app.TaskClaim, error) {
-	agentID, err := s.authorizeAgentCaller(ctx, actor, input.AgentID)
+	if actor.Principal.Kind != contract.PrincipalKindAgent || !actor.GrantsResolved ||
+		actor.Principal.ID == "" || input.AgentID != actor.Principal.ID {
+		return app.TaskClaim{}, app.NewAuthError(app.AuthCodePermissionDenied, "a resolved Agent may only claim for itself")
+	}
+	declared, err := domain.ValidateClaimCapabilities(input.SupportedCapabilities)
 	if err != nil {
-		return app.TaskClaim{}, err
+		return app.TaskClaim{}, validationError("supported_capabilities", err.Error())
 	}
-	now := s.Now()
-	claimContext, err := s.claimContext(ctx, actor, agentID, now)
-	if err != nil {
-		return app.TaskClaim{}, err
-	}
-	// An Agent whose own grant no longer covers its node cannot execute anything this poll could
-	// return, so this is a caller-level authorization decision rather than a per-candidate skip.
-	// It is surfaced as 403 so the adapter chains it as `authz.denied`: a narrowed grant must be
-	// visible in the audit trail, not silently reported as "no work available".
-	if !claimContext.CoversNode() {
-		return app.TaskClaim{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the Agent grant no longer covers the node this Agent runs on")
-	}
-	// Returning a held lease discloses the same work as a new claim. Always check
-	// the authenticated grant above, including on a retry after a lost response.
-	if held, heldErr := s.store.Tasks().TaskForAgent(ctx, agentID, now); heldErr == nil {
-		return s.claimResult(ctx, held, now)
-	} else if !errors.Is(heldErr, persistence.ErrNotFound) {
-		return app.TaskClaim{}, mapStoreError(heldErr)
-	}
-
-	candidates, err := s.store.Tasks().ClaimCandidates(ctx, *claimContext, MaxClaimCandidates)
+	var snapshot claimSnapshot
+	var candidates []domain.Task
+	var replay *app.TaskClaim
+	err = s.readTx.ReadTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		current, err := loadClaimSnapshot(ctx, repos, actor, declared, s.Now())
+		if err != nil {
+			return err
+		}
+		snapshot = current
+		held, err := repos.Tasks().TaskForAgent(ctx, input.AgentID, current.Now)
+		if err == nil {
+			result, err := current.replay(ctx, repos, held)
+			replay = &result
+			return err
+		}
+		if !errors.Is(err, persistence.ErrNotFound) {
+			return err
+		}
+		if len(declared) == 0 {
+			return nil
+		}
+		candidates, err = repos.Tasks().ClaimCandidates(ctx, current.ClaimContext, MaxClaimCandidates)
+		return err
+	})
 	if err != nil {
 		return app.TaskClaim{}, mapStoreError(err)
 	}
+	if replay != nil {
+		return *replay, nil
+	}
 	refusals := make(map[string]int, 4)
 	for _, candidate := range candidates {
-		if refusal := candidate.Claimable(*claimContext); refusal != nil {
+		if refusal := candidate.Claimable(snapshot.ClaimContext); refusal != nil {
 			var claimErr *domain.ClaimError
 			if errors.As(refusal, &claimErr) {
 				refusals[string(claimErr.Reason)]++
@@ -930,7 +931,7 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 			}
 			continue
 		}
-		granted, grantErr := s.grantClaim(ctx, actor, candidate, claimContext, now)
+		granted, grantErr := s.grantClaim(ctx, actor, candidate.ID, snapshot, declared)
 		if grantErr != nil {
 			if errors.Is(grantErr, persistence.ErrConflict) {
 				// Another Agent won this candidate; the next one is tried. The refusal is counted
@@ -940,27 +941,26 @@ func (s *Service) ClaimTask(ctx context.Context, actor app.Actor, input app.Clai
 			}
 			return app.TaskClaim{}, mapStoreError(grantErr)
 		}
-		return s.claimResult(ctx, granted, now)
+		return granted, nil
 	}
 	if len(candidates) > 0 {
 		s.logger.Info("task claim found no acceptable candidate",
 			slog.Int("candidates", len(candidates)),
 			slog.Any("refusals", refusalSummary(refusals)))
 	}
-	return app.TaskClaim{ServerTime: now, Refusals: refusals}, nil
+	return app.TaskClaim{ServerTime: snapshot.Now, Refusals: refusals}, nil
 }
 
 // claimResult wraps a granted task with the attempt and lease the Agent needs.
-func (s *Service) claimResult(ctx context.Context, task domain.Task, now domain.Timestamp) (app.TaskClaim, error) {
-	if err := s.attachPlanBinding(ctx, &task); err != nil {
+func claimResult(ctx context.Context, repos persistence.Repositories, task domain.Task, now domain.Timestamp) (app.TaskClaim, error) {
+	if err := attachPlanBinding(ctx, repos, &task); err != nil {
 		return app.TaskClaim{}, err
 	}
-	result := app.TaskClaim{Task: &task, ServerTime: now}
-	if attempt, err := s.store.Tasks().LatestAttempt(ctx, task.ID); err == nil {
-		result.Attempt = attempt.Attempt
-		result.LeaseExpiry = attempt.LeaseExpiresAt
+	attempt, err := repos.Tasks().LatestAttempt(ctx, task.ID)
+	if err != nil {
+		return app.TaskClaim{}, err
 	}
-	return result, nil
+	return app.TaskClaim{Task: &task, ServerTime: now, Attempt: attempt.Attempt, LeaseExpiry: attempt.LeaseExpiresAt}, nil
 }
 
 // attachPlanBinding publishes the frozen plan binding beside the task (Issue #52).
@@ -971,11 +971,11 @@ func (s *Service) claimResult(ctx context.Context, task domain.Task, now domain.
 // executor prove the content it runs is the content the Control Plane froze, without receiving the
 // impact snapshot itself; a plan that cannot be read or bound therefore refuses the claim instead
 // of handing out work nobody can verify.
-func (s *Service) attachPlanBinding(ctx context.Context, task *domain.Task) error {
+func attachPlanBinding(ctx context.Context, repos persistence.Repositories, task *domain.Task) error {
 	if task.PlanID == nil || *task.PlanID == "" {
 		return nil
 	}
-	stored, err := s.store.Plans().GetPlan(ctx, *task.PlanID)
+	stored, err := repos.Plans().GetPlan(ctx, *task.PlanID)
 	if err != nil {
 		return mapStoreError(err)
 	}
@@ -1022,15 +1022,39 @@ func requireActivePrincipal(ctx context.Context, repos persistence.Repositories,
 }
 
 // grantClaim takes the lease and records the transition.
-func (s *Service) grantClaim(ctx context.Context, actor app.Actor, task domain.Task, claimContext *domain.ClaimContext, now domain.Timestamp) (domain.Task, error) {
-	leaseExpires := now.Add(s.lease)
-	var granted domain.Task
+func (s *Service) grantClaim(ctx context.Context, actor app.Actor, id domain.TaskID, previous claimSnapshot, declared []domain.AgentCapabilityKind) (app.TaskClaim, error) {
+	var granted app.TaskClaim
+	var created bool
 	err := s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		created = false
+		now := s.Now()
 		if err := requireActivePrincipal(ctx, repos, actor.Principal); err != nil {
 			return err
 		}
+		fresh, err := loadClaimSnapshot(ctx, repos, actor, declared, now)
+		if err != nil {
+			return err
+		}
+		if !previous.sameGrants(fresh) {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "agent grants changed during claim")
+		}
+		// A parallel poll may have leased work after the read snapshot.
+		if held, err := repos.Tasks().TaskForAgent(ctx, fresh.AgentID, now); err == nil {
+			granted, err = fresh.replay(ctx, repos, held)
+			return err
+		} else if !errors.Is(err, persistence.ErrNotFound) {
+			return err
+		}
+		task, err := repos.Tasks().GetTask(ctx, id)
+		if err != nil {
+			return err
+		}
+		if task.Claimable(fresh.ClaimContext) != nil {
+			return persistence.ErrConflict
+		}
+		leaseExpires := now.Add(s.lease)
 		grant, err := repos.Tasks().GrantClaim(ctx, persistence.TaskClaimRequest{
-			AgentID:        claimContext.AgentID,
+			AgentID:        fresh.AgentID,
 			Now:            now,
 			LeaseExpiresAt: leaseExpires,
 		}, task.ID)
@@ -1047,75 +1071,24 @@ func (s *Service) grantClaim(ctx context.Context, actor app.Actor, task domain.T
 				"to":               string(contract.TaskStatusClaimed),
 				"attempt":          grant.Attempt,
 				"lease_expires_at": formatTimestamp(grant.LeaseExpiresAt),
-				"node_id":          claimContext.NodeID,
+				"node_id":          fresh.NodeID,
 			}); err != nil {
 			return err
 		}
 		current.LeaseExpiresAt = &grant.LeaseExpiresAt
 		current.ClaimedByAgentID = &grant.AgentID
 		current.UpdatedAt = now
-		granted = current
-		return nil
+		created = true
+		granted, err = claimResult(ctx, repos, current, now)
+		return err
 	})
 	if err != nil {
-		return domain.Task{}, err
+		return app.TaskClaim{}, err
 	}
-	s.publish(granted)
+	if created {
+		s.publish(*granted.Task)
+	}
 	return granted, nil
-}
-
-// claimContext resolves the authenticated Agent's claim inputs.
-//
-// Nothing is taken from the request: the Agent's node, capabilities and scopes come from
-// authentication, so an Agent that names a different node in its payload cannot claim work
-// targeted at it.
-func (s *Service) claimContext(ctx context.Context, actor app.Actor, agentID domain.AgentIdentityID, now domain.Timestamp) (*domain.ClaimContext, error) {
-	agent, err := s.store.Agents().GetAgentIdentity(ctx, agentID)
-	if err != nil {
-		return nil, mapStoreError(err)
-	}
-	if !agent.IsActive() {
-		return nil, app.NewAuthError(app.AuthCodePermissionDenied, "the Agent identity is not active")
-	}
-	capabilities := make([]domain.AgentCapabilityKind, 0, len(agent.Capabilities))
-	for _, capability := range agent.Capabilities {
-		capabilities = append(capabilities, capability.Kind)
-	}
-	claim := &domain.ClaimContext{
-		AgentID:       agent.ID,
-		NodeID:        agent.NodeID,
-		Capabilities:  capabilities,
-		Scopes:        actor.Scopes,
-		CoversAnyNode: actor.HasInstanceScope(),
-		Now:           now,
-	}
-	node, nodeErr := s.store.Nodes().GetNode(ctx, agent.NodeID)
-	if nodeErr == nil {
-		claim.NodeGroupID = node.NodeGroupID
-	}
-	return claim, nil
-}
-
-// authorizeAgentCaller validates the authenticated principal behind a claim.
-//
-// The request body names an Agent id, which is convenience for logging and for the contract's
-// required field. It is never trusted: the authenticated principal must be that same Agent, so a
-// signed Agent cannot claim work on behalf of another one.
-func (s *Service) authorizeAgentCaller(ctx context.Context, actor app.Actor, requested domain.AgentIdentityID) (domain.AgentIdentityID, error) {
-	if actor.Principal.Kind != contract.PrincipalKindAgent {
-		return "", app.NewAuthError(app.AuthCodePermissionDenied, "only an Agent identity may claim tasks")
-	}
-	if requested != "" && requested != actor.Principal.ID {
-		return "", app.NewAuthError(app.AuthCodePermissionDenied, "an Agent may only claim work for itself")
-	}
-	agent, err := s.store.Agents().GetAgentIdentity(ctx, actor.Principal.ID)
-	if err != nil {
-		return "", mapStoreError(err)
-	}
-	if !agent.IsActive() {
-		return "", app.NewAuthError(app.AuthCodePermissionDenied, "the Agent identity is not active")
-	}
-	return agent.ID, nil
 }
 
 // authorization reports whether the authenticated Agent may report on a leased task.

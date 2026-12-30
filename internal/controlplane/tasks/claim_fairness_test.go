@@ -34,20 +34,20 @@ func TestClaimReachesWorkBehindOtherNodes(t *testing.T) {
 	}
 
 	// Unauthorized callers are refused before any candidate can be leased.
-	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testOtherAgent}); !isPermissionDenied(err) {
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testOtherAgent, SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle}}); !isPermissionDenied(err) {
 		t.Fatalf("an Agent claiming for another identity = %v, want permission denied", err)
 	}
-	if _, err := h.engine.ClaimTask(ctx, operator(), app.ClaimInput{AgentID: testAgentID}); !isPermissionDenied(err) {
+	if _, err := h.engine.ClaimTask(ctx, operator(), systemdClaim()); !isPermissionDenied(err) {
 		t.Fatalf("a human claiming Agent work = %v, want permission denied", err)
 	}
 	narrowed := agentActor(testAgentID)
 	narrowed.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testOtherNodeID}}
-	if _, err := h.engine.ClaimTask(ctx, narrowed, app.ClaimInput{AgentID: testAgentID}); !isPermissionDenied(err) {
+	if _, err := h.engine.ClaimTask(ctx, narrowed, systemdClaim()); !isPermissionDenied(err) {
 		t.Fatalf("an Agent whose grant excludes its node = %v, want permission denied", err)
 	}
 
 	// The first legitimate poll reaches the local task behind the older other-node backlog.
-	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestClaimReachesWorkBehindOtherNodes(t *testing.T) {
 	}
 
 	// An authorized retry returns the same task on the same attempt and lease.
-	retry, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	retry, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("retry claim: %v", err)
 	}

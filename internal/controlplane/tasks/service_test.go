@@ -113,6 +113,12 @@ func (h *harness) seed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
+	if err := h.store.Auth().SetRole(ctx, testUserID, domain.RoleOperator, testUserID, testNow); err != nil {
+		t.Fatalf("set owner role: %v", err)
+	}
+	if err := h.store.Auth().SetScopes(ctx, testUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		t.Fatalf("set owner scopes: %v", err)
+	}
 	group, err := domain.NewNodeGroup(testNodeGroup, "task-service-group", testNow)
 	if err != nil {
 		t.Fatalf("build group: %v", err)
@@ -395,7 +401,7 @@ func TestIllegalTransitionsAreRefused(t *testing.T) {
 	}
 
 	// A result with no attempt is refused: without it the report cannot be made idempotent.
-	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if _, err := h.engine.ReportTaskResult(ctx, agentActor(testAgentID), app.TaskResultReport{
@@ -436,7 +442,7 @@ func TestIllegalTransitionsAreRefused(t *testing.T) {
 		t.Fatalf("a duplicate report overwrote the terminal state: %q", replay.Status())
 	}
 	// A terminal task cannot be claimed again.
-	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim after completion: %v", err)
 	}
@@ -569,7 +575,7 @@ func TestClaimValidatesNodeCapabilityAndTTL(t *testing.T) {
 	// A task targeted at a node the Agent does not run on is refused as a node mismatch.
 	h.insertPlan(t, testPlanID, "approved", `[{"scope_type":"node","scope_id":"`+testOtherNodeID+`"}]`)
 	h.submit(t, testPlanID)
-	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -583,7 +589,7 @@ func TestClaimValidatesNodeCapabilityAndTTL(t *testing.T) {
 	// A task on the Agent's own node is claimable.
 	h.insertPlan(t, testSecondPlan, "approved", "")
 	task := h.submit(t, testSecondPlan)
-	granted, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	granted, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim own node: %v", err)
 	}
@@ -601,7 +607,7 @@ func TestClaimValidatesNodeCapabilityAndTTL(t *testing.T) {
 	}
 
 	// A second claim by the same Agent returns the task it already holds, not a second lease.
-	replay, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	replay, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("repeat claim: %v", err)
 	}
@@ -621,7 +627,7 @@ func TestClaimPublishesTheFrozenPlanBinding(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testSecondPlan, "approved", "")
 	task := h.submit(t, testSecondPlan)
-	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -678,11 +684,11 @@ func TestClaimRefusesAnUnauthorizedAgentIdentity(t *testing.T) {
 	h.insertPlan(t, testPlanID, "approved", "")
 	h.submit(t, testPlanID)
 
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testOtherAgent}); err == nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testOtherAgent, SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle}}); err == nil {
 		t.Fatalf("an Agent claiming for another identity must be refused")
 	}
 	human := operator()
-	if _, err := h.engine.ClaimTask(context.Background(), human, app.ClaimInput{AgentID: testAgentID}); err == nil {
+	if _, err := h.engine.ClaimTask(context.Background(), human, systemdClaim()); err == nil {
 		t.Fatalf("a human principal must not claim Agent work")
 	}
 }
@@ -715,7 +721,7 @@ func TestClaimRefusesATaskWithBrokenStepIntegrity(t *testing.T) {
 	if err := h.store.Tasks().CreateTask(context.Background(), mustBrokenTask(t)); err != nil {
 		t.Fatalf("insert broken task: %v", err)
 	}
-	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -763,7 +769,7 @@ func TestCancellationRacesAWithClaim(t *testing.T) {
 	task := h.submit(t, testPlanID)
 
 	// The claim wins: the task is leased, so cancellation becomes a cooperative stop.
-	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -824,7 +830,7 @@ func TestCancellationBeforeAClaimIsImmediate(t *testing.T) {
 		t.Fatalf("status = %q, want cancelled", result.Task.Status())
 	}
 	// The cancelled task is no longer claimable.
-	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -850,7 +856,7 @@ func TestClaimRefusesATaskWhoseParametersViolateTheSchema(t *testing.T) {
 		"depends_on":[],"failure_policy":"stop_dependents"}]`)
 	mustSubmit(t, h, testPlanID)
 
-	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -888,16 +894,16 @@ func TestClaimRefusesAnAgentWhoseGrantNoLongerCoversItsNode(t *testing.T) {
 
 	narrowed := agentActor(testAgentID)
 	narrowed.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testOtherNodeID}}
-	if _, err := h.engine.ClaimTask(ctx, narrowed, app.ClaimInput{AgentID: testAgentID}); err == nil {
+	if _, err := h.engine.ClaimTask(ctx, narrowed, systemdClaim()); err == nil {
 		t.Fatalf("an Agent whose grant excludes its own node must be refused")
 	}
 	// The refusal is an authorization decision, so it is a 403 the adapter chains as authz.denied
 	// rather than a silent "no work available".
-	if _, err := h.engine.ClaimTask(ctx, narrowed, app.ClaimInput{AgentID: testAgentID}); !isPermissionDenied(err) {
+	if _, err := h.engine.ClaimTask(ctx, narrowed, systemdClaim()); !isPermissionDenied(err) {
 		t.Fatalf("refusal = %v, want a permission error so the denial is audited", err)
 	}
 	// The task is still unleased, so the correct Agent can take it afterwards.
-	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim by the authorized Agent: %v", err)
 	}
@@ -944,7 +950,7 @@ func TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart(t *testing.T) {
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
 
-	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -968,7 +974,7 @@ func TestLeaseExpiryRecoversWorkAfterAControlPlaneRestart(t *testing.T) {
 		t.Fatalf("a lease expiry must not finish the task")
 	}
 	// The work is claimable again, as a new attempt.
-	reclaim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	reclaim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("re-claim: %v", err)
 	}
@@ -1009,7 +1015,7 @@ func TestExpiredLeaseOfARunningTaskBecomesUnknown(t *testing.T) {
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
 
-	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	// The work starts, then the Agent goes silent mid-execution.
@@ -1046,7 +1052,7 @@ func TestExpiredLeaseOfARunningTaskBecomesUnknown(t *testing.T) {
 			stored.ClaimedByAgentID, stored.LeaseExpiresAt)
 	}
 	// It is not claimable again: re-running it is exactly the duplicate side effect this prevents.
-	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -1062,14 +1068,14 @@ func TestLateResultAfterARestartIsRefused(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	h.clock.Advance(2 * time.Minute)
 	if _, err := h.engine.ExpireLeases(context.Background(), h.clock.Now()); err != nil {
 		t.Fatalf("expire leases: %v", err)
 	}
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("re-claim: %v", err)
 	}
 	// Attempt 1 finally answers. It must not be applied to attempt 2.
@@ -1141,7 +1147,7 @@ func TestTTLExpiryEndsAnAbandonedTask(t *testing.T) {
 
 	// Before the sweep the task is still stored as claimable but already past its deadline, which
 	// is exactly the window the sweep closes.
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 
@@ -1174,7 +1180,7 @@ func TestUnknownOutcomeIsNotAFailure(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	unknown, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
@@ -1221,7 +1227,7 @@ func TestPreviousAttemptUnknownClosesAReissuedTask(t *testing.T) {
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
 
-	first, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	first, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
@@ -1239,7 +1245,7 @@ func TestPreviousAttemptUnknownClosesAReissuedTask(t *testing.T) {
 		t.Fatalf("expired = %+v, want the claimed task back in approved", expired)
 	}
 
-	second, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	second, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("second claim: %v", err)
 	}
@@ -1289,7 +1295,7 @@ func TestProgressStartsTheTaskAndPersistsSteps(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	progressed, err := h.engine.ReportTaskProgress(context.Background(), agentActor(testAgentID), app.TaskProgress{
@@ -1334,7 +1340,7 @@ func TestProgressRenewsTheLeaseSoASlowStepSurvives(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	claimed, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claimed, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -1387,7 +1393,7 @@ func TestLeaseRenewalIsCappedByTheAttemptCeiling(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 
@@ -1430,7 +1436,7 @@ func TestEveryStateChangeIsAudited(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if _, err := h.engine.ReportTaskResult(context.Background(), agentActor(testAgentID), app.TaskResultReport{
@@ -1574,7 +1580,7 @@ func TestPermissionRevocationStopsHeldWork(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if _, err := h.engine.ReportTaskProgress(context.Background(), agentActor(testAgentID), app.TaskProgress{
@@ -1630,7 +1636,7 @@ func TestRevokingAnAgentCancelsItsClaimedTask(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	agents := newAgentService(t, h)
@@ -1707,7 +1713,7 @@ func TestRevokingAnAgentStopsItsRunningTask(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if _, err := h.engine.ReportTaskProgress(context.Background(), agentActor(testAgentID), app.TaskProgress{
@@ -1783,7 +1789,7 @@ func TestSweeperAppliesExpiries(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	h.clock.Advance(5 * time.Minute)
@@ -1813,7 +1819,7 @@ func TestResultReconcilesAPendingStepThroughRunning(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	step, err := domain.HydrateTaskStep("restart", contract.StepStatusSucceeded, "systemd.restart")

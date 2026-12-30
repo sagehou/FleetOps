@@ -37,9 +37,8 @@ var (
 
 // TaskClaimRequest is one polling attempt from the Agent.
 //
-// The Agent sends the identity and capabilities it believes it has, but they are advisory: the
-// Control Plane resolves both from the signed identity. That is why a stale capability list cannot
-// widen what this Agent may claim.
+// The signed declaration can only narrow the server grant. An empty array means
+// the Agent cannot execute work on this poll.
 type TaskClaimRequest struct {
 	AgentID        string
 	WaitSeconds    int64
