@@ -28,6 +28,12 @@ type RBACRepository interface {
 	// rows for audit. Existing bindings stop contributing permissions immediately.
 	ArchiveCustomRole(ctx context.Context, id domain.CustomRoleID, at time.Time) error
 
+	// ListCustomRoleUserIDs returns the role's bound accounts in ID order.
+	ListCustomRoleUserIDs(ctx context.Context, id domain.CustomRoleID) ([]domain.UserID, error)
+	// RemoveAgentHostWrites deletes only the lost write grants for one owner's
+	// identities, preserving the snapshot marker and all unrelated grant rows.
+	RemoveAgentHostWrites(ctx context.Context, ownerID domain.UserID, lost []domain.Permission) (int, error)
+
 	// ListUserCustomRoles returns only active custom roles bound to the account.
 	ListUserCustomRoles(ctx context.Context, userID domain.UserID) ([]domain.CustomRole, error)
 	// SetUserCustomRoles replaces all custom-role bindings for the account. A role that is

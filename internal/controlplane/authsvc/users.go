@@ -214,51 +214,37 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 	if userID == actx.User.ID {
 		return domain.User{}, app.NewAuthError(app.AuthCodeConflict, "an account cannot change its own role or status")
 	}
-	target, err := s.userByID(ctx, userID)
-	if err != nil {
-		return domain.User{}, err
-	}
-	covered, err := scopeCoversTarget(ctx, s.store.Repositories(), actx.Scopes(), target.Scopes)
-	if err != nil {
-		return domain.User{}, mapStoreError(err)
-	}
-	if !covered {
-		return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "the account is outside the administrator's resource scope")
-	}
-	if target.Role == domain.RoleOwner && actx.User.Role != domain.RoleOwner {
-		return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "only an owner can change an owner account")
-	}
-	if target.Role == domain.RoleAdmin && actx.User.Role != domain.RoleOwner {
-		return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "only an owner can change an administrator account")
-	}
 	if patch.Role != nil {
-		if !domain.IsKnownRole(*patch.Role) {
-			return domain.User{}, fieldError("role", fmt.Errorf("unknown role %q", *patch.Role))
-		}
-		if (*patch.Role == domain.RoleOwner || *patch.Role == domain.RoleAdmin) && actx.User.Role != domain.RoleOwner {
-			return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "only an owner can grant an owner or admin role")
-		}
-		if target.Role == domain.RoleOwner && *patch.Role != domain.RoleOwner {
-			if err := s.ensureAnotherActiveOwner(ctx); err != nil {
-				return domain.User{}, err
-			}
+		if err := validateRoleGrant(actx.User.Role, *patch.Role); err != nil {
+			return domain.User{}, err
 		}
 	}
 	if patch.Status != nil {
 		if _, err := contract.ParseUserStatus(string(*patch.Status)); err != nil {
 			return domain.User{}, fieldError("status", err)
 		}
-		if target.Role == domain.RoleOwner && *patch.Status != domain.UserStatusActive {
-			if err := s.ensureAnotherActiveOwner(ctx); err != nil {
-				return domain.User{}, err
-			}
-		}
 	}
 
 	now := s.now()
 	var notifyTasks func()
-	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		notifyTasks = nil
+		caller, target, err := s.managedAccount(ctx, repos, actx, userID, domain.PermissionUsersManage)
+		if err != nil {
+			return err
+		}
+		if patch.Role != nil {
+			if err := validateRoleGrant(caller.Role, *patch.Role); err != nil {
+				return err
+			}
+		}
+		demoting := patch.Role != nil && *patch.Role != domain.RoleOwner
+		disabling := patch.Status != nil && *patch.Status != domain.UserStatusActive
+		if target.Role == domain.RoleOwner && target.Status == domain.UserStatusActive && (demoting || disabling) {
+			if err := ensureAnotherActiveOwner(ctx, repos); err != nil {
+				return err
+			}
+		}
 		var revokedSessions, revokedAgents, revokedEnrollments, revokedTasks int
 		if patch.Status != nil {
 			status := persistence.UserStatusActive
@@ -305,14 +291,17 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 				}
 			}
 		}
+		detail := map[string]any{"user_id": userID}
 		if patch.Role != nil {
 			if err := repos.Auth().SetRole(ctx, userID, *patch.Role, actx.User.ID, now); err != nil {
 				return err
 			}
-		}
-		detail := map[string]any{"user_id": userID}
-		if patch.Role != nil {
+			removed, err := pruneHostWrites(ctx, repos, ownerCeiling{userID: userID, permissions: target.Permissions})
+			if err != nil {
+				return err
+			}
 			detail["role"] = string(*patch.Role)
+			detail["removed_host_write_grants"] = removed
 		}
 		if patch.Status != nil {
 			detail["status"] = string(*patch.Status)
@@ -470,8 +459,8 @@ func (s *Service) userByID(ctx context.Context, userID string) (domain.User, err
 	return user, nil
 }
 
-func (s *Service) ensureAnotherActiveOwner(ctx context.Context) error {
-	count, err := s.store.Auth().CountActiveOwners(ctx)
+func ensureAnotherActiveOwner(ctx context.Context, repos persistence.Repositories) error {
+	count, err := repos.Auth().CountActiveOwners(ctx)
 	if err != nil {
 		return mapStoreError(err)
 	}
