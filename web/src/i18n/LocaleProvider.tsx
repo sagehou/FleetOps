@@ -46,6 +46,8 @@ export interface LocaleProviderProps {
   readonly catalogs?: Readonly<Record<string, LocaleCatalog>>
   /** Saved account preference, or `null` when signed out. */
   readonly profileLocale?: string | null
+  /** Reset the device selection when entering or leaving an account without remounting routes. */
+  readonly preferenceScope?: string | null
   /** Browser languages; defaults to `navigator`. Tests pass a fixed list. */
   readonly acceptedLanguages?: readonly string[] | undefined
   /** Device storage for the pre-login choice; `null` disables persistence. */
@@ -70,6 +72,7 @@ export function LocaleProvider({
   children,
   catalogs = CATALOGS,
   profileLocale = null,
+  preferenceScope = null,
   acceptedLanguages,
   storage,
   timeZone,
@@ -80,9 +83,14 @@ export function LocaleProvider({
   const supportedTags = useMemo(() => Object.keys(catalogs), [catalogs])
   const store = storage === undefined ? defaultLocaleStorage() : storage
 
-  // Read once per mount: re-reading storage on every render would fight the selection the user
-  // just made. `unset` means no saved choice, so a profile preference still applies below.
+  // Reset only this provider's selection. Remounting the router would detach its history
+  // listener during the authenticated redirect from /login.
+  const [scope, setScope] = useState(preferenceScope)
   const [preference, setLocalPreference] = useState(() => readLocalPreference(store, supportedTags))
+  if (scope !== preferenceScope) {
+    setScope(preferenceScope)
+    setLocalPreference(readLocalPreference(store, supportedTags))
+  }
 
   const accepted = useMemo(() => acceptedLanguages ?? browserLanguages(), [acceptedLanguages])
 
