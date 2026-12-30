@@ -353,6 +353,10 @@ func publishCoverage() []string {
 	if (binariesDir() != "" || os.Getenv("FLEETOPS_HARNESS_ARTIFACTS") != "") && outcomes[recheck] != fixtures.OutcomePassed {
 		problems = append(problems, recheck+" must run and pass")
 	}
+	const unknownCase = "e2e/unknown-result-reconciled"
+	if outcomes[unknownCase] != fixtures.OutcomePassed {
+		problems = append(problems, unknownCase+" must run and pass")
+	}
 	for _, id := range coverage.Covered {
 		if !passedCase(entries, outcomes, id) {
 			problems = append(problems, fmt.Sprintf(
