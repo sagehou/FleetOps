@@ -30,6 +30,12 @@ func accountDisable(t *testing.T, h *harness) func() error {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := h.store.Auth().SetRole(ctx, admin.User.ID, admin.User.Role, admin.User.ID, testNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Auth().SetScopes(ctx, admin.User.ID, admin.User.Scopes); err != nil {
+		t.Fatal(err)
+	}
 	disable := func(cfg authsvc.Config) func() error {
 		service, err := authsvc.New(h.store, cfg)
 		if err != nil {
