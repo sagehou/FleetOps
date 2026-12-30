@@ -85,8 +85,8 @@ never enough, and shutdown never deletes unacknowledged rows.
 
 ## Scheduler
 
-The loops are scheduled independently: `heartbeat`, `collection`, `upload`,
-`inventory`, `systemd`, `packages`, `watchtower`, `event`, `task_poll`, `health`, plus `config`
+The independently scheduled loops include `heartbeat`, `collection`, `upload`,
+`inventory`, `systemd`, `packages`, `watchtower`, `event`, `health`, plus `config`
 and `identity` when their transports exist. There is no shared ticker; a slow collection cycle
 cannot delay a heartbeat. The `systemd` loop (#18) is a registered-scope snapshot on its own
 cadence; see [SYSTEMD-INVENTORY.md](SYSTEMD-INVENTORY.md). The `packages` loop (#24) is a
@@ -129,6 +129,23 @@ wait plus 30 seconds. Middleware must expose the underlying writer through `Unwr
 
 These budgets apply to the configured task path. Server-side waiting is tracked in #167.
 The standalone Agent still needs the signed task client wired at startup (#169).
+### Task polling health
+
+At startup, inspect `Runtime.Health().Capabilities["task_poll"]`. The first missing
+prerequisite determines the detail. Disabled polling does not register a scheduler job,
+increment successful runs or change overall readiness or liveness.
+
+| Detail | Meaning |
+| --- | --- |
+| `disabled_no_transport` | No task client was supplied. A working telemetry client alone does not enable task polling. |
+| `disabled_no_identity` | A task client is present but the local enrollment record is missing. |
+| `disabled_no_executor` | An enrolled Agent has a task client but no executor. |
+| `enabled` | The client, identity, executor and local attempt ledger are present. |
+
+An enabled loop polls at startup. An empty response counts as a successful poll.
+Inspect the periodic `Loops` snapshot for runs and failures. The startup detail cannot
+prove queue depth, authorization or host readiness for an individual operation.
+The standalone Agent still needs task-client wiring (#169).
 
 ## Unprivileged operation
 
