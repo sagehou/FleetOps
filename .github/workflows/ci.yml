@@ -5025,51 +5025,52 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
-      - name: Require the uploaded integration artifact ID
-        env:
-          ARTIFACT_ID: ${{ steps.upload_harness.outputs.artifact-id }}
-        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - name: Download and verify the uploaded integration evidence
+        uses: ./.github/actions/replay-integration
+        with:
+          artifact-id: ${{ steps.upload_harness.outputs.artifact-id }}
+          root: ${{ runner.temp }}/gate
 
-      - name: Download the uploaded integration evidence
-        id: download_harness
+      # Block extraction with files where directories are required. The same
+      # upload ID and release checker are used throughout the recovery drill.
+      - name: Prepare download failure fixtures
+        run: |
+          mkdir "$RUNNER_TEMP/recover" "$RUNNER_TEMP/persistent"
+          touch "$RUNNER_TEMP/recover/integration-replay"
+          touch "$RUNNER_TEMP/persistent/integration-replay" "$RUNNER_TEMP/persistent/integration-retry"
+
+      - name: Verify recovery after a real failed download
+        uses: ./.github/actions/replay-integration
+        with:
+          artifact-id: ${{ steps.upload_harness.outputs.artifact-id }}
+          root: ${{ runner.temp }}/recover
+
+      - name: Exercise two failed downloads
+        id: persistent
         continue-on-error: true
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: ./.github/actions/replay-integration
         with:
-          artifact-ids: ${{ steps.upload_harness.outputs.artifact-id }}
-          path: ${{ runner.temp }}/integration-replay
+          artifact-id: ${{ steps.upload_harness.outputs.artifact-id }}
+          root: ${{ runner.temp }}/persistent
 
-      - name: Allow the uploaded artifact to become visible
-        if: steps.download_harness.outcome == 'failure'
-        run: |
-          echo "::warning::Integration artifact download failed, retrying once in 10 seconds"
-          sleep 10
-
-      - name: Retry the same artifact in a fresh directory
-        id: retry_harness
-        if: steps.download_harness.outcome == 'failure'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - name: Exercise a missing upload ID
+        id: missing_id
+        continue-on-error: true
+        uses: ./.github/actions/replay-integration
         with:
-          artifact-ids: ${{ steps.upload_harness.outputs.artifact-id }}
-          path: ${{ runner.temp }}/integration-retry
+          artifact-id: ''
+          root: ${{ runner.temp }}/missing
 
-      - name: Verify the artifact with the release checker
+      - name: Require verified recovery and fail-closed negative cases
         env:
-          INITIAL: ${{ steps.download_harness.outcome }}
-          RETRY: ${{ steps.retry_harness.outcome }}
+          PERSISTENT: ${{ steps.persistent.outcome }}
+          MISSING_ID: ${{ steps.missing_id.outcome }}
         run: |
-          replay=$(bash tools/release/integration-replay.sh "$INITIAL" "$RETRY")
-          python3 tools/release/check_listen_rehearsal.py "$RUNNER_TEMP/$replay/summary.json"
-          python3 - "$RUNNER_TEMP/$replay/summary.json" <<'PYTHON'
-          import json, sys
-          with open(sys.argv[1], encoding="utf-8") as report:
-              summary = json.load(report)["summary"]
-          print(summary)
-          if summary["passed"] < 32 or summary["failed"] or summary["skipped"]:
-              sys.exit("Rehearsal requires at least 32 passes and no failures or skips")
-          PYTHON
-          python3 tools/release/integration_evidence.py verify-release \
-            --directory "$RUNNER_TEMP/$replay" \
-            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+          test -f "$RUNNER_TEMP/recover/integration-replay"
+          test -s "$RUNNER_TEMP/recover/integration-retry/summary.json"
+          test "$PERSISTENT" = failure
+          test "$MISSING_ID" = failure
+          test ! -e "$RUNNER_TEMP/missing"
 
   # ---------------------------------------------------------------------------
   # Security: secret scanning and dependency auditing.
