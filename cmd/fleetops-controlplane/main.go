@@ -1115,7 +1115,7 @@ func run(args []string, stdout io.Writer) error {
 		Users:          store.Users(),
 		Nodes:          store.Nodes(),
 		NodeGroups:     store.NodeGroups(),
-		Grants:         store.ExportAuthorizations(),
+		Grants:         store,
 		Snapshots:      evidenceService,
 		Logs:           logService,
 		Auditor:        auditService,

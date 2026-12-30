@@ -662,6 +662,7 @@ persistence-test: ## Run persistence, migration and backup tests with the race d
 		-coverprofile=$(PERSISTENCE_DIR)/coverage.out \
 		-coverpkg=./internal/storage/...,./internal/persistence/... \
 		$(PERSISTENCE_TEST_PACKAGES) 2>&1 | tee $(PERSISTENCE_DIR)/test.log
+	grep -Fq -- '--- PASS: TestSessionMFAMigrationAndRestore (' $(PERSISTENCE_DIR)/test.log
 
 .PHONY: persistence-test-repeat
 persistence-test-repeat: ## Re-run the concurrency-sensitive tests to catch flakiness
@@ -1683,7 +1684,7 @@ mcpexport-test: ## Run MCP evidence-export preauthorization, durable job and del
 mcpexport-test-repeat: ## Re-run the cancellation, revocation and delivery tests under the race detector
 	mkdir -p $(MCPEXPORT_DIR)
 	$(GO) test -race -v -count=3 -timeout 15m \
-		-run 'TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestDownloadRefusalRecordsAuthzDeniedAndForbidden|TestDownloadExpiryMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments|TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation' \
+		-run 'TestExportGrantAuditTransaction|TestCancelExportMapsDurableState|TestRevocationBlocksDownloadButKeepsProgressRead|TestDownloadRequiresEveryResourcePermission|TestDownloadRevocationMidTransferStopsTheStream|TestDownloadRefusalRecordsAuthzDeniedAndForbidden|TestDownloadExpiryMidTransferStopsTheStream|TestStartExportEnqueuesDurableJobWithDocumentsAndAttachments|TestStartExportEnqueuesInlineAttachmentsWithPolicyConfirmation' \
 		$(MCPEXPORT_PACKAGES) 2>&1 | tee $(MCPEXPORT_DIR)/repeat.log
 
 .PHONY: mcpexport-coverage
@@ -1701,6 +1702,8 @@ mcpexport-verify: mcpexport-test mcpexport-test-repeat mcpexport-coverage ## Run
 		TestExportPreauthorizationRefusesAESAndMissingOwner \
 		TestExportPreauthorizationRevokeIsTerminal \
 		TestExportPreauthorizationRejectsAnUnknownCategory \
+		TestExportGrantRequiresTransactionalWiring \
+		TestExportGrantAuditTransaction \
 		TestExportAuthorizationPersistsAndRevokes \
 		TestExportAuthorizationExpiryIsDerived \
 		TestExportAuthorizationExpiryReminderIsOnce \
@@ -2389,6 +2392,11 @@ go-auth-conformance: ## Run authentication, replay/revocation and authorization-
 		./internal/auth/... ./internal/domain/... \
 		./internal/controlplane/authsvc/... ./internal/controlplane/httpapi/... \
 		./cmd/fleetopsctl/... 2>&1 | tee $(DIST_DIR)/auth/test.log
+	for test in TestSetupLifecycleAndSession TestPasswordRotationPreservesSessionMFA \
+		TestPasswordRotationRejectsInvalidSession TestConcurrentPasswordRotationCommitsOnce \
+		TestOIDCLinkLoginAndNegatives TestOIDCNeverLinksByEmailAndProvisionsOnlyFromAllowlist; do \
+		grep -Fq -- "--- PASS: $$test (" $(DIST_DIR)/auth/test.log || { echo "missing acceptance test: $$test"; exit 1; }; \
+	done
 
 ## --- MCP Tasks, MRTR and task subscriptions (Issue #36) ---------------------
 #
@@ -2683,6 +2691,12 @@ contracts-test: contracts-test-go contracts-test-ts ## Run every contract test
 .PHONY: contracts-test-go
 contracts-test-go: ## Run domain and contract tests (race detector)
 	$(GO) test -race ./internal/domain/...
+	route_log="$$(mktemp)"
+	trap 'rm -f "$$route_log"' EXIT
+	$(GO) test -race -count=1 -v -run '^TestRouteContract' ./internal/controlplane/httpapi | tee "$$route_log"
+	for name in TestRouteContractInventory TestRouteContractDetectsDrift; do
+		grep -Fq -- "--- PASS: $$name (" "$$route_log" || { echo "Missing pass: $$name"; exit 1; }
+	done
 
 # Vitest, not `node --test`: the contract tests are TypeScript files under web/src/api,
 # so a stale `*.test.mjs` glob matched nothing and exited 0, reporting a pass for zero
