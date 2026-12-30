@@ -1,0 +1,62 @@
+name: Verify uploaded integration evidence
+description: Read back a single integration upload and apply the release checks
+inputs:
+  artifact-id:
+    description: ID returned by upload-artifact
+    required: true
+  root:
+    description: Dedicated temporary destination for this invocation
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Require the uploaded integration artifact ID
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+      shell: bash
+      run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+
+    - name: Download the uploaded integration evidence
+      id: download_harness
+      continue-on-error: true
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ inputs.root }}/integration-replay
+
+    - name: Allow the uploaded artifact to become visible
+      if: steps.download_harness.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning::Integration artifact download failed, retrying once in 10 seconds"
+        sleep 10
+
+    - name: Retry the same artifact in a fresh directory
+      id: retry_harness
+      if: steps.download_harness.outcome == 'failure'
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ inputs.root }}/integration-retry
+
+    - name: Verify the artifact with the release checker
+      env:
+        ROOT: ${{ inputs.root }}
+        INITIAL: ${{ steps.download_harness.outcome }}
+        RETRY: ${{ steps.retry_harness.outcome }}
+      shell: bash
+      run: |
+        replay=$(bash tools/release/integration-replay.sh "$INITIAL" "$RETRY")
+        echo "Verifying $replay"
+        python3 tools/release/check_listen_rehearsal.py "$ROOT/$replay/summary.json"
+        python3 - "$ROOT/$replay/summary.json" <<'PYTHON'
+        import json, sys
+        with open(sys.argv[1], encoding="utf-8") as report:
+            summary = json.load(report)["summary"]
+        print(summary)
+        if summary["passed"] < 32 or summary["failed"] or summary["skipped"]:
+            sys.exit("Rehearsal requires at least 32 passes and no failures or skips")
+        PYTHON
+        python3 tools/release/integration_evidence.py verify-release \
+          --directory "$ROOT/$replay" \
+          --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
