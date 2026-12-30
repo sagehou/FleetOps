@@ -332,13 +332,13 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task, revision in
 		done <- taskExecution{result: result, steps: steps, completed: completed}
 	}()
 
-	// Wait for the executor to observe a lost lease or unconfirmed start.
+	// Wait for the executor to observe a lost lease or unconfirmed checkpoint.
 	// Preserve the durable marker until a subsequent claim can be reconciled.
 	dropUnconfirmedResult := func(alreadyDone bool) error {
 		if !alreadyDone {
 			select {
 			case <-done:
-				logger.Warn("task lease lost or start unconfirmed; execution stopped at a safe checkpoint and its result was dropped")
+				logger.Warn("task lease lost or checkpoint unconfirmed; execution stopped at a safe checkpoint and its result was dropped")
 			case <-time.After(l.options.ExecutorStopGrace):
 				// The executor ignored cancellation. Abandoning it is the only safe option left:
 				// the loop must not report on a lease it no longer holds, and it must not block
@@ -348,7 +348,7 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task, revision in
 			}
 			return nil
 		}
-		logger.Warn("task lease lost or start unconfirmed; execution stopped at a safe checkpoint and its result was dropped")
+		logger.Warn("task lease lost or checkpoint unconfirmed; execution stopped at a safe checkpoint and its result was dropped")
 		return nil
 	}
 
@@ -511,7 +511,6 @@ func isTerminalOutcome(outcome string) bool {
 // moved to `cancelling`; the Agent has no second heartbeat that carries that decision.
 func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onUnsafeLease, onCancellation func()) ProgressReporter {
 	last := 0.0
-	var confirmedUntil time.Time
 	return func(percent float64, currentStep string, steps []generated.TaskStep) {
 		if percent < last {
 			percent = last
@@ -531,19 +530,10 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		}
 		updated, err := l.options.Client.ReportTaskProgress(context.Background(), string(task.ID), report)
 		if err != nil {
-			// A refusal or malformed acknowledgement is not a lost packet.
-			// Only a classified transient failure can use the previous grant.
-			if confirmedUntil.IsZero() || !l.options.Now().Before(confirmedUntil) ||
-				!errors.Is(err, telemetry.ErrRetryable) || errors.Is(err, telemetry.ErrPermanent) ||
-				errors.Is(err, telemetry.ErrPayloadTooLarge) ||
-				errors.Is(err, telemetry.ErrTaskLeaseLost) || errors.Is(err, telemetry.ErrTaskUnknownOutcome) {
-				logger.Warn("task progress did not confirm safe execution; stopping at checkpoint")
-				onUnsafeLease()
-				return
-			}
-			// Only after the running transition can an ordinary delivery loss
-			// leave a task headed for reconciliation instead of requeueing.
-			logger.Debug("task progress report failed", slog.String("error", err.Error()))
+			// A prior running response cannot authorize the next side effect.
+			// Even a retryable transport error may hide a revocation.
+			logger.Warn("task progress did not confirm safe execution; stopping at checkpoint")
+			onUnsafeLease()
 			return
 		}
 		if updated.ID != task.ID {
@@ -562,7 +552,7 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 				onUnsafeLease()
 				return
 			}
-			confirmedUntil = sent.Add(updated.LeaseExpiresAt.Sub(updated.UpdatedAt))
+			confirmedUntil := sent.Add(updated.LeaseExpiresAt.Sub(updated.UpdatedAt))
 			if !l.options.Now().Before(confirmedUntil) {
 				logger.Warn("progress confirmation arrived after the lease budget elapsed")
 				onUnsafeLease()

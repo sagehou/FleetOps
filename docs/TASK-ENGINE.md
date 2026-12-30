@@ -575,13 +575,21 @@ claimed task, so acting on that response could repeat a host change.
 On an unconfirmed start the loop cancels the executor, suppresses its result
 and retains the local started marker. Replaying the same lease after restart
 reports Unknown without dispatching the operation. This conservative outcome
-can require reconciliation even when no change occurred. After confirmation, only an explicitly
-retryable delivery failure can use the remaining confirmed lease budget.
-Permanent refusals, oversized requests, malformed replies and unclassified
-errors stop dispatch at the next checkpoint. A lease loss or Unknown outcome
-always takes precedence over a retryable classification.
-A lost lease stops execution at any
-checkpoint. A matching `cancelling` response still requests cooperative stop.
+can require reconciliation even when no change occurred.
+
+### Confirming each subsequent checkpoint (#295)
+
+[ADR-0011 D2](adr/ADR-0011-agent-write-authorization.md) supersedes the
+previous retry allowance. Each progress checkpoint requires a fresh response.
+A timeout, broken connection or retryable error (including HTTP 408, 425,
+429 and 503) stops dispatch even within the last confirmed lease. A missing
+reply can hide a permission change. The loop retains the started marker and
+suppresses the result. Reopening the same attempt reports Unknown without
+repeating any earlier change. `TestSignedProgressRetryBudget` exercises both
+sides of the lease boundary and `TestSignedCheckpointConfirmation` verifies
+two successful changes with two acknowledgements.
+
+A matching `cancelling` response still requests cooperative stop.
 
 A progress refusal with `task_unknown_outcome` also stops dispatch at any
 checkpoint, including after a confirmed start. The executor must check its
@@ -593,13 +601,13 @@ and a report cannot resolve an Unknown task. Reconciliation remains required.
 A running response must identify this Agent as the holder and supply a
 positive interval from server `updated_at` to `lease_expires_at`. The Agent
 counts that interval from the local request start, conservatively charging
-the entire round trip. A later confirmation replaces the budget. A lost
-response never extends it. Both server times use the same clock, so an
+the entire round trip. Each budget applies only to the corresponding
+response. Both server times use the same clock, so an
 offset between hosts does not grant extra time. This check runs at progress
 checkpoints. It cannot interrupt an in-flight operation or change how the
 server accepts late reports and sweeps expired leases.
 
-Custom executors must invoke the provided progress callback before dispatch and
+Custom executors must invoke the provided progress callback before each dispatch and
 honour cancellation on return. The loop cannot protect an executor that bypasses
 this checkpoint. These checks do not enable production polling or grant write access.
 
