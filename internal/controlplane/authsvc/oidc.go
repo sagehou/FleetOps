@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -136,7 +137,23 @@ func (s *Service) BeginAuthorization(
 		ExpiresAt:     now.Add(oidcTransactionTTL),
 		BoundOrigin:   normalizedOrigin,
 	}
-	if err := s.store.Auth().InsertOIDCTransaction(ctx, transaction); err != nil {
+	// Discovery can overlap an administrative change. Serialize the final
+	// configuration check and insertion with provider updates, without
+	// holding the writer during discovery. Timestamps alone can collide.
+	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		current, err := repos.Auth().GetOIDCProvider(ctx, provider.ID)
+		if errors.Is(err, persistence.ErrNotFound) {
+			return oidcFailed("the provider is not available")
+		}
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, provider) {
+			return oidcFailed("the provider configuration changed")
+		}
+		return repos.Auth().InsertOIDCTransaction(ctx, transaction)
+	})
+	if err != nil {
 		return app.OIDCAuthorization{}, mapStoreError(err)
 	}
 	if _, cleanupErr := s.store.Auth().DeleteExpiredOIDCTransactions(ctx, now); cleanupErr != nil {
@@ -176,7 +193,7 @@ func (s *Service) CompleteAuthorization(
 		}
 		return app.OIDCCallbackResult{}, mapStoreError(err)
 	}
-	if transaction.ConsumedAt != nil || now.After(transaction.ExpiresAt) ||
+	if transaction.ConsumedAt != nil || !now.Before(transaction.ExpiresAt) ||
 		!auth.Equal(transaction.BoundOrigin, normalizedOrigin) {
 		s.failRate(keys...)
 		return app.OIDCCallbackResult{}, oidcFailed("the authorization transaction is not valid")
@@ -212,9 +229,16 @@ func (s *Service) CompleteAuthorization(
 	trustedMFA := provider.TrustIDPMFA && claims.HasMFA()
 	var result app.OIDCCallbackResult
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		// Token exchange and writer contention both consume the state lifetime.
+		// A provider edit removes pending states in the same write transaction
+		// as the edit, so consumption also fences out stale provider decisions.
+		now := s.now()
+		if !now.Before(transaction.ExpiresAt) {
+			return oidcFailed("the authorization transaction is not valid")
+		}
 		if err := repos.Auth().ConsumeOIDCTransaction(ctx, transaction.StateHash, now); err != nil {
 			if errors.Is(err, persistence.ErrConflict) {
-				return oidcFailed("the authorization transaction was already used")
+				return oidcFailed("the authorization transaction is no longer valid")
 			}
 			return err
 		}
