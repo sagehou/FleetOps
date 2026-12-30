@@ -15,6 +15,7 @@ This is an index, not a competing specification. Normative product details are i
 | ADR-0009 | Ordinary ZIP private temp directory (0700/0600) + host/volume encryption in production; no second app encryption/KMS | Accepted |
 | ADR-0010 | Add the missing operator-cancellation edges to the frozen TaskLifecycle; no state added, none removed | Accepted (Issue #20) |
 | [ADR-0011](ADR-0011-agent-write-authorization.md) | Agent host write authorization and grant revocation | Proposed (#149, pending review) |
+| [ADR-0012](ADR-0012-request-identities.md) | Request identities for REST, Agent rotation and MCP | Proposed (#142, pending review) |
 
 ## Engineering validation before release
 
