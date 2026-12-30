@@ -224,9 +224,38 @@ func TestDriftServiceRefusesANodeOutsideTheScope(t *testing.T) {
 	}
 }
 
+func TestDriftServiceNodeVisibilityBeforePaging(t *testing.T) {
+	t.Parallel()
+	f := newDriftFixture(t)
+	missing := domain.NodeID("25555555-5555-4555-8555-555555555555")
+	group := f.owner
+	group.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNodeGroup, ID: "other-group"}}
+	for _, tc := range []struct {
+		actor app.Actor
+		id    domain.NodeID
+	}{{group, f.node.ID}, {group, missing}, {f.owner, missing}} {
+		_, err := f.service.ListDrifts(t.Context(), tc.actor, app.DriftFilter{NodeID: &tc.id}, app.PageRequest{})
+		authErr, ok := app.AsAuthError(err)
+		if !ok || authErr.Code != app.AuthCodeNotFound {
+			t.Fatalf("hidden or missing node returned %v", err)
+		}
+	}
+	result, err := f.service.ListDrifts(t.Context(), f.owner, app.DriftFilter{NodeID: &f.node.ID}, app.PageRequest{})
+	if err != nil || len(result.Items) != 0 {
+		t.Fatalf("visible node without drift: %v, %d records", err, len(result.Items))
+	}
+}
+
 func TestDriftServiceRefusesUndeclaredFilterValues(t *testing.T) {
 	t.Parallel()
 	f := newDriftFixture(t)
+	for _, cursor := range []string{"!", "YQ", "Hx8"} {
+		_, err := f.service.ListDrifts(t.Context(), f.owner, app.DriftFilter{}, app.PageRequest{Cursor: cursor})
+		authErr, ok := app.AsAuthError(err)
+		if !ok || authErr.Code != app.AuthCodeValidationFailed {
+			t.Fatalf("invalid cursor returned %v", err)
+		}
+	}
 	for _, filter := range []app.DriftFilter{
 		{Kinds: []string{"unknown_kind"}},
 		{States: []domain.DriftState{"unknown_state"}},

@@ -50,7 +50,8 @@ still requires its own authorization. Discovery does not expose a user's profile
 
 ## HTTP route coverage
 
-The `contracts` job runs `TestRouteContractInventory`, `TestRouteContractDetectsDrift` and `TestRouteContractDiscovery`
+The `contracts` job runs `TestRouteContractInventory`, `TestRouteContractDetectsDrift`,
+`TestRouteContractDiscovery` and `TestRouteContractNodeObservations`
 through `make contracts-test-go`. The `contract-reports` artifact contains
 `contracts-go-test.log`. Each row gives the method and exact path, OpenAPI security alternatives,
 adapter guard and any follow-up owner. A dash indicates an absent operation.

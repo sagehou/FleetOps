@@ -22,14 +22,13 @@ Delivered:
 - `internal/controlplane/drift` — the authorized read-back service: list, get and aggregate by
   resource kind, state and classification.
 - `internal/controlplane/httpapi` and `cmd/fleetops-controlplane` — production construction and a
-  provisional authorized `GET /api/v1/nodes/{nodeId}/drift` read route, so the service is not
-  test-only.
+  session-authenticated `GET /api/v1/nodes/{nodeId}/drift` read route.
 
 Deliberately **not** delivered:
 
 | Concern | Owner |
 |---|---|
-| The published REST/MCP contract shape for drift records | #3/#40 (a provisional read route is mounted by the production Control Plane; its shape is not a frozen contract) |
+| The MCP contract for drift records | #3/#40 |
 | Approving or rejecting a drift as an operator action | #25/#42/#43 (the engine exposes `Confirm` for a future approval adapter; no protocol surface invents one) |
 | Reading Compose or systemd files from disk | #17/#18 deliberately collect references and controlled properties only; a Compose service fingerprint is built from the containers that belong to it. Issue #55 adds a separate controlled Compose-file reader under an adopted project root; it never opens `.env`, secret files or mount contents, and it does not change this projection |
 | Collection policy cadence for the drift loop | #3 (the contract has no per-collector cadence; the loop uses a documented local default, like #18's systemd cadence) |
@@ -194,11 +193,12 @@ advance an episode twice. An expected change is stored as `cleared` with its
 - undeclared kinds, states, classifications and sort orders are rejected.
 
 The production Control Plane constructs `controldrift.New` and injects it into `app.Services`.
-Because the frozen contract has no drift route, the HTTP adapter mounts a provisional read-only
-`GET /api/v1/nodes/{nodeId}/drift` with a small, documented response shape; it applies the same
-service authorization and paging. The contract owner can replace the provisional shape when
-#3/#40 publish the route. The real-binary integration case seeds the projection and reads it back
-through that route as the owner.
+The session-authenticated GET returns a page of redacted records under `items`.
+Repeat `kind`, `classification` and `state` or separate values with commas. Use `resource_key`
+for an exact match. Keep filters and `order` (asc or desc) stable when following `next_cursor`.
+Omitting `limit` selects 50. Values outside 1–200 and malformed cursors return 422.
+A missing or out-of-scope node returns 404. A visible node without drift returns an empty array.
+The real-binary integration case seeds the projection and reads it back as the owner.
 
 ## Ordering and idempotency
 
