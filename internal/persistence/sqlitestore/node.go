@@ -493,7 +493,7 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 		return persistence.NodePage{}, err
 	}
 	query := strings.Builder{}
-	query.WriteString("SELECT " + nodeColumns + " FROM nodes WHERE 1 = 1")
+	query.WriteString("SELECT " + nodeColumns + ", lower(display_name) FROM nodes WHERE 1 = 1")
 	args := make([]any, 0, 6)
 	if len(filter.Statuses) > 0 {
 		query.WriteString(" AND status IN (" + placeholders(len(filter.Statuses)) + ")")
@@ -557,14 +557,16 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 	}
 	defer func() { _ = rows.Close() }()
 	items := make([]domain.Node, 0, limit)
+	var boundary string
 	for rows.Next() {
 		var scanned nodeRow
+		var sortName string
 		if err := rows.Scan(&scanned.id, &scanned.displayName, &scanned.hostname, &scanned.nodeGroupID,
 			&scanned.status, &scanned.agentRegistered, &scanned.tags, &scanned.platformOS,
 			&scanned.platformOSVer, &scanned.platformKernel, &scanned.platformArch, &scanned.platformHash,
 			&scanned.platformVirtual, &scanned.clockSynced, &scanned.clockOffset,
 			&scanned.clockConfidence, &scanned.createdAt, &scanned.updatedAt,
-			&scanned.lastHeartbeat, &scanned.retiredAt); err != nil {
+			&scanned.lastHeartbeat, &scanned.retiredAt, &sortName); err != nil {
 			return persistence.NodePage{}, mapError(err)
 		}
 		node, err := hydrateNode(scanned)
@@ -572,6 +574,10 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 			return persistence.NodePage{}, err
 		}
 		items = append(items, node)
+		if len(items) == limit {
+			// Use SQLite's own lower() result, including its non-ASCII behavior.
+			boundary = joinCursorKey(sortName, scanned.id)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return persistence.NodePage{}, mapError(err)
@@ -580,8 +586,7 @@ func (n *nodeRepo) ListNodes(ctx context.Context, filter persistence.NodeFilter,
 	if len(items) > limit {
 		pageResult.Items = items[:limit]
 		pageResult.HasMore = true
-		last := pageResult.Items[len(pageResult.Items)-1]
-		pageResult.NextCursor = encodeCursor(joinCursorKey(strings.ToLower(last.DisplayName), last.ID))
+		pageResult.NextCursor = encodeCursor(boundary)
 	}
 	return pageResult, nil
 }

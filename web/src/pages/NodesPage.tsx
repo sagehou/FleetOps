@@ -17,6 +17,7 @@ import { useApiClient } from '../api/context'
 import { newIdempotencyKey } from '../api/idempotency'
 import { createNode, listAgents, listNodeGroups, listNodes } from '../api/resources'
 import { toApiError, useApiQuery } from '../api/useApiQuery'
+import { CursorPagination } from '../components/CursorPagination'
 import { DataTable, type DataTableColumn } from '../components/DataTable'
 import { Page } from '../components/Page'
 import { QueryError } from '../components/QueryError'
@@ -76,6 +77,8 @@ export function NodesPage() {
   const [createError, setCreateError] = useState<ApiError | undefined>(undefined)
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey)
 
+  const [cursors, setCursors] = useState<string[]>([])
+  const cursor = cursors.at(-1)
   const loadNodes = useCallback(
     (signal: AbortSignal) =>
       listNodes(
@@ -85,10 +88,11 @@ export function NodesPage() {
           statuses: statusFilter === '' ? [] : [statusFilter],
           groupId: groupFilter,
           limit: 200,
+          cursor,
         },
         signal,
       ),
-    [client, groupFilter, search, statusFilter],
+    [client, cursor, groupFilter, search, statusFilter],
   )
   const loadGroups = useCallback((signal: AbortSignal) => listNodeGroups(client, signal), [client])
   const loadAgents = useCallback((signal: AbortSignal) => listAgents(client, signal), [client])
@@ -102,11 +106,18 @@ export function NodesPage() {
   const agentItems = agents.state.status === 'ready' ? agents.state.data.items : []
   const hasFilters = search !== '' || statusFilter !== '' || groupFilter !== ''
 
+  const next = nodes.state.status === 'ready' ? nodes.state.data.page_info.next_cursor : undefined
+  const changePage = (history: string[]): void => {
+    setCursors(history)
+    nodes.reload()
+  }
+
   const clearFilters = (): void => {
     setSearchDraft('')
     setSearch('')
     setStatusFilter('')
     setGroupFilter('')
+    changePage([])
   }
 
   const openCreate = (): void => {
@@ -133,7 +144,7 @@ export function NodesPage() {
         setDraft(emptyNodeDraft())
         setDraftErrors({})
         setIdempotencyKey(newIdempotencyKey())
-        nodes.reload()
+        changePage([])
         navigate(`/nodes/${encodeURIComponent(created.id)}`)
       })
       .catch((error: unknown) => {
@@ -265,6 +276,7 @@ export function NodesPage() {
           onSubmit={(event) => {
             event.preventDefault()
             setSearch(searchDraft.trim())
+            changePage([])
           }}
         >
           <div className="toolbar__field toolbar__field--grow">
@@ -293,6 +305,7 @@ export function NodesPage() {
               onChange={(event) => {
                 const value = event.target.value
                 setStatusFilter(value === '' ? '' : (value as NodeStatus))
+                changePage([])
               }}
             >
               <option value="">{t('nodes.filters.allStatuses')}</option>
@@ -313,6 +326,7 @@ export function NodesPage() {
               value={groupFilter}
               onChange={(event) => {
                 setGroupFilter(event.target.value)
+                changePage([])
               }}
             >
               <option value="">{t('nodes.filters.allGroups')}</option>
@@ -345,6 +359,8 @@ export function NodesPage() {
             <span className="text-muted">{t('nodes.count', { count: nodeItems.length })}</span>
           ) : null}
         </div>
+
+        <CursorPagination cursors={cursors} next={next} onChange={changePage} />
 
         {nodes.state.status === 'loading' ? <LoadingState label={t('common.loading')} /> : null}
         {nodes.state.status === 'error' ? (

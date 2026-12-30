@@ -75,6 +75,10 @@ export const messages = {
     escape: 'Esc',
   },
   table: {
+    firstPage: 'First page',
+    previousPage: 'Previous page',
+    nextPage: 'Next page',
+    pageSort: 'Sort within this page',
     sortable: 'Sortable',
   },
   pages: {
@@ -303,8 +307,8 @@ export const messages = {
   nodes: {
     description: 'Managed hosts, reported platforms and heartbeat freshness.',
     count: {
-      one: '{count, number} node',
-      other: '{count, number} nodes',
+      one: '{count, number} node on this page',
+      other: '{count, number} nodes on this page',
     },
     listTitle: 'Node list',
     createAction: 'Create node',
@@ -441,10 +445,6 @@ export const messages = {
   tasks: {
     unknownOnly: 'Unknown outcomes only',
     noUnknown: 'No unknown outcomes.',
-    firstPage: 'First page',
-    previousPage: 'Previous page',
-    nextPage: 'Next page',
-    pageSort: 'Sort within this page',
     description: 'Durable task queue, status and outcome details.',
     caption: 'Tasks',
     columns: {

@@ -46,11 +46,65 @@ describe('NodesPage', () => {
     expect(screen.getByRole('link', { name: 'edge-1' })).toHaveAttribute('href', '/nodes/node-1')
   })
 
+  it('follows opaque cursors and refetches earlier pages', async () => {
+    const paths: string[] = []
+    const client = createMockApiClient({
+      GET: {
+        ...baseRoutes().GET,
+        '/nodes': ({ path }: ApiMockCall) => {
+          paths.push(path)
+          if (path.includes('cursor=last')) return nodeList([makeNode({ display_name: 'third' })])
+          if (path.includes('cursor='))
+            return {
+              items: [makeNode({ display_name: 'second' })],
+              page_info: { next_cursor: 'last' },
+            }
+          return { items: [makeNode()], page_info: { next_cursor: 'a+/=' } }
+        },
+      },
+    })
+    renderWithProviders(<NodesPage />, { client })
+    expect(await screen.findByText('1 node on this page')).toBeInTheDocument()
+    expect(screen.getByText('Sort within this page')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('second')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('third')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Next page' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(await screen.findByText('second')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'First page' }))
+    expect(await screen.findByText('edge-1')).toBeInTheDocument()
+    const first = '/nodes?limit=200'
+    const second = first + '&cursor=a%2B%2F%3D'
+    expect(paths.slice(-5)).toEqual([first, second, first + '&cursor=last', second, first])
+  })
+
+  it('drops old nodes on a denied page and allows a fresh first page', async () => {
+    const client = createMockApiClient({
+      GET: {
+        ...baseRoutes().GET,
+        '/nodes': ({ path }: ApiMockCall) => {
+          if (path.includes('cursor=')) throw new ApiError(403, problem('permission_denied', 403))
+          return { items: [makeNode()], page_info: { next_cursor: 'more' } }
+        },
+      },
+    })
+    renderWithProviders(<NodesPage />, { client })
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('You do not have access')).toBeInTheDocument()
+    expect(screen.queryByText('edge-1')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'First page' }))
+    expect(await screen.findByText('edge-1')).toBeInTheDocument()
+  })
+
   it('sends search, status and group filters to the API and clears them', async () => {
     let lastPath = ''
     const list = vi.fn((call: ApiMockCall) => {
       lastPath = call.path
-      return nodeList()
+      return call.path.includes('cursor=')
+        ? nodeList([makeNode({ display_name: 'second' })])
+        : { items: [makeNode()], page_info: { next_cursor: 'more' } }
     })
     const client = createMockApiClient({
       ...baseRoutes(),
@@ -62,22 +116,37 @@ describe('NodesPage', () => {
     renderWithProviders(<NodesPage />, { client })
     expect(await screen.findByRole('link', { name: 'edge-1' })).toBeInTheDocument()
 
+    const advance = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Next page' }))
+      expect(await screen.findByText('second')).toBeInTheDocument()
+      expect(lastPath).toContain('cursor=more')
+    }
+    await advance()
     fireEvent.change(screen.getByLabelText('Search'), { target: { value: ' edge ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => {
       expect(lastPath).toContain('q=edge')
+      expect(lastPath).not.toContain('cursor=')
     })
+    await advance()
 
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'degraded' } })
     await waitFor(() => {
       expect(lastPath).toContain('status=degraded')
+      expect(lastPath).not.toContain('cursor=')
     })
+    await advance()
 
     fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'group-1' } })
     await waitFor(() => {
       expect(lastPath).toContain('node_group_id=group-1')
+      expect(lastPath).not.toContain('cursor=')
     })
+    await advance()
 
+    expect(lastPath).toContain('q=edge')
+    expect(lastPath).toContain('status=degraded')
+    expect(lastPath).toContain('node_group_id=group-1')
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(() => {
       expect(lastPath).toBe('/nodes?limit=200')
