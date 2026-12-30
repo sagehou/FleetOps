@@ -512,7 +512,9 @@ func (s *Service) CompleteEnrollment(ctx context.Context, input app.CompleteEnro
 		if err != nil {
 			return err
 		}
-		if !user.IsActive() {
+		// A different first-login challenge may have enrolled the account
+		// already. Replacing a factor requires the authenticated flow.
+		if !user.IsActive() || user.MFAEnrolled {
 			failureErr = mfaInvalid()
 			return nil
 		}

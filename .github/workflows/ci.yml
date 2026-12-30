@@ -292,6 +292,8 @@ jobs:
           for name in PreferencesAcrossRestart RejectsInvalidPatchAtomically AuthorizationRechecksAccount AuditRollback SessionRehearsal; do
             grep -E "^--- PASS: TestProfile${name} " dist/auth/test.log
           done
+          grep -Fq -- '--- PASS: TestOIDCTrustedFirstEnrollment (' dist/auth/test.log
+          grep -Fq -- '--- PASS: TestConcurrentFirstEnrollmentAndReset (' dist/auth/test.log
 
       - name: Upload auth reports
         if: always()

@@ -140,6 +140,10 @@ Native login is unaffected by a missing, disabled, misconfigured or unreachable 
 - Auto-provisioning is opt-in, requires a non-empty `issuer|subject` allowlist, and creates the
   lowest role (`viewer`). The provisioned account has no usable local credential; an administrator
   reset is required for native login. It must complete local MFA enrollment on first sign-in.
+  This also applies when the provider asserts trusted MFA. Once one enrollment succeeds,
+  other pending first-login challenges cannot replace that factor or its recovery codes.
+  Confirming or resetting a factor cancels the account's pending MFA challenges in the
+  same transaction. Restart any other sign-in in progress.
 - Saving any provider edit, including a display name change, invalidates that provider's pending
   login and linking requests in the same transaction. Start a new flow after an edit. Re-enabling
   a provider cannot revive pending requests. Existing sessions, accounts, links and audit history
@@ -158,9 +162,6 @@ native password login keep their own pending challenges. This rule does not revo
 On upgrade to schema 0041, restart any pending login or MFA enrollment, including native flows.
 Older challenges cannot identify their source. Existing authenticators and recovery codes stay valid.
 
-Migration 0041 leaves OIDC state consumption unchanged. When integrating #256, verify that a single
-provider edit invalidates both an in-flight authorization and an already issued local challenge.
-Repeat the authentication, migration, restore and race checks on the combined revision.
 
 ## Local recovery
 

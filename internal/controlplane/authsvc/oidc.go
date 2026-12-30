@@ -310,8 +310,8 @@ func (s *Service) CompleteAuthorization(
 		if !user.IsActive() {
 			return oidcFailed("the account is not active")
 		}
-		if trustedMFA {
-			// A trusted provider claim does not identify a locally verified factor.
+		// Provider trust can satisfy login, but cannot enroll a local factor.
+		if trustedMFA && user.MFAEnrolled {
 			session, token, csrf, err := s.issueSession(ctx, repos, user, normalizedOrigin,
 				sourceIP, "", "", now, now)
 			if err != nil {

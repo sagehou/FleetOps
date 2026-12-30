@@ -436,15 +436,29 @@ func (a *authRepo) UpsertTOTP(ctx context.Context, factor persistence.TOTPFactor
 			   last_used_step = 0,
 			   created_at = excluded.created_at`,
 			factor.UserID, factor.Secret, formatTimePtr(factor.ConfirmedAt), factor.LastUsedStep, formatTime(factor.CreatedAt))
-		return err
+		if err != nil || factor.ConfirmedAt == nil {
+			return err
+		}
+		return deletePendingMFA(ctx, tx, factor.UserID)
 	})
 }
 
 func (a *authRepo) DeleteTOTP(ctx context.Context, userID string) error {
 	return a.r.write(ctx, func(ctx context.Context, tx dbTX) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM user_totp WHERE user_id = ?`, userID)
-		return err
+		if err != nil {
+			return err
+		}
+		return deletePendingMFA(ctx, tx, userID)
 	})
+}
+
+// Pending challenges belong to the previous factor configuration, even when
+// the account had no factor yet. Keep consumed records for their normal TTL.
+func deletePendingMFA(ctx context.Context, tx dbTX, userID string) error {
+	_, err := tx.ExecContext(ctx,
+		`DELETE FROM mfa_challenges WHERE user_id = ? AND consumed_at IS NULL`, userID)
+	return err
 }
 
 func (a *authRepo) SetTOTPLastStep(ctx context.Context, userID string, step int64) error {
