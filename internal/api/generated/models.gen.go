@@ -1466,6 +1466,42 @@ type MCPClientCapabilities struct {
 	Extensions     map[string]any `json:"extensions,omitempty"`
 }
 
+// MCPClientConfig is the generated Go form of the `McpClientConfig` schema.
+type MCPClientConfig struct {
+	// Public client ID or label only. Never send tokens or client secrets.
+	Alias           string           `json:"alias"`
+	Profile         string           `json:"profile"`
+	Endpoint        string           `json:"endpoint"`
+	AuthKind        string           `json:"auth_kind"`
+	CredentialRef   string           `json:"credential_ref"`
+	Scopes          []string         `json:"scopes"`
+	ContractVersion string           `json:"contract_version"`
+	CreatedAt       Timestamp        `json:"created_at"`
+	UpdatedAt       Timestamp        `json:"updated_at"`
+	Snippet         string           `json:"snippet"`
+	Table           string           `json:"table"`
+	SecretRef       string           `json:"secret_ref"`
+	TokenEnv        string           `json:"token_env"`
+	Warnings        []string         `json:"warnings"`
+	Client          MCPClientProfile `json:"client"`
+	Status          MCPClientStatus  `json:"status"`
+}
+
+// MCPClientConfigInput is the generated Go form of the `McpClientConfigInput` schema.
+type MCPClientConfigInput struct {
+	// Public client ID or label only. Never send tokens or client secrets.
+	Profile       string   `json:"profile"`
+	Endpoint      *string  `json:"endpoint,omitempty"`
+	AuthKind      string   `json:"auth_kind"`
+	CredentialRef *string  `json:"credential_ref,omitempty"`
+	Scopes        []string `json:"scopes,omitempty"`
+}
+
+// MCPClientConfigs is the generated Go form of the `McpClientConfigs` schema.
+type MCPClientConfigs struct {
+	Items []MCPClientConfig `json:"items"`
+}
+
 // MCPClientInfo is the generated Go form of the `McpClientInfo` schema.
 // Reported client identity. Informational only and never used for authorization: a client
 // claiming a name or version gains nothing, because every call is authorized from the
@@ -1473,6 +1509,31 @@ type MCPClientCapabilities struct {
 type MCPClientInfo struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+}
+
+// MCPClientProfile is the generated Go form of the `McpClientProfile` schema.
+type MCPClientProfile struct {
+	ID           string            `json:"id"`
+	DisplayName  string            `json:"display_name"`
+	Format       string            `json:"format"`
+	DefaultPaths map[string]string `json:"default_paths"`
+	Notes        []string          `json:"notes"`
+}
+
+// MCPClientProfiles is the generated Go form of the `McpClientProfiles` schema.
+type MCPClientProfiles struct {
+	Items []MCPClientProfile `json:"items"`
+}
+
+// MCPClientStatus is the generated Go form of the `McpClientStatus` schema.
+type MCPClientStatus struct {
+	Freshness        string   `json:"freshness"`
+	InstalledVersion string   `json:"installed_version"`
+	CurrentVersion   string   `json:"current_version"`
+	MissingScopes    []string `json:"missing_scopes"`
+	ExtraScopes      []string `json:"extra_scopes"`
+	EndpointChanged  bool     `json:"endpoint_changed"`
+	NeedsUpdate      bool     `json:"needs_update"`
 }
 
 // MCPMethod is the generated Go form of the `McpMethod` schema.
@@ -2612,6 +2673,131 @@ const (
 	SeverityError    Severity = "error"
 	SeverityCritical Severity = "critical"
 )
+
+// SkillBundle is the generated Go form of the `SkillBundle` schema.
+type SkillBundle struct {
+	Schema               string            `json:"schema"`
+	Name                 string            `json:"name"`
+	Version              string            `json:"version"`
+	Entry                string            `json:"entry"`
+	Files                map[string]string `json:"files"`
+	Description          *string           `json:"description,omitempty"`
+	TemplateKind         *string           `json:"template_kind,omitempty"`
+	Source               *SkillSource      `json:"source,omitempty"`
+	RequiredPermissions  []string          `json:"required_permissions,omitempty"`
+	RequiredCapabilities []string          `json:"required_capabilities,omitempty"`
+	Parameters           []SkillParameter  `json:"parameters,omitempty"`
+	Context              *SkillContext     `json:"context,omitempty"`
+}
+
+// SkillClientPackage is the generated Go form of the `SkillClientPackage` schema.
+type SkillClientPackage struct {
+	Client  string            `json:"client"`
+	Name    string            `json:"name"`
+	Version string            `json:"version"`
+	Files   map[string]string `json:"files"`
+}
+
+// SkillContext is the generated Go form of the `SkillContext` schema.
+type SkillContext struct {
+	ResourceKinds []string `json:"resource_kinds,omitempty"`
+	NodeScoped    *bool    `json:"node_scoped,omitempty"`
+}
+
+// SkillInstallRequest is the generated Go form of the `SkillInstallRequest` schema.
+// Supply bundle_base64 or a GitHub source (repository, fixed ref and path) with
+// expected_sha256 or source.sha256. Project scope requires scope_key.
+// The server chooses the installation directory.
+type SkillInstallRequest struct {
+	Source         *SkillSource `json:"source,omitempty"`
+	BundleBase64   *string      `json:"bundle_base64,omitempty"`
+	ExpectedSHA256 *string      `json:"expected_sha256,omitempty"`
+	Scope          *string      `json:"scope,omitempty"`
+	ScopeKey       *string      `json:"scope_key,omitempty"`
+	Pinned         *bool        `json:"pinned,omitempty"`
+}
+
+// SkillInstallation is the generated Go form of the `SkillInstallation` schema.
+type SkillInstallation struct {
+	Name                 string           `json:"name"`
+	Version              string           `json:"version"`
+	Description          *string          `json:"description,omitempty"`
+	TemplateKind         string           `json:"template_kind"`
+	Source               SkillSource      `json:"source"`
+	ContentSHA256        string           `json:"content_sha256"`
+	Scope                string           `json:"scope"`
+	ScopeKey             *string          `json:"scope_key,omitempty"`
+	Pinned               bool             `json:"pinned"`
+	Parameters           []SkillParameter `json:"parameters,omitempty"`
+	RequiredPermissions  []string         `json:"required_permissions,omitempty"`
+	RequiredCapabilities []string         `json:"required_capabilities,omitempty"`
+	InstalledAt          Timestamp        `json:"installed_at"`
+}
+
+// SkillPage is the generated Go form of the `SkillPage` schema.
+type SkillPage struct {
+	Items      []SkillInstallation `json:"items"`
+	Limit      int64               `json:"limit"`
+	HasMore    bool                `json:"has_more"`
+	NextCursor *string             `json:"next_cursor,omitempty"`
+}
+
+// SkillParameter is the generated Go form of the `SkillParameter` schema.
+type SkillParameter struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type"`
+	Required    *bool    `json:"required,omitempty"`
+	Description *string  `json:"description,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	MaxLength   *int64   `json:"max_length,omitempty"`
+}
+
+// SkillRemoval is the generated Go form of the `SkillRemoval` schema.
+type SkillRemoval struct {
+	Skill SkillInstallation `json:"skill"`
+}
+
+// SkillSource is the generated Go form of the `SkillSource` schema.
+type SkillSource struct {
+	Kind       *string `json:"kind,omitempty"`
+	Repository *string `json:"repository,omitempty"`
+	Ref        *string `json:"ref,omitempty"`
+	Path       *string `json:"path,omitempty"`
+	SHA256     *string `json:"sha256,omitempty"`
+}
+
+// SkillUpdateCheck is the generated Go form of the `SkillUpdateCheck` schema.
+type SkillUpdateCheck struct {
+	Name             string      `json:"name"`
+	Scope            string      `json:"scope"`
+	ScopeKey         *string     `json:"scope_key,omitempty"`
+	CurrentVersion   string      `json:"current_version"`
+	CurrentSHA256    string      `json:"current_sha256"`
+	AvailableVersion string      `json:"available_version"`
+	AvailableSHA256  string      `json:"available_sha256"`
+	UpdateAvailable  bool        `json:"update_available"`
+	Pinned           bool        `json:"pinned"`
+	Source           SkillSource `json:"source"`
+}
+
+// SkillUpdateRequest is the generated Go form of the `SkillUpdateRequest` schema.
+// Supply bundle_base64 or a GitHub source with an expected digest.
+// Project scope requires scope_key. Set pinned to false to unlock a pinned revision.
+type SkillUpdateRequest struct {
+	Source         *SkillSource `json:"source,omitempty"`
+	BundleBase64   *string      `json:"bundle_base64,omitempty"`
+	ExpectedSHA256 *string      `json:"expected_sha256,omitempty"`
+	Scope          *string      `json:"scope,omitempty"`
+	ScopeKey       *string      `json:"scope_key,omitempty"`
+	Pinned         *bool        `json:"pinned,omitempty"`
+}
+
+// SkillUpdateResult is the generated Go form of the `SkillUpdateResult` schema.
+type SkillUpdateResult struct {
+	Skill           SkillInstallation `json:"skill"`
+	Updated         bool              `json:"updated"`
+	PreviousVersion *string           `json:"previous_version,omitempty"`
+}
 
 // SortOrder is the generated Go form of the `SortOrder` enum.
 // Sort direction applied to the documented default sort key.
