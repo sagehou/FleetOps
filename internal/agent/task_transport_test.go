@@ -300,7 +300,7 @@ func TestStoredTaskStartupGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = runtime.Shutdown(ctx) }()
-		if err := runtime.taskLoopJob()(ctx); err != nil {
+		if err := runtime.taskLoop.RunOnce(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if runtime.taskLoop.Enabled() || client.claims != 0 || executor.ran != 0 {

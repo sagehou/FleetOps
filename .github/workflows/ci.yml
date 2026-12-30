@@ -210,6 +210,9 @@ jobs:
             TestListenReconnectAfterDisconnect
             TestListenStreamThroughBufferingProxy
             TestListenRevocationEndsStream
+            TestListenRefreshFailures
+            TestListenBearerRevalidation
+            TestListenBearerClosure
             TestListenLeaseLimitIsRejected
             TestHostBoundAddressMismatchIsRejected
             TestViewerWithoutMetricsPermissionIsDenied
@@ -237,6 +240,9 @@ jobs:
             exit 1
           fi
           echo "all ${#required[@]} named MCP acceptance tests ran"
+
+      - name: Verify credential closure evidence
+        run: python3 tools/release/check_listen_rehearsal.py dist/mcp/harness/summary.json
 
       - name: Upload MCP reports
         if: always()
@@ -277,6 +283,15 @@ jobs:
         run: |
           set -o pipefail
           make go-auth-conformance
+          for phase in commit audit-rollback; do
+            grep -Fq -- "--- PASS: TestOIDCTwoStageRevocation/${phase} (" dist/auth/test.log
+          done
+          for name in TestOIDCApprovalRehearsal TestOIDCPendingAuthorizationRevocation TestOIDCPendingAuthorizationRollbackAndIsolation TestStepUpApprovalSession; do
+            grep -Fq -- "--- PASS: ${name} (" dist/auth/test.log
+          done
+          for name in PreferencesAcrossRestart RejectsInvalidPatchAtomically AuthorizationRechecksAccount AuditRollback SessionRehearsal; do
+            grep -E "^--- PASS: TestProfile${name} " dist/auth/test.log
+          done
 
       - name: Upload auth reports
         if: always()
@@ -645,7 +660,10 @@ jobs:
             exit 1
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 72
+          test "${count}" -ge 112
+          for case_name in TestTaskStoreTemplateIsolation/copies/{first,second} TestTaskLoopStopDeadline/timer-selected TestTaskLoopLeaseLossOverridesStop/{cancel-first,loss-first} TestTaskLoopWaitsForDetachedExecutor/{lease_lost,cancellation}; do
+            grep -Fq -- "--- PASS: ${case_name} (" dist/tasks/test.log
+          done
           for source in agent owner; do
             grep -Fq -- "--- PASS: TestClaimReplayDenialIsAudited/${source} (" dist/tasks/test.log
           done
@@ -4998,7 +5016,16 @@ jobs:
 
       - name: Verify the artifact with the release checker
         run: |
-          python3 tools/release/integration_evidence.py verify \
+          python3 tools/release/check_listen_rehearsal.py "$RUNNER_TEMP/integration-replay/summary.json"
+          python3 - "$RUNNER_TEMP/integration-replay/summary.json" <<'PYTHON'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as report:
+              summary = json.load(report)["summary"]
+          print(summary)
+          if summary["passed"] < 32 or summary["failed"] or summary["skipped"]:
+              sys.exit("Rehearsal requires at least 32 passes and no failures or skips")
+          PYTHON
+          python3 tools/release/integration_evidence.py verify-release \
             --directory "$RUNNER_TEMP/integration-replay" \
             --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
 

@@ -106,6 +106,24 @@ tail on a five-minute cadence and never touches a container; see [WATCHTOWER.md]
 The interval is measured from the end of the previous run, so an overrunning run delays
 its own next tick instead of stacking runs.
 
+### Task polling health
+
+At startup, inspect `Runtime.Health().Capabilities["task_poll"]`. The first missing
+prerequisite determines the detail. Disabled polling does not register a scheduler job,
+increment successful runs or change overall readiness or liveness.
+
+| Detail | Meaning |
+| --- | --- |
+| `disabled_no_transport` | No task client was supplied. A working telemetry client alone does not enable task polling. |
+| `disabled_no_identity` | A task client is present but the local enrollment record is missing. |
+| `disabled_no_executor` | An enrolled Agent has a task client but no executor. |
+| `enabled` | The client, identity, executor and local attempt ledger are present. |
+
+An enabled loop polls at startup. An empty response counts as a successful poll.
+Inspect the periodic `Loops` snapshot for runs and failures. The startup detail cannot
+prove queue depth, authorization or host readiness for an individual operation.
+The standalone Agent still needs task-client wiring (#169).
+
 ### Task claim timeouts
 
 With a task client and executor configured, the scheduler gives the claim its requested
@@ -129,23 +147,6 @@ wait plus 30 seconds. Middleware must expose the underlying writer through `Unwr
 
 These budgets apply to the configured task path. See [server-side waiting](TASK-ENGINE.md#agent-long-polling).
 The standalone Agent still needs the signed task client wired at startup (#169).
-### Task polling health
-
-At startup, inspect `Runtime.Health().Capabilities["task_poll"]`. The first missing
-prerequisite determines the detail. Disabled polling does not register a scheduler job,
-increment successful runs or change overall readiness or liveness.
-
-| Detail | Meaning |
-| --- | --- |
-| `disabled_no_transport` | No task client was supplied. A working telemetry client alone does not enable task polling. |
-| `disabled_no_identity` | A task client is present but the local enrollment record is missing. |
-| `disabled_no_executor` | An enrolled Agent has a task client but no executor. |
-| `enabled` | The client, identity, executor and local attempt ledger are present. |
-
-An enabled loop polls at startup. An empty response counts as a successful poll.
-Inspect the periodic `Loops` snapshot for runs and failures. The startup detail cannot
-prove queue depth, authorization or host readiness for an individual operation.
-The standalone Agent still needs task-client wiring (#169).
 
 ## Unprivileged operation
 

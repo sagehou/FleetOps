@@ -130,6 +130,9 @@ func checkApprovalSession(t *testing.T, method generated.MFAMethod) {
 		refuse(serverFor(planRouteAuth{ctx: snapshot}), "reject", string(method))
 	}
 	for _, decision := range []string{"approve", "reject"} {
+		if decision == "approve" {
+			clock.Advance(4 * time.Minute)
+		}
 		want := contract.ApprovalStatusGranted
 		if decision == "reject" {
 			plan = create("curl")
@@ -145,7 +148,7 @@ func checkApprovalSession(t *testing.T, method generated.MFAMethod) {
 		}
 	}
 	plan = create("git")
-	clock.Advance(5 * time.Minute)
+	clock.Advance(time.Minute)
 	refuse(server, "approve", string(method))
 	if err := store.Auth().RevokeSession(ctx, actx.Session.ID, "logout", clock.Now()); err != nil {
 		t.Fatal(err)
