@@ -615,12 +615,16 @@ not assign it to the task loop. The tests below inject that client in test code 
 The signed loop uses temporary SQLite state, a temporary identity key and a
 loopback HTTP peer. All host effects are simulated.
 
-- `TestSignedHelperCheckpoint` runs the operation executor through the required
-  Unix socket helper with an in-memory audit sink and a fake container host.
-  A 403 at the first checkpoint must prevent dispatch. A lost result followed
-  by reopening the ledger must report Unknown with one host call in total.
-  Helper acceptance and result records must identify the same Agent, node,
-  task, step and plan binding. This covers helper audit only.
+- `TestSignedHelperCheckpoint` persists a validated policy and opens the Agent
+  runtime with the required Unix helper and a fake container host. It drives
+  one poll directly. A 403 at the first checkpoint must prevent dispatch.
+  After an unacknowledged result, both runtime and helper close and reopen.
+  The next poll must report Unknown with one host call in total. The helper
+  journal must retain the matching acceptance and result, including request,
+  resource, plan fingerprint and binding digest.
+- `TestSignedHelperAuditFailure` injects a failure on the acceptance write.
+  The helper must record the refusal, the Agent must report failure, and
+  neither the helper host nor a local adapter may perform the operation.
 - `TestClaimTaskWireSupportedCapabilities` checks the exact advertised list,
   including an explicit empty array. `TestClaimTaskForbiddenReturnsNoTasks`
   rejects a task-shaped body on HTTP 403. These client tests leave the
@@ -659,8 +663,9 @@ checks the matching result, approval fingerprint, target, inactive-to-active
 readback, three Control Plane audit transitions and no second restart on repoll.
 No host command runs.
 
-The test constructs the loop and helper client explicitly. It does not exercise
-standalone startup, the packaged helper service or journal durability. Production
+The integration test constructs the loop and helper client explicitly. The
+separate journal test covers normal close and reopen. Neither exercises
+standalone polling, the packaged helper service or power-loss recovery. Production
 activation still requires the write-authorization decision (#149), intersection
 with locally executable capabilities and verification of the full startup path. These tests do not approve host writes.
 

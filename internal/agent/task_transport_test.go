@@ -29,8 +29,9 @@ import (
 // A loopback peer checks the actual signed wire messages. It does not grant any
 // host permission or replace the Control Plane's authorization tests.
 type taskPeer struct {
-	helperTask   bool
-	denyProgress bool
+	helperTask    bool
+	denyProgress  bool
+	expectFailure bool
 
 	t         *testing.T
 	publicKey []byte
@@ -124,6 +125,14 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(body, &report); err != nil || string(report.AgentID) != p.agentID ||
 			report.TaskID != p.task.ID || report.Attempt != 1 {
 			p.t.Error("invalid result binding")
+		}
+		if p.expectFailure {
+			if report.Result.Outcome != string(domain.TaskOutcomeFailed) || len(report.StepOutcomes) != 1 ||
+				report.StepOutcomes[0].Status != generated.StepStatusFailed {
+				p.t.Error("expected a failed step after helper refusal")
+			}
+			_ = json.NewEncoder(w).Encode(p.task)
+			return
 		}
 		if p.expectSuccess {
 			if report.Result.Outcome != string(domain.TaskOutcomeSucceeded) {
