@@ -72,7 +72,8 @@ func TestApprovalFingerprintChangeInvalidatesApproval(t *testing.T) {
 	c := newCase(t, "fingerprint-change-invalidates-approval", "e2e", "#42", "execution.5",
 		"a material plan change invalidates the existing approval")
 
-	c.Skip("pending #42/#43: plan fingerprints and approvals are not merged yet")
+	exerciseApprovalDrift(t, c)
+	c.Pass()
 }
 
 // TestUnknownExecutionResultIsReconciled covers execution invariant 8.

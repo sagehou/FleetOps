@@ -413,6 +413,10 @@ dryrun-verify: dryrun-test dryrun-test-repeat dryrun-coverage ## Run the Dry Run
 		TestDryRunExecutionBindsOnePlanOnce \
 		TestDryRunExpiredPlanIsRefused \
 		TestDryRunExecutionRefusesImpactDrift \
+		TestDryRunDriftRollbackAndRestart \
+		TestDryRunSupersessionRevokesGrantAtomically \
+		TestDryRunInconclusiveChecksPreserveApproval \
+		TestDryRunConcurrentOverrideAndDrift \
 		TestDryRunExecutionRefusesFingerprintDrift \
 		TestDryRunExecutionRefusesTargetDrift \
 		TestDryRunExecutionChecksAreAudited \
