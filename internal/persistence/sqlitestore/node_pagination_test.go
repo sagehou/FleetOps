@@ -44,9 +44,12 @@ func TestNodePaginationNonASCIISortKey(t *testing.T) {
 	}
 
 	wantAscending := []string{"apple", "Zebra", "Äpfel", "Éclair", "äpfel", "éclair"}
-	assertNodeDisplayNames(t, readNodePages(t, store, false, 2), wantAscending)
 	wantDescending := []string{"éclair", "äpfel", "Éclair", "Äpfel", "Zebra", "apple"}
-	assertNodeDisplayNames(t, readNodePages(t, store, true, 2), wantDescending)
+	// A single-row page exercises every name as a cursor boundary.
+	for _, limit := range []int{1, 2} {
+		assertNodeDisplayNames(t, readNodePages(t, store, false, limit), wantAscending)
+		assertNodeDisplayNames(t, readNodePages(t, store, true, limit), wantDescending)
+	}
 }
 
 // TestNodePaginationSameNameAcrossPages proves the id tie-breaker keeps pages disjoint and
