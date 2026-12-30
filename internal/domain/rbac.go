@@ -85,6 +85,7 @@ type PermissionDefinition struct {
 	Action      string
 	Description string
 	Presets     []Role
+	HostWrite   bool
 }
 
 // PermissionCatalogue is the complete, ordered permission declaration.
@@ -126,6 +127,12 @@ var PermissionCatalogue = []PermissionDefinition{
 	{Permission: PermissionMCPRead, Resource: "mcp", Action: "read", Description: "Use the read-only MCP tools and resources", Presets: []Role{RoleOwner, RoleAdmin, RoleOperator, RoleViewer}},
 	{Permission: PermissionSkillsRead, Resource: "skills", Action: "read", Description: "Read and invoke instance-level Skill guidance within the caller's permissions", Presets: []Role{RoleOwner, RoleAdmin, RoleOperator, RoleViewer}},
 	{Permission: PermissionSkillsManage, Resource: "skills", Action: "manage", Description: "Install, update, pin and uninstall instance-level Skills", Presets: []Role{RoleOwner, RoleAdmin}},
+	{Permission: PermissionDockerContainerWrite, Resource: "docker.container", Action: "write", Description: "Start, stop or restart a container", Presets: []Role{RoleOwner, RoleAdmin}, HostWrite: true},
+	{Permission: PermissionComposeServiceWrite, Resource: "compose.service", Action: "write", Description: "Start, stop or restart a Compose service", Presets: []Role{RoleOwner, RoleAdmin}, HostWrite: true},
+	{Permission: PermissionSystemdUnitWrite, Resource: "systemd.unit", Action: "write", Description: "Change the lifecycle or enablement of a systemd unit", Presets: []Role{RoleOwner, RoleAdmin}, HostWrite: true},
+	{Permission: PermissionSystemdDaemonReload, Resource: "systemd.daemon", Action: "reload", Description: "Reload the systemd manager configuration", Presets: []Role{RoleOwner, RoleAdmin}, HostWrite: true},
+	{Permission: PermissionSystemdDropinWrite, Resource: "systemd.dropin", Action: "write", Description: "Apply an approved systemd drop-in", Presets: []Role{RoleOwner, RoleAdmin}, HostWrite: true},
+	{Permission: PermissionPackageUpgrade, Resource: "package", Action: "upgrade", Description: "Upgrade an approved package batch", Presets: []Role{RoleOwner, RoleAdmin}, HostWrite: true},
 }
 
 // catalogueByPermission is the validated lookup built once at init.
@@ -547,19 +554,19 @@ func AgentCapabilityPermissions(kind AgentCapabilityKind) []Permission {
 	}
 }
 
-// AgentEffectivePermissions computes the Agent permission ceiling.
-//
-// granted is the Agent's own snapshot (explicit grants plus capability-derived permissions).
-// owner is the owning user's current permissions. The result is their intersection, never a
-// union, which is what makes "an Agent cannot exceed its owner" enforceable.
+// AgentEffectivePermissions derives enrollment and pre-snapshot permissions.
+// Neither a capability nor a residual grant row without a snapshot marker can
+// establish host write authority. Explicit snapshots use IntersectPermissions.
 func AgentEffectivePermissions(owner, granted []Permission, capabilities []AgentCapabilityKind) []Permission {
-	candidate := NewPermissionSet()
-	for _, permission := range granted {
-		candidate.Add(permission)
-	}
+	candidate := NewPermissionSet(granted...)
 	for _, kind := range capabilities {
 		for _, permission := range AgentCapabilityPermissions(kind) {
 			candidate.Add(permission)
+		}
+	}
+	for permission := range candidate {
+		if IsHostWritePermission(permission) {
+			delete(candidate, permission)
 		}
 	}
 	return IntersectPermissions(candidate.Sorted(), owner)

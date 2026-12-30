@@ -1,8 +1,8 @@
 # ADR-0011 主机写操作与 Agent 授权
 
-**待审草案 · [#149](https://github.com/sagehou/FleetOps/issues/149)**
+**已采纳 · [#149](https://github.com/sagehou/FleetOps/issues/149) · 2026-12-30**
 
-须由 #3、#20、#31 确认各项决策，#33 复核审计。当前未批准任何写权限变更。本文不修改现行协议、角色或默认授权，也不授权启用 #169 的正式任务传输。
+负责人授权评审和实施。本文确定授权规则。#288 交付权限目录和旧身份隔离，#289、#290、#291 分别跟踪服务端撤权、范围管理和正式入口联验。任何一项单独完成均不启用 #169 生产轮询，也不向现有机器批量授予权限。
 
 ## 背景（Context）
 
@@ -12,20 +12,20 @@
 - [身份解析](../../internal/controlplane/agents/auth.go) 将显式权限快照与所有者当前权限取交集，缺少历史快照时允许从能力推导。[SetGrants](../../internal/controlplane/agents/service.go) 对空范围回退到本节点。现有回退不能表达管理员明确清空授权。
 - [任务领取](../../internal/domain/task_engine.go) 检查节点、范围、能力、步骤和参数。目标命中只证明可作为候选，无法证明多个主体对全部受影响对象均有权限。
 
-## 待决事项（Decision）
+## 决策（Decision）
 
 ### D1 逐操作写权
 
-建议优先评审独立的操作族写权。下表中的“写权”是待定语义，尚无新增权限标识符。另一选项见下文。所有列同时成立才可执行，任何缺失、无法解析或未登记操作均拒绝。
+采用独立的操作族写权。Owner 和 Admin 预设持有目录中的全部权限，Operator 和 Viewer 预设均不获得下列写权。Agent 必须另行显式授权。所有列同时成立才可执行，任何缺失、无法解析或未登记操作均拒绝。
 
 | 操作 | 任务发起人 | 租约 Agent 的所有者 | 实际领取及续租的 Agent |
 |---|---|---|---|
-| `docker.container.start/stop/restart` | 提交权及容器写权 | 当前容器写权 | 显式容器写权及 `docker_lifecycle` |
-| `compose.service.start/stop/restart` | 提交权及服务写权 | 当前服务写权 | 显式服务写权及 `docker_lifecycle`，不得由容器授权推断项目范围 |
-| `systemd.unit.start/stop/restart/enable/disable/mask/unmask` | 提交权及单元写权 | 当前单元写权 | 显式单元写权及 `systemd_lifecycle` |
-| `systemd.daemon.reload` | 提交权及重载写权 | 当前重载写权 | 显式重载写权及 `systemd_lifecycle`，复核受影响单元 |
-| `systemd.unit.dropin.apply` | 提交权及配置写权 | 当前配置写权 | 显式配置写权及 `systemd_lifecycle`，复核批准摘要及受限适配器 |
-| `package.upgrade` | 提交权及升级写权 | 当前升级写权 | 显式升级写权及 `package_upgrade`，逐包核对批准批次 |
+| `docker.container.start/stop/restart` | 提交权及 `docker.container.write` | 当前容器写权 | 显式容器写权及 `docker_lifecycle` |
+| `compose.service.start/stop/restart` | 提交权及 `compose.service.write` | 当前服务写权 | 显式服务写权及 `docker_lifecycle`，不得由容器授权推断项目范围 |
+| `systemd.unit.start/stop/restart/enable/disable/mask/unmask` | 提交权及 `systemd.unit.write` | 当前单元写权 | 显式单元写权及 `systemd_lifecycle` |
+| `systemd.daemon.reload` | 提交权及 `systemd.daemon.reload` | 当前重载写权 | 显式重载写权及 `systemd_lifecycle`，复核受影响单元 |
+| `systemd.unit.dropin.apply` | 提交权及 `systemd.dropin.write` | 当前配置写权 | 显式配置写权及 `systemd_lifecycle`，复核批准摘要及受限适配器 |
+| `package.upgrade` | 提交权及 `package.upgrade` | 当前升级写权 | 显式升级写权及 `package_upgrade`，逐包核对批准批次 |
 | 备份编排 | 待受支持操作逐项登记 | 待登记 | 单有 `backup_orchestration` 不放行，不接管备份执行 |
 | 发现、指标、只读快照 | 对应读权 | 对应读权 | 仅在只读范围内使用相应能力，不派生写权 |
 
@@ -40,29 +40,29 @@
 
 ### D3 快照、范围与管理入口
 
-- 保留显式快照上限，所有者降权立即收窄，升权不自动扩展。建议撤回的写权持久移出快照，恢复须管理员显式再授。缺历史快照时仅保留已有兼容读路径，禁止从能力反推写权限。显式空快照始终保持空。旧数据迁移先盘点、再按批准清单逐 ID 回填，拒绝默认批量提权。
-- 建议 #3 设计独立范围替换契约。用户范围管理要求 `users.manage`，角色管理要求 `roles.manage`，Agent 授权要求 `agents.manage`。管理权不代替目标权限和范围，授予不得超过管理者及所属用户上限。省略字段保留原值，显式空数组清空，拒绝 null、重复或非法目标。恢复账号不恢复旧范围。旧调用方与显式清空须在持久层可区分。
-- 请求绑定操作者、对象、预期版本、幂等键及规范化内容。同键同内容重查权限后返回原结果，同键异内容拒绝，旧版本写入冲突。读写同一事务验证版本。未批准前不增加路由、字段或迁移。
+- 保留显式快照上限，所有者降权立即收窄，升权不自动扩展。撤回的写权持久移出快照，恢复须管理员显式再授。缺历史快照时仅保留已有兼容读路径，禁止从能力反推写权限。显式空快照始终保持空。旧数据迁移先盘点、再按批准清单逐 ID 回填，拒绝默认批量提权。
+- 采用独立范围替换契约。用户范围管理要求 `users.manage`，角色管理要求 `roles.manage`，Agent 授权要求 `agents.manage`。管理权不代替目标权限和范围，授予不得超过管理者及所属用户上限。省略字段保留原值，显式空数组清空，拒绝 null、重复或非法目标。恢复账号不恢复旧范围。旧调用方与显式清空须在持久层可区分。
+- 请求绑定操作者、对象、预期版本、幂等键及规范化内容。同键同内容重查权限后返回原结果，同键异内容拒绝，旧版本写入冲突。读写同一事务验证版本。具体路由、字段和迁移由 #290 同步交付。
 
 ### D4 拒绝与审计
 
-沿用 `validation_failed` (422)、`permission_denied` (403)、`idempotency_conflict` 和 `conflict` (409)。过期尝试按已有 `state_transition_rejected`，不确定结果按 `task_unknown_outcome`。队列中的其他节点或缺能力候选按已有原因计数，不把每次轮询变成拒绝事件。
+身份失效返回 401。沿用 `validation_failed` (422)、`permission_denied` (403)、`idempotency_conflict` 和 `conflict` (409)。过期尝试按已有 `state_transition_rejected`，不确定结果按 `task_unknown_outcome`。队列中的其他节点或缺能力候选按已有原因计数，不把每次轮询变成拒绝事件。
 
 真实权限拒绝由适配器记录一次 `authz.denied`，变更和撤权使用 #33 对应事件，记录主体、所有者、目标、任务、尝试、前后授权版本、结果和稳定原因。外部响应不泄露不可见对象，审计不写凭据、参数正文、令牌或原始命令输出。
 
 ## 备选方案（Alternatives）
 
-复用 `tasks.operate` 作为主机写权可减少新增契约，但该权限同时控制取消，直接复用可能让只需取消任务的人获得主机写权。若选此方案，须明确逐主体授予和旧快照隔离。按操作族分权可以独立授权和撤销，但需增加目录、预设角色决策和迁移。两种方案都不能把 `resources.read` 当作写权。
+复用 `tasks.operate` 作为主机写权可减少新增契约，但该权限同时控制取消，直接复用可能让只需取消任务的人获得主机写权。因此不采用此方案。按操作族分权可以独立授权和撤销，但需增加目录、预设角色决策和迁移。两种方案都不能把 `resources.read` 当作写权。
 
 ## 影响与验收（Consequences）
 
 | 后续事项 | 必验场景 |
 |---|---|
-| S04b | 两用户、共享角色及独立 Agent，保留第二角色、丧失最后授权、再授权，领取和续租与缩权竞争，故障回滚、重启、无误通知 |
-| S04c | 省略与清空、越界分配、版本竞争、幂等重试、混合范围、恢复账号，至少 201 项跨页逐 ID 对照 |
-| S10 | 正式管理员入口、受限用户、双端图授权、间接修改、后台任务、Viewer 拒绝、两版 MCP 与 REST 同一策略 |
+| S04b #289 | 两用户、共享角色及独立 Agent，保留第二角色、丧失最后授权、再授权，领取和续租与缩权竞争，故障回滚、重启、无误通知 |
+| S04c #290 | 省略与清空、越界分配、版本竞争、幂等重试、混合范围、恢复账号，至少 201 项跨页逐 ID 对照 |
+| S10 #291 | 正式管理员入口、受限用户、双端图授权、间接修改、后台任务、Viewer 拒绝、两版 MCP 与 REST 同一策略 |
 | #169 | 正式注册和签名领取、受限 helper、逐步复核、拒绝零副作用、重启不重复执行、审计关联 |
 
 ## 迁移（Migration）
 
-本草案不迁移数据。批准后按 S04b、S04c、S10 分别建 Issue、分支和 PR。先落契约、生成物和旧数据隔离，再接管理入口和执行路径。候选提交须在 GitHub Actions 同时提供 contracts、rbac、auth、tasks、integration 和 ci-required 证据。跳过、仅有模拟或未合入的结果不得折算为正式交付。
+本次目录变更不迁移数据。缺少快照标记的身份不能凭残留授权行获得主机写权。已标记的空快照保持空集。登记能力仅用于确定执行条件，不会填入写权。先落契约、生成物和旧数据隔离，再接管理入口和执行路径。候选提交须在 GitHub Actions 同时提供 contracts、rbac、auth、tasks、integration 和 ci-required 证据。跳过、仅有模拟或未合入的结果不得折算为正式交付。
