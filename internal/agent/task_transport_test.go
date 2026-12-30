@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ type taskPeer struct {
 
 	advertised             []generated.AgentCapabilityKind
 	secondProgressResponse func(http.ResponseWriter)
+	expectSuccess          bool
 
 	mu       sync.Mutex
 	nonces   map[string]bool
@@ -108,6 +110,13 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(body, &report); err != nil || string(report.AgentID) != p.agentID ||
 			report.TaskID != p.task.ID || report.Attempt != 1 {
 			p.t.Error("invalid result binding")
+		}
+		if p.expectSuccess {
+			if report.Result.Outcome != string(domain.TaskOutcomeSucceeded) {
+				p.t.Error("expected successful completion within the lease")
+			}
+			_ = json.NewEncoder(w).Encode(p.task)
+			return
 		}
 		if p.results == 1 && p.secondProgressResponse == nil {
 			if report.Result.Outcome != string(domain.TaskOutcomeSucceeded) {
@@ -498,5 +507,59 @@ func checkSignedProgressStop(t *testing.T, status int, body string) {
 		peer.results != 1 || len(peer.nonces) != 5 {
 		t.Fatalf("after restart: runs=%d changes=%d claims=%d progress=%d results=%d nonces=%d",
 			executor.runs, executor.changes, peer.claims, peer.progress, peer.results, len(peer.nonces))
+	}
+}
+
+func TestSignedProgressRetryBudget(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusTooEarly, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, expired := range []bool{false, true} {
+			name := http.StatusText(status) + "/within lease"
+			if expired {
+				name = http.StatusText(status) + "/at expiry"
+			}
+			t.Run(name, func(t *testing.T) {
+				peer, options := newTaskPeer(t)
+				var replied atomic.Bool
+				peer.mu.Lock()
+				expiry := peer.now.Add(time.Minute)
+				peer.task.LeaseExpiresAt = &expiry
+				peer.expectSuccess = !expired
+				peer.secondProgressResponse = func(w http.ResponseWriter) {
+					replied.Store(true)
+					w.WriteHeader(status)
+				}
+				peer.mu.Unlock()
+
+				executor := &checkpointExecutor{}
+				options.TaskExecutor = executor
+				runtime := openSignedTaskRuntime(t, options)
+				// Only advance the execution clock. The signature verifier and
+				// the stored HTTP transport share their original clock.
+				runtime.taskLoop.options.Now = func() time.Time {
+					if !replied.Load() {
+						return peer.now
+					}
+					if expired {
+						return expiry
+					}
+					return expiry.Add(-time.Nanosecond)
+				}
+				if err := runtime.taskLoop.RunOnce(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				peer.mu.Lock()
+				defer peer.mu.Unlock()
+				changes, results := 2, 1
+				if expired {
+					changes, results = 1, 0
+				}
+				if peer.claims != 1 || peer.progress != 2 || executor.runs != 1 ||
+					executor.changes != changes || peer.results != results {
+					t.Fatalf("claims=%d progress=%d runs=%d changes=%d results=%d",
+						peer.claims, peer.progress, executor.runs, executor.changes, peer.results)
+				}
+			})
+		}
 	}
 }

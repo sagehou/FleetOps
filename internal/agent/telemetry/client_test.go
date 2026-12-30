@@ -128,6 +128,8 @@ func TestHTTPClientClassifiesFailures(t *testing.T) {
 		want   error
 	}{
 		{name: "service unavailable", status: http.StatusServiceUnavailable, want: agenttelemetry.ErrRetryable},
+		{name: "request timeout", status: http.StatusRequestTimeout, want: agenttelemetry.ErrRetryable},
+		{name: "too early", status: http.StatusTooEarly, want: agenttelemetry.ErrRetryable},
 		{name: "too many requests", status: http.StatusTooManyRequests, want: agenttelemetry.ErrRetryable},
 		{name: "forbidden", status: http.StatusForbidden, want: agenttelemetry.ErrPermanent},
 		{name: "payload too large", status: http.StatusRequestEntityTooLarge, want: agenttelemetry.ErrPayloadTooLarge},
