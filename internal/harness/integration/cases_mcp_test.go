@@ -44,8 +44,8 @@ func TestMCPProductTransport(t *testing.T) {
 		"-secure-cookies=false",
 		"-mcp-max-body-bytes", "4096",
 		"-mcp-listen-keepalive", "200ms",
-		"-mcp-listen-max-lifetime", "3s",
-		"-mcp-listen-idle", "5s",
+		"-mcp-listen-max-lifetime", "15s",
+		"-mcp-listen-idle", "10s",
 	)
 	if err := topo.StartControlPlane(ctx); err != nil {
 		c.Fail("start the real Control Plane: %v", err)
@@ -562,6 +562,8 @@ func TestMCPProductTransport(t *testing.T) {
 		"the reconnected subscriptionId = %v, want 41", reconnectedMeta[mcp.SubscriptionIDMetaKey])
 	reconnected.close()
 	c.Step("subscriptions/listen established, acknowledged and reconnected with a new request id")
+	exerciseListenCredential(ctx, t, c, browser, signed, agentID, controlPlaneURL, generated.AgentCredentialKindStaticToken, 71, listenBody(71))
+	exerciseListenCredential(ctx, t, c, browser, signed, agentID, controlPlaneURL, generated.AgentCredentialKindOauthClient, 72, listenBody(72))
 
 	lostPlan, lostFingerprint, lostID := approveRestart(54, "lost-response")
 	c.Require(lostID != taskID, "response loss case reused the completed task")
