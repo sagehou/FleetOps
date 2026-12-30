@@ -525,6 +525,25 @@ post-condition and reports structured step outcomes. See [OPERATIONS.md](OPERATI
 
 ## Testing
 
+### Confirming execution before the first host change (#202)
+
+The lifecycle and upgrade executors report progress before the first change and
+check cancellation immediately afterwards. The task loop requires the response
+to name this task and show `running`. A recorded progress update can still return
+`claimed` if its separate start transition failed. The sweeper could requeue a
+claimed task, so acting on that response could repeat a host change.
+
+On an unconfirmed start the loop cancels the executor, suppresses its result
+and retains the local started marker. Replaying the same lease after restart
+reports Unknown without dispatching the operation. This conservative outcome
+can require reconciliation even when no change occurred. An ordinary delivery
+error after confirmation remains advisory. A lost lease stops execution at any
+checkpoint. A matching `cancelling` response still requests cooperative stop.
+
+Custom executors must invoke the provided progress callback before dispatch and
+honour cancellation on return. The loop cannot protect an executor that bypasses
+this checkpoint. These checks do not enable production polling or grant write access.
+
 ### Access refused at a progress checkpoint (#179)
 
 A signed progress request that receives HTTP 401 or 403 stops the executor
