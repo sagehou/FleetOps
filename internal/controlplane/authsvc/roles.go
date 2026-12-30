@@ -64,6 +64,9 @@ func (s *Service) CreateRole(ctx context.Context, actx app.AuthContext, input ap
 		return domain.CustomRole{}, fieldError("description", errors.New("description must be at most 512 characters"))
 	}
 	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := s.checkRoleWriter(ctx, repos, actx.User.ID, role.Permissions); err != nil {
+			return err
+		}
 		if err := repos.RBAC().CreateCustomRole(ctx, role); err != nil {
 			return err
 		}
@@ -116,7 +119,18 @@ func (s *Service) UpdateRole(ctx context.Context, actx app.AuthContext, id domai
 		return domain.CustomRole{}, fieldError("description", errors.New("description must be at most 512 characters"))
 	}
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := s.checkRoleWriter(ctx, repos, actx.User.ID, updated.Permissions); err != nil {
+			return err
+		}
+		owners, err := roleCeilings(ctx, repos, id)
+		if err != nil {
+			return err
+		}
 		if err := repos.RBAC().UpdateCustomRole(ctx, updated); err != nil {
+			return err
+		}
+		removed, err := pruneHostWrites(ctx, repos, owners...)
+		if err != nil {
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionRoleUpdated,
@@ -125,6 +139,8 @@ func (s *Service) UpdateRole(ctx context.Context, actx app.AuthContext, id domai
 				"role_id":     updated.ID,
 				"role_name":   updated.Name,
 				"permissions": permissionStrings(updated.Permissions),
+
+				"removed_host_write_grants": removed,
 			})
 	})
 	if err != nil {
@@ -148,12 +164,23 @@ func (s *Service) ArchiveRole(ctx context.Context, actx app.AuthContext, id doma
 	}
 	now := s.now()
 	return mapStoreError(s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if err := s.checkRoleWriter(ctx, repos, actx.User.ID, nil); err != nil {
+			return err
+		}
+		owners, err := roleCeilings(ctx, repos, id)
+		if err != nil {
+			return err
+		}
 		if err := repos.RBAC().ArchiveCustomRole(ctx, id, now); err != nil {
+			return err
+		}
+		removed, err := pruneHostWrites(ctx, repos, owners...)
+		if err != nil {
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionRoleArchived,
 			domain.AuditOutcomeSuccess, domain.TransportWeb, "", actx.Session.UserAgent,
-			map[string]any{"role_id": role.ID, "role_name": role.Name})
+			map[string]any{"role_id": role.ID, "role_name": role.Name, "removed_host_write_grants": removed})
 	}))
 }
 
@@ -171,56 +198,37 @@ func (s *Service) AssignCustomRole(
 	if userID == actx.User.ID {
 		return domain.User{}, app.NewAuthError(app.AuthCodeConflict, "an account cannot change its own custom roles")
 	}
-	target, err := s.userByID(ctx, userID)
-	if err != nil {
-		return domain.User{}, err
-	}
-	covered, err := scopeCoversTarget(ctx, s.store.Repositories(), actx.Scopes(), target.Scopes)
-	if err != nil {
-		return domain.User{}, mapStoreError(err)
-	}
-	if !covered {
-		return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the account is outside the administrator's resource scope")
-	}
-	if target.Role == domain.RoleOwner || target.Role == domain.RoleAdmin {
-		if actx.User.Role != domain.RoleOwner {
-			return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied,
-				"only an owner can change an owner or administrator account")
+	now := s.now()
+	err := s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		caller, target, err := s.managedAccount(ctx, repos, actx, userID, domain.PermissionRolesManage)
+		if err != nil {
+			return err
 		}
-	}
-	role, err := s.store.RBAC().GetCustomRole(ctx, roleID)
-	if err != nil {
-		return domain.User{}, mapStoreError(err)
-	}
-	if role.ArchivedAt != nil {
-		return domain.User{}, app.NewAuthError(app.AuthCodeConflict, "an archived role cannot be assigned")
-	}
-	if assigned && !domain.PermissionsSubset(role.Permissions, actx.User.Permissions) {
-		return domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the role grants a permission the caller does not hold")
-	}
-	current, err := s.store.RBAC().ListUserCustomRoles(ctx, userID)
-	if err != nil {
-		return domain.User{}, mapStoreError(err)
-	}
-	roleIDs := make([]domain.CustomRoleID, 0, len(current)+1)
-	found := false
-	for _, existing := range current {
-		if existing.ID == roleID {
-			found = true
-			if !assigned {
-				continue
+		role, err := repos.RBAC().GetCustomRole(ctx, roleID)
+		if err != nil {
+			return err
+		}
+		if role.ArchivedAt != nil {
+			return app.NewAuthError(app.AuthCodeConflict, "an archived role cannot be assigned")
+		}
+		if assigned && (!domain.PermissionsSubset(role.Permissions, actx.User.Permissions) || !domain.PermissionsSubset(role.Permissions, caller.Permissions)) {
+			return app.NewAuthError(app.AuthCodePermissionDenied,
+				"the role grants a permission the caller does not hold")
+		}
+		roleIDs := make([]domain.CustomRoleID, 0, len(target.CustomRoles)+1)
+		for _, id := range target.CustomRoles {
+			if id != roleID {
+				roleIDs = append(roleIDs, id)
 			}
 		}
-		roleIDs = append(roleIDs, existing.ID)
-	}
-	if assigned && !found {
-		roleIDs = append(roleIDs, roleID)
-	}
-	now := s.now()
-	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		if assigned {
+			roleIDs = append(roleIDs, roleID)
+		}
 		if err := repos.RBAC().SetUserCustomRoles(ctx, userID, roleIDs, actx.User.ID, now); err != nil {
+			return err
+		}
+		removed, err := pruneHostWrites(ctx, repos, ownerCeiling{userID: userID, permissions: target.Permissions})
+		if err != nil {
 			return err
 		}
 		return s.appendAudit(ctx, repos, &actx, domain.AuditActionRoleAssigned,
@@ -230,6 +238,8 @@ func (s *Service) AssignCustomRole(
 				"role_id":   roleID,
 				"role_name": role.Name,
 				"assigned":  assigned,
+
+				"removed_host_write_grants": removed,
 			})
 	})
 	if err != nil {
@@ -245,4 +255,50 @@ func permissionStrings(permissions []domain.Permission) []string {
 		out = append(out, string(permission))
 	}
 	return out
+}
+
+// Role changes must satisfy both the authenticated request and the administrator's
+// current ceiling. The latter may have narrowed while waiting for the writer.
+func (s *Service) checkRoleWriter(ctx context.Context, repos persistence.Repositories, id domain.UserID, permissions []domain.Permission) error {
+	caller, err := s.loadUser(ctx, repos, id)
+	if err != nil {
+		return err
+	}
+	if caller.Status != domain.UserStatusActive || !domain.HasPermission(caller.Permissions, domain.PermissionRolesManage) ||
+		!domain.HasInstanceScope(caller.Scopes) || !domain.PermissionsSubset(permissions, caller.Permissions) {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "the caller cannot manage this role")
+	}
+	return nil
+}
+
+func (s *Service) managedAccount(ctx context.Context, repos persistence.Repositories, actx app.AuthContext, userID domain.UserID, permission domain.Permission) (domain.User, domain.User, error) {
+	caller, err := s.loadUser(ctx, repos, actx.User.ID)
+	if err != nil {
+		return domain.User{}, domain.User{}, err
+	}
+	if caller.Status != domain.UserStatusActive || !domain.HasPermission(caller.Permissions, permission) {
+		return domain.User{}, domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "the caller cannot manage this account")
+	}
+	current, err := resolveEffectiveScopes(ctx, repos, caller.Scopes)
+	if err != nil {
+		return domain.User{}, domain.User{}, err
+	}
+	target, err := s.loadUser(ctx, repos, userID)
+	if err != nil {
+		return domain.User{}, domain.User{}, err
+	}
+	for _, ceiling := range [][]domain.ResourceScope{actx.Scopes(), current} {
+		covered, err := scopeCoversTarget(ctx, repos, ceiling, target.Scopes)
+		if err != nil {
+			return domain.User{}, domain.User{}, err
+		}
+		if !covered {
+			return domain.User{}, domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "the account is outside the administrator's resource scope")
+		}
+	}
+	if (target.Role == domain.RoleOwner || target.Role == domain.RoleAdmin) &&
+		(actx.User.Role != domain.RoleOwner || caller.Role != domain.RoleOwner) {
+		return domain.User{}, domain.User{}, app.NewAuthError(app.AuthCodePermissionDenied, "only an owner can change an owner or administrator account")
+	}
+	return caller, target, nil
 }
