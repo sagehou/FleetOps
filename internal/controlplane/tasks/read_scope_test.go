@@ -94,6 +94,10 @@ func TestAgentTaskReadsRequireLiveOwnedLeaseAndScope(t *testing.T) {
 	task := h.submit(t, testPlanID)
 	holder := agentActor(testAgentID)
 	holder.Permissions = []domain.Permission{domain.PermissionTasksRead}
+	if err := h.store.RBAC().SetAgentPermissionGrants(ctx, testAgentID,
+		[]domain.Permission{domain.PermissionResourcesRead, domain.PermissionTasksRead}, testUserID, testNow); err != nil {
+		t.Fatalf("seed holder grants: %v", err)
+	}
 	check := func(actor app.Actor, allowed bool) {
 		t.Helper()
 		page, err := h.engine.ListTasks(ctx, actor, app.TaskFilter{}, app.PageRequest{Limit: 1})

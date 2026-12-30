@@ -114,7 +114,7 @@ func claimCapsBody(t *testing.T, wait int64, capabilities any) string {
 	return string(raw)
 }
 
-func signedClaimResult(t *testing.T, server *taskRouteServer, ctx context.Context, body string) (int, []byte, error) {
+func signedClaimResult(ctx context.Context, t *testing.T, server *taskRouteServer, body string) (int, []byte, error) {
 	t.Helper()
 	request := signedTaskRequest(ctx, t, server, "/api/v1/agent/tasks/claim", body)
 	response, err := server.Client().Do(request)
@@ -286,7 +286,7 @@ func TestSignedClaimCapabilityValidationMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server, store, operator, capture := newClaimMatrixServer(t)
 			task := submitRouteTask(t, store, operator, "validation-"+tc.name)
-			status, body, err := signedClaimResult(t, server, context.Background(), tc.body(t))
+			status, body, err := signedClaimResult(t.Context(), t, server, tc.body(t))
 			if err != nil {
 				t.Fatalf("claim request: %v", err)
 			}
@@ -304,7 +304,7 @@ func TestSignedClaimCapabilityValidationMatrix(t *testing.T) {
 		server, store, operator, capture := newClaimMatrixServer(t)
 		task := submitRouteTask(t, store, operator, "validation-duplicates")
 		body := claimCapsBody(t, 0, []string{"inventory", "systemd_lifecycle", "inventory", "systemd_lifecycle", "metrics"})
-		status, raw, err := signedClaimResult(t, server, context.Background(), body)
+		status, raw, err := signedClaimResult(t.Context(), t, server, body)
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
 		}
@@ -353,7 +353,7 @@ func TestSignedClaimCapabilityValidationMatrix(t *testing.T) {
 		task := submitRouteTask(t, store, operator, "validation-empty")
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		status, raw, err := signedClaimResult(t, server, ctx, claimCapsBody(t, 25, []string{}))
+		status, raw, err := signedClaimResult(ctx, t, server, claimCapsBody(t, 25, []string{}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
 		}
@@ -383,10 +383,44 @@ func TestSignedClaimCapabilityValidationMatrix(t *testing.T) {
 func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 	t.Parallel()
 
+	t.Run("held_unsupported_ends_long_poll", func(t *testing.T) {
+		server, store, operator, capture := newClaimMatrixServer(t)
+		task := submitRouteTask(t, store, operator, "held-unsupported")
+		claim := func(ctx context.Context, wait int64, capability string) []byte {
+			t.Helper()
+			status, raw, err := signedClaimResult(ctx, t, server, claimCapsBody(t, wait, []string{capability}))
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("claim %s: status=%d err=%v body=%s", capability, status, err, raw)
+			}
+			return raw
+		}
+		assertClaimedRouteTask(t, store, claim(t.Context(), 0, "systemd_lifecycle"), task.ID)
+		before, err := store.Tasks().LatestAttempt(t.Context(), task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		raw := claim(ctx, 25, "inventory")
+		assertEmptyClaimResponse(t, raw)
+		assertNoTaskDetails(t, raw, task.ID)
+		if calls := len(capture.captured()); calls != 2 {
+			t.Fatalf("ClaimTask calls = %d, want 2", calls)
+		}
+		assertClaimedRouteTask(t, store, claim(t.Context(), 0, "systemd_lifecycle"), task.ID)
+		after, err := store.Tasks().LatestAttempt(t.Context(), task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Attempt != before.Attempt || !after.LeaseExpiresAt.Equal(before.LeaseExpiresAt) {
+			t.Fatal("recovery replaced or extended the held attempt")
+		}
+	})
+
 	t.Run("authorized_server_but_not_declared_returns_empty", func(t *testing.T) {
 		server, store, operator, capture := newClaimMatrixServer(t)
 		task := submitRouteTask(t, store, operator, "auth-server-only")
-		status, raw, err := signedClaimResult(t, server, context.Background(), claimCapsBody(t, 0, []string{"inventory"}))
+		status, raw, err := signedClaimResult(t.Context(), t, server, claimCapsBody(t, 0, []string{"inventory"}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
 		}
@@ -407,7 +441,7 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 	t.Run("declared_locally_but_not_authorized_returns_empty", func(t *testing.T) {
 		server, store, _, capture := newClaimMatrixServer(t)
 		taskID := seedClaimCapabilityTasks(t, store, "docker.restart", 1)[0]
-		status, raw, err := signedClaimResult(t, server, context.Background(), claimCapsBody(t, 0, []string{"docker_lifecycle"}))
+		status, raw, err := signedClaimResult(t.Context(), t, server, claimCapsBody(t, 0, []string{"docker_lifecycle"}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
 		}
@@ -428,7 +462,7 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 	t.Run("authorized_and_declared_claims", func(t *testing.T) {
 		server, store, operator, capture := newClaimMatrixServer(t)
 		task := submitRouteTask(t, store, operator, "auth-both")
-		status, raw, err := signedClaimResult(t, server, context.Background(), claimCapsBody(t, 0, []string{"systemd_lifecycle"}))
+		status, raw, err := signedClaimResult(t.Context(), t, server, claimCapsBody(t, 0, []string{"systemd_lifecycle"}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
 		}
@@ -469,7 +503,7 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 		if err := setWaitGrants(ctx, server, operator, remote); err != nil {
 			t.Fatalf("narrow Agent grants: %v", err)
 		}
-		status, raw, err := signedClaimResult(t, server, ctx, claimCapsBody(t, 25, []string{}))
+		status, raw, err := signedClaimResult(ctx, t, server, claimCapsBody(t, 25, []string{}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
 		}
@@ -499,7 +533,7 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 		}
 		backlog := seedClaimCapabilityTasks(t, store, "package.upgrade", 33)
 		task := submitRouteTask(t, store, operator, "auth-backlog-33")
-		status, raw, err := signedClaimResult(t, server, ctx, claimCapsBody(t, 0, []string{"systemd_lifecycle"}))
+		status, raw, err := signedClaimResult(ctx, t, server, claimCapsBody(t, 0, []string{"systemd_lifecycle"}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)
 		}

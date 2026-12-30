@@ -229,10 +229,10 @@ func newFixture(t *testing.T, configure func(*healthchecks.Config)) *fixture {
 	}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if err := store.Auth().SetRole(ctx, string(testUserID), domain.RoleOperator, string(testUserID), testNow); err != nil {
+	if err := store.Auth().SetRole(ctx, testUserID, domain.RoleOperator, testUserID, testNow); err != nil {
 		t.Fatalf("set owner role: %v", err)
 	}
-	if err := store.Auth().SetScopes(ctx, string(testUserID), []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+	if err := store.Auth().SetScopes(ctx, testUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
 		t.Fatalf("set owner scopes: %v", err)
 	}
 	for _, node := range []struct {

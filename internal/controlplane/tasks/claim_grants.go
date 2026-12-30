@@ -81,6 +81,8 @@ func (c claimSnapshot) replay(ctx context.Context, repos persistence.Repositorie
 		return app.TaskClaim{
 			ServerTime: c.Now,
 			Refusals:   map[string]int{string(domain.ClaimRejectedCapability): 1},
+
+			HeldLeaseUnsupported: true,
 		}, nil
 	}
 	return claimResult(ctx, repos, task, c.Now)

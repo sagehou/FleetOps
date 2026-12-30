@@ -764,6 +764,9 @@ type TaskClaim struct {
 	Attempt     int
 	LeaseExpiry domain.Timestamp
 	Refusals    map[string]int
+
+	// HeldLeaseUnsupported ends this poll without disclosing or replacing held work.
+	HeldLeaseUnsupported bool
 }
 
 // TaskCancellation is the recorded decision for one cancellation request.

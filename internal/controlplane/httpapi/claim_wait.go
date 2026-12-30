@@ -29,7 +29,7 @@ func (s *Server) pollClaim(r *http.Request, actor app.Actor, input app.ClaimInpu
 	wait := input.WaitSeconds > 0 && len(input.SupportedCapabilities) > 0
 	input.WaitSeconds = 0
 	claim, err := s.cfg.Tasks.ClaimTask(ctx, actor, input)
-	if err != nil || claim.Task != nil || !wait {
+	if err != nil || claim.Task != nil || claim.HeldLeaseUnsupported || !wait {
 		return claim, err
 	}
 	if s.cfg.AgentRefresh == nil {
@@ -83,7 +83,7 @@ func (s *Server) pollClaim(r *http.Request, actor app.Actor, input app.ClaimInpu
 		}
 		fresh.Transport = actor.Transport
 		claim, err = s.cfg.Tasks.ClaimTask(ctx, fresh, input)
-		if err != nil || claim.Task != nil {
+		if err != nil || claim.Task != nil || claim.HeldLeaseUnsupported {
 			return claim, err
 		}
 	}
