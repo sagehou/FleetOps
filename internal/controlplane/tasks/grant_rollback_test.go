@@ -16,16 +16,6 @@ import (
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
-func grantRollbackKeyHash(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:])
-}
-
-func grantRollbackIdempotencyRecord(t *testing.T, h *harness, key string) (persistence.IdempotencyRecord, error) {
-	t.Helper()
-	return h.store.Auth().GetIdempotency(t.Context(), testUserID, "agent.grants/"+testAgentID, grantRollbackKeyHash(key))
-}
-
 func grantRollbackAuditCount(t *testing.T, h *harness, action, trigger string) int {
 	t.Helper()
 	query := `SELECT count(*) FROM audit_events WHERE action = ?`
@@ -84,6 +74,10 @@ func TestGrantReplayRollbackAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	const key = "scope-04"
+	sum := sha256.Sum256([]byte(key))
+	lookup := func() (persistence.IdempotencyRecord, error) {
+		return h.store.Auth().GetIdempotency(ctx, testUserID, "agent.grants/"+testAgentID, hex.EncodeToString(sum[:]))
+	}
 	clearRequest := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: key}
 	events := h.events.Subscribe(ctx)
 
@@ -120,7 +114,7 @@ func TestGrantReplayRollbackAndRestart(t *testing.T) {
 	if got := grantRollbackAuditCount(t, h, domain.AuditActionTaskTransitioned, "permission_revoked"); got != 0 {
 		t.Fatalf("rolled-back task audit events = %d, want 0", got)
 	}
-	if record, err := grantRollbackIdempotencyRecord(t, h, key); !errors.Is(err, persistence.ErrNotFound) {
+	if record, err := lookup(); !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("rolled-back idempotency record: %+v err=%v", record, err)
 	}
 	headAfterRollback, err := h.store.Audit().AuditHead(ctx)
@@ -140,7 +134,7 @@ func TestGrantReplayRollbackAndRestart(t *testing.T) {
 	if err != nil || !slices.Equal(scopes, beforeScopes) {
 		t.Fatalf("restart changed rolled-back scopes: %v, %v", scopes, err)
 	}
-	if record, err := grantRollbackIdempotencyRecord(t, h, key); !errors.Is(err, persistence.ErrNotFound) {
+	if record, err := lookup(); !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("restart resurrected idempotency record: %+v err=%v", record, err)
 	}
 	checkRevocationBatch(t, h, want, false)
@@ -174,7 +168,7 @@ func TestGrantReplayRollbackAndRestart(t *testing.T) {
 	if got := grantRollbackAuditCount(t, h, domain.AuditActionTaskTransitioned, "permission_revoked"); got != cancelled {
 		t.Fatalf("committed task audit events = %d, want %d", got, cancelled)
 	}
-	saved, err := grantRollbackIdempotencyRecord(t, h, key)
+	saved, err := lookup()
 	if err != nil || saved.StatusCode != 200 || saved.CreatedAt.IsZero() {
 		t.Fatalf("committed idempotency record: %+v err=%v", saved, err)
 	}
@@ -203,7 +197,7 @@ func TestGrantReplayRollbackAndRestart(t *testing.T) {
 	if got := grantRollbackAuditCount(t, h, domain.AuditActionTaskTransitioned, "permission_revoked"); got != cancelled {
 		t.Fatalf("replayed task audit events = %d, want %d", got, cancelled)
 	}
-	replayedRecord, err := grantRollbackIdempotencyRecord(t, h, key)
+	replayedRecord, err := lookup()
 	if err != nil || !reflect.DeepEqual(replayedRecord, saved) {
 		t.Fatalf("replay rewrote idempotency record: before=%+v after=%+v err=%v", saved, replayedRecord, err)
 	}

@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/controlplane/grantwrite"
@@ -114,6 +115,9 @@ func (s *Service) replaceGrants(ctx context.Context, actor app.Actor, id domain.
 				return err
 			}
 			current, err := agentAuthorization(ctx, repos, fresh)
+			if errors.Is(err, ErrInvalidToken) {
+				return app.NewAuthError(app.AuthCodePermissionDenied, "the owner is no longer active")
+			}
 			if err != nil {
 				return err
 			}
@@ -182,15 +186,18 @@ func (s *Service) replaceGrants(ctx context.Context, actor app.Actor, id domain.
 		if err != nil {
 			return err
 		}
+		if request != nil {
+			result.Value, err = readSnapshot(ctx, repos, actor, id, after, scopeExplicit, effectiveScopes)
+			if err != nil {
+				return err
+			}
+			permissions = result.Value.Permissions
+		}
 		if err := s.appendGrantsAudit(ctx, repos, actor, agent, permissions, effectiveScopes, before, after); err != nil {
 			return err
 		}
 		if request == nil {
 			return nil
-		}
-		result.Value, err = readSnapshot(ctx, repos, actor, id, after, scopeExplicit, effectiveScopes)
-		if err != nil {
-			return err
 		}
 		response, err := json.Marshal(result.Value)
 		if err != nil {
