@@ -727,11 +727,18 @@ func run(args []string, stdout io.Writer) error {
 		}
 		return taskService.RevokeUserTasksTx(ctx, repos, id, now)
 	}
+	changeGrants := func(ctx context.Context, repos persistence.Repositories, change func() error) (func(), error) {
+		if taskService == nil {
+			return nil, errors.New("task engine unavailable")
+		}
+		return taskService.ChangeGrantsTx(ctx, repos, change)
+	}
 	service, err := authsvc.New(store, authsvc.Config{
 		SessionPolicy:     sessionPolicy,
 		Logger:            logger,
 		Audit:             auditService,
 		RevokeUserTasksTx: revokeUserTasks,
+		ChangeGrantsTx:    changeGrants,
 	})
 	if err != nil {
 		return fmt.Errorf("initialise authentication: %w", err)

@@ -119,6 +119,7 @@ type Config struct {
 
 // TaskRevoker stops the tasks an Agent holds after its permission is revoked.
 type TaskRevoker interface {
+	ChangeGrantsTx(context.Context, persistence.Repositories, func() error) (func(), error)
 	CancelOnPermissionRevocation(ctx context.Context, agentID domain.AgentIdentityID, reason string) (int, error)
 }
 
@@ -919,7 +920,10 @@ func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.Agen
 	}
 	effectiveScopes := append([]domain.ResourceScope(nil), scopes...)
 	now := s.now()
-	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	if s.tasks == nil {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
+	}
+	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := repos.RBAC().SetAgentPermissionGrants(ctx, agent.ID, requested, actor.Principal.ID, now); err != nil {
 			return err
 		}
@@ -1002,7 +1006,10 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 			"the capability would exceed the owning user's permissions")
 	}
 	now := s.now()
-	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	if s.tasks == nil {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
+	}
+	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
 		if err := repos.Agents().SetAgentCapabilities(ctx, agent.ID, normalized, actor.Principal.ID, now); err != nil {
 			return err
 		}

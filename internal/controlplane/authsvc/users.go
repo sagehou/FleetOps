@@ -257,7 +257,15 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 
 	now := s.now()
 	var notifyTasks func()
-	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+	write := s.store.WriteTx
+	if patch.Role != nil && (patch.Status == nil || *patch.Status != domain.UserStatusDisabled) {
+		// Account disable already drains all affected tasks, including work
+		// without a usable executor, through RevokeUserTasksTx below.
+		write = func(ctx context.Context, mutate func(context.Context, persistence.Repositories) error) error {
+			return s.cfg.ChangeGrantsTx.Write(ctx, s.store, mutate)
+		}
+	}
+	err = write(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		notifyTasks = nil
 		var revokedSessions, revokedAgents, revokedEnrollments, revokedTasks int
 		if patch.Status != nil {

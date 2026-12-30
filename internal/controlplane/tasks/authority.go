@@ -28,6 +28,8 @@ func currentPrincipal(ctx context.Context, repos persistence.Repositories, princ
 		if !errors.Is(err, agents.ErrInvalidToken) && !errors.Is(err, persistence.ErrNotFound) {
 			return app.Actor{}, err
 		}
+	default:
+		return app.Actor{}, app.NewAuthError(app.AuthCodePermissionDenied, "unsupported task principal")
 	}
 	return app.Actor{}, app.NewAuthError(app.AuthCodePermissionDenied, "the task principal is unavailable")
 }

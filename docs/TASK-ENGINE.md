@@ -120,6 +120,16 @@ cover all task targets. A single matching node only selects a candidate.
 These checks precede the operation-specific host authorization work in #289.
 Production polling remains disabled.
 
+Changes to preset roles, custom roles, Agent grants and server capabilities
+compare the registered host operations before and after the edit in the same
+writer. The scan follows the task cursor across tied timestamps, ignores
+expired work, and checks active Agent identities across all pages. A held
+task can only keep its present executor. An unclaimed task may retain another
+eligible executor. Loss of the last authorization cancels pending work and
+requests a cooperative stop for running work. Notifications follow commit.
+This scan currently reads every live task and can increase writer latency
+on large queues.
+
 ### A progress report renews the lease
 
 The first progress report, the transition to running, its audit event and the renewal

@@ -53,6 +53,8 @@ type Config struct {
 	// uses the chained persistence writer directly; production wiring injects the audit
 	// application service so checkpoint policy and redaction are shared with every module.
 	Audit AuditRecorder
+	// ChangeGrantsTx atomically stops tasks that lose their last authorization.
+	ChangeGrantsTx persistence.GrantChangeTx
 	// RevokeUserTasksTx stages task changes with the account mutation. Its
 	// notification is valid only for the transaction attempt that commits.
 	RevokeUserTasksTx func(context.Context, persistence.Repositories, domain.UserID, domain.Timestamp) (int, func(), error)

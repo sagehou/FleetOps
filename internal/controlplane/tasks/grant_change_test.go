@@ -1,0 +1,132 @@
+package tasks_test
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
+	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/persistence"
+)
+
+func seedGrantChange(t *testing.T, h *harness) {
+	t.Helper()
+	ctx := t.Context()
+	if err := h.store.Auth().SetRole(ctx, testUserID, domain.RoleAdmin, testUserID, testNow); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{testAgentID, testOtherAgent} {
+		if err := h.store.RBAC().SetAgentPermissionGrants(ctx, id, []domain.Permission{domain.PermissionSystemdUnitWrite}, testUserID, testNow); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.store.RBAC().SetAgentScopeGrants(ctx, id, []domain.ResourceScope{domain.InstanceScope()}, testUserID, testNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Both Agents cover instance work. Only the first Agent covers the group.
+// Losing the first Agent must preserve the instance job and the other node.
+func TestGrantChangeRevokesOnlyLastExecutorAcrossPages(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fault := &secondPageAuditFailure{}
+	h := newHarnessWith(t, func(cfg *tasks.Config) {
+		fault.AuditTxRecorder = cfg.AuditTx
+		cfg.AuditTx = fault
+	})
+	seedGrantChange(t, h)
+	const count = persistence.MaxPageLimit + 1
+	want := seedRevocationBatch(t, h, count)
+	want[fmt.Sprintf("abcd0000-0000-4000-8000-%012d", count+1)] = contract.TaskStatusCancelled
+	events := h.events.Subscribe(ctx)
+	var notify func()
+	change := func() error {
+		notify = nil
+		return h.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+			var err error
+			notify, err = h.engine.ChangeGrantsTx(ctx, repos, func() error {
+				return repos.Agents().SetAgentCapabilities(ctx, testAgentID, nil, testUserID, testNow)
+			})
+			return err
+		})
+	}
+	if err := change(); err == nil || notify != nil || fault.calls != count {
+		t.Fatalf("second-page rollback: calls=%d err=%v", fault.calls, err)
+	}
+	checkRevocationBatch(t, h, want, false)
+	agent, err := h.store.Agents().GetAgentIdentity(ctx, testAgentID)
+	if err != nil || len(agent.Capabilities) != 1 {
+		t.Fatalf("capability was not rolled back: %v", err)
+	}
+	if err := change(); err != nil || notify == nil {
+		t.Fatalf("retry failed: %v", err)
+	}
+	checkRevocationBatch(t, h, want, true)
+	select {
+	case <-events:
+		t.Fatal("published before the caller confirmed commit")
+	default:
+	}
+	notify()
+	select {
+	case <-events:
+	default:
+		t.Fatal("no notification after commit")
+	}
+	if err := change(); err != nil || notify != nil {
+		t.Fatalf("idempotent retry changed work: %v", err)
+	}
+	setStoredAgentCapabilities(t, h, contract.AgentCapabilityKindSystemdLifecycle)
+	h = reopenClaimReplayHarness(t, h)
+	checkRevocationBatch(t, h, want, true)
+}
+
+func TestGrantChangeStopsRunningAndCancelsClaimed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t)
+	seedGrantChange(t, h)
+	want := seedRevocationBatch(t, h, 2)
+	const runningID = "abcd0000-0000-4000-8000-000000000000"
+	for id, status := range want {
+		if status != contract.TaskStatusCancelled {
+			continue
+		}
+		_, err := h.store.Tasks().GrantClaim(ctx, persistence.TaskClaimRequest{
+			AgentID: testAgentID, Now: testNow, LeaseExpiresAt: testNow.Add(time.Minute),
+		}, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.engine.StartExecution(ctx, agentActor(testAgentID), runningID, 1); err != nil {
+		t.Fatal(err)
+	}
+	want[runningID] = contract.TaskStatusCancelling
+	want["abcd0000-0000-4000-8000-000000000003"] = contract.TaskStatusCancelled
+	admin := operator()
+	admin.Role = domain.RoleAdmin
+	service := newAgentService(t, h)
+	view, err := service.SetGrants(ctx, admin, testAgentID, app.AgentGrantInput{
+		Permissions: []domain.Permission{},
+		Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+	})
+	if err != nil || len(view.EffectivePermissions) != 0 {
+		t.Fatalf("commit revocation: %v", err)
+	}
+	checkRevocationBatch(t, h, want, true)
+	before := storedTask(t, h, runningID)
+	h.clock.Advance(time.Second)
+	stop, err := h.engine.ReportTaskProgress(ctx, agentActor(testAgentID), app.TaskProgress{
+		TaskID: runningID, AgentID: testAgentID, Attempt: 1, Progress: 88,
+	})
+	if err != nil || stop.Status() != contract.TaskStatusCancelling {
+		t.Fatalf("missing stop signal: %v", err)
+	}
+	requireStoredTaskUnchanged(t, h, before)
+}
