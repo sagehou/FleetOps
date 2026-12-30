@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -306,7 +307,20 @@ func publishCoverage() []string {
 		}
 	}
 
+	// Unit runs have no product binaries. The full integration job supplies
+	// both paths, so losing either one cannot silently waive the gate.
 	coverage := fixtures.SummarizeCoverage(entries, outcomes)
+	var isolationErr error
+	if binariesDir() != "" || os.Getenv("FLEETOPS_HARNESS_WEB_DIST") != "" {
+		isolationErr = requireDatabaseIsolation(entries, shared.report.Cases())
+		// A passed case with missing observations or the wrong registration
+		// must not leave a green coverage entry in the failed run's report.
+		if i := slices.Index(coverage.Covered, "persistence.4"); isolationErr != nil && i >= 0 {
+			coverage.Covered = slices.Delete(coverage.Covered, i, i+1)
+			coverage.Failed = append(coverage.Failed, "persistence.4")
+			slices.Sort(coverage.Failed)
+		}
+	}
 
 	shared.report.Log("fixtures", "threat-model coverage: %s", coverage.Describe())
 	shared.report.AddSection("Threat-model coverage", []string{
@@ -374,6 +388,9 @@ func publishCoverage() []string {
 		}
 	}
 
+	if isolationErr != nil {
+		problems = append(problems, isolationErr.Error())
+	}
 	return problems
 }
 
