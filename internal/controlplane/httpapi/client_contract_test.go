@@ -6,14 +6,17 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sagehou/FleetOps/internal/api/generated"
+	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/httpapi"
 	"github.com/sagehou/FleetOps/internal/controlplane/mcpclientcfg"
 	"github.com/sagehou/FleetOps/internal/domain"
+	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 	"github.com/sagehou/FleetOps/internal/skills"
 )
@@ -40,6 +43,7 @@ func TestRouteContractClientOperations(t *testing.T) {
 		_, _ = w.Write(initial)
 	}))
 	t.Cleanup(upstream.Close)
+	var skillService app.SkillService
 	server, auth, clock := newHTTPFixture(t, func(cfg *httpapi.Config, store *sqlitestore.Store) {
 		writer, err := audit.New(audit.Config{Store: store})
 		if err != nil {
@@ -55,6 +59,7 @@ func TestRouteContractClientOperations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		skillService = cfg.Services.Skills
 		cfg.MCPClientConfigs, err = mcpclientcfg.New(mcpclientcfg.Config{
 			Store: store,
 			Contract: mcpclientcfg.Contract{
@@ -147,6 +152,46 @@ func TestRouteContractClientOperations(t *testing.T) {
 		t.Fatal("unexpected Skill detached")
 	}
 	call(http.MethodGet, skill, nil, 404)
+
+	t.Run("local installation stays local", func(t *testing.T) {
+		local := app.Actor{
+			Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: "fleetopsctl-local"},
+			Role:      domain.RoleOwner,
+			Scopes:    []domain.ResourceScope{domain.InstanceScope()},
+			Transport: domain.TransportCLI,
+		}
+		raw := contractSkillBundle(t, "local-guide", "1.0.0")
+		_, err := skillService.InstallSkill(t.Context(), local, app.SkillInstallInput{
+			Source: domain.SkillSource{Kind: domain.SkillSourceBundle}, Bundle: raw,
+			InstallPath: custom, Pinned: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const path = list + "/local-guide"
+		for _, request := range []struct {
+			method string
+			target string
+			body   any
+		}{
+			{http.MethodPost, list, map[string]any{"bundle_base64": raw}},
+			{http.MethodPatch, path, map[string]any{"bundle_base64": raw, "pinned": false}},
+			{http.MethodDelete, path, nil},
+		} {
+			res := doRequest(t, server, request.method, request.target, request.body, cookies, testOrigin, owner.csrf)
+			if res.status != http.StatusForbidden || problemCode(t, res) != app.AuthCodePermissionDenied ||
+				bytes.Contains(res.body, []byte(custom)) {
+				t.Fatalf("%s did not return a redacted location refusal: %d", request.method, res.status)
+			}
+		}
+		res := doRequest(t, server, http.MethodGet, path, nil, cookies, testOrigin, "")
+		if !decodeResponse[generated.SkillInstallation](t, res).Pinned {
+			t.Fatal("the remote request unpinned the local installation")
+		}
+		if _, err := os.Stat(filepath.Join(custom, "current.json")); err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	const configs = "/api/v1/mcp/client-configs"
 	const entry = "/api/v1/users/me/mcp/client-configs/prod"

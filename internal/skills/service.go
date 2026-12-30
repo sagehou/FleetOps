@@ -208,6 +208,9 @@ func (s *Service) InstallSkill(ctx context.Context, actor app.Actor, input app.S
 			skillDetail("", "", input.Source, "refused"), "invalid_scope")
 		return app.SkillInstallView{}, err
 	}
+	if actor.Transport != domain.TransportCLI && input.InstallPath != "" {
+		return app.SkillInstallView{}, s.denyInstallLocation(ctx, actor, domain.AuditActionSkillInstallRefused, "")
+	}
 	resolved, err := s.resolveBundle(ctx, input.Source, input.Bundle, input.ExpectedSHA256)
 	if err != nil {
 		s.recordSkillRefusal(ctx, actor, domain.AuditActionSkillInstallRefused, "", skillOutcomeFor(err),
@@ -238,6 +241,27 @@ func (s *Service) InstallSkill(ctx context.Context, actor app.Actor, input app.S
 		} else if !errors.Is(err, persistence.ErrNotFound) {
 			return app.SkillInstallView{}, err
 		}
+	}
+	if installExists {
+		if err := s.checkInstallLocation(ctx, actor, domain.AuditActionSkillInstallRefused, declaration.Name,
+			scope, scopeKey, existingInstall); err != nil {
+			return app.SkillInstallView{}, err
+		}
+	}
+	installPath := input.InstallPath
+	if installPath == "" && installExists {
+		installPath = existingInstall.InstallPath
+	}
+	baseDir, err := s.resolveInstallBase(scope, scopeKey, declaration.Name, installPath)
+	if err != nil {
+		return app.SkillInstallView{}, mapSkillError(err)
+	}
+	candidate := domain.SkillInstall{
+		InstallPath: baseDir, Version: declaration.Version, ContentSHA256: resolved.contentSHA256,
+	}
+	if err := s.checkInstallLocation(ctx, actor, domain.AuditActionSkillInstallRefused, declaration.Name,
+		scope, scopeKey, candidate); err != nil {
+		return app.SkillInstallView{}, err
 	}
 	if installExists && existingInstall.Status == domain.SkillInstallStatusInstalled {
 		if existingInstall.Version == declaration.Version && existingInstall.ContentSHA256 == resolved.contentSHA256 {
@@ -277,14 +301,6 @@ func (s *Service) InstallSkill(ctx context.Context, actor app.Actor, input app.S
 		if err != nil {
 			return app.SkillInstallView{}, err
 		}
-	}
-	installPath := input.InstallPath
-	if installPath == "" && installExists {
-		installPath = existingInstall.InstallPath
-	}
-	baseDir, err := s.resolveInstallBase(scope, scopeKey, declaration.Name, installPath)
-	if err != nil {
-		return app.SkillInstallView{}, mapSkillError(err)
 	}
 	skill := domain.Skill{
 		ID: skillID, Name: declaration.Name, TemplateKind: declaration.TemplateKind,
@@ -366,6 +382,10 @@ func (s *Service) UpdateSkill(ctx context.Context, actor app.Actor, input app.Sk
 			skillDetail(input.Name, "", input.Source, "refused"), "not_found")
 		return app.SkillUpdateResult{}, mapSkillPersistenceError(err)
 	}
+	if err := s.checkInstallLocation(ctx, actor, domain.AuditActionSkillUpdateRefused, input.Name,
+		scope, scopeKey, view.Install); err != nil {
+		return app.SkillUpdateResult{}, err
+	}
 	if view.Install.Pinned && (input.Pinned == nil || *input.Pinned) {
 		s.recordSkillRefusal(ctx, actor, domain.AuditActionSkillUpdateRefused, input.Name, domain.AuditOutcomeFailure,
 			skillDetail(input.Name, view.Install.Version, view.Revision.Source, "refused"), "version_pinned")
@@ -391,6 +411,13 @@ func (s *Service) UpdateSkill(ctx context.Context, actor app.Actor, input app.Sk
 		s.recordSkillRefusal(ctx, actor, domain.AuditActionSkillUpdateRefused, declaration.Name, domain.AuditOutcomeDenied,
 			skillDetail(declaration.Name, declaration.Version, resolved.source, "refused"), "permission_escalation")
 		return app.SkillUpdateResult{}, mapSkillError(err)
+	}
+	candidate := domain.SkillInstall{
+		InstallPath: view.Install.InstallPath, Version: declaration.Version, ContentSHA256: resolved.contentSHA256,
+	}
+	if err := s.checkInstallLocation(ctx, actor, domain.AuditActionSkillUpdateRefused, input.Name,
+		scope, scopeKey, candidate); err != nil {
+		return app.SkillUpdateResult{}, err
 	}
 	if view.Install.Version == declaration.Version && view.Install.ContentSHA256 != resolved.contentSHA256 {
 		s.recordSkillRefusal(ctx, actor, domain.AuditActionSkillUpdateRefused, declaration.Name, domain.AuditOutcomeFailure,
@@ -537,6 +564,10 @@ func (s *Service) UninstallSkill(ctx context.Context, actor app.Actor, name stri
 		s.recordSkillRefusal(ctx, actor, domain.AuditActionSkillUninstallRefused, name, domain.AuditOutcomeFailure,
 			skillDetail(name, "", domain.SkillSource{}, "refused"), "not_found")
 		return app.SkillUninstallResult{}, mapSkillPersistenceError(err)
+	}
+	if err := s.checkInstallLocation(ctx, actor, domain.AuditActionSkillUninstallRefused, name,
+		scope, scopeKey, view.Install); err != nil {
+		return app.SkillUninstallResult{}, err
 	}
 	outcome, err := s.installer.Detach(view.Install.InstallPath)
 	if err != nil {

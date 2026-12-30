@@ -478,6 +478,7 @@ func TestSkillCustomInstallPath(t *testing.T) {
 
 	h := newSkillHarness(t, GitHubConfig{})
 	owner := skillOwnerActor()
+	owner.Transport = domain.TransportCLI
 	data := skillBundle(t, skillTestDeclaration("1.0.0"))
 	custom := filepath.Join(t.TempDir(), "custom", "node-triage")
 	view, err := h.service.InstallSkill(h.ctx, owner, app.SkillInstallInput{

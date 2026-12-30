@@ -4603,6 +4603,9 @@ jobs:
             TestSkillUninstallDoesNotAffectRunningTask
             TestSkillAuditRecordsWhoSkillVersionSourceHashResult
             TestSkillDynamicContextFiltersByCurrentPermissions
+            TestSkillStoredLocationBoundary
+            TestSkillManagedDirectoryLinks
+            TestSkillCustomInstallPath
             TestSkillDownloadAndReinstallBundle
             TestSkillHTTPRoutesAreMounted
             TestSkillHTTPInstallFromBundle
