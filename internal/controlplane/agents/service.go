@@ -850,7 +850,7 @@ func (s *Service) ListCapabilities(ctx context.Context, actor app.Actor, id doma
 		EffectiveScope:       []domain.ResourceScope{},
 		GrantedAt:            agent.CreatedAt,
 	}
-	grants, grantErr := s.agentAuthorization(ctx, agent)
+	grants, grantErr := agentAuthorization(ctx, s.store, agent)
 	if grantErr == nil {
 		view.EffectivePermissions = grants.permissions
 		view.EffectiveScope = grants.scopes
@@ -901,7 +901,7 @@ func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.Agen
 			return app.CapabilityView{}, validationError("scopes", scopeErr.Error())
 		}
 	}
-	callerCovers, err := s.scopesWithin(ctx, actor.Scopes, scopes)
+	callerCovers, err := scopesWithin(ctx, s.store, actor.Scopes, scopes)
 	if err != nil {
 		return app.CapabilityView{}, err
 	}
@@ -909,7 +909,7 @@ func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.Agen
 		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the Agent scope exceeds the caller's resource scope")
 	}
-	ownerCovers, err := s.scopesWithin(ctx, ownerScopes, scopes)
+	ownerCovers, err := scopesWithin(ctx, s.store, ownerScopes, scopes)
 	if err != nil {
 		return app.CapabilityView{}, err
 	}
@@ -1121,7 +1121,7 @@ func (s *Service) owningUserGrants(ctx context.Context, ownerID domain.UserID) (
 	for _, role := range customRoles {
 		permissions = append(permissions, role.Permissions...)
 	}
-	scopes, err := s.expandOwnerScopes(ctx, authorization.Scopes)
+	scopes, err := expandOwnerScopes(ctx, s.store, authorization.Scopes)
 	if err != nil {
 		return nil, nil, mapStoreError(err)
 	}

@@ -28,9 +28,7 @@ func TestClaimWaitBoundsAndCancellation(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/agent/tasks/claim", nil).WithContext(ctx)
 			done := make(chan outcome, 1)
 			go func() {
-				claim, err := s.pollClaim(req, actor, app.ClaimInput{
-					AgentID: actor.Principal.ID, WaitSeconds: domain.Seconds(wait),
-				})
+				claim, err := s.pollClaim(req, actor, waitClaimInput(actor, domain.Seconds(wait)))
 				done <- outcome{claim: claim, err: err}
 			}()
 			synctest.Wait()
@@ -73,7 +71,7 @@ func TestClaimWaitBoundsAndCancellation(t *testing.T) {
 			return fresh, nil
 		}
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
-		result, err := server.pollClaim(req, actor, app.ClaimInput{AgentID: actor.Principal.ID, WaitSeconds: 25})
+		result, err := server.pollClaim(req, actor, waitClaimInput(actor, 25))
 		if err != nil || result.Task != mid || service.calls != 2 ||
 			service.actor.Transport != actor.Transport || service.actor.Principal.DisplayName != "refreshed" {
 			t.Fatalf("mid-wait work: error %v, calls %d", err, service.calls)

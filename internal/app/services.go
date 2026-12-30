@@ -13,6 +13,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/sagehou/FleetOps/internal/domain"
 )
@@ -53,6 +54,18 @@ type Actor struct {
 	Transport       domain.TransportKind
 	RequestID       domain.RequestID
 	AcceptedLocales []string
+}
+
+// SameAgentGrants requires a new signed poll even when the new grants are broader.
+func (a Actor) SameAgentGrants(fresh Actor) bool {
+	return a.GrantsResolved && fresh.GrantsResolved &&
+		a.Principal.Kind == domain.PrincipalKindAgent && fresh.Principal.Kind == a.Principal.Kind &&
+		a.Principal.ID != "" && fresh.Principal.ID == a.Principal.ID &&
+		a.OwningUserID != nil && fresh.OwningUserID != nil &&
+		*a.OwningUserID != "" && *a.OwningUserID == *fresh.OwningUserID &&
+		slices.Equal(a.Permissions, fresh.Permissions) &&
+		slices.Equal(a.Scopes, fresh.Scopes) &&
+		slices.Equal(a.Capabilities, fresh.Capabilities)
 }
 
 // Can reports whether the actor holds the permission.
@@ -730,6 +743,9 @@ type ClaimInput struct {
 	WaitSeconds           domain.Seconds
 	SupportedCapabilities []domain.AgentCapabilityKind
 	ConfigRevision        int64
+
+	// SignedPoll binds the HTTP poll to the authenticated grant snapshot.
+	SignedPoll bool
 }
 
 // TaskProgress is an Agent progress report.
@@ -764,6 +780,9 @@ type TaskClaim struct {
 	Attempt     int
 	LeaseExpiry domain.Timestamp
 	Refusals    map[string]int
+
+	// EndPoll prevents another scan when this signed request cannot receive work.
+	EndPoll bool
 }
 
 // TaskCancellation is the recorded decision for one cancellation request.

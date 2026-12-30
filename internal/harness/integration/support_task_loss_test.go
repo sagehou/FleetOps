@@ -96,12 +96,30 @@ func exerciseLostTaskResponses(ctx context.Context, t *testing.T, c *caseRecorde
 	wire.requireStatuses(c, http.StatusOK)
 	requireAttempt("claimed")
 	runner.requireIdle(c)
+	// The first claim committed but its response was lost. A restarted
+	// client without the local adapter must not receive or extend that lease.
+	var expiry string
+	err = probe.db.QueryRowContext(ctx, "SELECT lease_expires_at FROM tasks WHERE id = ?", taskID).Scan(&expiry)
+	c.NoError(err, "read original lease")
+	client := signedTaskClient(c, topo, wire, agentID, key)
+	retry, err := client.ClaimTask(ctx, telemetry.TaskClaimRequest{
+		AgentID:      agentID,
+		Capabilities: []generated.AgentCapabilityKind{generated.AgentCapabilityKindInventory},
+	})
+	c.NoError(err, "retry without local lifecycle support")
+	c.Require(len(retry.Tasks) == 0, "held work leaked without local support")
+	wire.requireStatuses(c, http.StatusOK)
+	requireAttempt("claimed")
+	unchanged, err := probe.scalarInt(ctx, "SELECT COUNT(*) FROM tasks WHERE id = ? AND lease_expires_at = ?", taskID, expiry)
+	c.Require(err == nil && unchanged == 1, "local capability loss changed the lease: %v", err)
+	runner.requireIdle(c)
+	c.Step("lost claim response followed by reduced capabilities preserved the original lease without execution")
 	poll(path+"/result", false)
 	wire.requireStatuses(c, http.StatusOK, http.StatusAccepted, http.StatusOK)
 	requireAttempt("succeeded")
 	poll("", true)
 	wire.requireStatuses(c, http.StatusOK)
-	wire.requirePaths(c, claim, claim, path+"/progress", path+"/result", claim)
+	wire.requirePaths(c, claim, claim, claim, path+"/progress", path+"/result", claim)
 	requireAttempt("succeeded")
 	runner.requireRestart(c, agentID, nodeID, taskID, fingerprint)
 	requireTaskTransitions(ctx, c, topo, agentID, planID, taskID)

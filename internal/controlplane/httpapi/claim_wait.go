@@ -3,15 +3,17 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
-	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
 // pollClaim keeps waiting outside the Task Engine's transactions. Re-read the
 // durable queue even if no notification arrives. Never replay the signed body.
+//
+// Only an explicit non-empty declaration can wait. The first ClaimTask call
+// still runs for an empty declaration so the service authorizes the caller
+// before returning the immediate empty result; nil is never treated as "all".
 func (s *Server) pollClaim(r *http.Request, actor app.Actor, input app.ClaimInput) (app.TaskClaim, error) {
 	ctx := r.Context()
 	select {
@@ -22,10 +24,11 @@ func (s *Server) pollClaim(r *http.Request, actor app.Actor, input app.ClaimInpu
 	default:
 	}
 	deadline := time.Now().Add(time.Duration(input.WaitSeconds) * time.Second)
-	wait := input.WaitSeconds > 0
+	wait := input.WaitSeconds > 0 && len(input.SupportedCapabilities) > 0
 	input.WaitSeconds = 0
+	input.SignedPoll = true
 	claim, err := s.cfg.Tasks.ClaimTask(ctx, actor, input)
-	if err != nil || claim.Task != nil || !wait {
+	if err != nil || claim.Task != nil || claim.EndPoll || !wait {
 		return claim, err
 	}
 	if s.cfg.AgentRefresh == nil {
@@ -60,7 +63,7 @@ func (s *Server) pollClaim(r *http.Request, actor app.Actor, input app.ClaimInpu
 		if err != nil {
 			return app.TaskClaim{}, err
 		}
-		if !sameClaimGrants(actor, fresh) {
+		if !actor.SameAgentGrants(fresh) {
 			return app.TaskClaim{}, app.NewAuthError(app.AuthCodePermissionDenied, "agent grants changed during claim")
 		}
 		if err := s.checkWriteFreeze(r); err != nil {
@@ -79,21 +82,8 @@ func (s *Server) pollClaim(r *http.Request, actor app.Actor, input app.ClaimInpu
 		}
 		fresh.Transport = actor.Transport
 		claim, err = s.cfg.Tasks.ClaimTask(ctx, fresh, input)
-		if err != nil || claim.Task != nil {
+		if err != nil || claim.Task != nil || claim.EndPoll {
 			return claim, err
 		}
 	}
-}
-
-// Even a broader snapshot requires a new signed request. Task-specific scope,
-// integrity, capability and lease checks remain in ClaimTask.
-func sameClaimGrants(original, fresh app.Actor) bool {
-	return original.GrantsResolved && fresh.GrantsResolved &&
-		original.Principal.Kind == contract.PrincipalKindAgent && fresh.Principal.Kind == original.Principal.Kind &&
-		original.Principal.ID != "" && fresh.Principal.ID == original.Principal.ID &&
-		original.OwningUserID != nil && fresh.OwningUserID != nil &&
-		*original.OwningUserID != "" && *original.OwningUserID == *fresh.OwningUserID &&
-		slices.Equal(original.Permissions, fresh.Permissions) &&
-		slices.Equal(original.Scopes, fresh.Scopes) &&
-		slices.Equal(original.Capabilities, fresh.Capabilities)
 }

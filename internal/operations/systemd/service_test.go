@@ -115,6 +115,12 @@ func (h *adminHarness) seed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
+	if err := h.store.Auth().SetRole(ctx, adminUserID, domain.RoleOperator, adminUserID, adminNow); err != nil {
+		t.Fatalf("set owner role: %v", err)
+	}
+	if err := h.store.Auth().SetScopes(ctx, adminUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		t.Fatalf("set owner scopes: %v", err)
+	}
 	node, err := domain.NewNode(adminNodeID, "node-admin", adminNow)
 	if err != nil {
 		t.Fatalf("build node: %v", err)
@@ -410,7 +416,10 @@ func TestDropinExecutionClosesTheRevisionAndAuditsTheHashes(t *testing.T) {
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},
 		Transport:      domain.TransportAgent,
 	}
-	claim, err := h.plans.ClaimTask(h.ctx, agentActor, app.ClaimInput{AgentID: adminAgentID})
+	claim, err := h.plans.ClaimTask(h.ctx, agentActor, app.ClaimInput{
+		AgentID:               adminAgentID,
+		SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+	})
 	if err != nil || claim.Task == nil {
 		t.Fatalf("claim: %v %+v", err, claim)
 	}

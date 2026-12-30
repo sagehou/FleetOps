@@ -137,10 +137,39 @@ interrupts idle waiting. The wait deadline prevents starting another scan after 
 An already started lease transaction may still complete.
 
 Each retry also checks the current node scope before returning a held lease (#157).
-Write-permission mapping (#149) and changes inside a lease transaction remain separate.
+The write-permission mapping remains pending (#149).
 See [Agent timeouts](AGENT-RUNTIME.md#task-claim-timeouts) for the proxy and HTTP budgets.
 
 ## Claim validation
+
+### Signed capability declarations (#197)
+
+Upgrade older clients before deploying this server. Every caller must provide
+`supported_capabilities`. Missing, null, unknown, mis-cased or over 128 entries
+return `validation_failed` (422) after authentication. Check the raw length
+before deduplicating. An explicit empty array still requires authorization and
+returns an empty task list immediately. The declaration stays fixed for this
+signed poll. It cannot grant permissions or prove that a helper is available.
+
+Read the Agent, owner, effective grants, current node and any live lease from
+one SQLite snapshot. Require the same grants as at signature verification,
+including on the first scan. A grant change between authentication or refresh
+and the scan requires a new signed request. End the poll immediately if no
+capability matches or a live lease lacks local support. On new work, intersect persisted capabilities with the
+declaration for both candidate ordering and eligibility. The lease writer
+reads the grants again and checks the candidate and competing leases under
+the same lock as the attempt and audit writes. A changed grant cannot pass
+using a stale candidate. The server stores no client capability override.
+
+If a held task loses only local support, return no work, count
+`task_capability_missing` internally and leave the lease untouched. Do not
+offer other work, renew, release or change state. Restoring support while
+the lease is valid returns the same attempt after authorization. Loss of
+server capability or node coverage denies replay (403), even with an empty
+declaration. Expiry and Unknown handling still belong to the existing sweeper.
+This change neither enables production polling nor approves host writes.
+
+### Current grants and candidate selection
 
 Every claim request checks the active Agent identity and the authenticated scope for its
 current node before reading a held lease or scanning the queue. An empty grant or a grant
@@ -158,7 +187,7 @@ an administrator UI or changes the permission mapping for task operations.
 
 SQLite first selects approved, unleased, unexpired tasks targeting the authenticated Agent's
 node, its direct group or the instance. Multiple matches count once. A resource alone does
-not match. Within this set, tasks supported by the Agent's stored capability kinds come
+not match. Within this set, tasks supported by the intersection of stored and declared capability kinds come
 first. The case-sensitive segment before the first dot (or the whole type without a dot)
 uses the same mapping as `CapabilityForTaskType`. Unsupported and unknown families fill
 remaining slots before other targets, preserving refusal diagnostics even with no capabilities.
@@ -213,7 +242,7 @@ parameters must be checked by value at claim time cannot do so without a contrac
 persists them, so `RegisterStepOperationSchema` remains the seam #26/#52 fill when such values
 exist. `TestClaimRefusesATaskWhoseParametersViolateTheSchema` keeps the claim-side check honest.
 
-The Agent identity, node, capabilities and scopes all come from the authenticated request. The body
+The server resolves identity, node, grants and scopes independently of the declaration. The body
 names an `agent_id`, but the service refuses a claim where the authenticated principal is not that
 Agent, so a signed Agent cannot claim on another's behalf.
 
@@ -597,7 +626,9 @@ require separate verification.
 
 The MCP integration case drops two HTTP 200 responses from the real Control Plane
 for a separate approved task. After the lost claim, the server holds attempt one
-and the local ledger is empty. The test reopens the Agent database, reloads its
+and the local ledger is empty. A signed retry declaring only inventory must
+leave the lease deadline unchanged and the helper idle. With local support
+restored, the test reopens the Agent database, reloads its
 identity and key, and constructs a new signed task loop. The same attempt performs
 one simulated systemd restart through the restricted helper. After the lost result,
 the server records success while the local attempt remains started without an
@@ -648,9 +679,8 @@ loopback HTTP peer. All host effects are simulated.
 - `TestStoredTaskCapabilityAdvertisement` checks signed requests against an empty
   queue. Read-only observers alone cannot poll. Docker and systemd declarations
   require their local adapters, including drop-in support for systemd. Disabled
-  package upgrades are omitted. The current server consults its own grants and
-  does not enforce the intersection with this list. Filtering the request alone
-  cannot ensure safety when a task is available.
+  package upgrades are omitted. Signed non-empty queue tests separately verify
+  server intersection, validation, and selection behind 33 unsupported tasks.
 - `TestStoredTaskTransportPreservesExplicitClient` checks that a missing executor
   disables polling and an injected client takes precedence.
 
@@ -671,8 +701,7 @@ No host command runs.
 The integration test constructs the loop and helper client explicitly. The
 separate journal test covers normal close and reopen. Neither exercises
 standalone polling, the packaged helper service or power-loss recovery. Production
-activation still requires the write-authorization decision (#149), intersection
-with locally executable capabilities and verification of the full startup path. These tests do not approve host writes.
+activation still requires the write-authorization decision (#149) and verification of the full startup path. These tests do not approve host writes.
 
 `make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
 cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent

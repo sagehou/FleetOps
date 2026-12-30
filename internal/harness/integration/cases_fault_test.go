@@ -344,6 +344,16 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		c.Fail("create user: %v", err)
 		return
 	}
+	if err := store.Auth().SetRole(ctx, userID, domain.RoleOperator, userID, instant); err != nil {
+		_ = store.Close()
+		c.Fail("set owner role: %v", err)
+		return
+	}
+	if err := store.Auth().SetScopes(ctx, userID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		_ = store.Close()
+		c.Fail("set owner scopes: %v", err)
+		return
+	}
 	node, err := domain.NewNode(nodeID, "restart-node", instant)
 	if err != nil {
 		_ = store.Close()
@@ -450,7 +460,10 @@ func TestControlPlaneRestartPreservesAcceptedWork(t *testing.T) {
 		return
 	}
 	taskID := submitted.Value.ID
-	claim, err := engine.ClaimTask(ctx, agentActor, app.ClaimInput{AgentID: agentID})
+	claim, err := engine.ClaimTask(ctx, agentActor, app.ClaimInput{
+		AgentID:               agentID,
+		SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+	})
 	c.NoError(err, "claim the task")
 	c.Require(claim.Task != nil, "the Agent must be able to claim the task")
 	c.Step("the Control Plane acknowledged the claim for task %s", taskID)

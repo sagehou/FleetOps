@@ -114,7 +114,7 @@ func TestTasksGetReadsThePersistedProgress(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim())
 	if err != nil || claim.Task == nil {
 		t.Fatalf("claim: %v (%+v)", err, claim)
 	}
@@ -163,7 +163,7 @@ func TestTasksUnknownOutcomeSurvivesPolling(t *testing.T) {
 	h := newHarness(t)
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID}); err != nil {
+	if _, err := h.engine.ClaimTask(context.Background(), agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if _, err := h.engine.StartExecution(context.Background(), agentActor(testAgentID), task.ID, 1); err != nil {

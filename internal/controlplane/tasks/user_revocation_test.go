@@ -148,7 +148,7 @@ func TestUserDisableWinsStaleTaskWrites(t *testing.T) {
 			if action == "submit" {
 				_, err = h.engine.SubmitTask(t.Context(), operator(), testPlanID, h.planFingerprint(t, testPlanID), "stale-submit")
 			} else {
-				_, err = h.engine.ClaimTask(t.Context(), agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+				_, err = h.engine.ClaimTask(t.Context(), agentActor(testAgentID), systemdClaim())
 			}
 			if problem, ok := app.AsAuthError(err); !ok || problem.Code != app.AuthCodePermissionDenied || runner.disable != nil {
 				t.Fatalf("stale %s was not denied inside the write: %v", action, err)

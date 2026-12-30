@@ -82,7 +82,7 @@ func (s *Service) AuthenticateAgentRequest(ctx context.Context, request *http.Re
 	if !s.acceptNonce(nonce, now) {
 		return app.Actor{}, ErrInvalidToken
 	}
-	effective, err := s.agentAuthorization(ctx, agent)
+	effective, err := agentAuthorization(ctx, s.store, agent)
 	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
 			return app.Actor{}, ErrInvalidToken
@@ -123,14 +123,18 @@ func (s *Service) ResolveAgentActor(ctx context.Context, id domain.AgentIdentity
 		}
 		return app.Actor{}, fmt.Errorf("read Agent identity: %w", err)
 	}
+	return CurrentAgentGrants(ctx, s.store, agent)
+}
+
+// CurrentAgentGrants resolves an already authenticated identity against the
+// supplied repository snapshot. Claim transactions use it without replaying
+// the request signature or consuming its nonce again.
+func CurrentAgentGrants(ctx context.Context, repos persistence.Repositories, agent domain.AgentIdentity) (app.Actor, error) {
 	if !agent.IsActive() {
 		return app.Actor{}, ErrInvalidToken
 	}
-	effective, err := s.agentAuthorization(ctx, agent)
+	effective, err := agentAuthorization(ctx, repos, agent)
 	if err != nil {
-		if errors.Is(err, ErrInvalidToken) {
-			return app.Actor{}, ErrInvalidToken
-		}
 		return app.Actor{}, err
 	}
 	owning := agent.OwningUserID
@@ -155,8 +159,8 @@ func (s *Service) ResolveAgentActor(ctx context.Context, id domain.AgentIdentity
 // exists), checked against the owner's expanded scope. Every part is re-read on each request, so
 // a revoked role, disabled owner or narrowed grant is effective immediately; an owner permission
 // increase cannot widen a snapshotted Agent.
-func (s *Service) agentAuthorization(ctx context.Context, agent domain.AgentIdentity) (agentGrant, error) {
-	owner, err := s.store.Users().GetUser(ctx, agent.OwningUserID)
+func agentAuthorization(ctx context.Context, repos persistence.Repositories, agent domain.AgentIdentity) (agentGrant, error) {
+	owner, err := repos.Users().GetUser(ctx, agent.OwningUserID)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
 			return agentGrant{}, ErrInvalidToken
@@ -166,14 +170,14 @@ func (s *Service) agentAuthorization(ctx context.Context, agent domain.AgentIden
 	if owner.Status != persistence.UserStatusActive {
 		return agentGrant{}, ErrInvalidToken
 	}
-	authorization, err := s.store.Auth().GetAuthorization(ctx, agent.OwningUserID)
+	authorization, err := repos.Auth().GetAuthorization(ctx, agent.OwningUserID)
 	if err != nil {
 		if errors.Is(err, persistence.ErrNotFound) {
 			return agentGrant{}, ErrInvalidToken
 		}
 		return agentGrant{}, fmt.Errorf("read owning user authorization: %w", err)
 	}
-	customRoles, err := s.store.RBAC().ListUserCustomRoles(ctx, agent.OwningUserID)
+	customRoles, err := repos.RBAC().ListUserCustomRoles(ctx, agent.OwningUserID)
 	if err != nil {
 		return agentGrant{}, fmt.Errorf("read owning user custom roles: %w", err)
 	}
@@ -181,11 +185,11 @@ func (s *Service) agentAuthorization(ctx context.Context, agent domain.AgentIden
 	for _, role := range customRoles {
 		ownerPermissions = append(ownerPermissions, role.Permissions...)
 	}
-	grants, err := s.store.RBAC().ListAgentPermissionGrants(ctx, agent.ID)
+	grants, err := repos.RBAC().ListAgentPermissionGrants(ctx, agent.ID)
 	if err != nil {
 		return agentGrant{}, fmt.Errorf("read Agent permission grants: %w", err)
 	}
-	hasSnapshot, err := s.store.RBAC().AgentPermissionSnapshotExists(ctx, agent.ID)
+	hasSnapshot, err := repos.RBAC().AgentPermissionSnapshotExists(ctx, agent.ID)
 	if err != nil {
 		return agentGrant{}, fmt.Errorf("read Agent grant snapshot state: %w", err)
 	}
@@ -193,18 +197,18 @@ func (s *Service) agentAuthorization(ctx context.Context, agent domain.AgentIden
 	for _, capability := range agent.Capabilities {
 		capabilities = append(capabilities, capability.Kind)
 	}
-	scopes, err := s.store.RBAC().ListAgentScopeGrants(ctx, agent.ID)
+	scopes, err := repos.RBAC().ListAgentScopeGrants(ctx, agent.ID)
 	if err != nil {
 		return agentGrant{}, fmt.Errorf("read Agent scope grants: %w", err)
 	}
 	if len(scopes) == 0 {
 		scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}
 	}
-	ownerScopes, err := s.expandOwnerScopes(ctx, authorization.Scopes)
+	ownerScopes, err := expandOwnerScopes(ctx, repos, authorization.Scopes)
 	if err != nil {
 		return agentGrant{}, err
 	}
-	allowed, err := s.scopesWithin(ctx, ownerScopes, scopes)
+	allowed, err := scopesWithin(ctx, repos, ownerScopes, scopes)
 	if err != nil {
 		return agentGrant{}, err
 	}
@@ -243,7 +247,7 @@ type agentGrant struct {
 // A node scope is checked against the node's direct group, because a parent-group ceiling covers
 // a node inside a descendant group even though the two scope values are not equal. Group and
 // resource scopes require an exact match (node-group ceilings are already expanded).
-func (s *Service) scopesWithin(ctx context.Context, ceiling, scopes []domain.ResourceScope) (bool, error) {
+func scopesWithin(ctx context.Context, repos persistence.Repositories, ceiling, scopes []domain.ResourceScope) (bool, error) {
 	if len(scopes) == 0 {
 		return true, nil
 	}
@@ -255,7 +259,7 @@ func (s *Service) scopesWithin(ctx context.Context, ceiling, scopes []domain.Res
 		case contract.ScopeTypeInstance:
 			return false, nil
 		case contract.ScopeTypeNode:
-			node, err := s.store.Nodes().GetNode(ctx, scope.ID)
+			node, err := repos.Nodes().GetNode(ctx, scope.ID)
 			if err != nil {
 				if errors.Is(err, persistence.ErrNotFound) {
 					return false, nil
@@ -284,7 +288,7 @@ func (s *Service) scopesWithin(ctx context.Context, ceiling, scopes []domain.Res
 }
 
 // expandOwnerScopes applies the same nested node-group expansion as human authentication.
-func (s *Service) expandOwnerScopes(ctx context.Context, scopes []domain.ResourceScope) ([]domain.ResourceScope, error) {
+func expandOwnerScopes(ctx context.Context, repos persistence.Repositories, scopes []domain.ResourceScope) ([]domain.ResourceScope, error) {
 	if len(scopes) == 0 {
 		return []domain.ResourceScope{}, nil
 	}
@@ -305,7 +309,7 @@ func (s *Service) expandOwnerScopes(ctx context.Context, scopes []domain.Resourc
 			add(scope)
 			continue
 		}
-		descendants, err := s.store.NodeGroups().ListDescendantGroupIDs(ctx, scope.ID)
+		descendants, err := repos.NodeGroups().ListDescendantGroupIDs(ctx, scope.ID)
 		if err != nil {
 			if errors.Is(err, persistence.ErrNotFound) {
 				continue

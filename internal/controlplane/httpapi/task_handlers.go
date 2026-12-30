@@ -171,17 +171,20 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed, "wait_seconds must be between 0 and 60"))
 		return
 	}
+	capabilities, err := claimCapabilities(request.SupportedCapabilities)
+	if err != nil {
+		problem(w, r, err)
+		return
+	}
 	if err := setClaimWriteDeadline(w, request.WaitSeconds); err != nil {
 		problem(w, r, err)
 		return
 	}
 	input := app.ClaimInput{
-		AgentID:        domain.AgentIdentityID(request.AgentID),
-		WaitSeconds:    domain.Seconds(request.WaitSeconds),
-		ConfigRevision: optionalInt64(request.ConfigRevision),
-	}
-	for _, raw := range request.SupportedCapabilities {
-		input.SupportedCapabilities = append(input.SupportedCapabilities, domain.AgentCapabilityKind(raw))
+		AgentID:               domain.AgentIdentityID(request.AgentID),
+		WaitSeconds:           domain.Seconds(request.WaitSeconds),
+		SupportedCapabilities: capabilities,
+		ConfigRevision:        optionalInt64(request.ConfigRevision),
 	}
 	claim, err := s.pollClaim(r, actor, input)
 	if err != nil {
@@ -196,6 +199,22 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 		response.Tasks = append(response.Tasks, apiTask(*claim.Task))
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// Preserve the distinction between omitted/null and an explicit empty array.
+func claimCapabilities(raw []generated.AgentCapabilityKind) ([]domain.AgentCapabilityKind, error) {
+	var declared []domain.AgentCapabilityKind
+	if raw != nil {
+		declared = make([]domain.AgentCapabilityKind, len(raw))
+		for i, capability := range raw {
+			declared[i] = domain.AgentCapabilityKind(capability)
+		}
+	}
+	validated, err := domain.ValidateClaimCapabilities(declared)
+	if err != nil {
+		return nil, app.NewAuthError(app.AuthCodeValidationFailed, err.Error())
+	}
+	return validated, nil
 }
 
 // setClaimWriteDeadline scopes the extra time to this authenticated response.

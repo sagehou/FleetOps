@@ -135,6 +135,12 @@ func (h *harness) seed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
+	if err := h.store.Auth().SetRole(ctx, opUserID, domain.RoleOperator, opUserID, opNow); err != nil {
+		t.Fatalf("set owner role: %v", err)
+	}
+	if err := h.store.Auth().SetScopes(ctx, opUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		t.Fatalf("set owner scopes: %v", err)
+	}
 	group, err := domain.NewNodeGroup(opGroupID, "op-group", opNow)
 	if err != nil {
 		t.Fatalf("build group: %v", err)
@@ -618,7 +624,10 @@ func TestApprovedPlanReachesTheAgentExecutorAndAudit(t *testing.T) {
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: opNodeID}},
 		Transport:      domain.TransportAgent,
 	}
-	claim, err := h.plans.ClaimTask(h.ctx, agentActor, app.ClaimInput{AgentID: opAgentID})
+	claim, err := h.plans.ClaimTask(h.ctx, agentActor, app.ClaimInput{
+		AgentID:               opAgentID,
+		SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindDockerLifecycle},
+	})
 	if err != nil {
 		t.Fatalf("claim task: %v", err)
 	}
@@ -884,7 +893,10 @@ func TestAdministrativeSystemdVerbReachesTheAgentExecutor(t *testing.T) {
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: opNodeID}},
 		Transport:      domain.TransportAgent,
 	}
-	claim, err := h.plans.ClaimTask(h.ctx, agentActor, app.ClaimInput{AgentID: opAgentID})
+	claim, err := h.plans.ClaimTask(h.ctx, agentActor, app.ClaimInput{
+		AgentID:               opAgentID,
+		SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+	})
 	if err != nil || claim.Task == nil {
 		t.Fatalf("claim enable: %v %+v", err, claim)
 	}

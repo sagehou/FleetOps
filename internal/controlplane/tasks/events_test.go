@@ -54,7 +54,7 @@ func TestTaskEventBrokerDeliversLifecycleAndProgress(t *testing.T) {
 		t.Fatalf("submit event status = %q, want approved", submitted.Status)
 	}
 
-	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil || claim.Task == nil {
 		t.Fatalf("claim: %v (claim %+v)", err, claim)
 	}
@@ -139,7 +139,7 @@ func TestTaskEventBrokerDoesNotBlockTheEngine(t *testing.T) {
 
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
-	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), app.ClaimInput{AgentID: testAgentID})
+	claim, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim())
 	if err != nil || claim.Task == nil {
 		t.Fatalf("claim with an unread subscriber: %v", err)
 	}

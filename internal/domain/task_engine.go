@@ -107,6 +107,29 @@ type ClaimContext struct {
 	Now Timestamp
 }
 
+// ValidateClaimCapabilities checks the raw wire limit before deduplication.
+// An explicit empty declaration is valid and never implies all capabilities.
+func ValidateClaimCapabilities(raw []AgentCapabilityKind) ([]AgentCapabilityKind, error) {
+	if raw == nil || len(raw) > 128 {
+		return nil, errors.New("supported_capabilities must be an array of at most 128 items")
+	}
+	kinds := make([]AgentCapabilityKind, 0, len(raw))
+	for _, kind := range raw {
+		if !slices.Contains(contract.AgentCapabilityKindValues, kind) {
+			return nil, errors.New("supported_capabilities contains an unknown capability")
+		}
+		if !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	return kinds, nil
+}
+
+// CoversTaskTarget checks a held lease against the current node binding.
+func (ctx ClaimContext) CoversTaskTarget(task Task) bool {
+	return ctx.CoversNode() && task.targetsNode(ctx)
+}
+
 // Claimable reports whether the task may be leased by this Agent at this instant.
 //
 // The checks are ordered by how much they tell the caller: an expired task is a different fact

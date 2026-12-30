@@ -61,6 +61,8 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 		ID: userID, Username: "recovery-owner", Status: persistence.UserStatusActive,
 		CreatedAt: clock.now, UpdatedAt: clock.now,
 	}), "seed the synthetic account")
+	c.NoError(store.Auth().SetRole(ctx, userID, domain.RoleOperator, userID, clock.now), "grant owner role")
+	c.NoError(store.Auth().SetScopes(ctx, userID, []domain.ResourceScope{domain.InstanceScope()}), "grant owner scopes")
 	node, err := domain.NewNode(nodeID, "recovery-node", clock.now)
 	c.NoError(err, "create the recovery node")
 	c.NoError(node.ApplyTrigger("enrollment_completed", clock.now), "activate the node")
@@ -105,7 +107,10 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 	}
 	taskID := submit().Value.ID
 	claim := func() app.TaskClaim {
-		result, err := engine.ClaimTask(ctx, agent, app.ClaimInput{AgentID: agentID})
+		result, err := engine.ClaimTask(ctx, agent, app.ClaimInput{
+			AgentID:               agentID,
+			SupportedCapabilities: []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
+		})
 		c.NoError(err, "poll for work")
 		return result
 	}
