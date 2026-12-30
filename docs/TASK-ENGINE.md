@@ -545,6 +545,21 @@ request, a 401 on the next claim and a cancelled task on owner readback. This
 covers full identity revocation. Scope and individual capability reductions
 require separate verification.
 
+### Lost task responses (#198)
+
+The MCP integration case drops two HTTP 200 responses from the real Control Plane
+for a separate approved task. After the lost claim, the server holds attempt one
+and the local ledger is empty. The test reopens the Agent database, reloads its
+identity and key, and constructs a new signed task loop. The same attempt performs
+one simulated systemd restart through the restricted helper. After the lost result,
+the server records success while the local attempt remains started without an
+acknowledged outcome. Reopening and polling again sends only a claim. The test
+checks the five request paths, the stored attempt and each Agent audit transition.
+
+This exercises ledger recovery with a test-injected client. It does not start
+production polling or clean up an unacknowledged local row. The row remains a
+guard against repeating a side effect.
+
 ### Stored Agent transport (#169)
 
 The standalone Agent currently builds a signed HTTP client for telemetry but does
