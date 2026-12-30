@@ -49,8 +49,18 @@ Creating a managed check calls `POST /api/v3/checks/`. Binding an existing check
 `GET /api/v3/checks/<uuid>`; it never writes to the remote check. Pausing calls
 `POST /api/v3/checks/<uuid>/pause`. A remote check is never deleted.
 
-If a managed check is created and the local insert then fails, the orphan is paused on a
-best-effort basis so it does not start alerting.
+Each binding transition commits its audit event and any pending queue cancellations in the same
+SQLite transaction. The service checks the current binding again after a remote call. A late pause
+cannot reactivate an unbound row. The observer checks that the original binding is still active
+inside the enqueue transaction. It rejects new work on disabled or retired nodes before any
+queue eviction, including when an automatic pause failed. Reconciliation also checks that the
+node is still disabled or retired. Concurrent inserts that lose a live binding uniqueness
+race return the same conflict as a sequential duplicate.
+
+All remote calls run outside the write transaction. After a failed local create, the service tries
+to pause the newly created check only if a lookup confirms no live binding for its UUID. A failed
+lookup leaves the remote check alone. Linked checks receive no such compensation. This lookup
+cannot exclude a concurrent remote change or a binding created after the lookup.
 
 ## Secret handling
 
@@ -129,7 +139,9 @@ Three boundaries keep Healthchecks out of the task state machine:
 
 A disabled or retired node is reconciled on the delivery pass: a managed check is paused and kept,
 a linked check is unbound locally. Neither is deleted. If the remote pause fails, the binding stays
-active, the failure is stored, and the next pass retries.
+active, the failure is stored, and the next pass retries. The due queue excludes disabled and
+retired nodes before applying the batch limit. Their pending rows remain subject to TTL and queue
+limits until a successful stop expires them.
 
 ## Observability and alerting
 
@@ -147,7 +159,9 @@ failures: the queue, not one binding, dropped it.
 When the count crosses `FailureThreshold` (default 3), the service appends one
 `healthcheck.ping.failed` audit event and a warning log. A later delivery appends
 `healthcheck.ping.recovered`. The crossing is edge-triggered: a continuing outage does not write an
-audit event per retry.
+audit event per retry. Attempt comparison, queue update, current binding counter and threshold
+audit event share a single write transaction. The log and pass totals report only committed
+changes. A storage or audit failure aborts the pass and leaves the failed transaction pending.
 
 An alert is not sent through the Gotify notification pipeline: the frozen contract has no
 healthcheck event type, and inventing one would make a second producer of a wire value #3 owns.
@@ -187,14 +201,26 @@ deduplication/retry/transition cases, and asserts each named test ran:
 | Binding changes are audited | `TestHealthchecksBindingChangesAreAudited` |
 | Failure threshold produces one audited alert and one recovery | `TestHealthchecksPingFailureThresholdIsObservable` |
 | A failing pass does not lose or mis-deliver queued work | `TestHealthchecksProcessIsolatesAnExternalOutageFromTheQueue` |
+| Post-append failure, reopen and retry | `TestHealthchecksInsertAuditRollback`, `TestHealthchecksStopAuditRollback`, `TestHealthchecksThresholdAuditRollback` |
+| Overlapping workers and stale results | `TestHealthchecksLateWorkAfterUnbind`, `TestHealthchecksOverlappingDelivery` |
+| Concurrent managed and linked inserts | `TestHealthchecksLateBindingConflict` |
+| A late event on a disabled node cannot evict pending work | `TestHealthchecksDisabledNodeCannotEvictPendingWork` |
+| Failed automatic pause and unavailable orphan lookup | `TestHealthchecksAutomaticPauseFailure`, `TestHealthchecksOrphanRequiresConfirmedAbsence` |
 | Additive, contiguous migration | `TestHealthcheckMigrationIsAdditiveAndContiguous` |
 
 ## Operational limits
 
 - One Control Plane instance is supported in this release. Two overlapping delivery passes can
   both call the check-in endpoint (at-least-once); the unique dedup key prevents a second queue
-  row, and an identical check-in is harmless. The attempt counter is advanced with a
-  compare-and-set, so the same row is not double-counted.
+  row. The attempt counter advances with a compare-and-set. A remote ping can repeat after
+  rollback or process loss. The retry budget counts committed attempts. The pending TTL still
+  applies. A repeated request can affect remote history.
+- A remote pause or create can succeed even if local persistence fails. Check remote state before
+  repeating an uncertain operation. A lost create response can leave the UUID unknown. There is
+  no durable remote operation reconciliation yet. No local transaction can undo a remote call.
+  An operator pause already in flight can still affect a linked check after local unbind.
+  A node re-enabled during an automatic pause may need its remote status reconciled. A ping
+  already in flight can resume a remote check configured for automatic resume.
 - A remote pause that fails leaves a managed binding active; the failure is stored and retried on
   the next pass. It is never silently treated as paused.
 - An unbind is local and authoritative. For a managed check the remote pause is best effort; if it

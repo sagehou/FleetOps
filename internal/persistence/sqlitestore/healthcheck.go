@@ -321,7 +321,8 @@ ON CONFLICT (dedup_key) DO NOTHING`,
 	return inserted, nil
 }
 
-// DuePings returns pending pings whose next attempt is due.
+// DuePings leaves disabled nodes to reconciliation, even when a remote pause failed.
+// Filter before LIMIT so these rows cannot block deliveries to other nodes.
 func (h *healthcheckRepo) DuePings(ctx context.Context, now domain.Timestamp, limit int) ([]domain.HealthcheckPing, error) {
 	if now.IsZero() {
 		return nil, fmt.Errorf("%w: a delivery instant is required", persistence.ErrInvalidRecord)
@@ -330,6 +331,7 @@ func (h *healthcheckRepo) DuePings(ctx context.Context, now domain.Timestamp, li
 	rows, err := h.r.read().QueryContext(ctx, `SELECT `+healthcheckPingColumns+`
   FROM healthcheck_pings
  WHERE state = 'pending' AND next_attempt_at <= ?
+   AND EXISTS (SELECT 1 FROM nodes n WHERE n.id = healthcheck_pings.node_id AND n.status NOT IN ('disabled', 'retired'))
  ORDER BY next_attempt_at ASC, id ASC
  LIMIT ?`, formatTime(now), limit)
 	if err != nil {

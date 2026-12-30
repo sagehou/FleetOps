@@ -1099,6 +1099,23 @@ type fakeGrantRepo struct {
 	items map[string]domain.ExportPreauthorization
 }
 
+type fakeGrantRepos struct {
+	persistence.Repositories
+	grants *fakeGrantRepo
+}
+
+func (r fakeGrantRepos) ExportAuthorizations() persistence.ExportAuthorizationRepository {
+	return r.grants
+}
+
+func (f *fakeGrantRepo) ExportAuthorizations() persistence.ExportAuthorizationRepository {
+	return f
+}
+
+func (f *fakeGrantRepo) WriteTx(ctx context.Context, fn func(context.Context, persistence.Repositories) error) error {
+	return fn(ctx, fakeGrantRepos{grants: f})
+}
+
 func (f *fakeGrantRepo) CreatePreauthorization(_ context.Context,
 	grant domain.ExportPreauthorization) error {
 	f.mu.Lock()
@@ -1241,6 +1258,10 @@ func (f *fakeAuditService) Record(_ context.Context, event domain.AuditEvent) (d
 	defer f.mu.Unlock()
 	f.events = append(f.events, event)
 	return event, nil
+}
+
+func (f *fakeAuditService) RecordTx(ctx context.Context, _ persistence.Repositories, event domain.AuditEvent) (domain.AuditEvent, error) {
+	return f.Record(ctx, event)
 }
 
 func (f *fakeAuditService) ListAuditEvents(_ context.Context, _ app.Actor, _ app.AuditFilter,
