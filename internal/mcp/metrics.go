@@ -11,22 +11,8 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 )
 
-// Node metric reads.
-//
-// The REST contract for v1 publishes metric *ingestion* (`/api/v1/agent/metrics/batches`)
-// and no metric *query* operation. `app.TelemetryService` exposes the Issue #84 aggregate
-// rollup read (`ListMetricAggregates`), not raw sample history, so this tool still needs a
-// dedicated `MetricPoint` read port. `fleetops_get_node_metrics` is one of the three tools #14
-// requires, so this package declares the read port it needs and leaves the wiring to the
-// Issue that owns the data:
-//
-//   - #10 persists metric batches and the current state/history, and owns the query surface.
-//   - #35 owns cache/prefer-live/require-live freshness, timeout budgets and the
-//     permission-filtered completion/catalogue behaviour built on top of it.
-//
-// Until one of them is merged, `Metrics` is nil and the tool returns a stable
-// `dependency_unavailable` result. This is deliberate: inventing a storage interface, a
-// query shape or a second metric schema here would fork the contract #3 froze.
+// Both MCP revisions share the raw observation reader. The human rollup
+// query has different time and value semantics and is never substituted here.
 
 // MetricPoint is one downsampled metric observation.
 //
@@ -39,6 +25,8 @@ type MetricPoint struct {
 	Value      float64   `json:"value"`
 	StateValue *string   `json:"state_value,omitempty"`
 	SampledAt  time.Time `json:"sampled_at"`
+	// Dimension identifies a series and label set only within this response.
+	Dimension int `json:"dimension,omitempty"`
 }
 
 // NodeMetrics is one node's metric history over a closed time window.
@@ -50,6 +38,7 @@ type NodeMetrics struct {
 	// Truncated reports that the window held more points than the returned limit, so a
 	// caller can narrow the range instead of assuming it saw everything.
 	Truncated bool `json:"truncated"`
+	Untrusted bool `json:"untrusted"`
 }
 
 // MetricQuery is a validated metric read request.
@@ -153,7 +142,7 @@ func parseMetricQuery(arguments map[string]any, now time.Time) (MetricQuery, err
 			}
 			category, err := contract.ParseMetricCategory(text)
 			if err != nil {
-				return MetricQuery{}, errors.New("categories contains an undeclared metric category: " + text)
+				return MetricQuery{}, errors.New("categories contains an undeclared metric category")
 			}
 			categories = append(categories, category)
 		}
