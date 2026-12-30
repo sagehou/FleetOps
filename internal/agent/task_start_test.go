@@ -62,7 +62,7 @@ func TestTaskStartConfirmation(t *testing.T) {
 		{name: "transition failed", status: generated.TaskStatusClaimed},
 		{name: "other task", status: generated.TaskStatusRunning, wrongID: true},
 		{name: "confirmed", status: generated.TaskStatusRunning, run: true},
-		{name: "later delivery loss", status: generated.TaskStatusRunning, laterErr: telemetry.ErrRetryable, run: true},
+		{name: "later delivery loss", status: generated.TaskStatusRunning, laterErr: telemetry.ErrRetryable},
 		{name: "later permanent", status: generated.TaskStatusRunning, laterErr: telemetry.ErrPermanent},
 		{name: "later oversized", status: generated.TaskStatusRunning, laterErr: telemetry.ErrPayloadTooLarge},
 		{name: "later unclassified", status: generated.TaskStatusRunning, laterErr: errors.New("no acknowledgement")},
@@ -172,7 +172,7 @@ func TestRunningLeaseConfirmation(t *testing.T) {
 		{name: "holder changed", fault: "moved", reports: 2},
 		{name: "expired at next checkpoint", fault: "equal", reports: 2},
 		{name: "renewal response too late", fault: "delay", delay: time.Minute, reports: 2},
-		{name: "loss before expiry", fault: "lost", delay: time.Minute - time.Nanosecond, reports: 2, run: true},
+		{name: "loss before expiry", fault: "lost", delay: time.Minute - time.Nanosecond, reports: 2},
 		{name: "loss at expiry", fault: "lost", delay: time.Minute, reports: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

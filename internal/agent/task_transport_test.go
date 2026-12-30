@@ -83,7 +83,7 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(response)
 			return
 		}
-		if p.helperTask || p.secondProgressResponse != nil {
+		if p.helperTask || p.secondProgressResponse != nil || p.expectSuccess {
 			response.Tasks = append(response.Tasks, p.task)
 			_ = json.NewEncoder(w).Encode(response)
 			return
@@ -210,7 +210,7 @@ func newTaskPeer(t *testing.T) (*taskPeer, Options) {
 }
 
 // Only the test injects the stored client into the task slot. Production activation
-// remains pending the write-authorization decision in #149.
+// requires enforcement of ADR-0011 and full startup verification (#169).
 func storedTaskOptions(t *testing.T, options Options) Options {
 	t.Helper()
 	ctx := context.Background()
@@ -593,13 +593,39 @@ func checkSignedProgressStop(t *testing.T, status int, body string) {
 	}
 }
 
+func TestSignedCheckpointConfirmation(t *testing.T) {
+	t.Parallel()
+	peer, options := newTaskPeer(t)
+	peer.mu.Lock()
+	peer.expectSuccess = true
+	peer.mu.Unlock()
+	executor := &checkpointExecutor{}
+	options.TaskExecutor = executor
+	runtime := openSignedTaskRuntime(t, options)
+	if err := runtime.taskLoop.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if peer.claims != 1 || peer.progress != 2 || executor.runs != 1 ||
+		executor.changes != 2 || peer.results != 1 || len(peer.nonces) != 4 {
+		t.Fatalf("claims=%d progress=%d runs=%d changes=%d results=%d nonces=%d",
+			peer.claims, peer.progress, executor.runs, executor.changes, peer.results, len(peer.nonces))
+	}
+}
+
 func TestSignedProgressRetryBudget(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{http.StatusTooEarly, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+	for _, status := range []int{0, http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		for _, expired := range []bool{false, true} {
-			name := http.StatusText(status) + "/within lease"
+			name := http.StatusText(status)
+			if status == 0 {
+				name = "connection closed"
+			}
 			if expired {
-				name = http.StatusText(status) + "/at expiry"
+				name += "/at expiry"
+			} else {
+				name += "/within lease"
 			}
 			t.Run(name, func(t *testing.T) {
 				peer, options := newTaskPeer(t)
@@ -607,9 +633,11 @@ func TestSignedProgressRetryBudget(t *testing.T) {
 				peer.mu.Lock()
 				expiry := peer.now.Add(time.Minute)
 				peer.task.LeaseExpiresAt = &expiry
-				peer.expectSuccess = !expired
 				peer.secondProgressResponse = func(w http.ResponseWriter) {
 					replied.Store(true)
+					if status == 0 {
+						panic(http.ErrAbortHandler)
+					}
 					w.WriteHeader(status)
 				}
 				peer.mu.Unlock()
@@ -631,16 +659,27 @@ func TestSignedProgressRetryBudget(t *testing.T) {
 				if err := runtime.taskLoop.RunOnce(context.Background()); err != nil {
 					t.Fatal(err)
 				}
+				if err := runtime.Shutdown(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				peer.mu.Lock()
+				progress, results := peer.progress, peer.results
+				peer.mu.Unlock()
+				if !replied.Load() || progress != 2 || executor.runs != 1 || executor.changes != 1 || results != 0 {
+					t.Fatalf("before restart: progress=%d runs=%d changes=%d results=%d",
+						progress, executor.runs, executor.changes, results)
+				}
+				// The peer checks that the only submitted result is Unknown.
+				reopened := openSignedTaskRuntime(t, options)
+				if err := reopened.taskLoop.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 				peer.mu.Lock()
 				defer peer.mu.Unlock()
-				changes, results := 2, 1
-				if expired {
-					changes, results = 1, 0
-				}
-				if peer.claims != 1 || peer.progress != 2 || executor.runs != 1 ||
-					executor.changes != changes || peer.results != results {
-					t.Fatalf("claims=%d progress=%d runs=%d changes=%d results=%d",
-						peer.claims, peer.progress, executor.runs, executor.changes, peer.results)
+				if peer.claims != 2 || peer.progress != 2 || executor.runs != 1 ||
+					executor.changes != 1 || peer.results != 1 || len(peer.nonces) != 5 {
+					t.Fatalf("after restart: claims=%d progress=%d runs=%d changes=%d results=%d nonces=%d",
+						peer.claims, peer.progress, executor.runs, executor.changes, peer.results, len(peer.nonces))
 				}
 			})
 		}

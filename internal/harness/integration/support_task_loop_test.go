@@ -19,7 +19,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/identity"
 )
 
-// Keep the wire assertions even when the loop tolerates a lost progress report.
+// Record delivery separately from the response observed by the task loop.
 type taskWire struct {
 	mu       sync.Mutex
 	statuses []int

@@ -274,7 +274,8 @@ removes the row in one transaction.
 HTTP 425 (Too Early) follows the same bounded backoff as 408 and 429. The Agent
 keeps the original batch ID until acknowledgement. Upgrading does not resubmit
 records already marked rejected by an earlier version. A retryable progress
-error does not renew a task lease.
+error stops dispatch at the checkpoint. The previous lease cannot authorize
+the next task change. Telemetry batch retries remain independent.
 
 A report the Control Plane rejects permanently (a 4xx other than 408/425/429, or a 413) is
 **not** acknowledged and **not** deleted. `Outbox.MarkRejected` marks the row rejected: it
