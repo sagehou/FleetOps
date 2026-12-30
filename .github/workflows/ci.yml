@@ -643,7 +643,7 @@ jobs:
             exit 1
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 69
+          test "${count}" -ge 72
           for source in agent owner; do
             grep -Fq -- "--- PASS: TestClaimReplayDenialIsAudited/${source} (" dist/tasks/test.log
           done

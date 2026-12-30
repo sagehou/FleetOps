@@ -401,17 +401,22 @@ func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.Ta
 	return nil
 }
 
-// ClaimCandidates ranks targets before applying the poll limit. Keep the preference
-// aligned with domain.Task.targetsNode. EXISTS gives each task one slot even when
-// multiple targets match. Only the bounded selection needs full task rows and steps.
+// ClaimCandidates ranks targets and capability families before the poll limit.
+// Keep target matching aligned with domain.Task.targetsNode and the first dotted
+// segment aligned with domain.CapabilityForTaskType. EXISTS gives each task one
+// slot even when multiple targets match. Only selected tasks need full rows and steps.
 func (t *taskRepo) ClaimCandidates(ctx context.Context, claim domain.ClaimContext, limit int) ([]domain.Task, error) {
 	limit = clampTaskLimit(limit)
+	prefixes, err := marshalJSON(claim.SupportedTaskPrefixes(), "[]")
+	if err != nil {
+		return nil, err
+	}
 	rows, err := t.r.read().QueryContext(ctx, `WITH ready AS NOT MATERIALIZED (
-		SELECT id, created_at, targets FROM tasks
+		SELECT id, created_at, targets, type FROM tasks
 		 WHERE status = 'approved' AND lease_expires_at IS NULL
 		   AND (expires_at IS NULL OR expires_at > ?1)
-	), preferred AS (
-		SELECT id FROM ready
+	), targeted AS NOT MATERIALIZED (
+		SELECT id, created_at, type FROM ready
 		 WHERE EXISTS (
 			SELECT 1 FROM json_each(ready.targets) AS target
 			 WHERE CASE json_extract(target.value, '$.scope_type')
@@ -420,17 +425,26 @@ func (t *taskRepo) ClaimCandidates(ctx context.Context, claim domain.ClaimContex
 				WHEN 'node_group' THEN json_extract(target.value, '$.scope_id') = ?3
 				ELSE 0 END
 		 )
+	), supported AS (
+		SELECT id FROM targeted
+		 WHERE substr(type, 1, instr(type || '.', '.') - 1) IN (SELECT value FROM json_each(?5))
 		 ORDER BY created_at, id LIMIT ?4
+	), unsupported AS (
+		SELECT id FROM targeted WHERE id NOT IN (SELECT id FROM supported)
+		 ORDER BY created_at, id LIMIT (?4 - (SELECT count(*) FROM supported))
+	), preferred AS (
+		SELECT id, 0 AS priority FROM supported
+		UNION ALL SELECT id, 1 AS priority FROM unsupported
 	), fallback AS (
 		SELECT id FROM ready WHERE id NOT IN (SELECT id FROM preferred)
 		 ORDER BY created_at, id LIMIT (?4 - (SELECT count(*) FROM preferred))
 	)
 	SELECT `+taskColumns+` FROM (
-		SELECT id, 0 AS priority FROM preferred
-		UNION ALL SELECT id, 1 AS priority FROM fallback
+		SELECT id, priority FROM preferred
+		UNION ALL SELECT id, 2 AS priority FROM fallback
 	) picked JOIN tasks t ON t.id = picked.id
 	ORDER BY picked.priority, t.created_at, t.id`,
-		formatTime(claim.Now), claim.NodeID, nullableStringPtr(claim.NodeGroupID), limit)
+		formatTime(claim.Now), claim.NodeID, nullableStringPtr(claim.NodeGroupID), limit, prefixes)
 	if err != nil {
 		return nil, mapError(err)
 	}

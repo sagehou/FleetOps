@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -334,6 +335,33 @@ func TestCapabilityForTaskTypeIsDeclaredForEveryOperationFamily(t *testing.T) {
 	for _, unmapped := range []string{"", "shell.exec", "unknown"} {
 		if _, ok := domain.CapabilityForTaskType(unmapped); ok {
 			t.Fatalf("%q must not map to a capability; an unknown operation is never assumed harmless", unmapped)
+		}
+	}
+}
+
+func TestSupportedTaskPrefixesFollowCapabilityMapping(t *testing.T) {
+	t.Parallel()
+	claim := domain.ClaimContext{}
+	if got := claim.SupportedTaskPrefixes(); len(got) != 0 {
+		t.Fatalf("empty grant returned %v", got)
+	}
+	claim.Capabilities = []domain.AgentCapabilityKind{
+		contract.AgentCapabilityKindDockerLifecycle,
+		contract.AgentCapabilityKindConfigSnapshot,
+		contract.AgentCapabilityKindDockerLifecycle,
+	}
+	want := []string{"compose", "config", "docker", "evidence"}
+	if got := claim.SupportedTaskPrefixes(); !slices.Equal(got, want) {
+		t.Fatalf("supported prefixes = %v, want %v", got, want)
+	}
+	for _, operation := range []string{
+		"docker", "compose.service.start", "config.snapshot", "evidence.collect",
+		"Docker.restart", "systemd.restart", "unknown",
+	} {
+		prefix, _, _ := strings.Cut(operation, ".")
+		required, known := domain.CapabilityForTaskType(operation)
+		if slices.Contains(claim.SupportedTaskPrefixes(), prefix) != (known && slices.Contains(claim.Capabilities, required)) {
+			t.Fatalf("selection and claim disagree for %q", operation)
 		}
 	}
 }

@@ -136,11 +136,16 @@ an administrator UI or changes the permission mapping for task operations.
 
 SQLite first selects approved, unleased, unexpired tasks targeting the authenticated Agent's
 node, its direct group or the instance. Multiple matches count once. A resource alone does
-not match. Spare slots include other tasks for refusal diagnostics. Each tier is ordered by
-creation time then task ID. This prevents older work for offline nodes from filling all 32
-slots. SQLite may still inspect the entire approved backlog to find sparse matches. The limit
-bounds tasks loaded with steps and checked by the service. A full window of matching tasks
-requiring unavailable capabilities can still delay later work. Long polling remains separate.
+not match. Within this set, tasks supported by the Agent's stored capability kinds come
+first. The case-sensitive segment before the first dot (or the whole type without a dot)
+uses the same mapping as `CapabilityForTaskType`. Unsupported and unknown families fill
+remaining slots before other targets, preserving refusal diagnostics even with no capabilities.
+Each tier is ordered by creation time then task ID.
+
+The service loads steps and validates at most 32 candidates. Sparse matches can still require
+scanning the entire approved backlog, and 32 supported tasks with invalid steps or parameters
+can delay later work. Ranking does not establish runtime readiness or authorize execution.
+Long polling remains separate.
 
 An Agent is offered a candidate only if all of these hold. Each failure has its own stable reason
 (`domain.ClaimRejection`), so a refusal is diagnosable instead of an empty queue.
