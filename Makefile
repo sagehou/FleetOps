@@ -286,6 +286,9 @@ tasks-verify: tasks-test tasks-coverage ## Run the Task Engine gate and assert n
 		TestPreviousAttemptUnknownClosesAReissuedTask \
 		TestRevokingAnAgentCancelsItsApprovedTask \
 		TestRevokingAnAgentCancelsItsClaimedTask \
+		TestUserDisableRollsBackAndRetriesAllPages \
+		TestMissingTaskSubmitterIsDenied \
+		TestUserDisableWinsStaleTaskWrites \
 		TestAgentRevocationDrainsEveryApprovedPage \
 		TestAgentRevocationDrainsLeasesAcrossPages \
 		TestAgentRevocationRollsBackAndReplaysAfterRestart \
@@ -2761,6 +2764,7 @@ integration: go-build ## Run the integration harness suite into $(HARNESS_ARTIFA
 		$(GO) test -count=1 -timeout $(HARNESS_TIMEOUT) -v ./internal/harness/integration/... \
 		| tee "$$artifacts/harness-gotest.log"
 	grep -q -- "--- PASS: TestTaskReadScopeBeforePagination " "$${FLEETOPS_HARNESS_ARTIFACTS:-$(HARNESS_ARTIFACTS)}/harness-gotest.log"
+	grep -q -- "--- PASS: TestDisableUserStopsTasks " "$${FLEETOPS_HARNESS_ARTIFACTS:-$(HARNESS_ARTIFACTS)}/harness-gotest.log"
 
 .PHONY: harness-verify
 harness-verify: ## Run the harness unit tests (the suite runs under `integration`)

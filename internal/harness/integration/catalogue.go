@@ -28,6 +28,7 @@ func Catalogue() []string {
 		"authz/resource-scope-matrix",
 		"authz/task-read-scope-before-pagination",
 		"e2e/cross-module-vertical-slice",
+		"e2e/disable-user-stops-tasks",
 		"e2e/duplicate-plan-submission-returns-original-task",
 		"e2e/enrollment-bootstrap",
 		"e2e/fingerprint-change-invalidates-approval",
