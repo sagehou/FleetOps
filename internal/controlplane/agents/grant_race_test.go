@@ -160,8 +160,8 @@ func TestGrantRevisionRaceAndAuthorizedReplay(t *testing.T) {
 	if _, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, retry, first.Version); !isAuthCode(err, app.AuthCodeIdempotencyConflict) {
 		t.Fatalf("same key with new version: %v", err)
 	}
-	clear := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: "grant-clear"}
-	cleared, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, clear, first.Version)
+	clearRequest := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: "grant-clear"}
+	cleared, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, clearRequest, first.Version)
 	if err != nil || cleared.Value.Version <= first.Version || len(cleared.Value.Scopes) != 0 {
 		t.Fatalf("clear after conflict: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestGrantRevisionRaceAndAuthorizedReplay(t *testing.T) {
 	if err := f.store.Auth().SetRole(ctx, f.actor.Principal.ID, domain.RoleViewer, f.actor.Principal.ID, f.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, clear, first.Version); !isAuthCode(err, app.AuthCodePermissionDenied) {
+	if _, err := f.agents.ReplaceGrants(ctx, f.actor, agent.ID, clearRequest, first.Version); !isAuthCode(err, app.AuthCodePermissionDenied) {
 		t.Fatalf("former manager replayed grant: %v", err)
 	}
 }

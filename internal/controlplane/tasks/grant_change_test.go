@@ -216,8 +216,8 @@ func TestScopeClearRevokesAcrossPagesAndSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clear := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: "scope-clear-290"}
-	first, err := service.ReplaceGrants(ctx, admin, testAgentID, clear, base)
+	clearRequest := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: "scope-01"}
+	first, err := service.ReplaceGrants(ctx, admin, testAgentID, clearRequest, base)
 	if err != nil || first.Replayed || len(first.Value.Scopes) != 0 || len(first.Value.Permissions) != 1 {
 		t.Fatalf("clear scopes only: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestScopeClearRevokesAcrossPagesAndSurvivesRestart(t *testing.T) {
 	if err != nil || !marked || current != version {
 		t.Fatalf("restart changed scope state: %v", err)
 	}
-	retry, err := service.ReplaceGrants(ctx, admin, testAgentID, clear, base)
+	retry, err := service.ReplaceGrants(ctx, admin, testAgentID, clearRequest, base)
 	if err != nil || !retry.Replayed || retry.Value.Version != version {
 		t.Fatalf("restart lost idempotent response: %v", err)
 	}
