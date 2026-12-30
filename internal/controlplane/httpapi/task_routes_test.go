@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,7 +58,7 @@ type taskRouteServer struct {
 }
 
 // newTaskRouteServer wires signed Agent requests to the real Task Engine.
-func newTaskRouteServer(t *testing.T) (*taskRouteServer, *sqlitestore.Store, app.Actor) {
+func newTaskRouteServer(t *testing.T, configure ...func(*httpapi.Config)) (*taskRouteServer, *sqlitestore.Store, app.Actor) {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
@@ -163,13 +164,18 @@ func newTaskRouteServer(t *testing.T) (*taskRouteServer, *sqlitestore.Store, app
 	if err != nil {
 		t.Fatalf("build denial recorder: %v", err)
 	}
-	handler, err := httpapi.New(routeAuth{}, routeSetup{}, routeOIDC{}, httpapi.Config{
-		Tasks:      engine,
-		Plans:      engine,
-		TaskEngine: engine,
-		AgentAuth:  authenticator,
-		Denials:    denials,
-	})
+	cfg := httpapi.Config{
+		Tasks:        engine,
+		Plans:        engine,
+		TaskEngine:   engine,
+		AgentAuth:    authenticator,
+		AgentRefresh: authenticator.ResolveAgentActor,
+		Denials:      denials,
+	}
+	for _, apply := range configure {
+		apply(&cfg)
+	}
+	handler, err := httpapi.New(routeAuth{}, routeSetup{}, routeOIDC{}, cfg)
 	if err != nil {
 		t.Fatalf("build HTTP server: %v", err)
 	}
@@ -194,6 +200,12 @@ func TestClaimDeadlineBeforeLease(t *testing.T) {
 	}
 	const path = "/api/v1/agent/tasks/claim"
 	body := `{"agent_id":"` + routeAgentID + `","wait_seconds":60,"supported_capabilities":["systemd_lifecycle"]}`
+	for _, wait := range []string{"-1", "61"} {
+		invalid := strings.Replace(body, "60", wait, 1)
+		if got := postAgent(t, server, path, invalid); got.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("wait %s status %d", wait, got.Code)
+		}
+	}
 	if got := postAgent(t, server, path, body); got.Code != http.StatusInternalServerError {
 		t.Fatalf("unsupported writer status = %d", got.Code)
 	}
@@ -203,7 +215,7 @@ func TestClaimDeadlineBeforeLease(t *testing.T) {
 	}
 
 	// A real HTTP response writer supports per-request deadlines through the middleware.
-	response, err := server.Client().Post(server.URL+path, "application/json", strings.NewReader(body))
+	response, err := server.Client().Do(signedTaskRequest(ctx, t, server, path, body))
 	if err != nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -311,10 +323,10 @@ func TestTaskRoutesAreMountedAndReachTheEngine(t *testing.T) {
 	}
 }
 
-// postAgent signs each request with a fresh nonce.
-func postAgent(t *testing.T, server *taskRouteServer, path, body string) *httptest.ResponseRecorder {
+// signedTaskRequest gives both recorder and network requests a fresh nonce.
+func signedTaskRequest(ctx context.Context, t *testing.T, server *taskRouteServer, path, body string) *http.Request {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodPost, server.URL+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
@@ -323,6 +335,12 @@ func postAgent(t *testing.T, server *taskRouteServer, path, body string) *httpte
 	if err := identity.SignRequest(server.key, request, []byte(body), routeNow); err != nil {
 		t.Fatal(err)
 	}
+	return request
+}
+
+func postAgent(t *testing.T, server *taskRouteServer, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := signedTaskRequest(t.Context(), t, server, path, body)
 	recorder := httptest.NewRecorder()
 	server.Config.Handler.ServeHTTP(recorder, request)
 	return recorder
@@ -458,5 +476,89 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 	}
 	if denials != 1 {
 		t.Fatalf("recorded %d denials, want one", denials)
+	}
+}
+
+type countingClaimAuth struct {
+	httpapi.AgentAuthenticator
+	calls atomic.Int32
+}
+
+func (a *countingClaimAuth) AuthenticateAgentRequest(ctx context.Context, r *http.Request, body []byte) (app.Actor, error) {
+	a.calls.Add(1)
+	return a.AgentAuthenticator.AuthenticateAgentRequest(ctx, r, body)
+}
+
+// TestClaimWaitFindsSubmittedWork submits from a separate service while the HTTP
+// request is open. The first refresh proves the initial claim found no work.
+func TestClaimWaitFindsSubmittedWork(t *testing.T) {
+	t.Parallel()
+	auth := &countingClaimAuth{}
+	waiting := make(chan struct{}, 1)
+	submitted := make(chan struct{})
+	server, store, operator := newTaskRouteServer(t, func(cfg *httpapi.Config) {
+		auth.AgentAuthenticator = cfg.AgentAuth
+		refresh := cfg.AgentRefresh
+		cfg.AgentAuth = auth
+		cfg.AgentRefresh = func(ctx context.Context, id string) (app.Actor, error) {
+			if id != routeAgentID {
+				return app.Actor{}, fmt.Errorf("unexpected refresh id %q", id)
+			}
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return app.Actor{}, ctx.Err()
+			case <-submitted:
+				return refresh(ctx, id)
+			}
+		}
+	})
+	engine := tasksEngine(t, store)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	body := `{"agent_id":"` + routeAgentID + `","wait_seconds":25,"supported_capabilities":["systemd_lifecycle"]}`
+	req := signedTaskRequest(ctx, t, server, "/api/v1/agent/tasks/claim", body)
+	done := make(chan error, 1)
+	var response struct {
+		Tasks []struct {
+			ID string `json:"id"`
+		} `json:"tasks"`
+	}
+	go func() {
+		res, err := server.Client().Do(req)
+		if err == nil {
+			defer func() { _ = res.Body.Close() }()
+			if res.StatusCode != http.StatusOK {
+				err = fmt.Errorf("claim status %d", res.StatusCode)
+			} else {
+				err = json.NewDecoder(res.Body).Decode(&response)
+			}
+		}
+		done <- err
+	}()
+	select {
+	case <-waiting:
+	case err := <-done:
+		t.Fatalf("claim returned before submission: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	task, err := engine.SubmitTask(ctx, operator, routePlanID, "", "wait-submit")
+	close(submitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if auth.calls.Load() != 1 || len(response.Tasks) != 1 || response.Tasks[0].ID != task.Value.ID {
+		t.Fatalf("auth calls %d, tasks %v", auth.calls.Load(), response.Tasks)
+	}
+	attempts, err := store.Tasks().ListTaskAttempts(ctx, task.Value.ID)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("attempts %d, error %v", len(attempts), err)
 	}
 }

@@ -183,7 +183,7 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 	for _, raw := range request.SupportedCapabilities {
 		input.SupportedCapabilities = append(input.SupportedCapabilities, domain.AgentCapabilityKind(raw))
 	}
-	claim, err := s.cfg.Tasks.ClaimTask(r.Context(), actor, input)
+	claim, err := s.pollClaim(r, actor, input)
 	if err != nil {
 		problem(w, r, serviceError(err))
 		return

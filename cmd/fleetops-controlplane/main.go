@@ -1253,6 +1253,8 @@ func run(args []string, stdout io.Writer) error {
 		Nodes:            nodeService,
 		Agents:           agentService,
 		AgentAuth:        agentService,
+		AgentRefresh:     agentService.ResolveAgentActor,
+		ClaimShutdown:    ctx.Done(),
 		Telemetry:        heartbeats,
 		Discovery:        discoveryService,
 		Logs:             logService,

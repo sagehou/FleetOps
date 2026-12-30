@@ -56,6 +56,10 @@ type Config struct {
 	// AgentAuth authenticates a signed Agent request. It is required together with
 	// Telemetry, Heartbeat and AgentConfig to mount the Agent-facing routes.
 	AgentAuth AgentAuthenticator
+	// AgentRefresh reloads grants for a waiting claim without consuming its nonce again.
+	AgentRefresh func(context.Context, string) (app.Actor, error)
+	// ClaimShutdown interrupts idle polls during graceful shutdown.
+	ClaimShutdown <-chan struct{}
 	// Telemetry, Heartbeat, Policies and AgentConfig are the Issue #10/#11 surfaces. They
 	// are optional so an authentication-only adapter keeps working.
 	Telemetry app.TelemetryService
