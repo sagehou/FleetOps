@@ -75,6 +75,45 @@ func TestToolSchemasEnforceMissingExtraAndType(t *testing.T) {
 	}
 }
 
+type invalidCursorTasks struct {
+	app.TaskService
+	calls int
+}
+
+func (f *invalidCursorTasks) ListTasks(_ context.Context, _ app.Actor, _ app.TaskFilter, page app.PageRequest) (app.ListResult[domain.Task], error) {
+	f.calls++
+	err := app.NewAuthError(app.AuthCodeValidationFailed, page.Cursor)
+	err.Field = "cursor"
+	return app.ListResult[domain.Task]{}, err
+}
+
+func TestTaskListCursorRecovery(t *testing.T) {
+	t.Parallel()
+	tasks := &invalidCursorTasks{}
+	server := newSurfaceServer(t, &fakeAuthorizer{allowed: allSurfaceActions()}, app.Services{
+		Nodes: newFakeNodeService(t, testNode(t, "n1", "node one")), Tasks: tasks,
+	})
+	actor := actorFor(contract.PrincipalKindAgent, "cursor-agent")
+	call := func(cursor string) mcp.Reply {
+		return server.Handle(t.Context(), callTool(actor, mcp.ToolListTasks, map[string]any{"cursor": cursor}))
+	}
+	for _, cursor := range []string{"", strings.Repeat("x", 513)} {
+		if reply := call(cursor); reply.Status != 400 || codeOf(t, reply) != -32602 || tasks.calls != 0 {
+			t.Fatal("invalid cursor length must fail schema validation before calling the service")
+		}
+	}
+	const cursor = "unknown-private-handle"
+	result := resultOf(t, call(cursor))
+	problem := result["fleetops_problem"].(map[string]any)
+	params := problem["invalid_params"].([]any)
+	if tasks.calls != 1 || result["isError"] != true || problem["code"] != "validation_failed" ||
+		problem["status"] != float64(422) || problem["recovery"] != "refresh_cursor" ||
+		len(params) != 1 || params[0].(map[string]any)["name"] != "cursor" ||
+		params[0].(map[string]any)["code"] != "invalid_format" || strings.Contains(fmt.Sprint(result), cursor) {
+		t.Fatal("task list must return a safe cursor refresh hint")
+	}
+}
+
 // TestUnauthorizedSurfaceRecordsAuthzDenied proves a refusal is audited and never reaches the
 // data layer. Tool and resource names are hidden behind the protocol's invalid-params answer;
 // the task methods use the documented 403 because the extension has no catalogue to hide behind.

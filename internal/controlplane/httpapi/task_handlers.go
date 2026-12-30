@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,9 +21,33 @@ import (
 // The Agent surface authenticates with the signed Agent request (agentBody), exactly like the
 // telemetry routes. The operator surface uses the browser session like every other admin route.
 
+// ParseQuery discards malformed pairs. Recover only the field name so a
+// damaged cursor gets the same restart hint as an unknown handle.
+func malformedTaskCursor(raw string) bool {
+	for pair := range strings.SplitSeq(raw, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(key)
+		if err != nil || name != "cursor" {
+			continue
+		}
+		if _, err := url.QueryUnescape(value); err != nil || strings.Contains(value, ";") {
+			return true
+		}
+	}
+	return false
+}
+
 // handleListTasks returns one scope-filtered cursor page.
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request, actx app.AuthContext) {
-	query := r.URL.Query()
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || (query.Has("cursor") && (len(query["cursor"]) != 1 || query.Get("cursor") == "")) {
+		invalid := app.NewAuthError(app.AuthCodeValidationFailed, "invalid task list query")
+		if err == nil || malformedTaskCursor(r.URL.RawQuery) {
+			invalid.Field = "cursor"
+		}
+		problem(w, r, invalid)
+		return
+	}
 	limit, err := queryLimit(query.Get("limit"))
 	if err != nil {
 		problem(w, r, err)

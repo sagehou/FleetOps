@@ -40,6 +40,9 @@ func problem(w http.ResponseWriter, r *http.Request, err error) {
 		Retryable: &retryable,
 	}
 	if authErr.Field != "" {
+		if authErr.Code == app.AuthCodeValidationFailed && authErr.Field == "cursor" {
+			problemBody.Recovery = pointer("refresh_cursor")
+		}
 		paramCode := authErr.InvalidParamCode
 		if paramCode == "" {
 			paramCode = "invalid_format"

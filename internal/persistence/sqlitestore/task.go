@@ -296,9 +296,17 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 	if err := applyTaskScope(&builder, &args, filter); err != nil {
 		return persistence.TaskPage{}, err
 	}
-	if cursorKey != "" {
-		builder.WriteString(` AND t.created_at ` + comparison + ` ?`)
-		args = append(args, cursorKey)
+	if page.Cursor != "" {
+		created, id, err := splitCursorKey(cursorKey)
+		if err != nil || len(id) != 36 || strings.ContainsRune(id, '\x00') {
+			return persistence.TaskPage{}, persistence.ErrEmptyPage
+		}
+		instant, err := parseTime(created)
+		if err != nil || formatTime(instant) != created {
+			return persistence.TaskPage{}, persistence.ErrEmptyPage
+		}
+		builder.WriteString(` AND (t.created_at, t.id) ` + comparison + ` (?, ?)`)
+		args = append(args, created, id)
 	}
 	builder.WriteString(` ORDER BY t.created_at ` + order + `, t.id ` + order + ` LIMIT ?`)
 	args = append(args, limit+1)
@@ -310,14 +318,12 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 	defer func() { _ = rows.Close() }()
 
 	items := make([]domain.Task, 0, limit)
-	keys := make([]string, 0, limit)
 	for rows.Next() {
 		task, scanErr := scanTaskRow(rows)
 		if scanErr != nil {
 			return persistence.TaskPage{}, scanErr
 		}
 		items = append(items, task)
-		keys = append(keys, formatTime(task.CreatedAt))
 	}
 	if err := rows.Err(); err != nil {
 		return persistence.TaskPage{}, mapError(err)
@@ -327,7 +333,8 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 	if len(items) > limit {
 		result.Items = items[:limit]
 		result.HasMore = true
-		result.NextCursor = encodeCursor(keys[limit-1])
+		last := items[limit-1]
+		result.NextCursor = encodeCursor(joinCursorKey(formatTime(last.CreatedAt), last.ID))
 	}
 	return result, nil
 }
