@@ -34,7 +34,8 @@ type taskPeer struct {
 	now       time.Time
 	task      generated.Task
 
-	advertised []generated.AgentCapabilityKind
+	advertised              []generated.AgentCapabilityKind
+	unknownOnSecondProgress bool
 
 	mu       sync.Mutex
 	nonces   map[string]bool
@@ -71,6 +72,11 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p.advertised = slices.Clone(claim.SupportedCapabilities)
 		response := generated.AgentTaskClaimResponse{Tasks: []generated.Task{}, ServerTime: p.now}
+		if p.unknownOnSecondProgress {
+			response.Tasks = append(response.Tasks, p.task)
+			_ = json.NewEncoder(w).Encode(response)
+			return
+		}
 		switch p.claims {
 		case 1:
 			// Empty queue.
@@ -88,6 +94,12 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			report.TaskID != p.task.ID || report.Attempt == nil || *report.Attempt != 1 || report.ProgressPercent != 50 {
 			p.t.Error("invalid progress binding")
 		}
+		if p.unknownOnSecondProgress && p.progress == 2 {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"status":409,"code":"task_unknown_outcome"}`)
+			return
+		}
 		running := p.task
 		running.Status = generated.TaskStatusRunning
 		_ = json.NewEncoder(w).Encode(running)
@@ -98,7 +110,7 @@ func (p *taskPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			report.TaskID != p.task.ID || report.Attempt != 1 {
 			p.t.Error("invalid result binding")
 		}
-		if p.results == 1 {
+		if p.results == 1 && !p.unknownOnSecondProgress {
 			if report.Result.Outcome != string(domain.TaskOutcomeSucceeded) {
 				p.t.Error("first result did not report synthetic success")
 			}
@@ -410,5 +422,58 @@ func TestStoredTaskCapabilityAdvertisement(t *testing.T) {
 				t.Fatalf("claims=%d capabilities=%v, want one claim with %v", peer.claims, peer.advertised, tc.want)
 			}
 		})
+	}
+}
+
+type checkpointExecutor struct {
+	runs    int
+	changes int
+}
+
+func (e *checkpointExecutor) Execute(ctx context.Context, _ generated.Task, progress ProgressReporter) (generated.TaskResult, []generated.TaskStep) {
+	e.runs++
+	for _, step := range []string{"first", "second"} {
+		progress(50, step, nil)
+		if ctx.Err() != nil {
+			return generated.TaskResult{Outcome: string(domain.TaskOutcomeCancelled)}, nil
+		}
+		e.changes++
+	}
+	return generated.TaskResult{Outcome: string(domain.TaskOutcomeSucceeded)}, nil
+}
+
+func TestSignedProgressStopsOnUnknown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	peer, options := newTaskPeer(t)
+	peer.mu.Lock()
+	peer.unknownOnSecondProgress = true
+	peer.mu.Unlock()
+	executor := &checkpointExecutor{}
+	options.TaskExecutor = executor
+	first := openSignedTaskRuntime(t, options)
+	if err := first.taskLoop.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	peer.mu.Lock()
+	progress, results := peer.progress, peer.results
+	peer.mu.Unlock()
+	if executor.runs != 1 || executor.changes != 1 || progress != 2 || results != 0 {
+		t.Fatalf("before restart: runs=%d changes=%d progress=%d results=%d", executor.runs, executor.changes, progress, results)
+	}
+
+	second := openSignedTaskRuntime(t, options)
+	if err := second.taskLoop.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if executor.runs != 1 || executor.changes != 1 || peer.claims != 2 || peer.progress != 2 ||
+		peer.results != 1 || len(peer.nonces) != 5 {
+		t.Fatalf("after restart: runs=%d changes=%d claims=%d progress=%d results=%d nonces=%d",
+			executor.runs, executor.changes, peer.claims, peer.progress, peer.results, len(peer.nonces))
 	}
 }
