@@ -758,7 +758,7 @@ func run(args []string, stdout io.Writer) error {
 			*webDir = "web/dist"
 		}
 	}
-	nodeService, err := nodes.New(nodes.Config{Store: store, Logger: logger})
+	nodeService, err := nodes.New(nodes.Config{Store: store, Logger: logger, Audit: auditService})
 	if err != nil {
 		return fmt.Errorf("build node service: %w", err)
 	}
@@ -1211,6 +1211,7 @@ func run(args []string, stdout io.Writer) error {
 	}
 	applicationServices := app.Services{
 		Nodes:             nodeService,
+		NodeGroups:        nodeService,
 		Agents:            agentService,
 		Telemetry:         heartbeats,
 		Discovery:         discoveryService,

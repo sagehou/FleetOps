@@ -118,8 +118,20 @@ func (g *nodeGroupRepo) ListNodeGroups(ctx context.Context, filter persistence.N
 		return persistence.NodeGroupPage{}, err
 	}
 	query := strings.Builder{}
-	query.WriteString("SELECT " + nodeGroupColumns + " FROM node_groups WHERE 1 = 1")
+	query.WriteString("SELECT " + nodeGroupColumns + `, lower(name),
+		(SELECT count(*) FROM nodes WHERE node_group_id = node_groups.id)
+		FROM node_groups WHERE 1 = 1`)
 	args := make([]any, 0, 4)
+	if !filter.Unrestricted && (filter.Scoped || len(filter.AllowedGroupIDs) > 0) {
+		if len(filter.AllowedGroupIDs) == 0 {
+			query.WriteString(" AND 0")
+		} else {
+			query.WriteString(" AND id IN (" + placeholders(len(filter.AllowedGroupIDs)) + ")")
+			for _, id := range filter.AllowedGroupIDs {
+				args = append(args, id)
+			}
+		}
+	}
 	if len(filter.Statuses) > 0 {
 		query.WriteString(" AND status IN (" + placeholders(len(filter.Statuses)) + ")")
 		for _, status := range filter.Statuses {
@@ -155,6 +167,7 @@ func (g *nodeGroupRepo) ListNodeGroups(ctx context.Context, filter persistence.N
 	}
 	defer func() { _ = rows.Close() }()
 	items := make([]domain.NodeGroup, 0, limit)
+	var boundary string
 	for rows.Next() {
 		var (
 			id            string
@@ -165,14 +178,21 @@ func (g *nodeGroupRepo) ListNodeGroups(ctx context.Context, filter persistence.N
 			createdAt     string
 			updatedAt     string
 		)
-		if err := rows.Scan(&id, &name, &description, &parentGroupID, &status, &createdAt, &updatedAt); err != nil {
+		var sortName string
+		var members int
+		if err := rows.Scan(&id, &name, &description, &parentGroupID, &status, &createdAt, &updatedAt, &sortName, &members); err != nil {
 			return persistence.NodeGroupPage{}, mapError(err)
 		}
 		group, err := hydrateNodeGroup(id, name, description, parentGroupID, status, createdAt, updatedAt)
 		if err != nil {
 			return persistence.NodeGroupPage{}, err
 		}
+		group.MemberCount = members
 		items = append(items, group)
+		if len(items) == limit {
+			// Use SQLite's own lower() result, including its non-ASCII behavior.
+			boundary = joinCursorKey(sortName, id)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return persistence.NodeGroupPage{}, mapError(err)
@@ -181,8 +201,7 @@ func (g *nodeGroupRepo) ListNodeGroups(ctx context.Context, filter persistence.N
 	if len(items) > limit {
 		pageResult.Items = items[:limit]
 		pageResult.HasMore = true
-		last := pageResult.Items[len(pageResult.Items)-1]
-		pageResult.NextCursor = encodeCursor(joinCursorKey(strings.ToLower(last.Name), last.ID))
+		pageResult.NextCursor = encodeCursor(boundary)
 	}
 	return pageResult, nil
 }
