@@ -156,7 +156,7 @@ func newTaskRouteServer(t *testing.T, configure ...func(*httpapi.Config)) (*task
 	if err != nil {
 		t.Fatalf("build task engine: %v", err)
 	}
-	authenticator, err := agents.New(agents.Config{Store: store, Clock: routeClock{now: now}})
+	authenticator, err := agents.New(agents.Config{Store: store, Clock: routeClock{now: now}, TaskRevoker: engine})
 	if err != nil {
 		t.Fatal(err)
 	}
