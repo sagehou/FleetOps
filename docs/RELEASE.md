@@ -11,6 +11,7 @@ A release tag is accepted only when all of the following are true:
 2. The tagged commit is reachable from `origin/main`.
 3. A successful `push` run of `.github/workflows/ci.yml` exists for that exact commit on `main`.
 4. Every job that `ci-required` waits on in that run has `conclusion: success`.
+5. The same run's `integration-harness` artifact passes the enrollment and MCP evidence check.
 
 The required-check list is parsed from `ci-required.needs` by
 [`tools/release/required_checks.py`](../tools/release/required_checks.py); the release workflow
@@ -20,6 +21,38 @@ merged).
 
 A green local run or a manually re-run job is not a substitute. The release gate names the Actions
 run it accepted in the summary and in the release manifest.
+
+## Integration evidence
+
+The `integration` job runs the [checker](../tools/release/integration_evidence.py) against
+`summary.json`, `junit.xml` and `acceptance/report.json`. It records their digests, the tested
+commit and the Actions run ID in `integration-evidence.json`. CI downloads the uploaded
+artifact into a fresh directory and verifies it again. Pull requests exercise this path
+with the tested merge commit. Release preflight accepts evidence only from the selected
+push to main, using the tag's resolved commit and that push's run ID.
+
+Both case reports must agree on unique case IDs and outcomes. These cases must pass.
+
+| Area | Required case IDs |
+|---|---|
+| Enrollment | `e2e/cross-module-vertical-slice`, `e2e/enrollment-bootstrap` |
+| MCP transport | `mcp/product-transport`, `mcp/cross-revision-conformance` |
+| Compatibility | `mcp/legacy-transport-is-refused`, `mcp/compatibility-session-handshake` |
+
+The acceptance report must record success and steps, with steps and assertions for scoped
+accounts, MCP 2026 transport, signed authorization and the audit chain. The checker verifies
+the presence of this evidence. Review the underlying tests to assess what they prove.
+Skipped cases outside the table remain visible. The release owner must separately confirm
+the required cases for the declared feature set. Review task replay, approval drift,
+unknown-result reconciliation, MCP call authorization and database isolation before
+claiming those capabilities.
+
+Inspect `integration-check.txt` in `release-preflight` for the verified result. Missing,
+expired or inconsistent evidence blocks preflight. CI requests 14 days of artifact retention.
+For a transient download error, retry preflight while the original artifact is available.
+If evidence has expired, obtain fresh evidence from a qualifying main push and use a new
+tag for the verified candidate. Never transplant reports, substitute PR artifacts or move
+an existing tag.
 
 ## Trigger
 
@@ -40,7 +73,7 @@ The workflow has no `workflow_dispatch` input. A failed run is retried from the 
 
 | Job | What it proves |
 |---|---|
-| `release-preflight` | tag format, `main` ancestry, the required-check run exists, and every required job succeeded |
+| `release-preflight` | tag format, `main` ancestry, required jobs and integration evidence for the same commit and run |
 | `release-web` | the Web bundle is produced by the same toolchain and lockfile as CI |
 | `release-binaries-<arch>` | all four binaries are cross-built with the version and commit embedded, then ELF-checked |
 | `release-package` | deterministic tarballs for Control Plane and Agent on each architecture |

@@ -4907,6 +4907,9 @@ jobs:
       - name: Harness unit tests
         run: make harness-verify
 
+      - name: Exercise integration evidence rejection paths
+        run: python3 -m unittest discover -s tools/release -p 'test_integration_evidence.py' -v
+
       - name: Integration harness
         env:
           # Artifacts go to the runner's temporary directory, never the checkout.
@@ -4914,6 +4917,12 @@ jobs:
           # The vertical acceptance asks the Control Plane to serve the production bundle.
           FLEETOPS_HARNESS_WEB_DIST: ${{ github.workspace }}/web/dist
         run: make integration
+
+      - name: Bind integration evidence to the tested commit and CI run
+        run: |
+          python3 tools/release/integration_evidence.py record \
+            --directory "$RUNNER_TEMP/harness-artifacts" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
 
       - name: Summarize the harness result
         if: always()
@@ -4954,8 +4963,20 @@ jobs:
         with:
           name: integration-harness
           path: ${{ runner.temp }}/harness-artifacts
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Download the uploaded integration evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: integration-harness
+          path: ${{ runner.temp }}/integration-replay
+
+      - name: Verify the artifact with the release checker
+        run: |
+          python3 tools/release/integration_evidence.py verify \
+            --directory "$RUNNER_TEMP/integration-replay" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
 
   # ---------------------------------------------------------------------------
   # Security: secret scanning and dependency auditing.
