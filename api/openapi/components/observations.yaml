@@ -1,0 +1,111 @@
+schemas:
+  NodeDriftRecord:
+    type: object
+    additionalProperties: false
+    required: [node_id, resource_kind, resource_key, state, change_type, classification, severity, fingerprint_version, diff_digest, field_count, occurrence_count, first_detected_at, last_detected_at, payload]
+    properties:
+      node_id: { $ref: './common.yaml#/schemas/NodeId' }
+      resource_kind: { type: string }
+      resource_key: { type: string }
+      state: { type: string, enum: [active, cleared] }
+      change_type: { type: string }
+      classification: { type: string }
+      severity: { type: string }
+      fingerprint_version: { type: string }
+      diff_digest: { type: string }
+      field_count: { type: integer, format: int64 }
+      occurrence_count: { type: integer, format: int64 }
+      first_detected_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      last_detected_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      payload: { type: object, additionalProperties: true, description: 'Redacted drift metadata. Sensitive resources carry no file contents.' }
+      resource_id: { type: string }
+      display_name: { type: string }
+      cleared_at: { $ref: './common.yaml#/schemas/Timestamp' }
+
+  NodeDriftPage:
+    type: object
+    additionalProperties: false
+    required: [items, has_more, limit]
+    properties:
+      items: { type: array, items: { $ref: '#/schemas/NodeDriftRecord' } }
+      has_more: { type: boolean }
+      limit: { $ref: './common.yaml#/schemas/Limit' }
+      next_cursor: { type: string }
+
+  WatchtowerStatus:
+    type: object
+    additionalProperties: false
+    required: [node_id, state, instance_count, observed_at, received_at]
+    properties:
+      node_id: { $ref: './common.yaml#/schemas/NodeId' }
+      state: { type: string }
+      instance_count: { type: integer, format: int64 }
+      observed_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      received_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      detail: { type: string }
+
+  WatchtowerInstance:
+    type: object
+    additionalProperties: false
+    required: [container_id, version_known, state, observed_at, received_at]
+    properties:
+      container_id: { type: string }
+      version_known: { type: boolean }
+      state: { type: string }
+      observed_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      received_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      name: { type: string }
+      image: { type: string }
+      version: { type: string }
+      status: { type: string }
+      health: { type: string }
+      compose_project: { type: string }
+      compose_service: { type: string }
+      log_format: { type: string }
+      detail: { type: string }
+      last_activity_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      last_scan_at: { $ref: './common.yaml#/schemas/Timestamp' }
+
+  WatchtowerUpdate:
+    type: object
+    additionalProperties: false
+    required: [update_id, outcome, scan_at, observed_at, received_at, event_id, audit_sequence]
+    properties:
+      update_id: { type: string }
+      outcome: { type: string, enum: [succeeded, failed] }
+      scan_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      observed_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      received_at: { $ref: './common.yaml#/schemas/Timestamp' }
+      event_id: { type: string }
+      audit_sequence: { type: integer, format: int64 }
+      watchtower_container_id: { type: string }
+      watchtower_name: { type: string }
+      container_key: { type: string }
+      container_resource_id: { type: string }
+      previous_container_resource_id: { type: string }
+      container_name: { type: string }
+      compose_project: { type: string }
+      compose_service: { type: string }
+      image: { type: string }
+      previous_digest: { type: string }
+      image_digest: { type: string }
+      reason: { type: string }
+
+  WatchtowerUpdatePage:
+    type: object
+    additionalProperties: false
+    required: [items, has_more, limit]
+    properties:
+      items: { type: array, items: { $ref: '#/schemas/WatchtowerUpdate' } }
+      has_more: { type: boolean }
+      limit: { $ref: './common.yaml#/schemas/Limit' }
+      next_cursor: { type: string }
+
+  NodeWatchtower:
+    type: object
+    additionalProperties: false
+    required: [status, instances, updates]
+    properties:
+      status: { $ref: '#/schemas/WatchtowerStatus' }
+      instances: { type: array, items: { $ref: '#/schemas/WatchtowerInstance' } }
+      updates: { $ref: '#/schemas/WatchtowerUpdatePage' }

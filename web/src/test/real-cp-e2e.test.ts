@@ -3,7 +3,7 @@
  *
  * This test loads the production `web/dist` bundle into jsdom, points the bundle's `fetch`
  * at a real `fleetops-controlplane` process and drives the rendered setup wizard, native
- * login, MFA and node creation. There is no mock API: every request goes over loopback to
+ * login, MFA, node creation and OIDC settings. Every request goes over loopback to
  * the Go binary and its SQLite database.
  *
  * It is skipped in the ordinary unit run because it needs the built bundle and binary. The
@@ -207,6 +207,8 @@ describe.skipIf(!enabled)('real Control Plane web setup', () => {
       expect(
         await screen.findByRole('link', { name: 'web-e2e-node' }, { timeout: 10_000 }),
       ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
+      await exerciseProviders(path.join(dataDir, 'missing-client-secret'))
       expect(logs.join('')).toContain('controlplane listening')
     } catch (error) {
       const output = logs.join('')
@@ -218,6 +220,42 @@ describe.skipIf(!enabled)('real Control Plane web setup', () => {
     }
   }, 120_000)
 })
+
+async function exerciseProviders(secretPath: string) {
+  const click = async (name: string) => {
+    fireEvent.click(await screen.findByRole('button', { name }, { timeout: 10_000 }))
+  }
+  const fill = (label: string, value: string) => {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  }
+  await click('Manage providers')
+  await click('Add provider')
+  fill('Display name', 'Acceptance IdP')
+  fill('Slug', 'acceptance')
+  fill('Issuer URL', 'https://issuer.example')
+  fill('Callback URL', 'https://console.example/api/v1/auth/oidc/callback')
+  fill('Client ID', 'web-acceptance')
+  fill('Client secret file path on the server', secretPath)
+  await click('Save provider')
+  await screen.findByRole('heading', { name: 'Acceptance IdP' }, { timeout: 10_000 })
+  // The missing file stops discovery before any external network call.
+  await click('Test connection')
+  await screen.findByText('Connection test failed', undefined, { timeout: 10_000 })
+  await click('Edit provider')
+  expect(screen.getByLabelText('Enabled')).not.toBeChecked()
+  fireEvent.click(screen.getByLabelText('Enabled'))
+  fill('Display name', 'Renamed IdP')
+  await click('Save provider')
+  await screen.findByRole('heading', { name: 'Renamed IdP' }, { timeout: 10_000 })
+  await click('Edit provider')
+  expect(screen.getByLabelText('Enabled')).toBeChecked()
+  fireEvent.click(screen.getByLabelText('Enabled'))
+  await click('Save provider')
+  await screen.findByText('Disabled', { selector: 'article p' }, { timeout: 10_000 })
+  await click('Delete provider')
+  await click('Confirm deletion')
+  await screen.findByText('No OIDC providers configured.', undefined, { timeout: 10_000 })
+}
 
 async function readSetupToken(directory: string): Promise<string> {
   const tokenPath = path.join(directory, 'bootstrap', 'setup-token')

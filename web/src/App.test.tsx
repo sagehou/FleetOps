@@ -207,6 +207,28 @@ describe('App shell', () => {
 })
 
 describe('App locale integration', () => {
+  it('merges the pre-login choice only into the first account', async () => {
+    const storage = memoryLocaleStorage()
+    const saveLocale = vi.fn(() => Promise.resolve())
+    const state: SessionState = { kind: 'authenticated', profile, saveLocale }
+    window.sessionStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+    const first = renderApp({ path: '/settings', state, localeStorage: storage })
+    expect(await screen.findByRole('heading', { name: '设置' })).toBeInTheDocument()
+    expect(saveLocale).toHaveBeenCalledExactlyOnceWith('zh-CN')
+    expect(window.sessionStorage.getItem(LOCALE_STORAGE_KEY)).toBeNull()
+    first.result.unmount()
+
+    storage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+    const next = { ...state, profile: { ...profile, user_id: 'user-2' } }
+    renderApp({ path: '/settings', state: next, localeStorage: storage })
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    expect(saveLocale).toHaveBeenCalledTimes(1)
+    fireEvent.change(screen.getByLabelText('Language'), { target: { value: 'auto' } })
+    expect(saveLocale).toHaveBeenLastCalledWith('auto')
+    expect(storage.read(LOCALE_STORAGE_KEY)).toBe('auto')
+    expect(window.sessionStorage.getItem(LOCALE_STORAGE_KEY)).toBeNull()
+  })
+
   it('switches the whole shell to zh-CN from Settings', async () => {
     const localeStorage = memoryLocaleStorage()
     renderApp({ path: '/settings', localeStorage })

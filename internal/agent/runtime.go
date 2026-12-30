@@ -325,6 +325,19 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 		return nil, err
 	}
 
+	// Report the first missing prerequisite. Task polling is optional, so a disabled
+	// component does not change process liveness or database/config readiness.
+	switch {
+	case options.TaskClient == nil:
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateUnavailable, "disabled_no_transport")
+	case taskLoop == nil:
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateUnavailable, "disabled_no_identity")
+	case !taskLoop.Enabled():
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateUnavailable, "disabled_no_executor")
+	default:
+		tracker.SetCapability(config.LoopTaskPoll, contract.HealthStateOk, "enabled")
+	}
+
 	runtime := &Runtime{
 		logger:           options.Logger,
 		dataDir:          options.DataDir,
@@ -365,6 +378,27 @@ func New(ctx context.Context, options Options) (*Runtime, error) {
 	}
 
 	return runtime, nil
+}
+
+// CheckLocal validates startup state and transport settings without starting
+// workers. Only the database needs closing. Runtime.Shutdown would attempt
+// delivery of pending reports, possibly to a diagnostic server override.
+func CheckLocal(ctx context.Context, options Options) (health.Report, error) {
+	r, err := New(ctx, Options{
+		DataDir:           options.DataDir,
+		Logger:            options.Logger,
+		ServerURL:         options.ServerURL,
+		AllowInsecureHTTP: options.AllowInsecureHTTP,
+		TLSMode:           options.TLSMode,
+	})
+	if err != nil {
+		return health.Report{}, err
+	}
+	report := r.Health()
+	if err := r.db.Close(); err != nil {
+		return health.Report{}, fmt.Errorf("close diagnostic database: %w", err)
+	}
+	return report, nil
 }
 
 // PrivilegedHelperStatus reports the restricted-helper decision taken at start-up (#52).

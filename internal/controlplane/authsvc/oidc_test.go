@@ -34,6 +34,9 @@ type mockOIDC struct {
 	clientID string
 
 	mu              sync.Mutex
+	pausePath       string
+	paused          chan struct{}
+	resume          chan struct{}
 	nonce           string
 	challenge       string
 	code            string
@@ -66,6 +69,20 @@ func newMockOIDC(t *testing.T) *mockOIDC {
 func (m *mockOIDC) issuer() string { return m.server.URL }
 
 func (m *mockOIDC) handle(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	if m.pausePath == r.URL.Path {
+		m.pausePath = ""
+		resume := m.resume
+		close(m.paused)
+		m.mu.Unlock()
+		select {
+		case <-resume:
+		case <-r.Context().Done():
+			return
+		}
+	} else {
+		m.mu.Unlock()
+	}
 	switch r.URL.Path {
 	case "/.well-known/openid-configuration":
 		writeTestJSON(w, map[string]any{
@@ -485,5 +502,88 @@ func TestOIDCProviderTestAndDeletionGuards(t *testing.T) {
 	}
 	if _, err := os.Stat(provider.ClientSecretRef); err != nil {
 		t.Fatalf("secret reference disappeared: %v", err)
+	}
+}
+
+func TestOIDCTrustedFirstEnrollment(t *testing.T) {
+	service, mock, clock := newOIDCService(t)
+	ctx := context.Background()
+	_, secret := setupOwner(t, service, clock)
+	owner := contextFor(loginWithTOTP(t, service, clock, secret))
+	provider := createMockProvider(t, service, owner, mock)
+	provider.AutoProvision = true
+	provider.Allowlist = []string{mock.issuer() + "|" + mock.subject}
+	if _, err := service.UpdateProvider(ctx, owner, provider.ID, providerInput(provider)); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func() app.OIDCCallbackResult {
+		t.Helper()
+		result, err := mock.complete(service, mock.begin(t, service, provider.ID, "", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	start := func() *app.LoginResult {
+		t.Helper()
+		result := signIn()
+		if result.Session != nil || result.MFAPending == nil || result.MFAPending.NextStep != app.MFANextStepEnroll {
+			t.Fatal("trusted MFA bypassed first enrollment")
+		}
+		return result.MFAPending
+	}
+	first, second := start(), start()
+	if first.ChallengeID == second.ChallengeID || first.TOTPSecret == second.TOTPSecret {
+		t.Fatal("expected independent first-login challenges")
+	}
+	finish := func(p *app.LoginResult) (app.SessionResult, error) {
+		t.Helper()
+		code, err := auth.TOTPCode(p.TOTPSecret, auth.TOTPStep(clock.Now()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return service.CompleteEnrollment(ctx, app.CompleteEnrollmentInput{
+			ChallengeID: p.ChallengeID, Binding: p.ChallengeID, Code: code, Origin: testOrigin,
+		})
+	}
+	enrolled, err := finish(second)
+	if err != nil || enrolled.User.Role != domain.RoleViewer || !enrolled.User.MFAEnrolled ||
+		len(enrolled.RecoveryCodes) != auth.RecoveryCodeCount {
+		t.Fatalf("expected enrolled viewer with recovery codes, err = %v", err)
+	}
+	for _, pending := range []*app.LoginResult{first, second} {
+		got, err := finish(pending)
+		if authErrorCode(t, err) != app.AuthCodeMFAInvalid || got.SessionToken != "" || len(got.RecoveryCodes) != 0 {
+			t.Fatal("stale enrollment issued credentials")
+		}
+	}
+	if result := signIn(); result.Session == nil || result.Session.User.ID != enrolled.User.ID {
+		t.Fatal("trusted sign-in failed after enrollment")
+	}
+
+	// Require local verification to prove both original credentials survived.
+	provider.TrustIDPMFA = false
+	if _, err := service.UpdateProvider(ctx, owner, provider.ID, providerInput(provider)); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(30 * time.Second)
+	code, err := auth.TOTPCode(second.TOTPSecret, auth.TOTPStep(clock.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for method, value := range map[domain.MFAMethod]string{
+		domain.MFAMethodTOTP:         code,
+		domain.MFAMethodRecoveryCode: enrolled.RecoveryCodes[0],
+	} {
+		p := signIn().MFAPending
+		if p == nil || p.NextStep != app.MFANextStepVerify {
+			t.Fatal("expected local verification")
+		}
+		session, err := service.VerifyMFA(ctx, app.VerifyMFAInput{
+			ChallengeID: p.ChallengeID, Binding: p.ChallengeID, Origin: testOrigin, Method: method, Code: value,
+		})
+		if err != nil || session.User.ID != enrolled.User.ID {
+			t.Fatalf("original %s failed after stale enrollment attempt: %v", method, err)
+		}
 	}
 }

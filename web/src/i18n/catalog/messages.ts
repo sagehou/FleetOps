@@ -81,6 +81,29 @@ export interface Messages {
       readonly mfa: string
       readonly mfaEnrolled: string
       readonly mfaMissing: string
+      readonly oidc: {
+        readonly title: string
+        readonly open: string
+        readonly empty: string
+        readonly add: string
+        readonly edit: string
+        readonly save: string
+        readonly test: string
+        readonly passed: string
+        readonly failed: string
+        readonly remove: string
+        readonly confirm: string
+        readonly slug: string
+        readonly name: string
+        readonly issuer: string
+        readonly client: string
+        readonly file: string
+        readonly redirect: string
+        readonly scopes: string
+        readonly trust: string
+        readonly auto: string
+        readonly allow: string
+      }
     }
     readonly notFound: {
       readonly title: string

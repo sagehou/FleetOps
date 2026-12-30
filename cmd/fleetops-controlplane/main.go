@@ -718,7 +718,21 @@ func run(args []string, stdout io.Writer) error {
 	}
 	defer sweeper.Stop()
 
-	service, err := authsvc.New(store, authsvc.Config{SessionPolicy: sessionPolicy, Logger: logger, Audit: auditService})
+	// The graph needs auth for denials before the engine can be built.
+	// Bind the engine once during startup, before serving any account edits.
+	var taskService *tasks.Service
+	revokeUserTasks := func(ctx context.Context, repos persistence.Repositories, id domain.UserID, now domain.Timestamp) (int, func(), error) {
+		if taskService == nil {
+			return 0, nil, errors.New("task engine unavailable")
+		}
+		return taskService.RevokeUserTasksTx(ctx, repos, id, now)
+	}
+	service, err := authsvc.New(store, authsvc.Config{
+		SessionPolicy:     sessionPolicy,
+		Logger:            logger,
+		Audit:             auditService,
+		RevokeUserTasksTx: revokeUserTasks,
+	})
 	if err != nil {
 		return fmt.Errorf("initialise authentication: %w", err)
 	}
@@ -744,7 +758,7 @@ func run(args []string, stdout io.Writer) error {
 			*webDir = "web/dist"
 		}
 	}
-	nodeService, err := nodes.New(nodes.Config{Store: store, Logger: logger})
+	nodeService, err := nodes.New(nodes.Config{Store: store, Logger: logger, Audit: auditService})
 	if err != nil {
 		return fmt.Errorf("build node service: %w", err)
 	}
@@ -953,7 +967,7 @@ func run(args []string, stdout io.Writer) error {
 	// committed state change.
 	taskEvents := tasks.NewBroker(128)
 	defer taskEvents.Close()
-	taskService, err := tasks.New(tasks.Config{
+	taskService, err = tasks.New(tasks.Config{
 		Store:         store,
 		AuditTx:       auditService,
 		Tx:            store,
@@ -1154,6 +1168,8 @@ func run(args []string, stdout io.Writer) error {
 	mcpHandler, err := mcpapi.New(mcpapi.Config{
 		Nodes:          nodeService,
 		Tasks:          taskService,
+		MetricGroups:   heartbeats,
+		Metrics:        mcpapi.MetricReader{History: telemetry.History{Source: store}},
 		Telemetry:      heartbeats,
 		ResourceGraph:  resourceGraphService,
 		Policies:       policyService,
@@ -1195,6 +1211,7 @@ func run(args []string, stdout io.Writer) error {
 	}
 	applicationServices := app.Services{
 		Nodes:             nodeService,
+		NodeGroups:        nodeService,
 		Agents:            agentService,
 		Telemetry:         heartbeats,
 		Discovery:         discoveryService,
@@ -1239,6 +1256,8 @@ func run(args []string, stdout io.Writer) error {
 		Nodes:            nodeService,
 		Agents:           agentService,
 		AgentAuth:        agentService,
+		AgentRefresh:     agentService.ResolveAgentActor,
+		ClaimShutdown:    ctx.Done(),
 		Telemetry:        heartbeats,
 		Discovery:        discoveryService,
 		Logs:             logService,

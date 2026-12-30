@@ -277,9 +277,32 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 			  AND json_extract(target.value, '$.scope_id') = ?)`)
 		args = append(args, *filter.NodeID)
 	}
+	if filter.DisablingUserID != nil {
+		// Creator and lease ownership are durable. Only a newly revoked
+		// identity can strand another user's pending direct-node work.
+		builder.WriteString(` AND (
+			(t.created_by_kind = 'user' AND t.created_by_id = ?)
+			OR (t.created_by_kind = 'agent' AND t.created_by_id IN (
+				SELECT id FROM agent_identities WHERE owning_user_id = ?))
+			OR t.claimed_by_agent_id IN (
+				SELECT id FROM agent_identities WHERE owning_user_id = ?)
+			OR (t.status IN ('queued', 'awaiting_approval', 'approved') AND EXISTS (
+				SELECT 1 FROM json_each(t.targets) AS target
+				WHERE json_extract(target.value, '$.scope_type') = 'node'
+				  AND json_extract(target.value, '$.scope_id') IN (
+					SELECT node_id FROM agent_identities
+					WHERE owning_user_id = ? AND status <> 'revoked')))
+		)`)
+		id := *filter.DisablingUserID
+		args = append(args, id, id, id, id)
+	}
 	if filter.AgentID != nil {
 		builder.WriteString(` AND t.claimed_by_agent_id = ?`)
 		args = append(args, *filter.AgentID)
+	}
+	if filter.LeaseActiveAt != nil {
+		builder.WriteString(" AND t.status IN ('claimed', 'running', 'cancelling') AND t.lease_expires_at > ?")
+		args = append(args, formatTime(*filter.LeaseActiveAt))
 	}
 	if filter.From != nil {
 		builder.WriteString(` AND t.created_at >= ?`)
@@ -289,10 +312,20 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 		builder.WriteString(` AND t.created_at <= ?`)
 		args = append(args, formatTime(*filter.To))
 	}
-	applyTaskScope(&builder, &args, filter)
-	if cursorKey != "" {
-		builder.WriteString(` AND t.created_at ` + comparison + ` ?`)
-		args = append(args, cursorKey)
+	if err := applyTaskScope(&builder, &args, filter); err != nil {
+		return persistence.TaskPage{}, err
+	}
+	if page.Cursor != "" {
+		created, id, err := splitCursorKey(cursorKey)
+		if err != nil || len(id) != 36 || strings.ContainsRune(id, '\x00') {
+			return persistence.TaskPage{}, persistence.ErrEmptyPage
+		}
+		instant, err := parseTime(created)
+		if err != nil || formatTime(instant) != created {
+			return persistence.TaskPage{}, persistence.ErrEmptyPage
+		}
+		builder.WriteString(` AND (t.created_at, t.id) ` + comparison + ` (?, ?)`)
+		args = append(args, created, id)
 	}
 	builder.WriteString(` ORDER BY t.created_at ` + order + `, t.id ` + order + ` LIMIT ?`)
 	args = append(args, limit+1)
@@ -304,14 +337,12 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 	defer func() { _ = rows.Close() }()
 
 	items := make([]domain.Task, 0, limit)
-	keys := make([]string, 0, limit)
 	for rows.Next() {
 		task, scanErr := scanTaskRow(rows)
 		if scanErr != nil {
 			return persistence.TaskPage{}, scanErr
 		}
 		items = append(items, task)
-		keys = append(keys, formatTime(task.CreatedAt))
 	}
 	if err := rows.Err(); err != nil {
 		return persistence.TaskPage{}, mapError(err)
@@ -321,57 +352,99 @@ func (t *taskRepo) ListTasks(ctx context.Context, filter persistence.TaskFilter,
 	if len(items) > limit {
 		result.Items = items[:limit]
 		result.HasMore = true
-		result.NextCursor = encodeCursor(keys[limit-1])
+		last := items[limit-1]
+		result.NextCursor = encodeCursor(joinCursorKey(formatTime(last.CreatedAt), last.ID))
 	}
 	return result, nil
 }
 
-// applyTaskScope narrows the query to the caller's authorized nodes before the page is cut.
-//
-// An unscoped filter is the storage layer's internal "no caller scope" query; the application
-// service always sets Scoped, so a forgotten scope cannot silently widen a list.
-func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.TaskFilter) {
-	switch {
-	case !filter.Scoped, filter.Unrestricted:
-		// The caller's scope is instance-wide (or the caller deliberately asked for the
-		// unscoped query); nothing to narrow.
-		return
-	case len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0:
-		builder.WriteString(` AND 1 = 0`)
-		return
+// applyTaskScope mirrors authorizeTask before LIMIT. A narrow caller must cover
+// every target. Missing resources, unknown kinds and NULL comparisons all deny.
+func applyTaskScope(builder *strings.Builder, args *[]any, filter persistence.TaskFilter) error {
+	if !filter.Scoped || filter.Unrestricted {
+		return nil
 	}
-	clauses := make([]string, 0, 2)
-	if len(filter.AllowedNodeIDs) > 0 {
-		clauses = append(clauses, `json_extract(target.value, '$.scope_id') IN (`+placeholders(len(filter.AllowedNodeIDs))+`)`)
-		for _, id := range filter.AllowedNodeIDs {
-			*args = append(*args, id)
-		}
+	if len(filter.AllowedNodeIDs) == 0 && len(filter.AllowedGroupIDs) == 0 {
+		builder.WriteString(" AND 1 = 0")
+		return nil
 	}
-	if len(filter.AllowedGroupIDs) > 0 {
-		// A group scope covers a task targeting any node in the group, so the node membership is
-		// resolved in SQL. Nested-group expansion is done by the authentication service before
-		// the filter is built, so a parent grant is already represented by its descendants.
-		clauses = append(clauses, `json_extract(target.value, '$.scope_id') IN (
-			SELECT id FROM nodes WHERE node_group_id IN (`+placeholders(len(filter.AllowedGroupIDs))+`))`)
-		for _, id := range filter.AllowedGroupIDs {
-			*args = append(*args, id)
-		}
+
+	// Bind each grant set once, independent of the number of targets. Nested
+	// groups have already been expanded by the authentication service.
+	groups, err := marshalJSON(filter.AllowedGroupIDs, "[]")
+	if err != nil {
+		return err
 	}
-	builder.WriteString(` AND EXISTS (SELECT 1 FROM json_each(t.targets) AS target
-		WHERE json_extract(target.value, '$.scope_type') = 'node' AND (` + strings.Join(clauses, " OR ") + `))`)
+	nodes, err := marshalJSON(filter.AllowedNodeIDs, "[]")
+	if err != nil {
+		return err
+	}
+	builder.WriteString(` AND json_array_length(t.targets) > 0 AND NOT EXISTS (
+		WITH granted_groups(id) AS (SELECT value FROM json_each(?)),
+		     granted_nodes(id) AS (
+		         SELECT value FROM json_each(?)
+		         UNION SELECT id FROM nodes WHERE node_group_id IN (SELECT id FROM granted_groups)
+		     )
+		SELECT 1 FROM json_each(t.targets) AS target
+		WHERE CASE json_extract(target.value, '$.scope_type')
+			WHEN 'node' THEN json_extract(target.value, '$.scope_id') IN (SELECT id FROM granted_nodes)
+			WHEN 'node_group' THEN json_extract(target.value, '$.scope_id') IN (SELECT id FROM granted_groups)
+			WHEN 'resource' THEN EXISTS (
+				SELECT 1 FROM resources r JOIN nodes n ON n.id = r.node_id
+				WHERE r.id = json_extract(target.value, '$.scope_id')
+				  AND n.id IN (SELECT id FROM granted_nodes)
+			)
+			ELSE 0
+		END IS NOT TRUE
+	)`)
+	*args = append(*args, groups, nodes)
+	return nil
 }
 
-// ClaimCandidates returns the oldest approved, unexpired tasks.
-//
-// The status and TTL predicates are in SQL, so an expired or already-claimed row is never offered
-// to the service as a candidate in the first place.
-func (t *taskRepo) ClaimCandidates(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error) {
+// ClaimCandidates ranks targets and capability families before the poll limit.
+// Keep target matching aligned with domain.Task.targetsNode and the first dotted
+// segment aligned with domain.CapabilityForTaskType. EXISTS gives each task one
+// slot even when multiple targets match. Only selected tasks need full rows and steps.
+func (t *taskRepo) ClaimCandidates(ctx context.Context, claim domain.ClaimContext, limit int) ([]domain.Task, error) {
 	limit = clampTaskLimit(limit)
-	rows, err := t.r.read().QueryContext(ctx, `SELECT `+taskColumns+` FROM tasks t
-		 WHERE t.status = 'approved'
-		   AND (t.expires_at IS NULL OR t.expires_at > ?)
-		 ORDER BY t.created_at ASC, t.id ASC
-		 LIMIT ?`, formatTime(now), limit)
+	prefixes, err := marshalJSON(claim.SupportedTaskPrefixes(), "[]")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := t.r.read().QueryContext(ctx, `WITH ready AS NOT MATERIALIZED (
+		SELECT id, created_at, targets, type FROM tasks
+		 WHERE status = 'approved' AND lease_expires_at IS NULL
+		   AND (expires_at IS NULL OR expires_at > ?1)
+	), targeted AS NOT MATERIALIZED (
+		SELECT id, created_at, type FROM ready
+		 WHERE EXISTS (
+			SELECT 1 FROM json_each(ready.targets) AS target
+			 WHERE CASE json_extract(target.value, '$.scope_type')
+				WHEN 'instance' THEN 1
+				WHEN 'node' THEN json_extract(target.value, '$.scope_id') = ?2
+				WHEN 'node_group' THEN json_extract(target.value, '$.scope_id') = ?3
+				ELSE 0 END
+		 )
+	), supported AS (
+		SELECT id FROM targeted
+		 WHERE substr(type, 1, instr(type || '.', '.') - 1) IN (SELECT value FROM json_each(?5))
+		 ORDER BY created_at, id LIMIT ?4
+	), unsupported AS (
+		SELECT id FROM targeted WHERE id NOT IN (SELECT id FROM supported)
+		 ORDER BY created_at, id LIMIT (?4 - (SELECT count(*) FROM supported))
+	), preferred AS (
+		SELECT id, 0 AS priority FROM supported
+		UNION ALL SELECT id, 1 AS priority FROM unsupported
+	), fallback AS (
+		SELECT id FROM ready WHERE id NOT IN (SELECT id FROM preferred)
+		 ORDER BY created_at, id LIMIT (?4 - (SELECT count(*) FROM preferred))
+	)
+	SELECT `+taskColumns+` FROM (
+		SELECT id, priority FROM preferred
+		UNION ALL SELECT id, 2 AS priority FROM fallback
+	) picked JOIN tasks t ON t.id = picked.id
+	ORDER BY picked.priority, t.created_at, t.id`,
+		formatTime(claim.Now), claim.NodeID, nullableStringPtr(claim.NodeGroupID), limit, prefixes)
 	if err != nil {
 		return nil, mapError(err)
 	}

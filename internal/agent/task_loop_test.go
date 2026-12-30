@@ -59,7 +59,15 @@ func (f *fakeTaskClient) ReportTaskProgress(_ context.Context, taskID string, re
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.progress = append(f.progress, report)
-	return generated.Task{ID: generated.TaskID(taskID), Status: f.progressStatus}, f.progressErr
+	status := f.progressStatus
+	if status == "" {
+		status = generated.TaskStatusRunning
+	}
+	lease := report.ReportedAt.Add(time.Minute)
+	return generated.Task{
+		ID: generated.TaskID(taskID), Status: status, UpdatedAt: report.ReportedAt,
+		ClaimedByAgentID: &report.AgentID, LeaseExpiresAt: &lease,
+	}, f.progressErr
 }
 
 // ReportTaskResult implements telemetry.TaskClient.

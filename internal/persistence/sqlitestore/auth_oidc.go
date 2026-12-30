@@ -168,7 +168,11 @@ func (a *authRepo) UpdateOIDCProvider(ctx context.Context, provider persistence.
 		if affected == 0 {
 			return persistence.ErrNotFound
 		}
-		return nil
+		// Invalidate only this provider's pending authorizations. A subsequent
+		// re-enable must never make a pre-disable callback usable again.
+		_, err = tx.ExecContext(ctx,
+			"DELETE FROM oidc_transactions WHERE provider_id = ? AND consumed_at IS NULL", provider.ID)
+		return err
 	})
 }
 

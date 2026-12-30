@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/app"
 	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
@@ -32,9 +33,7 @@ type stepUpClock struct {
 
 func (c *stepUpClock) Now() time.Time { return c.now }
 
-// newStepUpRouteServer wires the real plan/task services behind the real adapter with a movable
-// clock and a real denial recorder.
-func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *stepUpClock) {
+func newApprovalEngine(t *testing.T, clock domain.Clock) (*sqlitestore.Store, *tasks.Service) {
 	t.Helper()
 	ctx := context.Background()
 	directory := t.TempDir()
@@ -50,8 +49,7 @@ func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	now := time.Now().UTC().Truncate(time.Second)
-	clock := &stepUpClock{now: now}
+	now := clock.Now()
 	node, err := domain.NewNode(routeNodeID, "stepup-route-node", now)
 	if err != nil {
 		t.Fatalf("build node: %v", err)
@@ -72,6 +70,16 @@ func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *
 	if err != nil {
 		t.Fatalf("build task engine: %v", err)
 	}
+	return store, engine
+}
+
+// newStepUpRouteServer wires the real plan/task services behind the real adapter with a movable
+// clock and a real denial recorder.
+func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *stepUpClock) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := &stepUpClock{now: now}
+	store, engine := newApprovalEngine(t, clock)
 	authService, err := authsvc.New(store, authsvc.Config{Clock: clock})
 	if err != nil {
 		t.Fatalf("build auth service: %v", err)
@@ -88,10 +96,12 @@ func newStepUpRouteServer(t *testing.T) (*httptest.Server, *sqlitestore.Store, *
 			ID:            "session-stepup-route",
 			UserID:        routeUserID,
 			MFAAt:         now,
+			MFAMethod:     domain.MFAMethodTOTP,
 			IdleExpiresAt: now.Add(time.Hour),
 		},
 		EffectiveScopes: []domain.ResourceScope{domain.InstanceScope()},
 	}
+	seedRouteOwner(t, store, actx.User, now)
 	handler, err := httpapi.New(planRouteAuth{ctx: actx}, routeSetup{}, routeOIDC{}, httpapi.Config{
 		Plans: engine, Tasks: engine, Denials: authService,
 	})
@@ -122,14 +132,28 @@ func TestStepUpRefusalIsForbiddenAndAudited(t *testing.T) {
 		t.Fatalf("decode plan: %v", err)
 	}
 	decisionBody := `{"decision":"approve","step_up_method":"totp","expected_fingerprint":"` + plan.Fingerprint + `"}`
-	decide := planRequest(t, server, "/api/v1/plans/"+plan.ID+"/approval", decisionBody, "csrf")
-	if decide.Code != http.StatusOK {
-		t.Fatalf("decision status = %d, want 200 (body %s)", decide.Code, decide.Body.String())
+	verifiedAt := clock.now
+	decidedAt := verifiedAt.Add(4 * time.Minute)
+	expiresAt := verifiedAt.Add(5 * time.Minute)
+	for _, at := range []time.Time{decidedAt, expiresAt.Add(-time.Second)} {
+		clock.now = at
+		decide := planRequest(t, server, "/api/v1/plans/"+plan.ID+"/approval", decisionBody, "csrf")
+		if decide.Code != http.StatusOK {
+			t.Fatalf("decision status = %d, want 200 (body %s)", decide.Code, decide.Body.String())
+		}
+		var approval generated.Approval
+		if err := json.Unmarshal(decide.Body.Bytes(), &approval); err != nil {
+			t.Fatalf("decode approval: %v", err)
+		}
+		if approval.DecidedAt == nil || !approval.DecidedAt.Equal(decidedAt) ||
+			approval.StepUp == nil || !approval.StepUp.SatisfiedAt.Equal(verifiedAt) ||
+			approval.StepUp.ValidUntil == nil || !approval.StepUp.ValidUntil.Equal(expiresAt) {
+			t.Fatalf("decision at %v changed verification or approval times: %s", at, decide.Body.String())
+		}
 	}
 
-	// The approval window is 30 minutes; the step-up window is 5. Moving past the step-up but not
-	// the approval is exactly the state the execution gate exists for.
-	clock.now = clock.now.Add(6 * time.Minute)
+	// The retry one second ago did not buy another five minutes.
+	clock.now = expiresAt
 	submitBody := `{"plan_id":"` + plan.ID + `","plan_fingerprint":"` + plan.Fingerprint + `"}`
 	submit := planRequest(t, server, "/api/v1/tasks", submitBody, "csrf")
 	if submit.Code != http.StatusForbidden {

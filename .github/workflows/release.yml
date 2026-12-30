@@ -131,32 +131,8 @@ jobs:
             exit 1
           fi
 
-          gh api --paginate --slurp "repos/${REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" > ci-jobs.json
-          python3 - required-checks.txt ci-jobs.json > check-report.txt <<'PY'
-          import json
-          import sys
-
-          required = [line.strip() for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
-          pages = json.load(open(sys.argv[2], encoding="utf-8"))
-          jobs = {}
-          for page in pages:
-              for job in page.get("jobs", []):
-                  jobs[job.get("name", "")] = job
-          missing = []
-          failed = []
-          for name in required:
-              job = jobs.get(name)
-              if job is None:
-                  missing.append(name)
-                  continue
-              if job.get("conclusion") != "success":
-                  failed.append(f"{name}={job.get('conclusion')}")
-          if missing:
-              raise SystemExit("required checks missing from the run: " + ", ".join(missing))
-          if failed:
-              raise SystemExit("required checks not successful: " + ", ".join(failed))
-          print(f"all {len(required)} required checks are green")
-          PY
+          gh api --paginate --slurp "repos/${REPOSITORY}/actions/runs/${run_id}/jobs?filter=latest&per_page=100" > ci-jobs.json
+          python3 tools/release/required_checks.py verify required-checks.txt ci-jobs.json "$run_id" "$COMMIT" > check-report.txt
           echo "run_id=$run_id" >>"$GITHUB_OUTPUT"
           echo "run_url=$run_url" >>"$GITHUB_OUTPUT"
           {
@@ -168,6 +144,25 @@ jobs:
             cat check-report.txt
           } >>"$GITHUB_STEP_SUMMARY"
 
+      - name: Download integration evidence from the selected main push
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.checks.outputs.run_id }}
+          name: integration-harness
+          path: ${{ runner.temp }}/integration-replay
+
+      - name: Require passing enrollment and MCP evidence for the tag commit
+        env:
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          CI_RUN_ID: ${{ steps.checks.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/integration_evidence.py verify-release \
+            --directory "$RUNNER_TEMP/integration-replay" \
+            --commit "$COMMIT" --run-id "$CI_RUN_ID" | tee integration-check.txt
+          cat integration-check.txt >> "$GITHUB_STEP_SUMMARY"
+
       - name: Keep the required-check evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -176,6 +171,7 @@ jobs:
             required-checks.txt
             ci-run.txt
             check-report.txt
+            integration-check.txt
             ci-jobs.json
           if-no-files-found: error
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}

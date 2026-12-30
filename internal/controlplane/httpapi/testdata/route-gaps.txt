@@ -1,7 +1,5 @@
 # Owner   OpenAPI security   Adapter guard   Method and exact path
 # A dash marks an absent operation. Each exception must disappear with its fix.
-M01/#3    public - GET /api/v1/capabilities
-M01/#3    public - GET /api/v1/version
 M01/#3    bearerAuth|sessionCookie - GET /api/v1/profile
 M01/#3    bearerAuth|sessionCookie - PATCH /api/v1/profile
 M03/#9    bearerAuth|sessionCookie - PATCH /api/v1/nodes/{nodeId}
@@ -16,22 +14,6 @@ E04/#47   bearerAuth|sessionCookie - GET /api/v1/exports
 E04/#47   bearerAuth|sessionCookie - GET /api/v1/exports/{exportId}
 W10/#34   bearerAuth - POST /api/v1/mcp/discover
 W10/#34   bearerAuth|sessionCookie - GET /api/v1/mcp/subscription-leases
-
-M06/#22   - sessionCookie GET /api/v1/nodes/{nodeId}/drift
-M06/#23   - sessionCookie GET /api/v1/nodes/{nodeId}/watchtower
-X02/#39   - sessionCookie GET /api/v1/mcp/client-profiles
-X02/#39   - sessionCookie GET /api/v1/mcp/client-configs
-X02/#39   - sessionCookie GET /api/v1/users/{userId}/mcp/client-configs/{alias}
-X02/#39   - sessionCookie PUT /api/v1/users/{userId}/mcp/client-configs/{alias}
-X02/#39   - sessionCookie DELETE /api/v1/users/{userId}/mcp/client-configs/{alias}
-X01/#38   - sessionCookie GET /api/v1/skills
-X01/#38   - sessionCookie POST /api/v1/skills
-X01/#38   - sessionCookie GET /api/v1/skills/{name}
-X01/#38   - sessionCookie PATCH /api/v1/skills/{name}
-X01/#38   - sessionCookie DELETE /api/v1/skills/{name}
-X01/#38   - sessionCookie POST /api/v1/skills/{name}/check-update
-X01/#38   - sessionCookie GET /api/v1/skills/{name}/download
-X01/#38   - sessionCookie GET /api/v1/skills/{name}/client-package
 
 # Existing authentication differences. Do not extend bearer access to clear these rows.
 S07/#34   sessionCookie agentSignature|bearerAuth|sessionCookie POST /mcp

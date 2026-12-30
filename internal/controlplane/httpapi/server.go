@@ -56,6 +56,10 @@ type Config struct {
 	// AgentAuth authenticates a signed Agent request. It is required together with
 	// Telemetry, Heartbeat and AgentConfig to mount the Agent-facing routes.
 	AgentAuth AgentAuthenticator
+	// AgentRefresh reloads grants for a waiting claim without consuming its nonce again.
+	AgentRefresh func(context.Context, string) (app.Actor, error)
+	// ClaimShutdown interrupts idle polls during graceful shutdown.
+	ClaimShutdown <-chan struct{}
 	// Telemetry, Heartbeat, Policies and AgentConfig are the Issue #10/#11 surfaces. They
 	// are optional so an authentication-only adapter keeps working.
 	Telemetry app.TelemetryService
@@ -155,6 +159,9 @@ func (s *Server) Handler() http.Handler { return s.withCommon(s.mux) }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.Handler().ServeHTTP(w, r) }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /api/v1/version", s.public(s.handleVersion))
+	s.mux.HandleFunc("GET /api/v1/capabilities", s.public(s.handleCapabilities))
+
 	// Unauthenticated health probes. The Agent preflight uses /live for its clock check;
 	// a container or reverse proxy uses /ready to decide whether to route traffic.
 	s.mux.HandleFunc("GET /api/v1/health/live", s.public(s.handleHealthLive))
@@ -236,13 +243,10 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("POST /api/v1/nodes/{nodeId}/discovery/{project}/transitions", s.mutating(s.handleTransitionDiscovery))
 	}
 	if s.cfg.Services.Watchtower != nil {
-		// Provisional read route: the frozen contract does not publish one yet, and the service
-		// is the complete implementation. See controlplane/watchtower.
 		s.mux.HandleFunc("GET /api/v1/nodes/{nodeId}/watchtower",
 			s.authenticated(s.handleNodeWatchtower))
 	}
-	if s.cfg.Agents != nil && s.cfg.AgentAuth != nil && s.cfg.Telemetry != nil &&
-		s.cfg.Heartbeat != nil && s.cfg.AgentConfig != nil {
+	if s.metricsEnabled() {
 		s.mux.HandleFunc("POST /api/v1/agent/heartbeat", s.agentAudited(s.handleAgentHeartbeat))
 		s.mux.HandleFunc("POST /api/v1/agent/metrics/batches", s.agentAudited(s.handleAgentMetricBatch))
 		s.mux.HandleFunc("POST /api/v1/agent/events", s.agentAudited(s.handleAgentEvents))
@@ -276,9 +280,6 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("POST /api/v1/oauth/rotate", s.public(s.handleOAuthRotate))
 	}
 	if s.cfg.MCPClientConfigs != nil {
-		// Provisional routes: the frozen contract publishes no MCP client configuration
-		// surface yet (#3 owns it). The payload shape follows the generated conventions so
-		// publishing them later is an additive schema change.
 		s.mux.HandleFunc("GET /api/v1/mcp/client-profiles", s.authenticated(s.handleListMCPClientProfiles))
 		s.mux.HandleFunc("GET /api/v1/mcp/client-configs", s.authenticated(s.handleListMCPClientConfigs))
 		s.mux.HandleFunc("GET /api/v1/users/{userId}/mcp/client-configs/{alias}", s.authenticated(s.handleGetMCPClientConfig))
@@ -286,9 +287,6 @@ func (s *Server) routes() {
 		s.mux.HandleFunc("DELETE /api/v1/users/{userId}/mcp/client-configs/{alias}", s.mutating(s.handleDeleteMCPClientConfig))
 	}
 	if s.cfg.Services.Skills != nil {
-		// Provisional Skill routes: the frozen contract publishes no Skill surface yet, so the
-		// payloads follow the established generated conventions. Authorization, source
-		// verification, atomic install and audit live entirely in the application service.
 		s.mux.HandleFunc("GET /api/v1/skills", s.authenticated(s.handleListSkills))
 		s.mux.HandleFunc("POST /api/v1/skills", s.mutating(s.handleInstallSkill))
 		s.mux.HandleFunc("GET /api/v1/skills/{name}", s.authenticated(s.handleGetSkill))
@@ -663,10 +661,12 @@ func apiSession(session domain.Session, current bool) generated.SessionInfo {
 		ID:                session.ID,
 		CreatedAt:         session.CreatedAt,
 		LastSeenAt:        session.LastSeenAt,
-		MFAAt:             &session.MFAAt,
 		IdleExpiresAt:     session.IdleExpiresAt,
 		AbsoluteExpiresAt: session.AbsoluteExpiresAt,
 		Current:           current,
+	}
+	if !session.MFAAt.IsZero() {
+		out.MFAAt = &session.MFAAt
 	}
 	if session.UserAgent != "" {
 		userAgent := session.UserAgent

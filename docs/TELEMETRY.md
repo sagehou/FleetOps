@@ -173,7 +173,13 @@ Detection is local, rolling and dimensioned by series plus labels:
   key and the `(node_id, series_key, labels, window_end)` read index. `Service.ListMetricAggregates`
   is the authorized human read path keyed by `(node, series_key, labels, window_end)` with
   `nodes.metrics.read` and node scope; API v1 still publishes no metrics query route, so no
-  adapter invents one. The store, read-back and migration are covered by
+  adapter invents one. Within a node the internal read orders by series, canonical
+  labels, window end, batch ID and window start. The last key separates windows
+  ending together in one batch. Each page applies the current node grant. The
+  opaque cursor now encodes all five values as a JSON array. A caller holding
+  a legacy four-field cursor receives `ErrEmptyPage` and must restart pagination.
+  No stored metric rows change. The read and migration tests include
+  `TestMetricAggregateWindowPagination`,
   `TestMetricAggregatesWithLabelsPersistAndReadByDimension`,
   `TestMetricAggregatesReadBackByDimension` and
   `TestMetricAggregatesMigrationPreservesUnlabelledRows`. Cross-metric alerting beyond the
@@ -227,9 +233,13 @@ planner statistics with `ANALYZE metric_aggregates`. Sample and aggregate insert
 multi-row statements inside the same batch transaction, and empty labels serialize directly to
 `{}` without a per-row JSON encoder. A replayed batch is recognised by `batch_id` before any
 aggregate row is written, so a retry cannot double-count. `ListMetricAggregates` filters on the node, series key, exact label map (a nil
-map means any labels; a non-nil map, including `{}`, matches that exact set) and exact
-`window_end`; this is the server-side read path for the future contract route, not a new
-advertised HTTP API.
+map means any labels; a non-nil map, including `{}`, matches that exact set) and optionally
+an exact `WindowEnd` or a pair of `WindowEndFrom` and `WindowEndTo` instants. The range
+includes both endpoints and compares the UTC end of each stored window, even if it
+started before the range. It never splits or recomputes a rollup. A range spans at most
+24 hours and has a five-second application deadline per page. Pages contain at most
+200 rows. Repeat the same filter and order with each cursor. Scope is checked again
+on every page. This internal human read path has no public HTTP route.
 
 ## Per-category retention
 
@@ -260,6 +270,11 @@ A metric or event batch is one transaction. An acknowledgement is returned only 
 commit, which is what makes it the Agent's licence to delete its local copy. The Agent never
 deletes a row on submission: `Outbox.DeleteAcknowledged` records the acknowledgement and
 removes the row in one transaction.
+
+HTTP 425 (Too Early) follows the same bounded backoff as 408 and 429. The Agent
+keeps the original batch ID until acknowledgement. Upgrading does not resubmit
+records already marked rejected by an earlier version. A retryable progress
+error does not renew a task lease.
 
 A report the Control Plane rejects permanently (a 4xx other than 408/425/429, or a 413) is
 **not** acknowledged and **not** deleted. `Outbox.MarkRejected` marks the row rejected: it

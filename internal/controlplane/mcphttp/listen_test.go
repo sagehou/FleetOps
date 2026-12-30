@@ -2,9 +2,12 @@ package mcphttp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,9 +111,12 @@ type listenSSEFrame struct {
 
 // listenSSE is a streaming test client.
 type listenSSE struct {
-	response *http.Response
-	frames   chan listenSSEFrame
-	cancel   context.CancelFunc
+	response  *http.Response
+	frames    chan listenSSEFrame
+	ctx       context.Context
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	readErr   error
 }
 
 // openListenSSE opens one stream and reads its frames in the background.
@@ -150,41 +156,70 @@ func openListenSSE(t *testing.T, client *http.Client, endpoint string, headers m
 		_ = response.Body.Close()
 		t.Fatalf("X-Accel-Buffering = %q, want no", response.Header.Get("X-Accel-Buffering"))
 	}
-	stream := &listenSSE{response: response, frames: make(chan listenSSEFrame, 16), cancel: cancel}
+	stream := &listenSSE{response: response, frames: make(chan listenSSEFrame, 16), ctx: ctx, cancel: cancel}
 	go func() {
 		defer close(stream.frames)
 		reader := bufio.NewReader(response.Body)
 		for {
 			line, readErr := reader.ReadString('\n')
 			if readErr != nil {
+				stream.readErr = readErr
 				return
 			}
 			line = strings.TrimRight(line, "\r\n")
-			if line == "" {
+			var frame listenSSEFrame
+			switch {
+			case strings.HasPrefix(line, ":"):
+				frame.comment = line
+			case strings.HasPrefix(line, "data: "):
+				frame.data = strings.TrimPrefix(line, "data: ")
+			default:
 				continue
 			}
-			if strings.HasPrefix(line, ":") {
-				stream.frames <- listenSSEFrame{comment: line}
-				continue
-			}
-			if strings.HasPrefix(line, "data: ") {
-				stream.frames <- listenSSEFrame{data: strings.TrimPrefix(line, "data: ")}
+			select {
+			case stream.frames <- frame:
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()
 	return stream
 }
 
+// errorKind classifies stream errors without echoing payloads or identifiers.
+func errorKind(err error) string {
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, context.Canceled):
+		return "context canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "context deadline exceeded"
+	case errors.Is(err, io.EOF):
+		return "EOF"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected EOF"
+	case errors.Is(err, net.ErrClosed):
+		return "connection closed"
+	default:
+		return "error"
+	}
+}
+
 // next returns the next frame or fails the test on a timeout.
 func (s *listenSSE) next(t *testing.T, timeout time.Duration) listenSSEFrame {
 	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case frame, open := <-s.frames:
 		if !open {
-			t.Fatal("the listen stream closed before the expected frame")
+			t.Fatalf("the listen stream closed before the expected frame (read=%s, context=%s)", errorKind(s.readErr), errorKind(s.ctx.Err()))
 		}
 		return frame
-	case <-time.After(timeout):
+	case <-s.ctx.Done():
+		t.Fatalf("the listen stream context ended before the expected frame: %s", errorKind(s.ctx.Err()))
+	case <-timer.C:
 		t.Fatalf("no SSE frame within %s", timeout)
 	}
 	return listenSSEFrame{}
@@ -192,8 +227,10 @@ func (s *listenSSE) next(t *testing.T, timeout time.Duration) listenSSEFrame {
 
 // close ends the client side of the stream.
 func (s *listenSSE) close() {
-	s.cancel()
-	_ = s.response.Body.Close()
+	s.closeOnce.Do(func() {
+		s.cancel()
+		_ = s.response.Body.Close()
+	})
 }
 
 // decodeNotification decodes one data frame into a JSON-RPC notification.
@@ -201,7 +238,7 @@ func decodeNotification(t *testing.T, frame listenSSEFrame) mcp.Notification {
 	t.Helper()
 	var notification mcp.Notification
 	if err := json.Unmarshal([]byte(frame.data), &notification); err != nil {
-		t.Fatalf("decode notification %q: %v", frame.data, err)
+		t.Fatalf("decode notification: %v", err)
 	}
 	return notification
 }
@@ -238,18 +275,13 @@ func streamHandler(t *testing.T, source ListenSource, config ListenConfig, extra
 	return handler
 }
 
-// waitUntil polls a condition with a bounded timeout.
-func waitUntil(t *testing.T, timeout time.Duration, condition func() bool) {
+// waitForRelease waits for the source goroutine to observe cancellation.
+func waitForRelease(t *testing.T, source *testListenSource) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		if condition() {
-			return
-		}
-		if !time.Now().Before(deadline) {
-			t.Fatal("condition was not met within the timeout")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-source.released:
+	case <-time.After(time.Second):
+		t.Fatal("the subscription was not released after the client disconnected")
 	}
 }
 
@@ -288,8 +320,11 @@ func TestListenStreamAcknowledgesAndEmitsEvents(t *testing.T) {
 	if got := subscriptionID(t, event); got != float64(1) {
 		t.Errorf("event subscriptionId = %v, want 1", got)
 	}
+	if count := source.subscriptionCount(); count != 1 {
+		t.Errorf("subscriptions = %d, want 1", count)
+	}
 	stream.close()
-	waitUntil(t, time.Second, func() bool { return source.subscriptionCount() == 1 })
+	waitForRelease(t, source)
 }
 
 // TestListenStreamKeepaliveAndGracefulClose proves a quiet stream emits keep-alive comments
@@ -352,7 +387,7 @@ func TestListenReconnectAfterDisconnect(t *testing.T) {
 		t.Fatalf("first ack = %q", ack.Method)
 	}
 	first.close()
-	waitUntil(t, time.Second, func() bool { return len(source.released) == 1 })
+	waitForRelease(t, source)
 
 	second := openListenSSE(t, server.Client(), server.URL+"/mcp", listenHeaders(), true)
 	defer second.close()
@@ -380,7 +415,7 @@ func TestListenStreamThroughBufferingProxy(t *testing.T) {
 	defer upstream.Close()
 
 	var observedHeader atomic.Value
-	proxy := httptest.NewServer(bufferingProxy(upstream, &observedHeader))
+	proxy := httptest.NewServer(bufferingProxy(t, upstream, &observedHeader))
 	defer proxy.Close()
 
 	stream := openListenSSE(t, proxy.Client(), proxy.URL+"/mcp", listenHeaders(), true)
@@ -393,8 +428,58 @@ func TestListenStreamThroughBufferingProxy(t *testing.T) {
 	}
 
 	source.events <- ListenEvent{Method: mcp.NotificationResourcesUpdated, Params: map[string]any{"uri": "fleetops://nodes"}}
-	if event := decodeNotification(t, stream.next(t, 500*time.Millisecond)); event.Method != mcp.NotificationResourcesUpdated {
+	event := decodeNotification(t, stream.next(t, 500*time.Millisecond))
+	if event.Method != mcp.NotificationResourcesUpdated {
 		t.Fatalf("event through the buffering proxy = %q", event.Method)
+	}
+	if event.Params["uri"] != "fleetops://nodes" {
+		t.Error("unexpected event URI through the buffering proxy")
+	}
+	stream.close()
+	waitForRelease(t, source)
+}
+
+// TestBufferingProxyBuffersOrdinaryResponse proves the proxy only streams when the actual
+// upstream response opts out with X-Accel-Buffering: no; an ordinary response is buffered
+// without flushing.
+func TestBufferingProxyBuffersOrdinaryResponse(t *testing.T) {
+	t.Parallel()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/truncated" {
+			w.Header().Set("Content-Length", "100")
+		} else {
+			w.Header().Set("X-Accel-Buffering", "yes")
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+
+	var observedHeader atomic.Value
+	proxy := bufferingProxy(t, upstream, &observedHeader)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "http://proxy.test/mcp", strings.NewReader(`{}`))
+	request.Header.Set("Content-Type", "application/json")
+	proxy.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("proxy status = %d, want 200", recorder.Code)
+	}
+	if recorder.Flushed {
+		t.Fatal("the proxy flushed an ordinary response instead of buffering it")
+	}
+	if body := recorder.Body.String(); body != `{"ok":true}` {
+		t.Fatal("the proxy did not deliver the complete response")
+	}
+
+	// A missing opt-out must also buffer. Committing the 200 or copying even one
+	// chunk before checking EOF would expose the truncated upstream response.
+	recorder = httptest.NewRecorder()
+	proxy.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/truncated", nil))
+	if recorder.Code != http.StatusBadGateway || recorder.Flushed || recorder.Body.String() != "incomplete response\n" {
+		t.Fatal("the proxy committed a partial response before the upstream read completed")
 	}
 }
 
@@ -554,45 +639,75 @@ func TestHostBoundAddressMismatchIsRejected(t *testing.T) {
 	}
 }
 
-// bufferingProxy forwards to upstream and demonstrates the proxy contract: an ordinary
-// response is buffered until complete, while X-Accel-Buffering: no is streamed immediately.
-func bufferingProxy(upstream *httptest.Server, observed *atomic.Value) http.Handler {
+// bufferingProxy uses the test server's dedicated transport. Only the cancellation
+// context crosses the two connections. The transport owns a separate request body.
+func bufferingProxy(t *testing.T, upstream *httptest.Server, observed *atomic.Value) http.Handler {
+	t.Helper()
+	const maxBytes = 1 << 20
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		outgoing := r.Clone(r.Context())
-		outgoing.RequestURI = ""
-		outgoing.URL.Scheme = "http"
-		outgoing.URL.Host = upstream.Listener.Addr().String()
-		outgoing.Host = upstream.Listener.Addr().String()
-		response, err := http.DefaultTransport.RoundTrip(outgoing)
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
 		if err != nil {
+			t.Logf("proxy request read: %s", errorKind(err))
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		outgoing, err := http.NewRequestWithContext(r.Context(), r.Method, upstream.URL+r.URL.RequestURI(), bytes.NewReader(body))
+		if err != nil {
+			t.Error("could not construct the upstream request")
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		for _, name := range []string{"Content-Type", "Cookie", headerProtocolVersion, headerMethod} {
+			if value := r.Header.Get(name); value != "" {
+				outgoing.Header.Set(name, value)
+			}
+		}
+		response, err := upstream.Client().Transport.RoundTrip(outgoing)
+		if err != nil {
+			t.Logf("proxy upstream round trip: %s", errorKind(err))
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
-		observed.Store(response.Header.Get("X-Accel-Buffering"))
-		for name, values := range response.Header {
-			for _, value := range values {
-				w.Header().Add(name, value)
+		buffering := response.Header.Get("X-Accel-Buffering")
+		observed.Store(buffering)
+		if buffering != "no" {
+			data, readErr := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
+			if readErr != nil || len(data) > maxBytes {
+				t.Logf("proxy buffered read: %s, oversized=%t", errorKind(readErr), len(data) > maxBytes)
+				http.Error(w, "incomplete response", http.StatusBadGateway)
+				return
 			}
+			w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
+			w.WriteHeader(response.StatusCode)
+			if _, err := w.Write(data); err != nil {
+				t.Logf("proxy buffered write: %s", errorKind(err))
+			}
+			return
 		}
+
+		w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
+		w.Header().Set("X-Accel-Buffering", buffering)
 		w.WriteHeader(response.StatusCode)
-		flusher, _ := w.(http.Flusher)
-		if response.Header.Get("X-Accel-Buffering") == "no" && flusher != nil {
-			buffer := make([]byte, 1024)
-			for {
-				count, readErr := response.Body.Read(buffer)
-				if count > 0 {
-					if _, writeErr := w.Write(buffer[:count]); writeErr != nil {
-						return
-					}
-					flusher.Flush()
+		controller := http.NewResponseController(w)
+		buffer := make([]byte, 1024)
+		for {
+			count, readErr := response.Body.Read(buffer)
+			if count > 0 {
+				if _, err := w.Write(buffer[:count]); err != nil {
+					t.Logf("proxy client write: %s", errorKind(err))
+					return
 				}
-				if readErr != nil {
+				if err := controller.Flush(); err != nil {
+					t.Logf("proxy client flush: %s", errorKind(err))
 					return
 				}
 			}
+			if readErr != nil {
+				t.Logf("proxy upstream read: %s, context=%s", errorKind(readErr), errorKind(r.Context().Err()))
+				return
+			}
 		}
-		_, _ = io.Copy(w, response.Body)
 	})
 }
 

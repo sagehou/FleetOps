@@ -71,6 +71,14 @@ regexes = [
     '''^d8cbb8045d7f43706b9177cceb36c1f91a6644d5$''',
 ]
 
+# The same resourcegraph pre-filter applies to the integration artifact replay.
+# Match only the published actions/download-artifact v7.0.0 commit in ci.yml.
+[[allowlists]]
+description = "Public download-artifact v7.0.0 pin in the CI workflow"
+condition = "AND"
+paths = ['''^\.github/workflows/ci\.yml$''']
+regexes = ['''^37930b1c2abaa49bbe596cd826c3c89aef350131$''']
+
 # The restic adapter tests need distinctive synthetic passphrase and S3 values to prove that
 # Secret-file contents never reach argv, the child environment or a status document. These are
 # test-only strings, not credentials. The allowlist is path- and value-scoped, so a real secret

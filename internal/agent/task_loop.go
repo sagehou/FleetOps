@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/adapters"
 	"github.com/sagehou/FleetOps/internal/agent/config"
 	"github.com/sagehou/FleetOps/internal/agent/health"
+	"github.com/sagehou/FleetOps/internal/agent/scheduler"
 	"github.com/sagehou/FleetOps/internal/agent/state"
 	"github.com/sagehou/FleetOps/internal/agent/telemetry"
 	"github.com/sagehou/FleetOps/internal/api/generated"
@@ -43,6 +45,8 @@ import (
 //
 // Implementations must:
 //
+//   - when progress is supplied, report before the first host change and check ctx again
+//     before dispatching the operation;
 //   - honour ctx cancellation at a safe checkpoint and return a result whose outcome is
 //     `cancelled` when the stop happened before the operation completed;
 //   - return `unknown` when the outcome cannot be determined (a timeout after the side effect,
@@ -102,6 +106,8 @@ type TaskLoopOptions struct {
 	Now func() time.Time
 }
 
+var errTaskLoopBusy = errors.New("task loop still has an active poll or executor")
+
 // TaskLoop is the Agent-side task worker.
 //
 // It is intentionally not concurrent: one loop, one task at a time. Concurrency across tasks is a
@@ -109,6 +115,11 @@ type TaskLoopOptions struct {
 // make "duplicate delivery does not execute twice" depend on local locking instead of a lease.
 type TaskLoop struct {
 	options TaskLoopOptions
+
+	// poll guards the whole cycle, including result delivery. An executor can
+	// outlive the cycle when its stop grace expires.
+	poll         sync.Mutex
+	executorDone <-chan struct{}
 }
 
 // NewTaskLoop validates the options.
@@ -126,7 +137,7 @@ func NewTaskLoop(options TaskLoopOptions) (*TaskLoop, error) {
 		options.Logger = slog.New(slog.DiscardHandler)
 	}
 	if options.Now == nil {
-		options.Now = func() time.Time { return time.Now().UTC() }
+		options.Now = time.Now
 	}
 	return &TaskLoop{options: options}, nil
 }
@@ -140,6 +151,14 @@ func (l *TaskLoop) Enabled() bool {
 		l.options.Attempts != nil && l.options.AgentID != ""
 }
 
+// runTimeout reserves a separate execution window after a bounded claim.
+func (l *TaskLoop) runTimeout() time.Duration {
+	if l == nil {
+		return scheduler.DefaultTimeout
+	}
+	return time.Duration(l.options.PollWaitSeconds)*time.Second + telemetry.DefaultRequestTimeout + scheduler.DefaultTimeout
+}
+
 // RunOnce performs one claim-and-execute cycle.
 //
 // It returns nil for "no work available": an empty queue is the normal steady state and must not
@@ -148,13 +167,26 @@ func (l *TaskLoop) RunOnce(ctx context.Context) error {
 	if !l.Enabled() {
 		return nil
 	}
-	claimCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	if !l.poll.TryLock() {
+		return errTaskLoopBusy
+	}
+	defer l.poll.Unlock()
+	if l.executorDone != nil {
+		select {
+		case <-l.executorDone:
+			l.executorDone = nil
+		default:
+			return errTaskLoopBusy
+		}
+	}
+	claimBudget := time.Duration(l.options.PollWaitSeconds)*time.Second + telemetry.DefaultRequestTimeout
+	claimCtx, cancel := context.WithTimeout(ctx, claimBudget)
 	response, err := l.options.Client.ClaimTask(claimCtx, telemetry.TaskClaimRequest{
 		AgentID:      l.options.AgentID,
 		WaitSeconds:  l.options.PollWaitSeconds,
 		Capabilities: l.options.Capabilities,
 	})
+	cancel()
 	if err != nil {
 		return fmt.Errorf("claim task: %w", err)
 	}
@@ -162,7 +194,9 @@ func (l *TaskLoop) RunOnce(ctx context.Context) error {
 		return nil
 	}
 	task := response.Tasks[0]
-	return l.execute(ctx, task)
+	executionCtx, finish := context.WithTimeout(ctx, scheduler.DefaultTimeout)
+	defer finish()
+	return l.execute(executionCtx, task)
 }
 
 // execute claims the task's execution and reports its result.
@@ -261,42 +295,42 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 	// return at a safe checkpoint and its result is still reported.
 	execCtx, cancelExec := context.WithCancel(ctx)
 	defer cancelExec()
-	leaseLost := make(chan struct{}, 1)
-	noteLeaseLost := func() {
+	unsafeLease := make(chan struct{}, 1)
+	noteUnsafeLease := func() {
 		select {
-		case leaseLost <- struct{}{}:
+		case unsafeLease <- struct{}{}:
 		default:
 		}
 		cancelExec()
 	}
-	stopRequested := make(chan struct{}, 1)
+	stopRequested := make(chan time.Time, 1)
 	noteStopRequested := func() {
 		select {
-		case stopRequested <- struct{}{}:
+		case stopRequested <- time.Now().Add(l.options.ExecutorStopGrace):
 		default:
 		}
 		cancelExec()
 	}
-	progress := l.progressReporter(task, attempt.Attempt, logger, noteLeaseLost, noteStopRequested)
+	progress := l.progressReporter(task, attempt.Attempt, logger, noteUnsafeLease, noteStopRequested)
 
-	type execution struct {
-		result generated.TaskResult
-		steps  []generated.TaskStep
-	}
-	done := make(chan execution, 1)
+	done := make(chan taskExecution, 1)
+	exited := make(chan struct{})
+	l.executorDone = exited
 	go func() {
 		result, steps := l.runExecutor(execCtx, task, progress)
-		done <- execution{result: result, steps: steps}
+		completed := time.Now()
+		close(exited)
+		// Buffered so a late outcome can be discarded after a stop timeout.
+		done <- taskExecution{result: result, steps: steps, completed: completed}
 	}()
 
-	// dropForLeaseLoss waits for the executor to observe the lost lease and drops its result: the
-	// task belongs to whichever attempt holds the lease now, and a report from this one would be
-	// refused anyway.
-	dropForLeaseLoss := func(alreadyDone bool) error {
+	// Wait for the executor to observe a lost lease or unconfirmed start.
+	// Preserve the durable marker until a subsequent claim can be reconciled.
+	dropUnconfirmedResult := func(alreadyDone bool) error {
 		if !alreadyDone {
 			select {
 			case <-done:
-				logger.Warn("task lease lost; execution stopped at a safe checkpoint and its result was dropped")
+				logger.Warn("task lease lost or start unconfirmed; execution stopped at a safe checkpoint and its result was dropped")
 			case <-time.After(l.options.ExecutorStopGrace):
 				// The executor ignored cancellation. Abandoning it is the only safe option left:
 				// the loop must not report on a lease it no longer holds, and it must not block
@@ -306,43 +340,47 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 			}
 			return nil
 		}
-		logger.Warn("task lease lost; execution stopped at a safe checkpoint and its result was dropped")
+		logger.Warn("task lease lost or start unconfirmed; execution stopped at a safe checkpoint and its result was dropped")
 		return nil
 	}
 
-	var finished execution
-	stoppedForCancellation := false
+	var finished taskExecution
+	var stopDeadline time.Time
 	select {
-	case <-leaseLost:
-		return dropForLeaseLoss(false)
-	case <-stopRequested:
-		// The Control Plane moved the task to `cancelling`. The stop is cooperative, so wait for
-		// the executor to reach a safe checkpoint and report what actually happened.
-		stoppedForCancellation = true
+	case <-unsafeLease:
+		return dropUnconfirmedResult(false)
+	case stopDeadline = <-stopRequested:
 		select {
 		case finished = <-done:
-			logger.Info("task stopped at the cancellation checkpoint")
-		case <-time.After(l.options.ExecutorStopGrace):
-			// An executor that ignores context cancellation is outside its contract. Report the
-			// stop as unconfirmed instead of pretending the side effect stopped or succeeded.
-			logger.Error("task cancellation was requested and the executor did not stop within the grace period; reporting an unknown outcome",
-				slog.Duration("grace", l.options.ExecutorStopGrace))
-			finished = execution{result: generated.TaskResult{
-				Outcome:     string(domain.TaskOutcomeUnknown),
-				ExitSummary: map[string]any{"reason_code": "stop_unconfirmed"},
-			}}
+		case <-time.After(time.Until(stopDeadline)):
+			finished = takeReadyExecution(done)
 		}
 	case finished = <-done:
-		// The executor returned at the same instant a report refused the lease or the Control
-		// Plane requested a stop. Prefer the signal: a result must not be reported against a lease
-		// this attempt no longer holds, and a stop must still be reported.
+		// Check for a stop even when the executor and the signal are both ready.
 		select {
-		case <-leaseLost:
-			return dropForLeaseLoss(true)
-		case <-stopRequested:
-			stoppedForCancellation = true
+		case stopDeadline = <-stopRequested:
 		default:
 		}
+	}
+	// A later progress response can invalidate the lease while we wait for
+	// cancellation. Never send a result after observing that loss, even if
+	// both signals and the executor result were ready at the same time.
+	select {
+	case <-unsafeLease:
+		if finished.completed.IsZero() {
+			logger.Warn("lease lost while waiting for cancellation; dropping the report")
+			return nil
+		}
+		return dropUnconfirmedResult(true)
+	default:
+	}
+	stoppedForCancellation := !stopDeadline.IsZero()
+	if stoppedForCancellation && !finished.stoppedBefore(stopDeadline) {
+		logger.Error("executor stop unconfirmed within the grace period", slog.Duration("grace", l.options.ExecutorStopGrace))
+		finished = taskExecution{result: generated.TaskResult{
+			Outcome:     string(domain.TaskOutcomeUnknown),
+			ExitSummary: map[string]any{"reason_code": "stop_unconfirmed"},
+		}}
 	}
 	result, steps := finished.result, finished.steps
 	if result.Outcome == "" {
@@ -354,6 +392,29 @@ func (l *TaskLoop) execute(ctx context.Context, task generated.Task) error {
 		}
 	}
 	return l.reportResult(ctx, task, attempt.Attempt, attempt.Attempt, result, steps, logger)
+}
+
+type taskExecution struct {
+	result    generated.TaskResult
+	steps     []generated.TaskStep
+	completed time.Time
+}
+
+// The timer may win the select even when an on-time result is already
+// buffered. Drain only what is ready, without extending the grace period.
+func takeReadyExecution(done <-chan taskExecution) taskExecution {
+	select {
+	case result := <-done:
+		return result
+	default:
+		return taskExecution{}
+	}
+}
+
+// Compare monotonic times taken at the stop request and executor return. A
+// delayed receiver may see both the timer and a late result ready at once.
+func (e taskExecution) stoppedBefore(deadline time.Time) bool {
+	return !e.completed.IsZero() && e.completed.Before(deadline)
 }
 
 // reportWithoutExecution reports an outcome for an attempt the loop refuses to run.
@@ -440,18 +501,20 @@ func isTerminalOutcome(outcome string) bool {
 //
 // The response is not discarded. It is how the Control Plane tells a working Agent that the task
 // moved to `cancelling`; the Agent has no second heartbeat that carries that decision.
-func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onLeaseLost, onCancellation func()) ProgressReporter {
+func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *slog.Logger, onUnsafeLease, onCancellation func()) ProgressReporter {
 	last := 0.0
+	var confirmedUntil time.Time
 	return func(percent float64, currentStep string, steps []generated.TaskStep) {
 		if percent < last {
 			percent = last
 		}
 		last = percent
+		sent := l.options.Now()
 		report := generated.TaskProgressReport{
 			TaskID:          task.ID,
 			AgentID:         generated.AgentIdentityID(l.options.AgentID),
 			Attempt:         &attempt,
-			ReportedAt:      l.options.Now().UTC(),
+			ReportedAt:      sent.UTC(),
 			ProgressPercent: percent,
 			StepStatuses:    steps,
 		}
@@ -460,23 +523,51 @@ func (l *TaskLoop) progressReporter(task generated.Task, attempt int64, logger *
 		}
 		updated, err := l.options.Client.ReportTaskProgress(context.Background(), string(task.ID), report)
 		if err != nil {
-			if errors.Is(err, telemetry.ErrTaskLeaseLost) {
-				// The lease is gone, so the work must stop now: another Agent may already be
-				// running it, and continuing would apply the same operation twice.
-				logger.Warn("task lease lost while reporting progress; cancelling the execution")
-				if onLeaseLost != nil {
-					onLeaseLost()
-				}
+			// A refusal or malformed acknowledgement is not a lost packet.
+			// Only a classified transient failure can use the previous grant.
+			if confirmedUntil.IsZero() || !l.options.Now().Before(confirmedUntil) ||
+				!errors.Is(err, telemetry.ErrRetryable) || errors.Is(err, telemetry.ErrPermanent) ||
+				errors.Is(err, telemetry.ErrPayloadTooLarge) ||
+				errors.Is(err, telemetry.ErrTaskLeaseLost) || errors.Is(err, telemetry.ErrTaskUnknownOutcome) {
+				logger.Warn("task progress did not confirm safe execution; stopping at checkpoint")
+				onUnsafeLease()
 				return
 			}
-			// Progress is advisory: a failure is logged and the execution continues, because
-			// the result report is what the Control Plane treats as authoritative.
+			// Only after the running transition can an ordinary delivery loss
+			// leave a task headed for reconciliation instead of requeueing.
 			logger.Debug("task progress report failed", slog.String("error", err.Error()))
 			return
 		}
-		if updated.Status == generated.TaskStatusCancelling && onCancellation != nil {
+		if updated.ID != task.ID {
+			logger.Warn("progress response did not identify the claimed task")
+			onUnsafeLease()
+			return
+		}
+		switch updated.Status {
+		case generated.TaskStatusRunning:
+			// A progress write can succeed past the renewal ceiling. Both
+			// timestamps are from the server. Anchor their difference at send
+			// time so transport delay consumes the budget, even with clock skew.
+			if updated.ClaimedByAgentID == nil || string(*updated.ClaimedByAgentID) != l.options.AgentID ||
+				updated.UpdatedAt.IsZero() || updated.LeaseExpiresAt == nil || !updated.LeaseExpiresAt.After(updated.UpdatedAt) {
+				logger.Warn("running task did not confirm a live lease for this Agent")
+				onUnsafeLease()
+				return
+			}
+			confirmedUntil = sent.Add(updated.LeaseExpiresAt.Sub(updated.UpdatedAt))
+			if !l.options.Now().Before(confirmedUntil) {
+				logger.Warn("progress confirmation arrived after the lease budget elapsed")
+				onUnsafeLease()
+				return
+			}
+		case generated.TaskStatusCancelling:
 			logger.Info("the Control Plane requested cancellation; stopping at the next safe checkpoint")
 			onCancellation()
+		default:
+			// Recording progress and transitioning out of claimed are separate
+			// writes. HTTP success alone does not establish the second write.
+			logger.Warn("progress response did not confirm a running task")
+			onUnsafeLease()
 		}
 	}
 }
@@ -506,8 +597,8 @@ func (l *TaskLoop) runExecutor(ctx context.Context, task generated.Task, progres
 //
 // The Agent identity comes from durable local state, not from a flag: an Agent that has not
 // enrolled must not poll, and an Agent that has must use exactly the identity it enrolled with.
-// A loop with no transport or no executor is built but disabled, so the wiring is uniform and
-// Enabled() is the single place that decides whether work happens.
+// A missing transport or identity leaves the loop nil. Without an executor the loop can
+// be constructed, but Enabled keeps it out of the scheduler.
 func buildTaskLoop(ctx context.Context, options Options, db *state.DB, active config.Revision, tracker *health.Tracker) (*TaskLoop, HelperStatus, error) {
 	if options.TaskClient == nil {
 		options.Logger.Debug("task polling disabled: no control-plane task transport configured")
@@ -667,16 +758,6 @@ func locallyAvailableCapabilities(capabilities []generated.AgentCapabilityKind, 
 		filtered = append(filtered, capability)
 	}
 	return filtered
-}
-
-// taskLoopJob adapts the loop to a scheduler job.
-func (r *Runtime) taskLoopJob() func(context.Context) error {
-	return func(ctx context.Context) error {
-		if r.taskLoop == nil {
-			return nil
-		}
-		return r.taskLoop.RunOnce(ctx)
-	}
 }
 
 // nonNilStrings renders a nil slice as an empty one, because the contract requires both fields.

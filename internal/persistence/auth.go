@@ -107,6 +107,7 @@ func (r SessionRecord) Domain() domain.Session {
 
 // MFAChallenge is a single-use second-factor challenge.
 type MFAChallenge struct {
+	OIDCIdentityID    string // Empty for locally initiated challenges.
 	ID                string
 	TokenHash         string
 	UserID            string
@@ -252,6 +253,7 @@ type AuthRepository interface {
 	GetOIDCProvider(ctx context.Context, id string) (OIDCProvider, error)
 	GetOIDCProviderBySlug(ctx context.Context, slug string) (OIDCProvider, error)
 	InsertOIDCProvider(ctx context.Context, provider OIDCProvider) error
+	// UpdateOIDCProvider atomically invalidates pending authorizations for that provider.
 	UpdateOIDCProvider(ctx context.Context, provider OIDCProvider) error
 	DeleteOIDCProvider(ctx context.Context, id string) error
 	CountOIDCIdentitiesForProvider(ctx context.Context, providerID string) (int, error)

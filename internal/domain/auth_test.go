@@ -110,6 +110,11 @@ func TestFreshMFAWindow(t *testing.T) {
 	if !domain.HasFreshMFA(session, now) {
 		t.Error("one-minute-old MFA must be fresh")
 	}
+	for _, at := range []time.Time{now.Add(-5 * time.Minute), now.Add(time.Nanosecond)} {
+		if domain.HasFreshMFA(domain.Session{MFAAt: at}, now) {
+			t.Errorf("verification at %v must be refused", at)
+		}
+	}
 	session.MFAAt = now.Add(-10 * time.Minute)
 	if domain.HasFreshMFA(session, now) {
 		t.Error("ten-minute-old MFA must not be fresh")

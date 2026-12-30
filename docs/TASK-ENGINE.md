@@ -118,7 +118,56 @@ bounds apply and the tighter one wins: the lease itself (so a working Agent is n
 forever. Past the ceiling the renewal stops, the lease lapses and the sweep recovers the task — which
 is the honest outcome for an attempt that has run past its budget.
 
+## Agent long polling
+
+The HTTP adapter authenticates the signed request once. It checks for work immediately.
+A zero wait returns that result. With a positive wait up to 60 seconds, an empty poll
+checks the durable queue again each second until the original deadline. No task transaction
+or broker subscription remains open between checks. A dropped event cannot prevent the
+next check. Short waits of one second finish after the initial scan. With a 60-second
+wait there are at most 60 scans, each subject to the existing candidate limit. Budget for
+one authorization read and one queue scan per waiting Agent per second under light load.
+The interval bounds the check frequency, not database or network latency.
+
+Before each retry the server resolves the signed Agent ID again without replaying the
+nonce. It requires the same resolved identity, owner, permissions, scopes and capabilities,
+including their order. A changed snapshot requires a new signed poll. The server checks
+the recovery write freeze before trying again. Cancellation or Control Plane shutdown
+interrupts idle waiting. The wait deadline prevents starting another scan after expiry.
+An already started lease transaction may still complete.
+
+These checks cover authorization changes across the wait. Write-permission mapping (#149),
+changes inside a lease transaction and replay authorization (#157) require separate review.
+See [Agent timeouts](AGENT-RUNTIME.md#task-claim-timeouts) for the proxy and HTTP budgets.
+
 ## Claim validation
+
+Every claim request checks the active Agent identity and the authenticated scope for its
+current node before reading a held lease or scanning the queue. An empty grant or a grant
+covering only another node returns HTTP 403 (`permission_denied`). The HTTP adapter records
+an `authz.denied` event with reason `agent_403`. A denied retry returns no task data and
+does not change the lease. An authorized retry of a live lease returns the same task,
+attempt and expiry, including during cancellation. Revocation and cooperative stopping
+remain separate from this read check.
+
+`TestClaimReplayDenialIsAudited` signs fresh HTTP requests with the same ephemeral
+Agent key before and after a scope change. The `agent` case uses `SetGrants` to remove
+the local node. The `owner` case changes the owning account's scope in SQLite and
+checks that the next request loses the overbroad Agent grant. Neither case exercises
+an administrator UI or changes the permission mapping for task operations.
+
+SQLite first selects approved, unleased, unexpired tasks targeting the authenticated Agent's
+node, its direct group or the instance. Multiple matches count once. A resource alone does
+not match. Within this set, tasks supported by the Agent's stored capability kinds come
+first. The case-sensitive segment before the first dot (or the whole type without a dot)
+uses the same mapping as `CapabilityForTaskType`. Unsupported and unknown families fill
+remaining slots before other targets, preserving refusal diagnostics even with no capabilities.
+Each tier is ordered by creation time then task ID.
+
+The service loads steps and validates at most 32 candidates. Sparse matches can still require
+scanning the entire approved backlog, and 32 supported tasks with invalid steps or parameters
+can delay later work. Ranking does not establish runtime readiness or authorize execution.
+Long polling remains separate.
 
 An Agent is offered a candidate only if all of these hold. Each failure has its own stable reason
 (`domain.ClaimRejection`), so a refusal is diagnosable instead of an empty queue.
@@ -231,7 +280,10 @@ of it, and it is a decision, never an inferred retry:
   original (now terminal) task; running the work again requires a new plan and approval, because the
   contract declares no `unknown -> approved` retry edge.
 - **Bounded automatic check.** The sweeper re-reads the newest frozen snapshot of an unknown task
-  at most `MaxAutomaticUnknownChecks` (3) times. It reads through the same digest and exact-scope
+  at most `MaxAutomaticUnknownChecks` (3) times. Selection excludes tasks at that limit
+  before taking the oldest 100 candidates by update time and task ID. Manual unresolved
+  decisions do not spend the automatic budget. Each writer rechecks the current state
+  and budget before appending the ledger row and audit event in one transaction. It reads through the same digest and exact-scope
   rules, checks the frozen attempt and plan fingerprint, and records what it found as an
   `unresolved` row: `automatic_evidence_missing` (no package yet), `automatic_evidence_unreadable`,
   `automatic_evidence_inadmissible` (digest/scope/attempt/fingerprint disagreement) or
@@ -342,7 +394,7 @@ A refusal is audited when it is a decision about the *caller*:
 |---|---|---|
 | not an Agent, claiming for another identity, inactive identity | yes, `authz.denied` (403) | an identity assertion the Control Plane rejected |
 | the Agent's grant no longer covers its node | yes, `authz.denied` (403) | a narrowed grant must be visible, not reported as an empty queue |
-| a candidate for another node, another Agent's live lease, an expired task, a Capability the Agent lacks, a broken task | **no** — counted and logged | the candidate list is global, so every poll legitimately skips work that is not for this Agent; chaining those would write an event per candidate per poll and bury the denials that matter |
+| a candidate for another node, another Agent's live lease, an expired task, a Capability the Agent lacks, a broken task | **no** — counted and logged | spare candidate slots can include work for other nodes. chaining those would write an event per candidate per poll and bury the denials that matter |
 
 The counts are returned to the Agent as `refusals` and logged with the candidate count, so an Agent
 that keeps polling against work it can never run is still diagnosable — from its own log and from
@@ -360,9 +412,34 @@ no task row and no plan binding survive. That is the rule from `docs/SECURITY-IN
 | submit / cancel | `tasks.operate` plus every plan or task target inside the caller's scope |
 | claim / progress / result | the authenticated principal must be the leased Agent itself, and its resolved grant must cover the node it runs on |
 
-An Agent sees only the task it holds. A narrow human caller sees no task that targets a node outside
-its scope, and list filtering is applied in SQL before the page is cut, so a page boundary cannot
-leak a row's existence.
+An Agent also needs an unexpired lease on the task in claimed, running or cancelling
+state. The lease deadline applies even before the next sweep. Internal revocation
+queries still include unswept leases.
+
+The list applies the same all-target rule as the detail read in SQL before computing
+the page and its next cursor. A group grant covers that group and its member nodes.
+Resources resolve through their current owning node. A narrow grant cannot cover
+an instance target, an unresolved resource or an empty target set. Each page uses
+the current grants, including when the caller supplies a previously issued cursor.
+
+Task lists use a strict pair of UTC creation time and task ID. Both comparisons
+reverse for descending reads. Equal timestamps can span any number of pages.
+An insertion before the previous position will be visible on a fresh traversal.
+This is a live list, so later changes to permissions, leases or task status can
+change the next page.
+
+The Task Engine returns a random opaque handle bound to the principal, direction
+and filters. The client can change page size. Each request rechecks current access.
+The engine keeps up to 4,096 positions in memory for up to 15 minutes and evicts
+the oldest first. It stores a handle digest, query digest, position and expiry.
+Reusing a handle does not renew its lifetime. A restart discards all positions.
+The prior timestamp-only cursors cannot identify the last task in a tie. Clients
+must start again without a cursor after a `422 validation_failed` response with
+`recovery: refresh_cursor`, including after upgrade, expiry or eviction.
+The MCP list tool uses the same field, code and recovery hint for rejected
+handles. A cursor outside its input schema (empty or over 512 bytes) fails
+before the tool runs with JSON-RPC invalid params. REST also reports the
+refresh hint for a malformed URL escape in the cursor value.
 
 Permission revocation (security invariant 8) is wired through `RevokeAgent`: it calls
 `CancelOnPermissionRevocation` and refuses to revoke an identity when that dependency is absent.
@@ -373,6 +450,37 @@ node is cancelled too: enrollment allows one active identity per node, so no oth
 claim it and leaving it would only strand it until the TTL. Approved tasks targeting a node group or
 the whole instance are left claimable by another node's Agent.
 
+The identity and key revocation commit first. The Task Engine then drains both
+eligible sets in one write transaction. Each transition removes its row from the
+selection, so reading the first remaining page also handles tied creation times.
+State and audit roll back together on failure, with zero committed transitions
+reported and no task change notifications. Retrying the explicit revocation after
+a restart uses the stored revocation time and leaves later approvals untouched.
+The write lock lasts for this transaction. Page size bounds each read, while
+post-commit notifications require memory proportional to the number of changes.
+
+### Account deactivation
+
+The administrative user PATCH stages task changes inside the account transaction
+before bulk Agent revocation. The creator can be the user or any Agent owned by
+that user. Their work and all work leased to their Agents are affected regardless
+of target. Other creators' unclaimed work is affected only if a direct node target
+belongs to an identity being revoked in this transaction. Previously revoked
+identities do not select replacement work by node. A group or instance alone
+does not identify a particular executor.
+
+Queued tasks use `cancelled_before_start`. Awaiting approval, approved and claimed
+tasks use `permission_revoked` to reach cancelled. Running work moves only to
+cancelling. Unknown outcomes, existing stop requests and terminal records stay
+unchanged. The audit reason is `owner_disabled`. Submission and new lease writes
+recheck the principal under the same SQLite writer lock. Natural credential
+expiry does not invoke this operation.
+
+All pages, account changes and audits commit together. Only the committed
+attempt publishes events and calls observers. The lock and notification memory
+costs above apply to the whole edit. A revoked Agent may be unable to confirm a
+safe stop. Keep such outcomes subject to lease expiry and reconciliation.
+
 ## Operational limits
 
 | Limit | Value | Why |
@@ -381,7 +489,7 @@ the whole instance are left claimable by another node's Agent.
 | default lease | 60s (`--task-lease`, 15s..10m) | short enough to recover fast; renewed by progress reports |
 | attempt ceiling | 30m | caps lease renewal, so a chatty Agent cannot hold a task forever |
 | sweep cadence | 15s (`--task-sweep-interval`) | bounds how long work sits behind a dead lease |
-| claim candidates per poll | 32 | bounds one poll's work while keeping refusal diagnostics meaningful |
+| claim candidates per poll | 32 | bounds domain checks while keeping refusal diagnostics meaningful |
 | steps per task | 100 | matches the contract's `maxItems` |
 | targets per task | 500 | matches the contract's `maxItems` |
 | sweep batch | 100 rows | keeps one pass cheap on a large backlog |
@@ -412,10 +520,138 @@ post-condition and reports structured step outcomes. See [OPERATIONS.md](OPERATI
   context, waits for its safe-checkpoint result (bounded by the same grace period) and reports it.
   A cancelled task is not reported as succeeded, and an executor that ignores the stop is reported
   `unknown` with `stop_unconfirmed` rather than assumed to have stopped.
+- One loop admits a single poll through result delivery. A competing poll returns a busy error
+  before contacting the server. After a stop timeout, later polls also return busy until the
+  executor actually returns. The cancellation grace starts when the stop is requested.
+  A return at or after that deadline counts as unconfirmed even when the timer and result
+  are both ready. A known lease loss takes precedence over cancellation in either order.
+  The loop drops the report even when the lease is lost during the cancellation wait.
+  The scheduler can back off and retry. A permanently stuck executor
+  keeps that loop unavailable. This guard cannot terminate a host operation or coordinate separate
+  loops or processes. The durable attempt ledger and server leases still govern recovery.
 - The loop is disabled when there is no transport, no executor or no enrolled identity: an Agent
   that takes a lease it cannot perform strands the work until the lease expires.
 
 ## Testing
+
+### Confirming execution before the first host change (#202)
+
+The lifecycle and upgrade executors report progress before the first change and
+check cancellation immediately afterwards. The task loop requires the response
+to name this task and show `running`. A recorded progress update can still return
+`claimed` if its separate start transition failed. The sweeper could requeue a
+claimed task, so acting on that response could repeat a host change.
+
+On an unconfirmed start the loop cancels the executor, suppresses its result
+and retains the local started marker. Replaying the same lease after restart
+reports Unknown without dispatching the operation. This conservative outcome
+can require reconciliation even when no change occurred. After confirmation, only an explicitly
+retryable delivery failure can use the remaining confirmed lease budget.
+Permanent refusals, oversized requests, malformed replies and unclassified
+errors stop dispatch at the next checkpoint. A lease loss or Unknown outcome
+always takes precedence over a retryable classification.
+A lost lease stops execution at any
+checkpoint. A matching `cancelling` response still requests cooperative stop.
+
+A progress refusal with `task_unknown_outcome` also stops dispatch at any
+checkpoint, including after a confirmed start. The executor must check its
+context before the next change. The loop discards the executor result and
+retains the started marker. If the same claim is replayed after restart,
+the Agent can only report Unknown. Earlier effects are not rolled back,
+and a report cannot resolve an Unknown task. Reconciliation remains required.
+
+A running response must identify this Agent as the holder and supply a
+positive interval from server `updated_at` to `lease_expires_at`. The Agent
+counts that interval from the local request start, conservatively charging
+the entire round trip. A later confirmation replaces the budget. A lost
+response never extends it. Both server times use the same clock, so an
+offset between hosts does not grant extra time. This check runs at progress
+checkpoints. It cannot interrupt an in-flight operation or change how the
+server accepts late reports and sweeps expired leases.
+
+Custom executors must invoke the provided progress callback before dispatch and
+honour cancellation on return. The loop cannot protect an executor that bypasses
+this checkpoint. These checks do not enable production polling or grant write access.
+
+### Access refused at a progress checkpoint (#179)
+
+A signed progress request that receives HTTP 401 or 403 stops the executor
+even when the response body is empty or malformed. The Agent cannot continue
+under that lease. It keeps the started attempt in its ledger and drops the
+result, leaving the server responsible for the task state. A rejected progress
+request alone does not establish whether earlier host operations took effect.
+The existing result-delivery and claim error handling is unchanged.
+
+The lifecycle executor checks cancellation after progress and before calling
+the helper. Package upgrades now check again after each batch progress report,
+before dispatching that batch. Previously applied packages remain subject to
+version readback. These checks cannot undo an operation already in flight.
+
+The integration harness delays delivery of a real signed claim until the owner
+revokes the Agent. It requires a 401 on progress, no helper operation or result
+request, a 401 on the next claim and a cancelled task on owner readback. This
+covers full identity revocation. Scope and individual capability reductions
+require separate verification.
+
+### Lost task responses (#198)
+
+The MCP integration case drops two HTTP 200 responses from the real Control Plane
+for a separate approved task. After the lost claim, the server holds attempt one
+and the local ledger is empty. The test reopens the Agent database, reloads its
+identity and key, and constructs a new signed task loop. The same attempt performs
+one simulated systemd restart through the restricted helper. After the lost result,
+the server records success while the local attempt remains started without an
+acknowledged outcome. Reopening and polling again sends only a claim. The test
+checks the five request paths, the stored attempt and each Agent audit transition.
+
+This exercises ledger recovery with a test-injected client. It does not start
+production polling or clean up an unacknowledged local row. The row remains a
+guard against repeating a side effect.
+
+### Stored Agent transport (#169)
+
+The standalone Agent currently builds a signed HTTP client for telemetry but does
+not assign it to the task loop. The tests below inject that client in test code only.
+They use a temporary SQLite identity and attempt ledger, a temporary identity key,
+a loopback HTTP peer and a fake executor. No privileged operation is invoked.
+
+- `TestStoredTaskClientSignsClaims` verifies the signatures, identity, distinct nonces,
+  task and attempt bindings across five claims, one progress report and two results.
+  An empty response and a 403 leave the executor untouched. A 503 on the first result
+  leaves the local attempt started. After reopening the data directory, another
+  403 must cause no report or execution. A subsequent replay of the same lease
+  produces an unknown result without executing twice. The peer scripts that 403,
+  so this case does not establish server-side revocation of held leases.
+- `TestStoredTaskStartupGuards` checks that an unenrolled Agent skips the task job,
+  an enrolled Agent with a missing key refuses startup without replacing it, and
+  an injected signed client cannot poll when the required helper is unavailable.
+- `TestStoredTaskCapabilityAdvertisement` checks signed requests against an empty
+  queue. Read-only observers alone cannot poll. Docker and systemd declarations
+  require their local adapters, including drop-in support for systemd. Disabled
+  package upgrades are omitted. The current server consults its own grants and
+  does not enforce the intersection with this list. Filtering the request alone
+  cannot ensure safety when a task is available.
+- `TestStoredTaskTransportPreservesExplicitClient` checks that a missing executor
+  disables polling and an injected client takes precedence.
+
+In the integration job, `TestMCPProductTransport` enrolls the Agent binary and
+uses its stored key with the signed HTTP client and an explicitly constructed
+`TaskLoop` against the Control Plane binary. A different signing key must return
+401. Removing the server lifecycle capability must leave the approved task
+unclaimed even when the client advertises it. Restoring the grant permits one
+restart through the operation executor and a restricted helper listening on a
+private temporary Unix socket. The helper pins the enrolled key and runner UID.
+Both rejected polls must leave only the handshake in its in-memory audit log.
+The production systemd adapter calls a simulated runner that accepts a fixed
+restart of `nginx.service` only after the helper records acceptance. The test
+checks the matching result, approval fingerprint, target, inactive-to-active
+readback, three Control Plane audit transitions and no second restart on repoll.
+No host command runs.
+
+The test constructs the loop and helper client explicitly. It does not exercise
+standalone startup, the packaged helper service or journal durability. Production
+activation still requires the write-authorization decision (#149), intersection
+with locally executable capabilities and verification of the full startup path. These tests do not approve host writes.
 
 `make tasks-verify` runs the state machine, claim, lease, restart, idempotency, revocation,
 cancellation, audit and Agent-loop tests with `-race` against migrated Control Plane and Agent

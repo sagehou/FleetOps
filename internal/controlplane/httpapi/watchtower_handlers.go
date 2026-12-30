@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/sagehou/FleetOps/internal/app"
@@ -10,11 +9,6 @@ import (
 )
 
 // Watchtower read handler (#23).
-//
-// The frozen contract publishes no Watchtower route yet. This read-only adapter exists so the
-// production Control Plane actually serves the projection the Agent's events were written into;
-// it translates one query into authorized service calls and never decides what an update means.
-// The contract owner can replace the provisional shape when the route is published.
 
 type watchtowerResponse struct {
 	Status    watchtowerStatusResponse   `json:"status"`
@@ -85,15 +79,12 @@ func (s *Server) handleNodeWatchtower(w http.ResponseWriter, r *http.Request, ac
 	page := app.PageRequest{
 		Cursor: strings.TrimSpace(query.Get("cursor")),
 	}
-	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
-		limit, err := strconv.Atoi(raw)
-		if err != nil || limit < 0 {
-			problem(w, r, app.NewAuthError(app.AuthCodeValidationFailed,
-				"limit must be a non-negative integer"))
-			return
-		}
-		page.Limit = limit
+	limit, err := queryLimit(query.Get("limit"))
+	if err != nil {
+		problem(w, r, err)
+		return
 	}
+	page.Limit = limit
 	status, err := s.cfg.Services.Watchtower.GetStatus(r.Context(),
 		actx.Actor(domain.TransportREST), nodeID)
 	if err != nil {

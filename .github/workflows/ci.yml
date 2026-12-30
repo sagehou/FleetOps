@@ -201,6 +201,8 @@ jobs:
             TestCompatibilityInitializeAndSessionFlow
             TestSessionIsRequiredAndBoundToPrincipal
             TestPermissionAuthorizerIsWired
+            TestMetricGroupAuthorization
+            TestMetricGroupHTTPRead
             TestMCPPermissionAuthorizerEnforcesMatrix
             TestSubscriptionsListenBuildsAcknowledgedStream
             TestListenStreamAcknowledgesAndEmitsEvents
@@ -208,10 +210,14 @@ jobs:
             TestListenReconnectAfterDisconnect
             TestListenStreamThroughBufferingProxy
             TestListenRevocationEndsStream
+            TestListenRefreshFailures
+            TestListenBearerRevalidation
+            TestListenBearerClosure
             TestListenLeaseLimitIsRejected
             TestHostBoundAddressMismatchIsRejected
             TestViewerWithoutMetricsPermissionIsDenied
             TestMCPProductTransport
+            TestMCPAuthorizationRecheckedOnCall
             TestMCPCrossRevisionConformance
             TestMCP2025CompatibilitySession
             TestMCPClientRefusesDeprecatedTransports
@@ -234,6 +240,9 @@ jobs:
             exit 1
           fi
           echo "all ${#required[@]} named MCP acceptance tests ran"
+
+      - name: Verify credential closure evidence
+        run: python3 tools/release/check_listen_rehearsal.py dist/mcp/harness/summary.json
 
       - name: Upload MCP reports
         if: always()
@@ -274,6 +283,17 @@ jobs:
         run: |
           set -o pipefail
           make go-auth-conformance
+          for phase in commit audit-rollback; do
+            grep -Fq -- "--- PASS: TestOIDCTwoStageRevocation/${phase} (" dist/auth/test.log
+          done
+          for name in TestOIDCApprovalRehearsal TestOIDCPendingAuthorizationRevocation TestOIDCPendingAuthorizationRollbackAndIsolation TestStepUpApprovalSession; do
+            grep -Fq -- "--- PASS: ${name} (" dist/auth/test.log
+          done
+          for name in PreferencesAcrossRestart RejectsInvalidPatchAtomically AuthorizationRechecksAccount AuditRollback SessionRehearsal; do
+            grep -E "^--- PASS: TestProfile${name} " dist/auth/test.log
+          done
+          grep -Fq -- '--- PASS: TestOIDCTrustedFirstEnrollment (' dist/auth/test.log
+          grep -Fq -- '--- PASS: TestConcurrentFirstEnrollmentAndReset (' dist/auth/test.log
 
       - name: Upload auth reports
         if: always()
@@ -642,7 +662,13 @@ jobs:
             exit 1
           fi
           echo "tasks: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 66
+          test "${count}" -ge 112
+          for case_name in TestTaskStoreTemplateIsolation/copies/{first,second} TestTaskLoopStopDeadline/timer-selected TestTaskLoopLeaseLossOverridesStop/{cancel-first,loss-first} TestTaskLoopWaitsForDetachedExecutor/{lease_lost,cancellation}; do
+            grep -Fq -- "--- PASS: ${case_name} (" dist/tasks/test.log
+          done
+          for source in agent owner; do
+            grep -Fq -- "--- PASS: TestClaimReplayDenialIsAudited/${source} (" dist/tasks/test.log
+          done
 
       - name: Upload Task Engine reports
         if: always()
@@ -1675,6 +1701,8 @@ jobs:
             TestMetricAggregatesReadBackByDimension
             TestAgentMetricBatchLabelBoundsReturnStableInvalidParam
             TestAgentMetricBatchCarriesAggregateLabels
+            TestMetricAggregateWindowPagination
+            TestMetricAggregateRange
             TestMetricAggregatesWithLabelsPersistAndReadByDimension
             TestMetricAggregatesMigrationPreservesUnlabelledRows
             TestMetricBatchItemLabelsMatchMetricSampleAndStayOptional
@@ -1717,6 +1745,9 @@ jobs:
             TestRecordHeartbeatIsIdempotent
             TestMetricBatchDeduplicatesBatchAndSampleIDs
             TestMetricBatchReplayIsAcknowledgedWithoutDoubleCounting
+            TestMetricHistoryScopeAndWindow
+            TestMetricHistoryBudget
+            TestMetricHistoryGroupChange
             TestEventReportDeduplicatesEventIDs
             TestInventoryDeduplicatesAndRespectsCollectionOrder
             TestListEventsPaginatesInBothDirections
@@ -1725,10 +1756,14 @@ jobs:
             TestCriticalEventMustBeReportedAlone
             TestCollectBatchesAndDeletesAfterAcknowledgement
             TestRetryReusesTheSameBatchID
+            TestRetryReusesBatchAfterTooEarly
             TestCriticalEventIsDeliveredImmediately
             TestMetricBufferDropsOldestWhenFull
             TestOfflineBufferRetentionBoundary
             TestOversizedPayloadIsDroppedBeforeSending
+            TestHTTPClientRequiresAuthenticationAndTLS
+            TestSignedTransportOrigin
+            TestCheckLocalPreservesOutbox
             TestHTTPClientPostsToFrozenRoutes
             TestHTTPClientClassifiesFailures
             TestProcCollectorSamplesMetrics
@@ -2486,6 +2521,10 @@ jobs:
             TestDryRunExecutionBindsOnePlanOnce
             TestDryRunExpiredPlanIsRefused
             TestDryRunExecutionRefusesImpactDrift
+            TestDryRunDriftRollbackAndRestart
+            TestDryRunSupersessionRevokesGrantAtomically
+            TestDryRunInconclusiveChecksPreserveApproval
+            TestDryRunConcurrentOverrideAndDrift
             TestDryRunExecutionRefusesFingerprintDrift
             TestDryRunExecutionRefusesTargetDrift
             TestDryRunExecutionChecksAreAudited
@@ -2512,7 +2551,7 @@ jobs:
             exit 1
           fi
           echo "dryrun: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 12
+          test "${count}" -ge 16
 
       - name: Upload Dry Run reports
         if: always()
@@ -3151,6 +3190,7 @@ jobs:
             TestDriftListAppliesTheNodeScopeBeforePaging
             TestDriftServiceReadsBackUnderTheCallersScope
             TestDriftServiceIsDenyByDefault
+            TestDriftServiceNodeVisibilityBeforePaging
             TestDriftServiceRefusesANodeOutsideTheScope
             TestDriftServiceRefusesUndeclaredFilterValues
             TestDriftEventRoutesToTheNotificationPipeline
@@ -4594,6 +4634,9 @@ jobs:
             TestSkillUninstallDoesNotAffectRunningTask
             TestSkillAuditRecordsWhoSkillVersionSourceHashResult
             TestSkillDynamicContextFiltersByCurrentPermissions
+            TestSkillStoredLocationBoundary
+            TestSkillManagedDirectoryLinks
+            TestSkillCustomInstallPath
             TestSkillDownloadAndReinstallBundle
             TestSkillHTTPRoutesAreMounted
             TestSkillHTTPInstallFromBundle
@@ -4907,13 +4950,24 @@ jobs:
       - name: Harness unit tests
         run: make harness-verify
 
+      - name: Exercise integration evidence rejection paths
+        run: python3 -m unittest discover -s tools/release -p 'test_integration_evidence.py' -v
+
       - name: Integration harness
         env:
           # Artifacts go to the runner's temporary directory, never the checkout.
           FLEETOPS_HARNESS_ARTIFACTS: ${{ runner.temp }}/harness-artifacts
           # The vertical acceptance asks the Control Plane to serve the production bundle.
           FLEETOPS_HARNESS_WEB_DIST: ${{ github.workspace }}/web/dist
-        run: make integration
+        run: |
+          make integration
+          grep -Fq -- "--- PASS: TestMCPAuthorizationRecheckedOnCall (" "${FLEETOPS_HARNESS_ARTIFACTS}/harness-gotest.log"
+
+      - name: Bind integration evidence to the tested commit and CI run
+        run: |
+          python3 tools/release/integration_evidence.py record \
+            --directory "$RUNNER_TEMP/harness-artifacts" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
 
       - name: Summarize the harness result
         if: always()
@@ -4954,8 +5008,29 @@ jobs:
         with:
           name: integration-harness
           path: ${{ runner.temp }}/harness-artifacts
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Download the uploaded integration evidence
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: integration-harness
+          path: ${{ runner.temp }}/integration-replay
+
+      - name: Verify the artifact with the release checker
+        run: |
+          python3 tools/release/check_listen_rehearsal.py "$RUNNER_TEMP/integration-replay/summary.json"
+          python3 - "$RUNNER_TEMP/integration-replay/summary.json" <<'PYTHON'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as report:
+              summary = json.load(report)["summary"]
+          print(summary)
+          if summary["passed"] < 32 or summary["failed"] or summary["skipped"]:
+              sys.exit("Rehearsal requires at least 32 passes and no failures or skips")
+          PYTHON
+          python3 tools/release/integration_evidence.py verify-release \
+            --directory "$RUNNER_TEMP/integration-replay" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
 
   # ---------------------------------------------------------------------------
   # Security: secret scanning and dependency auditing.
@@ -5062,6 +5137,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test CI and release check enforcement
+        run: python3 -m unittest discover -s tools/release -p 'test_required_checks.py' -v
+
       - name: actionlint
         run: |
           docker run --rm \
@@ -5135,6 +5213,12 @@ jobs:
       - name: Generated client types type-check in isolation
         run: make contracts-typecheck-ts
 
+      - name: Check delivery review and task references
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 tools/release/delivery_matrix.py 2>&1 | tee "$RUNNER_TEMP/delivery-matrix.log"
+
       - name: Upload contract diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -5143,6 +5227,7 @@ jobs:
           path: |
             ${{ runner.temp }}/contracts-go-test.log
             ${{ runner.temp }}/openapi-typescript.ts
+            ${{ runner.temp }}/delivery-matrix.log
           if-no-files-found: ignore
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
@@ -5349,9 +5434,12 @@ jobs:
             TestUnknownReconciliationRequiresTheSnapshotAttempt
             TestUnknownReconciliationRefusesARunningTaskSnapshot
             TestUnknownReconciliationCorrectionIsAppended
+            TestAutomaticUnknownQueueSkipsExhausted
+            TestAutomaticUnknownCheckRollbackAndContention
             TestAutomaticUnknownCheckIsBoundedAndReadOnly
             TestAutomaticUnknownCheckReadsTheFrozenEvidence
             TestReconciliationRefusalIsForbiddenAndAudited
+            TestStepUpApprovalSession
             TestStepUpRefusalIsForbiddenAndAudited
             TestStepUpAndReconciliationAuditIsComplete
           )
@@ -5372,7 +5460,7 @@ jobs:
             exit 1
           fi
           echo "stepup: ${count} named acceptance tests ran and passed"
-          test "${count}" -ge 22
+          test "${count}" -ge 24
 
       - name: Upload step-up reports
         if: always()
@@ -5444,101 +5532,28 @@ jobs:
       - cli-integration
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      RESULTS: >-
-        go=${{ needs.go.result }}
-        mcp=${{ needs.mcp.result }}
-        auth=${{ needs.auth.result }}
-        rbac=${{ needs.rbac.result }}
-        credentials=${{ needs.credentials.result }}
-        audit=${{ needs.audit.result }}
-        persistence=${{ needs.persistence.result }}
-        maintenance=${{ needs.maintenance.result }}
-        restic=${{ needs.restic.result }}
-        drills=${{ needs.drills.result }}
-        telemetry=${{ needs.telemetry.result }}
-        docker=${{ needs.docker.result }}
-        systemd=${{ needs.systemd.result }}
-        systemdadmin=${{ needs.systemdadmin.result }}
-        resourcegraph=${{ needs.resourcegraph.result }}
-        impact=${{ needs.impact.result }}
-        dryrun=${{ needs.dryrun.result }}
-        stepup=${{ needs.stepup.result }}
-        drift=${{ needs.drift.result }}
-        compose=${{ needs.compose.result }}
-        packages=${{ needs.packages.result }}
-        watchtower=${{ needs.watchtower.result }}
-        logs=${{ needs.logs.result }}
-        policy=${{ needs.policy.result }}
-        notifications=${{ needs.notifications.result }}
-        healthchecks=${{ needs.healthchecks.result }}
-        evidence=${{ needs.evidence.result }}
-        redaction=${{ needs.redaction.result }}
-        exportjobs=${{ needs.exportjobs.result }}
-        zip=${{ needs.zip.result }}
-        legalhold=${{ needs.legalhold.result }}
-        mcpclient=${{ needs.mcpclient.result }}
-        skills=${{ needs.skills.result }}
-        helper=${{ needs.helper.result }}
-        bootstrap=${{ needs.bootstrap.result }}
-        identity=${{ needs.identity.result }}
-        tasks=${{ needs.tasks.result }}
-        mcptasks=${{ needs.mcptasks.result }}
-        mcpsurface=${{ needs.mcpsurface.result }}
-        mcpexport=${{ needs.mcpexport.result }}
-        approval=${{ needs.approval.result }}
-        ops=${{ needs.ops.result }}
-        web=${{ needs.web.result }}
-        cross-build=${{ needs.cross-build.result }}
-        integration=${{ needs.integration.result }}
-        security=${{ needs.security.result }}
-        workflow-lint=${{ needs.workflow-lint.result }}
-        contracts=${{ needs.contracts.result }}
-        i18n=${{ needs.i18n.result }}
-        cli-integration=${{ needs.cli-integration.result }}
-      # The declared dependency set, so the gate can prove that every dependency
-      # it waits on is actually reported. Adding a job to `needs` without adding
-      # it to RESULTS is caught here instead of silently weakening the gate.
-      DECLARED_NEEDS: ${{ toJSON(needs) }}
     steps:
       - name: Verify every required job succeeded
+        env:
+          DECLARED_NEEDS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          failed=0
-          count=0
-          {
-            echo '### Required checks'
-            echo '| job | result |'
-            echo '| --- | --- |'
-            for entry in $RESULTS; do
-              echo "| ${entry%%=*} | ${entry#*=} |"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -I - <<'PY'
+          import json
+          import os
 
-          # A job that fails because it was skipped or cancelled is reported by
-          # needs.<job>.result; a missing entry must never pass silently.
-          for entry in $RESULTS; do
-            job=${entry%%=*}
-            result=${entry#*=}
-            if [ -z "$job" ] || [ -z "$result" ]; then
-              echo "::error title=Malformed result entry::${entry}"
-              failed=1
-              continue
-            fi
-            count=$((count + 1))
-            if [ "$result" != "success" ]; then
-              echo "::error title=Required check not successful::${job}: ${result}"
-              failed=1
-            fi
-          done
-
-          # Compare the reported results against the declared needs. A hardcoded
-          # expected count silently rots the moment another job joins the gate;
-          # deriving it from `needs` keeps the two definitions in sync.
-          expected=$(printf '%s' "$DECLARED_NEEDS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
-          if [ "$count" -ne "$expected" ]; then
-            echo "::error title=Required check results missing::reported ${count} results for ${expected} declared needs"
-            failed=1
-          fi
-
-          exit "$failed"
+          needs = json.loads(os.environ["DECLARED_NEEDS"])
+          if not isinstance(needs, dict) or not needs:
+              raise SystemExit("missing GitHub dependency results")
+          failed = []
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print("### Required checks", "| job | result |", "| --- | --- |", sep="\n", file=summary)
+              for name, job in sorted(needs.items()):
+                  result = job.get("result") if isinstance(job, dict) else None
+                  if result not in ("success", "failure", "cancelled", "skipped"):
+                      result = "invalid"
+                  print(f"| {name} | {result} |", file=summary)
+                  if result != "success":
+                      failed.append(name)
+          if failed:
+              raise SystemExit("required checks not successful: " + ", ".join(failed))
+          PY

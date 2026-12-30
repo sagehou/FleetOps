@@ -129,12 +129,13 @@ func (s *Service) validatePackagePlanResources(ctx context.Context, taskType str
 	return nil
 }
 
-// validatePackageUpgradeSubmission applies the execution-time node and inventory preflight.
+// validatePackageUpgradeSubmission checks transient readiness after revalidatePlanTargets
+// has checked inventory presence, package kind and placement.
 func (s *Service) validatePackageUpgradeSubmission(ctx context.Context, plan persistence.StoredPlan, now domain.Timestamp) error {
 	if plan.TaskType != corepackages.TaskTypePackageUpgrade {
 		return nil
 	}
-	nodeID, resourceIDs, err := packagePlanTargets(plan.Targets)
+	nodeID, _, err := packagePlanTargets(plan.Targets)
 	if err != nil {
 		return validationError("targets", err.Error())
 	}
@@ -155,20 +156,6 @@ func (s *Service) validatePackageUpgradeSubmission(ctx context.Context, plan per
 	if now.Sub(*node.LastHeartbeatAt) > MaxPackageUpgradeHeartbeatAge {
 		return app.NewAuthError(app.AuthCodePreconditionFailed,
 			"the package upgrade node has not reported a recent heartbeat")
-	}
-	for _, resourceID := range resourceIDs {
-		resource, err := s.store.Telemetry().GetResource(ctx, resourceID)
-		if err != nil {
-			if errors.Is(err, persistence.ErrNotFound) {
-				return app.NewAuthError(app.AuthCodePreconditionFailed,
-					"a package upgrade target is no longer in the current inventory")
-			}
-			return mapStoreError(err)
-		}
-		if resource.Kind != contract.ResourceKindPackage || resource.NodeID == nil || *resource.NodeID != nodeID {
-			return app.NewAuthError(app.AuthCodePreconditionFailed,
-				"a package upgrade target no longer matches the approved node and kind")
-		}
 	}
 	return nil
 }

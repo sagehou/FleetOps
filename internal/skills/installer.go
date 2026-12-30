@@ -89,7 +89,7 @@ func (i *Installer) Apply(options InstallOptions) (InstallOutcome, error) {
 		VersionDir:  versionDir,
 		CurrentPath: filepath.Join(base, currentPointerName),
 	}
-	if _, err := os.Lstat(versionDir); errors.Is(err, os.ErrNotExist) {
+	if info, err := os.Lstat(versionDir); errors.Is(err, os.ErrNotExist) {
 		stage, stageErr := os.MkdirTemp(base, ".staging-")
 		if stageErr != nil {
 			return InstallOutcome{}, fmt.Errorf("create skill staging directory: %w", stageErr)
@@ -109,6 +109,8 @@ func (i *Installer) Apply(options InstallOptions) (InstallOutcome, error) {
 		}
 	} else if err != nil {
 		return InstallOutcome{}, fmt.Errorf("inspect skill version directory: %w", err)
+	} else if !info.IsDir() {
+		return InstallOutcome{}, errors.New("refuse a non-directory skill revision")
 	}
 	pointer, err := json.Marshal(installPointer{
 		Schema: domain.SkillSchemaV1, Skill: options.Declaration.Name, Version: options.Version,

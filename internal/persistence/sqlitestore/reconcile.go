@@ -16,13 +16,16 @@ import (
 //
 // The table's triggers reject UPDATE and DELETE, so a correction is a new row, never a rewrite.
 
-// UnknownTasks returns the oldest unknown tasks, bounded by limit.
+// UnknownTasks filters before LIMIT. Exhausted tasks remain unknown indefinitely
+// and would otherwise occupy the first batch on every sweep.
 func (t *taskRepo) UnknownTasks(ctx context.Context, limit int) ([]domain.Task, error) {
 	rows, err := t.r.read().QueryContext(ctx, `SELECT `+taskColumns+`
 		  FROM tasks t
 		 WHERE t.status = 'unknown'
+		   AND (SELECT COUNT(*) FROM task_reconciliations r
+		         WHERE r.kind = 'automatic' AND r.task_id = t.id) < ?
 		 ORDER BY t.updated_at, t.id
-		 LIMIT ?`, clampTaskLimit(limit))
+		 LIMIT ?`, domain.MaxAutomaticUnknownChecks, clampTaskLimit(limit))
 	if err != nil {
 		return nil, mapError(err)
 	}

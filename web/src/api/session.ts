@@ -14,6 +14,7 @@
 
 import { ApiError, type ApiClient, type RequestOptions } from './client'
 import { clearCsrfToken, setCsrfToken } from './csrf'
+import { loadProfileLocale } from './profileLocale'
 import type { AuthSession, Profile } from './schema.gen.js'
 
 /** Keeps a rethrown rejection an Error without exposing untrusted text to a caller. */
@@ -30,7 +31,11 @@ export interface SetupStatus {
 export type SessionState =
   | { readonly kind: 'setup_required' }
   | { readonly kind: 'anonymous' }
-  | { readonly kind: 'authenticated'; readonly profile: Profile }
+  | {
+      readonly kind: 'authenticated'
+      readonly profile: Profile
+      readonly saveLocale?: (locale: string) => Promise<void>
+    }
 
 /** Options for {@link SessionGateway.load}. */
 export interface SessionLoadOptions {
@@ -99,9 +104,19 @@ export function createHttpSessionGateway(client: ApiClient): SessionGateway {
       try {
         const session = await client.get<AuthSession | undefined>('/auth/session', requestOptions)
         if (session === undefined) throw new ApiError(0, null)
+        options.signal?.throwIfAborted()
+        const account = await loadProfileLocale(client, session, requestOptions)
+        options.signal?.throwIfAborted()
         setCsrfToken(session.csrf_token)
-        return { kind: 'authenticated', profile: toProfile(session) }
+        const profile = toProfile(session)
+        if (account === null) return { kind: 'authenticated', profile }
+        return {
+          kind: 'authenticated',
+          profile: { ...profile, locale_settings: account.preferences },
+          saveLocale: account.saveLocale,
+        }
       } catch (error) {
+        options.signal?.throwIfAborted()
         if (error instanceof ApiError && error.status === 401) {
           clearCsrfToken()
           return { kind: 'anonymous' }

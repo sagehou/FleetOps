@@ -179,11 +179,11 @@ The read surface is `internal/controlplane/watchtower`:
 - `GetStatus`, `ListInstances` and `ListUpdates` require a human principal with
   `resources.read` and a node scope. An Agent, a permissionless account and an out-of-scope node
   are refused; an out-of-scope node is reported as `not_found`, not as an existence oracle.
-- The frozen contract publishes no Watchtower route yet. The production binary mounts a
-  provisional `GET /api/v1/nodes/{nodeId}/watchtower` adapter (the same practice as #22's drift
-  route) so the service is actually served. The adapter maps one query to one authorized service
-  call and has no mutation method. When #3 publishes the route, the adapter's shape can change
-  without touching the service.
+- `GET /api/v1/nodes/{nodeId}/watchtower` requires a browser session. It returns
+  `status`, `instances` and an `updates` page. Only updates use `outcome`,
+  `container_resource_id`, `cursor` and `limit` (1–200, default 50). An unreported node
+  returns 404. A reported `not_installed` state can have empty arrays. This read cannot
+  change containers or Watchtower configuration.
 
 ## Migration and upgrade
 

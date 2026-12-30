@@ -135,11 +135,14 @@ A decision requires all of the following; any refusal is a stable problem code:
 | approval is still `pending` and inside its window | `approval_expired` / state conflict |
 | plan is still `proposed` | `plan_not_executable` |
 
-Fresh MFA uses a five-minute window (`domain.StepUpWindow`). The adapter copies
-`session.MFAAt` into the actor's `StepUpAt` and the service checks it against its own clock.
-Local verification also records `totp` or `recovery_code` in the server-side session.
-Sessions created before migration 0040 and trusted IdP logins without local verification
-have no recorded local method. A password change preserves the original session evidence.
+The service accepts MFA when `verified_at <= now < verified_at + 5 minutes`. It checks the
+session's `MFAAt` against the service clock and checks again inside the write transaction.
+Both approval and rejection store this instant as `step_up_at`. The decision has its own
+`decided_at` timestamp. REST approval, rejection and renewal require the authenticated
+user's session. The required `step_up_method` must exactly match its verified `totp` or
+`recovery_code`. A generic IdP claim or legacy session without a verified local method
+requires fresh local verification. A rejected assertion yields `403 step_up_required`
+and an `authz.denied` event without changing the plan or approval.
 
 **Self-approval** is allowed only when the requester also holds `plans.approve` (the Owner/Admin
 presets) and has fresh MFA. The decision is marked `self_approved` on the approval row and in audit.
@@ -168,7 +171,10 @@ silently rewritten.
   interface an adapter or a permission-revocation hook calls; no competing REST path is invented.
 - **Plan content changes.** Content is immutable at the schema level (base migration 0001's
   `plans_content_immutable` trigger). A material change requires a new plan; the old approval cannot
-  be transferred.
+  be transferred. Superseding an unbound plan revokes its granted approval in the same
+  transaction. Pending approvals have no grant to revoke. Confirmed target and impact
+  drift use `material_change_detected` on the plan and `material_plan_change` on a granted
+  approval. See [Confirmed drift](DRY-RUN.md#confirmed-drift) for retries and failure handling.
 
 ## Audit
 
@@ -225,19 +231,23 @@ unbound plan plus the matching fingerprint.
 
 ## Execution step-up
 
-An approval decision records the MFA method and instant it was taken with, bound to the plan
-fingerprint. For a high or critical plan (the deploy and admin classes) that evidence has a second
-job: the submission precheck refuses to bind the task once the presentation is older than
-`domain.StepUpWindow` (5 minutes), with `403 step_up_required` and a denied
-`plan.execution_refused` reason `step_up_expired` (or `step_up_missing` for a row without evidence).
-The approval window (30m high, 15m critical) is deliberately longer: "approved" answers *whether*
-the work may run, and the step-up answers *whether the person is still present*.
+For high and critical plans, task submission requires the approval's verification to remain
+fresh. A verification at 10:00 UTC followed by approval at 10:04 and a retry at 10:04:59 expires
+at 10:05. At that instant submission returns `403 step_up_required` and records a denied
+`plan.execution_refused` with reason `step_up_expired`. Missing evidence yields `step_up_missing`.
+The approval lifetime stays at 30 minutes for high risk and 15 minutes for critical risk.
 
-Renewal is the same frozen route: `POST /api/v1/plans/{planId}/approval` with `approve` and a fresh
-session factor. It does not rewrite the decision or extend the window; it records a new
-`approval.step_up` event and restarts the short execution window. A new plan gets a new approval, so
-an older step-up can never move to it. Supersession or expiry invalidates the plan (and with it the
-step-up), and renewal on such a plan is refused with the same `plan_not_executable` reason.
+The original decider can POST `approve` to `/api/v1/plans/{planId}/approval` again with current
+authority over every target. Only a later verification renews the execution window. An identical
+fresh verification returns the existing approval without a new audit event. An earlier verification
+or a different method at the same instant is refused. The service reads the latest grant inside
+the write transaction, preserving any Owner override and recording one `approval.step_up` event
+per renewal. The decision, plan fingerprint and approval expiry remain fixed. A superseded, expired
+or task-bound plan cannot be renewed.
+
+On upgrade from versions that stored decision or renewal time as verification time, old records
+cannot establish the original instant. Pause high and critical submissions until five minutes
+after the last old writer stops, so those windows have elapsed before resuming execution.
 
 ## Emergency override
 
@@ -289,6 +299,3 @@ list, so a renamed or removed acceptance test fails the gate instead of shrinkin
   unchanged. This is the #43 "re-verify before execution" rule (see "Execution step-up" above).
 - **Emergency override and Unknown reconciliation.** Implemented by #43; see
   [TASK-ENGINE.md](TASK-ENGINE.md#unknown-outcome-reconciliation) and "Emergency override" above.
-- **Step-up factor evidence.** The REST adapter still records the request's `step_up_method`
-  without comparing it with the stored session method. Treat the recorded approval method
-  as a client assertion until the adapter enforces that comparison.

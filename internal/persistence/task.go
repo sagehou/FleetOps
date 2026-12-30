@@ -125,8 +125,14 @@ type TaskFilter struct {
 	NodeID   *domain.NodeID
 	From     *domain.Timestamp
 	To       *domain.Timestamp
+	// DisablingUserID selects work affected by an account disable, before
+	// revoking the account's Agent identities. Internal writes only.
+	DisablingUserID *domain.UserID
 	// AgentID restricts the list to tasks leased by one Agent.
 	AgentID *domain.AgentIdentityID
+	// LeaseActiveAt limits Agent reads to live leases. Internal revocation also
+	// needs expired, unswept rows and leaves this unset.
+	LeaseActiveAt *domain.Timestamp
 	// Scoped marks the authorization set as authoritative.
 	Scoped          bool
 	Unrestricted    bool
@@ -222,8 +228,11 @@ type TaskRepository interface {
 	// terminal-state trigger. A live upgrade on the node returns ErrPackageUpgradeInProgress.
 	AcquirePackageUpgradeLock(ctx context.Context, nodeID domain.NodeID, planID domain.PlanID, taskID domain.TaskID, acquiredAt domain.Timestamp) error
 
-	// ClaimCandidates returns the oldest approved, unexpired tasks an Agent may be offered.
-	ClaimCandidates(ctx context.Context, now domain.Timestamp, limit int) ([]domain.Task, error)
+	// ClaimCandidates prioritizes approved, unexpired, unleased tasks targeting the caller's
+	// node, direct group or instance. Within those, supported task families come first.
+	// Other targets fill spare slots for refusal diagnostics.
+	// Each tier is oldest first with ID as tie-breaker. Claimable still decides eligibility.
+	ClaimCandidates(ctx context.Context, claim domain.ClaimContext, limit int) ([]domain.Task, error)
 	// GrantClaim takes the lease on one candidate. It fails with ErrConflict when another claim
 	// won, which is the compare-and-set that makes a duplicate claim harmless.
 	GrantClaim(ctx context.Context, request TaskClaimRequest, taskID domain.TaskID) (TaskClaimGrant, error)
@@ -251,9 +260,8 @@ type TaskRepository interface {
 	// ListTaskAttempts returns the lease history of one task in attempt order.
 	ListTaskAttempts(ctx context.Context, taskID domain.TaskID) ([]TaskAttempt, error)
 
-	// UnknownTasks returns the oldest tasks in the `unknown` state, bounded by limit. It is the
-	// candidate list for the bounded automatic read-only check (#43); the service decides whether
-	// a task's check budget is spent.
+	// UnknownTasks returns up to limit oldest unknown tasks with automatic checks remaining.
+	// The service rechecks the budget inside the write transaction before appending a check.
 	UnknownTasks(ctx context.Context, limit int) ([]domain.Task, error)
 	// NextReconciliationSequence returns the next per-task ledger sequence.
 	NextReconciliationSequence(ctx context.Context, taskID domain.TaskID) (int64, error)

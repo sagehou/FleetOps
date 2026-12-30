@@ -1017,16 +1017,28 @@ func (s *Service) ListMetricAggregates(ctx context.Context, actor app.Actor, fil
 		return app.ListResult[domain.MetricAggregate]{}, err
 	}
 	nodeID := filter.NodeID
-	result, err := s.repository.ListMetricAggregates(ctx, persistence.MetricAggregateFilter{
+	query := persistence.MetricAggregateFilter{
 		NodeID:              &nodeID,
 		SeriesKey:           filter.SeriesKey,
 		Labels:              filter.Labels,
 		WindowEnd:           filter.WindowEnd,
+		WindowEndFrom:       filter.WindowEndFrom,
+		WindowEndTo:         filter.WindowEndTo,
 		Scoped:              true,
 		Unrestricted:        scope.Unrestricted,
 		AllowedNodeIDs:      scope.NodeIDs,
 		AllowedNodeGroupIDs: scope.GroupIDs,
-	}, persistence.Page{
+	}
+	if !query.ValidWindowEnd() {
+		return app.ListResult[domain.MetricAggregate]{}, fmt.Errorf("%w: %w", ErrInvalidReport,
+			&ValidationError{Field: "window_end", Code: "out_of_range", Detail: "provide one exact end or a closed interval of at most 24 hours"})
+	}
+	if query.WindowEndFrom != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	result, err := s.repository.ListMetricAggregates(ctx, query, persistence.Page{
 		Cursor:     page.Cursor,
 		Limit:      page.Limit,
 		Descending: descending,
@@ -1034,7 +1046,7 @@ func (s *Service) ListMetricAggregates(ctx context.Context, actor app.Actor, fil
 	if err != nil {
 		return app.ListResult[domain.MetricAggregate]{}, fmt.Errorf("list metric aggregates: %w", err)
 	}
-	limit := page.Limit
+	limit := min(page.Limit, persistence.MaxPageLimit)
 	if limit <= 0 {
 		limit = persistence.DefaultPageLimit
 	}

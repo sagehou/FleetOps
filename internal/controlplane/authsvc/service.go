@@ -53,6 +53,9 @@ type Config struct {
 	// uses the chained persistence writer directly; production wiring injects the audit
 	// application service so checkpoint policy and redaction are shared with every module.
 	Audit AuditRecorder
+	// RevokeUserTasksTx stages task changes with the account mutation. Its
+	// notification is valid only for the transaction attempt that commits.
+	RevokeUserTasksTx func(context.Context, persistence.Repositories, domain.UserID, domain.Timestamp) (int, func(), error)
 }
 
 // AuditRecorder appends one audit event inside an existing write transaction.

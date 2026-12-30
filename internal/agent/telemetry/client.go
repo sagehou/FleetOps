@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/origin"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/identity"
 )
@@ -86,35 +87,25 @@ type HTTPClient struct {
 	baseURL     string
 	signer      Signer
 	client      *http.Client
+	pollClient  *http.Client
 	maxRequest  int64
 	maxResponse int64
 }
 
 // NewHTTPClient validates the transport configuration.
 func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
-	if strings.TrimSpace(config.BaseURL) == "" {
-		return nil, errors.New("control plane base URL is required")
-	}
-	parsed, err := url.Parse(config.BaseURL)
+	parsed, err := origin.Parse(config.BaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse control plane base URL: %w", err)
+		return nil, err
 	}
-	if parsed.Host == "" {
-		return nil, errors.New("control plane base URL has no host")
-	}
-	switch parsed.Scheme {
-	case "https":
-	case "http":
-		if !config.AllowInsecureHTTP {
-			return nil, errors.New("plain HTTP requires AllowInsecureHTTP")
-		}
-	default:
-		return nil, fmt.Errorf("unsupported control plane URL scheme %q", parsed.Scheme)
+	if parsed.Scheme == "http" && !config.AllowInsecureHTTP {
+		return nil, errors.New("plain HTTP requires AllowInsecureHTTP")
 	}
 	if config.Signer == nil {
 		return nil, errors.New("agent request signer is required")
 	}
 	client := config.Client
+	pollClient := config.Client
 	if client == nil {
 		mode, modeErr := identity.ParseTLSMode(config.TLSMode)
 		if modeErr != nil {
@@ -124,19 +115,23 @@ func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
 		if tlsErr != nil {
 			return nil, fmt.Errorf("build TLS policy: %w", tlsErr)
 		}
-		client = &http.Client{
-			Timeout: DefaultRequestTimeout,
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				TLSClientConfig:       tlsConfig,
-				TLSHandshakeTimeout:   10 * time.Second,
-				ResponseHeaderTimeout: DefaultRequestTimeout,
-			},
-			// A redirect must never replay a signed request to another host.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+		newClient := func(timeout time.Duration) *http.Client {
+			return &http.Client{
+				Timeout: timeout,
+				Transport: &http.Transport{
+					Proxy:                 http.ProxyFromEnvironment,
+					TLSClientConfig:       tlsConfig.Clone(),
+					TLSHandshakeTimeout:   10 * time.Second,
+					ResponseHeaderTimeout: timeout,
+				},
+				// A redirect must never replay a signed request to another host.
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
 		}
+		client = newClient(DefaultRequestTimeout)
+		pollClient = newClient(DefaultRequestTimeout + 60*time.Second)
 	}
 	maxRequest := config.MaxRequestBytes
 	if maxRequest <= 0 {
@@ -147,9 +142,10 @@ func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
 		maxResponse = DefaultMaxResponseBytes
 	}
 	return &HTTPClient{
-		baseURL:     strings.TrimRight(config.BaseURL, "/"),
+		baseURL:     parsed.String(),
 		signer:      config.Signer,
 		client:      client,
+		pollClient:  pollClient,
 		maxRequest:  maxRequest,
 		maxResponse: maxResponse,
 	}, nil
@@ -428,7 +424,7 @@ func classifyStatus(status int) error {
 	switch {
 	case status == http.StatusRequestEntityTooLarge:
 		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrPayloadTooLarge, status)}
-	case status == http.StatusRequestTimeout, status == http.StatusTooManyRequests:
+	case status == http.StatusRequestTimeout, status == http.StatusTooEarly, status == http.StatusTooManyRequests:
 		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrRetryable, status)}
 	case status >= 500:
 		return &statusError{status: status, wrapped: fmt.Errorf("%w: status %d", ErrRetryable, status)}

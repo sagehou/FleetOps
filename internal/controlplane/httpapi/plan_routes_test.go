@@ -16,6 +16,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
@@ -86,10 +87,12 @@ func newPlanRouteServer(t *testing.T) (*httptest.Server, app.AuthContext) {
 			ID:            "session-plan-route",
 			UserID:        routeUserID,
 			MFAAt:         now,
+			MFAMethod:     domain.MFAMethodTOTP,
 			IdleExpiresAt: now.Add(time.Hour),
 		},
 		EffectiveScopes: []domain.ResourceScope{domain.InstanceScope()},
 	}
+	seedRouteOwner(t, store, actx.User, now)
 	handler, err := httpapi.New(planRouteAuth{ctx: actx}, routeSetup{}, routeOIDC{}, httpapi.Config{
 		Plans: engine, Tasks: engine,
 	})
@@ -99,6 +102,17 @@ func newPlanRouteServer(t *testing.T) (*httptest.Server, app.AuthContext) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return server, actx
+}
+
+// Task submission rechecks the authenticated account in its write transaction.
+func seedRouteOwner(t *testing.T, store *sqlitestore.Store, owner domain.User, now time.Time) {
+	t.Helper()
+	if err := store.Users().CreateUser(t.Context(), persistence.UserAccount{
+		ID: owner.ID, Username: owner.Username, DisplayName: "Plan route owner",
+		Status: persistence.UserStatusActive, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create plan owner: %v", err)
+	}
 }
 
 func mustAudit(t *testing.T, store *sqlitestore.Store) *controlplaneaudit.Service {

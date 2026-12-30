@@ -8,6 +8,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	corepackages "github.com/sagehou/FleetOps/internal/packages"
 	"github.com/sagehou/FleetOps/internal/persistence"
 )
 
@@ -168,6 +169,9 @@ func (s *Service) revalidatePlanForExecution(ctx context.Context, actor app.Acto
 	if err := s.revalidatePlanTargets(ctx, actor, plan); err != nil {
 		return err
 	}
+	if err := s.validatePackageUpgradeSubmission(ctx, stored, now); err != nil {
+		return err
+	}
 	return s.revalidatePlanImpact(ctx, actor, plan)
 }
 
@@ -310,6 +314,13 @@ func (s *Service) revalidatePlanTargets(ctx context.Context, actor app.Actor, pl
 					"reason":       "target resource is not executable",
 				})
 		}
+		if plan.TaskType == corepackages.TaskTypePackageUpgrade && resource.Kind != contract.ResourceKindPackage {
+			return s.refusePlanExecution(ctx, actor, plan, planDriftTarget,
+				app.AuthCodePreconditionFailed, map[string]any{
+					"target_index": index,
+					"reason":       "target is no longer a package",
+				})
+		}
 		if len(nodes) > 0 {
 			if _, covered := nodes[*resource.NodeID]; !covered {
 				return s.refusePlanExecution(ctx, actor, plan, planDriftTarget,
@@ -366,15 +377,94 @@ func (s *Service) revalidatePlanImpact(ctx context.Context, actor app.Actor, pla
 
 // refusePlanExecution records the refusal durably and returns the stable problem.
 //
-// The audit record is best-effort: a storage outage must not turn a safe refusal into a different
-// error that tells the caller less. The refusal itself is never best-effort.
+// Confirmed material changes must commit the denial with the lifecycle transitions.
+// A bad request, unavailable analysis or authorization failure is not proof of drift.
 func (s *Service) refusePlanExecution(ctx context.Context, actor app.Actor, plan domain.Plan,
 	reason, code string, detail map[string]any) error {
-	s.recordPlanExecutionRefusal(ctx, actor, plan, reason, detail)
+	switch reason {
+	case planDriftImpact, planDriftTarget:
+		if err := s.invalidateDriftedPlan(ctx, actor, plan, reason, detail); err != nil {
+			return app.NewAuthError(app.AuthCodeDependencyUnavailable, "could not persist the plan invalidation")
+		}
+	default:
+		s.recordPlanExecutionRefusal(ctx, actor, plan, reason, detail)
+	}
 	if code == "" {
 		code = app.AuthCodePreconditionFailed
 	}
 	return app.NewAuthError(code, "plan execution precheck failed: "+reason)
+}
+
+// invalidateDriftedPlan re-reads the binding under the writer lock. A concurrent
+// submit, supersession or revocation may already have settled this plan.
+func (s *Service) invalidateDriftedPlan(ctx context.Context, actor app.Actor, checked domain.Plan,
+	reason string, detail map[string]any) error {
+	return s.tx.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		stored, err := repos.Plans().GetPlan(ctx, checked.ID)
+		if err != nil {
+			return err
+		}
+		if stored.Fingerprint != checked.Fingerprint {
+			return persistence.ErrConflict
+		}
+		plan, err := planFromStorage(stored)
+		if err != nil {
+			return err
+		}
+		if plan.TaskID == nil && plan.Status() == contract.PlanStatusApproved {
+			now := s.Now()
+			if err := plan.ApplyTrigger("material_change_detected", now); err != nil {
+				return err
+			}
+			if err := repos.Plans().SetPlanStatus(ctx, plan.ID, stored.Status, plan.Status()); err != nil {
+				return err
+			}
+			if err := s.revokeChangedApproval(ctx, repos, actor, plan, reason, now); err != nil {
+				return err
+			}
+			if err := s.recordPlanAudit(ctx, repos, actor, domain.AuditActionPlanInvalidated,
+				plan, plan.ApprovalID, map[string]any{"reason_code": reason}); err != nil {
+				return err
+			}
+		}
+		payload := map[string]any{"reason_code": reason}
+		for key, value := range detail {
+			payload[key] = value
+		}
+		return s.recordPlanAuditOutcome(ctx, repos, actor, domain.AuditActionPlanExecutionRefused,
+			contract.AuditOutcomeDenied, plan, plan.ApprovalID, payload)
+	})
+}
+
+// revokeChangedApproval is shared by drift detection and plan supersession.
+// Only a granted approval has a material_plan_change transition.
+func (s *Service) revokeChangedApproval(ctx context.Context, repos persistence.Repositories, actor app.Actor,
+	plan domain.Plan, reason string, now domain.Timestamp) error {
+	if plan.ApprovalID == nil {
+		return nil
+	}
+	stored, err := repos.Plans().GetApproval(ctx, *plan.ApprovalID)
+	if err != nil {
+		return err
+	}
+	if stored.PlanID != plan.ID || stored.PlanFingerprint != plan.Fingerprint {
+		return persistence.ErrConflict
+	}
+	if stored.Status != contract.ApprovalStatusGranted {
+		return nil
+	}
+	approval, err := approvalFromStorage(stored)
+	if err != nil {
+		return err
+	}
+	if err := approval.ApplyTrigger("material_plan_change", now); err != nil {
+		return err
+	}
+	if err := repos.Plans().SetApprovalStatus(ctx, approval, stored.Status, now); err != nil {
+		return err
+	}
+	return s.recordPlanAudit(ctx, repos, actor, domain.AuditActionApprovalRevoked, plan, plan.ApprovalID,
+		map[string]any{"reason_code": reason, "approval_status": string(approval.Status())})
 }
 
 // recordPlanExecutionRefusal appends a denied plan.execution_refused event.

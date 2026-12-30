@@ -80,7 +80,9 @@ part of a normal installation and requires filesystem access to the data volume.
 - Successful local verification records the method (`totp` or `recovery_code`) and verification
   instant on the session in the same transaction. Initial enrollment records TOTP. A session
   created before migration 0040 or through trusted IdP MFA alone has no verified local method.
-  IdP login still records callback time. It cannot establish the time of provider reauthentication.
+  New trusted IdP sessions omit `mfa_at` because callback time cannot establish when MFA occurred.
+  Older timestamps without a verified method do not satisfy fresh MFA checks. Sign in again
+  using a local TOTP or recovery code before managing providers or regenerating recovery codes.
 - A password change verifies the current credential. Under the writer lock it checks that the
   credential is unchanged and that the original session is still active and belongs to this user,
   origin and instance. The credential update, revocation of all prior sessions and issuance of the
@@ -118,6 +120,14 @@ Additional rules enforced by the service, not the adapter:
 
 ## Optional OIDC
 
+Open **Settings → OIDC providers → Manage providers** with `oidc.manage` and instance scope.
+Add a disabled provider using the server-side absolute path of the client secret file.
+Test discovery before enabling sign-in. A successful connection test does not verify a full
+login. The issuer and slug are fixed after creation. Enable MFA trust only for an issuer
+whose claims you have reviewed. Automatic viewer creation requires an explicit list of
+`issuer|subject` entries, one per line. Saving or deleting requires recent MFA. Disable a
+provider to stop new logins without removing bindings. Unlink identities before deleting it.
+
 Providers are disabled by default and are managed at `/api/v1/oidc-providers` by Owner/Admin.
 Native login is unaffected by a missing, disabled, misconfigured or unreachable provider.
 
@@ -140,9 +150,28 @@ Native login is unaffected by a missing, disabled, misconfigured or unreachable 
 - Auto-provisioning is opt-in, requires a non-empty `issuer|subject` allowlist, and creates the
   lowest role (`viewer`). The provisioned account has no usable local credential; an administrator
   reset is required for native login. It must complete local MFA enrollment on first sign-in.
-- Disabling a provider invalidates pending flows at the callback (the provider is re-read and must
-  still be enabled) and never deletes accounts, links or audit history. Deleting a provider is
-  refused while identities are linked.
+  This also applies when the provider asserts trusted MFA. Once one enrollment succeeds,
+  other pending first-login challenges cannot replace that factor or its recovery codes.
+  Confirming or resetting a factor cancels the account's pending MFA challenges in the
+  same transaction. Restart any other sign-in in progress.
+- Saving any provider edit, including a display name change, invalidates that provider's pending
+  login and linking requests in the same transaction. Start a new flow after an edit. Re-enabling
+  a provider cannot revive pending requests. Existing sessions, accounts, links and audit history
+  remain intact. Deletion is refused while identities are linked.
+- The authentication service checks the provider again after discovery and checks the state
+  deadline before token exchange and again when consuming the state. An exchange that reaches
+  the deadline cannot create an account, link, local MFA challenge or session.
+
+### Pending local verification after OIDC
+
+After an OIDC callback, pending TOTP verification, recovery-code verification and first enrollment
+are bound to the external identity. Saving the provider configuration or unlinking the identity
+invalidates those challenges. Re-enabling or relinking requires a new login. Other providers and
+native password login keep their own pending challenges. This rule does not revoke issued sessions.
+
+On upgrade to schema 0041, restart any pending login or MFA enrollment, including native flows.
+Older challenges cannot identify their source. Existing authenticators and recovery codes stay valid.
+
 
 ## Local recovery
 

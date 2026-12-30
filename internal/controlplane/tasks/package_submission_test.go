@@ -177,6 +177,11 @@ func TestPackageUpgradeSubmissionRefusesAVanishedTarget(t *testing.T) {
 	if _, findErr := h.store.Tasks().FindTaskByPlan(context.Background(), packagePlanID); findErr == nil {
 		t.Fatal("a refused submission created a task")
 	}
+	h.seedPackageResource(t)
+	_, err = h.engine.SubmitTask(context.Background(), operator(), packagePlanID, h.planFingerprint(t, packagePlanID), "")
+	if !isAuthCode(err, app.AuthCodePlanNotExecutable) {
+		t.Fatalf("restored package revived an invalidated plan: %v", err)
+	}
 }
 
 // TestPackageUpgradeSubmissionRefusesASecondLiveUpgrade proves the per-node lock is visible at the

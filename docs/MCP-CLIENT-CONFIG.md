@@ -114,9 +114,10 @@ The Web Console page **MCP clients** lists the account's saved configurations, e
 endpoint, credential kind, public reference and permissions, shows the generated template with a
 copy action, and marks a stale configuration.
 
-The REST routes are provisional: the frozen contract publishes no MCP client configuration surface
-yet (#3 owns it), so they are mounted by `internal/controlplane/httpapi` following the #18/#22/#23
-precedent. They require a browser session and `mcp.read`.
+The [OpenAPI contract](../api/openapi/fleetops.v1.yaml) requires a browser session.
+The service requires `mcp.read` and checks the account against the session even for an Owner.
+PUT and DELETE also require `X-CSRF-Token`. Use a public client ID or label in `credential_ref`.
+The rendered entry points to a credential provider and must never include its secret.
 
 | Route | Effect |
 |---|---|
@@ -167,7 +168,7 @@ and lands in shell history. `--secret-stdin` reads it from a pipe and `--secret-
 ## Verification
 
 The `mcpclient` GitHub Actions job runs `make mcpclient-verify`: the client-side generator, merger,
-keystore, state and freshness tests, the server-side record service and provisional adapter tests,
+keystore, state and freshness tests, the server-side record service and HTTP adapter tests,
 and the CLI tests, all with the race detector, plus a re-run of the idempotence, fail-closed and
 authorization cases. The Web page and its i18n keys are covered by the `web` and `i18n` jobs. Every
 named acceptance test is asserted individually, so a removed or skipped case fails the gate.
@@ -177,8 +178,6 @@ named acceptance test is asserted individually, so a removed or skipped case fai
 - The OS keystore adapters are injected, not implemented here. A deployment that wants Keychain,
   Credential Manager or Secret Service supplies the adapter; the protected-file backend is the
   shipped headless fallback.
-- The REST routes are provisional until #3 publishes the surface. They are additive and thin; the
-  service is the complete implementation.
 - The server records metadata, not installed state. Which machine has which file installed is local
   state on that machine; a fleet-wide installation inventory is a separate feature.
 - Merging is line-oriented for TOML. It removes exactly the owned table and its sub-tables and
