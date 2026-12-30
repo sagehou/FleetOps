@@ -444,6 +444,8 @@ func TestCrossModuleVerticalSlice(t *testing.T) {
 	}
 	c.Step("re-running enrollment kept the same identity and did not consume another token")
 
+	exerciseAgentStartup(ctx, c, filepath.Join(binaries, "fleetops-agent"), topo.AgentDataDir())
+
 	agentStart := time.Now()
 	if err := topo.StartAgent(ctx); err != nil {
 		fail("start the real Agent: %v", err)

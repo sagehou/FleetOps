@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/agent/config"
+	"github.com/sagehou/FleetOps/internal/agent/origin"
 	"github.com/sagehou/FleetOps/internal/api/generated"
 	"github.com/sagehou/FleetOps/internal/identity"
 )
@@ -93,24 +94,12 @@ type HTTPClient struct {
 
 // NewHTTPClient validates the transport configuration.
 func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
-	if strings.TrimSpace(config.BaseURL) == "" {
-		return nil, errors.New("control plane base URL is required")
-	}
-	parsed, err := url.Parse(config.BaseURL)
+	parsed, err := origin.Parse(config.BaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse control plane base URL: %w", err)
+		return nil, err
 	}
-	if parsed.Host == "" {
-		return nil, errors.New("control plane base URL has no host")
-	}
-	switch parsed.Scheme {
-	case "https":
-	case "http":
-		if !config.AllowInsecureHTTP {
-			return nil, errors.New("plain HTTP requires AllowInsecureHTTP")
-		}
-	default:
-		return nil, fmt.Errorf("unsupported control plane URL scheme %q", parsed.Scheme)
+	if parsed.Scheme == "http" && !config.AllowInsecureHTTP {
+		return nil, errors.New("plain HTTP requires AllowInsecureHTTP")
 	}
 	if config.Signer == nil {
 		return nil, errors.New("agent request signer is required")
@@ -153,7 +142,7 @@ func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
 		maxResponse = DefaultMaxResponseBytes
 	}
 	return &HTTPClient{
-		baseURL:     strings.TrimRight(config.BaseURL, "/"),
+		baseURL:     parsed.String(),
 		signer:      config.Signer,
 		client:      client,
 		pollClient:  pollClient,
