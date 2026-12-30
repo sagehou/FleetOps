@@ -106,6 +106,30 @@ tail on a five-minute cadence and never touches a container; see [WATCHTOWER.md]
 The interval is measured from the end of the previous run, so an overrunning run delays
 its own next tick instead of stacking runs.
 
+### Task claim timeouts
+
+With a task client and executor configured, the scheduler gives the claim its requested
+wait plus 30 seconds for transport. Execution and reporting share a separate 30 seconds.
+A shorter caller deadline or cancellation applies throughout. The runtime defaults to
+a 25-second wait. The wire protocol also allows immediate claims and waits up to 60 seconds.
+
+| Requested wait | Claim deadline | Execution and reporting | Maximum cycle |
+| --- | --- | --- | --- |
+| 0 s | 30 s | 30 s | 60 s |
+| 25 s | 55 s | 30 s | 85 s |
+| 60 s | 90 s | 30 s | 120 s |
+
+Positive waits use a dedicated signed HTTP client with 90-second request and response-header
+limits. Other default requests retain 30 seconds. A supplied HTTP client keeps its own limits.
+For `POST /api/v1/agent/tasks/claim`, configure the reverse proxy upstream read timeout
+above 90 seconds, for example 95 seconds. Preserve client cancellation. The Control Plane
+sets the response write deadline after authentication and validation to the requested positive
+wait plus 30 seconds. Middleware must expose the underlying writer through `Unwrap` or support
+`SetWriteDeadline`. If setting the deadline fails, the handler returns an error before leasing.
+
+These budgets apply to the configured task path. Server-side waiting is tracked in #167.
+The standalone Agent still needs the signed task client wired at startup (#169).
+
 ## Unprivileged operation
 
 The Agent runs as a dedicated unprivileged system account. The unit sets

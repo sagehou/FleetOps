@@ -86,6 +86,7 @@ type HTTPClient struct {
 	baseURL     string
 	signer      Signer
 	client      *http.Client
+	pollClient  *http.Client
 	maxRequest  int64
 	maxResponse int64
 }
@@ -115,6 +116,7 @@ func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
 		return nil, errors.New("agent request signer is required")
 	}
 	client := config.Client
+	pollClient := config.Client
 	if client == nil {
 		mode, modeErr := identity.ParseTLSMode(config.TLSMode)
 		if modeErr != nil {
@@ -124,19 +126,23 @@ func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
 		if tlsErr != nil {
 			return nil, fmt.Errorf("build TLS policy: %w", tlsErr)
 		}
-		client = &http.Client{
-			Timeout: DefaultRequestTimeout,
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				TLSClientConfig:       tlsConfig,
-				TLSHandshakeTimeout:   10 * time.Second,
-				ResponseHeaderTimeout: DefaultRequestTimeout,
-			},
-			// A redirect must never replay a signed request to another host.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+		newClient := func(timeout time.Duration) *http.Client {
+			return &http.Client{
+				Timeout: timeout,
+				Transport: &http.Transport{
+					Proxy:                 http.ProxyFromEnvironment,
+					TLSClientConfig:       tlsConfig.Clone(),
+					TLSHandshakeTimeout:   10 * time.Second,
+					ResponseHeaderTimeout: timeout,
+				},
+				// A redirect must never replay a signed request to another host.
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
 		}
+		client = newClient(DefaultRequestTimeout)
+		pollClient = newClient(DefaultRequestTimeout + 60*time.Second)
 	}
 	maxRequest := config.MaxRequestBytes
 	if maxRequest <= 0 {
@@ -150,6 +156,7 @@ func NewHTTPClient(config HTTPConfig) (*HTTPClient, error) {
 		baseURL:     strings.TrimRight(config.BaseURL, "/"),
 		signer:      config.Signer,
 		client:      client,
+		pollClient:  pollClient,
 		maxRequest:  maxRequest,
 		maxResponse: maxResponse,
 	}, nil
