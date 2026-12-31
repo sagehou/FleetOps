@@ -34,7 +34,7 @@ func TestTaskPaginationAcrossTiedTimes(t *testing.T) {
 	err := h.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
 		for n := range count {
 			i := n * 17 % count
-			task, err := domain.NewTask(ids[i], "systemd.restart", contract.RiskLevelHigh, actor.Principal, times[i])
+			task, err := domain.NewTask(ids[i], domain.OperationSystemdRestart, contract.RiskLevelHigh, actor.Principal, times[i])
 			if err != nil {
 				return err
 			}
@@ -86,7 +86,7 @@ func TestTaskCursorRetryAndExpiry(t *testing.T) {
 	actor := operator()
 	for i := range 4 {
 		id := fmt.Sprintf("bbbb0000-0000-4000-8000-%012d", i)
-		task, err := domain.NewTask(id, "systemd.restart", contract.RiskLevelHigh, actor.Principal, testNow)
+		task, err := domain.NewTask(id, domain.OperationSystemdRestart, contract.RiskLevelHigh, actor.Principal, testNow)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -21,7 +21,7 @@ func TestClaimReachesWorkBehindOtherNodes(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 
-	createdAt := h.seedClaimBacklog(t, testOtherNodeID, "systemd.restart")
+	createdAt := h.seedClaimBacklog(t, testOtherNodeID, domain.OperationSystemdRestart)
 
 	// The Agent's own task is submitted last, through the real submission path.
 	h.insertPlan(t, testPlanID, "approved", "")
@@ -106,6 +106,7 @@ func TestClaimReachesWorkBehindOtherNodes(t *testing.T) {
 func (h *harness) seedClaimBacklog(t *testing.T, nodeID, operation string) map[domain.TaskID]domain.Timestamp {
 	t.Helper()
 	ctx := context.Background()
+	ensureTestOperationPermission(t, h, operation)
 	const backlog = 33
 	// The old backlog is written through the real repository in one transaction so the fixture
 	// does not pay for thirty-three service submissions and audit chains.

@@ -19,6 +19,7 @@ import (
 func seedGrantChange(t *testing.T, h *harness) {
 	t.Helper()
 	ctx := t.Context()
+	clearTestUserCustomRoles(t, h)
 	if err := h.store.Auth().SetRole(ctx, testUserID, domain.RoleAdmin, testUserID, testNow); err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +113,7 @@ func TestGrantChangeStopsRunningAndCancelsClaimed(t *testing.T) {
 	}
 	want[runningID] = contract.TaskStatusCancelling
 	want["abcd0000-0000-4000-8000-000000000003"] = contract.TaskStatusCancelled
-	admin := operator()
-	admin.Role = domain.RoleAdmin
+	admin := adminActor()
 	service := newAgentService(t, h)
 	view, err := service.SetGrants(ctx, admin, testAgentID, app.AgentGrantInput{
 		Permissions: []domain.Permission{},
@@ -186,8 +186,7 @@ func TestScopeClearRevokesAcrossPagesAndSurvivesRestart(t *testing.T) {
 	const count = persistence.MaxPageLimit + 1
 	want := seedRevocationBatch(t, h, count)
 	want[fmt.Sprintf("abcd0000-0000-4000-8000-%012d", count+1)] = contract.TaskStatusCancelled
-	admin := operator()
-	admin.Role = domain.RoleAdmin
+	admin := adminActor()
 	service := newAgentService(t, h)
 	base, _, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
 	if err != nil {

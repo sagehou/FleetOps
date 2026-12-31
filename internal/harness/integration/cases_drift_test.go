@@ -69,6 +69,18 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	}
 	c.NoError(store.Auth().SetRole(ctx, operatorID, domain.RoleOperator, ownerID, now), "persist submitter role")
 	c.NoError(store.Auth().SetScopes(ctx, operatorID, []domain.ResourceScope{domain.InstanceScope()}), "persist submitter scope")
+	writerRole := domain.CustomRole{
+		ID:          "dddd0004-4444-4444-8444-dddddddddddd",
+		Name:        "drift-unit-writer",
+		Description: "Minimal persistent systemd unit write grant",
+		Permissions: []domain.Permission{domain.PermissionSystemdUnitWrite},
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		CreatedBy:   ownerID,
+	}
+	c.NoError(store.RBAC().CreateCustomRole(ctx, writerRole), "persist minimal systemd unit write role")
+	c.NoError(store.RBAC().SetUserCustomRoles(ctx, operatorID, []domain.CustomRoleID{writerRole.ID}, ownerID, now),
+		"assign minimal systemd unit write role")
 	node, err := domain.NewNode(nodeID, "drift-node", now)
 	c.NoError(err, "build node")
 	c.NoError(node.ApplyTrigger("enrollment_completed", now), "activate node")
@@ -79,6 +91,7 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindInventory}}
 	c.NoError(store.Agents().CreateAgentIdentity(ctx, *identity, operatorID), "store agent identity")
 
+	const unitID = "29000000-0000-4000-8000-000000000004"
 	makeResource := func(id domain.ResourceID, kind domain.ResourceKind) domain.Resource {
 		owner := nodeID
 		return domain.Resource{ID: id, Kind: kind, NodeID: &owner, DisplayName: string(kind) + " " + id, Visibility: contract.ResourceVisibilityActive, Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: now}}
@@ -87,6 +100,7 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 		makeResource(nodeID, contract.ResourceKindNode), makeResource(containerA, contract.ResourceKindContainer),
 		makeResource(containerB, contract.ResourceKindContainer),
 		makeResource(containerC, contract.ResourceKindContainer),
+		makeResource(unitID, contract.ResourceKindSystemdUnit),
 	}
 	report := domain.InventoryReport{
 		BatchID:     "drift-graph-seed",
@@ -100,10 +114,11 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	c.NoError(err, "seed inventory resources")
 
 	operator := app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: operatorID, DisplayName: "Drift Operator"},
-		Role:      domain.RoleOperator,
-		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
-		Transport: domain.TransportREST,
+		Principal:   domain.Principal{Kind: contract.PrincipalKindUser, ID: operatorID, DisplayName: "Drift Operator"},
+		Role:        domain.RoleOperator,
+		Permissions: domain.EffectivePermissions(domain.RoleOperator, writerRole.Permissions),
+		Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+		Transport:   domain.TransportREST,
 	}
 	owner := app.Actor{
 		Principal:    domain.Principal{Kind: contract.PrincipalKindUser, ID: ownerID, DisplayName: "Drift Owner"},
@@ -204,7 +219,15 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	requireCode(err, app.AuthCodeStateTransitionRejected, "re-approve a revoked plan")
 	c.Step("restored the graph; the old approval stayed revoked and could not execute")
 
-	created, err = engine.CreatePlan(ctx, operator, planInput("drift-unrelated-plan", "graceful", nodeTarget))
+	created, err = engine.CreatePlan(ctx, operator, app.PlanInput{
+		TaskType: domain.OperationSystemdRestart,
+		Targets:  []domain.ResourceScope{nodeTarget, {Type: contract.ScopeTypeResource, ID: unitID}},
+		Steps: []app.PlanStepInput{{
+			StepID: "restart", Operation: domain.OperationSystemdRestart,
+			Parameters: map[string]any{domain.OperationParameterResourceID: unitID},
+		}},
+		IdempotencyKey: "drift-unrelated-plan",
+	})
 	c.NoError(err, "create plan for unrelated graph change")
 	unrelatedPlan := created.Value
 	_, err = engine.DecideApproval(ctx, owner, unrelatedPlan.ID, domain.DecisionRequest{Approve: true, ExpectedFingerprint: unrelatedPlan.Fingerprint})

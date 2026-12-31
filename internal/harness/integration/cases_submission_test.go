@@ -21,6 +21,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
 const submissionOrigin = "https://fleetops.test"
@@ -94,6 +95,34 @@ func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
 	service, err := authsvc.New(store, authsvc.Config{Audit: audit, Clock: clock})
 	c.NoError(err, "build auth service")
 	session := submissionOwner(c, service, clock)
+	const agentID = "44444444-4444-4444-8444-444444444444"
+	identity, err := domain.NewAgentIdentity(agentID, nodeID, "submission-agent-key",
+		contract.AgentKeyAlgorithmMLDsaX65, now)
+	c.NoError(err, "build submission Agent")
+	c.NoError(identity.ApplyTrigger("enrollment_consumed", now), "activate submission Agent")
+	c.NoError(store.Agents().CreateAgentIdentity(ctx, *identity, session.User.ID), "create submission Agent")
+	unitID := resourceid.Unit(domain.NodeID(nodeID), "nginx.service")
+	nodeDomainID := domain.NodeID(nodeID)
+	report := domain.InventoryReport{
+		BatchID:     "submission-inventory",
+		NodeID:      nodeID,
+		AgentID:     agentID,
+		CollectedAt: now,
+		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
+		Resources: []domain.Resource{{
+			ID:          unitID,
+			Kind:        contract.ResourceKindSystemdUnit,
+			NodeID:      &nodeDomainID,
+			DisplayName: "nginx.service",
+			Visibility:  contract.ResourceVisibilityActive,
+			Provenance: domain.ResourceProvenance{
+				Source:     contract.RelationshipSourceAgentDiscovery,
+				ObservedAt: now,
+			},
+		}},
+	}
+	_, err = store.Telemetry().ApplyInventoryReport(ctx, report, now, domain.RelationshipPolicy{})
+	c.NoError(err, "seed submission inventory")
 	handler, err := httpapi.New(service, service, service, httpapi.Config{
 		PublicOrigin: submissionOrigin, Plans: engine, Tasks: engine, Denials: service,
 	})
@@ -113,9 +142,11 @@ func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
 		return resp
 	}
 
-	create := post("/api/v1/plans", `{"task_type":"package.update","targets":[{"scope_type":"node","scope_id":"`+nodeID+
-		`"}],"steps":[{"step_id":"update","operation":"package.update","parameters":{"package":"nginx"}}],`+
-		`"parameters":{"mode":"graceful"}}`, http.StatusCreated)
+	create := post("/api/v1/plans", `{"task_type":"systemd.unit.restart","targets":[`+
+		`{"scope_type":"node","scope_id":"`+nodeID+`"},`+
+		`{"scope_type":"resource","scope_id":"`+string(unitID)+`"}],`+
+		`"steps":[{"step_id":"restart","operation":"systemd.unit.restart",`+
+		`"parameters":{"resource_id":"`+string(unitID)+`"}}]}`, http.StatusCreated)
 	var plan generated.Plan
 	c.NoError(json.Unmarshal(create.Body.Bytes(), &plan), "decode plan")
 	c.Require(plan.ID != "" && plan.Fingerprint != "", "plan is missing its binding")

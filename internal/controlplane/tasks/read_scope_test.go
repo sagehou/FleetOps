@@ -28,7 +28,7 @@ func TestTaskReadScopeMatchesEveryTarget(t *testing.T) {
 	ids := make([]string, len(targets))
 	for i, scopes := range targets {
 		ids[i] = fmt.Sprintf("aaaa0000-0000-4000-8000-%012d", i)
-		task, err := domain.NewTask(ids[i], "systemd.restart", contract.RiskLevelHigh,
+		task, err := domain.NewTask(ids[i], domain.OperationSystemdRestart, contract.RiskLevelHigh,
 			operator().Principal, testNow.Add(time.Duration(i)*time.Second))
 		if err != nil {
 			t.Fatal(err)
@@ -93,9 +93,12 @@ func TestAgentTaskReadsRequireLiveOwnedLeaseAndScope(t *testing.T) {
 	h.insertPlan(t, testPlanID, "approved", "")
 	task := h.submit(t, testPlanID)
 	holder := agentActor(testAgentID)
-	holder.Permissions = []domain.Permission{domain.PermissionTasksRead}
+	holder.Permissions = []domain.Permission{
+		domain.PermissionResourcesRead, domain.PermissionTasksRead, domain.PermissionSystemdUnitWrite,
+	}
 	if err := h.store.RBAC().SetAgentPermissionGrants(ctx, testAgentID,
-		[]domain.Permission{domain.PermissionResourcesRead, domain.PermissionTasksRead}, testUserID, testNow); err != nil {
+		[]domain.Permission{domain.PermissionResourcesRead, domain.PermissionTasksRead, domain.PermissionSystemdUnitWrite},
+		testUserID, testNow); err != nil {
 		t.Fatalf("seed holder grants: %v", err)
 	}
 	check := func(actor app.Actor, allowed bool) {

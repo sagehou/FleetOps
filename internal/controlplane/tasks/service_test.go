@@ -15,21 +15,26 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	corepackages "github.com/sagehou/FleetOps/internal/packages"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
 
 // Fixed identifiers keep a failure message actionable and satisfy the schema's UUID shape.
 const (
-	testUserID      = "11111111-1111-4111-8111-111111111111"
-	testNodeID      = "22222222-2222-4222-8222-222222222222"
-	testOtherNodeID = "33333333-3333-4333-8333-333333333333"
-	testAgentID     = "44444444-4444-4444-8444-444444444444"
-	testOtherAgent  = "55555555-5555-4555-8555-555555555555"
-	testPlanID      = "66666666-6666-4666-8666-666666666666"
-	testSecondPlan  = "77777777-7777-4777-8777-777777777777"
-	testNodeGroup   = "88888888-8888-4888-8888-888888888888"
-	testFingerprint = "sha256:task-engine-service"
+	testUserID             = "11111111-1111-4111-8111-111111111111"
+	testNodeID             = "22222222-2222-4222-8222-222222222222"
+	testOtherNodeID        = "33333333-3333-4333-8333-333333333333"
+	testAgentID            = "44444444-4444-4444-8444-444444444444"
+	testOtherAgent         = "55555555-5555-4555-8555-555555555555"
+	testPlanID             = "66666666-6666-4666-8666-666666666666"
+	testSecondPlan         = "77777777-7777-4777-8777-777777777777"
+	testNodeGroup          = "88888888-8888-4888-8888-888888888888"
+	testFingerprint        = "sha256:task-engine-service"
+	testSystemdResource    = "task-fixture-systemd-unit"
+	testUnitWriterRole     = "f0000000-0000-4000-8000-000000000001"
+	testPackageWriterRole  = "f0000000-0000-4000-8000-000000000002"
+	testDockerWriterRole   = "f0000000-0000-4000-8000-000000000003"
 )
 
 // testNow is the fixed epoch for the service tests.
@@ -119,6 +124,8 @@ func (h *harness) seed(t *testing.T) {
 	if err := h.store.Auth().SetScopes(ctx, testUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
 		t.Fatalf("set owner scopes: %v", err)
 	}
+	ensureTestHostPermission(t, h, domain.PermissionSystemdUnitWrite)
+	ensureTestHostPermission(t, h, domain.PermissionPackageUpgrade)
 	group, err := domain.NewNodeGroup(testNodeGroup, "task-service-group", testNow)
 	if err != nil {
 		t.Fatalf("build group: %v", err)
@@ -168,16 +175,155 @@ func (h *harness) seed(t *testing.T) {
 		if err := h.store.Agents().CreateAgentIdentity(ctx, *identity, testUserID); err != nil {
 			t.Fatalf("create agent: %v", err)
 		}
+		if err := h.store.RBAC().SetAgentPermissionGrants(ctx, agent.id,
+			[]domain.Permission{domain.PermissionSystemdUnitWrite}, testUserID, testNow); err != nil {
+			t.Fatalf("grant agent host write: %v", err)
+		}
+	}
+	h.seedTaskResources(t)
+}
+
+// seedTaskResources prepares the observed resources and heartbeats the package and controlled
+// write fixtures need. Package submissions require a recent heartbeat and existing package rows;
+// controlled operation plans require their concrete target resource.
+func (h *harness) seedTaskResources(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	observed := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	for _, name := range []string{"nginx", "redis"} {
+		id := corepackages.PackageResourceID(domain.NodeID(testNodeID), name, "amd64")
+		if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO resources
+			(id, kind, node_id, display_name, visibility, provenance_source,
+			 provenance_observed_at, updated_at)
+			VALUES (?, 'package', ?, ?, 'active', 'agent_discovery', ?, ?)`,
+			id, testNodeID, name, observed, observed); err != nil {
+			t.Fatalf("seed package resource %s: %v", name, err)
+		}
+	}
+	if _, err := h.store.Database().Writer().ExecContext(ctx, `INSERT INTO resources
+		(id, kind, node_id, display_name, visibility, provenance_source,
+		 provenance_observed_at, updated_at)
+		VALUES (?, 'systemd_unit', ?, 'task-fixture.service', 'active', 'agent_discovery', ?, ?)`,
+		testSystemdResource, testNodeID, observed, observed); err != nil {
+		t.Fatalf("seed systemd resource: %v", err)
+	}
+	if _, err := h.store.Database().Writer().ExecContext(ctx,
+		`UPDATE nodes SET last_heartbeat_at = ?`, observed); err != nil {
+		t.Fatalf("seed node heartbeats: %v", err)
 	}
 }
 
-// operator builds an instance-scoped human actor with the task permissions.
+// testHostWriteRole maps each host write used by these fixtures to one exact custom role.
+func testHostWriteRole(permission domain.Permission) (domain.CustomRoleID, string) {
+	switch permission {
+	case domain.PermissionSystemdUnitWrite:
+		return testUnitWriterRole, "task-unit-writer"
+	case domain.PermissionPackageUpgrade:
+		return testPackageWriterRole, "task-package-upgrader"
+	case domain.PermissionDockerContainerWrite:
+		return testDockerWriterRole, "task-container-writer"
+	default:
+		panic("unsupported fixture host write permission: " + string(permission))
+	}
+}
+
+// ensureTestHostPermission grants one exact host write to the fixture owner through a persistent
+// custom role. The role contains only that permission; no test receives an administrator preset.
+func ensureTestHostPermission(t *testing.T, h *harness, permission domain.Permission) {
+	t.Helper()
+	ctx := context.Background()
+	roleID, roleName := testHostWriteRole(permission)
+	if _, err := h.store.RBAC().GetCustomRole(ctx, roleID); errors.Is(err, persistence.ErrNotFound) {
+		role := domain.CustomRole{
+			ID:          roleID,
+			Name:        roleName,
+			Permissions: []domain.Permission{permission},
+			CreatedAt:   testNow,
+			UpdatedAt:   testNow,
+			CreatedBy:   testUserID,
+		}
+		if err := h.store.RBAC().CreateCustomRole(ctx, role); err != nil {
+			t.Fatalf("create fixture role %s: %v", roleName, err)
+		}
+	} else if err != nil {
+		t.Fatalf("read fixture role %s: %v", roleName, err)
+	}
+	roles, err := h.store.RBAC().ListUserCustomRoles(ctx, testUserID)
+	if err != nil {
+		t.Fatalf("list fixture user roles: %v", err)
+	}
+	ids := make([]domain.CustomRoleID, 0, len(roles)+1)
+	found := false
+	for _, role := range roles {
+		ids = append(ids, role.ID)
+		if role.ID == roleID {
+			found = true
+		}
+	}
+	if found {
+		return
+	}
+	ids = append(ids, roleID)
+	if err := h.store.RBAC().SetUserCustomRoles(ctx, testUserID, ids, testUserID, testNow); err != nil {
+		t.Fatalf("bind fixture role %s: %v", roleName, err)
+	}
+}
+
+// clearTestUserCustomRoles removes every custom-role binding from the fixture owner while leaving
+// the account role and scopes intact. Tests use it to isolate the exact host write under test.
+func clearTestUserCustomRoles(t *testing.T, h *harness) {
+	t.Helper()
+	if err := h.store.RBAC().SetUserCustomRoles(context.Background(), testUserID, nil, testUserID, testNow); err != nil {
+		t.Fatalf("clear fixture custom roles: %v", err)
+	}
+}
+
+// ensureTestOperationPermission grants the persistent creator permission required by one frozen
+// operation. Unregistered operations cannot be granted and are left for the refusal path.
+func ensureTestOperationPermission(t *testing.T, h *harness, operation string) {
+	t.Helper()
+	permission, _, known := domain.HostWriteRequirement(operation)
+	if !known {
+		return
+	}
+	ensureTestHostPermission(t, h, permission)
+}
+
+// fixtureOperatorPermissions adds only the exact host writes used by the default task fixtures
+// to the Operator preset. Tests that override the actor still run against the persistent grants.
+func fixtureOperatorPermissions(extra ...domain.Permission) []domain.Permission {
+	permissions := domain.PermissionsForRole(domain.RoleOperator)
+	permissions = append(permissions, domain.PermissionSystemdUnitWrite, domain.PermissionPackageUpgrade)
+	return append(permissions, extra...)
+}
+
+// operator builds an instance-scoped human actor with the task permissions and fixture host writes.
 func operator() app.Actor {
 	return app.Actor{
-		Principal: domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID, DisplayName: "Task Operator"},
-		Role:      domain.RoleOperator,
-		Scopes:    []domain.ResourceScope{domain.InstanceScope()},
-		Transport: domain.TransportREST,
+		Principal:   domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID, DisplayName: "Task Operator"},
+		Role:        domain.RoleOperator,
+		Permissions: fixtureOperatorPermissions(),
+		Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+		Transport:   domain.TransportREST,
+	}
+}
+
+// dockerPlanCreator adds only the exact container host write to the Operator preset.
+func dockerPlanCreator() app.Actor {
+	actor := operator()
+	actor.Permissions = append(domain.PermissionsForRole(domain.RoleOperator), domain.PermissionDockerContainerWrite)
+	return actor
+}
+
+// adminActor builds a resolved Administrator actor for grants and revocations that require
+// agents.manage rather than host write authority.
+func adminActor() app.Actor {
+	return app.Actor{
+		Principal:   domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID, DisplayName: "Task Admin"},
+		Role:        domain.RoleAdmin,
+		Permissions: domain.PermissionsForRole(domain.RoleAdmin),
+		Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+		Transport:   domain.TransportREST,
 	}
 }
 
@@ -193,11 +339,28 @@ func agentActor(agentID string) app.Actor {
 	return app.Actor{
 		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
 		OwningUserID:   &owner,
+		Permissions:    []domain.Permission{domain.PermissionSystemdUnitWrite},
 		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
 		Transport:      domain.TransportAgent,
 	}
+}
+
+// resolvedAgentActor loads the Agent's effective persisted grants instead of a hand-written actor.
+func resolvedAgentActor(t *testing.T, h *harness, id domain.AgentIdentityID) app.Actor {
+	t.Helper()
+	ctx := context.Background()
+	identity, err := h.store.Agents().GetAgentIdentity(ctx, id)
+	if err != nil {
+		t.Fatalf("read Agent %s: %v", id, err)
+	}
+	actor, err := controlplaneagents.CurrentAgentGrants(ctx, h.store, identity)
+	if err != nil {
+		t.Fatalf("resolve Agent %s grants: %v", id, err)
+	}
+	actor.Transport = domain.TransportAgent
+	return actor
 }
 
 // planFixtureScope mirrors the stored plan-target JSON for the raw-plan fixture.
@@ -273,32 +436,18 @@ func planFixture(t *testing.T, taskType, targetsJSON, stepsJSON string) (string,
 	return fingerprint, plan.TargetKey, string(encoded)
 }
 
-// executablePlanFixture builds the systemd restart row used by the Task Engine tests.
+// executablePlanFixture builds the exact systemd restart row used by the Task Engine tests.
 func executablePlanFixture(t *testing.T, targetsJSON, stepsJSON string) (string, string, string) {
 	t.Helper()
-	return planFixture(t, "systemd.restart", targetsJSON, stepsJSON)
+	return planFixture(t, domain.OperationSystemdRestart, targetsJSON, stepsJSON)
 }
 
 // insertPlan writes an approved plan row. Plan creation is #25/#42's work, so the test writes the
 // row the Task Engine binds to instead of pretending to plan.
 func (h *harness) insertPlan(t *testing.T, planID string, status string, targets string) {
 	t.Helper()
-	steps := `[{"step_id":"restart","operation":"systemd.restart","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
-	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
-	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
-	if targets == "" {
-		targets = `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
-	}
-	fingerprint, targetKey, provenance := executablePlanFixture(t, targets, steps)
-	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
-		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
-		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
-		 impact_provenance)
-		VALUES (?, 'systemd.restart', 'high', ?, ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
-		planID, status, fingerprint, targets, steps, testUserID, instant, expires, targetKey,
-		provenance); err != nil {
-		t.Fatalf("insert plan %s: %v", planID, err)
-	}
+	steps := `[{"step_id":"restart","operation":"` + domain.OperationSystemdRestart + `","depends_on":[],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	h.insertPlanWithOperation(t, planID, status, domain.OperationSystemdRestart, targets, steps)
 }
 
 // insertPlanWithSteps writes an approved plan row with an explicit step list.
@@ -307,18 +456,79 @@ func (h *harness) insertPlan(t *testing.T, planID string, status string, targets
 // fixture always produces a valid one.
 func (h *harness) insertPlanWithSteps(t *testing.T, planID, steps string) {
 	t.Helper()
-	targets := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
+	h.insertPlanWithOperation(t, planID, "approved", domain.OperationSystemdRestart, "", steps)
+}
+
+// insertPlanWithOperation writes one raw plan row together with its exact task type and steps.
+func (h *harness) insertPlanWithOperation(t *testing.T, planID, status, taskType, targets, steps string) {
+	t.Helper()
 	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
-	fingerprint, targetKey, provenance := executablePlanFixture(t, targets, steps)
+	if targets == "" {
+		targets = `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
+	}
+	fingerprint, targetKey, provenance := planFixture(t, taskType, targets, steps)
 	if _, err := h.store.Database().Writer().ExecContext(context.Background(), `INSERT INTO plans
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
 		 impact_provenance)
-		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
-		planID, fingerprint, targets, steps, testUserID, instant, expires, targetKey,
+		VALUES (?, ?, 'high', ?, ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
+		planID, taskType, status, fingerprint, targets, steps, testUserID, instant, expires, targetKey,
 		provenance); err != nil {
 		t.Fatalf("insert plan %s: %v", planID, err)
+	}
+}
+
+// packagePlanInput builds a valid package.upgrade plan input for one node, package names and
+// candidate version. It reuses the production parameter builder so every fixture is executable.
+func packagePlanInput(key, nodeID, candidateVersion string, names ...string) app.PlanInput {
+	updates := make([]domain.PackageUpdate, 0, len(names))
+	for _, name := range names {
+		updates = append(updates, domain.PackageUpdate{
+			Name: name, Architecture: "amd64", CurrentVersion: "1.0",
+			CandidateVersion: candidateVersion, Repository: "Ubuntu:24.04/noble-updates",
+			Security: false, SecuritySource: "none", Kind: domain.PackageUpdateKindApplication,
+		})
+	}
+	normalized, err := domain.NormalizePackageUpdates(updates)
+	if err != nil {
+		panic("build fixture package updates: " + err.Error())
+	}
+	state := domain.PackageUpdateState{
+		NodeID:  domain.NodeID(nodeID),
+		Manager: "apt",
+		Distribution: domain.PackageDistribution{
+			ID: "ubuntu", Version: "24.04", Like: []string{"debian"},
+		},
+		Supported:   true,
+		State:       domain.PackageAvailabilityAvailable,
+		Detail:      "collected",
+		CollectedAt: testNow.Add(-time.Hour),
+		ReceivedAt:  testNow.Add(-time.Hour + time.Minute),
+		Updates:     normalized,
+		Disk:        domain.PackageDisk{Known: true, Path: "/", FreeBytes: 10 << 30, TotalBytes: 40 << 30},
+	}
+	parameters, err := corepackages.StepParameters(state, normalized)
+	if err != nil {
+		panic("build fixture package parameters: " + err.Error())
+	}
+	targets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}}
+	for _, update := range normalized {
+		targets = append(targets, domain.ResourceScope{
+			Type: contract.ScopeTypeResource,
+			ID:   corepackages.PackageResourceID(domain.NodeID(nodeID), update.Name, update.Architecture),
+		})
+	}
+	return app.PlanInput{
+		TaskType: corepackages.TaskTypePackageUpgrade,
+		Targets:  targets,
+		Steps: []app.PlanStepInput{{
+			StepID:     corepackages.StepIDPackageBatch,
+			Operation:  corepackages.OperationPackageUpgrade,
+			DependsOn:  []string{},
+			Parameters: parameters,
+		}},
+		IdempotencyKey: key,
 	}
 }
 
@@ -353,6 +563,15 @@ func (h *harness) submit(t *testing.T, planID string) domain.Task {
 		t.Fatalf("submit task: %v", err)
 	}
 	return result.Value
+}
+
+// approveTestPlan records a fresh human approval for a fixture plan.
+func approveTestPlan(t *testing.T, h *harness, plan domain.Plan) {
+	t.Helper()
+	if _, err := h.engine.DecideApproval(context.Background(), planApprover(testNow), plan.ID,
+		domain.DecisionRequest{Approve: true, ExpectedFingerprint: plan.Fingerprint}); err != nil {
+		t.Fatalf("approve fixture plan %s: %v", plan.ID, err)
+	}
 }
 
 // auditEvents returns the stored audit events for one task.
@@ -513,6 +732,7 @@ func TestSubmitRequiresCurrentPermissionAndAllTargets(t *testing.T) {
 	partial.Scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}}
 	viewer := operator()
 	viewer.Role = domain.RoleViewer
+	viewer.Permissions = domain.PermissionsForRole(domain.RoleViewer)
 	checkDenied := func() {
 		t.Helper()
 		for _, actor := range []app.Actor{partial, viewer} {
@@ -700,7 +920,7 @@ func TestClaimRefusesATaskWithBrokenStepIntegrity(t *testing.T) {
 	h := newHarness(t)
 	// A plan whose step depends on a step that does not exist produces a task that would fail
 	// halfway with no way to tell which step was at fault.
-	broken := `[{"step_id":"restart","operation":"systemd.restart","depends_on":["ghost"],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
+	broken := `[{"step_id":"restart","operation":"` + domain.OperationSystemdRestart + `","depends_on":["ghost"],"failure_policy":"stop_dependents","parameters_hash":"sha256:params"}]`
 	instant := testNow.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	expires := testNow.Add(2 * time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
 	targets := `[{"scope_type":"node","scope_id":"` + testNodeID + `"}]`
@@ -709,7 +929,7 @@ func TestClaimRefusesATaskWithBrokenStepIntegrity(t *testing.T) {
 		(id, task_type, risk, status, fingerprint, targets, steps, impact, requires_approval,
 		 dry_run_only, created_by_kind, created_by_id, created_at, expires_at, target_key,
 		 impact_provenance)
-		VALUES (?, 'systemd.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
+		VALUES (?, 'systemd.unit.restart', 'high', 'approved', ?, ?, ?, '{}', 0, 0, 'user', ?, ?, ?, ?, ?)`,
 		testPlanID, fingerprint, targets, broken, testUserID, instant, expires, targetKey,
 		provenance); err != nil {
 		t.Fatalf("insert broken plan: %v", err)
@@ -736,7 +956,7 @@ func TestClaimRefusesATaskWithBrokenStepIntegrity(t *testing.T) {
 // mustBrokenTask builds a task whose step depends on a missing step.
 func mustBrokenTask(t *testing.T) domain.Task {
 	t.Helper()
-	task, err := domain.NewTask("99999999-9999-4999-8999-999999999999", "systemd.restart", contract.RiskLevelHigh,
+	task, err := domain.NewTask("99999999-9999-4999-8999-999999999999", domain.OperationSystemdRestart, contract.RiskLevelHigh,
 		domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID}, testNow)
 	if err != nil {
 		t.Fatalf("build task: %v", err)
@@ -746,7 +966,7 @@ func mustBrokenTask(t *testing.T) domain.Task {
 	// A durable task must declare a deadline; a fixture without one is refused by storage.
 	deadline := testNow.Add(tasks.DefaultTaskTTL)
 	task.ExpiresAt = &deadline
-	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
+	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, domain.OperationSystemdRestart)
 	if err != nil {
 		t.Fatalf("build step: %v", err)
 	}
@@ -852,7 +1072,7 @@ func TestClaimRefusesATaskWhoseParametersViolateTheSchema(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
 	// A plan whose step carries no parameters hash at all.
-	h.insertPlanWithSteps(t, testPlanID, `[{"step_id":"restart","operation":"systemd.restart",
+	h.insertPlanWithSteps(t, testPlanID, `[{"step_id":"restart","operation":"`+domain.OperationSystemdRestart+`",
 		"depends_on":[],"failure_policy":"stop_dependents"}]`)
 	mustSubmit(t, h, testPlanID)
 
@@ -1304,7 +1524,7 @@ func TestProgressStartsTheTaskAndPersistsSteps(t *testing.T) {
 		Attempt:  1,
 		Progress: 40,
 		Steps: []domain.TaskStep{{
-			StepID: "restart", Operation: "systemd.restart", FailurePolicy: contract.TaskStepFailurePolicyStopDependents,
+			StepID: "restart", Operation: domain.OperationSystemdRestart, FailurePolicy: contract.TaskStepFailurePolicyStopDependents,
 		}},
 	})
 	if err != nil {
@@ -1518,7 +1738,14 @@ func TestAuditFailureRollsBackTheStateChange(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
+	if err := store.Auth().SetRole(ctx, testUserID, domain.RoleOperator, testUserID, testNow); err != nil {
+		t.Fatalf("set role: %v", err)
+	}
+	if err := store.Auth().SetScopes(ctx, testUserID, []domain.ResourceScope{domain.InstanceScope()}); err != nil {
+		t.Fatalf("set scopes: %v", err)
+	}
 	h := &harness{store: store, engine: engine, clock: &testClock{now: testNow}}
+	ensureTestHostPermission(t, h, domain.PermissionSystemdUnitWrite)
 	h.insertPlan(t, testPlanID, "approved", "")
 
 	if _, err := engine.SubmitTask(ctx, operator(), testPlanID, h.planFingerprint(t, testPlanID), "audit-failure-key"); err == nil {
@@ -1824,7 +2051,7 @@ func TestResultReconcilesAPendingStepThroughRunning(t *testing.T) {
 	if _, err := h.engine.ClaimTask(ctx, agentActor(testAgentID), systemdClaim()); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	step, err := domain.HydrateTaskStep("restart", contract.StepStatusSucceeded, "systemd.restart")
+	step, err := domain.HydrateTaskStep("restart", contract.StepStatusSucceeded, domain.OperationSystemdRestart)
 	if err != nil {
 		t.Fatalf("hydrate step: %v", err)
 	}

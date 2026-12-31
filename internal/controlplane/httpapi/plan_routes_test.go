@@ -18,6 +18,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
 // planRouteAuth is a browser-session double for the plan routes.
@@ -69,12 +70,6 @@ func newPlanRouteServer(t *testing.T) (*httptest.Server, app.AuthContext) {
 	if err := store.Nodes().CreateNode(ctx, *node); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	engine, err := tasks.New(tasks.Config{
-		Store: store, AuditTx: mustAudit(t, store), Tx: store, ReadTx: store, Clock: routeClock{now: now},
-	})
-	if err != nil {
-		t.Fatalf("build task engine: %v", err)
-	}
 	actx := app.AuthContext{
 		User: domain.User{
 			ID:       routeUserID,
@@ -93,6 +88,13 @@ func newPlanRouteServer(t *testing.T) (*httptest.Server, app.AuthContext) {
 		EffectiveScopes: []domain.ResourceScope{domain.InstanceScope()},
 	}
 	seedRouteOwner(t, store, actx.User, now)
+	seedRouteSystemdUnit(t, store, now)
+	engine, err := tasks.New(tasks.Config{
+		Store: store, AuditTx: mustAudit(t, store), Tx: store, ReadTx: store, Clock: routeClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("build task engine: %v", err)
+	}
 	handler, err := httpapi.New(planRouteAuth{ctx: actx}, routeSetup{}, routeOIDC{}, httpapi.Config{
 		Plans: engine, Tasks: engine,
 	})
@@ -102,6 +104,50 @@ func newPlanRouteServer(t *testing.T) (*httptest.Server, app.AuthContext) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return server, actx
+}
+
+// routeSystemdUnitID is the observed unit target used by the controlled plan fixtures.
+func routeSystemdUnitID() domain.ResourceID {
+	return resourceid.Unit(routeNodeID, "nginx.service")
+}
+
+// seedRouteSystemdUnit records a real observed unit for the controlled plan routes.
+func seedRouteSystemdUnit(t *testing.T, store *sqlitestore.Store, now time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	identity, err := domain.NewAgentIdentity(routeAgentID, routeNodeID, "plan-route-agent-key",
+		contract.AgentKeyAlgorithmMLDsaX65, now)
+	if err != nil {
+		t.Fatalf("build route Agent: %v", err)
+	}
+	if err := identity.ApplyTrigger("enrollment_consumed", now); err != nil {
+		t.Fatalf("activate route Agent: %v", err)
+	}
+	if err := store.Agents().CreateAgentIdentity(ctx, *identity, routeUserID); err != nil {
+		t.Fatalf("create route Agent: %v", err)
+	}
+	nodeID := domain.NodeID(routeNodeID)
+	report := domain.InventoryReport{
+		BatchID:     "plan-route-inventory",
+		NodeID:      routeNodeID,
+		AgentID:     routeAgentID,
+		CollectedAt: now,
+		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
+		Resources: []domain.Resource{{
+			ID:          routeSystemdUnitID(),
+			Kind:        contract.ResourceKindSystemdUnit,
+			NodeID:      &nodeID,
+			DisplayName: "nginx.service",
+			Visibility:  contract.ResourceVisibilityActive,
+			Provenance: domain.ResourceProvenance{
+				Source:     contract.RelationshipSourceAgentDiscovery,
+				ObservedAt: now,
+			},
+		}},
+	}
+	if _, err := store.Telemetry().ApplyInventoryReport(ctx, report, now, domain.RelationshipPolicy{}); err != nil {
+		t.Fatalf("seed route inventory: %v", err)
+	}
 }
 
 // Task submission rechecks the authenticated account in its write transaction.
@@ -134,10 +180,13 @@ func mustAudit(t *testing.T, store *sqlitestore.Store) *controlplaneaudit.Servic
 func TestPlanRoutesCreateApproveAndSubmit(t *testing.T) {
 	t.Parallel()
 	server, _ := newPlanRouteServer(t)
+	unitID := routeSystemdUnitID()
 
-	createBody := `{"task_type":"package.update","targets":[{"scope_type":"node","scope_id":"` + routeNodeID +
-		`"}],"steps":[{"step_id":"update","operation":"package.update","parameters":{"package":"nginx"}}],` +
-		`"parameters":{"mode":"graceful"}}`
+	createBody := `{"task_type":"systemd.unit.restart","targets":[` +
+		`{"scope_type":"node","scope_id":"` + routeNodeID + `"},` +
+		`{"scope_type":"resource","scope_id":"` + string(unitID) + `"}],` +
+		`"steps":[{"step_id":"restart","operation":"systemd.unit.restart",` +
+		`"parameters":{"resource_id":"` + string(unitID) + `"}}]}`
 	create := planRequest(t, server, "/api/v1/plans", createBody, "")
 	if create.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201 (body %s)", create.Code, create.Body.String())
@@ -151,8 +200,8 @@ func TestPlanRoutesCreateApproveAndSubmit(t *testing.T) {
 	if err := json.Unmarshal(create.Body.Bytes(), &plan); err != nil {
 		t.Fatalf("decode plan: %v", err)
 	}
-	if plan.Status != string(contract.PlanStatusProposed) || plan.Risk != string(contract.RiskLevelHigh) {
-		t.Fatalf("plan = %+v, want a proposed high-risk plan", plan)
+	if plan.Status != string(contract.PlanStatusProposed) || plan.Risk != string(contract.RiskLevelMedium) {
+		t.Fatalf("plan = %+v, want a proposed approval-required plan", plan)
 	}
 	if plan.Fingerprint == "" {
 		t.Fatalf("plan has no fingerprint")

@@ -14,6 +14,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
+	"github.com/sagehou/FleetOps/internal/resourceid"
 )
 
 type recoveryClock struct{ now time.Time }
@@ -53,9 +54,10 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 	open()
 
 	const (
-		userID  = "aaaa0001-1111-4111-8111-aaaaaaaaaaaa"
-		nodeID  = "bbbb0002-2222-4222-8222-bbbbbbbbbbbb"
-		agentID = "33333333-3333-4333-8333-333333333333"
+		userID              = "aaaa0001-1111-4111-8111-aaaaaaaaaaaa"
+		nodeID              = "bbbb0002-2222-4222-8222-bbbbbbbbbbbb"
+		agentID             = "33333333-3333-4333-8333-333333333333"
+		systemdWriterRoleID = "aaaa0003-3333-4333-8333-aaaaaaaaaaaa"
 	)
 	c.NoError(store.Users().CreateUser(ctx, persistence.UserAccount{
 		ID: userID, Username: "recovery-owner", Status: persistence.UserStatusActive,
@@ -63,6 +65,18 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 	}), "seed the synthetic account")
 	c.NoError(store.Auth().SetRole(ctx, userID, domain.RoleOperator, userID, clock.now), "grant owner role")
 	c.NoError(store.Auth().SetScopes(ctx, userID, []domain.ResourceScope{domain.InstanceScope()}), "grant owner scopes")
+	writerRole := domain.CustomRole{
+		ID:          systemdWriterRoleID,
+		Name:        "recovery-unit-writer",
+		Description: "Minimal persistent systemd unit write grant",
+		Permissions: []domain.Permission{domain.PermissionSystemdUnitWrite},
+		CreatedAt:   clock.now,
+		UpdatedAt:   clock.now,
+		CreatedBy:   userID,
+	}
+	c.NoError(store.RBAC().CreateCustomRole(ctx, writerRole), "persist minimal systemd unit write role")
+	c.NoError(store.RBAC().SetUserCustomRoles(ctx, userID, []domain.CustomRoleID{writerRole.ID}, userID, clock.now),
+		"assign minimal systemd unit write role")
 	node, err := domain.NewNode(nodeID, "recovery-node", clock.now)
 	c.NoError(err, "create the recovery node")
 	c.NoError(node.ApplyTrigger("enrollment_completed", clock.now), "activate the node")
@@ -72,6 +86,32 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 	c.NoError(identity.ApplyTrigger("enrollment_consumed", clock.now), "activate the Agent")
 	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindSystemdLifecycle}}
 	c.NoError(store.Agents().CreateAgentIdentity(ctx, *identity, userID), "persist the Agent")
+	c.NoError(store.RBAC().SetAgentPermissionGrants(ctx, agentID,
+		[]domain.Permission{domain.PermissionSystemdUnitWrite}, userID, clock.now),
+		"grant the Agent explicit systemd unit write")
+	unitID := resourceid.Unit(domain.NodeID(nodeID), "nginx.service")
+	nodeDomainID := domain.NodeID(nodeID)
+	report := domain.InventoryReport{
+		BatchID:     "recovery-inventory",
+		NodeID:      nodeID,
+		AgentID:     agentID,
+		CollectedAt: clock.now,
+		Platform:    domain.PlatformInfo{OS: "linux", Architecture: "amd64"},
+		Resources: []domain.Resource{
+			{
+				ID: nodeID, Kind: contract.ResourceKindNode, NodeID: &nodeDomainID,
+				DisplayName: "recovery-node", Visibility: contract.ResourceVisibilityActive,
+				Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: clock.now},
+			},
+			{
+				ID: unitID, Kind: contract.ResourceKindSystemdUnit, NodeID: &nodeDomainID,
+				DisplayName: "nginx.service", Visibility: contract.ResourceVisibilityActive,
+				Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: clock.now},
+			},
+		},
+	}
+	_, err = store.Telemetry().ApplyInventoryReport(ctx, report, clock.now, domain.RelationshipPolicy{})
+	c.NoError(err, "seed the observed systemd unit")
 	owner := app.Actor{
 		Principal:    domain.Principal{Kind: contract.PrincipalKindUser, ID: userID},
 		Role:         domain.RoleOwner,
@@ -82,19 +122,25 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 		Transport:    domain.TransportREST,
 	}
 	target := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: nodeID}
+	unitTarget := domain.ResourceScope{Type: contract.ScopeTypeResource, ID: unitID}
 	ownerID := userID
 	agent := app.Actor{
 		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: agentID},
 		OwningUserID:   &ownerID,
+		Permissions:    []domain.Permission{domain.PermissionSystemdUnitWrite},
 		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{target},
 		Transport:      domain.TransportAgent,
 	}
 	created, err := engine.CreatePlan(ctx, owner, app.PlanInput{
-		TaskType: "systemd.restart",
-		Targets:  []domain.ResourceScope{target},
-		Steps:    []app.PlanStepInput{{StepID: "restart", Operation: "systemd.restart"}},
+		TaskType: domain.OperationSystemdRestart,
+		Targets:  []domain.ResourceScope{target, unitTarget},
+		Steps: []app.PlanStepInput{{
+			StepID:     "restart",
+			Operation:  domain.OperationSystemdRestart,
+			Parameters: map[string]any{domain.OperationParameterResourceID: string(unitID)},
+		}},
 	})
 	c.NoError(err, "create a recovery plan")
 	plan := created.Value

@@ -49,7 +49,8 @@ func TestAcceptedTaskSurvivesCredentialExpiry(t *testing.T) {
 		t.Fatalf("build credential service: %v", err)
 	}
 	if err := h.store.RBAC().SetAgentPermissionGrants(ctx, testAgentID,
-		[]domain.Permission{domain.PermissionTasksRead, domain.PermissionTasksOperate}, testUserID, testNow); err != nil {
+		[]domain.Permission{domain.PermissionTasksRead, domain.PermissionTasksOperate, domain.PermissionSystemdUnitWrite},
+		testUserID, testNow); err != nil {
 		t.Fatalf("grant task permissions: %v", err)
 	}
 	expires := h.clock.Now().Add(5 * time.Minute)

@@ -16,7 +16,7 @@ func TestClaimSkipsUnsupportedBacklog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	h := newHarness(t)
-	createdAt := h.seedClaimBacklog(t, testNodeID, "docker.restart")
+	createdAt := h.seedClaimBacklog(t, testNodeID, domain.OperationDockerRestart)
 
 	// The stored Agent holds only systemd_lifecycle; its self-declared Docker capability is ignored.
 	spoofed := agentActor(testAgentID)
