@@ -574,10 +574,12 @@ func TestSignedClaimCapabilityAuthorizationMatrix(t *testing.T) {
 		if err := store.Nodes().CreateNode(ctx, *other); err != nil {
 			t.Fatalf("create remote node: %v", err)
 		}
-		task := submitRouteTask(t, store, operator, "auth-empty-denied")
 		if err := setWaitGrants(ctx, server, operator, remote); err != nil {
 			t.Fatalf("narrow Agent grants: %v", err)
 		}
+		// Submit after narrowing. Revoking the last executor of pre-existing
+		// work would itself cancel that work before this poll.
+		task := submitRouteTask(t, store, operator, "auth-empty-denied")
 		status, raw, err := signedClaimResult(ctx, t, server, claimCapsBody(t, 25, []string{}))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)

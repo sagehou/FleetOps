@@ -101,7 +101,7 @@ func createDryRunResourcePlan(t *testing.T, h *harness, key string) domain.Plan 
 	ensureTestHostPermission(t, h, domain.PermissionDockerContainerWrite)
 	result, err := h.engine.CreatePlan(context.Background(), planCreator(), app.PlanInput{
 		TaskType: domain.OperationDockerRestart,
-		Targets: []domain.ResourceScope{
+		Targets:  []domain.ResourceScope{
 			{Type: contract.ScopeTypeNode, ID: testNodeID},
 			{Type: contract.ScopeTypeResource, ID: dryRunContainer},
 		},
@@ -127,7 +127,7 @@ func createDryRunNodePlan(t *testing.T, h *harness, key string) domain.Plan {
 	t.Helper()
 	result, err := h.engine.CreatePlan(context.Background(), planCreator(), app.PlanInput{
 		TaskType: domain.OperationSystemdRestart,
-		Targets: []domain.ResourceScope{
+		Targets:  []domain.ResourceScope{
 			{Type: contract.ScopeTypeNode, ID: testNodeID},
 			{Type: contract.ScopeTypeResource, ID: testSystemdResource},
 		},
@@ -280,6 +280,21 @@ func TestDryRunExecutionRefusesImpactDrift(t *testing.T) {
 	plan := createDryRunResourcePlan(t, h, "impact-drift")
 	approveTestPlan(t, h, plan)
 	addDryRunDependency(t, h)
+
+	// A submitter without container write authority must not invalidate
+	// someone else's plan or consume its approval through a drift check.
+	_, denied := h.engine.SubmitTask(t.Context(), operator(), plan.ID, plan.Fingerprint, "unauthorized-drift")
+	if !isPermissionDenied(denied) || hasAuditReason(t, h, plan.ID, "impact_snapshot_drift") {
+		t.Fatalf("unauthorized preflight reached drift handling: %v", denied)
+	}
+	stored, readErr := h.store.Plans().GetPlan(t.Context(), plan.ID)
+	if readErr != nil || stored.Status != contract.PlanStatusApproved || stored.TaskID != nil {
+		t.Fatalf("unauthorized drift check changed plan: %v", readErr)
+	}
+	approval, readErr := h.store.Plans().GetApprovalForPlan(t.Context(), plan.ID)
+	if readErr != nil || approval.Status != contract.ApprovalStatusGranted {
+		t.Fatalf("unauthorized drift check revoked approval: %v", readErr)
+	}
 
 	_, err := h.engine.SubmitTask(context.Background(), dockerPlanCreator(), plan.ID, plan.Fingerprint, "dryrun-impact-drift")
 	if !isAuthCode(err, app.AuthCodePreconditionFailed) {

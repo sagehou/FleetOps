@@ -89,8 +89,8 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 	c.NoError(store.RBAC().SetAgentPermissionGrants(ctx, agentID,
 		[]domain.Permission{domain.PermissionSystemdUnitWrite}, userID, clock.now),
 		"grant the Agent explicit systemd unit write")
-	unitID := resourceid.Unit(domain.NodeID(nodeID), "nginx.service")
-	nodeDomainID := domain.NodeID(nodeID)
+	unitID := resourceid.Unit(nodeID, "nginx.service")
+	nodeDomainID := nodeID
 	report := domain.InventoryReport{
 		BatchID:     "recovery-inventory",
 		NodeID:      nodeID,
@@ -139,7 +139,7 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 		Steps: []app.PlanStepInput{{
 			StepID:     "restart",
 			Operation:  domain.OperationSystemdRestart,
-			Parameters: map[string]any{domain.OperationParameterResourceID: string(unitID)},
+			Parameters: map[string]any{domain.OperationParameterResourceID: unitID},
 		}},
 	})
 	c.NoError(err, "create a recovery plan")

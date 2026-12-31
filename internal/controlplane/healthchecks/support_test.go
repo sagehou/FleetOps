@@ -16,6 +16,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/healthchecks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/harness/fixtures"
 	"github.com/sagehou/FleetOps/internal/persistence"
 	"github.com/sagehou/FleetOps/internal/persistence/sqlitestore"
 )
@@ -306,6 +307,7 @@ func agentActor() app.Actor {
 	return app.Actor{
 		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: testAgentID},
 		OwningUserID:   &owner,
+		Permissions:    []domain.Permission{domain.PermissionSystemdUnitWrite},
 		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}},
@@ -328,6 +330,10 @@ func (f *fixture) seedAgent(t *testing.T) {
 	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindSystemdLifecycle}}
 	if err := f.store.Agents().CreateAgentIdentity(ctx, *identity, testUserID); err != nil {
 		t.Fatalf("create agent identity: %v", err)
+	}
+	if err := fixtures.SeedTaskGrants(ctx, f.store.RBAC(), testUserID, testAgentID, testNow,
+		domain.PermissionSystemdUnitWrite); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -369,14 +375,14 @@ func (f *fixture) storeBinding(t *testing.T, id string) domain.HealthcheckBindin
 func (f *fixture) seedTask(t *testing.T) domain.Task {
 	t.Helper()
 	ctx := context.Background()
-	task, err := domain.NewTask(testTaskID, "systemd.restart", contract.RiskLevelHigh,
+	task, err := domain.NewTask(testTaskID, domain.OperationSystemdRestart, contract.RiskLevelHigh,
 		domain.Principal{Kind: contract.PrincipalKindUser, ID: testUserID}, testNow)
 	if err != nil {
 		t.Fatalf("build task: %v", err)
 	}
 	task.PlanFingerprint = "sha256:healthcheck-task"
 	task.Targets = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}}
-	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, "systemd.restart")
+	step, err := domain.HydrateTaskStep("restart", contract.TaskStepLifecycleInitial, domain.OperationSystemdRestart)
 	if err != nil {
 		t.Fatalf("build task step: %v", err)
 	}

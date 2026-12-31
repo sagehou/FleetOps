@@ -101,8 +101,8 @@ func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
 	c.NoError(err, "build submission Agent")
 	c.NoError(identity.ApplyTrigger("enrollment_consumed", now), "activate submission Agent")
 	c.NoError(store.Agents().CreateAgentIdentity(ctx, *identity, session.User.ID), "create submission Agent")
-	unitID := resourceid.Unit(domain.NodeID(nodeID), "nginx.service")
-	nodeDomainID := domain.NodeID(nodeID)
+	unitID := resourceid.Unit(nodeID, "nginx.service")
+	nodeDomainID := nodeID
 	report := domain.InventoryReport{
 		BatchID:     "submission-inventory",
 		NodeID:      nodeID,
@@ -144,9 +144,9 @@ func TestDuplicateTaskSubmissionReturnsOriginal(t *testing.T) {
 
 	create := post("/api/v1/plans", `{"task_type":"systemd.unit.restart","targets":[`+
 		`{"scope_type":"node","scope_id":"`+nodeID+`"},`+
-		`{"scope_type":"resource","scope_id":"`+string(unitID)+`"}],`+
+		`{"scope_type":"resource","scope_id":"`+unitID+`"}],`+
 		`"steps":[{"step_id":"restart","operation":"systemd.unit.restart",`+
-		`"parameters":{"resource_id":"`+string(unitID)+`"}}]}`, http.StatusCreated)
+		`"parameters":{"resource_id":"`+unitID+`"}}]}`, http.StatusCreated)
 	var plan generated.Plan
 	c.NoError(json.Unmarshal(create.Body.Bytes(), &plan), "decode plan")
 	c.Require(plan.ID != "" && plan.Fingerprint != "", "plan is missing its binding")

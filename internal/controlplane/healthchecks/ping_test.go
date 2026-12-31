@@ -308,7 +308,7 @@ func TestHealthchecksOutageDoesNotChangeTheTaskTerminalState(t *testing.T) {
 		config.Retry = domain.HealthcheckRetryPolicy{MaxAttempts: 2, BaseDelay: 10, MaxDelay: 60}
 	})
 	f.seedAgent(t)
-	binding := f.createManaged(t, testNodeID, "systemd.restart")
+	binding := f.createManaged(t, testNodeID, domain.OperationSystemdRestart)
 	engine, err := tasks.New(tasks.Config{
 		Store:       f.store,
 		AuditTx:     f.audit,

@@ -126,7 +126,7 @@ func seedRouteSystemdUnit(t *testing.T, store *sqlitestore.Store, now time.Time)
 	if err := store.Agents().CreateAgentIdentity(ctx, *identity, routeUserID); err != nil {
 		t.Fatalf("create route Agent: %v", err)
 	}
-	nodeID := domain.NodeID(routeNodeID)
+	nodeID := routeNodeID
 	report := domain.InventoryReport{
 		BatchID:     "plan-route-inventory",
 		NodeID:      routeNodeID,
@@ -184,9 +184,9 @@ func TestPlanRoutesCreateApproveAndSubmit(t *testing.T) {
 
 	createBody := `{"task_type":"systemd.unit.restart","targets":[` +
 		`{"scope_type":"node","scope_id":"` + routeNodeID + `"},` +
-		`{"scope_type":"resource","scope_id":"` + string(unitID) + `"}],` +
+		`{"scope_type":"resource","scope_id":"` + unitID + `"}],` +
 		`"steps":[{"step_id":"restart","operation":"systemd.unit.restart",` +
-		`"parameters":{"resource_id":"` + string(unitID) + `"}}]}`
+		`"parameters":{"resource_id":"` + unitID + `"}}]}`
 	create := planRequest(t, server, "/api/v1/plans", createBody, "")
 	if create.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201 (body %s)", create.Code, create.Body.String())

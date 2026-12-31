@@ -16,6 +16,7 @@ import (
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
+	"github.com/sagehou/FleetOps/internal/harness/fixtures"
 	"github.com/sagehou/FleetOps/internal/idgen"
 	"github.com/sagehou/FleetOps/internal/operations/systemd"
 	"github.com/sagehou/FleetOps/internal/persistence"
@@ -150,6 +151,10 @@ func (h *adminHarness) seed(t *testing.T) {
 	}
 	if err := h.store.Agents().UpdateAgentIdentity(ctx, *identity); err != nil {
 		t.Fatalf("store active agent: %v", err)
+	}
+	if err := fixtures.SeedTaskGrants(ctx, h.store.RBAC(), adminUserID, adminAgentID, adminNow,
+		domain.PermissionSystemdDropinWrite); err != nil {
+		t.Fatal(err)
 	}
 	nodeID := domain.NodeID(adminNodeID)
 	report := domain.InventoryReport{
@@ -411,6 +416,7 @@ func TestDropinExecutionClosesTheRevisionAndAuditsTheHashes(t *testing.T) {
 	agentActor := app.Actor{
 		Principal:      domain.Principal{Kind: contract.PrincipalKindAgent, ID: adminAgentID},
 		OwningUserID:   &owner,
+		Permissions:    []domain.Permission{domain.PermissionSystemdDropinWrite},
 		Capabilities:   []domain.AgentCapabilityKind{contract.AgentCapabilityKindSystemdLifecycle},
 		GrantsResolved: true,
 		Scopes:         []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}},

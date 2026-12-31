@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -43,6 +44,11 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 		containerA domain.ResourceID = "drift-container-a"
 		containerB domain.ResourceID = "drift-container-b"
 		containerC domain.ResourceID = "drift-container-c"
+		unit1      domain.ResourceID = "29000000-0000-4000-8000-000000000001"
+		unit2      domain.ResourceID = "29000000-0000-4000-8000-000000000002"
+		unit3      domain.ResourceID = "29000000-0000-4000-8000-000000000003"
+		unit4      domain.ResourceID = "29000000-0000-4000-8000-000000000004"
+		unit5      domain.ResourceID = "29000000-0000-4000-8000-000000000005"
 	)
 
 	store, err := sqlitestore.New(ctx, sqlitestore.Config{
@@ -91,7 +97,6 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	identity.Capabilities = []domain.AgentCapability{{Kind: contract.AgentCapabilityKindInventory}}
 	c.NoError(store.Agents().CreateAgentIdentity(ctx, *identity, operatorID), "store agent identity")
 
-	const unitID = "29000000-0000-4000-8000-000000000004"
 	makeResource := func(id domain.ResourceID, kind domain.ResourceKind) domain.Resource {
 		owner := nodeID
 		return domain.Resource{ID: id, Kind: kind, NodeID: &owner, DisplayName: string(kind) + " " + id, Visibility: contract.ResourceVisibilityActive, Provenance: domain.ResourceProvenance{Source: contract.RelationshipSourceAgentDiscovery, ObservedAt: now}}
@@ -100,7 +105,11 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 		makeResource(nodeID, contract.ResourceKindNode), makeResource(containerA, contract.ResourceKindContainer),
 		makeResource(containerB, contract.ResourceKindContainer),
 		makeResource(containerC, contract.ResourceKindContainer),
-		makeResource(unitID, contract.ResourceKindSystemdUnit),
+		makeResource(unit1, contract.ResourceKindSystemdUnit),
+		makeResource(unit2, contract.ResourceKindSystemdUnit),
+		makeResource(unit3, contract.ResourceKindSystemdUnit),
+		makeResource(unit4, contract.ResourceKindSystemdUnit),
+		makeResource(unit5, contract.ResourceKindSystemdUnit),
 	}
 	report := domain.InventoryReport{
 		BatchID:     "drift-graph-seed",
@@ -129,12 +138,29 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 		Transport:    domain.TransportREST,
 	}
 	nodeTarget := domain.ResourceScope{Type: contract.ScopeTypeNode, ID: nodeID}
-	planInput := func(key, mode string, targets ...domain.ResourceScope) app.PlanInput {
+	allUnits := []domain.ResourceID{unit1, unit2, unit3, unit4, unit5}
+	reorderedUnits := []domain.ResourceID{unit5, unit4, unit3, unit2, unit1}
+	restartPlanInput := func(key string, units []domain.ResourceID) app.PlanInput {
+		targets := make([]domain.ResourceScope, 0, len(units)+1)
+		targets = append(targets, nodeTarget)
+		steps := make([]app.PlanStepInput, 0, len(units))
+		for index, unit := range units {
+			targets = append(targets, domain.ResourceScope{Type: contract.ScopeTypeResource, ID: unit})
+			dependsOn := []string{}
+			if index > 0 {
+				dependsOn = []string{fmt.Sprintf("restart-%d", index)}
+			}
+			steps = append(steps, app.PlanStepInput{
+				StepID:     fmt.Sprintf("restart-%d", index+1),
+				Operation:  domain.OperationSystemdRestart,
+				DependsOn:  dependsOn,
+				Parameters: map[string]any{domain.OperationParameterResourceID: unit},
+			})
+		}
 		return app.PlanInput{
-			TaskType:       "package.update",
+			TaskType:       domain.OperationSystemdRestart,
 			Targets:        targets,
-			Steps:          []app.PlanStepInput{{StepID: "update", Operation: "package.update", DependsOn: []string{}, Parameters: map[string]any{"package": "nginx"}}},
-			Parameters:     map[string]any{"mode": mode},
+			Steps:          steps,
 			IdempotencyKey: key,
 		}
 	}
@@ -159,7 +185,7 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 		return events
 	}
 
-	created, err := engine.CreatePlan(ctx, operator, planInput("drift-main-plan", "graceful", nodeTarget))
+	created, err := engine.CreatePlan(ctx, operator, restartPlanInput("drift-main-plan", allUnits))
 	c.NoError(err, "create main high-risk plan")
 	mainPlan := created.Value
 	c.Require(mainPlan.Risk == contract.RiskLevelHigh && mainPlan.RequiresApproval && mainPlan.ApprovalID != nil, "main plan risk=%q requiresApproval=%v approval=%v", mainPlan.Risk, mainPlan.RequiresApproval, mainPlan.ApprovalID != nil)
@@ -170,7 +196,7 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	c.Require(approval.Status() == contract.ApprovalStatusGranted, "approval status = %q, want granted", approval.Status())
 	c.Step("granted the approval with synthetic TOTP evidence")
 
-	observe(nodeID, containerA, contract.RelationshipTypeContains, contract.RelationshipSourceAgentDiscovery, contract.ResourceVisibilityUnverified, "")
+	observe(unit1, containerA, contract.RelationshipTypeContains, contract.RelationshipSourceAgentDiscovery, contract.ResourceVisibilityUnverified, "")
 	_, err = engine.SubmitTask(ctx, operator, mainPlan.ID, mainPlan.Fingerprint, "drift-main-submit")
 	requireCode(err, app.AuthCodePreconditionFailed, "submit after related dependency")
 	c.Step("submission after the related graph change returned precondition_failed")
@@ -187,7 +213,9 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	for _, event := range eventsFor(mainPlan.ID) {
 		detail, err := json.Marshal(event.Detail)
 		c.NoError(err, "read audit detail")
-		c.Require(!strings.Contains(string(detail), "graceful"), "audit disclosed a plan parameter")
+		for _, unit := range allUnits {
+			c.Require(!strings.Contains(string(detail), unit), "audit disclosed a plan parameter")
+		}
 		driftReason := event.Detail["reason_code"] == "impact_snapshot_drift" &&
 			event.Detail["approval_id"] == approval.ID && event.Detail["plan_fingerprint"] == mainPlan.Fingerprint
 		switch event.Action {
@@ -202,7 +230,7 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	c.Require(hasRefusal && hasRevocation && hasInvalidation, "missing drift audits: refusal=%v revocation=%v invalidation=%v", hasRefusal, hasRevocation, hasInvalidation)
 	c.Step("invalidated the plan, revoked the approval, and recorded refusal, revocation and invalidation audits")
 
-	observe(nodeID, containerA, contract.RelationshipTypeContains, contract.RelationshipSourceAdmin, contract.ResourceVisibilityRemoved, ownerID)
+	observe(unit1, containerA, contract.RelationshipTypeContains, contract.RelationshipSourceAdmin, contract.ResourceVisibilityRemoved, ownerID)
 	provenance := mainPlan.ImpactProvenance
 	restored, err := graph.VerifyImpactComplete(ctx, operator, app.ImpactRequest{
 		Targets: provenance.Seeds,
@@ -219,15 +247,7 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	requireCode(err, app.AuthCodeStateTransitionRejected, "re-approve a revoked plan")
 	c.Step("restored the graph; the old approval stayed revoked and could not execute")
 
-	created, err = engine.CreatePlan(ctx, operator, app.PlanInput{
-		TaskType: domain.OperationSystemdRestart,
-		Targets:  []domain.ResourceScope{nodeTarget, {Type: contract.ScopeTypeResource, ID: unitID}},
-		Steps: []app.PlanStepInput{{
-			StepID: "restart", Operation: domain.OperationSystemdRestart,
-			Parameters: map[string]any{domain.OperationParameterResourceID: unitID},
-		}},
-		IdempotencyKey: "drift-unrelated-plan",
-	})
+	created, err = engine.CreatePlan(ctx, operator, restartPlanInput("drift-unrelated-plan", []domain.ResourceID{unit1}))
 	c.NoError(err, "create plan for unrelated graph change")
 	unrelatedPlan := created.Value
 	_, err = engine.DecideApproval(ctx, owner, unrelatedPlan.ID, domain.DecisionRequest{Approve: true, ExpectedFingerprint: unrelatedPlan.Fingerprint})
@@ -241,12 +261,12 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	c.Require(storedUnrelatedApproval.Status == contract.ApprovalStatusGranted, "unrelated change revoked the approval: %q", storedUnrelatedApproval.Status)
 	c.Step("an unrelated graph relationship did not block the approved plan from submitting")
 
-	created, err = engine.CreatePlan(ctx, operator, planInput("drift-param-old", "graceful", nodeTarget))
+	created, err = engine.CreatePlan(ctx, operator, restartPlanInput("drift-param-old", allUnits))
 	c.NoError(err, "create first parameter version")
 	oldParamPlan := created.Value
 	oldParamApproval, err := engine.DecideApproval(ctx, owner, oldParamPlan.ID, domain.DecisionRequest{Approve: true, ExpectedFingerprint: oldParamPlan.Fingerprint})
 	c.NoError(err, "approve first parameter version")
-	created, err = engine.CreatePlan(ctx, operator, planInput("drift-param-new", "immediate", nodeTarget))
+	created, err = engine.CreatePlan(ctx, operator, restartPlanInput("drift-param-new", reorderedUnits))
 	c.NoError(err, "create changed parameter version")
 	newParamPlan := created.Value
 	bound, err := store.Plans().GetPlan(ctx, unrelatedPlan.ID)
@@ -263,6 +283,8 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	}
 	c.Require(hasTaskAudit, "missing task creation audit for bound plan")
 	c.Require(newParamPlan.ID != oldParamPlan.ID && newParamPlan.Fingerprint != oldParamPlan.Fingerprint, "parameter change must create a new plan with a new fingerprint")
+	c.Require(oldParamPlan.TargetKey == newParamPlan.TargetKey, "reordered bindings must keep the same target set")
+	c.Require(oldParamPlan.Steps[0].ParametersHash != newParamPlan.Steps[0].ParametersHash, "parameter change must rebind the first step")
 	storedOld, err := store.Plans().GetPlan(ctx, oldParamPlan.ID)
 	c.NoError(err, "read superseded plan")
 	c.Require(storedOld.Status == contract.PlanStatusInvalidated && storedOld.SupersededBy != nil && *storedOld.SupersededBy == newParamPlan.ID, "superseded plan status=%q successor=%v", storedOld.Status, storedOld.SupersededBy)
@@ -287,7 +309,7 @@ func exerciseApprovalDrift(t *testing.T, c *caseRecorder) {
 	requireCode(err, app.AuthCodePlanFingerprintMismatch, "submit new version with old fingerprint")
 	c.Step("a parameter change produced a new plan version and revoked the superseded approval")
 
-	created, err = engine.CreatePlan(ctx, operator, planInput("drift-target-b", "graceful", domain.ResourceScope{Type: contract.ScopeTypeResource, ID: containerB}))
+	created, err = engine.CreatePlan(ctx, operator, restartPlanInput("drift-target-b", []domain.ResourceID{unit2}))
 	c.NoError(err, "create plan for a different target")
 	targetPlan := created.Value
 	c.Require(targetPlan.Fingerprint != oldParamPlan.Fingerprint, "a different target reused the old fingerprint")

@@ -384,6 +384,9 @@ func (s *Service) refusePlanExecution(ctx context.Context, actor app.Actor, plan
 	switch reason {
 	case planDriftImpact, planDriftTarget:
 		if err := s.invalidateDriftedPlan(ctx, actor, plan, reason, detail); err != nil {
+			if problem, ok := app.AsAuthError(err); ok && problem.Code == app.AuthCodePermissionDenied {
+				return problem
+			}
 			return app.NewAuthError(app.AuthCodeDependencyUnavailable, "could not persist the plan invalidation")
 		}
 	default:
@@ -406,6 +409,9 @@ func (s *Service) invalidateDriftedPlan(ctx context.Context, actor app.Actor, ch
 		}
 		if stored.Fingerprint != checked.Fingerprint {
 			return persistence.ErrConflict
+		}
+		if err := checkSubmission(ctx, repos, actor, stored); err != nil {
+			return err
 		}
 		plan, err := planFromStorage(stored)
 		if err != nil {

@@ -68,6 +68,7 @@ go-format: ## Fail if any Go file is not gofmt-clean
 	if [ -n "$$unformatted" ]; then
 		echo "gofmt found unformatted files:"
 		echo "$$unformatted"
+		gofmt -d -s .
 		exit 1
 	fi
 	echo "gofmt: clean"

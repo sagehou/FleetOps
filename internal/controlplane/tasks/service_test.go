@@ -22,19 +22,19 @@ import (
 
 // Fixed identifiers keep a failure message actionable and satisfy the schema's UUID shape.
 const (
-	testUserID             = "11111111-1111-4111-8111-111111111111"
-	testNodeID             = "22222222-2222-4222-8222-222222222222"
-	testOtherNodeID        = "33333333-3333-4333-8333-333333333333"
-	testAgentID            = "44444444-4444-4444-8444-444444444444"
-	testOtherAgent         = "55555555-5555-4555-8555-555555555555"
-	testPlanID             = "66666666-6666-4666-8666-666666666666"
-	testSecondPlan         = "77777777-7777-4777-8777-777777777777"
-	testNodeGroup          = "88888888-8888-4888-8888-888888888888"
-	testFingerprint        = "sha256:task-engine-service"
-	testSystemdResource    = "task-fixture-systemd-unit"
-	testUnitWriterRole     = "f0000000-0000-4000-8000-000000000001"
-	testPackageWriterRole  = "f0000000-0000-4000-8000-000000000002"
-	testDockerWriterRole   = "f0000000-0000-4000-8000-000000000003"
+	testUserID            = "11111111-1111-4111-8111-111111111111"
+	testNodeID            = "22222222-2222-4222-8222-222222222222"
+	testOtherNodeID       = "33333333-3333-4333-8333-333333333333"
+	testAgentID           = "44444444-4444-4444-8444-444444444444"
+	testOtherAgent        = "55555555-5555-4555-8555-555555555555"
+	testPlanID            = "66666666-6666-4666-8666-666666666666"
+	testSecondPlan        = "77777777-7777-4777-8777-777777777777"
+	testNodeGroup         = "88888888-8888-4888-8888-888888888888"
+	testFingerprint       = "sha256:task-engine-service"
+	testSystemdResource   = "task-fixture-systemd-unit"
+	testUnitWriterRole    = "f0000000-0000-4000-8000-000000000001"
+	testPackageWriterRole = "f0000000-0000-4000-8000-000000000002"
+	testDockerWriterRole  = "f0000000-0000-4000-8000-000000000003"
 )
 
 // testNow is the fixed epoch for the service tests.
@@ -291,10 +291,10 @@ func ensureTestOperationPermission(t *testing.T, h *harness, operation string) {
 
 // fixtureOperatorPermissions adds only the exact host writes used by the default task fixtures
 // to the Operator preset. Tests that override the actor still run against the persistent grants.
-func fixtureOperatorPermissions(extra ...domain.Permission) []domain.Permission {
+func fixtureOperatorPermissions() []domain.Permission {
 	permissions := domain.PermissionsForRole(domain.RoleOperator)
 	permissions = append(permissions, domain.PermissionSystemdUnitWrite, domain.PermissionPackageUpgrade)
-	return append(permissions, extra...)
+	return permissions
 }
 
 // operator builds an instance-scoped human actor with the task permissions and fixture host writes.

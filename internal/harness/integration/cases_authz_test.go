@@ -384,11 +384,6 @@ func TestGraphBothEndpoints(t *testing.T) {
 // Fault and revocation fixtures need a real, narrowly authorized lease before
 // injecting the fault. The signed product case uses the management API.
 func seedUnitWriteGrants(ctx context.Context, c *caseRecorder, store *sqlitestore.Store, user, agent string, now time.Time) {
-	const roleID = "28900000-0000-4000-8000-000000000001"
-	writes := []domain.Permission{domain.PermissionSystemdUnitWrite}
-	c.NoError(store.RBAC().CreateCustomRole(ctx, domain.CustomRole{
-		ID: roleID, Name: "unit-writer", Permissions: writes, CreatedBy: user, CreatedAt: now, UpdatedAt: now,
-	}), "create unit writer role")
-	c.NoError(store.RBAC().SetUserCustomRoles(ctx, user, []domain.CustomRoleID{roleID}, user, now), "authorize unit operator")
-	c.NoError(store.RBAC().SetAgentPermissionGrants(ctx, agent, writes, user, now), "authorize unit executor")
+	c.NoError(fixtures.SeedTaskGrants(ctx, store.RBAC(), user, agent, now, domain.PermissionSystemdUnitWrite),
+		"authorize unit operator and executor")
 }
