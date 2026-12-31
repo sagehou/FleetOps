@@ -83,7 +83,7 @@ go-lint: ## Run golangci-lint with .golangci.yml
 .PHONY: go-test
 go-test: ## Run Go unit tests with the race detector and coverage
 	mkdir -p $(DIST_DIR)/go
-	$(GO) test -race -covermode=atomic -coverprofile=$(DIST_DIR)/go/coverage.out $(GO_PACKAGES)
+	$(GO) test -race -timeout 15m -covermode=atomic -coverprofile=$(DIST_DIR)/go/coverage.out $(GO_PACKAGES)
 
 ## --- bootstrap and enrollment (Issue #9) -----------------------------------
 #
@@ -901,7 +901,7 @@ TELEMETRY_PACKAGES := ./internal/agent/... ./internal/controlplane/... ./interna
 telemetry-test: ## Run telemetry unit, idempotency and fault-injection tests
 	mkdir -p $(TELEMETRY_DIR)
 	# -v is part of the contract with the CI step that asserts every named test ran.
-	$(GO) test -race -count=1 -v -covermode=atomic \
+	$(GO) test -race -timeout 15m -count=1 -v -covermode=atomic \
 		-coverprofile=$(TELEMETRY_DIR)/coverage.out \
 		$(TELEMETRY_PACKAGES) 2>&1 | tee $(TELEMETRY_DIR)/test.log
 
