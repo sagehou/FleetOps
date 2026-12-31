@@ -61,7 +61,7 @@ the ability to perform these catalogued operations for the one Agent identity th
 | Socket group | `fleetops-agent` (the Agent's group) | Only the Agent account can open the socket. |
 | Pinned key file | `/etc/fleetops-helper/agent.pub`, `root:root 0644` | The helper never trusts a key a request supplies. It re-reads the file when it changes, so a revocation is effective on the next call. |
 | Audit journal | `/var/log/fleetops-helper/audit.jsonl`, `0600`, fsynced per record | The helper's own evidence; append-only and rotated at a size bound. |
-| State | none | The helper keeps no database. Nonces live in memory for one authorization window. |
+| Replay state | `/var/log/fleetops-helper/audit.jsonl.replay`, 0700 | Host invocation markers persist across restarts and journal rotation. |
 
 Two independent gates protect every call:
 
@@ -180,7 +180,7 @@ The built-in floor from `internal/domain` always applies and cannot be removed:
 | Detail | 512 bytes, single line | Host output is untrusted external data; it never becomes a multi-line log injection or an unbounded journal record. |
 | Request frame | 64 KiB | A peer cannot make the helper allocate without bound. |
 | Response frame | 8 KiB | The helper cannot answer with more than the caller agreed to read. |
-| Nonce cache | 8192 entries, expiry-pruned | A full cache refuses rather than evicting an unexpired nonce, which would reopen the replay window. |
+| Nonce cache and persistent markers | 8192 entries each, expiry-pruned | Both refuse new reservations at capacity to protect unexpired nonces. |
 
 ## Audit
 
@@ -207,6 +207,32 @@ Two orderings are deliberate:
 The authoritative audit chain remains the Control Plane's (#33). The task transition is recorded
 there, and the helper journal joins on `task_id`, `request_id`, `plan_fingerprint` and
 `plan_binding_digest`.
+
+### Signed invocation replay across Linux restarts (#291)
+
+The production file journal reserves each host invocation in a private
+`audit.jsonl.replay` directory next to the configured journal. Keep this
+directory on the same local persistent volume, owned by the helper (0700).
+Do not rotate, remove or restore it separately. A marker contains only the
+nonce digest and the last valid instant including clock tolerance. Directory
+locking serializes overlapping helpers. The helper syncs the marker and
+directory before the accepted audit and rechecks validity before execution.
+A crash can consume a nonce without executing the operation. If the operation
+may have started, reconcile the outcome before taking any further action.
+
+The directory holds at most 8192 markers. Each admission prunes expired
+entries. Full, malformed or unavailable replay state prevents execution.
+Journal rotation leaves markers intact. During the first upgrade or a loss
+of replay state, stop senders and wait out the maximum signed validity plus
+both clock tolerances before accepting requests again. Use a reliable UTC
+clock. The in-memory test sink has no restart guarantee.
+
+This protects the same signed invocation. An Agent can sign another request
+with a fresh nonce. The separately approved short-lived, one-use Control
+Plane permission must also bind the logical operation before #169 can start
+production polling. Revocation committed first must deny confirmation. An
+already issued permission has a bounded start window for one operation.
+An unknown outcome requires manual reconciliation.
 
 ## Relationship to the Agent
 
@@ -312,9 +338,9 @@ journalled.
 ## Verification
 
 `make helper-verify` runs the protocol, plan-fingerprint, authorization, key-reload, policy,
-client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 63
+client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 67
 named acceptance tests ran. CI runs it as the
 `helper` job, re-checks the verified count, and separately greps the shipped helper packages for an
-execution surface. Every test uses a private Unix socket in a temporary directory, a real
+execution surface. Socket tests use a private Unix socket in a temporary directory, a real
 ML-DSA-65 key and a fake host: no test needs root, a live `systemctl`, a Docker daemon or a
 privileged runner.
