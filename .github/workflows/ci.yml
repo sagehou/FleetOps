@@ -5222,6 +5222,23 @@ jobs:
       - name: OpenAPI lint
         run: make contracts-lint
 
+      - name: Generate candidate contracts for review
+        run: |
+          make contracts-bundle
+          make contracts-generate
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: candidate-contracts
+          path: |
+            contracts/generated/fleetops.v1.bundle.json
+            contracts/generated/contract.manifest.json
+            web/src/api/contract.manifest.json
+            web/src/api/contract.bundle.json
+            web/src/api/schema.gen.ts
+            internal/domain/contract/vocabulary.gen.go
+            internal/api/generated/models.gen.go
+
       - name: Resolved bundle is reproducible
         run: |
           set -o pipefail

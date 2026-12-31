@@ -123,6 +123,12 @@ schemas:
         maxLength: 254
       role:
         $ref: '#/schemas/UserRole'
+      scopes:
+        type: array
+        uniqueItems: true
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+        description: Initial grants committed with the account. Omission requests instance access. An empty array grants no scope.
       temporary_password:
         type: string
         minLength: 16
@@ -777,3 +783,89 @@ schemas:
         maxItems: 32
         items:
           $ref: '#/schemas/LinkedIdentity'
+
+  UserScopes:
+    type: object
+    description: Stored grants without scope expansion or implicit defaults. Compare versions only for equality.
+    additionalProperties: false
+    required: [user_id, version, scopes]
+    properties:
+      user_id:
+        $ref: './common.yaml#/schemas/UserId'
+      version:
+        type: integer
+        format: int64
+        minimum: 1
+      scopes:
+        type: array
+        uniqueItems: true
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+
+  UserScopesPatch:
+    type: object
+    description: Replace supplied sets atomically. Empty arrays revoke all entries in that set. Omitted sets remain unchanged.
+    additionalProperties: false
+    required: [expected_version, scopes]
+    minProperties: 2
+    properties:
+      expected_version:
+        type: integer
+        format: int64
+        minimum: 1
+      scopes:
+        type: array
+        uniqueItems: true
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+
+  AgentGrants:
+    type: object
+    description: Stored grants without scope expansion or implicit defaults. Compare versions only for equality.
+    additionalProperties: false
+    required: [agent_id, version, scopes, permissions, permissions_explicit, scopes_explicit]
+    properties:
+      agent_id:
+        $ref: './common.yaml#/schemas/AgentIdentityId'
+      version:
+        type: integer
+        format: int64
+        minimum: 1
+      scopes:
+        type: array
+        uniqueItems: true
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      permissions:
+        type: array
+        uniqueItems: true
+        items:
+          type: string
+        description: Permission identifiers from the FleetOps permission catalog.
+      permissions_explicit:
+        type: boolean
+      scopes_explicit:
+        type: boolean
+
+  AgentGrantsPatch:
+    type: object
+    description: Replace supplied sets atomically. Empty arrays revoke all entries in that set. Omitted sets remain unchanged.
+    additionalProperties: false
+    required: [expected_version]
+    minProperties: 2
+    properties:
+      expected_version:
+        type: integer
+        format: int64
+        minimum: 1
+      scopes:
+        type: array
+        uniqueItems: true
+        items:
+          $ref: './common.yaml#/schemas/ResourceScope'
+      permissions:
+        type: array
+        uniqueItems: true
+        items:
+          type: string
+        description: Permission identifiers from the FleetOps permission catalog.
