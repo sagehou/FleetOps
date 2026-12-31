@@ -62,7 +62,11 @@ func (s *Service) GrantEmergencyOverride(ctx context.Context, actor app.Actor, p
 		}
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
-	if !canViewPlan(ctx, s.store, actor, storedPlan.Targets, storedPlan.Impact) {
+	visible, err := canViewPlan(ctx, s.store, actor, storedPlan.Targets, storedPlan.Impact)
+	if err != nil {
+		return domain.Approval{}, err
+	}
+	if !visible {
 		return refuseBeforeLoad("scope_not_granted", app.AuthCodePermissionDenied, nil)
 	}
 	plan, err := planFromStorage(storedPlan)

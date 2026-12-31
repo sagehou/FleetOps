@@ -128,7 +128,7 @@ A decision requires all of the following; any refusal is a stable problem code:
 |---|---|
 | caller holds `plans.approve` | `permission_denied` |
 | caller is a human principal | `permission_denied` |
-| caller's scopes cover every plan target | `permission_denied` |
+| caller covers every target and frozen impact resource, with `resources.read` for snapshots and `graph.read` for dependencies | `permission_denied` |
 | fresh MFA in the authenticated session | `step_up_required` |
 | approval row and plan row fingerprints agree | `plan_fingerprint_mismatch` |
 | client's `expected_fingerprint`, when supplied, matches | `plan_fingerprint_mismatch` |

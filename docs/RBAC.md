@@ -270,6 +270,10 @@ appears as a PASS line in a second job.
   requests a cooperative stop. A recorded request still needs confirmation at a
   safe checkpoint. #289 tracks remaining dispatch checks, #290 scope replacement
   and #291 the complete authorization chain.
+  For plans with frozen graph dependencies, grant the Agent both `resources.read`
+  and `graph.read` explicitly within its owner's ceiling. A lifecycle capability
+  alone does not confer graph access. Missing access prevents a claim or renewal.
+  Existing snapshots are never widened automatically.
 
 ## Node group application service (#245)
 

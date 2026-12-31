@@ -115,6 +115,12 @@ func TestFrozenImpactScopeEnforcement(t *testing.T) {
 				domain.DecisionRequest{Approve: true, ExpectedFingerprint: plan.Fingerprint}); err != nil {
 				t.Fatalf("approve with instance scope: %v", err)
 			}
+			if _, err := h.engine.RevokeApproval(ctx, approver, plan.ID, "hidden impact"); !isPermissionDenied(err) {
+				t.Fatalf("revoke hidden impact: %v", err)
+			}
+			if _, err := h.engine.GrantEmergencyOverride(ctx, approver, plan.ID, domain.EmergencyOverride{}); !isPermissionDenied(err) {
+				t.Fatalf("override hidden impact: %v", err)
+			}
 			result, err := h.engine.SubmitTask(ctx, reader, plan.ID, plan.Fingerprint, "frozen-impact-"+tc.key)
 			if !isPermissionDenied(err) || result.Value.ID != "" || result.Replayed {
 				t.Fatalf("SubmitTask hidden frozen impact = %+v, %v; want permission_denied", result, err)
@@ -144,6 +150,18 @@ func TestFrozenImpactScopeEnforcement(t *testing.T) {
 			t.Fatal("frozen impact actors must hold graph.read and resources.read")
 		}
 
+		for _, missing := range []domain.Permission{domain.PermissionGraphRead, domain.PermissionResourcesRead} {
+			restricted := reader
+			restricted.Permissions = nil
+			for _, permission := range reader.Permissions {
+				if permission != missing {
+					restricted.Permissions = append(restricted.Permissions, permission)
+				}
+			}
+			if _, err := h.engine.GetPlan(ctx, restricted, plan.ID); !isPermissionDenied(err) {
+				t.Fatalf("read without %s: %v", missing, err)
+			}
+		}
 		stored, err := h.engine.GetPlan(ctx, reader, plan.ID)
 		if err != nil || stored.ID != plan.ID {
 			t.Fatalf("GetPlan visible frozen impact = %v, %v", stored, err)

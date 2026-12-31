@@ -43,9 +43,9 @@ func frozenScope(ctx context.Context, repos persistence.Repositories, impact dom
 		add(edge.FromResourceID)
 		add(edge.ToResourceID)
 	}
-	// ResourceOwners accepts at most 4096 IDs. Resolve once per snapshot,
+	// Stay below the 999-variable SQLite compatibility limit. Resolve once per snapshot,
 	// including for an instance-scoped caller, before comparing candidates.
-	for batch := range slices.Chunk(ids, 4096) {
+	for batch := range slices.Chunk(ids, 900) {
 		owners, err := repos.ResourceGraph().ResourceOwners(ctx, batch)
 		if err != nil {
 			return impactScope{}, err
@@ -77,10 +77,13 @@ func (scope impactScope) allows(ctx context.Context, repos persistence.Repositor
 	return coversTargets(ctx, repos, actor, targets)
 }
 
-func canViewPlan(ctx context.Context, repos persistence.Repositories, actor app.Actor, targets []domain.ResourceScope, impact domain.ImpactSnapshot) bool {
+func canViewPlan(ctx context.Context, repos persistence.Repositories, actor app.Actor, targets []domain.ResourceScope, impact domain.ImpactSnapshot) (bool, error) {
 	scope, err := frozenScope(ctx, repos, impact)
-	return err == nil && (len(scope.owners) == 0 || actor.Can(domain.PermissionResourcesRead)) &&
-		scope.allows(ctx, repos, actor, targets)
+	if err != nil {
+		return false, mapPlanStoreError(err)
+	}
+	return (len(scope.owners) == 0 || actor.Can(domain.PermissionResourcesRead)) &&
+		scope.allows(ctx, repos, actor, targets), nil
 }
 
 func taskImpactScope(ctx context.Context, repos persistence.Repositories, task domain.Task) (impactScope, error) {
