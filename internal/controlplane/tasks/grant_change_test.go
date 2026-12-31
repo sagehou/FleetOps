@@ -2,11 +2,13 @@ package tasks_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/auth"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -286,6 +288,34 @@ func TestUserScopeRevocationAcrossPages(t *testing.T) {
 	if err != nil || !domain.HasInstanceScope(before.Scopes) {
 		t.Fatalf("missing original scope: %v", err)
 	}
+	head, err := h.store.Audit().AuditHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRollback := func() {
+		t.Helper()
+		checkRevocationBatch(t, h, want, false)
+		current, err := service.UserScopes(ctx, owner, testUserID)
+		if err != nil || !domain.HasInstanceScope(current.Scopes) || current.Version != before.Version {
+			t.Fatalf("failed revocation changed scopes: %+v %v", current, err)
+		}
+		got, err := h.store.Audit().AuditHead(ctx)
+		if err != nil || got != head || grantRollbackAuditCount(t, h, domain.AuditActionUserUpdated, "") != 0 {
+			t.Fatalf("failed scope replacement changed audit head: %+v %v", got, err)
+		}
+		_, err = h.store.Auth().GetIdempotency(ctx, owner.User.ID, "user.scopes/"+testUserID, auth.Digest("scope-05"))
+		if !errors.Is(err, persistence.ErrNotFound) {
+			t.Fatalf("rollback left a receipt: %v", err)
+		}
+	}
+	restart := func() {
+		t.Helper()
+		h = reopenClaimReplayHarness(t, h)
+		service, err = authsvc.New(h.store, authsvc.Config{Clock: h.clock, ChangeGrantsTx: h.engine.ChangeGrantsTx})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	events := h.events.Subscribe(ctx)
 	replace := func() (app.IdempotentResult[app.UserScopeSnapshot], error) {
 		return service.ReplaceUserScopes(ctx, owner, testUserID, []domain.ResourceScope{}, before.Version, "scope-05")
@@ -298,16 +328,37 @@ func TestUserScopeRevocationAcrossPages(t *testing.T) {
 		t.Fatal("scope rollback published a notification")
 	default:
 	}
-	checkRevocationBatch(t, h, want, false)
-	current, err := service.UserScopes(ctx, owner, testUserID)
-	if err != nil || !domain.HasInstanceScope(current.Scopes) || current.Version != before.Version {
-		t.Fatalf("failed revocation changed scopes: %+v %v", current, err)
-	}
+	checkRollback()
+	restart()
+	checkRollback()
 	first, err := replace()
 	if err != nil || first.Replayed || first.Value.Version <= before.Version || len(first.Value.Scopes) != 0 {
 		t.Fatalf("retry did not clear user scopes: %+v %v", first, err)
 	}
 	checkRevocationBatch(t, h, want, true)
+	restart()
+	current, err := service.UserScopes(ctx, owner, testUserID)
+	if err != nil || len(current.Scopes) != 0 || current.Version != first.Value.Version {
+		t.Fatalf("restart lost cleared user scope: %+v %v", current, err)
+	}
+	retry, err := replace()
+	if err != nil || !retry.Replayed || retry.Value.Version != first.Value.Version {
+		t.Fatalf("restart lost scope receipt: %+v %v", retry, err)
+	}
+	var linked int
+	err = h.store.Database().Reader().QueryRowContext(ctx, `
+		SELECT count(*) FROM audit_events u JOIN audit_events t
+		  ON json_extract(u.detail, '$.grant_change_id') = json_extract(t.detail, '$.grant_change_id')
+		 WHERE u.action = ? AND json_extract(u.detail, '$.user_id') = ?
+		   AND json_extract(u.detail, '$.reason_code') = 'user_scopes_replaced'
+		   AND json_extract(u.detail, '$.scope_count') = 0
+		   AND json_extract(u.detail, '$.version_before') = ?
+		   AND json_extract(u.detail, '$.version_after') = ?
+		   AND t.action = ? AND t.task_id IS NOT NULL`,
+		domain.AuditActionUserUpdated, testUserID, before.Version, current.Version, domain.AuditActionTaskTransitioned).Scan(&linked)
+	if err != nil || linked != count+3 || grantRollbackAuditCount(t, h, domain.AuditActionUserUpdated, "") != 1 {
+		t.Fatalf("account audit linked %d revocations: %v", linked, err)
+	}
 	if _, err := service.ReplaceUserScopes(ctx, owner, testUserID, before.Scopes, first.Value.Version, "scope-06"); err != nil {
 		t.Fatal(err)
 	}

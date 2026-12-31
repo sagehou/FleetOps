@@ -14,6 +14,9 @@ import (
 
 // SetGrants replaces only the supplied parts of an Agent snapshot.
 func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.AgentIdentityID, input app.AgentGrantInput) (app.CapabilityView, error) {
+	if actor.Principal.Kind != contract.PrincipalKindUser {
+		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied, "a human manager is required")
+	}
 	if input.IdempotencyKey != "" {
 		return app.CapabilityView{}, validationError("expected_version", "keyed changes require a grant version")
 	}
@@ -186,13 +189,11 @@ func (s *Service) replaceGrants(ctx context.Context, actor app.Actor, id domain.
 		if err != nil {
 			return err
 		}
-		if request != nil {
-			result.Value, err = readSnapshot(ctx, repos, actor, id, after, scopeExplicit, effectiveScopes)
-			if err != nil {
-				return err
-			}
-			permissions = result.Value.Permissions
+		result.Value, err = readSnapshot(ctx, repos, actor, id, after, scopeExplicit, effectiveScopes)
+		if err != nil {
+			return err
 		}
+		permissions = result.Value.Permissions
 		if err := s.appendGrantsAudit(ctx, repos, actor, agent, permissions, effectiveScopes, before, after); err != nil {
 			return err
 		}

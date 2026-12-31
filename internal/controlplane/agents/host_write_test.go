@@ -252,6 +252,20 @@ func TestAgentHostWriteSnapshotIsolation(t *testing.T) {
 			t.Fatalf("scope-only clear activated a dormant grant: %v", err)
 		}
 
+		if _, err := f.agents.SetGrants(f.ctx, f.actor, operatorAgent.ID, app.AgentGrantInput{Scopes: []domain.ResourceScope{}}); err != nil {
+			t.Fatal(err)
+		}
+		var counted int
+		err = f.store.Database().Reader().QueryRowContext(f.ctx, `
+			SELECT count(*) FROM audit_events WHERE action = ?
+			  AND json_extract(detail, '$.agent_id') = ?
+			  AND json_extract(detail, '$.permission_count') = 1
+			  AND json_extract(detail, '$.scope_count') = 0`,
+			domain.AuditActionAgentGrantsChanged, operatorAgent.ID).Scan(&counted)
+		if err != nil || counted != 2 {
+			t.Fatalf("stored permission count missing on versioned or compatibility write: %d %v", counted, err)
+		}
+
 		// A stored row that asks for more than the owner holds is still bounded at read time.
 		overgrant := append(hostWritePermissions(), domain.PermissionNodesRead)
 		if err := f.store.RBAC().SetAgentPermissionGrants(f.ctx, operatorAgent.ID, overgrant, operatorID, now); err != nil {
