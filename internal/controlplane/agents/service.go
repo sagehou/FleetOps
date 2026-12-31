@@ -1057,7 +1057,7 @@ func owningUserGrants(ctx context.Context, repos persistence.Repositories, owner
 	for _, role := range customRoles {
 		permissions = append(permissions, role.Permissions...)
 	}
-	scopes, err := expandOwnerScopes(ctx, repos, authorization.Scopes)
+	scopes, err := expandGroupScopes(ctx, repos, authorization.Scopes)
 	if err != nil {
 		return nil, nil, mapStoreError(err)
 	}

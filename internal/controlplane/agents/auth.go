@@ -210,7 +210,7 @@ func agentAuthorization(ctx context.Context, repos persistence.Repositories, age
 			scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}
 		}
 	}
-	ownerScopes, err := expandOwnerScopes(ctx, repos, authorization.Scopes)
+	ownerScopes, err := expandGroupScopes(ctx, repos, authorization.Scopes)
 	if err != nil {
 		return agentGrant{}, err
 	}
@@ -224,7 +224,12 @@ func agentAuthorization(ctx context.Context, repos persistence.Repositories, age
 		// make the reduction explicit.
 		scopes = nil
 	} else {
-		scopes = append([]domain.ResourceScope(nil), scopes...)
+		// Expand only the effective grant. Management reads and version checks
+		// must continue to use the original, unexpanded snapshot.
+		scopes, err = expandGroupScopes(ctx, repos, scopes)
+		if err != nil {
+			return agentGrant{}, err
+		}
 	}
 	permissions := domain.IntersectPermissions(grants, ownerPermissions)
 	if !hasSnapshot {
@@ -293,8 +298,8 @@ func scopesWithin(ctx context.Context, repos persistence.Repositories, ceiling, 
 	return true, nil
 }
 
-// expandOwnerScopes applies the same nested node-group expansion as human authentication.
-func expandOwnerScopes(ctx context.Context, repos persistence.Repositories, scopes []domain.ResourceScope) ([]domain.ResourceScope, error) {
+// expandGroupScopes applies the same nested node-group expansion as human authentication.
+func expandGroupScopes(ctx context.Context, repos persistence.Repositories, scopes []domain.ResourceScope) ([]domain.ResourceScope, error) {
 	if len(scopes) == 0 {
 		return []domain.ResourceScope{}, nil
 	}
@@ -320,7 +325,7 @@ func expandOwnerScopes(ctx context.Context, repos persistence.Repositories, scop
 			if errors.Is(err, persistence.ErrNotFound) {
 				continue
 			}
-			return nil, fmt.Errorf("expand owning user group scope: %w", err)
+			return nil, fmt.Errorf("expand node group scope: %w", err)
 		}
 		for _, groupID := range descendants {
 			add(domain.ResourceScope{Type: contract.ScopeTypeNodeGroup, ID: groupID})
