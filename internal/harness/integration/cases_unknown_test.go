@@ -190,8 +190,9 @@ func exerciseUnknownRecovery(t *testing.T, c *caseRecorder) {
 	owner.StepUpAt = clock.now
 	collector, err := evidence.New(evidence.Config{Store: store, Audit: recorder, Clock: clock})
 	c.NoError(err, "wire the evidence collector")
+	// Evidence covers the complete node set. The unit remains in the frozen plan.
 	snapshot, err := collector.Collect(ctx, owner, app.EvidenceCollectRequest{
-		TaskID: taskID, Scope: plan.Targets, CutoffAt: expired[0].UpdatedAt,
+		TaskID: taskID, Scope: []domain.ResourceScope{target}, CutoffAt: expired[0].UpdatedAt,
 	})
 	c.NoError(err, "freeze evidence for the uncertain attempt")
 	c.Require(snapshot.ID != "" && snapshot.PlanFingerprint == plan.Fingerprint, "wrong evidence binding")

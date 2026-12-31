@@ -190,8 +190,8 @@ func TestStepUpRefusalIsForbiddenAndAudited(t *testing.T) {
 	for index, id := range unitIDs {
 		targets = append(targets, planTarget{ScopeType: "resource", ScopeID: id})
 		step := planStep{
-			StepID:     fmt.Sprintf("restart-%d", index+1),
-			Operation:  domain.OperationSystemdRestart,
+			StepID:    fmt.Sprintf("restart-%d", index+1),
+			Operation: domain.OperationSystemdRestart,
 			Parameters: map[string]any{
 				domain.OperationParameterResourceID: id,
 			},

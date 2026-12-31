@@ -101,14 +101,14 @@ func createDryRunResourcePlan(t *testing.T, h *harness, key string) domain.Plan 
 	ensureTestHostPermission(t, h, domain.PermissionDockerContainerWrite)
 	result, err := h.engine.CreatePlan(context.Background(), planCreator(), app.PlanInput{
 		TaskType: domain.OperationDockerRestart,
-		Targets:  []domain.ResourceScope{
+		Targets: []domain.ResourceScope{
 			{Type: contract.ScopeTypeNode, ID: testNodeID},
 			{Type: contract.ScopeTypeResource, ID: dryRunContainer},
 		},
 		Steps: []app.PlanStepInput{{
-			StepID:     "restart",
-			Operation:  domain.OperationDockerRestart,
-			DependsOn:  []string{},
+			StepID:    "restart",
+			Operation: domain.OperationDockerRestart,
+			DependsOn: []string{},
 			Parameters: map[string]any{
 				domain.OperationParameterResourceID: dryRunContainer,
 			},
@@ -127,14 +127,14 @@ func createDryRunNodePlan(t *testing.T, h *harness, key string) domain.Plan {
 	t.Helper()
 	result, err := h.engine.CreatePlan(context.Background(), planCreator(), app.PlanInput{
 		TaskType: domain.OperationSystemdRestart,
-		Targets:  []domain.ResourceScope{
+		Targets: []domain.ResourceScope{
 			{Type: contract.ScopeTypeNode, ID: testNodeID},
 			{Type: contract.ScopeTypeResource, ID: testSystemdResource},
 		},
 		Steps: []app.PlanStepInput{{
-			StepID:     "restart",
-			Operation:  domain.OperationSystemdRestart,
-			DependsOn:  []string{},
+			StepID:    "restart",
+			Operation: domain.OperationSystemdRestart,
+			DependsOn: []string{},
 			Parameters: map[string]any{
 				domain.OperationParameterResourceID: testSystemdResource,
 			},
@@ -169,7 +169,7 @@ func TestDryRunPlanIsImmutableAndVersioned(t *testing.T) {
 		}
 	}
 
-	changedInput := packagePlanInput("dryrun-immutable-two", testNodeID, "1.2", "nginx")
+	changedInput := packagePlanInput("dryrun-immutable-two", "1.2", "nginx")
 	second, err := h.engine.CreatePlan(ctx, planCreator(), changedInput)
 	if err != nil {
 		t.Fatalf("create changed plan: %v", err)

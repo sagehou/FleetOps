@@ -54,7 +54,7 @@ func criticalPackagePlan(t *testing.T, h *harness, key string, blocked bool) dom
 		}
 	}
 	created, err := h.engine.CreatePlan(ctx, planCreator(),
-		packagePlanInput(key, testNodeID, "1.1", criticalPackageNames...))
+		packagePlanInput(key, "1.1", criticalPackageNames...))
 	if err != nil {
 		t.Fatalf("create critical package plan: %v", err)
 	}

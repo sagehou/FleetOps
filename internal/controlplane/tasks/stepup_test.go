@@ -250,7 +250,7 @@ func TestStepUpIsBoundToThePlanFingerprint(t *testing.T) {
 
 	// A different plan (different target) cannot inherit the approval or its step-up.
 	other, err := h.engine.CreatePlan(ctx, planCreator(),
-		packagePlanInput("stepup-binding-b", testNodeID, "1.1", "redis"))
+		packagePlanInput("stepup-binding-b", "1.1", "redis"))
 	if err != nil {
 		t.Fatalf("CreatePlan other: %v", err)
 	}

@@ -244,7 +244,7 @@ func TestClaimReclaimAndProgressRequireExactStepPermissions(t *testing.T) {
 			[]domain.Permission{domain.PermissionPackageUpgrade}, testUserID, testNow); err != nil {
 			t.Fatalf("set wrong agent permission: %v", err)
 		}
-		actor := resolvedAgentActor(t, h, testAgentID)
+		actor := resolvedAgentActor(t, h)
 		claim, err := h.engine.ClaimTask(t.Context(), actor, systemdClaim())
 		if !isPermissionDenied(err) || claim.Task != nil || claim.Attempt != 0 || !claim.LeaseExpiry.IsZero() {
 			t.Fatalf("claim with wrong persisted permission = %+v, %v; want permission_denied", claim, err)
@@ -258,7 +258,7 @@ func TestClaimReclaimAndProgressRequireExactStepPermissions(t *testing.T) {
 		h.insertPlan(t, testPlanID, "approved", "")
 		task := h.submit(t, testPlanID)
 		setStoredAgentCapabilities(t, h, contract.AgentCapabilityKindDockerLifecycle)
-		actor := resolvedAgentActor(t, h, testAgentID)
+		actor := resolvedAgentActor(t, h)
 		claim, err := h.engine.ClaimTask(t.Context(), actor, systemdClaim())
 		if err != nil && !isPermissionDenied(err) {
 			t.Fatalf("claim with missing matching capability = %v", err)
@@ -310,7 +310,7 @@ func TestClaimReclaimAndProgressRequireExactStepPermissions(t *testing.T) {
 			[]domain.Permission{domain.PermissionPackageUpgrade}, testUserID, testNow); err != nil {
 			t.Fatalf("set wrong agent permission: %v", err)
 		}
-		actor := resolvedAgentActor(t, h, testAgentID)
+		actor := resolvedAgentActor(t, h)
 		claim, err := h.engine.ClaimTask(t.Context(), actor, systemdClaim())
 		if !isPermissionDenied(err) || claim.Task != nil || claim.Attempt != 0 || !claim.LeaseExpiry.IsZero() {
 			t.Fatalf("reclaim with wrong persisted permission = %+v, %v; want permission_denied", claim, err)
@@ -375,7 +375,7 @@ func TestClaimReclaimAndProgressRequireExactStepPermissions(t *testing.T) {
 			[]domain.Permission{domain.PermissionPackageUpgrade}, testUserID, testNow); err != nil {
 			t.Fatalf("set wrong agent permission: %v", err)
 		}
-		actor := resolvedAgentActor(t, h, testAgentID)
+		actor := resolvedAgentActor(t, h)
 		_, err := h.engine.ReportTaskProgress(t.Context(), actor, app.TaskProgress{
 			TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 10,
 		})

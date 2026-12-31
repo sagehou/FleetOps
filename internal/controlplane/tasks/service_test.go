@@ -348,16 +348,16 @@ func agentActor(agentID string) app.Actor {
 }
 
 // resolvedAgentActor loads the Agent's effective persisted grants instead of a hand-written actor.
-func resolvedAgentActor(t *testing.T, h *harness, id domain.AgentIdentityID) app.Actor {
+func resolvedAgentActor(t *testing.T, h *harness) app.Actor {
 	t.Helper()
 	ctx := context.Background()
-	identity, err := h.store.Agents().GetAgentIdentity(ctx, id)
+	identity, err := h.store.Agents().GetAgentIdentity(ctx, testAgentID)
 	if err != nil {
-		t.Fatalf("read Agent %s: %v", id, err)
+		t.Fatalf("read Agent %s: %v", testAgentID, err)
 	}
 	actor, err := controlplaneagents.CurrentAgentGrants(ctx, h.store, identity)
 	if err != nil {
-		t.Fatalf("resolve Agent %s grants: %v", id, err)
+		t.Fatalf("resolve Agent %s grants: %v", testAgentID, err)
 	}
 	actor.Transport = domain.TransportAgent
 	return actor
@@ -481,7 +481,7 @@ func (h *harness) insertPlanWithOperation(t *testing.T, planID, status, taskType
 
 // packagePlanInput builds a valid package.upgrade plan input for one node, package names and
 // candidate version. It reuses the production parameter builder so every fixture is executable.
-func packagePlanInput(key, nodeID, candidateVersion string, names ...string) app.PlanInput {
+func packagePlanInput(key, candidateVersion string, names ...string) app.PlanInput {
 	updates := make([]domain.PackageUpdate, 0, len(names))
 	for _, name := range names {
 		updates = append(updates, domain.PackageUpdate{
@@ -495,7 +495,7 @@ func packagePlanInput(key, nodeID, candidateVersion string, names ...string) app
 		panic("build fixture package updates: " + err.Error())
 	}
 	state := domain.PackageUpdateState{
-		NodeID:  domain.NodeID(nodeID),
+		NodeID:  testNodeID,
 		Manager: "apt",
 		Distribution: domain.PackageDistribution{
 			ID: "ubuntu", Version: "24.04", Like: []string{"debian"},
@@ -512,11 +512,11 @@ func packagePlanInput(key, nodeID, candidateVersion string, names ...string) app
 	if err != nil {
 		panic("build fixture package parameters: " + err.Error())
 	}
-	targets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: nodeID}}
+	targets := []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: testNodeID}}
 	for _, update := range normalized {
 		targets = append(targets, domain.ResourceScope{
 			Type: contract.ScopeTypeResource,
-			ID:   corepackages.PackageResourceID(domain.NodeID(nodeID), update.Name, update.Architecture),
+			ID:   corepackages.PackageResourceID(testNodeID, update.Name, update.Architecture),
 		})
 	}
 	return app.PlanInput{

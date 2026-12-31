@@ -43,7 +43,7 @@ func planApprover(at time.Time) app.Actor {
 
 // highRiskPlanInput is a high-risk package.upgrade plan targeting one package on one node.
 func highRiskPlanInput(key string) app.PlanInput {
-	return packagePlanInput(key, testNodeID, "1.1", "nginx")
+	return packagePlanInput(key, "1.1", "nginx")
 }
 
 func TestPlanRiskGradingAndApprovalRequirement(t *testing.T) {
@@ -149,7 +149,7 @@ func TestPlanCreateIsIdempotentAndFingerprintBound(t *testing.T) {
 		t.Fatalf("a retried create must return the original plan")
 	}
 
-	changed := packagePlanInput("plan-create-key-one", testNodeID, "1.2", "nginx")
+	changed := packagePlanInput("plan-create-key-one", "1.2", "nginx")
 	_, err = h.engine.CreatePlan(ctx, planCreator(), changed)
 	if err == nil {
 		t.Fatalf("a reused key with changed content must be refused")
@@ -353,7 +353,7 @@ func TestParameterChangeInvalidatesTheDecision(t *testing.T) {
 		t.Fatalf("approve first plan: %v", err)
 	}
 
-	changedInput := packagePlanInput("parameter-change-second", testNodeID, "1.2", "nginx")
+	changedInput := packagePlanInput("parameter-change-second", "1.2", "nginx")
 	second, err := h.engine.CreatePlan(ctx, planCreator(), changedInput)
 	if err != nil {
 		t.Fatalf("second plan: %v", err)

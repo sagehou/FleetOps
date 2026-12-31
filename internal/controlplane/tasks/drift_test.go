@@ -151,7 +151,7 @@ func TestDryRunSupersessionRevokesGrantAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	approveDriftPlan(t, h, first.Value)
-	next := packagePlanInput("replacement-plan", testNodeID, "1.2", "nginx")
+	next := packagePlanInput("replacement-plan", "1.2", "nginx")
 	writer.failAfter = domain.AuditActionPlanSuperseded
 	if _, err := h.engine.CreatePlan(ctx, planCreator(), next); err == nil {
 		t.Fatal("supersession survived an audit failure")
