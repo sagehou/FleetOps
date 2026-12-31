@@ -2383,6 +2383,7 @@ helper-verify: helper-test helper-coverage ## Run the restricted-helper gate and
 		TestHelperDurableReplayBoundary \
 		TestHelperRejectsReplayAfterRestart \
 		TestHelperDeniesUnavailableReplayStore \
+		TestHelperRechecksExpiryAfterAcceptance \
 		TestHelperRejectsATargetOutsideTheAllowlist \
 		TestHelperRejectsAProtectedTarget \
 		TestHelperDerivesTheResourceIdentityItself \

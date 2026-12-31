@@ -590,13 +590,11 @@ func (s *Server) process(parent context.Context, request protocol.Request, recor
 			ReasonCode: protocol.ReasonBusy, Detail: "the helper is busy; nothing was executed"}
 	}
 
-	if journal, ok := s.audit.(*Journal); ok {
-		if err := journal.reserveInvocation(record.NonceDigest, request.ExpiresAtTime(), s.now()); err != nil {
-			if errors.Is(err, protocol.ErrBusy) {
-				return s.refuse(record, err, protocol.StatusFailed)
-			}
-			return s.refuse(record, err, protocol.StatusDenied)
+	if err := s.audit.reserveInvocation(record.NonceDigest, request.ExpiresAtTime(), s.now()); err != nil {
+		if errors.Is(err, protocol.ErrBusy) {
+			return s.refuse(record, err, protocol.StatusFailed)
 		}
+		return s.refuse(record, err, protocol.StatusDenied)
 	}
 
 	// Record the accepted decision before the host call. An operation the helper cannot record

@@ -61,7 +61,7 @@ the ability to perform these catalogued operations for the one Agent identity th
 | Socket group | `fleetops-agent` (the Agent's group) | Only the Agent account can open the socket. |
 | Pinned key file | `/etc/fleetops-helper/agent.pub`, `root:root 0644` | The helper never trusts a key a request supplies. It re-reads the file when it changes, so a revocation is effective on the next call. |
 | Audit journal | `/var/log/fleetops-helper/audit.jsonl`, `0600`, fsynced per record | The helper's own evidence; append-only and rotated at a size bound. |
-| State | none | The helper keeps no database. Nonces live in memory for one authorization window. |
+| Replay state | `/var/log/fleetops-helper/audit.jsonl.replay`, 0700 | Host invocation markers persist across restarts and journal rotation. |
 
 Two independent gates protect every call:
 
@@ -180,7 +180,7 @@ The built-in floor from `internal/domain` always applies and cannot be removed:
 | Detail | 512 bytes, single line | Host output is untrusted external data; it never becomes a multi-line log injection or an unbounded journal record. |
 | Request frame | 64 KiB | A peer cannot make the helper allocate without bound. |
 | Response frame | 8 KiB | The helper cannot answer with more than the caller agreed to read. |
-| Nonce cache | 8192 entries, expiry-pruned | A full cache refuses rather than evicting an unexpired nonce, which would reopen the replay window. |
+| Nonce cache and persistent markers | 8192 entries each, expiry-pruned | Both refuse new reservations at capacity to protect unexpired nonces. |
 
 ## Audit
 
@@ -338,9 +338,9 @@ journalled.
 ## Verification
 
 `make helper-verify` runs the protocol, plan-fingerprint, authorization, key-reload, policy,
-client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 63
+client, node-adapter and Agent-wiring tests with the race detector, and asserts each of the 67
 named acceptance tests ran. CI runs it as the
 `helper` job, re-checks the verified count, and separately greps the shipped helper packages for an
-execution surface. Every test uses a private Unix socket in a temporary directory, a real
+execution surface. Socket tests use a private Unix socket in a temporary directory, a real
 ML-DSA-65 key and a fake host: no test needs root, a live `systemctl`, a Docker daemon or a
 privileged runner.

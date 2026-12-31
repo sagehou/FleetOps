@@ -6,7 +6,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sagehou/FleetOps/internal/privileged/helper"
 	"github.com/sagehou/FleetOps/internal/privileged/protocol"
@@ -105,5 +107,43 @@ func TestHelperDeniesUnavailableReplayStore(t *testing.T) {
 	}
 	if calls := f.host.Calls(); len(calls) != 0 {
 		t.Fatalf("the host executed without a durable replay store: %v", calls)
+	}
+}
+
+type delayedAcceptance struct {
+	helper.AuditSink
+	accepted atomic.Bool
+}
+
+func (a *delayedAcceptance) Record(ctx context.Context, record helper.AuditRecord) error {
+	if err := a.AuditSink.Record(ctx, record); err != nil {
+		return err
+	}
+	if record.Phase == "accepted" {
+		a.accepted.Store(true)
+	}
+	return nil
+}
+
+func TestHelperRechecksExpiryAfterAcceptance(t *testing.T) {
+	journal, err := helper.OpenJournal(helper.JournalConfig{Path: filepath.Join(t.TempDir(), "audit.jsonl")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = journal.Close() })
+	audit := &delayedAcceptance{AuditSink: journal}
+	f := newFixture(t, func(config *helper.Config) {
+		config.Audit = audit
+		config.Now = func() time.Time {
+			if audit.accepted.Load() {
+				return time.Now().Add(protocol.MaxValidity + protocol.MaxClockSkew)
+			}
+			return time.Now()
+		}
+	})
+	response := f.send(t, f.request(t, nil))
+	if !audit.accepted.Load() || response.Status != protocol.StatusDenied ||
+		response.ReasonCode != protocol.ReasonAuthorizationExpired || len(f.host.Calls()) != 0 {
+		t.Fatalf("expired during audit: status=%s reason=%s calls=%d", response.Status, response.ReasonCode, len(f.host.Calls()))
 	}
 }

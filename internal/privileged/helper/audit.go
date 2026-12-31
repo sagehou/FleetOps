@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // Audit journal.
@@ -76,6 +77,8 @@ type AuditRecord struct {
 //
 // A sink error is not advisory: the helper refuses an operation it cannot record.
 type AuditSink interface {
+	// Wrapping a journal must preserve its restart protection.
+	reserveInvocation(digest string, expires, now time.Time) error
 	Record(ctx context.Context, record AuditRecord) error
 }
 
@@ -213,6 +216,9 @@ type MemoryAudit struct {
 }
 
 var _ AuditSink = (*MemoryAudit)(nil)
+
+// MemoryAudit is test-only. The server still checks its in-memory nonce cache.
+func (*MemoryAudit) reserveInvocation(string, time.Time, time.Time) error { return nil }
 
 // Record appends one record.
 func (m *MemoryAudit) Record(_ context.Context, record AuditRecord) error {
