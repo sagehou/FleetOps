@@ -127,8 +127,13 @@ A missing write permission prevents a lease even when the Agent advertises suppo
 An unregistered operation may appear in a dry run but cannot authorize dispatch.
 The cancelling holder can still learn that it must stop without renewing its lease.
 
-These checks apply to the stored task targets. Verification of indirect changes
-and host-side confirmation before each side effect remain tracked under #291.
+The frozen impact also constrains plan access, approval, submission, lease
+checks and grant changes. Resolve current ownership for direct and indirect
+resources, intermediate path entries and both ends of blocked edges. A graph
+dependency requires both `resources.read` and `graph.read` across the entire
+snapshot. A partial match cannot authorize a filtered copy of a frozen plan.
+Reading an impact grants no additional write authority. Identifying every
+indirect modification and confirming each side effect remain tracked under #291.
 Production polling remains disabled.
 
 Changes to preset roles, custom roles, Agent grants and server capabilities

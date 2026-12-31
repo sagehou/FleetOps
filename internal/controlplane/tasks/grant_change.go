@@ -208,22 +208,26 @@ func (v *grantView) authority(task domain.Task) (taskAuthority, error) {
 	if err != nil {
 		return taskAuthority{}, err
 	}
+	scope, err := taskImpactScope(v.ctx, v.repos, task)
+	if err != nil {
+		return taskAuthority{}, err
+	}
 	result := taskAuthority{id: task.ID}
 	result.creator = creator.Can(domain.PermissionTasksOperate) && holdsStepPermissions(creator, task) &&
-		coversTargets(v.ctx, v.repos, creator, task.Targets)
+		scope.allows(v.ctx, v.repos, creator, task.Targets)
 	if task.ClaimedByAgentID != nil {
 		holder, err := v.agent(*task.ClaimedByAgentID)
 		if err != nil {
 			return taskAuthority{}, err
 		}
-		result.executor = v.canExecute(holder, task)
+		result.executor = v.canExecute(holder, task, scope)
 		return result, nil
 	}
 	if err := v.loadAgents(); err != nil {
 		return taskAuthority{}, err
 	}
 	for _, candidate := range v.agents {
-		if v.canExecute(candidate, task) {
+		if v.canExecute(candidate, task, scope) {
 			result.executor = true
 			break
 		}
@@ -231,7 +235,7 @@ func (v *grantView) authority(task domain.Task) (taskAuthority, error) {
 	return result, nil
 }
 
-func (v *grantView) canExecute(candidate claimSnapshot, task domain.Task) bool {
+func (v *grantView) canExecute(candidate claimSnapshot, task domain.Task, scope impactScope) bool {
 	return candidate.CoversTaskTarget(task) && holdsStepPermissions(candidate.grants, task) &&
-		coversTargets(v.ctx, v.repos, candidate.grants, task.Targets)
+		scope.allows(v.ctx, v.repos, candidate.grants, task.Targets)
 }

@@ -97,6 +97,9 @@ func (s *Service) CreatePlan(ctx context.Context, actor app.Actor, input app.Pla
 	if err != nil {
 		return app.IdempotentResult[domain.Plan]{}, err
 	}
+	if !canViewPlan(ctx, s.store, actor, targets, impact) {
+		return app.IdempotentResult[domain.Plan]{}, app.NewAuthError(app.AuthCodePermissionDenied, "the plan impact is outside the caller's scope")
+	}
 	assessment, err := domain.AssessRisk(operations, targets, impact)
 	if err != nil {
 		return app.IdempotentResult[domain.Plan]{}, validationError("steps", err.Error())
@@ -285,7 +288,7 @@ func (s *Service) GetPlan(ctx context.Context, actor app.Actor, id domain.PlanID
 	if err != nil {
 		return domain.Plan{}, mapPlanStoreError(err)
 	}
-	if !s.actorHasScopesFor(ctx, actor, plan.Targets) {
+	if !canViewPlan(ctx, s.store, actor, plan.Targets, plan.Impact) {
 		return domain.Plan{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -322,7 +325,7 @@ func (s *Service) DecideApproval(ctx context.Context, actor app.Actor, planID do
 	if err != nil {
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
-	if !s.actorHasScopesFor(ctx, actor, storedPlan.Targets) {
+	if !canViewPlan(ctx, s.store, actor, storedPlan.Targets, storedPlan.Impact) {
 		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
@@ -511,7 +514,7 @@ func (s *Service) RevokeApproval(ctx context.Context, actor app.Actor, planID do
 	if err != nil {
 		return domain.Approval{}, mapPlanStoreError(err)
 	}
-	if !s.actorHasScopesFor(ctx, actor, storedPlan.Targets) {
+	if !canViewPlan(ctx, s.store, actor, storedPlan.Targets, storedPlan.Impact) {
 		return domain.Approval{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"the plan targets a resource outside the caller's scope")
 	}
