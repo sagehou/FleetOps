@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
@@ -34,6 +35,26 @@ func currentPrincipal(ctx context.Context, repos persistence.Repositories, princ
 	return app.Actor{}, app.NewAuthError(app.AuthCodePermissionDenied, "the task principal is unavailable")
 }
 
+// Plans and tasks share one operation policy, including while calculating
+// revocation. Never infer an operation from a capability or task prefix.
+func holdsOperation(actor app.Actor, taskType, operation string) bool {
+	permission, capability, known := domain.HostWriteRequirement(operation)
+	if !known || operation != taskType || !actor.Can(permission) {
+		return false
+	}
+	return actor.Principal.Kind != contract.PrincipalKindAgent ||
+		(actor.GrantsResolved && slices.Contains(actor.Capabilities, capability))
+}
+
+func holdsStepPermissions(actor app.Actor, task domain.Task) bool {
+	for _, step := range task.Steps {
+		if !holdsOperation(actor, task.Type, step.Operation) {
+			return false
+		}
+	}
+	return len(task.Steps) != 0
+}
+
 // A request may lose authority while waiting on preflight checks or the writer.
 // Conversely, a subsequent grant must not widen the request being processed.
 func checkSubmission(ctx context.Context, repos persistence.Repositories, actor app.Actor, plan persistence.StoredPlan) error {
@@ -47,6 +68,14 @@ func checkSubmission(ctx context.Context, repos persistence.Repositories, actor 
 	for _, caller := range []app.Actor{actor, current} {
 		if err := requireOperate(caller); err != nil {
 			return err
+		}
+		if len(plan.Steps) == 0 {
+			return app.NewAuthError(app.AuthCodePermissionDenied, "the plan has no authorized operation")
+		}
+		for _, step := range plan.Steps {
+			if !holdsOperation(caller, plan.TaskType, step.Operation) {
+				return app.NewAuthError(app.AuthCodePermissionDenied, "the plan requires an operation grant")
+			}
 		}
 		if !coversTargets(ctx, repos, caller, plan.Targets) {
 			return app.NewAuthError(app.AuthCodePermissionDenied, "the plan exceeds the submitter's scope")
@@ -88,6 +117,11 @@ func checkTaskPrincipals(ctx context.Context, repos persistence.Repositories, ta
 	}
 	if err := requireOperate(creator); err != nil {
 		return err
+	}
+	// CurrentAgentGrants already intersects the stored snapshot with the
+	// active owner's current permissions. It never infers host writes.
+	if !holdsStepPermissions(creator, task) || !holdsStepPermissions(executor, task) {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "the task requires an operation grant")
 	}
 	if len(task.Targets) == 0 || !coversTargets(ctx, repos, creator, task.Targets) ||
 		!coversTargets(ctx, repos, executor, task.Targets) {

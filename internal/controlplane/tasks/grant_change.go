@@ -3,7 +3,6 @@ package tasks
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/controlplane/agents"
@@ -235,20 +234,4 @@ func (v *grantView) authority(task domain.Task) (taskAuthority, error) {
 func (v *grantView) canExecute(candidate claimSnapshot, task domain.Task) bool {
 	return candidate.CoversTaskTarget(task) && holdsStepPermissions(candidate.grants, task) &&
 		coversTargets(v.ctx, v.repos, candidate.grants, task.Targets)
-}
-
-func holdsStepPermissions(actor app.Actor, task domain.Task) bool {
-	if len(task.Steps) == 0 {
-		return false
-	}
-	for _, step := range task.Steps {
-		permission, capability, known := domain.HostWriteRequirement(step.Operation)
-		if !known || task.Type != step.Operation || !actor.Can(permission) {
-			return false
-		}
-		if actor.Principal.Kind == contract.PrincipalKindAgent && !slices.Contains(actor.Capabilities, capability) {
-			return false
-		}
-	}
-	return true
 }
