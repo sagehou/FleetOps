@@ -109,8 +109,9 @@ An Agent has its own snapshot of permissions and scopes:
 - capability-derived permissions snapshotted at enrollment in
   `rbac_agent_permission_grants`, together with an explicit snapshot marker;
 - explicit permission grants stored in the same table by an authorized grant operation;
-- an explicit scope narrowing in `rbac_agent_scope_grants`, or its node binding when no narrowing
-  exists.
+- an explicit scope narrowing in `rbac_agent_scope_grants`. Only an identity with no scope rows
+  and no `scope_explicit` marker falls back to its bound node. An explicit empty array removes
+  all scope. A later permission-only replacement preserves that decision.
 
 The effective Agent permission set is the intersection of that snapshot with the owning user's
 current permissions. The effective scope is the intersection of the Agent scope with the owning
@@ -120,6 +121,28 @@ An explicit Agent snapshot caps the permissions available through the owning
 account. An empty snapshot grants nothing. Enrollment derives read permissions
 from capabilities. Legacy identities without a snapshot marker retain compatible
 reads but cannot acquire host writes, even from leftover permission rows.
+
+### User scope replacement
+
+A human with `users.manage` may replace another active user's scopes inside both the authenticated
+and current administrator ceilings. Only an Owner can manage an Admin or another Owner. An empty
+array clears scopes. Disable clears scopes and advances the revision. Re-enabling the account or
+retrying a prior request does not restore the old grants. Reads report stored scopes without
+expanding descendant groups. The public routes are pending contract review in #290.
+
+### Versioned Agent grants
+
+The management service returns the stored snapshot and explicit markers. Only the capability
+view reports effective grants. A dormant read permission can remain stored during a scope-only
+clear without becoming effective. An explicit permission replacement checks the full proposed
+set against the owner. The management service checks a human manager, the bound node, the old and proposed
+scope, and the owner's current ceiling under the authorization writer. It hashes the replay
+key and a canonical request that includes the expected version and distinguishes absent fields
+from empty arrays. Each manager and Agent pair has a separate key namespace. An authorized
+retry returns the original stored snapshot without issuing grants again. Both the current
+scope and saved result must still be visible. A changed request conflicts, as does a new key
+with a stale version. A failed write rolls back its replay record, audit, revisions and task
+changes together. The public management contract remains under review in #290.
 
 ### Host writes
 
@@ -166,8 +189,10 @@ administrator reviews and reauthorizes it. The last active Owner still cannot be
 
 ## Audit
 
-Every custom-role creation, update and archive, every role assignment and every Agent grant change
-appends `rbac.*` audit events with stable identifiers and permission names. An authenticated REST
+Role changes record stable identifiers and permission names. Agent grant and user scope
+replacements record counts, revisions, the owner or target, a reason code and a server-generated
+change ID. Revoked tasks carry the same ID and their individual task IDs. Held attempts also
+record the executor and attempt number. An authenticated REST
 refusal or an MCP authorizer refusal appends `authz.denied` with a stable reason and the requested
 scope; credentials, headers, request bodies and free-form text are never included.
 
@@ -183,8 +208,13 @@ decisions, custom-role union and no-escalation tests, nested-group scope project
 and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
 scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
 account-deactivation revocation test, the unresolved-capability fail-closed case and the real
-Agent-route denial-audit wiring test. The job requires all 30 named acceptance tests in
-`make rbac-verify` to run and pass. Five checks cover ADR-0011.
+Agent-route denial-audit wiring test. The job requires all 34 named acceptance tests in
+`make rbac-verify` to run and pass. The following checks cover ADR-0011.
+
+- `TestGrantOwnerDisabledBeforeWrite` checks that a concurrent disable leaves no grant or receipt.
+- `TestGrantRevisionUpgradeFrom0041` checks existing snapshots through upgrade and restart.
+- `TestUserScopeGrantReplayAndAccountRecovery` covers disabled accounts and late retries.
+- `TestGrantRevisionRaceAndAuthorizedReplay` covers competing revisions and reauthorization.
 
 - `TestRoleReductionPrunesAgentWrites` covers shared roles, overlapping permissions,
   201 identities for one owner, audit rollback and restart.

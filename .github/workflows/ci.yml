@@ -62,9 +62,9 @@ jobs:
   go:
     name: go
     runs-on: ubuntu-latest
-    # The full race suite now includes the export-job package; the previous 20-minute ceiling
-    # was already close to the observed runtime and cancelled a healthy run mid-test.
-    timeout-minutes: 30
+    # The full race suite took 28m40s on run 52867186260. Leave time
+    # for the host builds and smoke checks after the tests complete.
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1632,7 +1632,8 @@ jobs:
   telemetry:
     name: telemetry
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # Includes the full control plane plus repeated network fault tests.
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

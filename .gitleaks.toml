@@ -92,3 +92,10 @@ regexes = [
     '''^AKIAEXAMPLEKEY$''',
     '''^test-only-aws-secret$''',
 ]
+
+# Synthetic replay label in the original #290 task fixture. Never a credential.
+[[allowlists]]
+description = "Historical Agent scope-clear test idempotency label"
+condition = "AND"
+paths = ['''^internal/controlplane/tasks/grant_change_test\.go$''']
+regexes = ['''^scope-clear-290$''']

@@ -54,6 +54,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/grantwrite"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/idgen"
@@ -2048,6 +2049,17 @@ func (s *Service) recordAuditOutcome(ctx context.Context, repos persistence.Repo
 	payload := make(map[string]any, len(detail)+3)
 	for key, value := range detail {
 		payload[key] = value
+	}
+	if changeID := grantwrite.ChangeID(ctx); changeID != "" {
+		payload["grant_change_id"] = changeID
+		if task.ClaimedByAgentID != nil {
+			attempt, err := repos.Tasks().LatestAttempt(ctx, task.ID)
+			if err != nil {
+				return err
+			}
+			payload["attempt"] = attempt.Attempt
+			payload["agent_id"] = *task.ClaimedByAgentID
+		}
 	}
 	payload["task_id"] = task.ID
 	payload["task_status"] = string(task.Status())

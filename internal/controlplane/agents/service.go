@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/controlplane/grantwrite"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/identity"
@@ -248,7 +249,7 @@ func (s *Service) CreateEnrollment(ctx context.Context, actor app.Actor, input a
 	if err := requireOperate(actor); err != nil {
 		return app.IdempotentResult[app.EnrollmentIssued]{}, err
 	}
-	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
+	if err := grantwrite.ValidateKey(input.IdempotencyKey); err != nil {
 		return app.IdempotentResult[app.EnrollmentIssued]{}, err
 	}
 	if input.NodeID == "" {
@@ -527,7 +528,7 @@ func (s *Service) RotateCredential(ctx context.Context, actor app.Actor, id doma
 		return app.IdempotentResult[app.CredentialRotationResult]{}, app.NewAuthError(app.AuthCodePermissionDenied,
 			"only the Agent that owns the identity may rotate its key")
 	}
-	if err := validateIdempotencyKey(input.IdempotencyKey); err != nil {
+	if err := grantwrite.ValidateKey(input.IdempotencyKey); err != nil {
 		return app.IdempotentResult[app.CredentialRotationResult]{}, err
 	}
 	if input.NewKeyAlgorithm != identity.AlgorithmMLDSA65 {
@@ -859,72 +860,6 @@ func (s *Service) ListCapabilities(ctx context.Context, actor app.Actor, id doma
 	return view, nil
 }
 
-// SetGrants replaces the Agent's explicit permission and scope snapshot.
-func (s *Service) SetGrants(ctx context.Context, actor app.Actor, id domain.AgentIdentityID, input app.AgentGrantInput) (app.CapabilityView, error) {
-	if err := requireOperate(actor); err != nil {
-		return app.CapabilityView{}, err
-	}
-	agent, err := s.GetAgent(ctx, actor, id)
-	if err != nil {
-		return app.CapabilityView{}, err
-	}
-	if agent.Status() == contract.AgentIdentityStatusRevoked {
-		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeConflict, "a revoked Agent cannot receive grants")
-	}
-	requested := domain.UnionPermissions(input.Permissions)
-	for _, permission := range requested {
-		if !domain.IsKnownPermission(permission) {
-			return app.CapabilityView{}, validationError("permissions", "the grant contains an undeclared permission")
-		}
-	}
-	callerPermissions := actor.Permissions
-	if callerPermissions == nil {
-		callerPermissions = domain.PermissionsForRole(actor.Role)
-	}
-	if !domain.PermissionsSubset(requested, callerPermissions) {
-		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the Agent grant contains a permission the caller does not hold")
-	}
-	scopes := input.Scopes
-	if len(scopes) == 0 {
-		scopes = []domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}
-	}
-	for _, scope := range scopes {
-		if _, scopeErr := domain.NewResourceScope(scope.Type, scope.ID); scopeErr != nil {
-			return app.CapabilityView{}, validationError("scopes", scopeErr.Error())
-		}
-	}
-	callerCovers, err := scopesWithin(ctx, s.store, actor.Scopes, scopes)
-	if err != nil {
-		return app.CapabilityView{}, err
-	}
-	if !callerCovers {
-		return app.CapabilityView{}, app.NewAuthError(app.AuthCodePermissionDenied,
-			"the Agent scope exceeds the caller's resource scope")
-	}
-	effectiveScopes := append([]domain.ResourceScope(nil), scopes...)
-	now := s.now()
-	if s.tasks == nil {
-		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
-	}
-	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
-		if err := verifyGrantChange(ctx, repos, actor, agent, requested, effectiveScopes); err != nil {
-			return err
-		}
-		if err := repos.RBAC().SetAgentPermissionGrants(ctx, agent.ID, requested, actor.Principal.ID, now); err != nil {
-			return err
-		}
-		if err := repos.RBAC().SetAgentScopeGrants(ctx, agent.ID, effectiveScopes, actor.Principal.ID, now); err != nil {
-			return err
-		}
-		return s.appendGrantsAudit(ctx, repos, actor, agent, requested, effectiveScopes)
-	})
-	if err != nil {
-		return app.CapabilityView{}, mapStoreError(err)
-	}
-	return s.ListCapabilities(ctx, actor, id)
-}
-
 // SetCapabilities replaces the Agent's granted capability families.
 //
 // This is the explicit grant an operator needs before an Agent may claim a mutating task type.
@@ -991,7 +926,7 @@ func (s *Service) SetCapabilities(ctx context.Context, actor app.Actor, id domai
 		return app.CapabilityView{}, app.NewAuthError(app.AuthCodeDependencyUnavailable, "task authorization check unavailable")
 	}
 	err = persistence.GrantChangeTx(s.tasks.ChangeGrantsTx).Write(ctx, s.store, func(ctx context.Context, repos persistence.Repositories) error {
-		if err := verifyGrantChange(ctx, repos, actor, agent, derived, targets); err != nil {
+		if err := verifyGrantChange(ctx, repos, actor, agent, derived, targets, nil); err != nil {
 			return err
 		}
 		current, err := repos.Agents().GetAgentIdentity(ctx, agent.ID)
@@ -1131,7 +1066,7 @@ func owningUserGrants(ctx context.Context, repos persistence.Repositories, owner
 
 // Re-read both ceilings under the lock that replaces the snapshot. A role
 // reduction committed after the request was authenticated must win the race.
-func verifyGrantChange(ctx context.Context, repos persistence.Repositories, actor app.Actor, expected domain.AgentIdentity, requested []domain.Permission, scopes []domain.ResourceScope) error {
+func verifyGrantChange(ctx context.Context, repos persistence.Repositories, actor app.Actor, expected domain.AgentIdentity, requested []domain.Permission, scopes, previous []domain.ResourceScope) error {
 	agent, err := repos.Agents().GetAgentIdentity(ctx, expected.ID)
 	if err != nil {
 		return err
@@ -1172,6 +1107,15 @@ func verifyGrantChange(ctx context.Context, repos persistence.Repositories, acto
 	if !domain.PermissionsSubset(requested, caller.Permissions) || !domain.PermissionsSubset(requested, ownerPermissions) {
 		return app.NewAuthError(app.AuthCodePermissionDenied, "the grant exceeds current permissions")
 	}
+	// A manager must be allowed to replace the old scope. The owner only
+	// needs to cover the result, so a stale broad grant can be repaired.
+	visible, err := scopesWithin(ctx, repos, caller.Scopes, previous)
+	if err != nil {
+		return err
+	}
+	if !visible {
+		return app.NewAuthError(app.AuthCodePermissionDenied, "the current grant exceeds the caller's scope")
+	}
 	targets := append([]domain.ResourceScope{{Type: contract.ScopeTypeNode, ID: agent.NodeID}}, scopes...)
 	for _, ceiling := range [][]domain.ResourceScope{caller.Scopes, ownerScopes} {
 		allowed, err := scopesWithin(ctx, repos, ceiling, targets)
@@ -1193,15 +1137,12 @@ func (s *Service) appendGrantsAudit(
 	agent domain.AgentIdentity,
 	permissions []domain.Permission,
 	scopes []domain.ResourceScope,
+	before, after int64,
 ) error {
 	now := s.now()
 	transport := actor.Transport
 	if transport == "" {
 		transport = domain.TransportREST
-	}
-	permissionValues := make([]string, 0, len(permissions))
-	for _, permission := range permissions {
-		permissionValues = append(permissionValues, string(permission))
 	}
 	eventID, err := s.newID()
 	if err != nil {
@@ -1228,9 +1169,14 @@ func (s *Service) appendGrantsAudit(
 			RedactedFieldCount: 0,
 		},
 		Detail: map[string]any{
-			"agent_id":    agent.ID,
-			"permissions": permissionValues,
-			"scope_count": len(scopes),
+			"agent_id":         agent.ID,
+			"owner_id":         agent.OwningUserID,
+			"grant_change_id":  grantwrite.ChangeID(ctx),
+			"reason_code":      "agent_grants_replaced",
+			"permission_count": len(permissions),
+			"scope_count":      len(scopes),
+			"version_before":   before,
+			"version_after":    after,
 		},
 	}
 	_, err = repos.Audit().AppendAuditEvent(ctx, event)
@@ -1412,26 +1358,6 @@ func clampLimit(limit int) int {
 		return persistence.MaxPageLimit
 	}
 	return limit
-}
-
-func validateIdempotencyKey(key string) error {
-	if key == "" {
-		return app.NewAuthError(app.AuthCodeIdempotencyKeyRequired, "an Idempotency-Key header is required")
-	}
-	if len(key) < 8 || len(key) > 128 {
-		return validationError("Idempotency-Key", "idempotency key must be between 8 and 128 characters")
-	}
-	for _, char := range key {
-		switch {
-		case char >= 'a' && char <= 'z':
-		case char >= 'A' && char <= 'Z':
-		case char >= '0' && char <= '9':
-		case char == '.', char == '_', char == ':', char == '-':
-		default:
-			return validationError("Idempotency-Key", "idempotency key contains an unsupported character")
-		}
-	}
-	return nil
 }
 
 // SignedAuthorizationRequest is one Agent-signed operation envelope plus the bindings the

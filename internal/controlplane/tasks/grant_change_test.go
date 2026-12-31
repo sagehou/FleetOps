@@ -2,11 +2,13 @@ package tasks_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/sagehou/FleetOps/internal/app"
+	"github.com/sagehou/FleetOps/internal/auth"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -137,32 +139,7 @@ func TestRoleChangeRevokesHostTasksInWriter(t *testing.T) {
 	ctx := t.Context()
 	h := newHarness(t)
 	seedGrantChange(t, h)
-	owner := app.AuthContext{User: domain.User{
-		ID: "28900000-0000-4000-8000-000000000001", Username: "grant-owner",
-		Role: domain.RoleOwner, Status: domain.UserStatusActive, Scopes: []domain.ResourceScope{domain.InstanceScope()},
-	}}
-	if err := h.store.Users().CreateUser(ctx, persistence.UserAccount{
-		ID: owner.User.ID, Username: owner.User.Username, DisplayName: "Grant Owner",
-		Status: persistence.UserStatusActive, CreatedAt: testNow, UpdatedAt: testNow,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.store.Auth().SetRole(ctx, owner.User.ID, owner.User.Role, owner.User.ID, testNow); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.store.Auth().SetScopes(ctx, owner.User.ID, owner.User.Scopes); err != nil {
-		t.Fatal(err)
-	}
-	current, err := authsvc.CurrentUserGrants(ctx, h.store, owner.User.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner.User.Permissions = current.Permissions
-	owner.EffectiveScopes = current.Scopes
-	service, err := authsvc.New(h.store, authsvc.Config{Clock: h.clock, ChangeGrantsTx: h.engine.ChangeGrantsTx})
-	if err != nil {
-		t.Fatal(err)
-	}
+	service, owner := grantManager(t, h)
 	role, err := service.CreateRole(ctx, owner, app.RoleCreateInput{
 		Name: "unit-writer", Permissions: []domain.Permission{domain.PermissionSystemdUnitWrite},
 	})
@@ -199,4 +176,199 @@ func TestRoleChangeRevokesHostTasksInWriter(t *testing.T) {
 			t.Fatalf("role restoration resurrected Agent grants: %v, %v", grants, err)
 		}
 	}
+}
+
+func TestScopeClearRevokesAcrossPagesAndSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t)
+	seedGrantChange(t, h)
+	const count = persistence.MaxPageLimit + 1
+	want := seedRevocationBatch(t, h, count)
+	want[fmt.Sprintf("abcd0000-0000-4000-8000-%012d", count+1)] = contract.TaskStatusCancelled
+	admin := operator()
+	admin.Role = domain.RoleAdmin
+	service := newAgentService(t, h)
+	base, _, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearRequest := app.AgentGrantInput{Scopes: []domain.ResourceScope{}, IdempotencyKey: "scope-01"}
+	first, err := service.ReplaceGrants(ctx, admin, testAgentID, clearRequest, base)
+	if err != nil || first.Replayed || len(first.Value.Scopes) != 0 || len(first.Value.Permissions) != 1 {
+		t.Fatalf("clear scopes only: %v", err)
+	}
+	checkRevocationBatch(t, h, want, true)
+	version, explicit, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
+	if err != nil || !explicit {
+		t.Fatalf("scope marker missing: %v", err)
+	}
+	h = reopenClaimReplayHarness(t, h)
+	service = newAgentService(t, h)
+	current, marked, err := h.store.RBAC().AgentGrantVersion(ctx, testAgentID)
+	if err != nil || !marked || current != version {
+		t.Fatalf("restart changed scope state: %v", err)
+	}
+	retry, err := service.ReplaceGrants(ctx, admin, testAgentID, clearRequest, base)
+	if err != nil || !retry.Replayed || retry.Value.Version != version {
+		t.Fatalf("restart lost idempotent response: %v", err)
+	}
+	var linked int
+	err = h.store.Database().Reader().QueryRowContext(ctx, `
+		SELECT count(*) FROM audit_events g JOIN audit_events t
+		  ON json_extract(g.detail, '$.grant_change_id') = json_extract(t.detail, '$.grant_change_id')
+		 WHERE g.action = ? AND json_extract(g.detail, '$.owner_id') = ?
+		   AND json_extract(g.detail, '$.reason_code') = 'agent_grants_replaced'
+		   AND json_extract(g.detail, '$.version_after') = ?
+		   AND t.action = ? AND t.task_id IS NOT NULL`,
+		domain.AuditActionAgentGrantsChanged, testUserID, version, domain.AuditActionTaskTransitioned).Scan(&linked)
+	if err != nil || linked != count+1 {
+		t.Fatalf("linked revocations after restart = %d, want %d: %v", linked, count+1, err)
+	}
+	actor, err := service.ResolveAgentActor(ctx, testAgentID)
+	if err != nil || len(actor.Scopes) != 0 {
+		t.Fatalf("restart restored the bound node: %v", err)
+	}
+	if _, err := service.SetGrants(ctx, admin, testAgentID, app.AgentGrantInput{Scopes: []domain.ResourceScope{domain.InstanceScope()}}); err != nil {
+		t.Fatal(err)
+	}
+	checkRevocationBatch(t, h, want, true)
+}
+
+func grantManager(t *testing.T, h *harness) (*authsvc.Service, app.AuthContext) {
+	t.Helper()
+	ctx := t.Context()
+	owner := app.AuthContext{User: domain.User{
+		ID: "28900000-0000-4000-8000-000000000001", Username: "grant-owner",
+		Role: domain.RoleOwner, Status: domain.UserStatusActive, Scopes: []domain.ResourceScope{domain.InstanceScope()},
+	}}
+	if err := h.store.Users().CreateUser(ctx, persistence.UserAccount{
+		ID: owner.User.ID, Username: owner.User.Username, DisplayName: "Grant Owner",
+		Status: persistence.UserStatusActive, CreatedAt: testNow, UpdatedAt: testNow,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Auth().SetRole(ctx, owner.User.ID, owner.User.Role, owner.User.ID, testNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Auth().SetScopes(ctx, owner.User.ID, owner.User.Scopes); err != nil {
+		t.Fatal(err)
+	}
+	current, err := authsvc.CurrentUserGrants(ctx, h.store, owner.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.User.Permissions = current.Permissions
+	owner.EffectiveScopes = current.Scopes
+	service, err := authsvc.New(h.store, authsvc.Config{Clock: h.clock, ChangeGrantsTx: h.engine.ChangeGrantsTx})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service, owner
+}
+
+func TestUserScopeRevocationAcrossPages(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fault := &secondPageAuditFailure{}
+	h := newHarnessWith(t, func(cfg *tasks.Config) {
+		fault.AuditTxRecorder = cfg.AuditTx
+		cfg.AuditTx = fault
+	})
+	seedGrantChange(t, h)
+	service, owner := grantManager(t, h)
+	const count = persistence.MaxPageLimit + 1
+	want := seedRevocationBatch(t, h, count)
+	for id, state := range want {
+		if state == contract.TaskStatusApproved {
+			want[id] = contract.TaskStatusCancelled
+		}
+	}
+	before, err := service.UserScopes(ctx, owner, testUserID)
+	if err != nil || !domain.HasInstanceScope(before.Scopes) {
+		t.Fatalf("missing original scope: %v", err)
+	}
+	head, err := h.store.Audit().AuditHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRollback := func() {
+		t.Helper()
+		checkRevocationBatch(t, h, want, false)
+		current, err := service.UserScopes(ctx, owner, testUserID)
+		if err != nil || !domain.HasInstanceScope(current.Scopes) || current.Version != before.Version {
+			t.Fatalf("failed revocation changed scopes: %+v %v", current, err)
+		}
+		got, err := h.store.Audit().AuditHead(ctx)
+		if err != nil || got != head || grantRollbackAuditCount(t, h, domain.AuditActionUserUpdated, "") != 0 {
+			t.Fatalf("failed scope replacement changed audit head: %+v %v", got, err)
+		}
+		_, err = h.store.Auth().GetIdempotency(ctx, owner.User.ID, "user.scopes/"+testUserID, auth.Digest("scope-05"))
+		if !errors.Is(err, persistence.ErrNotFound) {
+			t.Fatalf("rollback left a receipt: %v", err)
+		}
+	}
+	restart := func() {
+		t.Helper()
+		h = reopenClaimReplayHarness(t, h)
+		service, err = authsvc.New(h.store, authsvc.Config{Clock: h.clock, ChangeGrantsTx: h.engine.ChangeGrantsTx})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := h.events.Subscribe(ctx)
+	replace := func() (app.IdempotentResult[app.UserScopeSnapshot], error) {
+		return service.ReplaceUserScopes(ctx, owner, testUserID, []domain.ResourceScope{}, before.Version, "scope-05")
+	}
+	if _, err := replace(); err == nil || fault.calls != count {
+		t.Fatalf("expected second-page failure, calls=%d: %v", fault.calls, err)
+	}
+	select {
+	case <-events:
+		t.Fatal("scope rollback published a notification")
+	default:
+	}
+	checkRollback()
+	restart()
+	checkRollback()
+	first, err := replace()
+	if err != nil || first.Replayed || first.Value.Version <= before.Version || len(first.Value.Scopes) != 0 {
+		t.Fatalf("retry did not clear user scopes: %+v %v", first, err)
+	}
+	checkRevocationBatch(t, h, want, true)
+	restart()
+	current, err := service.UserScopes(ctx, owner, testUserID)
+	if err != nil || len(current.Scopes) != 0 || current.Version != first.Value.Version {
+		t.Fatalf("restart lost cleared user scope: %+v %v", current, err)
+	}
+	retry, err := replace()
+	if err != nil || !retry.Replayed || retry.Value.Version != first.Value.Version {
+		t.Fatalf("restart lost scope receipt: %+v %v", retry, err)
+	}
+	var linked int
+	err = h.store.Database().Reader().QueryRowContext(ctx, `
+		SELECT count(*) FROM audit_events u JOIN audit_events t
+		  ON json_extract(u.detail, '$.grant_change_id') = json_extract(t.detail, '$.grant_change_id')
+		 WHERE u.action = ? AND json_extract(u.detail, '$.user_id') = ?
+		   AND json_extract(u.detail, '$.reason_code') = 'user_scopes_replaced'
+		   AND json_extract(u.detail, '$.scope_count') = 0
+		   AND json_extract(u.detail, '$.version_before') = ?
+		   AND json_extract(u.detail, '$.version_after') = ?
+		   AND t.action = ? AND t.task_id IS NOT NULL`,
+		domain.AuditActionUserUpdated, testUserID, before.Version, current.Version, domain.AuditActionTaskTransitioned).Scan(&linked)
+	if err != nil || linked != count+3 || grantRollbackAuditCount(t, h, domain.AuditActionUserUpdated, "") != 1 {
+		t.Fatalf("account audit linked %d revocations: %v", linked, err)
+	}
+	if _, err := service.ReplaceUserScopes(ctx, owner, testUserID, before.Scopes, first.Value.Version, "scope-06"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := replace()
+	if err != nil || !again.Replayed || again.Value.Version != first.Value.Version {
+		t.Fatalf("lost original receipt: %+v %v", again, err)
+	}
+	current, err = service.UserScopes(ctx, owner, testUserID)
+	if err != nil || !domain.HasInstanceScope(current.Scopes) {
+		t.Fatalf("replay cleared newer grants: %v", err)
+	}
+	checkRevocationBatch(t, reopenClaimReplayHarness(t, h), want, true)
 }

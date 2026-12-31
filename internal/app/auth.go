@@ -448,6 +448,8 @@ type AuthService interface {
 
 	ListUsers(ctx context.Context, actx AuthContext, page PageRequest) (ListResult[domain.User], error)
 	CreateUser(ctx context.Context, actx AuthContext, input UserCreateInput) (CreatedUser, error)
+	UserScopes(ctx context.Context, actx AuthContext, id domain.UserID) (UserScopeSnapshot, error)
+	ReplaceUserScopes(ctx context.Context, actx AuthContext, id domain.UserID, scopes []domain.ResourceScope, expected int64, key string) (IdempotentResult[UserScopeSnapshot], error)
 	UpdateUser(ctx context.Context, actx AuthContext, userID domain.UserID, patch UserPatchInput) (domain.User, error)
 	ResetUserCredentials(ctx context.Context, actx AuthContext, userID domain.UserID, temporaryPassword, reason string) (ResetCredentialsResult, error)
 

@@ -341,6 +341,10 @@ func (r *rbacRepo) SetAgentPermissionGrants(
 		unique[permission] = struct{}{}
 	}
 	return r.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE agent_identities SET grant_version = grant_version + 1 WHERE id = ?`, agentID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM rbac_agent_permission_grants WHERE agent_id = ?`, agentID); err != nil {
 			return err
 		}
@@ -374,6 +378,20 @@ func (r *rbacRepo) AgentPermissionSnapshotExists(ctx context.Context, agentID do
 		return false, mapError(err)
 	}
 	return count > 0, nil
+}
+
+func (r *rbacRepo) UserScopeVersion(ctx context.Context, id domain.UserID) (int64, error) {
+	var version int64
+	err := r.r.read().QueryRowContext(ctx, `SELECT scope_version FROM users WHERE id = ?`, id).Scan(&version)
+	return version, mapError(err)
+}
+
+func (r *rbacRepo) AgentGrantVersion(ctx context.Context, id domain.AgentIdentityID) (int64, bool, error) {
+	var version int64
+	var explicit bool
+	err := r.r.read().QueryRowContext(ctx,
+		`SELECT grant_version, scope_explicit FROM agent_identities WHERE id = ?`, id).Scan(&version, &explicit)
+	return version, explicit, mapError(err)
 }
 
 // ListAgentScopeGrants returns the explicit Agent scope narrowing.
@@ -426,6 +444,14 @@ func (r *rbacRepo) SetAgentScopeGrants(
 		unique[validated] = struct{}{}
 	}
 	return r.r.write(ctx, func(ctx context.Context, tx dbTX) error {
+		result, err := tx.ExecContext(ctx,
+			`UPDATE agent_identities SET scope_explicit = 1, grant_version = grant_version + 1 WHERE id = ?`, agentID)
+		if err != nil {
+			return err
+		}
+		if err := requireAffected(result, "agent", agentID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM rbac_agent_scope_grants WHERE agent_id = ?`, agentID); err != nil {
 			return err
 		}

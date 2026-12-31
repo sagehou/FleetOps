@@ -49,8 +49,12 @@ type RBACRepository interface {
 	// The authenticator falls back to capability-derived permissions only when this is false.
 	AgentPermissionSnapshotExists(ctx context.Context, agentID domain.AgentIdentityID) (bool, error)
 
-	// ListAgentScopeGrants returns the Agent's explicit scope narrowing. No rows means the
-	// node-bound scope from enrollment is used.
+	// UserScopeVersion and AgentGrantVersion are opaque revision tokens. The
+	// second Agent result distinguishes a cleared scope from a legacy binding.
+	UserScopeVersion(ctx context.Context, id domain.UserID) (int64, error)
+	AgentGrantVersion(ctx context.Context, id domain.AgentIdentityID) (version int64, scopeExplicit bool, err error)
+
+	// ListAgentScopeGrants returns the stored scope rows without any fallback.
 	ListAgentScopeGrants(ctx context.Context, agentID domain.AgentIdentityID) ([]domain.ResourceScope, error)
 	// SetAgentScopeGrants replaces the Agent's scope narrowing atomically.
 	SetAgentScopeGrants(ctx context.Context, agentID domain.AgentIdentityID, scopes []domain.ResourceScope, grantedBy domain.UserID, at time.Time) error
