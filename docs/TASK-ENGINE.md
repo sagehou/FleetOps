@@ -779,3 +779,31 @@ twice" is not an in-memory assertion. The required check is `tasks`; see
 - MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states
   and its post-commit events; it never writes a task state of its own.
 - Task retention and archival: #28.
+
+### Revocation evidence (#289)
+
+`TestSharedRoleTaskRevocation` follows two owners through shared role changes,
+removal of the last independent grant, explicit reauthorization and archival.
+It checks persisted Agent grants and per-task revocation audits across a page
+boundary and a restart. Restoring authority never reschedules cancelled tasks.
+
+`TestRevocationStopOutcomeAfterRestart` distinguishes a persisted stop request
+from a reported host outcome. After restart, progress returns the stop signal
+without renewing the lease. A checkpoint acknowledgement records cancellation.
+An explicit unknown result requires reconciliation. A late success cannot
+overwrite either outcome. Lease expiry without a report follows ADR-0010.
+
+### Role and capability audit correlation (#289)
+
+A server-generated `grant_change_id` links the management action to the
+task transitions in its transaction. Role changes compare each owner's
+effective permissions across all roles. When an owner loses host writes,
+the writer scans identity pages once for the affected owners, including
+inactive identities. Each changed Agent gets a separate grant audit with
+owner, node, Agent, removal count and the stored grant versions before and
+after pruning. A retained grant emits no pruning event. Any failure rolls
+back the change and its audit records before task notifications are sent.
+
+Capability replacement records the same correlation ID and the Agent grant
+versions. Those versions identify the permission and scope snapshot. They
+can be equal when the capability change removes no permission rows.

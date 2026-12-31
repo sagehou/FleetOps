@@ -9,6 +9,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/auth"
+	controlplaneaudit "github.com/sagehou/FleetOps/internal/controlplane/audit"
 	"github.com/sagehou/FleetOps/internal/controlplane/authsvc"
 	"github.com/sagehou/FleetOps/internal/controlplane/tasks"
 	"github.com/sagehou/FleetOps/internal/domain"
@@ -259,7 +260,11 @@ func grantManager(t *testing.T, h *harness) (*authsvc.Service, app.AuthContext) 
 	}
 	owner.User.Permissions = current.Permissions
 	owner.EffectiveScopes = current.Scopes
-	service, err := authsvc.New(h.store, authsvc.Config{Clock: h.clock, ChangeGrantsTx: h.engine.ChangeGrantsTx})
+	auditService, err := controlplaneaudit.New(controlplaneaudit.Config{Store: h.store, Clock: h.clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := authsvc.New(h.store, authsvc.Config{Clock: h.clock, Audit: auditService, ChangeGrantsTx: h.engine.ChangeGrantsTx})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,4 +375,91 @@ func TestUserScopeRevocationAcrossPages(t *testing.T) {
 		t.Fatalf("replay cleared newer grants: %v", err)
 	}
 	checkRevocationBatch(t, reopenClaimReplayHarness(t, h), want, true)
+}
+
+func TestRevocationStopOutcomeAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		outcome domain.TaskOutcome
+		status  domain.TaskStatus
+		trigger string
+	}{
+		{domain.TaskOutcomeCancelled, contract.TaskStatusCancelled, "stopped_at_checkpoint"},
+		{domain.TaskOutcomeUnknown, contract.TaskStatusUnknown, "stop_unconfirmed"},
+	} {
+		t.Run(string(tc.outcome), func(t *testing.T) {
+			ctx := t.Context()
+			h := newHarness(t)
+			seedGrantChange(t, h)
+			h.insertPlan(t, testPlanID, "approved", "")
+			task := h.submit(t, testPlanID)
+			actor := resolvedAgentActor(t, h)
+			if _, err := h.engine.ClaimTask(ctx, actor, systemdClaim()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.engine.StartExecution(ctx, actor, task.ID, 1); err != nil {
+				t.Fatal(err)
+			}
+			progress := app.TaskProgress{TaskID: task.ID, AgentID: testAgentID, Attempt: 1, Progress: 20}
+			h.clock.Advance(time.Second)
+			if _, err := h.engine.ReportTaskProgress(ctx, actor, progress); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := newAgentService(t, h).SetGrants(ctx, adminActor(), testAgentID, app.AgentGrantInput{
+				Permissions: []domain.Permission{},
+				Scopes:      []domain.ResourceScope{domain.InstanceScope()},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			h = reopenClaimReplayHarness(t, h)
+			actor = resolvedAgentActor(t, h)
+			pending := storedTask(t, h, task.ID)
+			if pending.Status() != contract.TaskStatusCancelling || pending.CancellationRequested == nil ||
+				pending.FinishedAt != nil || pending.Result != nil {
+				t.Fatal("stop request must survive restart without claiming a host outcome")
+			}
+			h.clock.Advance(time.Second)
+			progress.Progress++
+			stop, err := h.engine.ReportTaskProgress(ctx, actor, progress)
+			if err != nil || stop.Status() != contract.TaskStatusCancelling {
+				t.Fatalf("missing stop signal after restart: %v", err)
+			}
+			requireStoredTaskUnchanged(t, h, pending)
+
+			report := app.TaskResultReport{
+				TaskID: task.ID, AgentID: testAgentID, Attempt: 1,
+				Result: domain.TaskResult{Outcome: tc.outcome},
+			}
+			if _, err := h.engine.ReportTaskResult(ctx, actor, report); err != nil {
+				t.Fatal(err)
+			}
+			final := storedTask(t, h, task.ID)
+			if final.Status() != tc.status || final.Result == nil || final.Result.Outcome != tc.outcome {
+				t.Fatalf("unexpected persisted stop outcome: %s", final.Status())
+			}
+			report.Result.Outcome = domain.TaskOutcomeSucceeded
+			_, err = h.engine.ReportTaskResult(ctx, actor, report)
+			if tc.status == contract.TaskStatusUnknown {
+				if final.FinishedAt != nil || final.UnknownReason == "" || !isAuthCode(err, app.AuthCodeTaskUnknownOutcome) {
+					t.Fatalf("unconfirmed stop must require reconciliation: %v", err)
+				}
+			} else if final.FinishedAt == nil || err != nil {
+				t.Fatalf("confirmed stop must be terminal: %v", err)
+			}
+			requireStoredTaskUnchanged(t, h, final)
+			var requests, outcomes int
+			for _, event := range h.auditEvents(t, task.ID) {
+				switch event.Detail["trigger"] {
+				case "permission_revoked":
+					requests++
+				case tc.trigger:
+					outcomes++
+				}
+			}
+			if requests != 1 || outcomes != 1 {
+				t.Fatalf("stop requests = %d, outcomes = %d", requests, outcomes)
+			}
+		})
+	}
 }
