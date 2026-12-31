@@ -83,6 +83,9 @@ The persisted scope types are `instance`, `node_group`, `node` and `resource`.
 - A `node_group` scope covers the group and every descendant group. Authentication expands the
   stored grant to the concrete descendant group ids before any service sees the actor, so nested
   group authorization does not depend on each handler remembering the hierarchy.
+  For an Agent, the entire stored grant must fit within the current owner's scope before
+  expansion. The management API still returns the original group IDs, so reading effective
+  access never changes the stored snapshot or its version.
 - A `node` scope covers exactly that node.
 - A `resource` scope does not widen to a node. The node-to-resource mapping belongs to Issue #40;
   until it lands a resource scope grants no node visibility, which is the fail-closed answer.
