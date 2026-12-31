@@ -64,7 +64,7 @@ func TestAgentStartupSignedTask(t *testing.T) {
 	c.Require(err == nil && status == http.StatusOK, "granting systemd_lifecycle returned status=%d err=%v body=%s",
 		status, err, problemText(raw))
 
-	unitResourceID := string(resourceid.Unit(domain.NodeID(node.ID), "nginx.service"))
+	unitResourceID := resourceid.Unit(domain.NodeID(node.ID), "nginx.service")
 	inventory := generated.InventoryReport{
 		BatchID:         generated.BatchID(uuid.NewString()),
 		NodeID:          node.ID,
@@ -90,7 +90,7 @@ func TestAgentStartupSignedTask(t *testing.T) {
 	c.Require(status == http.StatusOK, "signed heartbeat returned %d (body %s)", status, problemText(raw))
 
 	session := newSessionMCPProbe(browser, controlPlaneURL)
-	firstPlanID, firstFingerprint, firstTaskID := submitRestartTask(t, ctx, c, browser, session, node.ID, unitResourceID, 50, "capability-only")
+	firstPlanID, firstFingerprint, firstTaskID := submitRestartTask(ctx, t, c, browser, session, node.ID, unitResourceID, 50, "capability-only")
 	unit, helperSocket, observer := startAgentStartupHelper(ctx, t, c, agentID, string(node.ID), agentKey)
 	c.Step("approved task %s exists; the restricted helper listens on a private socket with the enrolled key pinned", firstTaskID)
 
@@ -130,7 +130,7 @@ func TestAgentStartupSignedTask(t *testing.T) {
 	}
 
 	// --- restart: new work runs once, finished work is never repeated ---
-	secondPlanID, secondFingerprint, secondTaskID := submitRestartTask(t, ctx, c, browser, session, node.ID, unitResourceID, 52, "after-restart")
+	secondPlanID, secondFingerprint, secondTaskID := submitRestartTask(ctx, t, c, browser, session, node.ID, unitResourceID, 52, "after-restart")
 	second := startStoredAgentRuntime(ctx, t, c, topo, controlPlaneURL, helperSocket, observer)
 	secondTask := waitForTaskStatus(ctx, c, browser, secondTaskID, generated.TaskStatusSucceeded, 90*time.Second)
 	c.Require(len(secondTask.Steps) == 1 && secondTask.Steps[0].Status == generated.StepStatusSucceeded &&

@@ -215,7 +215,7 @@ func waitForTaskStatus(ctx context.Context, c *caseRecorder, browser *acceptance
 
 // submitRestartTask plans, approves and executes one systemd unit restart through
 // the same MCP and REST surfaces a user uses. The resulting task waits for an Agent.
-func submitRestartTask(t *testing.T, ctx context.Context, c *caseRecorder, browser *acceptanceBrowser,
+func submitRestartTask(ctx context.Context, t *testing.T, c *caseRecorder, browser *acceptanceBrowser,
 	session *mcpProbe, nodeID generated.NodeID, unitResourceID string, mcpID int, suffix string) (string, string, string) {
 	t.Helper()
 	planCall := session.do(ctx, http.MethodPost, "/mcp", mcpRequestBody(t, mcpID, "tools/call", map[string]any{
