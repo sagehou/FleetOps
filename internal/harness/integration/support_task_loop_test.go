@@ -127,6 +127,12 @@ func exerciseSignedTaskLoop(ctx context.Context, t *testing.T, c *caseRecorder, 
 	for _, name := range beforeGrant.Permissions {
 		c.Require(!domain.IsHostWritePermission(domain.Permission(name)), "capability granted a host write")
 	}
+	err = poll(key)
+	c.Require(errors.Is(err, telemetry.ErrPermanent), "capability-only claim: %v", err)
+	wire.requireStatuses(c, http.StatusForbidden)
+	requireUnclaimed()
+	c.Step("signed capability-only claim was denied without a lease or helper side effect")
+
 	unitWrite := string(domain.PermissionSystemdUnitWrite)
 	grantNode := enrolled.NodeID
 	change := generated.AgentGrantsPatch{
