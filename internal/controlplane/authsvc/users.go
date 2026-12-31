@@ -9,6 +9,7 @@ import (
 
 	"github.com/sagehou/FleetOps/internal/app"
 	"github.com/sagehou/FleetOps/internal/auth"
+	"github.com/sagehou/FleetOps/internal/controlplane/grantwrite"
 	"github.com/sagehou/FleetOps/internal/domain"
 	"github.com/sagehou/FleetOps/internal/domain/contract"
 	"github.com/sagehou/FleetOps/internal/persistence"
@@ -84,46 +85,18 @@ func (s *Service) CreateUser(ctx context.Context, actx app.AuthContext, input ap
 		return app.CreatedUser{}, fieldError("display_name", errors.New("display name is too long"))
 	}
 	scopes := input.Scopes
-	if len(scopes) == 0 {
+	if scopes == nil {
 		scopes = []domain.ResourceScope{domain.InstanceScope()}
 	}
-	for _, scope := range scopes {
-		if _, err := domain.NewResourceScope(scope.Type, scope.ID); err != nil {
-			return app.CreatedUser{}, fieldError("scopes", err)
-		}
+	if err := grantwrite.ValidateScopes(scopes); err != nil {
+		return app.CreatedUser{}, err
 	}
-	covered, err := scopeCoversTarget(ctx, s.store.Repositories(), actx.Scopes(), scopes)
-	if err != nil {
-		return app.CreatedUser{}, mapStoreError(err)
-	}
-	if !covered {
-		return app.CreatedUser{}, app.NewAuthError(app.AuthCodePermissionDenied, "the scopes exceed the administrator's own scope")
-	}
-
 	var keyHash string
 	if strings.TrimSpace(input.IdempotencyKey) != "" {
 		if len(input.RequestHash) != 64 {
 			return app.CreatedUser{}, app.NewAuthError(app.AuthCodeValidationFailed, "an idempotent create requires a request digest")
 		}
 		keyHash = auth.Digest(input.IdempotencyKey)
-		record, err := s.store.Auth().GetIdempotency(ctx, actx.User.ID, idempotencyCreateUser, keyHash)
-		if err == nil {
-			if record.BodyHash != input.RequestHash {
-				return app.CreatedUser{}, app.NewAuthError(app.AuthCodeConflict, "the idempotency key was used with a different body")
-			}
-			var replay userReplay
-			if err := json.Unmarshal([]byte(record.Response), &replay); err != nil {
-				return app.CreatedUser{}, mapStoreError(err)
-			}
-			user, err := s.userByID(ctx, replay.UserID)
-			if err != nil {
-				return app.CreatedUser{}, err
-			}
-			return app.CreatedUser{User: user, Replayed: true}, nil
-		}
-		if !errors.Is(err, persistence.ErrNotFound) {
-			return app.CreatedUser{}, mapStoreError(err)
-		}
 	}
 
 	temporary := input.TemporaryPassword
@@ -147,7 +120,50 @@ func (s *Service) CreateUser(ctx context.Context, actx app.AuthContext, input ap
 	now := s.now()
 	userID := newID()
 	var created domain.User
+	var replayed bool
 	err = s.store.WriteTx(ctx, func(ctx context.Context, repos persistence.Repositories) error {
+		replayed = false
+		current, err := CurrentUserGrants(ctx, repos, actx.User.ID)
+		if err != nil {
+			return err
+		}
+		for _, caller := range []app.Actor{actx.Actor(domain.TransportWeb), current} {
+			if !caller.Can(domain.PermissionUsersManage) ||
+				!domain.PermissionsSubset(domain.PermissionsForRole(input.Role), caller.Permissions) {
+				return app.NewAuthError(app.AuthCodePermissionDenied, "the account exceeds the administrator's permissions")
+			}
+			if err := validateRoleGrant(caller.Role, input.Role); err != nil {
+				return err
+			}
+			covered, err := scopeCoversTarget(ctx, repos, caller.Scopes, scopes)
+			if err != nil {
+				return err
+			}
+			if !covered {
+				return app.NewAuthError(app.AuthCodePermissionDenied, "the scopes exceed the administrator's own scope")
+			}
+		}
+		if err := grantwrite.ValidateTargets(ctx, repos, scopes); err != nil {
+			return err
+		}
+		if keyHash != "" {
+			record, err := repos.Auth().GetIdempotency(ctx, actx.User.ID, idempotencyCreateUser, keyHash)
+			if err == nil {
+				if record.BodyHash != input.RequestHash {
+					return app.NewAuthError(app.AuthCodeConflict, "the idempotency key was used with a different body")
+				}
+				var replay userReplay
+				if err := json.Unmarshal([]byte(record.Response), &replay); err != nil {
+					return err
+				}
+				_, created, err = s.managedAccount(ctx, repos, actx, replay.UserID, domain.PermissionUsersManage)
+				replayed = true
+				return err
+			}
+			if !errors.Is(err, persistence.ErrNotFound) {
+				return err
+			}
+		}
 		account := persistence.UserAccount{
 			ID:          userID,
 			Username:    input.Username,
@@ -197,10 +213,10 @@ func (s *Service) CreateUser(ctx context.Context, actx app.AuthContext, input ap
 	if err != nil {
 		return app.CreatedUser{}, mapStoreError(err)
 	}
-	if !generated {
+	if !generated || replayed {
 		temporary = ""
 	}
-	return app.CreatedUser{User: created, TemporaryPassword: temporary}, nil
+	return app.CreatedUser{User: created, TemporaryPassword: temporary, Replayed: replayed}, nil
 }
 
 // UpdateUser changes an account's role or lifecycle state.
@@ -249,7 +265,7 @@ func (s *Service) UpdateUser(ctx context.Context, actx app.AuthContext, userID d
 		demoting := patch.Role != nil && *patch.Role != domain.RoleOwner
 		disabling := patch.Status != nil && *patch.Status != domain.UserStatusActive
 		if target.Role == domain.RoleOwner && target.Status == domain.UserStatusActive && (demoting || disabling) {
-			if err := ensureAnotherActiveOwner(ctx, repos); err != nil {
+			if err := preserveInstanceOwner(caller, target); err != nil {
 				return err
 			}
 		}
@@ -467,13 +483,14 @@ func (s *Service) userByID(ctx context.Context, userID string) (domain.User, err
 	return user, nil
 }
 
-func ensureAnotherActiveOwner(ctx context.Context, repos persistence.Repositories) error {
-	count, err := repos.Auth().CountActiveOwners(ctx)
-	if err != nil {
-		return mapStoreError(err)
-	}
-	if count <= 1 {
-		return app.NewAuthError(app.AuthCodeConflict, "the last active owner cannot be demoted or disabled")
+// managedAccount reads both accounts under the writer. Only a different
+// active instance Owner can authorize removal of an instance Owner, so the
+// caller itself must remain available for recovery after this transaction.
+func preserveInstanceOwner(caller, target domain.User) error {
+	if target.Role == domain.RoleOwner && domain.HasInstanceScope(target.Scopes) &&
+		(caller.ID == target.ID || caller.Status != domain.UserStatusActive ||
+			caller.Role != domain.RoleOwner || !domain.HasInstanceScope(caller.Scopes)) {
+		return app.NewAuthError(app.AuthCodeConflict, "the last active instance owner must be retained")
 	}
 	return nil
 }

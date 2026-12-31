@@ -177,3 +177,52 @@ func TestListUsersPagination(t *testing.T) {
 		t.Errorf("an invalid cursor was not rejected: %v", err)
 	}
 }
+
+func TestAccountCreationRechecksManagerAndRecovery(t *testing.T) {
+	t.Parallel()
+	service, store, clock := newService(t)
+	ctx := t.Context()
+	_, secret := setupOwner(t, service, clock)
+	owner := contextFor(loginWithTOTP(t, service, clock, secret))
+	_, second := createUser(t, service, clock, owner, "other-owner", domain.RoleOwner)
+	manager := contextFor(second)
+	input := app.UserCreateInput{
+		Username: "initial-scope", DisplayName: "Restricted", Role: domain.RoleViewer,
+		IdempotencyKey: "new-account", RequestHash: strings.Repeat("a", 64),
+	}
+	first, err := service.CreateUser(ctx, manager, input)
+	if err != nil || !domain.HasInstanceScope(first.User.Scopes) {
+		t.Fatalf("omitted scope: %v", err)
+	}
+	// Keep a previously authenticated context after its authority has narrowed.
+	if err := store.Auth().SetScopes(ctx, manager.User.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	requireDenied := func(err error) {
+		t.Helper()
+		if problem, ok := app.AsAuthError(err); !ok || problem.Code != app.AuthCodePermissionDenied {
+			t.Fatalf("expected current scope denial, got %v", err)
+		}
+	}
+	replayed, err := service.CreateUser(ctx, manager, input)
+	requireDenied(err)
+	if replayed.User.ID != "" || replayed.TemporaryPassword != "" {
+		t.Fatal("unauthorized replay disclosed the account")
+	}
+	input.Username, input.IdempotencyKey = "other-viewer", "other-account"
+	_, err = service.CreateUser(ctx, manager, input)
+	requireDenied(err)
+	disabled, viewer := domain.UserStatusDisabled, domain.RoleViewer
+	for _, patch := range []app.UserPatchInput{{Status: &disabled}, {Role: &viewer}} {
+		_, err := service.UpdateUser(ctx, manager, owner.User.ID, patch)
+		requireDenied(err)
+	}
+	_, err = service.ReplaceUserScopes(ctx, manager, owner.User.ID, []domain.ResourceScope{}, 1, "clear-owner")
+	requireDenied(err)
+	input.Scopes = []domain.ResourceScope{}
+	input.RequestHash = strings.Repeat("b", 64)
+	restricted, err := service.CreateUser(ctx, owner, input)
+	if err != nil || len(restricted.User.Scopes) != 0 {
+		t.Fatalf("explicit empty scope: %v", err)
+	}
+}
