@@ -423,12 +423,6 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 	if err != nil || len(before) != 1 {
 		t.Fatalf("expected one live attempt: %v", err)
 	}
-	beforeTask, err := store.Tasks().GetTask(ctx, taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Keep the signing key and body unchanged. The next request must see the
-	// committed grant change without resetting the authenticator or lease.
 	if source == "agent" {
 		setScopes(remote)
 	} else if source == "unit_write" {
@@ -472,6 +466,19 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 		}
 	} else if err := store.Auth().SetScopes(ctx, routeUserID, []domain.ResourceScope{remote}); err != nil {
 		t.Fatal(err)
+	}
+	// A management change cancels the claim in its own transaction. The
+	// direct snapshot changes deliberately keep a live lease for replay.
+	beforeTask, err := store.Tasks().GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := contract.TaskStatusClaimed
+	if source == "agent" {
+		want = contract.TaskStatusCancelled
+	}
+	if beforeTask.Status() != want {
+		t.Fatalf("task after grant change = %s, want %s", beforeTask.Status(), want)
 	}
 	denied := postAgent(t, server, path, body)
 	var problem struct {
@@ -535,10 +542,10 @@ func checkSignedClaimDenial(t *testing.T, source string) {
 	}
 }
 
-func assertSingleRedactedAgentDenial(t *testing.T, ctx context.Context, store *sqlitestore.Store, body string, wantTarget []domain.ResourceScope, taskID domain.TaskID) {
+func assertSingleRedactedAgentDenial(t *testing.T, store *sqlitestore.Store, body string, wantTarget []domain.ResourceScope, taskID domain.TaskID) {
 	t.Helper()
 	action := domain.AuditActionAuthorizationDenied
-	page, err := store.Audit().ListAuditEvents(ctx, persistence.AuditEventFilter{Action: &action}, persistence.Page{Limit: 50})
+	page, err := store.Audit().ListAuditEvents(t.Context(), persistence.AuditEventFilter{Action: &action}, persistence.Page{Limit: 50})
 	if err != nil {
 		t.Fatalf("list denial audit events: %v", err)
 	}

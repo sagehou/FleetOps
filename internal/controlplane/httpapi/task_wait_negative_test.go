@@ -251,7 +251,7 @@ func TestClaimWaitUnitWriteRemovalDeniesWithoutLease(t *testing.T) {
 		problem.Code != app.AuthCodePermissionDenied {
 		t.Fatalf("wait claim problem code = %q err=%v, want %s", problem.Code, err, app.AuthCodePermissionDenied)
 	}
-	assertSingleRedactedAgentDenial(t, t.Context(), outcome.store, outcome.response.body,
+	assertSingleRedactedAgentDenial(t, outcome.store, outcome.response.body,
 		[]domain.ResourceScope{local}, outcome.task.ID)
 }
 
