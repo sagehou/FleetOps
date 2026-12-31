@@ -779,3 +779,16 @@ twice" is not an in-memory assertion. The required check is `tasks`; see
 - MCP Tasks extension, MRTR and subscription leases: #36. It consumes this engine's states
   and its post-commit events; it never writes a task state of its own.
 - Task retention and archival: #28.
+
+### Revocation evidence (#289)
+
+`TestSharedRoleTaskRevocation` follows two owners through shared role changes,
+removal of the last independent grant, explicit reauthorization and archival.
+It checks persisted Agent grants and per-task revocation audits across a page
+boundary and a restart. Restoring authority never reschedules cancelled tasks.
+
+`TestRevocationStopOutcomeAfterRestart` distinguishes a persisted stop request
+from a reported host outcome. After restart, progress returns the stop signal
+without renewing the lease. A checkpoint acknowledgement records cancellation.
+An explicit unknown result requires reconciliation. A late success cannot
+overwrite either outcome. Lease expiry without a report follows ADR-0010.
