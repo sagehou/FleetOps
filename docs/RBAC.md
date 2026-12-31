@@ -226,9 +226,11 @@ decisions, custom-role union and no-escalation tests, nested-group scope project
 and snapshot tests, persistence round-trips for custom roles and Agent grants, the Node/Agent
 scoped-pagination tests, the Agent snapshot no-broadening test, the MCP authorizer matrix, the
 account-deactivation revocation test, the unresolved-capability fail-closed case and the real
-Agent-route denial-audit wiring test. The job requires all 35 named acceptance tests in
+Agent-route denial-audit wiring test. The job requires all 36 named acceptance tests in
 `make rbac-verify` to run and pass. The following checks cover ADR-0011.
 
+- `TestAgentGroupScopeExpandsDescendantGroups` covers nested groups, sibling isolation,
+  the unexpanded snapshot, owner scope reduction and explicit clearing.
 - `TestGrantOwnerDisabledBeforeWrite` checks that a concurrent disable leaves no grant or receipt.
 - `TestGrantRevisionUpgradeFrom0041` checks existing snapshots through upgrade and restart.
 - `TestUserScopeGrantReplayAndAccountRecovery` covers disabled accounts and late retries.
