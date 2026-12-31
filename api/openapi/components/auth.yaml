@@ -125,6 +125,7 @@ schemas:
         $ref: '#/schemas/UserRole'
       scopes:
         type: array
+        maxItems: 64
         uniqueItems: true
         x-fleetops-preserve-empty: true
         items:
@@ -799,13 +800,14 @@ schemas:
         minimum: 1
       scopes:
         type: array
+        maxItems: 64
         uniqueItems: true
         items:
           $ref: './common.yaml#/schemas/ResourceScope'
 
   UserScopesPatch:
     type: object
-    description: Replace supplied sets atomically. Empty arrays revoke all entries in that set. Omitted sets remain unchanged.
+    description: Replace all scopes. An empty array clears access. The last active instance Owner must retain instance scope.
     additionalProperties: false
     required: [expected_version, scopes]
     minProperties: 2
@@ -816,13 +818,14 @@ schemas:
         minimum: 1
       scopes:
         type: array
+        maxItems: 64
         uniqueItems: true
         items:
           $ref: './common.yaml#/schemas/ResourceScope'
 
   AgentGrants:
     type: object
-    description: Stored grants without scope expansion or implicit defaults. Compare versions only for equality.
+    description: Stored grants may include dormant permissions. Read capabilities for effective grants. A replay reports the original stored snapshot.
     additionalProperties: false
     required: [agent_id, version, scopes, permissions, permissions_explicit, scopes_explicit]
     properties:
@@ -834,6 +837,7 @@ schemas:
         minimum: 1
       scopes:
         type: array
+        maxItems: 64
         uniqueItems: true
         items:
           $ref: './common.yaml#/schemas/ResourceScope'
@@ -861,6 +865,7 @@ schemas:
         minimum: 1
       scopes:
         type: array
+        maxItems: 64
         uniqueItems: true
         x-fleetops-preserve-empty: true
         items:

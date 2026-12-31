@@ -740,6 +740,8 @@ paths:
             application/json:
               schema:
                 $ref: './components/auth.yaml#/schemas/UserCreated'
+        '400':
+          $ref: './components/common.yaml#/responses/BadRequest'
         '401':
           $ref: './components/common.yaml#/responses/Unauthorized'
         '403':
@@ -831,7 +833,7 @@ paths:
       tags: [users]
       summary: Change an account's role or lifecycle state
       description: |
-        A user cannot change their own role or status. The last active Owner cannot be demoted
+        A user cannot change their own role or status. The last active instance Owner cannot be demoted
         or disabled. Disabling revokes every session immediately.
       security:
         - sessionCookie: []
